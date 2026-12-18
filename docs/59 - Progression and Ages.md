@@ -2,7 +2,7 @@
 title: Progression and Ages
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-4
@@ -72,6 +72,33 @@ pub struct AgeState {
 - The HUD adds `Age: wood · next masonry at 250 (0%)`.
 - The dashboard adds an **Age** section before Work.
 - The scene smoke checks `age=ok` after the acceptance house is occupied: wood, next masonry, threshold 250.
+
+### 4.1 Age transition announcements (B-121)
+
+When the derived age rises (Wood → Masonry → Industrial → Modern → Information),
+the world announces it once through the existing toast / pause history /
+screen-reader live-region sink as an informational **System** notification:
+
+- Example EN: `New age: Masonry — brick and stone buildings (unlocked at 250 residents).`
+  German names the age, unlock, and locale-formatted threshold.
+- The poll runs on the normal 0.5 s HUD/dashboard cadence from the existing
+  `core.progression_state(SEED)`; it adds no save field and writes no store or
+  checksum.
+- The baseline is seeded silently from the current age on boot, load, resume,
+  and New City, so an old save never replays old transitions. Repeated ticks
+  in the same age do nothing, and a debug/multi-age jump announces only the
+  final age once (the derived state is a snapshot; intermediate edges are not
+  fabricated).
+- The System notification preference applies as with other toast copy: **Off**
+  suppresses banner, history, and live-region text while still advancing the
+  edge (re-enabling does not replay it), **Banner** shows/announces without a
+  history row, and **Banner + history** records one row.
+- Pausing the simulated clock (D-021) or photo mode skips the poll. A toast
+  active on photo-mode entry hides and restores with the rest of the HUD; no
+  second announcement is queued. Reduced motion never suppresses the text.
+- Headless contract: `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1
+  once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` and
+  `AGE_TRANSITION_SMOKE OK` (`scripts/smoke_age_transition.sh`).
 
 ## 4b. Balance report
 

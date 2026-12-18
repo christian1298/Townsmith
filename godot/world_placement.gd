@@ -1268,6 +1268,15 @@ var campaign_toast_remaining := 0.0
 var _milestones_announced := {}
 var _milestones_refresh_accum := 0.0
 var _milestones_seeded := false
+## City age transition edge trigger (docs/100 B-121). The index baseline starts
+## at -1 and is seeded silently from the current derived age on load/resume/new
+## city, so old cities never replay past transitions. An upward change toasts
+## once; a jump across several ages announces only the final age once.
+const AGE_TRANSITION_ORDER := ["wood", "masonry", "industrial", "modern", "information"]
+const AGE_TRANSITION_THRESHOLDS := [0, 250, 20000, 150000, 750000]
+const AGE_TRANSITION_SECONDS := CAMPAIGN_TOAST_SECONDS
+var _age_transition_last_index := -1
+var _age_transition_refresh_accum := 0.0
 ## Last world anchor a notification flew the camera to. Serialized data (cell,
 ## position, radius, and whether Reduced motion made it instant) so the headless
 ## contract can pin the result without reading private camera state.
@@ -1408,6 +1417,7 @@ func _ready() -> void:
 	_reset_construction_announcements()
 	_reset_stalled_sites()
 	_reset_achievement_announcements()
+	_reset_age_transition_state()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
@@ -1419,6 +1429,7 @@ func _ready() -> void:
 		_reset_construction_announcements()
 		_reset_stalled_sites()
 		_reset_achievement_announcements()
+		_reset_age_transition_state()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -1499,6 +1510,8 @@ func _ready() -> void:
 	# One initial read-only fire projection so the first HUD line is real; the
 	# 1 Hz refresh in `_process` owns every later update.
 	_refresh_fire_state()
+	if _age_transition_last_index < 0:
+		_seed_age_transition_baseline()
 	_update_hud()
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
@@ -1626,6 +1639,7 @@ func _process(delta: float) -> void:
 	_tick_async_save()
 	_tick_save_indicator(delta)
 	_tick_milestones(delta)
+	_tick_age_transition(delta)
 	_tick_achievements(delta)
 	_refresh_free_play_hint()
 	_sync_placement_stats_visibility()
@@ -9829,6 +9843,96 @@ func apply_milestones_state(state: Dictionary) -> int:
 			"construction"
 		)
 		shown += 1
+	return shown
+
+
+## Poll the derived age on the normal 0.5 s HUD cadence. The baseline is seeded
+## silently on the first read/load/new city; only upward edges announce. The
+## D-021 pause and photo-mode freeze skip the poll entirely, so a frozen clock
+## can never advance a transition.
+func _tick_age_transition(delta: float) -> void:
+	_count_refresh("age_transition")
+	if core == null:
+		return
+	_age_transition_refresh_accum += delta
+	if _age_transition_refresh_accum < DASHBOARD_REFRESH_SECONDS:
+		return
+	_age_transition_refresh_accum = 0.0
+	if time_paused or (photo_mode != null and photo_mode.is_active()):
+		return
+	apply_age_transition_state(core.progression_state(SEED))
+
+
+func _age_transition_index_from_state(state: Dictionary) -> int:
+	if not bool(state.get("ok", false)):
+		return -1
+	var raw_index = state.get("age_index", -1)
+	if (raw_index is int or raw_index is float) and is_finite(float(raw_index)):
+		var index := int(raw_index)
+		if index >= 0 and index < AGE_TRANSITION_ORDER.size():
+			return index
+	var age_id := str(state.get("age", "")).strip_edges().to_lower()
+	return AGE_TRANSITION_ORDER.find(age_id)
+
+
+## Clear the age-transition edge trigger. Called on load and New City so the
+## next baseline seed matches the loaded city instead of the previous one.
+func _reset_age_transition_state() -> void:
+	_age_transition_last_index = -1
+	_age_transition_refresh_accum = 0.0
+
+
+## Seed the current age silently (load, resume, fresh New City). Accepts an
+## explicit payload for the smoke; the live path reads `progression_state`.
+func _seed_age_transition_baseline(state: Dictionary = {}) -> bool:
+	var effective := state
+	if effective.is_empty():
+		if core == null:
+			return false
+		effective = core.progression_state(SEED)
+	var index := _age_transition_index_from_state(effective)
+	if index < 0:
+		return false
+	_age_transition_last_index = index
+	_age_transition_refresh_accum = 0.0
+	return true
+
+
+## Edge-triggered age change through the existing toast/history/live-region
+## sink. Returns 1 when an upward edge fired (even if the System notification
+## preference suppressed the toast), 0 otherwise. A multi-age jump announces
+## only the final age once; a downward/debug reset re-baselines silently.
+func apply_age_transition_state(state: Dictionary) -> int:
+	var index := _age_transition_index_from_state(state)
+	if index < 0:
+		return 0
+	if _age_transition_last_index < 0 or index < _age_transition_last_index:
+		_age_transition_last_index = index
+		return 0
+	if index == _age_transition_last_index:
+		return 0
+	_age_transition_last_index = index
+	_announce_age_transition(index)
+	return 1
+
+
+func _announce_age_transition(index: int) -> bool:
+	var age_id := str(AGE_TRANSITION_ORDER[index])
+	var age_name: String = i18n.t("base.ui.build_catalog.age.%s" % age_id)
+	var unlock: String = i18n.t("base.ui.age_transition.unlock.%s" % age_id)
+	var threshold: String = i18n.format_int(int(AGE_TRANSITION_THRESHOLDS[index]))
+	var text: String = i18n.t("base.ui.age_transition.toast", {
+		"age": age_name,
+		"unlock": unlock,
+		"threshold": threshold,
+	})
+	var shown: bool = _show_campaign_toast(
+		text, AGE_TRANSITION_SECONDS, "info", "system"
+	)
+	# Photo mode hides the visible toast but the history/live-region copy above
+	# still records the edge exactly once; never un-hide it behind the mode.
+	if photo_mode != null and photo_mode.is_active() and campaign_toast != null:
+		campaign_toast.visible = false
 	return shown
 
 
@@ -20749,6 +20853,8 @@ func _load_world(from_menu := false) -> bool:
 	_refresh_construction_overlay()
 	_refresh_night_lights()
 	_refresh_condition_overlay()
+	_reset_age_transition_state()
+	_seed_age_transition_baseline()
 	if placed_nodes.size() != int(state.get("count", -1)):
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {

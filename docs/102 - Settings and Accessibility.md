@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -154,6 +154,17 @@ is never fully silenced: with banners Off it is still recallable in
 Reset restores the defaults; only **Save** persists the section. Headless
 evidence: `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1`.
 
+City age transitions (Wood → Masonry → Industrial → Modern → Information) are
+informational **System and errors** announcements. **Off** suppresses the
+banner, history row, and live-region text while the edge still advances, so
+turning notifications back on never replays an old age; **Banner** shows and
+announces the line without a history row; **Banner + history** records one row.
+The baseline is seeded silently on load/resume/New City, the poll is skipped
+while the D-021 pause or photo mode freezes the clock, Reduced motion never
+gates the text, and no save field is written (`AGE_TRANSITION status=ok
+checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1
+i18n=1`; `scripts/smoke_age_transition.sh`).
+
 ### 2.1 Main-menu settings surface
 
 The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, environment (day/night cycle, weather visuals, weather affects simulation), crash consent, movement scheme, per-action rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
@@ -223,6 +234,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
 | Notification categories | `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1` | Five category rows are focus stops in the Settings ring, EN/DE labels and option text, bounded descriptions, live preview, Cancel restore, Save persistence, and the errors-always-history rule |
+| City age transitions | `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` | Once-only System announcements name the new age, unlock, and locale-formatted threshold through the existing toast/history/live-region sink; baseline no-replay on load, edge-only upward transitions, final-age-only multi-age jump, paused/photo behavior, System Off/Banner/Banner+history semantics, Reduced motion text, EN/DE strings, pseudo ≤120, and unchanged store checksums/save bytes (`scripts/smoke_age_transition.sh`) |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
