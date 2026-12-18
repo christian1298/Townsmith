@@ -168,7 +168,9 @@ static func normalize_new(raw) -> String:
 ## Existing local profiles: `default` first, then valid lowercase directories
 ## under `user://profiles/<id>` sorted ascending. `include` adds the currently
 ## active id even before its directory exists (a profile folder is created
-## lazily on the first save). No directory or file is created by discovery.
+## lazily on the first save). Discovery reads the directory on every call, so a
+## delete is reflected immediately. No directory or file is created by
+## discovery.
 static func list_profiles(include := "") -> PackedStringArray:
 	var names: Array[String] = [DEFAULT_PROFILE]
 	var seen := {DEFAULT_PROFILE: true}
@@ -303,3 +305,68 @@ static func clear_onboarding() -> bool:
 	if not FileAccess.file_exists(path):
 		return false
 	return DirAccess.remove_absolute(path) == OK
+
+
+## Delete one saved named profile directory under `user://profiles/<id>`.
+## `raw` is normalized with `normalize_new` (trimmed, lowercased, `[a-z0-9_-]`
+## 1-32); invalid, traversal-like, default, and active ids are refused and
+## never touch the filesystem. A missing directory is a clean idempotent
+## result, and only files inside that profile folder are removed: global
+## saves, slots, crash reports, and `user://profile.cfg` are never touched.
+## Returns `{ok, status, error, id}` with deterministic values:
+##   status: "removed" | "missing" | "refused" | "error"
+##   error:  "" | "invalid_id" | "default_profile" | "active_profile"
+##           | "not_directory" | "remove_failed"
+static func delete_profile(raw) -> Dictionary:
+	if typeof(raw) != TYPE_STRING and typeof(raw) != TYPE_STRING_NAME:
+		return {"ok": false, "status": "refused", "error": "invalid_id", "id": ""}
+	var target := normalize_new(raw)
+	if target.is_empty():
+		return {"ok": false, "status": "refused", "error": "invalid_id", "id": ""}
+	if target == DEFAULT_PROFILE:
+		return {
+			"ok": false, "status": "refused", "error": "default_profile",
+			"id": target,
+		}
+	if target == active_profile():
+		return {
+			"ok": false, "status": "refused", "error": "active_profile",
+			"id": target,
+		}
+	var absolute := ProjectSettings.globalize_path(PROFILE_ROOT.path_join(target))
+	if not DirAccess.dir_exists_absolute(absolute):
+		if FileAccess.file_exists(absolute):
+			return {
+				"ok": false, "status": "error", "error": "not_directory",
+				"id": target,
+			}
+		return {"ok": true, "status": "missing", "error": "", "id": target}
+	if not _remove_profile_dir_recursive(absolute) or DirAccess.dir_exists_absolute(absolute):
+		return {
+			"ok": false, "status": "error", "error": "remove_failed",
+			"id": target,
+		}
+	return {"ok": true, "status": "removed", "error": "", "id": target}
+
+
+## Recursive file/directory removal for one validated profile directory.
+static func _remove_profile_dir_recursive(absolute: String) -> bool:
+	var dir := DirAccess.open(absolute)
+	if dir == null:
+		return false
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	var ok := true
+	while not entry.is_empty():
+		if entry != "." and entry != "..":
+			var child := absolute.path_join(entry)
+			if dir.current_is_dir():
+				if not _remove_profile_dir_recursive(child):
+					ok = false
+			elif DirAccess.remove_absolute(child) != OK:
+				ok = false
+		entry = dir.get_next()
+	dir.list_dir_end()
+	if not ok:
+		return false
+	return DirAccess.remove_absolute(absolute) == OK

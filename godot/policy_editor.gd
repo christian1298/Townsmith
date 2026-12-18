@@ -33,6 +33,7 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const Profile = preload("res://profile.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const SUITE := "policy_editor"
 const DEFAULT_SEED := 2026
@@ -289,8 +290,49 @@ func _ready() -> void:
 	_saved_presets = _read_saved_presets(_presets_path)
 	_build_ui()
 	_reset_session(false)
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	if smoke_mode:
 		_run_smoke()
+
+
+## Active layout direction ("ltr"/"rtl") for editor mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the standalone editor root for `direction`. Toolbar rows,
+## columns, grids, presets, rate rows, and the inline delete confirmation row
+## inherit `layout_direction`. Numeric inputs and bridge data fields stay LTR
+## so seeds, coordinates, percentages, tax, ids, and names/allowlists remain
+## readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_numeric_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
+
+
+func _apply_numeric_direction() -> void:
+	var controls: Array = [
+		_seed_edit, _remove_id, _name_edit, _allowlist_edit, _saved_preset_name_edit,
+		_center_x, _center_z, _radius, _tax, _funding,
+	]
+	for zone in ZONE_RATE_KEYS:
+		var row: Dictionary = _rate_rows.get(zone, {})
+		controls.append(row.get("spin", null))
+	for control in controls:
+		UiDirection.apply_ltr_value(control as Control)
 
 
 # --- Bridge ----------------------------------------------------------------

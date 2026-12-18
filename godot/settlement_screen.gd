@@ -225,6 +225,8 @@ var _cursor_stack: Array[int] = [0]
 var _page_index := 0
 var _next_after := 0
 var _rows: Array = []
+var _crime_state: Dictionary = {}
+var _crime_rows: Dictionary = {}
 var _matched := 0
 var _has_more := false
 var _checksum := ""
@@ -309,6 +311,8 @@ var _detail_owner: Label
 var _detail_tax: Label
 var _detail_revision: Label
 var _projection_label: Label
+var _detail_police: Label
+var _detail_crime: Label
 var _stale_row: HBoxContainer
 var _stale_label: Label
 var _stale_retry: Button
@@ -552,6 +556,8 @@ func _build_ui() -> void:
 	_detail_revision = _detail_label(_detail_box)
 	_projection_label = _detail_label(_detail_box)
 	_projection_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_detail_police = _detail_label(_detail_box)
+	_detail_crime = _detail_label(_detail_box)
 	_stale_row = HBoxContainer.new()
 	_stale_row.add_theme_constant_override("separation", 8)
 	_stale_label = Label.new()
@@ -972,6 +978,7 @@ func _load_page(index: int) -> void:
 	_has_more = bool(response.get("has_more", false))
 	_next_after = int(response.get("next_after", 0))
 	_checksum = str(response.get("checksum", ""))
+	_refresh_crime_state()
 	_apply_page(index)
 
 
@@ -1010,6 +1017,8 @@ func _load_connected_page(index: int) -> void:
 	_has_more = bool(message.get("has_more", false))
 	_next_after = int(message.get("next_after", 0))
 	_checksum = str(message.get("checksum", ""))
+	_crime_state = {"ok": false, "error_code": "connected_unavailable"}
+	_crime_rows = {}
 	_apply_page(index)
 
 
@@ -3900,6 +3909,8 @@ func _render_detail() -> void:
 		_detail_tax.text = ""
 		_detail_revision.text = ""
 		_projection_label.text = ""
+		_detail_police.text = ""
+		_detail_crime.text = ""
 		_clear_stale()
 		_members_title.text = ""
 		_detail_empty.text = _i18n.t("base.ui.settlement_screen.detail_empty")
@@ -3947,6 +3958,14 @@ func _render_detail() -> void:
 		{"revision": _i18n.format_int(int(settlement.get("membership_revision", 0)))}
 	)
 	_projection_label.text = _projection_text(tax)
+	_detail_police.text = _i18n.t(
+		"base.ui.settlement_screen.crime.detail.police",
+		{"value": _crime_police_value(id)}
+	)
+	_detail_crime.text = _i18n.t(
+		"base.ui.settlement_screen.crime.detail.crime",
+		{"value": _crime_crime_value(id)}
+	)
 	_render_stale()
 
 	var members = settlement.get("members", [])
@@ -4014,7 +4033,7 @@ func _clear_members() -> void:
 func _row_text(settlement: Dictionary) -> String:
 	var members = settlement.get("members", [])
 	var member_count := (members as Array).size() if members is Array else 0
-	return _i18n.t(
+	var text: String = _i18n.t(
 		"base.ui.settlement_screen.row",
 		{
 			"name": _display_name(settlement),
@@ -4025,6 +4044,10 @@ func _row_text(settlement: Dictionary) -> String:
 			"members": _i18n.format_int(member_count),
 		}
 	)
+	var safety := _row_safety_text(int(settlement.get("id", 0)))
+	if not safety.is_empty():
+		text += "\n" + safety
+	return text
 
 
 func _display_name(settlement: Dictionary) -> String:
@@ -4842,6 +4865,208 @@ func _seed_fixture_settlements() -> void:
 				revision = int((updated.get("settlement", {}) as Dictionary).get("membership_revision", revision))
 
 
+## Refresh the read-only per-settlement crime/police rows for the current page.
+## The bridge query is deterministic and read-only; connected mode has no
+## crime query on the protocol, so it reports a clear localized unavailable
+## state instead of inventing values.
+func _refresh_crime_state() -> void:
+	_crime_rows = {}
+	if _connected_mode:
+		_crime_state = {"ok": false, "error_code": "connected_unavailable"}
+		return
+	if _core == null:
+		_crime_state = {"ok": false, "error_code": "no_core"}
+		return
+	var result = _core.crime_settlements_state(_seed)
+	if not (result is Dictionary):
+		_crime_state = {"ok": false, "error_code": "invalid_state"}
+		return
+	_crime_state = result
+	if not bool(_crime_state.get("ok", false)):
+		return
+	var rows = _crime_state.get("settlements", [])
+	if not (rows is Array):
+		return
+	for row in rows:
+		if row is Dictionary:
+			_crime_rows[int(row.get("id", -1))] = row
+
+
+func _crime_row(id: int) -> Dictionary:
+	if id <= 0:
+		return {}
+	var row = _crime_rows.get(id, {})
+	return row if row is Dictionary else {}
+
+
+## Stable read-only accessors for smoke coverage.
+func crime_row(id: int) -> Dictionary:
+	return _crime_row(id).duplicate(true)
+
+
+func crime_row_count() -> int:
+	return _crime_rows.size()
+
+
+func crime_state() -> Dictionary:
+	return _crime_state.duplicate(true)
+
+
+func detail_police_text() -> String:
+	return _detail_police.text if _detail_police != null else ""
+
+
+func detail_crime_text() -> String:
+	return _detail_crime.text if _detail_crime != null else ""
+
+
+func crime_breakdown_snapshot() -> Dictionary:
+	var item_rows: Array = []
+	for index in _list.item_count:
+		item_rows.append(_list.get_item_text(index))
+	return {
+		"ok": bool(_crime_state.get("ok", false)),
+		"state": _crime_state.duplicate(true),
+		"row_count": _crime_rows.size(),
+		"rows": _crime_rows.duplicate(true),
+		"detail_police": detail_police_text(),
+		"detail_crime": detail_crime_text(),
+		"list_rows": item_rows,
+		"read_only": true,
+	}
+
+
+func _crime_unavailable_reason() -> String:
+	var code := str(_crime_state.get("error_code", "invalid_state"))
+	var key := "base.ui.settlement_screen.crime.reason.%s" % code
+	if _i18n.has_key(key, "en") or _i18n.has_key(key, "de"):
+		return _i18n.t(key)
+	return _i18n.t("base.ui.settlement_screen.crime.reason.no_core")
+
+
+func _crime_percent(value: float) -> String:
+	if not is_finite(value):
+		return _i18n.format_int(0) + "%"
+	var percent := clampf(value, 0.0, 1.0) * 100.0
+	if absf(percent - roundf(percent)) <= 0.05:
+		return _i18n.format_int(int(roundf(percent))) + "%"
+	return _i18n.format_float(percent, 1) + "%"
+
+
+func _crime_police_value(id: int) -> String:
+	if not bool(_crime_state.get("ok", false)):
+		return _i18n.t(
+			"base.ui.settlement_screen.crime.police.unavailable",
+			{"reason": _crime_unavailable_reason()}
+		)
+	var row := _crime_row(id)
+	if row.is_empty():
+		return _i18n.t("base.ui.settlement_screen.crime.police.missing_row")
+	var reason := str(row.get("reason", ""))
+	if not bool(row.get("police_available", false)) or reason == "services_closed":
+		return _i18n.t("base.ui.settlement_screen.crime.police.services_closed")
+	if int(row.get("population", 0)) <= 0 or reason == "zero_population":
+		return _i18n.t("base.ui.settlement_screen.crime.police.zero_population")
+	if not bool(row.get("has_police_coverage", false)) \
+			or float(row.get("police_coverage", 0.0)) <= 0.0:
+		return _i18n.t("base.ui.settlement_screen.crime.police.no_coverage")
+	return _i18n.t(
+		"base.ui.settlement_screen.crime.police.covered",
+		{
+			"percent": _i18n.format_int(int(row.get("police_coverage_percent", 0))),
+			"sites": _i18n.format_int(int(row.get("police_sites", 0))),
+			"covered": _i18n.format_int(int(row.get("covered_consumers", 0))),
+			"consumers": _i18n.format_int(int(row.get("consumers", 0))),
+			"served": _i18n.format_int(int(row.get("served_population", 0))),
+			"population": _i18n.format_int(int(row.get("population", 0))),
+		}
+	)
+
+
+func _crime_crime_value(id: int) -> String:
+	if not bool(_crime_state.get("ok", false)):
+		return _i18n.t(
+			"base.ui.settlement_screen.crime.crime.unavailable",
+			{"reason": _crime_unavailable_reason()}
+		)
+	var row := _crime_row(id)
+	if row.is_empty():
+		return _i18n.t("base.ui.settlement_screen.crime.crime.missing_row")
+	if not bool(row.get("crime_available", false)):
+		var reason := str(row.get("reason", ""))
+		match reason:
+			"zero_population":
+				return _i18n.t("base.ui.settlement_screen.crime.crime.zero_population")
+			"no_police_coverage":
+				return _i18n.t("base.ui.settlement_screen.crime.crime.no_police_coverage")
+			"services_closed":
+				return _i18n.t("base.ui.settlement_screen.crime.crime.services_closed")
+			"crime_closed":
+				return _i18n.t("base.ui.settlement_screen.crime.crime.crime_closed")
+			_:
+				return _i18n.t("base.ui.settlement_screen.crime.crime.crime_pending")
+	var rate := clampf(float(row.get("crime_rate", 0.0)), 0.0, 1.0)
+	var safety := clampf(float(row.get("crime_safety", 0.0)), 0.0, 1.0)
+	var tax := clampf(float(row.get("crime_tax_penalty", 1.0)), 0.0, 1.0)
+	return _i18n.t(
+		"base.ui.settlement_screen.crime.crime.tracked",
+		{
+			"crime": _crime_percent(rate),
+			"safety": _crime_percent(safety),
+			"tax": _crime_percent(tax),
+			"incidents": _i18n.format_int(int(row.get("crime_incidents", 0))),
+		}
+	)
+
+
+func _row_safety_text(id: int) -> String:
+	if id <= 0:
+		return ""
+	var police_text := ""
+	var crime_text := ""
+	if not bool(_crime_state.get("ok", false)):
+		police_text = _i18n.t("base.ui.settlement_screen.crime.row.police_missing")
+		crime_text = _i18n.t("base.ui.settlement_screen.crime.row.crime_missing")
+	else:
+		var row := _crime_row(id)
+		if row.is_empty():
+			police_text = _i18n.t("base.ui.settlement_screen.crime.row.police_missing")
+			crime_text = _i18n.t("base.ui.settlement_screen.crime.row.crime_missing")
+		else:
+			var reason := str(row.get("reason", ""))
+			if not bool(row.get("police_available", false)) or reason == "services_closed":
+				police_text = _i18n.t("base.ui.settlement_screen.crime.row.police_missing")
+			elif int(row.get("population", 0)) <= 0 or reason == "zero_population":
+				police_text = _i18n.t(
+					"base.ui.settlement_screen.crime.row.police_zero_population"
+				)
+			elif not bool(row.get("has_police_coverage", false)) \
+					or float(row.get("police_coverage", 0.0)) <= 0.0:
+				police_text = _i18n.t("base.ui.settlement_screen.crime.row.police_none")
+			else:
+				police_text = _i18n.t(
+					"base.ui.settlement_screen.crime.row.police_covered",
+					{
+						"percent": _i18n.format_int(int(row.get("police_coverage_percent", 0))),
+						"sites": _i18n.format_int(int(row.get("police_sites", 0))),
+					}
+				)
+			if bool(row.get("crime_available", false)):
+				crime_text = _i18n.t(
+					"base.ui.settlement_screen.crime.row.crime_tracked",
+					{
+						"crime": _crime_percent(float(row.get("crime_rate", 0.0))),
+						"safety": _crime_percent(float(row.get("crime_safety", 0.0))),
+					}
+				)
+			else:
+				crime_text = _i18n.t("base.ui.settlement_screen.crime.row.crime_missing")
+	return _i18n.t(
+		"base.ui.settlement_screen.crime.row.safety",
+		{"police": police_text, "crime": crime_text}
+	)
+
+
 func _switch_locale(locale: String) -> void:
 	_i18n.set_locale(locale)
 	_render_all()
@@ -4855,6 +5080,8 @@ func _detail_text() -> String:
 		_detail_tax.text,
 		_detail_revision.text,
 		_projection_label.text,
+		_detail_police.text,
+		_detail_crime.text,
 		_members_title.text,
 	]
 	for child in _members_box.get_children():

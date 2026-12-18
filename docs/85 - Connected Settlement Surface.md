@@ -2,7 +2,7 @@
 title: Connected Settlement Surface
 project: Townsmith
 status: active
-updated: 2026-11-27
+updated: 2026-12-29
 tags:
   - townsmith
   - multiplayer
@@ -244,6 +244,7 @@ No sleeps are used; readiness is the bounded server-log poll. The checksum is SH
 > - Cursor-paged list (`settlements_page(after_id, limit)`, 8 rows/page) with name, `#id`, owner name/`#id` or `unowned`, tax, membership revision, and member count. The cursor is the order; the client never re-sorts a page.
 > - PageUp/PageDown, click and arrow-key selection, page-local number keys 1–8, and a `+N more` footer. Selection is preserved by id across a refresh, otherwise it resets to the first row.
 > - Read-only detail: identity, centre/radius, owner, tax, revision, and one row per member with a resolved name or the plain `#id` fallback, localized role, and localized permission tokens.
+> - Read-only crime/police breakdown rows: each local page row appends a compact `Safety:` line (police coverage with explicit `0% (no coverage)` / `0% (no residents or workers)` / `—` fallback and crime/safety when tracked), and the selected detail adds localized `Police coverage` and `Crime & safety` rows from the deterministic `crime_settlements_state(seed)` bridge query. Rows are display-only with no new focus stops or mutations; connected mode shows a localized unavailable reason; EN/DE keys live under `base.ui.settlement_screen.crime.*` and the headless contract is `CRIME_SETTLEMENTS status=ok checks=<n> coverage=1 crime=1 empty=1 pad=1 readonly=1 i18n=1` (`scripts/smoke_crime_settlements.sh`).
 > - `Projected local multiplier: xN.NN (preview, D-039 proposed)` from the stateless `tax_projection(rate)` helper.
 > - Localized empty, unavailable, and select-a-row states; header shows the `Local` authority mode.
 > - EN/DE keys under `base.ui.settlement_screen.*` in `godot/world_i18n.gd`; numbers use `WorldI18n.format_int`/`format_float`.

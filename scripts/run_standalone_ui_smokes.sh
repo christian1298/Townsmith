@@ -83,6 +83,15 @@ SMOKES=(
   smoke_age_roadmap
   smoke_construction_queue
   smoke_one_way_recalc
+  smoke_pack_dates
+  smoke_photo_gallery
+  smoke_rtl_editor
+  smoke_rtl_editors
+  smoke_crime_settlements
+  smoke_notification_filter
+  smoke_notification_focus
+  smoke_land_value_heatmap
+  smoke_editor_recent_materials
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"

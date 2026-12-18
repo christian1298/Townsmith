@@ -8,8 +8,10 @@
 # overlay gone on completion, and an unchanged placement/construction checksum.
 # It also requires at least two concurrent sites to be drawn, plus the
 # presentation-only distance cull (240 m), deterministic nearest-site budget
-# (256, placement-id tie-break), truncated counts on a 5,120-site synthetic set,
-# and unchanged checksums (`CONSTRUCTION_VISUALS_BUDGET ...`).
+# (256, placement-id tie-break), modest lists drawn in full, stale/completed or
+# removed site cleanup, no node/mesh leaks across repeated refresh, truncated
+# counts on a 5,120-site synthetic set, and unchanged checksums
+# (`CONSTRUCTION_VISUALS_BUDGET ...` and `CONSTRUCTION_BUDGET ...`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +59,16 @@ if [[ -z "$BUDGET_LINE" ]]; then
 fi
 if [[ ! "$BUDGET_LINE" =~ ^CONSTRUCTION_VISUALS_BUDGET\ status=ok\ checks=[0-9]+\ distance=1\ budget=1\ nearest=1\ tie=1\ truncated=1\ readonly=1$ ]]; then
 	echo "Construction visuals smoke budget contract mismatch: $BUDGET_LINE" >&2
+	exit 1
+fi
+
+BUDGET_MARKER="$(grep '^CONSTRUCTION_BUDGET status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$BUDGET_MARKER" ]]; then
+	echo "Construction visuals smoke failed: no CONSTRUCTION_BUDGET marker" >&2
+	exit 1
+fi
+if [[ ! "$BUDGET_MARKER" =~ ^CONSTRUCTION_BUDGET\ status=ok\ checks=[0-9]+\ budget=256\ distance=1\ modest=1\ nearest=1\ tie=1\ truncated=1\ camera=1\ stale=1\ leak=1\ readonly=1$ ]]; then
+	echo "Construction visuals smoke budget contract mismatch: $BUDGET_MARKER" >&2
 	exit 1
 fi
 

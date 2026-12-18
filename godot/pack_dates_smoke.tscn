@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://pack_dates_smoke.gd" id="1"]
+
+[node name="PackDatesSmoke" type="Node"]
+script = ExtResource("1")

@@ -352,7 +352,9 @@ func _run() -> void:
 	)
 	_check(_checksums() == before, "readonly_refresh")
 
-	# 6. Cycle wraps to population and returns; hide/reopen keeps road_access.
+	# 6. Cycle wraps through land value to population and returns; hide/reopen
+	# keeps road_access.
+	_check(_world._cycle_heatmap_metric() == "land_value", "cycle_land_value")
 	_check(_world._cycle_heatmap_metric() == "population", "cycle_wrap_population")
 	_check(_world._cycle_heatmap_metric() == "jobs", "cycle_again_jobs")
 	_check(_world._cycle_heatmap_metric() == "happiness", "cycle_again_happiness")
@@ -406,6 +408,11 @@ func _run() -> void:
 	MenuSettings.apply_reduced_motion(reduced_before)
 
 	# 8. Pad LB/RB: RB cycles the metric, LB toggles; metric survives.
+	_check(
+		_world._heatmap_pad_tap(_world.HEATMAP_PAD_CYCLE)
+		and _metric() == "land_value",
+		"pad_cycle_land_value"
+	)
 	_check(
 		_world._heatmap_pad_tap(_world.HEATMAP_PAD_CYCLE)
 		and _metric() == "population",

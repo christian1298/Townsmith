@@ -26,14 +26,26 @@
 //! (`save.unsupported_version` for an outer version newer than this build), and
 //! `migration_needed` is true only when the current writer would change the
 //! document's bytes.
+//!
+//! `save inspect --content-dir DIR` additionally validates the save's recorded
+//! live content identity against one on-disk pack directory (a `mod.json` /
+//! `*.mod.json` directory) or a directory containing pack directories (the
+//! `--content-packs` layout). It reuses the same manifest, document merge, and
+//! `RuntimeContent` checksum path as the server. The check reports `ok`,
+//! `missing`, or `mismatch`; `missing`/`mismatch` exit 1 after printing the
+//! report. Inspect never writes the save.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use core_city::content_docs::ContentDocuments;
+use core_city::content_loader::{discover_packs, ContentPack, LoadError};
+use core_city::content_merge::merge_content_documents;
+use core_city::runtime_content::RuntimeContent;
 use serde_json::Value;
 use townsmith_server::save::{
-    codes, SERVER_SAVE_CONTENT_FORMAT_VERSION, SERVER_SAVE_FORMAT_VERSION,
+    codes, ContentIdentity, SERVER_SAVE_CONTENT_FORMAT_VERSION, SERVER_SAVE_FORMAT_VERSION,
 };
 use townsmith_server::world::ServerWorld;
 
@@ -108,6 +120,88 @@ impl ContentSummary {
                 .and_then(Value::as_str)
                 .map(str::to_string),
         }
+    }
+}
+
+/// Result of validating a save's live content identity against `--content-dir`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentCheckStatus {
+    /// The saved and on-disk live content identities agree (or both are base-only).
+    Ok,
+    /// A required directory, manifest, or pack is absent.
+    Missing,
+    /// The directory, manifest, pack id, version, checksum, or saved identity differs or is invalid.
+    Mismatch,
+}
+
+impl ContentCheckStatus {
+    /// Stable lowercase status used by CLI text and JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Missing => "missing",
+            Self::Mismatch => "mismatch",
+        }
+    }
+}
+
+/// One validation of a save's saved content identity against an on-disk directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentCheck {
+    /// Overall outcome.
+    pub status: ContentCheckStatus,
+    /// Stable semantic reason, for example `matched`, `pack_missing`, or `checksum_mismatch`.
+    pub reason: &'static str,
+    /// Existing stable code for the underlying loader/document/save failure, when one applies.
+    pub code: Option<&'static str>,
+    /// Directory supplied with `--content-dir`.
+    pub content_dir: PathBuf,
+    /// Saved v3 identity, when it parsed and validated.
+    pub saved: Option<ContentIdentity>,
+    /// Identity resolved from the selected on-disk pack, when it could be computed.
+    pub resolved: Option<ContentIdentity>,
+    /// Human-readable single-line diagnostic, when useful.
+    pub detail: Option<String>,
+}
+
+impl ContentCheck {
+    /// Whether validation passed.
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.status == ContentCheckStatus::Ok
+    }
+
+    fn new(status: ContentCheckStatus, reason: &'static str, content_dir: &Path) -> Self {
+        Self {
+            status,
+            reason,
+            code: None,
+            content_dir: content_dir.to_path_buf(),
+            saved: None,
+            resolved: None,
+            detail: None,
+        }
+    }
+
+    fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    fn with_saved(mut self, saved: Option<&ContentIdentity>) -> Self {
+        self.saved = saved.cloned();
+        self
+    }
+
+    fn with_resolved(mut self, resolved: ContentIdentity) -> Self {
+        self.resolved = Some(resolved);
+        self
+    }
+
+    fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(single_line(&detail.into()));
+        self
     }
 }
 
@@ -321,6 +415,377 @@ pub fn inspect_path(path: &Path) -> Result<SaveInspection, SaveCliError> {
     inspection.path = Some(path.to_path_buf());
     inspection.bytes = bytes.len() as u64;
     Ok(inspection)
+}
+
+/// Validate a save's recorded live content identity against an on-disk content directory.
+///
+/// The directory may be one pack directory (`mod.json` or exactly one
+/// `*.mod.json` at its root) or a directory of pack directories in the
+/// `--content-packs` layout. Discovery, manifest validation, document merging,
+/// and the canonical `blake3` checksum all use the same core helpers as the
+/// server; nothing is downloaded, executed, or written.
+#[must_use]
+pub fn check_content_dir(inspection: &SaveInspection, content_dir: &Path) -> ContentCheck {
+    match saved_identity(inspection) {
+        SavedIdentity::Invalid => ContentCheck::new(
+            ContentCheckStatus::Mismatch,
+            "invalid_saved_identity",
+            content_dir,
+        )
+        .with_code(codes::INVALID_CONTENT_IDENTITY)
+        .with_detail("saved content identity is missing, malformed, or not on outer v3"),
+        SavedIdentity::BaseOnly => {
+            let resolved = match resolve_content_dir(content_dir) {
+                Ok(resolved) => resolved,
+                Err(error) => return load_failure(&error, content_dir, None),
+            };
+            if resolved.packs.is_empty() {
+                return ContentCheck::new(ContentCheckStatus::Ok, "base_only", content_dir);
+            }
+            let mut ids: Vec<&str> = resolved.packs.iter().map(|pack| pack.id.as_str()).collect();
+            ids.sort_unstable();
+            ContentCheck::new(
+                ContentCheckStatus::Mismatch,
+                "base_only_with_pack",
+                content_dir,
+            )
+            .with_code(codes::CONTENT_MISMATCH)
+            .with_detail(format!(
+                "save is base-only but content directory provides {}",
+                ids.join(",")
+            ))
+        }
+        SavedIdentity::Identity(saved) => check_saved_identity(&saved, content_dir),
+    }
+}
+
+fn check_saved_identity(saved: &ContentIdentity, content_dir: &Path) -> ContentCheck {
+    let resolved_dir = match resolve_content_dir(content_dir) {
+        Ok(resolved) => resolved,
+        Err(error) => return load_failure(&error, content_dir, Some(saved)),
+    };
+    let selected = if resolved_dir.direct_single {
+        match resolved_dir.packs.first() {
+            Some(pack) => pack,
+            None => {
+                return ContentCheck::new(ContentCheckStatus::Missing, "pack_missing", content_dir)
+                    .with_code(codes::CONTENT_MISSING)
+                    .with_saved(Some(saved))
+            }
+        }
+    } else {
+        let matches: Vec<&ContentPack> = resolved_dir
+            .packs
+            .iter()
+            .filter(|pack| pack.id == saved.pack_id)
+            .collect();
+        match matches.as_slice() {
+            [pack] => *pack,
+            [_, _, ..] => {
+                return ContentCheck::new(
+                    ContentCheckStatus::Mismatch,
+                    "ambiguous_pack",
+                    content_dir,
+                )
+                .with_code("content.duplicate_id")
+                .with_saved(Some(saved))
+                .with_detail(format!(
+                    "multiple packs declare id `{}` in content directory",
+                    saved.pack_id
+                ))
+            }
+            [] => match resolved_dir.packs.as_slice() {
+                [pack] => pack,
+                [] => {
+                    return ContentCheck::new(
+                        ContentCheckStatus::Missing,
+                        "pack_missing",
+                        content_dir,
+                    )
+                    .with_code(codes::CONTENT_MISSING)
+                    .with_saved(Some(saved))
+                    .with_detail(format!("content directory has no pack `{}`", saved.pack_id))
+                }
+                packs => {
+                    let mut ids: Vec<&str> = packs.iter().map(|pack| pack.id.as_str()).collect();
+                    ids.sort_unstable();
+                    return ContentCheck::new(
+                        ContentCheckStatus::Missing,
+                        "pack_missing",
+                        content_dir,
+                    )
+                    .with_code(codes::CONTENT_MISSING)
+                    .with_saved(Some(saved))
+                    .with_detail(format!(
+                        "content directory has no pack `{}`; found {}",
+                        saved.pack_id,
+                        ids.join(",")
+                    ));
+                }
+            },
+        }
+    };
+
+    let resolved = match resolve_pack_identity(selected) {
+        Ok(identity) => identity,
+        Err(error) => {
+            return ContentCheck::new(ContentCheckStatus::Mismatch, "invalid_content", content_dir)
+                .with_code(error.code)
+                .with_saved(Some(saved))
+                .with_detail(error.detail)
+        }
+    };
+
+    if resolved.pack_id != saved.pack_id {
+        return ContentCheck::new(ContentCheckStatus::Mismatch, "id_mismatch", content_dir)
+            .with_code(codes::CONTENT_MISMATCH)
+            .with_saved(Some(saved))
+            .with_resolved(resolved)
+            .with_detail(format!(
+                "save requires pack `{}` but content directory resolves `{}`",
+                saved.pack_id, selected.id
+            ));
+    }
+    if resolved.pack_version != saved.pack_version {
+        return ContentCheck::new(
+            ContentCheckStatus::Mismatch,
+            "version_mismatch",
+            content_dir,
+        )
+        .with_code(codes::CONTENT_MISMATCH)
+        .with_saved(Some(saved))
+        .with_resolved(resolved)
+        .with_detail(format!(
+            "save requires version {} but content directory has version {}",
+            saved.pack_version, selected.version
+        ));
+    }
+    if resolved.documents_checksum != saved.documents_checksum {
+        let found_checksum = resolved.documents_checksum.clone();
+        ContentCheck::new(
+            ContentCheckStatus::Mismatch,
+            "checksum_mismatch",
+            content_dir,
+        )
+        .with_code(codes::CONTENT_MISMATCH)
+        .with_saved(Some(saved))
+        .with_resolved(resolved)
+        .with_detail(format!(
+            "save requires {} but content directory resolves {found_checksum}",
+            saved.documents_checksum
+        ))
+    } else {
+        ContentCheck::new(ContentCheckStatus::Ok, "matched", content_dir)
+            .with_saved(Some(saved))
+            .with_resolved(resolved)
+    }
+}
+
+enum SavedIdentity {
+    BaseOnly,
+    Identity(ContentIdentity),
+    Invalid,
+}
+
+fn saved_identity(inspection: &SaveInspection) -> SavedIdentity {
+    let Some(summary) = &inspection.content else {
+        return if inspection.format_version == Some(3) {
+            SavedIdentity::Invalid
+        } else {
+            SavedIdentity::BaseOnly
+        };
+    };
+    if inspection.format_version != Some(3) {
+        return SavedIdentity::Invalid;
+    }
+    let (Some(pack_id), Some(pack_version), Some(documents_checksum)) = (
+        summary.pack_id.clone(),
+        summary.pack_version.clone(),
+        summary.documents_checksum.clone(),
+    ) else {
+        return SavedIdentity::Invalid;
+    };
+    let identity = ContentIdentity {
+        pack_id,
+        pack_version,
+        documents_checksum,
+    };
+    if identity.validate().is_err() {
+        return SavedIdentity::Invalid;
+    }
+    SavedIdentity::Identity(identity)
+}
+
+struct DirResolution {
+    packs: Vec<ContentPack>,
+    direct_single: bool,
+}
+
+fn resolve_content_dir(dir: &Path) -> Result<DirResolution, LoadError> {
+    let metadata = fs::metadata(dir).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            LoadError::DirectoryMissing {
+                path: dir.to_path_buf(),
+            }
+        } else {
+            LoadError::Io {
+                path: dir.to_path_buf(),
+                source,
+            }
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(LoadError::NotADirectory {
+            path: dir.to_path_buf(),
+        });
+    }
+    match fs::metadata(dir.join("mod.json")) {
+        Ok(_) => {
+            return ContentPack::from_dir(dir).map(|pack| DirResolution {
+                packs: vec![pack],
+                direct_single: true,
+            });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(LoadError::Io {
+                path: dir.join("mod.json"),
+                source,
+            });
+        }
+    }
+    if has_pack_child_dir(dir)? {
+        return discover_packs(dir).map(|packs| DirResolution {
+            packs,
+            direct_single: false,
+        });
+    }
+    match ContentPack::from_dir(dir) {
+        Ok(pack) => Ok(DirResolution {
+            packs: vec![pack],
+            direct_single: true,
+        }),
+        Err(LoadError::ManifestMissing { .. }) => discover_packs(dir).map(|packs| DirResolution {
+            packs,
+            direct_single: false,
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+fn has_pack_child_dir(dir: &Path) -> Result<bool, LoadError> {
+    let entries = fs::read_dir(dir).map_err(|source| LoadError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut children = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| LoadError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let metadata = fs::metadata(&path).map_err(|source| LoadError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if metadata.is_dir() {
+            children.push(path);
+        }
+    }
+    children.sort();
+    for child in children {
+        if dir_has_manifest(&child).map_err(|source| LoadError::Io {
+            path: child.clone(),
+            source,
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn dir_has_manifest(dir: &Path) -> io::Result<bool> {
+    match fs::metadata(dir.join("mod.json")) {
+        Ok(metadata) => return Ok(metadata.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let entries = fs::read_dir(dir)?;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let is_named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".mod.json"));
+        if is_named && path.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn load_failure(
+    error: &LoadError,
+    content_dir: &Path,
+    saved: Option<&ContentIdentity>,
+) -> ContentCheck {
+    let status = match error {
+        LoadError::DirectoryMissing { .. } | LoadError::ManifestMissing { .. } => {
+            ContentCheckStatus::Missing
+        }
+        _ => ContentCheckStatus::Mismatch,
+    };
+    let reason = match error {
+        LoadError::Io { .. } => "content_unreadable",
+        LoadError::DirectoryMissing { .. } => "content_dir_missing",
+        LoadError::NotADirectory { .. } => "content_dir_not_directory",
+        LoadError::ManifestMissing { .. } => "manifest_missing",
+        LoadError::AmbiguousManifest { .. } => "ambiguous_manifest",
+        LoadError::NotAFile { .. } => "manifest_not_file",
+        LoadError::NotUtf8 { .. } => "manifest_not_utf8",
+        LoadError::FileTooLarge { .. } => "manifest_too_large",
+        LoadError::InvalidManifest { .. } => "invalid_manifest",
+        LoadError::DuplicateId { .. } | LoadError::DuplicateNamespace { .. } => "ambiguous_pack",
+        LoadError::DependencyMissing { .. }
+        | LoadError::DependencyVersion { .. }
+        | LoadError::DependencyCycle { .. } => "invalid_manifest",
+    };
+    ContentCheck::new(status, reason, content_dir)
+        .with_code(error.code())
+        .with_saved(saved)
+        .with_detail(error.to_string())
+}
+
+struct PackIdentityError {
+    code: &'static str,
+    detail: String,
+}
+
+fn resolve_pack_identity(pack: &ContentPack) -> Result<ContentIdentity, PackIdentityError> {
+    let documents =
+        merge_content_documents(std::slice::from_ref(pack)).map_err(|error| PackIdentityError {
+            code: error.code(),
+            detail: error.to_string(),
+        })?;
+    let base = ContentDocuments::empty();
+    let runtime =
+        RuntimeContent::build(&base, Some(&documents.content_documents())).map_err(|error| {
+            PackIdentityError {
+                code: error.code(),
+                detail: error.to_string(),
+            }
+        })?;
+    Ok(ContentIdentity {
+        pack_id: pack.id.clone(),
+        pack_version: pack.version.clone(),
+        documents_checksum: runtime.documents_checksum(),
+    })
+}
+
+fn single_line(detail: &str) -> String {
+    detail.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Migrate `input` to a new `output` file and report what changed.
@@ -889,5 +1354,291 @@ mod tests {
         );
         assert_eq!(top_level_key("a.c[1]"), "a");
         assert_eq!(top_level_key("f"), "f");
+    }
+
+    const COPPER_ID: &str = "copper:age";
+    const COPPER_CHECKSUM: &str =
+        "blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0";
+    const EXAMPLE_ID: &str = "example:copper_age";
+    const EXAMPLE_CHECKSUM: &str =
+        "blake3:7a90cfe7637363e84d84981394e36e75aba0f12cd30637c0d86f1e5d6181602c";
+
+    fn content_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
+    }
+
+    fn copper_pack_dir() -> PathBuf {
+        content_dir().join("copper-age")
+    }
+
+    fn identity(pack_id: &str, pack_version: &str, checksum: &str) -> ContentIdentity {
+        ContentIdentity {
+            pack_id: pack_id.to_string(),
+            pack_version: pack_version.to_string(),
+            documents_checksum: checksum.to_string(),
+        }
+    }
+
+    fn copper_identity() -> ContentIdentity {
+        identity(COPPER_ID, "0.1.0", COPPER_CHECKSUM)
+    }
+
+    fn v3_inspection(identity: &ContentIdentity) -> SaveInspection {
+        let mut value: Value = serde_json::from_str(&fixture(V3_FILE)).expect("v3 fixture");
+        value["content"] = json!({
+            "pack_id": identity.pack_id,
+            "pack_version": identity.pack_version,
+            "documents_checksum": identity.documents_checksum,
+        });
+        inspect_json(&serde_json::to_string(&value).expect("render v3")).expect("inspect v3")
+    }
+
+    fn base_only_inspection() -> SaveInspection {
+        inspect_path(&fixture_dir().join("v1_base_only.json")).expect("inspect v1")
+    }
+
+    fn copy_tree(source: &Path, target: &Path) {
+        fs::create_dir_all(target).expect("create target");
+        let mut entries: Vec<_> = fs::read_dir(source)
+            .expect("read source")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let destination = target.join(path.file_name().expect("file name"));
+            if path.is_dir() {
+                copy_tree(&path, &destination);
+            } else {
+                fs::copy(&path, &destination).expect("copy file");
+            }
+        }
+    }
+
+    fn temp_pack(dir: &TempDir, name: &str) -> PathBuf {
+        let target = dir.join(name);
+        copy_tree(&copper_pack_dir(), &target);
+        target
+    }
+
+    #[test]
+    fn content_check_matches_a_resolved_pack_in_single_or_container_layout() {
+        let inspection = v3_inspection(&copper_identity());
+
+        for dir in [copper_pack_dir(), content_dir()] {
+            let check = check_content_dir(&inspection, &dir);
+            assert_eq!(check.status, ContentCheckStatus::Ok, "{check:?}");
+            assert_eq!(check.reason, "matched");
+            assert_eq!(check.code, None);
+            assert_eq!(check.saved.as_ref(), Some(&copper_identity()));
+            assert_eq!(check.resolved.as_ref(), Some(&copper_identity()));
+            assert_eq!(check.content_dir, dir);
+        }
+
+        let example = v3_inspection(&identity(EXAMPLE_ID, "0.1.0", EXAMPLE_CHECKSUM));
+        let check = check_content_dir(&example, &content_dir());
+        assert_eq!(check.status, ContentCheckStatus::Ok, "{check:?}");
+        assert_eq!(check.reason, "matched");
+        assert_eq!(
+            check.resolved,
+            Some(identity(EXAMPLE_ID, "0.1.0", EXAMPLE_CHECKSUM))
+        );
+    }
+
+    #[test]
+    fn content_check_rejects_version_checksum_and_id_drift() {
+        let pack = copper_pack_dir();
+
+        let check = check_content_dir(
+            &v3_inspection(&identity(COPPER_ID, "0.2.0", COPPER_CHECKSUM)),
+            &pack,
+        );
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "version_mismatch");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+        assert_eq!(check.resolved.as_ref(), Some(&copper_identity()));
+        assert!(check.detail.expect("detail").contains("0.2.0"));
+
+        let fake = format!("blake3:{}", "a".repeat(64));
+        let check = check_content_dir(&v3_inspection(&identity(COPPER_ID, "0.1.0", &fake)), &pack);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "checksum_mismatch");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+        assert_eq!(check.resolved.as_ref(), Some(&copper_identity()));
+
+        let check = check_content_dir(
+            &v3_inspection(&identity("other:pack", "0.1.0", COPPER_CHECKSUM)),
+            &pack,
+        );
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "id_mismatch");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+        assert_eq!(check.resolved.as_ref(), Some(&copper_identity()));
+
+        let check = check_content_dir(
+            &v3_inspection(&identity("ghost:pack", "0.1.0", COPPER_CHECKSUM)),
+            &content_dir(),
+        );
+        assert_eq!(check.status, ContentCheckStatus::Missing);
+        assert_eq!(check.reason, "pack_missing");
+        assert_eq!(check.code, Some(codes::CONTENT_MISSING));
+        assert!(check.resolved.is_none());
+        assert!(check
+            .detail
+            .expect("detail")
+            .contains("copper:age,example:copper_age"));
+    }
+
+    #[test]
+    fn content_check_reports_missing_directory_manifest_and_pack() {
+        let dir = TempDir::new("content-missing");
+        let inspection = v3_inspection(&copper_identity());
+
+        let check = check_content_dir(&inspection, &dir.join("absent"));
+        assert_eq!(check.status, ContentCheckStatus::Missing);
+        assert_eq!(check.reason, "content_dir_missing");
+        assert_eq!(check.code, Some("content.directory_missing"));
+        assert_eq!(check.saved.as_ref(), Some(&copper_identity()));
+
+        let file = dir.write("not-a-dir", "not a directory");
+        let check = check_content_dir(&inspection, &file);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "content_dir_not_directory");
+        assert_eq!(check.code, Some("content.not_a_directory"));
+
+        let empty = dir.join("empty");
+        fs::create_dir_all(&empty).expect("empty dir");
+        let check = check_content_dir(&inspection, &empty);
+        assert_eq!(check.status, ContentCheckStatus::Missing);
+        assert_eq!(check.reason, "pack_missing");
+        assert_eq!(check.code, Some(codes::CONTENT_MISSING));
+
+        let base_only = base_only_inspection();
+        let check = check_content_dir(&base_only, &empty);
+        assert_eq!(check.status, ContentCheckStatus::Ok);
+        assert_eq!(check.reason, "base_only");
+        assert_eq!(check.code, None);
+        assert!(check.saved.is_none());
+        assert!(check.resolved.is_none());
+
+        let container = dir.join("container");
+        fs::create_dir_all(container.join("child-without-manifest")).expect("container");
+        let check = check_content_dir(&inspection, &container);
+        assert_eq!(check.status, ContentCheckStatus::Missing);
+        assert_eq!(check.reason, "manifest_missing");
+        assert_eq!(check.code, Some("content.manifest_missing"));
+    }
+
+    #[test]
+    fn content_check_reports_base_only_save_against_provided_pack() {
+        let base_only = base_only_inspection();
+        let check = check_content_dir(&base_only, &content_dir());
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "base_only_with_pack");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+        assert_eq!(check.saved, None);
+        assert_eq!(check.resolved, None);
+        let detail = check.detail.expect("detail");
+        assert!(detail.contains("copper:age,example:copper_age"), "{detail}");
+
+        let check = check_content_dir(&base_only, &copper_pack_dir());
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "base_only_with_pack");
+    }
+
+    #[test]
+    fn content_check_handles_malformed_ambiguous_and_invalid_content() {
+        let dir = TempDir::new("content-errors");
+        let inspection = v3_inspection(&copper_identity());
+
+        let malformed = temp_pack(&dir, "malformed");
+        fs::write(malformed.join("mod.json"), "{\"format_version\": 1,").expect("write");
+        let check = check_content_dir(&inspection, &malformed);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "invalid_manifest");
+        assert_eq!(check.code, Some("content.invalid_manifest"));
+
+        let not_utf8 = temp_pack(&dir, "not-utf8");
+        fs::write(not_utf8.join("mod.json"), [0xff, 0xfe, 0xfd]).expect("write");
+        let check = check_content_dir(&inspection, &not_utf8);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "manifest_not_utf8");
+        assert_eq!(check.code, Some("content.not_utf8"));
+
+        let ambiguous = dir.join("ambiguous");
+        fs::create_dir_all(&ambiguous).expect("ambiguous dir");
+        let manifest = fs::read_to_string(copper_pack_dir().join("mod.json")).expect("manifest");
+        fs::write(ambiguous.join("a.mod.json"), &manifest).expect("write a");
+        fs::write(ambiguous.join("b.mod.json"), &manifest).expect("write b");
+        let check = check_content_dir(&inspection, &ambiguous);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "ambiguous_manifest");
+        assert_eq!(check.code, Some("content.ambiguous_manifest"));
+
+        let duplicates = dir.join("duplicates");
+        copy_tree(&copper_pack_dir(), &duplicates.join("first"));
+        copy_tree(&copper_pack_dir(), &duplicates.join("second"));
+        let check = check_content_dir(&inspection, &duplicates);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "ambiguous_pack");
+        assert_eq!(check.code, Some("content.duplicate_id"));
+
+        let bad_doc = temp_pack(&dir, "bad-doc");
+        fs::write(bad_doc.join("materials.json"), "{\"format_version\": 1,")
+            .expect("write bad doc");
+        let check = check_content_dir(&inspection, &bad_doc);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "invalid_content");
+        assert_eq!(check.code, Some("docs.invalid_json"));
+
+        let changed_doc = temp_pack(&dir, "changed-doc");
+        let path = changed_doc.join("materials.json");
+        let mut materials: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("materials"))
+                .expect("materials json");
+        materials["materials"][0]["cost_per_litre"] = json!(0.07);
+        fs::write(&path, serde_json::to_string(&materials).expect("render"))
+            .expect("write changed materials");
+        let check = check_content_dir(&inspection, &changed_doc);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "checksum_mismatch");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+        assert!(check.resolved.is_some());
+
+        let missing_doc = temp_pack(&dir, "missing-doc");
+        fs::remove_file(missing_doc.join("tech.json")).expect("remove tech");
+        let check = check_content_dir(&inspection, &missing_doc);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "checksum_mismatch");
+        assert_eq!(check.code, Some(codes::CONTENT_MISMATCH));
+    }
+
+    #[test]
+    fn content_check_rejects_malformed_saved_identity_and_accepts_unicode_paths() {
+        let dir = TempDir::new("content-üñïçødé-路径");
+        let pack = dir.join("päck-内容");
+        copy_tree(&copper_pack_dir(), &pack);
+        let inspection = v3_inspection(&copper_identity());
+        let check = check_content_dir(&inspection, &pack);
+        assert_eq!(check.status, ContentCheckStatus::Ok, "{check:?}");
+        assert_eq!(check.reason, "matched");
+
+        let mut value: Value = serde_json::from_str(&fixture(V3_FILE)).expect("v3 fixture");
+        value["content"]["documents_checksum"] = json!("blake3:nope");
+        let text = serde_json::to_string(&value).expect("render");
+        let malformed = inspect_json(&text).expect("inspect malformed identity");
+        assert!(malformed.blocked.is_some());
+        let check = check_content_dir(&malformed, &pack);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "invalid_saved_identity");
+        assert_eq!(check.code, Some(codes::INVALID_CONTENT_IDENTITY));
+
+        let mut missing: Value = serde_json::from_str(&fixture(V3_FILE)).expect("v3 fixture");
+        missing.as_object_mut().expect("object").remove("content");
+        let text = serde_json::to_string(&missing).expect("render");
+        let missing = inspect_json(&text).expect("inspect missing identity");
+        let check = check_content_dir(&missing, &pack);
+        assert_eq!(check.status, ContentCheckStatus::Mismatch);
+        assert_eq!(check.reason, "invalid_saved_identity");
+        assert_eq!(check.code, Some(codes::INVALID_CONTENT_IDENTITY));
     }
 }

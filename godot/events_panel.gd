@@ -1,13 +1,27 @@
 extends Control
 
-## Read-only city events calendar with schedule and cancel actions.
+## Read-only city events calendar with schedule, cancel, and location actions.
 ##
 ## The panel renders one `events_state` payload plus the session's completed
 ## rows (the bridge keeps only a completed count). It never calls the bridge
-## itself: the host world owns scheduling, cancelling, ticks, and saves, and
-## connects to `schedule_requested` / `cancel_requested`. Presentation only:
-## the panel owns focus, the gold focus ring, accessibility names, and a
-## zero-alpha polite live region.
+## itself: the host world owns scheduling, cancelling, location picking, ticks,
+## and saves, and connects to `schedule_requested` / `cancel_requested`.
+## Presentation only: the panel owns focus, the gold focus ring, accessibility
+## names, and a zero-alpha polite live region.
+##
+## Location picking:
+##   - the target defaults to the city centre (X 0, Z 0) and stays there until
+##     the player picks another cell; scheduling reads `target_cell()`;
+##   - activating the focusable **Pick location** control arms map picking,
+##     hides the modal, and shows a compact prompt; the world handles the
+##     terrain click and calls `pick_location(x, z)`, which validates finite
+##     coordinates within ±1,000,000 m, snaps to a whole-metre cell, updates the
+##     visible X/Z target, restores the modal, and returns focus to the picker;
+##   - while armed, arrows/D-pad nudge the world cursor, Enter/A/Space confirms
+##     the cursor cell, and Esc/B/right-click cancels without changing the
+##     target and restores focus to the picker;
+##   - invalid or out-of-range picks are refused with a localized status and
+##     live-region message while picking remains armed.
 ##
 ## Keyboard: Tab / arrows move the action ring, Enter/Space activates, Esc or
 ## B closes. Pad: D-pad moves, A activates, B closes. While closed the root
@@ -17,6 +31,10 @@ extends Control
 
 signal schedule_requested(kind: String)
 signal cancel_requested(id: int)
+signal location_pick_requested
+signal location_pick_cancelled
+signal location_nudge_requested(dx: int, dz: int)
+signal location_confirm_requested
 signal closed
 
 const WorldI18n = preload("res://world_i18n.gd")
@@ -25,6 +43,9 @@ const EVENT_KINDS: Array[String] = ["festival", "market", "fair"]
 const STATUS_ORDER: Array[String] = ["upcoming", "active", "completed"]
 const A11Y_LIVE_POLITE := 1
 const A11Y_DESC_MAX := 160
+## Mirrors `core_city::placement::MAX_WORLD_COORD_M`; the bridge validates the
+## same finite parser range in `event_schedule_at`.
+const EVENT_CELL_LIMIT_M := 1000000.0
 ## Mirrors `core_city::events::EventKind`, used only when no calendar exists
 ## yet so the empty panel can still show the real quote before the first
 ## schedule creates the store.
@@ -53,6 +74,10 @@ var _action_ids: Array = []
 var _action_controls: Dictionary = {}
 var _schedule_buttons: Dictionary = {}
 var _cancel_buttons: Dictionary = {}
+var _target_x := 0.0
+var _target_z := 0.0
+var _location_custom := false
+var _picking_location := false
 var _status_text := ""
 var _status_is_error := false
 var _focus_index := 0
@@ -68,6 +93,11 @@ var _summary: Label
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
+var _location_box: HBoxContainer
+var _location_label: Label
+var _pick_button: Button
+var _pick_banner: PanelContainer
+var _pick_prompt: Label
 var _schedule_box: HBoxContainer
 var _status_label: Label
 var _close_button: Button
@@ -154,6 +184,25 @@ func _build_ui() -> void:
 	_summary.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
 	column.add_child(_summary)
 
+	_location_box = HBoxContainer.new()
+	_location_box.name = "Location"
+	_location_box.add_theme_constant_override("separation", 8)
+	column.add_child(_location_box)
+
+	_location_label = Label.new()
+	_location_label.name = "LocationLabel"
+	_location_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_location_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_location_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_location_label.add_theme_font_size_override("font_size", 13)
+	_location_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.55))
+	_location_box.add_child(_location_label)
+
+	_pick_button = _make_button("PickLocation")
+	_pick_button.custom_minimum_size = Vector2(138.0, 32.0)
+	_pick_button.pressed.connect(_on_pick_location_pressed)
+	_location_box.add_child(_pick_button)
+
 	_scroll = ScrollContainer.new()
 	_scroll.name = "Scroll"
 	_scroll.custom_minimum_size = Vector2(620.0, 210.0)
@@ -209,6 +258,37 @@ func _build_ui() -> void:
 	_hint.add_theme_font_size_override("font_size", 11)
 	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
 	column.add_child(_hint)
+
+	_pick_banner = PanelContainer.new()
+	_pick_banner.name = "PickBanner"
+	_pick_banner.anchor_left = 0.5
+	_pick_banner.anchor_right = 0.5
+	_pick_banner.offset_left = -340.0
+	_pick_banner.offset_right = 340.0
+	_pick_banner.offset_top = 28.0
+	_pick_banner.offset_bottom = 92.0
+	_pick_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pick_banner.focus_mode = Control.FOCUS_NONE
+	_pick_banner.visible = false
+	var banner_style := StyleBoxFlat.new()
+	banner_style.bg_color = Color(0.07, 0.09, 0.12, 0.95)
+	banner_style.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	banner_style.set_border_width_all(1)
+	banner_style.set_corner_radius_all(8)
+	banner_style.set_content_margin_all(10)
+	_pick_banner.add_theme_stylebox_override("panel", banner_style)
+	add_child(_pick_banner)
+
+	_pick_prompt = Label.new()
+	_pick_prompt.name = "PickPrompt"
+	_pick_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pick_prompt.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_pick_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pick_prompt.add_theme_font_size_override("font_size", 14)
+	_pick_prompt.add_theme_color_override("font_color", Color(0.98, 0.86, 0.55))
+	_pick_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pick_prompt.focus_mode = Control.FOCUS_NONE
+	_pick_banner.add_child(_pick_prompt)
 
 	_a11y = Label.new()
 	_a11y.name = "EventsA11y"
@@ -266,6 +346,40 @@ func _apply_labels() -> void:
 		_t("base.ui.events.a11y.live", "Event announcements")
 	)
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	if _pick_button != null:
+		_pick_button.text = _t("base.ui.events.pick_location", "Pick location")
+		_pick_button.accessibility_name = _bounded(_pick_button.text)
+		_pick_button.accessibility_description = _bounded(_t(
+			"base.ui.events.pick_location_desc",
+			"Choose the event cell. Click the world or use arrows and Enter; Esc cancels."
+		))
+	if _pick_prompt != null:
+		_pick_prompt.text = _t(
+			"base.ui.events.pick_prompt",
+			"Pick event location: click the world · Enter/A confirms · Esc/B cancels"
+		)
+		_pick_prompt.accessibility_name = _bounded(_pick_prompt.text)
+		_pick_prompt.accessibility_description = _bounded(_pick_prompt.text)
+	_refresh_location_text()
+
+
+func _refresh_location_text() -> void:
+	if _location_label == null:
+		return
+	var text := _t(
+		"base.ui.events.location_picked",
+		"Target: X {x}, Z {z}",
+		{"x": _int(roundi(_target_x)), "z": _int(roundi(_target_z))}
+	)
+	if not _location_custom:
+		text = _t(
+			"base.ui.events.location_city_centre",
+			"Target: City centre · X {x}, Z {z}",
+			{"x": _int(0), "z": _int(0)}
+		)
+	_location_label.text = text
+	_location_label.accessibility_name = _bounded(text)
+	_location_label.accessibility_description = _bounded(text)
 
 
 # --- state and rendering ---------------------------------------------------
@@ -287,9 +401,11 @@ func open(state: Dictionary = {}) -> bool:
 	if not state.is_empty():
 		_state = state.duplicate(true)
 	_open = true
+	_picking_location = false
 	_status_text = ""
 	_status_is_error = false
 	_modal.visible = true
+	_pick_banner.visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	_apply_labels()
@@ -312,7 +428,9 @@ func close() -> bool:
 	if not _open:
 		return false
 	_open = false
+	_picking_location = false
 	_modal.visible = false
+	_pick_banner.visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_release_panel_focus()
 	_announce(_t("base.ui.events.closed", "Events calendar closed."), "close")
@@ -328,10 +446,10 @@ func _render(force: bool) -> void:
 	var signature := _build_signature(model)
 	var rebuild := force or signature != _signature
 	if rebuild:
-		var focused_id := focused_action_id() if _open else ""
+		var focused_id := focused_action_id() if _open and not _picking_location else ""
 		_signature = signature
 		_rebuild_rows_and_actions(model)
-		if _open:
+		if _open and not _picking_location:
 			if focused_id == "" or not focus_action(focused_id):
 				var ring := _focusable_ids()
 				if not ring.is_empty():
@@ -520,6 +638,9 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 	_action_ids.clear()
 	_action_controls.clear()
 
+	_action_ids.append("pick_location")
+	_action_controls["pick_location"] = _pick_button
+
 	var kinds: Dictionary = model.get("kinds", {})
 	for kind in EVENT_KINDS:
 		var button: Button = _schedule_buttons.get(kind, null)
@@ -653,6 +774,29 @@ func _list_count(status: String) -> int:
 func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if _picking_location:
+		match code:
+			KEY_ESCAPE, KEY_B:
+				cancel_location_pick()
+				return true
+			KEY_UP:
+				location_nudge_requested.emit(0, -1)
+				return true
+			KEY_DOWN:
+				location_nudge_requested.emit(0, 1)
+				return true
+			KEY_LEFT:
+				location_nudge_requested.emit(-1, 0)
+				return true
+			KEY_RIGHT:
+				location_nudge_requested.emit(1, 0)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				location_confirm_requested.emit()
+				return true
+			KEY_TAB, KEY_HOME, KEY_END:
+				return true
+		return false
 	match code:
 		KEY_ESCAPE, KEY_B:
 			close()
@@ -684,6 +828,27 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 
 func handle_pad(action: String) -> bool:
 	if not _open:
+		return false
+	if _picking_location:
+		match action:
+			"ui_up":
+				location_nudge_requested.emit(0, -1)
+				return true
+			"ui_down":
+				location_nudge_requested.emit(0, 1)
+				return true
+			"ui_left":
+				location_nudge_requested.emit(-1, 0)
+				return true
+			"ui_right":
+				location_nudge_requested.emit(1, 0)
+				return true
+			"ui_accept":
+				location_confirm_requested.emit()
+				return true
+			"ui_cancel":
+				cancel_location_pick()
+				return true
 		return false
 	match action:
 		"ui_up", "ui_left":
@@ -741,6 +906,8 @@ func _activate_focused() -> bool:
 func _activate_action(id: String) -> bool:
 	if not _open:
 		return false
+	if id == "pick_location":
+		return _begin_location_pick()
 	if id == "close":
 		return close()
 	if id.begins_with("schedule:"):
@@ -750,6 +917,10 @@ func _activate_action(id: String) -> bool:
 		cancel_requested.emit(int(id.substr("cancel:".length())))
 		return true
 	return false
+
+
+func _on_pick_location_pressed() -> void:
+	_activate_action("pick_location")
 
 
 func _on_schedule_pressed(kind: String) -> void:
@@ -762,6 +933,79 @@ func _on_cancel_pressed(id: int) -> void:
 
 func _on_close_pressed() -> void:
 	close()
+
+
+# --- location picking ------------------------------------------------------
+
+func _begin_location_pick() -> bool:
+	if not _open or _picking_location:
+		return false
+	_picking_location = true
+	_modal.visible = false
+	_pick_banner.visible = true
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_release_panel_focus()
+	var text := _t(
+		"base.ui.events.pick_started_announce",
+		"Pick event location. Click the world or press Enter; Esc cancels."
+	)
+	set_status(text, false)
+	announce(text, "location_pick")
+	location_pick_requested.emit()
+	return true
+
+
+## Validate and commit a picked world cell. Invalid or out-of-range coordinates
+## are refused with localized feedback and leave picking armed.
+func pick_location(x: float, z: float) -> bool:
+	if not _open or not _picking_location:
+		return false
+	if not is_finite(x) or not is_finite(z) \
+			or absf(x) > EVENT_CELL_LIMIT_M or absf(z) > EVENT_CELL_LIMIT_M:
+		var error_text := _t(
+			"base.ui.events.location_invalid",
+			"Location unavailable: outside the world bounds."
+		)
+		set_status(error_text, true)
+		announce(error_text, "location_error")
+		return false
+	_target_x = roundf(x)
+	_target_z = roundf(z)
+	_location_custom = true
+	_finish_location_pick()
+	var text := _t(
+		"base.ui.events.location_picked_announce",
+		"Event location set to X {x}, Z {z}.",
+		{"x": _int(roundi(_target_x)), "z": _int(roundi(_target_z))}
+	)
+	set_status(text, false)
+	announce(text, "location_pick")
+	return true
+
+
+func cancel_location_pick() -> bool:
+	if not _picking_location:
+		return false
+	_finish_location_pick()
+	var text := _t(
+		"base.ui.events.location_pick_cancelled_announce",
+		"Location picking cancelled."
+	)
+	set_status(text, false)
+	announce(text, "location_pick_cancel")
+	location_pick_cancelled.emit()
+	return true
+
+
+func _finish_location_pick() -> void:
+	_picking_location = false
+	_modal.visible = _open
+	_pick_banner.visible = false
+	if _open:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+	_refresh_location_text()
+	if _open:
+		focus_action("pick_location")
 
 
 func _release_panel_focus() -> void:
@@ -891,6 +1135,30 @@ func announce_tick(result: Dictionary) -> String:
 
 func is_open() -> bool:
 	return _open
+
+
+func is_picking_location() -> bool:
+	return _picking_location
+
+
+func target_cell() -> Vector2:
+	return Vector2(_target_x, _target_z)
+
+
+func location_is_city_centre() -> bool:
+	return not _location_custom
+
+
+func location_text() -> String:
+	return _location_label.text if _location_label != null else ""
+
+
+func pick_prompt_text() -> String:
+	return _pick_prompt.text if _pick_prompt != null else ""
+
+
+func pick_banner_visible() -> bool:
+	return _pick_banner != null and _pick_banner.visible
 
 
 func title_text() -> String:

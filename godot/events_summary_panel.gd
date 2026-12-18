@@ -5,11 +5,15 @@ extends VBoxContainer
 ## Consumes the existing `events_state()` payload and formats a compact summary
 ## plus up to `MAX_ROWS` focusable read-only rows: active events first sorted
 ## by soonest end day, then the next scheduled events sorted by soonest start
-## day (ties broken by start/end day and id). Countdowns use the same simulated
-## day arithmetic as the events calendar and HUD countdown. No bridge call,
-## store mutation, save field, or checksum change happens here; activating a
-## row emits `event_requested` so the world can open the existing events
-## calendar and, for an upcoming row, focus its matching cancel action.
+## day (ties broken by start/end day and id). Each row also exposes a read-only
+## effect line with day progress/total, recorded attendance (active rows only,
+## `—` preview fallback for upcoming rows), treasury cost, happiness boost, and
+## the active/upcoming day countdown; only state-backed values render, with `—`
+## for absent, non-finite, negative, or wrong-type fields. Countdowns use the
+## same simulated day arithmetic as the events calendar and HUD countdown. No
+## bridge call, store mutation, save field, or checksum change happens here;
+## activating a row emits `event_requested` so the world can open the existing
+## events calendar and, for an upcoming row, focus its matching cancel action.
 ##
 ## Layout is built once in `_init()`. `refresh()` only rewrites text, visibility,
 ## focus neighbors, and accessibility properties, so the dashboard's 0.5 s
@@ -38,6 +42,8 @@ var _title: Label
 var _summary: Label
 var _overflow: Label
 var _rows: Array[Button] = []
+var _slots: Array[VBoxContainer] = []
+var _details: Array[Label] = []
 var _visible_rows: Array[Button] = []
 var _entry_by_button: Dictionary = {}
 var _a11y_names: Dictionary = {}
@@ -47,6 +53,7 @@ var _raw_state: Dictionary = {}
 var _model: Dictionary = {}
 var _signature := ""
 var _has_signature := false
+var _announce_count := 0
 var _last_reveal_instant := true
 var _reveal_tween = null
 
@@ -84,6 +91,14 @@ func _init() -> void:
 	add_child(_overflow)
 
 	for index in MAX_ROWS:
+		var slot := VBoxContainer.new()
+		slot.name = "EventsSummarySlot%d" % index
+		slot.add_theme_constant_override("separation", 0)
+		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.focus_mode = Control.FOCUS_NONE
+		slot.visible = false
+		add_child(slot)
+
 		var button := Button.new()
 		button.name = "EventsSummaryRow%d" % index
 		button.focus_mode = Control.FOCUS_ALL
@@ -101,9 +116,21 @@ func _init() -> void:
 		button.add_theme_stylebox_override("focus", _make_focus_ring())
 		button.set_meta("events_summary_slot", index)
 		button.pressed.connect(_on_row_pressed.bind(index))
-		button.visible = false
-		add_child(button)
+		slot.add_child(button)
+
+		var detail := Label.new()
+		detail.name = "EventsSummaryEffect%d" % index
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		detail.add_theme_font_size_override("font_size", 12)
+		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		detail.focus_mode = Control.FOCUS_NONE
+		detail.visible = false
+		slot.add_child(detail)
+
 		_rows.append(button)
+		_slots.append(slot)
+		_details.append(detail)
 		_a11y_names[index] = ""
 		_a11y_descriptions[index] = ""
 
@@ -228,6 +255,36 @@ func row_status(index: int) -> String:
 		return ""
 	var entry: Dictionary = _entry_by_button.get(_visible_rows[index], {})
 	return str(entry.get("status", ""))
+
+
+func row_detail_text(index: int) -> String:
+	if index < 0 or index >= _visible_rows.size():
+		return ""
+	var entry: Dictionary = _entry_by_button.get(_visible_rows[index], {})
+	return str(entry.get("detail", ""))
+
+
+func row_detail_visible(index: int) -> bool:
+	if index < 0 or index >= _visible_rows.size():
+		return false
+	var slot := int(_visible_rows[index].get_meta("events_summary_slot", -1))
+	if slot < 0 or slot >= _details.size():
+		return false
+	return _details[slot].visible
+
+
+func row_effects(index: int) -> Dictionary:
+	if index < 0 or index >= _visible_rows.size():
+		return {}
+	var entry: Dictionary = _entry_by_button.get(_visible_rows[index], {})
+	var effects = entry.get("effects", {})
+	if effects is Dictionary:
+		return (effects as Dictionary).duplicate(true)
+	return {}
+
+
+func announce_count() -> int:
+	return _announce_count
 
 
 func live_region() -> Label:
@@ -375,7 +432,8 @@ func _unavailable_model() -> Dictionary:
 
 
 func _build_model(state: Dictionary) -> Dictionary:
-	if state.is_empty() or not bool(state.get("ok", false)):
+	if state.is_empty() or not (state.get("ok", false) is bool) \
+			or not bool(state.get("ok", false)):
 		return _unavailable_model()
 	var raw_upcoming = state.get("upcoming", [])
 	var raw_active = state.get("active", [])
@@ -401,7 +459,7 @@ func _build_model(state: Dictionary) -> Dictionary:
 		"status": "ok",
 		"available": true,
 		"empty": all_rows.is_empty(),
-		"day": maxi(0, int(state.get("day", 0))),
+		"day": maxi(0, _int_field(state, "day", 0)),
 		"active_count": active_rows.size(),
 		"upcoming_count": upcoming_rows.size(),
 		"rows": visible,
@@ -411,11 +469,26 @@ func _build_model(state: Dictionary) -> Dictionary:
 
 
 func _valid_row(row: Dictionary) -> bool:
-	var event_id := int(row.get("id", -1))
-	var kind := str(row.get("kind", ""))
-	var start_day := int(row.get("start_day", -1))
-	var end_day := int(row.get("end_day", -1))
-	return event_id >= 0 and not kind.is_empty() and start_day >= 0 and end_day > start_day
+	var raw_kind = row.get("kind", null)
+	if not (raw_kind is String):
+		return false
+	if str(raw_kind).is_empty():
+		return false
+	var id_value = _finite_number(row, "id")
+	var start_value = _finite_number(row, "start_day")
+	var end_value = _finite_number(row, "end_day")
+	if id_value == null or start_value == null or end_value == null:
+		return false
+	var event_id := float(id_value)
+	var start_day := float(start_value)
+	var end_day := float(end_value)
+	if event_id < 0.0 or event_id > 1.0e9 or event_id != floorf(event_id):
+		return false
+	if start_day < 0.0 or start_day > 1.0e9 or start_day != floorf(start_day):
+		return false
+	if end_day <= start_day or end_day > 1.0e9 or end_day != floorf(end_day):
+		return false
+	return true
 
 
 func _active_before(a: Dictionary, b: Dictionary) -> bool:
@@ -455,13 +528,20 @@ func _model_signature(model: Dictionary) -> String:
 	for row in model.get("rows", []):
 		if row is Dictionary:
 			var entry: Dictionary = row
-			parts.append("%d|%s|%s|%d|%d|%s" % [
-				int(entry.get("id", -1)),
+			parts.append("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+				str(entry.get("id", "")),
 				str(entry.get("kind", "")),
 				str(entry.get("status", "")),
-				int(entry.get("start_day", 0)),
-				int(entry.get("end_day", 0)),
+				str(entry.get("start_day", "")),
+				str(entry.get("end_day", "")),
+				str(entry.get("duration_days", "")),
+				str(entry.get("cost", "")),
 				str(entry.get("happiness_per_day", "")),
+				str(entry.get("happiness_total", "")),
+				str(entry.get("attendance_total", "")),
+				str(entry.get("remaining_days", "")),
+				str(entry.get("days_elapsed", "")),
+				str(entry.get("active", "")),
 			])
 	return "\n".join(parts)
 
@@ -559,12 +639,22 @@ func _render() -> void:
 	for index in MAX_ROWS:
 		var button := _rows[index]
 		var slot := int(button.get_meta("events_summary_slot", index))
+		var block := _slots[index]
+		var detail := _details[index]
 		if index < entries.size():
 			var entry: Dictionary = entries[index]
+			block.visible = true
 			button.visible = true
 			button.focus_mode = Control.FOCUS_ALL
 			button.disabled = false
 			button.text = str(entry.get("text", ""))
+			var detail_text := str(entry.get("detail", ""))
+			detail.text = detail_text
+			detail.visible = not detail_text.is_empty()
+			detail.accessibility_name = _clip(detail_text, A11Y_NAME_LIMIT)
+			detail.accessibility_description = _clip(
+				detail_text, A11Y_DESCRIPTION_LIMIT
+			)
 			_visible_rows.append(button)
 			_entry_by_button[button] = entry
 			_a11y_names[slot] = _clip(button.text, A11Y_NAME_LIMIT)
@@ -576,9 +666,14 @@ func _render() -> void:
 		else:
 			if button.has_focus():
 				button.release_focus()
+			block.visible = false
 			button.visible = false
 			button.focus_mode = Control.FOCUS_NONE
 			button.text = ""
+			detail.text = ""
+			detail.visible = false
+			detail.accessibility_name = ""
+			detail.accessibility_description = ""
 			_a11y_names[slot] = ""
 			_a11y_descriptions[slot] = ""
 			button.accessibility_name = ""
@@ -605,10 +700,10 @@ func _format_row(item: Dictionary) -> Dictionary:
 		"base.ui.events.status.%s" % status,
 		status.capitalize()
 	)
-	var start_day := int(item.get("start_day", 0))
-	var end_day := int(item.get("end_day", start_day + 1))
+	var start_day := _int_field(item, "start_day", 0)
+	var end_day := _int_field(item, "end_day", start_day + 1)
 	var day_text := _day_text(start_day, end_day)
-	var current_day := int(_model.get("day", 0))
+	var current_day := _int_field(_model, "day", 0)
 	var countdown := ""
 	if status == "active":
 		var days_left := maxi(1, end_day - current_day)
@@ -645,34 +740,178 @@ func _format_row(item: Dictionary) -> Dictionary:
 			"effect": _effect_text(item),
 		}
 	)
-	var description := _t(
+	var effects := _effect_summary(item, countdown, status, start_day, end_day, current_day)
+	var detail := str(effects.get("text", ""))
+	var hint := _t(
 		"base.ui.events_summary.a11y.row_hint",
 		"Opens the events calendar."
 	)
+	var description := detail + " " + hint if not detail.is_empty() else hint
 	return {
 		"placeholder": false,
 		"event_id": int(item.get("id", -1)),
 		"kind": kind,
 		"status": status,
 		"text": text,
+		"detail": detail,
+		"effects": effects,
 		"description": description,
 	}
 
 
 func _effect_text(item: Dictionary) -> String:
-	if not item.has("happiness_per_day"):
-		return NOT_AVAILABLE
-	var raw = item.get("happiness_per_day", null)
-	if not (raw is int or raw is float):
-		return NOT_AVAILABLE
-	var value := float(raw)
-	if not is_finite(value):
+	var value = _finite_nonneg(item, "happiness_per_day")
+	if value == null:
 		return NOT_AVAILABLE
 	return _t(
 		"base.ui.events_summary.effect",
 		"+{happiness} happiness/day",
-		{"happiness": _fmt_float(value, 2)}
+		{"happiness": _fmt_float(float(value), 2)}
 	)
+
+
+func _effect_summary(
+	item: Dictionary,
+	countdown: String,
+	status: String,
+	start_day: int,
+	end_day: int,
+	current_day: int
+) -> Dictionary:
+	var days := _days_effect(item, status, start_day, end_day, current_day)
+	var total_days := int(days.get("total_days", 1))
+	var attendance_raw = _finite_nonneg(item, "attendance_total")
+	var attendance_available := status == "active" and attendance_raw != null
+	var attendance := NOT_AVAILABLE
+	if attendance_available:
+		attendance = _fmt_int(int(round(float(attendance_raw))))
+	var cost_raw = _finite_nonneg(item, "cost")
+	var cost_available := cost_raw != null
+	var cost := _format_cost(float(cost_raw)) if cost_available else NOT_AVAILABLE
+	var happiness_raw = _finite_nonneg(item, "happiness_per_day")
+	var happiness_available := happiness_raw != null
+	var happiness := NOT_AVAILABLE
+	if happiness_available:
+		happiness = _t(
+			"base.ui.events_summary.effects.happiness_value",
+			"+{happiness}/day",
+			{"happiness": _fmt_float(float(happiness_raw), 2)}
+		)
+	var happiness_total_raw = _finite_nonneg(item, "happiness_total")
+	if happiness_total_raw == null and happiness_available:
+		happiness_total_raw = float(happiness_raw) * float(total_days)
+	var detail := _t(
+		"base.ui.events_summary.effects",
+		"{days} · Attendance: {attendance} · Cost: {cost} · Happiness: {happiness} · {countdown}",
+		{
+			"days": str(days.get("text", "")),
+			"attendance": attendance,
+			"cost": cost,
+			"happiness": happiness,
+			"countdown": countdown,
+		}
+	)
+	return {
+		"text": detail,
+		"days": str(days.get("text", "")),
+		"total_days": total_days,
+		"current_day": int(days.get("current_day", 0)),
+		"remaining_days": int(days.get("remaining_days", 0)),
+		"attendance": attendance,
+		"attendance_available": attendance_available,
+		"attendance_recorded": (
+			int(round(float(attendance_raw))) if attendance_available else -1
+		),
+		"cost": cost,
+		"cost_available": cost_available,
+		"cost_amount": float(cost_raw) if cost_available else -1.0,
+		"happiness": happiness,
+		"happiness_available": happiness_available,
+		"happiness_per_day": float(happiness_raw) if happiness_available else -1.0,
+		"happiness_total": (
+			float(happiness_total_raw) if happiness_total_raw != null else -1.0
+		),
+		"countdown": countdown,
+	}
+
+
+func _days_effect(
+	item: Dictionary,
+	status: String,
+	start_day: int,
+	end_day: int,
+	current_day: int
+) -> Dictionary:
+	var total_days := maxi(1, end_day - start_day)
+	var duration_raw = _finite_number(item, "duration_days")
+	if duration_raw != null:
+		var duration := int(round(float(duration_raw)))
+		if duration > 0:
+			total_days = duration
+	if status == "active":
+		var day_number := 0
+		var elapsed_raw = _finite_number(item, "days_elapsed")
+		if elapsed_raw != null and float(elapsed_raw) >= 0.0:
+			day_number = int(floor(float(elapsed_raw))) + 1
+		else:
+			day_number = current_day - start_day + 1
+		day_number = clampi(day_number, 1, total_days)
+		var remaining := maxi(1, end_day - current_day)
+		return {
+			"text": _t(
+				"base.ui.events_summary.effects.days_active",
+				"Day {current}/{total}",
+				{
+					"current": _fmt_int(day_number),
+					"total": _fmt_int(total_days),
+				}
+			),
+			"total_days": total_days,
+			"current_day": day_number,
+			"remaining_days": remaining,
+		}
+	return {
+		"text": _t(
+			"base.ui.events_summary.effects.days_upcoming",
+			"total {total} days",
+			{"total": _fmt_int(total_days)}
+		),
+		"total_days": total_days,
+		"current_day": 0,
+		"remaining_days": total_days,
+	}
+
+
+func _format_cost(value: float) -> String:
+	if is_equal_approx(value, roundf(value)):
+		return _fmt_int(roundi(value))
+	return _fmt_float(value, 2)
+
+
+func _finite_nonneg(item: Dictionary, key: String):
+	var value = _finite_number(item, key)
+	if value == null or float(value) < 0.0:
+		return null
+	return value
+
+
+func _finite_number(item: Dictionary, key: String):
+	if not item.has(key):
+		return null
+	var raw = item.get(key, null)
+	if not (raw is int or raw is float):
+		return null
+	var value := float(raw)
+	if not is_finite(value):
+		return null
+	return value
+
+
+func _int_field(item: Dictionary, key: String, fallback: int) -> int:
+	var value = _finite_number(item, key)
+	if value == null:
+		return fallback
+	return int(round(clampf(float(value), -2.0e9, 2.0e9)))
 
 
 func _day_text(start_day: int, end_day: int) -> String:
@@ -727,6 +966,7 @@ func _announce_summary() -> void:
 func _announce(message: String) -> void:
 	if _live == null:
 		return
+	_announce_count += 1
 	var bounded := _clip(message, A11Y_NAME_LIMIT)
 	_live.text = bounded
 	_live.accessibility_name = bounded

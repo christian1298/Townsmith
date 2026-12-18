@@ -15,8 +15,17 @@ extends VBoxContainer
 ## executes the target as camera/panel/overlay view state; photo mode blocks
 ## execution there. Layout is built once with MAX_ADVISOR_MESSAGES fixed rows
 ## so the dashboard's 0.5 s cadence allocates no nodes.
+##
+## X or pad Y dismisses the focused warning for this session/city only. The
+## suppression key is the stable advisor code + severity + resolved target
+## identity (`kind` plus placement id / budget row / overlay / panel), never
+## display text or a localized row index. The key is removed as soon as the
+## current report no longer contains it, so a cleared warning can re-trigger
+## and appear again. No suppression is persisted, and New City/load calls
+## `reset_dismissals()`.
 
 signal action_requested(target: Dictionary)
+signal dismissed(key: String, index: int, remaining: int)
 
 const MAX_ADVISOR_MESSAGES := 12
 const A11Y_NAME_LIMIT := 80
@@ -49,6 +58,11 @@ var _visible_count := 0
 var _live: Label
 var _refresh_serial := 0
 var _scan_cache: Dictionary = {}
+var _dismissed_keys: Dictionary = {}
+var _last_messages: Array = []
+var _last_context: Dictionary = {}
+var _hidden_count := 0
+var _last_dismissal: Dictionary = {}
 
 
 func _init() -> void:
@@ -126,13 +140,13 @@ func _refresh_labels() -> void:
 	_title.accessibility_description = _clip(
 		_t(
 			"base.ui.advisor.a11y.description",
-			"Context actions for current advice. Arrows move, Enter activates, Esc closes."
+			"Context actions for current advice. Arrows move, Enter activates, X dismisses, Esc closes."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	var hint: String = _t(
 		"base.ui.advisor.hint",
-		"Up/Down move · Enter/A activates · Esc/B closes"
+		"Up/Down move · Enter/A activates · X/Y dismisses · Esc/B closes"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _clip(hint, A11Y_NAME_LIMIT)
@@ -148,22 +162,14 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	_refresh_labels()
 	_refresh_serial += 1
 	_scan_cache = {"serial": _refresh_serial, "ready": false}
+	_last_messages = messages.duplicate()
+	_last_context = context
 	var count := mini(messages.size(), MAX_ADVISOR_MESSAGES)
-	_visible_count = 0
-	for index in MAX_ADVISOR_MESSAGES:
-		var button: Button = _rows[index]
-		if index >= count:
-			button.visible = false
-			button.text = ""
-			button.accessibility_name = ""
-			button.accessibility_description = ""
-			_infos[index] = {}
-			continue
+	var candidates: Array = []
+	var active_keys: Dictionary = {}
+	for index in count:
 		var raw = messages[index]
 		if not (raw is Dictionary):
-			button.visible = false
-			button.text = ""
-			_infos[index] = {}
 			continue
 		var message: Dictionary = raw
 		var code := str(message.get("code", ""))
@@ -177,10 +183,44 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		var detail: String = str(_i18n.advisor_detail(code, str(message.get("detail", "")), params)) \
 			if _i18n != null else str(message.get("detail", ""))
 		var resolved := _resolve_target(code, context)
+		var key := _warning_key(code, severity, resolved)
+		active_keys[key] = true
+		candidates.append({
+			"code": code,
+			"severity": severity,
+			"title": title,
+			"detail": detail,
+			"resolved": resolved,
+			"key": key,
+		})
+	# Re-arm any warning that is no longer present in the current report.
+	for stale_key in _dismissed_keys.keys():
+		if not active_keys.has(stale_key):
+			_dismissed_keys.erase(stale_key)
+	_hidden_count = 0
+	_visible_count = 0
+	var dismiss_label: String = _t("base.ui.advisor.dismiss", "X dismiss")
+	var dismiss_a11y: String = _t(
+		"base.ui.advisor.a11y.dismiss",
+		"Press X or pad Y to dismiss this warning."
+	)
+	for candidate in candidates:
+		if _dismissed_keys.has(str(candidate.get("key", ""))):
+			_hidden_count += 1
+			continue
+		if _visible_count >= MAX_ADVISOR_MESSAGES:
+			break
+		var index := _visible_count
+		var button: Button = _rows[index]
+		var code := str(candidate.get("code", ""))
+		var severity := str(candidate.get("severity", "info"))
+		var title := str(candidate.get("title", ""))
+		var detail := str(candidate.get("detail", ""))
+		var resolved: Dictionary = candidate.get("resolved", {})
 		var action_label: String = NOT_AVAILABLE
 		if bool(resolved.get("enabled", false)):
 			action_label = _t(str(resolved.get("action_key", "")), str(resolved.get("action_fallback", "")))
-		var row_text: String = "%s · %s" % [title, action_label]
+		var row_text: String = "%s · %s · %s" % [title, action_label, dismiss_label]
 		button.visible = true
 		button.text = row_text
 		button.add_theme_color_override(
@@ -198,15 +238,16 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 			}),
 			A11Y_NAME_LIMIT
 		)
+		var action_desc: String = action_label if bool(resolved.get("enabled", false)) else NOT_AVAILABLE
 		var a11y_desc: String = _clip(
-			"%s %s" % [detail, action_label] if bool(resolved.get("enabled", false))
-			else "%s %s" % [detail, NOT_AVAILABLE],
+			"%s %s %s" % [detail, action_desc, dismiss_a11y],
 			A11Y_DESCRIPTION_LIMIT
 		)
 		button.accessibility_name = a11y_name
 		button.accessibility_description = a11y_desc
 		_infos[index] = {
 			"index": index,
+			"key": str(candidate.get("key", "")),
 			"code": code,
 			"severity": severity,
 			"title": title,
@@ -216,13 +257,22 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 			"action_label": action_label,
 			"disabled_reason": NOT_AVAILABLE if not bool(resolved.get("enabled", false)) else "",
 			"target": resolved.get("target", {}),
+			"dismissible": true,
+			"dismiss_label": dismiss_label,
+			"dismiss_a11y": dismiss_a11y,
 			"a11y_name": a11y_name,
 			"a11y_description": a11y_desc,
 		}
 		_visible_count += 1
+	for index in range(_visible_count, MAX_ADVISOR_MESSAGES):
+		var button: Button = _rows[index]
+		button.visible = false
+		button.text = ""
+		button.accessibility_name = ""
+		button.accessibility_description = ""
+		_infos[index] = {}
 	_refresh_live_region()
 	return state()
-
 
 func state() -> Dictionary:
 	var rows: Array = []
@@ -231,6 +281,10 @@ func state() -> Dictionary:
 	return {
 		"count": _visible_count,
 		"rows": rows,
+		"hidden_count": _hidden_count,
+		"dismissed_count": _dismissed_keys.size(),
+		"dismissed_keys": dismissed_keys(),
+		"last_dismissal": _last_dismissal.duplicate(true),
 	}
 
 
@@ -292,6 +346,46 @@ func row_a11y_name(index: int) -> String:
 
 func row_a11y_description(index: int) -> String:
 	return str(row_info(index).get("a11y_description", ""))
+
+
+func row_warning_key(index: int) -> String:
+	return str(row_info(index).get("key", ""))
+
+
+func row_dismissible(index: int) -> bool:
+	return bool(row_info(index).get("dismissible", false))
+
+
+func dismiss_hint() -> String:
+	return _t("base.ui.advisor.dismiss", "X dismiss")
+
+
+func dismissed_count() -> int:
+	return _dismissed_keys.size()
+
+
+func hidden_count() -> int:
+	return _hidden_count
+
+
+func dismissed_keys() -> Array[String]:
+	var keys: Array[String] = []
+	for key in _dismissed_keys.keys():
+		keys.append(str(key))
+	keys.sort()
+	return keys
+
+
+func is_dismissed_key(key: String) -> bool:
+	return _dismissed_keys.has(key)
+
+
+func last_dismissal() -> Dictionary:
+	return _last_dismissal.duplicate(true)
+
+
+func live_text() -> String:
+	return _live.text if _live != null else ""
 
 
 func focus_first() -> bool:
@@ -387,6 +481,105 @@ func _activate_row(index: int) -> bool:
 		return false
 	action_requested.emit(target.duplicate(true))
 	return true
+
+
+## Suppress the focused warning for this session/city. Returns true only when
+## a visible row was removed; the row list is rebuilt from the cached report so
+## focus can land on the replacement row immediately.
+func dismiss_focused() -> bool:
+	if not has_row_focus():
+		return false
+	var index := focused_index()
+	if index < 0:
+		return false
+	return dismiss_index(index)
+
+
+func dismiss_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	var info: Dictionary = _infos[index]
+	var key := str(info.get("key", ""))
+	if key.is_empty():
+		return false
+	var title := str(info.get("title", ""))
+	var code := str(info.get("code", ""))
+	var had_focus := _rows[index].has_focus()
+	_dismissed_keys[key] = true
+	_last_dismissal = {
+		"ok": true,
+		"key": key,
+		"code": code,
+		"title": title,
+		"index": index,
+	}
+	refresh(_last_messages, _last_context)
+	_last_dismissal["remaining"] = _visible_count
+	_last_dismissal["hidden_count"] = _hidden_count
+	if had_focus:
+		if _visible_count > 0:
+			var next_index := mini(index, _visible_count - 1)
+			_rows[next_index].grab_focus()
+		else:
+			_release_focus()
+	_announce_dismissal(title)
+	dismissed.emit(key, index, _visible_count)
+	return true
+
+
+func handle_dismiss() -> bool:
+	return dismiss_focused()
+
+
+## Drop every session suppression and re-show rows from the last report.
+## Called on New City/load; no save, profile, or bridge state is touched.
+func reset_dismissals() -> void:
+	_dismissed_keys.clear()
+	_last_dismissal = {}
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_refresh_live_region()
+		return
+	var had_focus := has_row_focus()
+	var focus_index := focused_index()
+	refresh(_last_messages, _last_context)
+	if had_focus and _visible_count > 0:
+		_rows[clampi(focus_index, 0, _visible_count - 1)].grab_focus()
+
+
+func _release_focus() -> void:
+	for row in _rows:
+		if row.has_focus():
+			row.release_focus()
+
+
+func _announce_dismissal(title: String) -> void:
+	if _live == null:
+		return
+	var text := ""
+	if _visible_count > 0:
+		var first: Dictionary = _infos[0]
+		text = _t(
+			"base.ui.advisor.dismissed",
+			"Dismissed {title}. {count} active advice · {first}",
+			{
+				"title": title,
+				"count": _i18n.format_int(_visible_count) if _i18n != null else str(_visible_count),
+				"first": str(first.get("title", "")),
+			}
+		)
+	else:
+		text = _t(
+			"base.ui.advisor.dismissed_empty",
+			"Dismissed {title}. No active advice.",
+			{"title": title}
+		)
+	_live.text = _clip(text, A11Y_LIVE_LIMIT)
+	_live.accessibility_name = _clip(
+		_t("base.ui.advisor.a11y.title", "Advisor actions"),
+		A11Y_NAME_LIMIT
+	)
+	_live.accessibility_description = _live.text
 
 
 func _on_row_pressed(index: int) -> void:
@@ -505,6 +698,27 @@ func _clip(text: String, limit: int) -> String:
 
 
 # --- deterministic mapping and target resolution ---------------------------
+
+## Stable session suppression key: advisor code + severity + resolved target
+## identity. Never uses localized text or row position.
+func _warning_key(code: String, severity: String, resolved: Dictionary) -> String:
+	var target = resolved.get("target", {})
+	var token := "none"
+	if target is Dictionary and not (target as Dictionary).is_empty():
+		var target_dict: Dictionary = target
+		match str(target_dict.get("kind", "")):
+			"focus_placement":
+				token = "focus_placement:%d" % int(target_dict.get("placement_id", -1))
+			"budget_row":
+				token = "budget_row:%s" % str(target_dict.get("row", ""))
+			"overlay":
+				token = "overlay:%s" % str(target_dict.get("overlay", ""))
+			"panel":
+				token = "panel:%s" % str(target_dict.get("panel", ""))
+			_:
+				token = str(target_dict.get("kind", "target"))
+	return "%s|%s|%s" % [code, severity, token]
+
 
 func _resolve_target(code: String, context: Dictionary) -> Dictionary:
 	match code:

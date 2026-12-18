@@ -10,6 +10,9 @@ extends VBoxContainer
 ## overflow label and phase counts, and never writes a store, save, or
 ## checksum. Names use the localized starter display table; missing fields
 ## render `—` with a localized reason on the screen-reader description.
+## Progress carries a compact localized ETA when the bridge `eta_s` is present
+## and the site is staffed and unstalled; otherwise the ETA cell reads `—`
+## with its reason (stalled sites never advertise an active ETA).
 ##
 ## Layout is built once in `_init()`; `refresh()` only rewrites text,
 ## visibility, and accessibility properties, so the dashboard's 0.5 s cadence
@@ -734,11 +737,17 @@ func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
 			"Phase unavailable."
 		))
 
-	var progress_text := _progress_text(site)
+	var eta_text := _eta_text(entry, site)
+	var progress_text := _progress_text(site, eta_text)
 	if progress_text == DASH:
 		missing.append(_t(
 			"base.ui.construction_queue.missing.progress",
 			"Progress unavailable."
+		))
+	elif eta_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.eta",
+			"ETA unavailable."
 		))
 
 	var trade := str(site.get("trade", "")).strip_edges()
@@ -811,6 +820,7 @@ func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
 		"name": name_text,
 		"phase": phase_text,
 		"progress": progress_text,
+		"eta": eta_text,
 		"crew": crew_text,
 		"materials": materials_text,
 		"status": status_text,
@@ -823,22 +833,81 @@ func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
 	}
 
 
-func _progress_text(site: Dictionary) -> String:
+func _eta_text(entry: Dictionary, site: Dictionary) -> String:
+	# Stalled sites (or a payload that still carries an eta_s beside a stall)
+	# never advertise an active ETA, and neither does a site without its full
+	# crew assigned or without a finite non-negative bridge estimate.
+	if bool(entry.get("stalled", false)) \
+			or not str(entry.get("raw_reason", "")).strip_edges().is_empty():
+		return DASH
+	if bool(site.get("payment_stalled", false)) \
+			or not str(site.get("stall_reason", "")).strip_edges().is_empty():
+		return DASH
+	var assigned = _number_or_null(site.get("crew_assigned", null))
+	var required = _number_or_null(site.get("crew_required", null))
+	if assigned == null or required == null:
+		return DASH
+	if float(required) <= 0.0 or float(assigned) < float(required):
+		return DASH
+	var eta = _number_or_null(site.get("eta_s", null))
+	if eta == null or float(eta) < 0.0:
+		return DASH
+	return format_eta_duration(float(eta))
+
+
+## Compact localized duration used by the ETA cell (`12 s`, `1m 5s`,
+## `1h 2m`, `1d 1h`); invalid values render `—`.
+func format_eta_duration(seconds: float) -> String:
+	if not is_finite(seconds) or seconds < 0.0 or seconds > 9.0e18:
+		return DASH
+	var total := ceili(seconds)
+	if total < 60:
+		return _t(
+			"base.ui.construction_queue.duration.seconds",
+			"{seconds} s",
+			{"seconds": _fmt_int(total)}
+		)
+	if total < 3600:
+		return _t(
+			"base.ui.construction_queue.duration.minutes_seconds",
+			"{minutes}m {seconds}s",
+			{
+				"minutes": _fmt_int(total / 60),
+				"seconds": _fmt_int(total % 60),
+			}
+		)
+	if total < 86400:
+		return _t(
+			"base.ui.construction_queue.duration.hours_minutes",
+			"{hours}h {minutes}m",
+			{
+				"hours": _fmt_int(total / 3600),
+				"minutes": _fmt_int((total % 3600) / 60),
+			}
+		)
+	return _t(
+		"base.ui.construction_queue.duration.days_hours",
+		"{days}d {hours}h",
+		{
+			"days": _fmt_int(total / 86400),
+			"hours": _fmt_int((total % 86400) / 3600),
+		}
+	)
+
+
+func _progress_text(site: Dictionary, eta_text: String) -> String:
 	var overall = _number_or_null(site.get("progress", null))
 	if overall == null:
 		return DASH
 	var percent := _fmt_float(roundi(clampf(float(overall), 0.0, 1.0) * 100.0), 0) + "%"
-	var eta = _number_or_null(site.get("eta_s", null))
-	if eta != null and float(eta) >= 0.0:
-		return _t(
-			"base.ui.construction_queue.progress_eta",
-			"{progress} · ETA {eta} s",
-			{
-				"progress": percent,
-				"eta": _fmt_float(float(eta), 0),
-			}
-		)
-	return percent
+	return _t(
+		"base.ui.construction_queue.progress_eta",
+		"{progress} · ETA {eta}",
+		{
+			"progress": percent,
+			"eta": eta_text,
+		}
+	)
 
 
 func _materials_text(site: Dictionary) -> String:

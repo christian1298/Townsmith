@@ -448,6 +448,13 @@ func _make_focus_ring() -> StyleBoxFlat:
 
 
 func _parse_counts(source) -> Dictionary:
+	return parse_zone_counts(source)
+
+
+## Shared read-only count parser for the dashboard and standalone district
+## overview. Non-negative integer counts only; `total` is recomputed from the
+## four kinds so a malformed payload can never make percentages disagree.
+static func parse_zone_counts(source) -> Dictionary:
 	var counts: Dictionary = {}
 	var total := 0
 	for key in ZONE_ORDER:
@@ -458,6 +465,46 @@ func _parse_counts(source) -> Dictionary:
 		total += value
 	counts["total"] = total
 	return counts
+
+
+## Deterministic integer percentages for the four kinds.
+##
+## Uses largest remainder (Hamilton) in stable `ZONE_ORDER`: each kind gets
+## floor(count * 100 / total), then the leftover points go to the largest
+## remainders, ties broken by `ZONE_ORDER`. For any positive total the four
+## values sum to exactly 100; for total <= 0 every value is 0 (callers render
+## a dash/empty state instead of a fabricated percentage).
+static func largest_remainder_percentages(counts: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	var total := 0
+	for key in ZONE_ORDER:
+		var count := maxi(_int_or_zero(counts.get(key, 0)), 0)
+		result[key] = 0
+		total += count
+	if total <= 0:
+		return result
+	var remainders: Dictionary = {}
+	var assigned := 0
+	for key in ZONE_ORDER:
+		var scaled := maxi(_int_or_zero(counts.get(key, 0)), 0) * 100
+		var base := scaled / total
+		result[key] = base
+		assigned += base
+		remainders[key] = scaled % total
+	var remaining := 100 - assigned
+	while remaining > 0:
+		var best := ""
+		for key in ZONE_ORDER:
+			if int(remainders[key]) <= 0:
+				continue
+			if best.is_empty() or int(remainders[key]) > int(remainders[best]):
+				best = key
+		if best.is_empty():
+			break
+		result[best] = int(result[best]) + 1
+		remainders[best] = 0
+		remaining -= 1
+	return result
 
 
 func _mix_from_counts(counts: Dictionary, source) -> Dictionary:
@@ -489,7 +536,7 @@ func _mix_from_counts(counts: Dictionary, source) -> Dictionary:
 	}
 
 
-func _int_or_zero(value) -> int:
+static func _int_or_zero(value) -> int:
 	if value is int:
 		return value
 	if value is float and is_finite(value):

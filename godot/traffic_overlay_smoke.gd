@@ -222,6 +222,7 @@ func _run() -> void:
 
 	# 5. Switching metrics and hiding/reopening keeps the same selected metric.
 	_check(_world._cycle_heatmap_metric() == "road_access", "cycle_road_access")
+	_check(_world._cycle_heatmap_metric() == "land_value", "cycle_land_value")
 	_check(_world._cycle_heatmap_metric() == "population", "cycle_wraps_population")
 	_check(_world._cycle_heatmap_metric() == "jobs", "cycle_restarts")
 	_check(_world._cycle_heatmap_metric() == "happiness", "cycle_to_happiness")
@@ -237,6 +238,8 @@ func _run() -> void:
 	# 6. Pad: a standalone LB tap toggles the overlay, RB cycles the metric.
 	_check(_world._heatmap_pad_tap(_world.HEATMAP_PAD_CYCLE), "pad_cycle")
 	_check(_metric() == "road_access", "pad_cycle_road_access")
+	_check(_world._heatmap_pad_tap(_world.HEATMAP_PAD_CYCLE), "pad_cycle_land_value")
+	_check(_metric() == "land_value", "pad_cycle_land_value_metric")
 	_check(_world._heatmap_pad_tap(_world.HEATMAP_PAD_CYCLE), "pad_cycle_weight")
 	_check(_metric() == "population", "pad_cycle_population")
 	for _index in range(3):

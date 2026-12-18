@@ -21,6 +21,11 @@ extends RefCounted
 ## `group_size`; docs/16 §11f) when one is active. See `format_int`,
 ## `format_float`, and `number_format`.
 ##
+## Dates and clocks are formatted here too, with the validated `formats`
+## patterns (`date`, `time`, `datetime`; docs/16 §11g) from the active pack or
+## the EN/DE defaults. See `format_date`, `format_time`, `format_datetime`,
+## and `formats`.
+##
 ## See `docs/67 - Named Citizens.md` and `docs/69 - Localization Audit.md`.
 
 const DEFAULT_LOCALE := "en"
@@ -170,11 +175,13 @@ const TABLES := {
 		"base.ui.debt.confirm": "Repay loan {index} for {amount}?",
 		"base.ui.debt.confirm_treasury": "Treasury {before} → {after}",
 		"base.ui.debt.confirm_principal": "Remaining principal {before} → {after}",
+		"base.ui.debt.amount_label": "Repay amount",
 		"base.ui.debt.confirm_button": "Confirm repayment",
 		"base.ui.debt.cancel_button": "Cancel",
 		"base.ui.debt.reason.insufficient_funds": "Not enough funds.",
 		"base.ui.debt.reason.no_active_loan": "Loan is no longer active.",
 		"base.ui.debt.reason.invalid_amount": "Invalid repayment amount.",
+		"base.ui.debt.reason.exceeds_balance": "Amount exceeds remaining principal.",
 		"base.ui.debt.reason.bankrupt": "Bankrupt city cannot repay.",
 		"base.ui.debt.reason.unknown": "Repayment unavailable.",
 		"base.ui.debt.done": "Repaid loan {index}: {amount} · Treasury {balance}",
@@ -185,6 +192,12 @@ const TABLES := {
 		"base.ui.debt.a11y.repay_desc": "Charges the treasury and lowers remaining principal.",
 		"base.ui.debt.a11y.confirm": "Confirm early repayment of loan {index} for {amount}",
 		"base.ui.debt.a11y.confirm_desc": "Charges the treasury once and removes the loan when paid off.",
+		"base.ui.debt.a11y.amount": "Amount for loan {index}",
+		"base.ui.debt.a11y.amount_desc": "Up to {amount}; step buttons adjust by {step}.",
+		"base.ui.debt.a11y.amount_dec": "Decrease amount",
+		"base.ui.debt.a11y.amount_dec_desc": "Lowers the repayment amount by {step}.",
+		"base.ui.debt.a11y.amount_inc": "Increase amount",
+		"base.ui.debt.a11y.amount_inc_desc": "Raises the repayment amount by {step}.",
 		"base.ui.debt.a11y.cancel": "Cancel repayment and return focus.",
 		"base.ui.debt.a11y.cancel_desc": "Leaves the treasury and loans unchanged.",
 		"base.ui.building_detail.upgrade.title": "Upgrade",
@@ -684,11 +697,14 @@ const TABLES := {
 		"base.ui.pause.autosave": "Autosave",
 		"base.ui.pause.mute": "Mute",
 		"base.ui.pause.sound_cues": "Sound cues",
+		"base.ui.pause.sound_cue_volume": "Sound cue volume",
 		"base.ui.pause.a11y.volume": "Master volume, {volume} percent",
 		"base.ui.pause.a11y.autosave": "Autosave cadence: {value}",
 		"base.ui.pause.a11y.mute": "Mute all game audio ({state})",
 		"base.ui.pause.a11y.sound_cues": "Short synthesized UI and city sound cues ({state})",
 		"base.ui.pause.a11y.sound_cues_label": "Sound cues label",
+		"base.ui.pause.a11y.sound_cue_volume": "Sound cue playback volume, {volume} percent",
+		"base.ui.pause.a11y.sound_cue_volume_label": "Sound cue volume label",
 		"base.ui.pause.a11y.edge_scroll": "Edge scroll: {state}",
 		"base.ui.pause.a11y.zoom_cursor": "Zoom to cursor: {state}",
 		"base.ui.pause.a11y.on": "on",
@@ -764,6 +780,18 @@ const TABLES := {
 		"base.ui.notifications.close": "Close",
 		"base.ui.notifications.cleared": "Notifications cleared.",
 		"base.ui.notifications.empty": "No notifications yet.",
+		"base.ui.notifications.empty_filter": "No notifications match these filters.",
+		"base.ui.notifications.filter.all": "All",
+		"base.ui.notifications.filter.category": "Category: {value}",
+		"base.ui.notifications.filter.severity": "Severity: {value}",
+		"base.ui.notifications.filter.category.value.construction": "Construction",
+		"base.ui.notifications.filter.category.value.economy": "Economy",
+		"base.ui.notifications.filter.category.value.citizens": "Citizens",
+		"base.ui.notifications.filter.category.value.multiplayer": "Multiplayer",
+		"base.ui.notifications.filter.category.value.system": "System",
+		"base.ui.notifications.filter.category.a11y": "Category filter: {value}. Activate or Left/Right to cycle.",
+		"base.ui.notifications.filter.severity.a11y": "Severity filter: {value}. Activate or Left/Right to cycle.",
+		"base.ui.notifications.filter.result": "Category: {category} · Severity: {severity} · {count} shown",
 		"base.ui.notifications.row": "{severity} · {message} · {age}",
 		"base.ui.notifications.row_count": "{severity} · {message} · {age} ×{count}",
 		"base.ui.notifications.a11y.row": "{severity}, {message}, {time}",
@@ -818,6 +846,19 @@ const TABLES := {
 		"base.ui.heatmap.road_access_hint": "First issue: #{id} {kind} at ({x}, {z})",
 		"base.ui.heatmap.road_access_empty": "Road access: — (no buildings placed)",
 		"base.ui.heatmap.road_access_no_roads": "No roads yet — every building has no road",
+		"base.ui.heatmap.metric.land_value": "Land value",
+		"base.ui.heatmap.status_land_value": "Land value: {state} · {buildings} buildings · range {range}",
+		"base.ui.heatmap.land_value_legend": "Scale 0–3 · Low <{lo} · Fair {lo}–{hi} · High ≥{hi}",
+		"base.ui.heatmap.land_value_counts": "Low {low} · Fair {fair} · High {high} · total {total}",
+		"base.ui.heatmap.land_value_range": "Range {min}–{max} · {clamped} out-of-range clamped",
+		"base.ui.heatmap.land_value_no_values": "No land values yet — open Ctrl+V to assess",
+		"base.ui.heatmap.land_value_skipped": "{missing} missing · {unpaired} unpaired · {truncated} truncated",
+		"base.ui.heatmap.button": "Heatmap",
+		"base.ui.heatmap.button_active": "Heatmap ON",
+		"base.ui.heatmap.button_a11y": "Heatmap overlay",
+		"base.ui.heatmap.button_desc": "Toggle the F7 heatmap. Read-only; Esc or B closes.",
+		"base.ui.heatmap.metric_button_a11y": "Heatmap metric: {metric}",
+		"base.ui.heatmap.metric_button_desc": "Cycle the F7 heatmap metric. Shift+F7 or pad RB.",
 
 		# Corner minimap (M).
 		"base.ui.minimap.title": "Minimap · M",
@@ -865,6 +906,21 @@ const TABLES := {
 		"base.ui.district.members.permission.manage": "manage",
 		"base.ui.district.members.permission.tax": "tax",
 		"base.ui.district.members.permission.members": "members",
+		# Per-district (256 m circle) painted-zone readout.
+		"base.ui.district.zone_mix.title": "Zone mix (256 m)",
+		"base.ui.district.zone_mix.row": "{name}: {count} cells · {percent}%",
+		"base.ui.district.zone_mix.row_unavailable": "{name}: {value}",
+		"base.ui.district.zone_mix.total": "Total zoned cells: {count}",
+		"base.ui.district.zone_mix.total_unavailable": "Total zoned cells: {value}",
+		"base.ui.district.zone_mix.empty": "No zoned cells in this district",
+		"base.ui.district.zone_mix.unavailable": "Zone mix unavailable",
+		"base.ui.district.zone_mix.a11y.title": "District zone mix",
+		"base.ui.district.zone_mix.a11y.row": "{name}: {count} cells, {percent} percent",
+		"base.ui.district.zone_mix.a11y.row_unavailable": "{name}: not available",
+		"base.ui.district.zone_mix.a11y.total": "Total zoned cells: {count}",
+		"base.ui.district.zone_mix.a11y.total_unavailable": "Total zoned cells: not available",
+		"base.ui.district.zone_mix.a11y.empty": "No zoned cells in this district",
+		"base.ui.district.zone_mix.a11y.unavailable": "Zone mix unavailable",
 		# Read-only settlement screen (docs/85 §7). Names, ids, and codes stay
 		# verbatim; roles and permission tokens use localized display names.
 		"base.ui.settlement_screen.title": "Settlements",
@@ -889,6 +945,32 @@ const TABLES := {
 		"base.ui.settlement_screen.detail_members": "Members ({count})",
 		"base.ui.settlement_screen.detail_no_members": "No members.",
 		"base.ui.settlement_screen.detail_empty": "Select a settlement to inspect it.",
+		"base.ui.settlement_screen.crime.detail.police": "Police coverage: {value}",
+		"base.ui.settlement_screen.crime.detail.crime": "Crime & safety: {value}",
+		"base.ui.settlement_screen.crime.police.covered": "{percent}% · {sites} sites · {covered}/{consumers} buildings · {served}/{population} served",
+		"base.ui.settlement_screen.crime.police.zero_population": "0% · No residents or workers",
+		"base.ui.settlement_screen.crime.police.no_coverage": "0% · No police coverage yet",
+		"base.ui.settlement_screen.crime.police.services_closed": "— · No service data yet",
+		"base.ui.settlement_screen.crime.police.missing_row": "— · No breakdown row",
+		"base.ui.settlement_screen.crime.police.unavailable": "— · {reason}",
+		"base.ui.settlement_screen.crime.crime.tracked": "{crime} crime · {safety} safety · {tax} tax · {incidents} incidents",
+		"base.ui.settlement_screen.crime.crime.zero_population": "— · No residents or workers",
+		"base.ui.settlement_screen.crime.crime.no_police_coverage": "— · No police coverage yet",
+		"base.ui.settlement_screen.crime.crime.services_closed": "— · No service data yet",
+		"base.ui.settlement_screen.crime.crime.crime_closed": "— · Crime data not started",
+		"base.ui.settlement_screen.crime.crime.crime_pending": "— · Crime data not updated yet",
+		"base.ui.settlement_screen.crime.crime.missing_row": "— · No breakdown row",
+		"base.ui.settlement_screen.crime.crime.unavailable": "— · {reason}",
+		"base.ui.settlement_screen.crime.reason.connected_unavailable": "Crime and police data unavailable in connected mode.",
+		"base.ui.settlement_screen.crime.reason.no_core": "Crime and police data unavailable.",
+		"base.ui.settlement_screen.crime.reason.seed_mismatch": "Crime and police data unavailable for this seed.",
+		"base.ui.settlement_screen.crime.row.safety": "Safety: {police} · {crime}",
+		"base.ui.settlement_screen.crime.row.police_covered": "police {percent}% ({sites} sites)",
+		"base.ui.settlement_screen.crime.row.police_none": "police 0% (no coverage)",
+		"base.ui.settlement_screen.crime.row.police_zero_population": "police 0% (no residents or workers)",
+		"base.ui.settlement_screen.crime.row.police_missing": "police —",
+		"base.ui.settlement_screen.crime.row.crime_tracked": "crime {crime} · safety {safety}",
+		"base.ui.settlement_screen.crime.row.crime_missing": "crime —",
 		"base.ui.settlement_screen.footer_more": "+{count} more",
 		"base.ui.settlement_screen.footer_end": "End of list",
 		"base.ui.settlement_screen.footer.keyboard": "Keyboard: Tab group · ↑/↓ move · Enter accept · Esc back · PgUp/PgDn page",
@@ -1607,7 +1689,11 @@ const TABLES := {
 		"base.ui.construction_queue.crew": "{trade} {assigned}/{required}",
 		"base.ui.construction_queue.materials": "{delivered}/{required} L",
 		"base.ui.construction_queue.materials_short": "{delivered}/{required} L · {outstanding} L short",
-		"base.ui.construction_queue.progress_eta": "{progress} · ETA {eta} s",
+		"base.ui.construction_queue.progress_eta": "{progress} · ETA {eta}",
+		"base.ui.construction_queue.duration.seconds": "{seconds} s",
+		"base.ui.construction_queue.duration.minutes_seconds": "{minutes}m {seconds}s",
+		"base.ui.construction_queue.duration.hours_minutes": "{hours}h {minutes}m",
+		"base.ui.construction_queue.duration.days_hours": "{days}d {hours}h",
 		"base.ui.construction_queue.live.reveal": "Construction queue: {summary}",
 		"base.ui.construction_queue.live.jump": "Focusing {name}",
 		"base.ui.construction_queue.live.jump_unavailable": "Construction site unavailable.",
@@ -1616,6 +1702,7 @@ const TABLES := {
 		"base.ui.construction_queue.missing.progress": "Progress unavailable.",
 		"base.ui.construction_queue.missing.crew": "Crew or trade unavailable.",
 		"base.ui.construction_queue.missing.materials": "Material totals unavailable.",
+		"base.ui.construction_queue.missing.eta": "ETA unavailable.",
 		# F1 dashboard Service staffing section (read-only diagnostic).
 		"base.ui.service_staffing.title": "Service staffing",
 		"base.ui.service_staffing.a11y.title": "Civic service staffing",
@@ -2075,11 +2162,15 @@ const TABLES := {
 
 		# Actionable F1 advisor rows (docs/57, docs/101).
 		"base.ui.advisor.title": "Advisor actions",
-		"base.ui.advisor.hint": "Up/Down move · Enter/A activates · Esc/B closes",
+		"base.ui.advisor.hint": "Up/Down move · Enter/A activates · X/Y dismisses · Esc/B closes",
 		"base.ui.advisor.a11y.title": "Advisor actions",
-		"base.ui.advisor.a11y.description": "Context actions for current advice. Arrows move, Enter activates, Esc closes.",
+		"base.ui.advisor.a11y.description": "Context actions for current advice. Arrows move, Enter activates, X dismisses, Esc closes.",
 		"base.ui.advisor.a11y.row": "{title}: {action}",
 		"base.ui.advisor.a11y.summary": "{count} active advice · {first}",
+		"base.ui.advisor.a11y.dismiss": "Press X or pad Y to dismiss this warning.",
+		"base.ui.advisor.dismiss": "X dismiss",
+		"base.ui.advisor.dismissed": "Dismissed {title}. {count} active advice · {first}",
+		"base.ui.advisor.dismissed_empty": "Dismissed {title}. No active advice.",
 		"base.ui.advisor.action.budget": "Show budget",
 		"base.ui.advisor.action.food_site": "Focus food site",
 		"base.ui.advisor.action.water_site": "Focus water site",
@@ -2935,6 +3026,21 @@ const TABLES := {
 		"base.ui.menu.profile.locked": "Locked by {source}: {name}",
 		"base.ui.menu.profile.list": "Available: {names}",
 		"base.ui.menu.profile.cycle": "Next profile",
+		"base.ui.menu.profile.delete_target": "Profile to delete: {name}",
+		"base.ui.menu.profile.delete_target_button": "Next delete target",
+		"base.ui.menu.profile.delete": "Delete profile",
+		"base.ui.menu.profile.delete_note.default": "Default profile is kept.",
+		"base.ui.menu.profile.delete_note.active": "Active profile cannot be deleted.",
+		"base.ui.menu.profile.delete_note.locked": "Profile is locked by {source}.",
+		"base.ui.menu.profile.delete_note.ready": "Only this profile folder is removed.",
+		"base.ui.menu.profile.delete_confirm_title": "Delete profile?",
+		"base.ui.menu.profile.delete_confirm_body": "Remove {name} and its local settings? Saves and blueprints stay shared.",
+		"base.ui.menu.profile.delete_confirm_cancel": "Cancel",
+		"base.ui.menu.profile.deleted": "Deleted profile: {name}",
+		"base.ui.menu.profile.error.delete.default": "The default profile cannot be deleted.",
+		"base.ui.menu.profile.error.delete.active": "Switch profiles before deleting this one.",
+		"base.ui.menu.profile.error.delete.invalid": "Choose a valid inactive named profile.",
+		"base.ui.menu.profile.error.delete.failed": "Could not delete the profile folder.",
 		"base.ui.menu.profile.name_label": "New profile name",
 		"base.ui.menu.profile.name_hint": "1-32 characters: a-z, 0-9, _ or -",
 		"base.ui.menu.profile.create": "Create profile",
@@ -2950,6 +3056,14 @@ const TABLES := {
 		"base.ui.menu.profile.a11y.locked": "Profile locked",
 		"base.ui.menu.profile.a11y.list": "Available profiles",
 		"base.ui.menu.profile.a11y.cycle": "Select the next existing profile",
+		"base.ui.menu.profile.a11y.delete_target": "Profile to delete",
+		"base.ui.menu.profile.a11y.delete_target_cycle": "Choose the next profile for deletion",
+		"base.ui.menu.profile.a11y.delete": "Delete the selected inactive named profile",
+		"base.ui.menu.profile.a11y.delete_note": "Delete availability",
+		"base.ui.menu.profile.a11y.delete_confirm_title": "Confirm profile deletion",
+		"base.ui.menu.profile.a11y.delete_confirm_body": "Shows the profile folder that will be deleted",
+		"base.ui.menu.profile.a11y.delete_confirm": "Permanently delete this profile's settings folder",
+		"base.ui.menu.profile.a11y.delete_cancel": "Cancel and keep the profile",
 		"base.ui.menu.profile.a11y.name": "New profile name",
 		"base.ui.menu.profile.a11y.name_hint": "1-32 lowercase letters, digits, underscore or hyphen.",
 		"base.ui.menu.profile.a11y.create": "Create and select the named profile",
@@ -2966,6 +3080,8 @@ const TABLES := {
 		"base.ui.menu.settings.sound_cues": "Sound cues",
 		"base.ui.menu.settings.sound_cues.on": "On",
 		"base.ui.menu.settings.sound_cues.off": "Off",
+		"base.ui.menu.settings.sound_cue_volume": "Sound cue volume",
+		"base.ui.menu.settings.sound_cue_volume_value": "{value}%",
 		"base.ui.menu.settings.window": "Window mode",
 		"base.ui.menu.settings.window.windowed": "Windowed",
 		"base.ui.menu.settings.window.fullscreen": "Fullscreen",
@@ -3330,6 +3446,15 @@ const TABLES := {
 		"base.ui.events.cancel_button": "Cancel",
 		"base.ui.events.cancel_a11y": "Cancel {kind} on day {day}",
 		"base.ui.events.cancel_desc": "Cancels this upcoming event and refunds its cost.",
+		"base.ui.events.pick_location": "Pick location",
+		"base.ui.events.pick_location_desc": "Choose the event cell. Click the world or use arrows and Enter; Esc cancels.",
+		"base.ui.events.pick_prompt": "Pick event location: click the world · Enter/A confirms · Esc/B cancels",
+		"base.ui.events.location_city_centre": "Target: City centre · X {x}, Z {z}",
+		"base.ui.events.location_picked": "Target: X {x}, Z {z}",
+		"base.ui.events.pick_started_announce": "Pick event location. Click the world or press Enter; Esc cancels.",
+		"base.ui.events.location_picked_announce": "Event location set to X {x}, Z {z}.",
+		"base.ui.events.location_pick_cancelled_announce": "Location picking cancelled.",
+		"base.ui.events.location_invalid": "Location unavailable: outside the world bounds.",
 		"base.ui.events.a11y.title": "Events calendar",
 		"base.ui.events.a11y.description": "Read-only calendar. Arrows move, Enter activates, Esc closes.",
 		"base.ui.events.a11y.live": "Event announcements",
@@ -3366,6 +3491,10 @@ const TABLES := {
 		"base.ui.events_summary.countdown_active_one": "1 day left",
 		"base.ui.events_summary.countdown_active": "{days} days left",
 		"base.ui.events_summary.effect": "+{happiness} happiness/day",
+		"base.ui.events_summary.effects": "{days} · Attendance: {attendance} · Cost: {cost} · Happiness: {happiness} · {countdown}",
+		"base.ui.events_summary.effects.days_active": "Day {current}/{total}",
+		"base.ui.events_summary.effects.days_upcoming": "total {total} days",
+		"base.ui.events_summary.effects.happiness_value": "+{happiness}/day",
 		"base.ui.events_summary.a11y.row_hint": "Opens the events calendar.",
 		"base.ui.events_summary.a11y.empty_row": "No scheduled events. Nothing to open.",
 		"base.ui.events_summary.a11y.unavailable_row": "No event data is available.",
@@ -3438,6 +3567,8 @@ const TABLES := {
 		"base.ui.menu.a11y.volume_value": "Master volume value",
 		"base.ui.menu.a11y.mute_hint": "Silences all game audio",
 		"base.ui.menu.a11y.sound_cues_hint": "Plays short synthesized UI and city sound cues; Off silences them",
+		"base.ui.menu.a11y.sound_cue_volume_hint": "Adjusts cue loudness from 0 to 100 percent; 0 is silent",
+		"base.ui.menu.a11y.sound_cue_volume_value": "Sound cue volume value",
 		"base.ui.menu.a11y.rebind_hint": "Captures the next key for each movement action; Escape cancels.",
 		"base.ui.menu.a11y.actions_hint": "Opens build, rotate, delete, snap, preset, and time keys; Esc cancels.",
 		"base.ui.menu.a11y.actions_reset_hint": "Restores the default non-movement keys",
@@ -3663,11 +3794,13 @@ const TABLES := {
 		"base.ui.debt.confirm": "Kredit {index} für {amount} tilgen?",
 		"base.ui.debt.confirm_treasury": "Staatskasse {before} → {after}",
 		"base.ui.debt.confirm_principal": "Restschuld {before} → {after}",
+		"base.ui.debt.amount_label": "Tilgungsbetrag",
 		"base.ui.debt.confirm_button": "Tilgung bestätigen",
 		"base.ui.debt.cancel_button": "Abbrechen",
 		"base.ui.debt.reason.insufficient_funds": "Nicht genug Geld.",
 		"base.ui.debt.reason.no_active_loan": "Kredit ist nicht mehr aktiv.",
 		"base.ui.debt.reason.invalid_amount": "Ungültiger Tilgungsbetrag.",
+		"base.ui.debt.reason.exceeds_balance": "Betrag übersteigt die Restschuld.",
 		"base.ui.debt.reason.bankrupt": "Bankrotte Stadt kann nicht tilgen.",
 		"base.ui.debt.reason.unknown": "Tilgung nicht verfügbar.",
 		"base.ui.debt.done": "Kredit {index} getilgt: {amount} · Staatskasse {balance}",
@@ -3678,6 +3811,12 @@ const TABLES := {
 		"base.ui.debt.a11y.repay_desc": "Belastet die Staatskasse und senkt die Restschuld.",
 		"base.ui.debt.a11y.confirm": "Vorzeitige Tilgung von Kredit {index} für {amount} bestätigen",
 		"base.ui.debt.a11y.confirm_desc": "Belastet die Staatskasse einmal und entfernt den Kredit bei Volltilgung.",
+		"base.ui.debt.a11y.amount": "Betrag für Kredit {index}",
+		"base.ui.debt.a11y.amount_desc": "Bis {amount}; Schrittknöpfe ändern um {step}.",
+		"base.ui.debt.a11y.amount_dec": "Betrag verringern",
+		"base.ui.debt.a11y.amount_dec_desc": "Senkt den Tilgungsbetrag um {step}.",
+		"base.ui.debt.a11y.amount_inc": "Betrag erhöhen",
+		"base.ui.debt.a11y.amount_inc_desc": "Erhöht den Tilgungsbetrag um {step}.",
 		"base.ui.debt.a11y.cancel": "Tilgung abbrechen und Fokus zurückgeben.",
 		"base.ui.debt.a11y.cancel_desc": "Lässt Staatskasse und Kredite unverändert.",
 		"base.ui.building_detail.upgrade.title": "Aufrüsten",
@@ -4172,11 +4311,14 @@ const TABLES := {
 		"base.ui.pause.autosave": "Automatisch speichern",
 		"base.ui.pause.mute": "Stummschalten",
 		"base.ui.pause.sound_cues": "Klangsignale",
+		"base.ui.pause.sound_cue_volume": "Klangsignallautstärke",
 		"base.ui.pause.a11y.volume": "Gesamtlautstärke, {volume} Prozent",
 		"base.ui.pause.a11y.autosave": "Speicherintervall: {value}",
 		"base.ui.pause.a11y.mute": "Alle Spielgeräusche stummschalten ({state})",
 		"base.ui.pause.a11y.sound_cues": "Kurze synthetische Bedien- und Stadtklänge ({state})",
 		"base.ui.pause.a11y.sound_cues_label": "Beschriftung Klangsignale",
+		"base.ui.pause.a11y.sound_cue_volume": "Wiedergabelautstärke der Klangsignale, {volume} Prozent",
+		"base.ui.pause.a11y.sound_cue_volume_label": "Beschriftung Klangsignallautstärke",
 		"base.ui.pause.a11y.edge_scroll": "Rand-Scrollen: {state}",
 		"base.ui.pause.a11y.zoom_cursor": "Zoom auf Cursor: {state}",
 		"base.ui.pause.a11y.on": "ein",
@@ -4250,6 +4392,18 @@ const TABLES := {
 		"base.ui.notifications.close": "Schließen",
 		"base.ui.notifications.cleared": "Benachrichtigungen gelöscht.",
 		"base.ui.notifications.empty": "Noch keine Benachrichtigungen.",
+		"base.ui.notifications.empty_filter": "Keine Benachrichtigungen passen zu diesen Filtern.",
+		"base.ui.notifications.filter.all": "Alle",
+		"base.ui.notifications.filter.category": "Kategorie: {value}",
+		"base.ui.notifications.filter.severity": "Schweregrad: {value}",
+		"base.ui.notifications.filter.category.value.construction": "Bau",
+		"base.ui.notifications.filter.category.value.economy": "Wirtschaft",
+		"base.ui.notifications.filter.category.value.citizens": "Bürger",
+		"base.ui.notifications.filter.category.value.multiplayer": "Mehrspieler",
+		"base.ui.notifications.filter.category.value.system": "System",
+		"base.ui.notifications.filter.category.a11y": "Kategoriefilter: {value}. Aktivieren oder Links/Rechts zum Wechseln.",
+		"base.ui.notifications.filter.severity.a11y": "Schweregradfilter: {value}. Aktivieren oder Links/Rechts zum Wechseln.",
+		"base.ui.notifications.filter.result": "Kategorie: {category} · Schweregrad: {severity} · {count} angezeigt",
 		"base.ui.notifications.row": "{severity} · {message} · {age}",
 		"base.ui.notifications.row_count": "{severity} · {message} · {age} ×{count}",
 		"base.ui.notifications.a11y.row": "{severity}, {message}, {time}",
@@ -4305,6 +4459,19 @@ const TABLES := {
 		"base.ui.heatmap.road_access_hint": "Erster Befund: #{id} {kind} bei ({x}, {z})",
 		"base.ui.heatmap.road_access_empty": "Straßenanschluss: — (keine Gebäude platziert)",
 		"base.ui.heatmap.road_access_no_roads": "Noch keine Straßen — jedes Gebäude hat keine Straße",
+		"base.ui.heatmap.metric.land_value": "Grundstückswert",
+		"base.ui.heatmap.status_land_value": "Grundstückswert: {state} · {buildings} Gebäude · Spanne {range}",
+		"base.ui.heatmap.land_value_legend": "Skala 0–3 · Niedrig <{lo} · Mittel {lo}–{hi} · Hoch ≥{hi}",
+		"base.ui.heatmap.land_value_counts": "Niedrig {low} · Mittel {fair} · Hoch {high} · gesamt {total}",
+		"base.ui.heatmap.land_value_range": "Spanne {min}–{max} · {clamped} außerhalb 0–3 begrenzt",
+		"base.ui.heatmap.land_value_no_values": "Noch keine Grundstückswerte — Ctrl+V öffnet die Bewertung",
+		"base.ui.heatmap.land_value_skipped": "{missing} fehlend · {unpaired} ohne Gebäude · {truncated} gekappt",
+		"base.ui.heatmap.button": "Heatmap",
+		"base.ui.heatmap.button_active": "Heatmap AN",
+		"base.ui.heatmap.button_a11y": "Heatmap-Overlay",
+		"base.ui.heatmap.button_desc": "F7-Heatmap umschalten. Nur Lesen; Esc oder B schließt.",
+		"base.ui.heatmap.metric_button_a11y": "Heatmap-Kennzahl: {metric}",
+		"base.ui.heatmap.metric_button_desc": "F7-Heatmap-Kennzahl wechseln. Umschalt+F7 oder RB.",
 
 		# Corner minimap (M).
 		"base.ui.minimap.title": "Minikarte · M",
@@ -4352,6 +4519,21 @@ const TABLES := {
 		"base.ui.district.members.permission.manage": "verwalten",
 		"base.ui.district.members.permission.tax": "Steuern",
 		"base.ui.district.members.permission.members": "Mitglieder",
+		# Per-district (256 m circle) painted-zone readout.
+		"base.ui.district.zone_mix.title": "Zonenmix (256 m)",
+		"base.ui.district.zone_mix.row": "{name}: {count} Zellen · {percent}%",
+		"base.ui.district.zone_mix.row_unavailable": "{name}: {value}",
+		"base.ui.district.zone_mix.total": "Zonenzellen gesamt: {count}",
+		"base.ui.district.zone_mix.total_unavailable": "Zonenzellen gesamt: {value}",
+		"base.ui.district.zone_mix.empty": "Keine Zonenzellen in diesem Stadtteil",
+		"base.ui.district.zone_mix.unavailable": "Zonenmix nicht verfügbar",
+		"base.ui.district.zone_mix.a11y.title": "Stadtteil-Zonenmix",
+		"base.ui.district.zone_mix.a11y.row": "{name}: {count} Zellen, {percent} Prozent",
+		"base.ui.district.zone_mix.a11y.row_unavailable": "{name}: nicht verfügbar",
+		"base.ui.district.zone_mix.a11y.total": "Zonenzellen gesamt: {count}",
+		"base.ui.district.zone_mix.a11y.total_unavailable": "Zonenzellen gesamt: nicht verfügbar",
+		"base.ui.district.zone_mix.a11y.empty": "Keine Zonenzellen in diesem Stadtteil",
+		"base.ui.district.zone_mix.a11y.unavailable": "Zonenmix nicht verfügbar",
 		# Read-only settlement screen (docs/85 §7). Namen, IDs und Codes bleiben
 		# roh; Rollen und Berechtigungen nutzen lokalisierte Anzeigenamen.
 		"base.ui.settlement_screen.title": "Siedlungen",
@@ -4376,6 +4558,32 @@ const TABLES := {
 		"base.ui.settlement_screen.detail_members": "Mitglieder ({count})",
 		"base.ui.settlement_screen.detail_no_members": "Keine Mitglieder.",
 		"base.ui.settlement_screen.detail_empty": "Wähle eine Siedlung zur Ansicht.",
+		"base.ui.settlement_screen.crime.detail.police": "Polizeiabdeckung: {value}",
+		"base.ui.settlement_screen.crime.detail.crime": "Kriminalität & Sicherheit: {value}",
+		"base.ui.settlement_screen.crime.police.covered": "{percent}% · {sites} Anlagen · {covered}/{consumers} Gebäude · {served}/{population} versorgt",
+		"base.ui.settlement_screen.crime.police.zero_population": "0% · Keine Bewohner oder Arbeitskräfte",
+		"base.ui.settlement_screen.crime.police.no_coverage": "0% · Noch keine Polizeiabdeckung",
+		"base.ui.settlement_screen.crime.police.services_closed": "— · Noch keine Dienstdaten",
+		"base.ui.settlement_screen.crime.police.missing_row": "— · Keine Aufschlüsselung",
+		"base.ui.settlement_screen.crime.police.unavailable": "— · {reason}",
+		"base.ui.settlement_screen.crime.crime.tracked": "{crime} Kriminalität · {safety} Sicherheit · {tax} Steuer · {incidents} Vorfälle",
+		"base.ui.settlement_screen.crime.crime.zero_population": "— · Keine Bewohner oder Arbeitskräfte",
+		"base.ui.settlement_screen.crime.crime.no_police_coverage": "— · Noch keine Polizeiabdeckung",
+		"base.ui.settlement_screen.crime.crime.services_closed": "— · Noch keine Dienstdaten",
+		"base.ui.settlement_screen.crime.crime.crime_closed": "— · Kriminalitätsdaten nicht gestartet",
+		"base.ui.settlement_screen.crime.crime.crime_pending": "— · Kriminalitätsdaten noch nicht aktualisiert",
+		"base.ui.settlement_screen.crime.crime.missing_row": "— · Keine Aufschlüsselung",
+		"base.ui.settlement_screen.crime.crime.unavailable": "— · {reason}",
+		"base.ui.settlement_screen.crime.reason.connected_unavailable": "Kriminalitäts- und Polizeidaten sind im verbundenen Modus nicht verfügbar.",
+		"base.ui.settlement_screen.crime.reason.no_core": "Kriminalitäts- und Polizeidaten sind nicht verfügbar.",
+		"base.ui.settlement_screen.crime.reason.seed_mismatch": "Kriminalitäts- und Polizeidaten sind für diesen Seed nicht verfügbar.",
+		"base.ui.settlement_screen.crime.row.safety": "Sicherheit: {police} · {crime}",
+		"base.ui.settlement_screen.crime.row.police_covered": "Polizei {percent}% ({sites} Anlagen)",
+		"base.ui.settlement_screen.crime.row.police_none": "Polizei 0% (keine Abdeckung)",
+		"base.ui.settlement_screen.crime.row.police_zero_population": "Polizei 0% (keine Bewohner oder Arbeitskräfte)",
+		"base.ui.settlement_screen.crime.row.police_missing": "Polizei —",
+		"base.ui.settlement_screen.crime.row.crime_tracked": "Kriminalität {crime} · Sicherheit {safety}",
+		"base.ui.settlement_screen.crime.row.crime_missing": "Kriminalität —",
 		"base.ui.settlement_screen.footer_more": "+{count} weitere",
 		"base.ui.settlement_screen.footer_end": "Ende der Liste",
 		"base.ui.settlement_screen.footer.keyboard": "Tastatur: Tab Gruppe · ↑/↓ bewegen · Eingabe bestätigen · Esc zurück · Bild↑/↓ blättern",
@@ -5094,7 +5302,11 @@ const TABLES := {
 		"base.ui.construction_queue.crew": "{trade} {assigned}/{required}",
 		"base.ui.construction_queue.materials": "{delivered}/{required} L",
 		"base.ui.construction_queue.materials_short": "{delivered}/{required} L · {outstanding} L fehlen",
-		"base.ui.construction_queue.progress_eta": "{progress} · ETA {eta} s",
+		"base.ui.construction_queue.progress_eta": "{progress} · ETA {eta}",
+		"base.ui.construction_queue.duration.seconds": "{seconds} s",
+		"base.ui.construction_queue.duration.minutes_seconds": "{minutes} Min. {seconds} Sek.",
+		"base.ui.construction_queue.duration.hours_minutes": "{hours} Std. {minutes} Min.",
+		"base.ui.construction_queue.duration.days_hours": "{days} T. {hours} Std.",
 		"base.ui.construction_queue.live.reveal": "Bauwarteschlange: {summary}",
 		"base.ui.construction_queue.live.jump": "Fokussiere {name}",
 		"base.ui.construction_queue.live.jump_unavailable": "Baustelle nicht verfügbar.",
@@ -5103,6 +5315,7 @@ const TABLES := {
 		"base.ui.construction_queue.missing.progress": "Fortschritt nicht verfügbar.",
 		"base.ui.construction_queue.missing.crew": "Bautrupp oder Gewerk nicht verfügbar.",
 		"base.ui.construction_queue.missing.materials": "Materialmengen nicht verfügbar.",
+		"base.ui.construction_queue.missing.eta": "Zeitschätzung nicht verfügbar.",
 		# F1-Dashboard: schreibgeschütztes Dienstpersonal (Diagnose).
 		"base.ui.service_staffing.title": "Dienstpersonal",
 		"base.ui.service_staffing.a11y.title": "Personal der Bürgerdienste",
@@ -5562,11 +5775,15 @@ const TABLES := {
 
 		# Handlungsfähige F1-Beraterzeilen (docs/57, docs/101).
 		"base.ui.advisor.title": "Berater-Aktionen",
-		"base.ui.advisor.hint": "Hoch/Runter bewegen · Enter/A aktiviert · Esc/B schließt",
+		"base.ui.advisor.hint": "Hoch/Runter bewegen · Enter/A aktiviert · X/Y verwirft · Esc/B schließt",
 		"base.ui.advisor.a11y.title": "Berater-Aktionen",
-		"base.ui.advisor.a11y.description": "Kontextaktionen zur aktuellen Beratung. Pfeile bewegen, Enter aktiviert, Esc schließt.",
+		"base.ui.advisor.a11y.description": "Kontextaktionen zur aktuellen Beratung. Pfeile bewegen, Enter aktiviert, X verwirft, Esc schließt.",
 		"base.ui.advisor.a11y.row": "{title}: {action}",
 		"base.ui.advisor.a11y.summary": "{count} aktive Hinweise · {first}",
+		"base.ui.advisor.a11y.dismiss": "Mit X oder Pad-Y diese Warnung verwerfen.",
+		"base.ui.advisor.dismiss": "X verwerfen",
+		"base.ui.advisor.dismissed": "{title} verworfen. {count} aktive Hinweise · {first}",
+		"base.ui.advisor.dismissed_empty": "{title} verworfen. Keine aktiven Hinweise.",
 		"base.ui.advisor.action.budget": "Haushalt anzeigen",
 		"base.ui.advisor.action.food_site": "Nahrungsbetrieb fokussieren",
 		"base.ui.advisor.action.water_site": "Wasserversorgung fokussieren",
@@ -6419,6 +6636,21 @@ const TABLES := {
 		"base.ui.menu.profile.locked": "Gesperrt durch {source}: {name}",
 		"base.ui.menu.profile.list": "Verfügbar: {names}",
 		"base.ui.menu.profile.cycle": "Nächstes Profil",
+		"base.ui.menu.profile.delete_target": "Zu löschendes Profil: {name}",
+		"base.ui.menu.profile.delete_target_button": "Nächstes Löschziel",
+		"base.ui.menu.profile.delete": "Profil löschen",
+		"base.ui.menu.profile.delete_note.default": "Das Standardprofil bleibt erhalten.",
+		"base.ui.menu.profile.delete_note.active": "Das aktive Profil kann nicht gelöscht werden.",
+		"base.ui.menu.profile.delete_note.locked": "Profil ist durch {source} gesperrt.",
+		"base.ui.menu.profile.delete_note.ready": "Nur dieser Profilordner wird entfernt.",
+		"base.ui.menu.profile.delete_confirm_title": "Profil löschen?",
+		"base.ui.menu.profile.delete_confirm_body": "{name} und lokale Einstellungen entfernen? Spielstände und Baupläne bleiben gemeinsam.",
+		"base.ui.menu.profile.delete_confirm_cancel": "Abbrechen",
+		"base.ui.menu.profile.deleted": "Profil gelöscht: {name}",
+		"base.ui.menu.profile.error.delete.default": "Das Standardprofil kann nicht gelöscht werden.",
+		"base.ui.menu.profile.error.delete.active": "Vor dem Löschen zu einem anderen Profil wechseln.",
+		"base.ui.menu.profile.error.delete.invalid": "Ein gültiges inaktives benanntes Profil wählen.",
+		"base.ui.menu.profile.error.delete.failed": "Der Profilordner konnte nicht gelöscht werden.",
 		"base.ui.menu.profile.name_label": "Neuer Profilname",
 		"base.ui.menu.profile.name_hint": "1–32 Zeichen: a–z, 0–9, _ oder -",
 		"base.ui.menu.profile.create": "Profil erstellen",
@@ -6434,6 +6666,14 @@ const TABLES := {
 		"base.ui.menu.profile.a11y.locked": "Profil gesperrt",
 		"base.ui.menu.profile.a11y.list": "Verfügbare Profile",
 		"base.ui.menu.profile.a11y.cycle": "Nächstes bestehendes Profil wählen",
+		"base.ui.menu.profile.a11y.delete_target": "Zu löschendes Profil",
+		"base.ui.menu.profile.a11y.delete_target_cycle": "Nächstes Profil zum Löschen wählen",
+		"base.ui.menu.profile.a11y.delete": "Ausgewähltes inaktives benanntes Profil löschen",
+		"base.ui.menu.profile.a11y.delete_note": "Löschbarkeit",
+		"base.ui.menu.profile.a11y.delete_confirm_title": "Profillöschung bestätigen",
+		"base.ui.menu.profile.a11y.delete_confirm_body": "Zeigt den Profilordner, der gelöscht wird",
+		"base.ui.menu.profile.a11y.delete_confirm": "Diesen Profil-Einstellungsordner endgültig löschen",
+		"base.ui.menu.profile.a11y.delete_cancel": "Abbrechen und Profil behalten",
 		"base.ui.menu.profile.a11y.name": "Neuer Profilname",
 		"base.ui.menu.profile.a11y.name_hint": "1–32 Kleinbuchstaben, Ziffern, Unterstrich oder Bindestrich.",
 		"base.ui.menu.profile.a11y.create": "Benanntes Profil erstellen und wählen",
@@ -6450,6 +6690,8 @@ const TABLES := {
 		"base.ui.menu.settings.sound_cues": "Klangsignale",
 		"base.ui.menu.settings.sound_cues.on": "Ein",
 		"base.ui.menu.settings.sound_cues.off": "Aus",
+		"base.ui.menu.settings.sound_cue_volume": "Klangsignallautstärke",
+		"base.ui.menu.settings.sound_cue_volume_value": "{value} %",
 		"base.ui.menu.settings.window": "Fenstermodus",
 		"base.ui.menu.settings.window.windowed": "Fenster",
 		"base.ui.menu.settings.window.fullscreen": "Vollbild",
@@ -6814,6 +7056,15 @@ const TABLES := {
 		"base.ui.events.cancel_button": "Abbrechen",
 		"base.ui.events.cancel_a11y": "{kind} am Tag {day} absagen",
 		"base.ui.events.cancel_desc": "Sagt diese geplante Veranstaltung ab und erstattet die Kosten.",
+		"base.ui.events.pick_location": "Ort wählen",
+		"base.ui.events.pick_location_desc": "Veranstaltungsort wählen. Welt anklicken oder Pfeile und Eingabe; Esc bricht ab.",
+		"base.ui.events.pick_prompt": "Veranstaltungsort wählen: Welt anklicken · Eingabe/A bestätigt · Esc/B bricht ab",
+		"base.ui.events.location_city_centre": "Ziel: Stadtzentrum · X {x}, Z {z}",
+		"base.ui.events.location_picked": "Ziel: X {x}, Z {z}",
+		"base.ui.events.pick_started_announce": "Veranstaltungsort wählen. Welt anklicken oder Eingabe drücken; Esc bricht ab.",
+		"base.ui.events.location_picked_announce": "Veranstaltungsort auf X {x}, Z {z} gesetzt.",
+		"base.ui.events.location_pick_cancelled_announce": "Ortsauswahl abgebrochen.",
+		"base.ui.events.location_invalid": "Ort nicht verfügbar: außerhalb der Weltgrenzen.",
 		"base.ui.events.a11y.title": "Veranstaltungskalender",
 		"base.ui.events.a11y.description": "Schreibgeschützter Kalender. Pfeile bewegen, Eingabe aktiviert, Esc schließt.",
 		"base.ui.events.a11y.live": "Veranstaltungsansagen",
@@ -6850,6 +7101,10 @@ const TABLES := {
 		"base.ui.events_summary.countdown_active_one": "noch 1 Tag",
 		"base.ui.events_summary.countdown_active": "noch {days} Tage",
 		"base.ui.events_summary.effect": "+{happiness} Zufriedenheit/Tag",
+		"base.ui.events_summary.effects": "{days} · Teilnahme: {attendance} · Kosten: {cost} · Zufriedenheit: {happiness} · {countdown}",
+		"base.ui.events_summary.effects.days_active": "Tag {current}/{total}",
+		"base.ui.events_summary.effects.days_upcoming": "insgesamt {total} Tage",
+		"base.ui.events_summary.effects.happiness_value": "+{happiness}/Tag",
 		"base.ui.events_summary.a11y.row_hint": "Öffnet den Veranstaltungskalender.",
 		"base.ui.events_summary.a11y.empty_row": "Keine Veranstaltungen geplant. Nichts zu öffnen.",
 		"base.ui.events_summary.a11y.unavailable_row": "Keine Veranstaltungsdaten verfügbar.",
@@ -6922,6 +7177,8 @@ const TABLES := {
 		"base.ui.menu.a11y.volume_value": "Wert der Gesamtlautstärke",
 		"base.ui.menu.a11y.mute_hint": "Schaltet sämtliches Spielaudio stumm",
 		"base.ui.menu.a11y.sound_cues_hint": "Spielt kurze synthetische Bedien- und Stadtklänge; Aus schaltet sie stumm",
+		"base.ui.menu.a11y.sound_cue_volume_hint": "Regelt die Klangsignallautstärke von 0 bis 100 Prozent; 0 ist stumm",
+		"base.ui.menu.a11y.sound_cue_volume_value": "Wert der Klangsignallautstärke",
 		"base.ui.menu.a11y.rebind_hint": "Belegt nacheinander die vier Bewegungstasten neu; Escape bricht ab.",
 		"base.ui.menu.a11y.actions_hint": "Öffnet Bauen, Drehen, Löschen, Einrasten, Voreinstellung und Zeit; Esc bricht ab.",
 		"base.ui.menu.a11y.actions_reset_hint": "Setzt die Tasten der Aktionen auf den Standard zurück",
@@ -7211,6 +7468,54 @@ static func number_format_for(locale: String) -> Dictionary:
 	return LanguagePacks.number_format(locale, _packs)
 
 
+## Resolved date/clock format patterns of the active locale:
+## `{date, time, datetime}`. A valid `formats` object in the active pack wins;
+## otherwise the EN/DE defaults (ISO date, 24-hour clock) apply.
+func formats() -> Dictionary:
+	return formats_for(_locale)
+
+
+## Resolved date/clock format patterns of `locale`, using the currently
+## discovered packs. Invalid declarations are already ignored by
+## `LanguagePacks.load_all`, so this always returns safe patterns.
+static func formats_for(locale: String) -> Dictionary:
+	return LanguagePacks.formats(locale, _packs)
+
+
+## Format a simulated date with the active `date` pattern. Tokens are
+## `{year}` (4 digits), `{month}` and `{day}` (2 digits), always ASCII digits.
+func format_date(year = 1970, month = 1, day = 1) -> String:
+	return _format_pattern(str(formats().get("date", "")), {
+		"year": _pad_digits(_format_int_token(year), 4),
+		"month": _pad_digits(_format_int_token(month), 2),
+		"day": _pad_digits(_format_int_token(day), 2),
+	})
+
+
+## Format a simulated clock time with the active `time` pattern. Tokens are
+## `{hour}`, `{minute}`, and `{second}` (2 digits), always ASCII digits.
+func format_time(hour = 0, minute = 0, second = 0) -> String:
+	return _format_pattern(str(formats().get("time", "")), {
+		"hour": _pad_digits(_format_int_token(hour), 2),
+		"minute": _pad_digits(_format_int_token(minute), 2),
+		"second": _pad_digits(_format_int_token(second), 2),
+	})
+
+
+## Format a combined date and clock with the active `datetime` pattern.
+func format_datetime(
+	year = 1970, month = 1, day = 1, hour = 0, minute = 0, second = 0
+) -> String:
+	return _format_pattern(str(formats().get("datetime", "")), {
+		"year": _pad_digits(_format_int_token(year), 4),
+		"month": _pad_digits(_format_int_token(month), 2),
+		"day": _pad_digits(_format_int_token(day), 2),
+		"hour": _pad_digits(_format_int_token(hour), 2),
+		"minute": _pad_digits(_format_int_token(minute), 2),
+		"second": _pad_digits(_format_int_token(second), 2),
+	})
+
+
 ## Replace every lookup with a smoke-generated table until cleared. This is a
 ## deterministic long-text harness hook, not a player-facing locale.
 func set_override_table(table: Dictionary) -> void:
@@ -7380,6 +7685,37 @@ func _is_zero_text(text: String) -> bool:
 		if character != "0" and character != ".":
 			return false
 	return true
+
+
+## Numeric token value for date/clock formatting: unreadable/non-finite input
+## becomes 0 so a bad caller never produces a runtime format error.
+func _format_int_token(value) -> int:
+	if value is int:
+		return int(value)
+	if value is float:
+		if not is_finite(float(value)):
+			return 0
+		return int(value)
+	if value is String and value.is_valid_int():
+		return int(value)
+	return 0
+
+
+## Zero-padded ASCII digits; negative values keep a leading sign.
+func _pad_digits(value: int, width: int) -> String:
+	var text := str(absi(value))
+	if text.length() < width:
+		text = "0".repeat(width - text.length()) + text
+	return ("-" if value < 0 else "") + text
+
+
+## Substitute only known `{token}` names; literal text (including bidi marks)
+## is preserved byte-for-byte and numeric runs stay LTR ASCII digits.
+func _format_pattern(pattern: String, values: Dictionary) -> String:
+	var result := pattern
+	for token in values.keys():
+		result = result.replace("{%s}" % str(token), str(values[token]))
+	return result
 
 
 func _apply_params(text: String, params) -> String:

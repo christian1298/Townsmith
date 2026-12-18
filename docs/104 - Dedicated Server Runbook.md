@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 tags:
   - townsmith
   - server
@@ -108,12 +108,12 @@ running server, loads a world, locks anything, or writes a file.
 | Option | Meaning |
 |---|---|
 | `--status` | Read the heartbeat and print the one-line marker |
-| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `stale`, and `heartbeat_error` |
+| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `pid_alive`, `tps_window_size`, `tps_samples`, `tps_avg`, `tps_min`, `tps_max`, `stale`, and `heartbeat_error` |
 | `--status-file PATH` | Read (or, with `--listen`, write) this heartbeat instead of the default |
 | `--save PATH` | Use `<PATH>.status.json` as the default heartbeat path |
 
 ```text
-SERVER_STATUS status=ok version=0.1.0 commit=a1d9a10 tick=42 day=1 clients=2 agents=0 cohorts=0 population=3277 tps=0.4 save=world.json
+SERVER_STATUS status=ok version=0.1.0 commit=a1d9a10 tick=42 day=1 clients=2 agents=0 cohorts=0 population=3277 tps=0.4 save=world.json pid=12345 pid_alive=true tps_window_size=12 tps_samples=5 tps_avg=0.420 tps_min=0.310 tps_max=0.520
 ```
 
 - **Exit codes:** `0` means a fresh, complete snapshot; `1` means `partial`
@@ -133,6 +133,22 @@ SERVER_STATUS status=ok version=0.1.0 commit=a1d9a10 tick=42 day=1 clients=2 age
   per-agent or per-cohort layer yet; they are exact active counts, not
   estimates. `tps` is measured across the last heartbeat window (first sample
   `0.0`), never a configured target. `clients` counts hello-complete players.
+- **PID liveness:** `pid` is the server process recorded in the heartbeat;
+  `pid_alive` is checked at read time against `/proc/<pid>` on Linux
+  (`true` when that process entry exists, `false` for zero/a missing process,
+  `-`/`null` when the platform or procfs cannot answer safely). It reports
+  only that a process exists, not that it is the original server (PID reuse
+  is not ruled out), and an absent PID alone does not turn a fresh heartbeat
+  stale. The liveness result is never self-reported in the heartbeat file.
+- **Bounded TPS trend (2026-12-29):** the listener keeps a fixed 12-sample ring
+  (one sample per heartbeat interval, capacity `tps_window_size=12`).
+  `tps_samples` is the filled count; `tps_avg`, `tps_min`, and `tps_max` are
+  derived from those samples rounded to three decimals, and are `-`/`null`
+  until the first measured interval (`tps_samples=0`) rather than fabricated.
+  `tps` keeps its existing last-window meaning. Memory is bounded and the
+  heartbeat format version stays additive-compatible: old heartbeats without
+  trend fields load as an empty window. A rolled-back tick count saturates to
+  a zero-rate sample instead of underflowing.
 
 The smoke starts a real listener, reads a fresh `ok`, validates the JSON shape,
 stops the server, ages the heartbeat with `touch`, and checks the `partial` and
@@ -142,6 +158,14 @@ usage exits:
 ./scripts/smoke_server_status.sh
 SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1
 ```
+
+The smoke's fresh-status check also validates `pid` against the live server
+process, `pid_alive=true`, the bounded `tps_window_size=12`, and that empty
+trend samples keep `tps_avg`/`tps_min`/`tps_max` null. Unit tests in
+`crates/server/src/status.rs` and `crates/server/tests/status_cli.rs` cover
+PID liveness (current/alive, zero, missing, and unsupported fallback
+semantics), ring wrap/count/min/max/average rounding, backwards ticks, legacy
+heartbeat parsing, and additive JSON/marker output.
 
 ## 3. Monitor
 
@@ -248,6 +272,24 @@ SERVER_STATS status=ok version=1 content=base bytes=2102 buildings=131 roads=0 p
 because the save format does not persist district state. Use `--verify-save`
 when the question is "is this file restorable?" and `--stats` when it is "what
 is in it?".
+
+To check a save's recorded live pack identity against the packs on disk before
+starting a live-pack server:
+
+```bash
+townsmith-content save inspect /srv/townsmith/world.json \
+  --content-dir /srv/townsmith/content/mods --json
+```
+
+`--content-dir` accepts one pack directory or a pack directory container and
+prints `SAVE_CONTENT status=ok|missing|mismatch reason=… code=… dir=…
+saved_pack_id=… saved_version=… saved_checksum=… resolved_pack_id=…
+resolved_version=… resolved_checksum=… detail=…`; `--json` adds a
+`content_check` object. Exit `0` means the identities match (or both are
+base-only), `1` means `missing`/`mismatch` after printing the report, and `2`
+means an option usage error. The command is read-only: it never rewrites the
+save, downloads packs, or executes anything. See [[93 - Live Content and Save Identity]]
+for the reasons and test coverage.
 
 `--verify-all` uses the same discovery rule as
 `scripts/rollback_check.sh` and `--save-rotate`: only files that exist, newest

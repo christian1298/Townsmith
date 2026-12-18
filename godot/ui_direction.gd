@@ -17,8 +17,19 @@ extends RefCounted
 ## - Standalone overlay legends and CanvasLayer modals use
 ##   `apply_standalone()` so their own anchors flip even though a CanvasLayer
 ##   has no `layout_direction`.
-## - The blueprint editor, chat, settlement screen, and 3D labels remain
-##   LTR-only until their layouts are audited.
+## - `editor.gd` applies it to the blueprint editor's 2D shell, help/onboarding/
+##   objectives modal roots, and dialog windows (`apply_window()`) on every
+##   locale change; the 3D volume, grid, camera, and mirror-plane tools are
+##   untouched.
+## - The chat panel, settlement screen, and 3D labels remain LTR-only until
+##   their layouts are audited.
+## - `settlement_editor.gd` and `policy_editor.gd` apply it to their full-rect
+##   root on startup and on locale change; mirrored columns, rows, panels, and
+##   buttons inherit RTL while `apply_ltr_value()` keeps numeric/coordinate
+##   fields and bridge data values LTR-readable.
+## - The blueprint editor, chat, connected settlement screen
+##   (`settlement_screen.gd`), and 3D labels remain LTR-only until their
+##   layouts are audited.
 ##
 ## `mirror_anchors()` flips a hand-positioned control across the vertical axis.
 ## It is a one-shot flip, not an idempotent "set": calling it twice restores the
@@ -31,7 +42,8 @@ extends RefCounted
 ## it. `apply_standalone()` applies it to a control directly under a CanvasLayer
 ## (which has no layout direction), so Godot mirrors the control's own anchors
 ## and its descendants and restores them on LTR. Layout containers do not need
-## either; they mirror themselves.
+## either; they mirror themselves. `apply_window()` sets the `Window` layout
+## direction used by dialogs/popups and their embedded Controls.
 
 const RTL := "rtl"
 const LTR := "ltr"
@@ -123,3 +135,42 @@ static func set_anchors_mirrored(control: Control, mirrored: bool) -> void:
 ## is both the mirror and the exact LTR restore.
 static func apply_standalone(control: Control, direction: String) -> void:
 	apply_root(control, direction)
+
+
+## Apply direction to a Window (ConfirmationDialog, FileDialog, PopupMenu, ...).
+## Window owns the same layout-direction enum values as Control and propagates
+## the direction to its embedded dialog controls and popups.
+static func apply_window(window: Window, direction: String) -> void:
+	if window == null:
+		return
+	window.set_layout_direction(
+		Window.LAYOUT_DIRECTION_RTL if is_rtl(direction) else Window.LAYOUT_DIRECTION_LTR)
+
+
+## Apply direction to each Window in `windows`.
+static func apply_windows(windows: Array, direction: String) -> void:
+	for window in windows:
+		if window is Window:
+			apply_window(window, direction)
+
+
+## Keep a numeric/coordinate field or bridge data value readable left-to-right
+## inside an RTL root. The surrounding container and row still mirror with the
+## root; this fixes only the widget's own layout and text base direction so
+## digits, ids, names, roles, and allowlist entries are never reversed. Label,
+## Button (including OptionButton), and LineEdit expose `text_direction`;
+## SpinBox forwards the override to its inner LineEdit.
+static func apply_ltr_value(control: Control) -> void:
+	if control == null:
+		return
+	control.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	if control is Label:
+		(control as Label).text_direction = Control.TEXT_DIRECTION_LTR
+	elif control is Button:
+		(control as Button).text_direction = Control.TEXT_DIRECTION_LTR
+	elif control is LineEdit:
+		(control as LineEdit).text_direction = Control.TEXT_DIRECTION_LTR
+	elif control is SpinBox:
+		var line_edit := (control as SpinBox).get_line_edit()
+		if line_edit != null:
+			line_edit.text_direction = Control.TEXT_DIRECTION_LTR

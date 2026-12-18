@@ -48,7 +48,9 @@ use crate::protocol::{
     ClientCommand, FrameError, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION, SESSION_IO_TIMEOUT,
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
-use crate::status::{Heartbeat, HeartbeatConfig, STATUS_FORMAT_VERSION, STATUS_HEARTBEAT_INTERVAL};
+use crate::status::{
+    Heartbeat, HeartbeatConfig, TpsTrend, STATUS_FORMAT_VERSION, STATUS_HEARTBEAT_INTERVAL,
+};
 use crate::tls::TlsConfig;
 use crate::world::{canonical_command_checksum, ClientRole, CommandDecision, ServerWorld};
 
@@ -282,9 +284,10 @@ fn heartbeat_loop(
 ) {
     let started_unix = clock_secs();
     let mut previous: Option<(u64, Instant)> = None;
+    let mut trend = TpsTrend::default();
     let mut last_error: Option<String> = None;
     loop {
-        let sample = heartbeat_sample(shared, config, started_unix, &mut previous);
+        let sample = heartbeat_sample(shared, config, started_unix, &mut previous, &mut trend);
         if let Some(heartbeat) = sample {
             match heartbeat.write_atomic(&config.path) {
                 Ok(()) => last_error = None,
@@ -318,6 +321,7 @@ fn heartbeat_sample(
     config: &HeartbeatConfig,
     started_unix: u64,
     previous: &mut Option<(u64, Instant)>,
+    trend: &mut TpsTrend,
 ) -> Option<Heartbeat> {
     let world = match shared.lock_world() {
         Ok(world) => world,
@@ -356,15 +360,14 @@ fn heartbeat_sample(
     let tps = match *previous {
         None => 0.0,
         Some((previous_tick, previous_instant)) => {
-            let elapsed = now.duration_since(previous_instant).as_secs_f64();
-            if elapsed > 0.0 {
-                tick.saturating_sub(previous_tick) as f64 / elapsed
-            } else {
-                0.0
-            }
+            let elapsed = now.duration_since(previous_instant);
+            trend
+                .record_ticks(previous_tick, tick, elapsed)
+                .unwrap_or(0.0)
         }
     };
     *previous = Some((tick, now));
+    let trend_summary = trend.summary();
 
     Some(Heartbeat {
         format_version: STATUS_FORMAT_VERSION,
@@ -382,6 +385,11 @@ fn heartbeat_sample(
         cohorts: 0,
         population,
         tps,
+        tps_window_size: trend_summary.window_size,
+        tps_samples: trend_summary.sample_count,
+        tps_avg: trend_summary.avg,
+        tps_min: trend_summary.min,
+        tps_max: trend_summary.max,
         save_path,
         save_bytes,
         last_save_unix,

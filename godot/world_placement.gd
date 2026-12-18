@@ -71,6 +71,7 @@ const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
 const LandValueOverlay = preload("res://land_value_overlay.gd")
+const LandValueHeatmap = preload("res://land_value_heatmap.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -377,14 +378,18 @@ const HEATMAP_RAMP_STOPS: Array[Color] = [
 # cells come from `traffic_congestion` rather than `district_heatmap`. Road
 # access reads the read-only `road_access_state()` classification and reuses
 # the same pooled heatmap MultiMesh for building markers plus one pooled road
-# layer, still capped at `HEATMAP_MAX_CELLS` per pool.
-const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion", "road_access"]
+# layer, still capped at `HEATMAP_MAX_CELLS` per pool. Land value reads the
+# cached read-only `land_value_state()` rows joined to `world_placements()`
+# markers, normalises them on the fixed 0..3 score domain (Low <0.85,
+# Fair 0.85..<1.25, High >=1.25), and never ticks or writes the store.
+const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion", "road_access", "land_value"]
 const HEATMAP_METRIC_KEYS := {
 	"population": "base.ui.heatmap.metric.population",
 	"jobs": "base.ui.heatmap.metric.jobs",
 	"happiness": "base.ui.heatmap.metric.happiness",
 	"congestion": "base.ui.heatmap.metric.congestion",
 	"road_access": "base.ui.heatmap.metric.road_access",
+	"land_value": "base.ui.heatmap.metric.land_value",
 }
 # The bridge clamps this to `core_city::MAX_CONGESTION_FLOWS`. Congestion v0
 # routes one Dijkstra per flow, so the overlay asks for a bounded deterministic
@@ -408,6 +413,12 @@ const ROAD_ACCESS_COLORS := {
 const ROAD_ACCESS_ROAD_MAIN_COLOR := Color(0.70, 0.76, 0.84, 0.42)
 const ROAD_ACCESS_ROAD_ISOLATED_COLOR := Color(1.0, 0.22, 0.16, 0.88)
 const ROAD_ACCESS_A11Y_LIMIT := 120
+# Land-value metric presentation. The bridge exposes cached per-placement rows
+# (not a per-cell grid); each finite row gets one pooled marker at its placement
+# centre, coloured on the fixed 0..3 score domain through the shared ramp.
+const LAND_VALUE_MARKER_M := 3.6
+const LAND_VALUE_MARKER_HEIGHT_M := 0.10
+const LAND_VALUE_MARKER_LIFT_M := 0.36
 # D-033 role presets in the order the Shift+M control cycles them. The owner
 # role is intentionally absent: ownership only changes through claim, transfer,
 # or release, and core rejects an owner demotion.
@@ -755,6 +766,8 @@ var road_access_road_material: StandardMaterial3D
 var road_access_road_colors: Array[Color] = []
 var road_access_roads := 0
 var heatmap_a11y: Label
+var heatmap_button: Button
+var heatmap_metric_button: Button
 var demand_hints_refresh_accum := 0.0
 var industry_root: Node3D
 var industry_nodes: Dictionary = {}
@@ -1344,6 +1357,12 @@ var _age_transition_refresh_accum := 0.0
 ## position, radius, and whether Reduced motion made it instant) so the headless
 ## contract can pin the result without reading private camera state.
 var _last_toast_focus: Dictionary = {}
+## Last notification anchor resolution (source category, normalized focus, and
+## text) before any camera fly-to. Read-only contract state; never saved.
+var _last_notification_focus: Dictionary = {}
+## Why the last `focus_notification` call refused, or "" on success. Read-only
+## contract state for photo-mode and stale-target tests.
+var _last_notification_focus_refusal := ""
 ## A site notification frames a little wider than its own footprint; a radius
 ## of zero (a cell or a saved view target) keeps the current camera distance.
 const TOAST_FOCUS_RADIUS_SCALE := 3.0
@@ -1511,6 +1530,7 @@ func _ready() -> void:
 		_reset_stalled_sites()
 		_reset_achievement_announcements()
 		_reset_age_transition_state()
+		_reset_advisor_dismissals()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -1722,7 +1742,8 @@ func _process(delta: float) -> void:
 	# click released focus, reclaim it for pad users without touching any other
 	# keyboard/mouse path (a rename field and the pause overlay are skipped).
 	if not _focus_owner_ok() and not settlement_rename_visible \
-		and not settlement_screen_visible:
+		and not settlement_screen_visible \
+		and not (events_panel != null and events_panel.is_picking_location()):
 		_ensure_focus_owner()
 	_tick_campaign_toast(delta)
 	_tick_toast_a11y(delta)
@@ -2158,7 +2179,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_data_table()
 		return
 	# The events calendar is modal: Ctrl+E toggles it, Esc/B closes it, and
-	# every other key is routed to the panel and swallowed.
+	# every other key is routed to the panel and swallowed. While location
+	# picking is armed the modal is hidden, so a world click picks the event
+	# cell and a right-click cancels picking.
 	if events_panel != null and events_panel.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
@@ -2170,6 +2193,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.shift_pressed,
 					event.ctrl_pressed
 				)
+		elif events_panel.is_picking_location() \
+				and event is InputEventMouseButton and event.pressed:
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				_pick_event_location_at_screen(event.position)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				events_panel.cancel_location_pick()
 		return
 	# District policy rates modal: Esc/B cancels, arrows step, and every other
 	# key is consumed by the panel while it is open.
@@ -2457,6 +2486,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _dismiss_service_coverage():
 				return
+			if _close_heatmap():
+				return
 			if follow_active:
 				_stop_follow(i18n.t("base.ui.citizen.follow_stopped"))
 			elif citizen_visible:
@@ -2527,10 +2558,16 @@ func _unhandled_input(event: InputEvent) -> void:
 						loans_panel.cancel_confirm()
 						return
 					if event.physical_keycode == KEY_LEFT:
-						loans_panel.focus_cancel()
+						loans_panel.handle_pad("ui_left")
 						return
 					if event.physical_keycode == KEY_RIGHT:
-						loans_panel.focus_confirm()
+						loans_panel.handle_pad("ui_right")
+						return
+					if event.physical_keycode == KEY_UP:
+						loans_panel.handle_pad("ui_up")
+						return
+					if event.physical_keycode == KEY_DOWN:
+						loans_panel.handle_pad("ui_down")
 						return
 					if (event.physical_keycode == KEY_ENTER
 							or event.physical_keycode == KEY_KP_ENTER) \
@@ -2572,6 +2609,16 @@ func _unhandled_input(event: InputEvent) -> void:
 						or event.physical_keycode == KEY_SPACE) \
 					and not event.shift_pressed:
 				if advisor_panel.handle_accept():
+					return
+			# X dismisses the focused advisor warning for this session/city
+			# (docs/57 §5.14). Shift+X stays the settlement release chord, and
+			# dismissing never calls the bridge or changes simulation state.
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_row_focus() \
+					and event.physical_keycode == KEY_X \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if _dismiss_focused_advisor():
 					return
 			# Alt+R cycles the pending road surface tier or edits the aimed /
 			# selected committed road. Checked before the rotate binding.
@@ -2627,6 +2674,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if land_value_overlay_visible and event.physical_keycode == KEY_B \
 					and not event.shift_pressed and not event.ctrl_pressed:
 				_close_land_value_overlay()
+				return
+			if heatmap_visible and event.physical_keycode == KEY_B \
+					and not event.shift_pressed and not event.ctrl_pressed:
+				_close_heatmap()
 				return
 			if _handle_terraform_key(event):
 				return
@@ -3133,7 +3184,7 @@ func _store_camera_preset(index: int) -> bool:
 		"y": target.y,
 		"z": target.z,
 		"radius": 0.0,
-	})
+	}, "camera_view_saved")
 	return true
 
 
@@ -3232,6 +3283,8 @@ func _handle_heatmap_pad_event(event: InputEvent) -> bool:
 ## Apply one clean shoulder tap. Shared by live input and the headless contract:
 ## LB toggles the overlay, RB cycles the metric while it is visible.
 func _heatmap_pad_tap(button: int) -> bool:
+	if _editing_blocked():
+		return false
 	if button == HEATMAP_PAD_TOGGLE:
 		_toggle_heatmap()
 		return true
@@ -3848,6 +3901,7 @@ func _setup_ui() -> void:
 	_setup_research_ui(hud_root)
 	_setup_district_policy_panel(hud_root)
 	_setup_radius_preview()
+	_setup_heatmap_buttons(hud_root)
 	# Polite live-region proxy for the F7 heatmap legend; created before photo
 	# mode captures `_photo_hud_items()` so photo mode hides and restores it.
 	heatmap_a11y = _make_a11y_proxy("HeatmapA11y")
@@ -3914,6 +3968,7 @@ func _apply_ui_direction() -> void:
 		minimap, first_hour_guide, building_detail, citizen_detail,
 		_library_picker_root, events_panel, achievements_panel, land_value_panel,
 		land_value_overlay_button, land_value_overlay_mode_button,
+		heatmap_button, heatmap_metric_button,
 		build_catalog, catalog_button, research_panel, research_button,
 		district_policy_panel, heatmap_a11y,
 	]
@@ -4051,6 +4106,8 @@ func _setup_events_panel(layer: Control) -> void:
 	events_panel.closed.connect(_on_events_panel_closed)
 	events_panel.schedule_requested.connect(_on_events_schedule_requested)
 	events_panel.cancel_requested.connect(_on_events_cancel_requested)
+	events_panel.location_nudge_requested.connect(_on_events_location_nudge_requested)
+	events_panel.location_confirm_requested.connect(_on_events_location_confirm_requested)
 	events_countdown_a11y = _make_a11y_proxy("EventsCountdownA11y")
 	events_countdown_a11y.accessibility_live = A11Y_LIVE_POLITE
 	events_countdown_a11y.accessibility_name = i18n.t(
@@ -4102,6 +4159,63 @@ func _close_events_panel() -> bool:
 	return events_panel.close()
 
 
+## Move the event-pick cursor one whole-metre cell in the requested direction.
+## Picking is presentation only: no placement or event store is touched until a
+## cell is confirmed and an event is scheduled.
+func _on_events_location_nudge_requested(dx: int, dz: int) -> void:
+	if events_panel == null or not events_panel.is_picking_location():
+		return
+	if _editing_blocked():
+		return
+	target_x = roundf(target_x) + float(dx)
+	target_z = roundf(target_z) + float(dz)
+	if mayor_camera != null:
+		mayor_camera.target.x = target_x
+		mayor_camera.target.z = target_z
+		var ground: float = core.world_height_at(SEED, target_x, target_z)
+		if ground >= 0.0:
+			mayor_camera.target.y = ground
+		mayor_camera.refresh()
+	_refresh_preview(true)
+
+
+## Confirm the current world cursor cell through the panel's validator.
+func _on_events_location_confirm_requested() -> void:
+	if events_panel == null or not events_panel.is_picking_location():
+		return
+	if _editing_blocked():
+		return
+	events_panel.pick_location(roundf(target_x), roundf(target_z))
+
+
+## Ray-cast the screen point against the terrain for map picking. Returns
+## `{ok, x, z}` without inventing a fallback point when the ray hits sky.
+func _event_location_ground_point(screen: Vector2) -> Dictionary:
+	if camera == null or core == null:
+		return {"ok": false}
+	var origin := camera.project_ray_origin(screen)
+	var direction := camera.project_ray_normal(screen).normalized()
+	for distance in range(0, 2000, 2):
+		var point := origin + direction * float(distance)
+		var height: float = core.world_height_at(SEED, point.x, point.z)
+		if height >= 0.0 and point.y <= height + 0.5:
+			return {"ok": true, "x": point.x, "z": point.z}
+	return {"ok": false}
+
+
+## Pick the event cell under a screen click. Invalid/missed rays route through
+## the panel's localized refusal while picking stays armed.
+func _pick_event_location_at_screen(screen: Vector2) -> bool:
+	if events_panel == null or not events_panel.is_picking_location():
+		return false
+	var hit := _event_location_ground_point(screen)
+	if not bool(hit.get("ok", false)):
+		return events_panel.pick_location(NAN, NAN)
+	return events_panel.pick_location(
+		float(hit.get("x", 0.0)), float(hit.get("z", 0.0))
+	)
+
+
 ## Read-only City events summary row activation. Opens the existing events
 ## calendar and, for an upcoming row whose Cancel action is present, focuses
 ## that matching row. Read-only: changes view/focus state only, no bridge call.
@@ -4121,7 +4235,8 @@ func _on_events_summary_event_requested(
 func _on_events_schedule_requested(kind: String) -> void:
 	if core == null or events_panel == null:
 		return
-	var result: Dictionary = core.event_schedule(SEED, kind)
+	var cell: Vector2 = events_panel.target_cell()
+	var result: Dictionary = core.event_schedule_at(SEED, kind, cell.x, cell.y)
 	if bool(result.get("ok", false)):
 		_apply_events_state(result)
 		events_panel.announce_scheduled(kind, result)
@@ -4203,7 +4318,8 @@ func _apply_events_state(state: Dictionary, seed_only := false) -> void:
 				"day": _event_day_text(row),
 			})
 			_show_campaign_toast(
-				text, CAMPAIGN_TOAST_SECONDS, "info", "citizens"
+				text, CAMPAIGN_TOAST_SECONDS, "info", "citizens",
+				_event_row_toast_focus(row), "event_started"
 			)
 	_events_active_ids = active_ids
 	_sync_event_markers()
@@ -4259,7 +4375,9 @@ func _tick_events_day() -> Dictionary:
 			}),
 			CAMPAIGN_TOAST_SECONDS,
 			"info",
-			"citizens"
+			"citizens",
+			_event_row_toast_focus(entry),
+			"event_finished"
 		)
 	while _events_completed_history.size() > 32:
 		_events_completed_history.pop_front()
@@ -4850,7 +4968,9 @@ func _land_value_apply_bands(model: Dictionary) -> void:
 			}),
 			CAMPAIGN_TOAST_SECONDS,
 			"warning",
-			"economy"
+			"economy",
+			_land_value_row_toast_focus(row),
+			"land_value_drop"
 		)
 	for key in _land_value_band_last.keys():
 		if seen.has(key):
@@ -5653,7 +5773,9 @@ func apply_achievements_state(state: Dictionary) -> int:
 			i18n.t("base.ui.achievements.toast", {"name": name_text}),
 			CAMPAIGN_TOAST_SECONDS,
 			"info",
-			"system"
+			"system",
+			{},
+			"achievement"
 		)
 		achievements_toast_count += 1
 		shown += 1
@@ -5776,6 +5898,8 @@ func _photo_hud_items() -> Array:
 		land_value_panel,
 		land_value_overlay_button,
 		land_value_overlay_mode_button,
+		heatmap_button,
+		heatmap_metric_button,
 		pedestrian_chip,
 		achievements_panel,
 		build_catalog,
@@ -7119,11 +7243,13 @@ func _dispatch_gamepad(action: String) -> bool:
 	if terraform_tool != null and terraform_tool.is_armed() and action == "ui_cancel":
 		return _cancel_terraform()
 	# B dismisses the land-value and coverage overlays first, mirroring the Esc
-	# chain.
+	# chain, then closes the F7 heatmap.
 	if land_value_overlay_visible and action == "ui_cancel":
 		return _close_land_value_overlay()
 	if service_coverage_visible and action == "ui_cancel":
 		return _dismiss_service_coverage()
+	if heatmap_visible and action == "ui_cancel":
+		return _close_heatmap()
 	var handled := false
 	# While the time cluster owns focus, the normal pad navigation and A
 	# belong to the GUI: let the event fall through instead of moving the
@@ -7366,6 +7492,11 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = maintenance_panel.focus_first()
 		else:
 			handled = maintenance_panel.handle_pad(action)
+	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
+			and action == "library":
+		# Pad Y (the library action) dismisses the focused advisor warning;
+		# other panel actions retain their existing navigation/activation (docs/57 §5.14).
+		handled = _dismiss_focused_advisor()
 	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
 			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -8412,6 +8543,89 @@ func _setup_movement_pool() -> void:
 		movement_far_multimesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		movement_pool_root.add_child(movement_far_multimesh_instance)
 
+## Mouse/focus-accessible F7 heatmap controls. Keyboard F7/Shift+F7 and pad
+## LB/RB remain the primary path; these buttons mirror the same read-only view
+## actions and are hidden/restored by photo mode like every HUD control.
+func _setup_heatmap_buttons(layer: Control) -> void:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.09, 0.12, 0.86)
+	ring.border_color = Color(0.70, 0.78, 0.92, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	heatmap_button = Button.new()
+	heatmap_button.name = "HeatmapButton"
+	heatmap_button.focus_mode = Control.FOCUS_ALL
+	heatmap_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	heatmap_button.anchor_left = 0.5
+	heatmap_button.anchor_right = 0.5
+	heatmap_button.anchor_top = 1.0
+	heatmap_button.anchor_bottom = 1.0
+	heatmap_button.offset_left = -376.0
+	heatmap_button.offset_right = -232.0
+	heatmap_button.offset_top = -192.0
+	heatmap_button.offset_bottom = -152.0
+	heatmap_button.add_theme_font_size_override("font_size", 13)
+	heatmap_button.add_theme_color_override("font_color", Color(0.80, 0.88, 0.98))
+	heatmap_button.add_theme_stylebox_override("focus", ring)
+	heatmap_button.pressed.connect(_on_heatmap_button_pressed)
+	layer.add_child(heatmap_button)
+	heatmap_metric_button = Button.new()
+	heatmap_metric_button.name = "HeatmapMetricButton"
+	heatmap_metric_button.focus_mode = Control.FOCUS_ALL
+	heatmap_metric_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	heatmap_metric_button.anchor_left = 0.5
+	heatmap_metric_button.anchor_right = 0.5
+	heatmap_metric_button.anchor_top = 1.0
+	heatmap_metric_button.anchor_bottom = 1.0
+	heatmap_metric_button.offset_left = -376.0
+	heatmap_metric_button.offset_right = -232.0
+	heatmap_metric_button.offset_top = -238.0
+	heatmap_metric_button.offset_bottom = -198.0
+	heatmap_metric_button.add_theme_font_size_override("font_size", 12)
+	heatmap_metric_button.add_theme_color_override("font_color", Color(0.80, 0.88, 0.98))
+	heatmap_metric_button.add_theme_stylebox_override("focus", ring)
+	heatmap_metric_button.pressed.connect(_on_heatmap_metric_button_pressed)
+	layer.add_child(heatmap_metric_button)
+	_refresh_heatmap_buttons()
+
+
+func _refresh_heatmap_buttons() -> void:
+	if heatmap_button != null:
+		heatmap_button.text = i18n.t(
+			"base.ui.heatmap.button_active"
+			if heatmap_visible else "base.ui.heatmap.button"
+		)
+		heatmap_button.accessibility_name = _heatmap_a11y_clip(
+			i18n.t("base.ui.heatmap.button_a11y")
+		)
+		heatmap_button.accessibility_description = _heatmap_a11y_clip(
+			i18n.t("base.ui.heatmap.button_desc")
+		)
+	if heatmap_metric_button != null:
+		var metric_text := str(i18n.t(
+			HEATMAP_METRIC_KEYS.get(
+				heatmap_metric, "base.ui.heatmap.metric.population"
+			)
+		))
+		heatmap_metric_button.text = metric_text
+		heatmap_metric_button.accessibility_name = _heatmap_a11y_clip(
+			i18n.t("base.ui.heatmap.metric_button_a11y", {"metric": metric_text})
+		)
+		heatmap_metric_button.accessibility_description = _heatmap_a11y_clip(
+			i18n.t("base.ui.heatmap.metric_button_desc")
+		)
+		heatmap_metric_button.visible = heatmap_visible
+
+
+func _on_heatmap_button_pressed() -> void:
+	_toggle_heatmap()
+
+
+func _on_heatmap_metric_button_pressed() -> void:
+	if heatmap_visible:
+		_cycle_heatmap_metric()
+
+
 func _setup_heatmap() -> void:
 	# The root exists even while the overlay is off so F7 can create the pool
 	# lazily; a hidden overlay owns no child nodes or instance buffers.
@@ -8464,6 +8678,13 @@ func _heatmap_ramp_luminance(color: Color) -> float:
 	return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
 
 func _heatmap_metric_value(cell: Dictionary) -> float:
+	if heatmap_metric == "land_value":
+		var land_value := float(cell.get("value", NAN))
+		if not is_finite(land_value):
+			return 0.0
+		return clampf(
+			land_value, LandValueHeatmap.SCALE_MIN, LandValueHeatmap.SCALE_MAX
+		)
 	if heatmap_metric == "jobs":
 		return float(int(cell.get("jobs", 0)))
 	if heatmap_metric == "happiness":
@@ -8515,10 +8736,17 @@ func _heatmap_peak_value(cells: Array) -> float:
 func _heatmap_peak_text() -> String:
 	# Happiness is a 0..1 fraction and congestion is a load/capacity ratio, so
 	# both legends show a percentage. Road access is a categorical class
-	# report, not a magnitude, so its peak is always the shared dash. An empty
-	# metric renders the shared not-available dash instead of a misleading zero.
+	# report, not a magnitude, so its peak is always the shared dash. Land
+	# value shows its clamped range ceiling on the fixed 0..3 scale, and any
+	# empty metric renders the shared dash instead of a misleading zero.
 	if heatmap_metric == "road_access":
 		return i18n.NOT_AVAILABLE
+	if heatmap_metric == "land_value":
+		var land_state: Dictionary = heatmap_last_state
+		if not heatmap_visible or not bool(land_state.get("available", false)) \
+				or int(land_state.get("count", 0)) <= 0:
+			return i18n.NOT_AVAILABLE
+		return i18n.format_float(heatmap_peak, 2)
 	if heatmap_peak <= 0.0:
 		return i18n.NOT_AVAILABLE if heatmap_metric in ["happiness", "congestion"] \
 			else i18n.format_int(0)
@@ -8528,10 +8756,63 @@ func _heatmap_peak_text() -> String:
 		return i18n.format_float(heatmap_peak * 100.0, 1) + "%"
 	return i18n.format_int(roundi(heatmap_peak))
 
+func _land_value_range_text(state: Dictionary = {}) -> String:
+	var source: Dictionary = state if not state.is_empty() else heatmap_last_state
+	if not heatmap_visible or not bool(source.get("available", false)) \
+			or int(source.get("count", 0)) <= 0:
+		return i18n.NOT_AVAILABLE
+	var minimum := float(source.get("range_min", 0.0))
+	var maximum := float(source.get("range_max", 0.0))
+	if not (is_finite(minimum) and is_finite(maximum)):
+		return i18n.NOT_AVAILABLE
+	return "%s–%s" % [
+		i18n.format_float(minimum, 2),
+		i18n.format_float(maximum, 2),
+	]
+
+
+func _land_value_skipped_text(state: Dictionary) -> String:
+	if int(state.get("skipped", 0)) <= 0:
+		return ""
+	return i18n.t("base.ui.heatmap.land_value_skipped", {
+		"missing": i18n.format_int(int(state.get("missing", 0))),
+		"unpaired": i18n.format_int(int(state.get("unpaired", 0))),
+		"truncated": i18n.format_int(int(state.get("truncated", 0))),
+	})
+
+
+func _land_value_a11y_text() -> String:
+	var state: Dictionary = heatmap_last_state
+	var parts: Array[String] = [
+		i18n.t("base.ui.heatmap.metric.land_value"),
+	]
+	if heatmap_error != "":
+		parts.append(i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error}))
+		return _heatmap_a11y_clip(" · ".join(parts))
+	if not bool(state.get("available", false)):
+		parts.append(i18n.t("base.ui.heatmap.land_value_no_values"))
+		return _heatmap_a11y_clip(" · ".join(parts))
+	if int(state.get("count", 0)) <= 0:
+		parts.append(i18n.t("base.ui.heatmap.empty"))
+		return _heatmap_a11y_clip(" · ".join(parts))
+	parts.append(i18n.t("base.ui.heatmap.land_value_counts", {
+		"low": i18n.format_int(int(state.get("low", 0))),
+		"fair": i18n.format_int(int(state.get("fair", 0))),
+		"high": i18n.format_int(int(state.get("high", 0))),
+		"total": i18n.format_int(int(state.get("count", 0))),
+	}))
+	parts.append(i18n.t("base.ui.heatmap.land_value_range", {
+		"min": i18n.format_float(float(state.get("range_min", 0.0)), 2),
+		"max": i18n.format_float(float(state.get("range_max", 0.0)), 2),
+		"clamped": i18n.format_int(int(state.get("clamped", 0))),
+	}))
+	return _heatmap_a11y_clip(" · ".join(parts))
+
+
 func _cycle_heatmap_metric() -> String:
 	# Shift+F7 only cycles while the overlay is visible; a hidden overlay
 	# keeps its selected metric for the next F7 open.
-	if not heatmap_visible:
+	if not heatmap_visible or _editing_blocked():
 		return heatmap_metric
 	var index := HEATMAP_METRICS.find(heatmap_metric)
 	heatmap_metric = HEATMAP_METRICS[(index + 1) % HEATMAP_METRICS.size()]
@@ -8789,6 +9070,107 @@ func _refresh_road_access(center: Vector2) -> void:
 	hud_dirty = true
 
 
+## Read-only land-value diagnostic. Uses the cached `land_value_state()` rows
+## joined to `world_placements()` by placement id; no tick, no store write, no
+## fabricated default for a missing value or coordinate. Finite values map to
+## the fixed 0..3 score domain and the shared luminance-ordered ramp.
+func _refresh_land_value_heatmap(center: Vector2) -> void:
+	_clear_road_access_road_pool()
+	if heatmap_mesh != null:
+		heatmap_mesh.size = Vector3(
+			LAND_VALUE_MARKER_M,
+			LAND_VALUE_MARKER_HEIGHT_M,
+			LAND_VALUE_MARKER_M
+		)
+	var land_state: Dictionary = core.land_value_state()
+	var placements: Dictionary = core.world_placements()
+	var projected: Dictionary = LandValueHeatmap.build(
+		land_state, placements, HEATMAP_MAX_CELLS
+	)
+	heatmap_last_state = projected
+	heatmap_cells = 0
+	heatmap_colors.clear()
+	heatmap_peak = 0.0
+	heatmap_error = ""
+	heatmap_rebuild_key = "land_value|%.1f|%.1f" % [center.x, center.y]
+	if not bool(projected.get("ok", false)):
+		heatmap_error = str(projected.get("error_code", "unavailable"))
+		_ensure_heatmap_pool()
+		if heatmap_multimesh != null:
+			heatmap_multimesh.visible_instance_count = 0
+			heatmap_multimesh.custom_aabb = AABB()
+		hud_dirty = true
+		return
+	heatmap_peak = float(projected.get("range_max", 0.0))
+	var terrain_key := str(core.terrain_delta_checksum())
+	if terrain_key != heatmap_terrain_key:
+		heatmap_terrain_key = terrain_key
+		heatmap_ground.clear()
+	var transforms: Array[Transform3D] = []
+	var colors: Array[Color] = []
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	var min_y := INF
+	var max_y := -INF
+	var markers = projected.get("markers", [])
+	if markers is Array:
+		for marker in markers:
+			if not (marker is Dictionary):
+				continue
+			var item: Dictionary = marker
+			var x := float(item.get("x", 0.0))
+			var z := float(item.get("z", 0.0))
+			if not (is_finite(x) and is_finite(z)):
+				continue
+			var ground := _heatmap_ground_at(x, z)
+			if ground < 0.0:
+				continue
+			var y := ground + LAND_VALUE_MARKER_LIFT_M
+			var normalized := float(item.get("normalized", 0.0))
+			if not is_finite(normalized):
+				normalized = 0.0
+			var color := _heatmap_color(normalized)
+			transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, y, z)))
+			colors.append(color)
+			min_x = minf(min_x, x)
+			max_x = maxf(max_x, x)
+			min_z = minf(min_z, z)
+			max_z = maxf(max_z, z)
+			min_y = minf(min_y, y)
+			max_y = maxf(max_y, y)
+	_ensure_heatmap_pool()
+	if heatmap_multimesh != null:
+		var count := mini(transforms.size(), HEATMAP_MAX_CELLS)
+		if heatmap_multimesh.instance_count < count:
+			heatmap_multimesh.instance_count = count
+		heatmap_multimesh.visible_instance_count = count
+		heatmap_colors.clear()
+		for index in count:
+			heatmap_colors.append(colors[index])
+			heatmap_multimesh.set_instance_transform(index, transforms[index])
+			heatmap_multimesh.set_instance_color(index, colors[index])
+		if count == 0:
+			heatmap_multimesh.custom_aabb = AABB()
+		else:
+			var half := LAND_VALUE_MARKER_M * 0.5
+			heatmap_multimesh.custom_aabb = AABB(
+				Vector3(
+					min_x - half,
+					min_y - LAND_VALUE_MARKER_HEIGHT_M * 0.5,
+					min_z - half
+				),
+				Vector3(
+					max_x - min_x + half * 2.0,
+					max_y - min_y + LAND_VALUE_MARKER_HEIGHT_M,
+					max_z - min_z + half * 2.0
+				)
+			)
+		heatmap_cells = count
+	hud_dirty = true
+
+
 func _clear_heatmap() -> void:
 	if heatmap_root != null:
 		for child in heatmap_root.get_children():
@@ -8821,6 +9203,9 @@ func _refresh_heatmap() -> void:
 	var center := _heatmap_center_xz()
 	if heatmap_metric == "road_access":
 		_refresh_road_access(center)
+		return
+	if heatmap_metric == "land_value":
+		_refresh_land_value_heatmap(center)
 		return
 	_clear_road_access_road_pool()
 	if heatmap_mesh != null:
@@ -8924,14 +9309,71 @@ func _refresh_heatmap() -> void:
 	hud_dirty = true
 
 func _toggle_heatmap() -> bool:
-	heatmap_visible = not heatmap_visible
-	heatmap_refresh_accum = 0.0
+	if _editing_blocked():
+		return heatmap_visible
 	if heatmap_visible:
-		_refresh_heatmap()
-	else:
-		_clear_heatmap()
+		_close_heatmap()
+		return false
+	heatmap_visible = true
+	heatmap_refresh_accum = 0.0
+	_refresh_heatmap()
+	_refresh_heatmap_buttons()
 	_update_hud()
 	return heatmap_visible
+
+
+## Back/exit path shared by Esc/B, pad Back and the smoke. Closing frees the
+## pooled nodes and keeps the selected metric for the next F7 open.
+func _close_heatmap() -> bool:
+	if not heatmap_visible:
+		return false
+	heatmap_visible = false
+	heatmap_refresh_accum = 0.0
+	_clear_heatmap()
+	_refresh_heatmap_buttons()
+	var owner: Control = null
+	if is_inside_tree() and get_viewport() != null:
+		owner = get_viewport().gui_get_focus_owner()
+	if owner != null and owner == heatmap_metric_button:
+		if heatmap_button != null and heatmap_button.is_visible_in_tree():
+			heatmap_button.grab_focus()
+		else:
+			_ensure_focus_owner(_build_pad)
+	_update_hud()
+	return true
+
+
+## Stable read-only accessors for the F7 land-value diagnostic and its smoke
+## contract. Never ticks or mutates the cache, placements, or save.
+func land_value_heatmap_state() -> Dictionary:
+	if heatmap_metric != "land_value":
+		return {}
+	return heatmap_last_state.duplicate(true)
+
+
+func land_value_heatmap_snapshot() -> Dictionary:
+	var state: Dictionary = land_value_heatmap_state()
+	return {
+		"visible": heatmap_visible,
+		"active": heatmap_metric == "land_value",
+		"metric": heatmap_metric,
+		"state": state,
+		"cells": heatmap_cells,
+		"colors": heatmap_colors.duplicate(),
+		"peak": heatmap_peak,
+		"error": heatmap_error,
+		"rebuild_key": heatmap_rebuild_key,
+		"range": _land_value_range_text(state) if heatmap_visible else i18n.NOT_AVAILABLE,
+		"legend": status_label.text if heatmap_visible and status_label != null else "",
+		"a11y": (
+			heatmap_a11y.accessibility_description
+			if heatmap_a11y != null and heatmap_visible else ""
+		),
+		"button": heatmap_button.text if heatmap_button != null else "",
+		"metric_button": (
+			heatmap_metric_button.text if heatmap_metric_button != null else ""
+		),
+	}
 
 
 ## KEY_F demand hints. The node is built once in `_ready` so the toggle never
@@ -10651,7 +11093,9 @@ func apply_milestones_state(state: Dictionary) -> int:
 			i18n.t("base.ui.milestone.toast", {"name": name_text, "funds": str(funds)}),
 			CAMPAIGN_TOAST_SECONDS,
 			"info",
-			"construction"
+			"construction",
+			{},
+			"milestone"
 		)
 		shown += 1
 	if shown > 0:
@@ -10740,7 +11184,7 @@ func _announce_age_transition(index: int) -> bool:
 		"threshold": threshold,
 	})
 	var shown: bool = _show_campaign_toast(
-		text, AGE_TRANSITION_SECONDS, "info", "system"
+		text, AGE_TRANSITION_SECONDS, "info", "system", {}, "age_transition"
 	)
 	# Photo mode hides the visible toast but the history/live-region copy above
 	# still records the edge exactly once; never un-hide it behind the mode.
@@ -10783,7 +11227,8 @@ func _show_campaign_toast(
 	seconds := CAMPAIGN_TOAST_SECONDS,
 	severity := "info",
 	category := "system",
-	focus := {}
+	focus := {},
+	source := ""
 ) -> bool:
 	# Bridge and command failures surface here as error toasts; one error cue
 	# per edge (rate-limited/deduped by the node).
@@ -10794,12 +11239,22 @@ func _show_campaign_toast(
 	var safe_category := "system" if str(severity) == "error" else MenuSettings.notification_category(category)
 	var show_banner := MenuSettings.notification_banner_enabled(safe_category)
 	var record_history := MenuSettings.notification_history_enabled(safe_category, severity)
+	# Normalize the anchor once so storage, live-announcement priority, and the
+	# read-only test accessor all agree on the exact same target. A malformed
+	# anchor is dropped, never guessed.
+	var safe_focus := ToastCenter.sanitize_focus(focus)
+	_last_notification_focus = {
+		"source": str(source),
+		"text": text,
+		"at_seconds": maxf(0.0, _game_seconds) if is_finite(_game_seconds) else 0.0,
+		"focus": safe_focus,
+	}
 	# Every toast that is allowed to keep history lands in the pause overlay's
 	# history, even when the banner for its category is off (docs/102). A world
 	# anchor (when the emitting site has one) travels with the stored row, so a
 	# later activation can fly to the exact same point.
 	if record_history:
-		toast_center.record(text, severity, _game_seconds, focus)
+		toast_center.record(text, severity, _game_seconds, safe_focus, safe_category)
 	if not show_banner or campaign_toast == null:
 		return false
 	campaign_toast.text = text
@@ -10809,7 +11264,7 @@ func _show_campaign_toast(
 	# display-disabled toast never reaches the live region either. A toast with
 	# a camera anchor is focus-critical, so the verbosity filter keeps it even
 	# at Minimal; everything else is a standard line.
-	var kind := "critical" if not focus.is_empty() else "standard"
+	var kind := "critical" if not safe_focus.is_empty() else "standard"
 	toast_a11y.announce(text, severity, _game_seconds, kind)
 	return true
 
@@ -10831,6 +11286,170 @@ func _placement_toast_focus(placement: Dictionary) -> Dictionary:
 		"z": center[2],
 		"radius": radius,
 	}
+
+
+## Ground sample for a cell-driven notification anchor. Read-only terrain query;
+## a missing/non-finite sample falls back to 0 without inventing x or z.
+func _toast_ground_y(x: float, z: float) -> float:
+	if core == null:
+		return 0.0
+	var sample = core.world_height_at(SEED, x, z)
+	if not (sample is int or sample is float):
+		return 0.0
+	var height := float(sample)
+	return height if is_finite(height) else 0.0
+
+
+## Anchor for a position given as x/z numbers (cell, event, site, road centre).
+## Returns `{}` for missing or non-finite input.
+func _cell_toast_focus(x, z, radius = 0.0) -> Dictionary:
+	if not (x is int or x is float) or not (z is int or z is float):
+		return {}
+	if not (radius is int or radius is float):
+		return {}
+	var px := float(x)
+	var pz := float(z)
+	var pr := float(radius)
+	if not is_finite(px) or not is_finite(pz) or not is_finite(pr):
+		return {}
+	return {
+		"x": px,
+		"y": _toast_ground_y(px, pz),
+		"z": pz,
+		"radius": maxf(0.0, pr),
+	}
+
+
+## Anchor for a two-number packed/array centre (`[x, z]`) and optional radius.
+func _center2_toast_focus(center, radius = 0.0) -> Dictionary:
+	var x = null
+	var z = null
+	if center is PackedInt32Array and (center as PackedInt32Array).size() >= 2:
+		x = int(center[0])
+		z = int(center[1])
+	elif center is PackedFloat32Array and (center as PackedFloat32Array).size() >= 2:
+		x = float(center[0])
+		z = float(center[1])
+	elif center is Array and (center as Array).size() >= 2:
+		x = (center as Array)[0]
+		z = (center as Array)[1]
+	else:
+		return {}
+	return _cell_toast_focus(x, z, radius)
+
+
+func _event_row_toast_focus(row: Dictionary) -> Dictionary:
+	if not row.has("x") or not row.has("z"):
+		return {}
+	return _cell_toast_focus(row.get("x"), row.get("z"), 0.0)
+
+
+## Only a settlement-backed land-value row has a location; the city-wide and
+## outside-settlements aggregate rows stay targetless.
+func _land_value_row_toast_focus(row: Dictionary) -> Dictionary:
+	var raw_sid = row.get("settlement_id", -1)
+	if not (raw_sid is int or raw_sid is float):
+		return {}
+	var sid := int(raw_sid)
+	if sid < 0:
+		return {}
+	for raw in _land_value_settlements:
+		if not (raw is Dictionary):
+			continue
+		var settlement: Dictionary = raw
+		if int(settlement.get("id", -1)) != sid:
+			continue
+		var radius = settlement.get("radius", settlement.get("radius_m", 0.0))
+		return _center2_toast_focus(settlement.get("center", null), radius)
+	return {}
+
+
+func _road_toast_focus(road: Dictionary) -> Dictionary:
+	if road.is_empty():
+		return {}
+	var radius := 0.0
+	for key in ["length_m", "width_m"]:
+		var raw = road.get(key, 0.0)
+		if raw is int or raw is float:
+			var span := absf(float(raw))
+			if is_finite(span):
+				radius = maxf(radius, span * 0.5)
+	return _center2_toast_focus(road.get("center", null), radius)
+
+
+func _zone_candidate_toast_focus(candidate: Dictionary) -> Dictionary:
+	if candidate.is_empty() or not candidate.has("center_x") \
+			or not candidate.has("center_z"):
+		return {}
+	var radius := 0.0
+	var bounds = candidate.get("bounds", null)
+	if bounds is PackedFloat32Array and (bounds as PackedFloat32Array).size() >= 3:
+		radius = 0.5 * Vector2(bounds[0], bounds[2]).length()
+	elif bounds is Array and (bounds as Array).size() >= 3:
+		var parts: Array = bounds
+		if (parts[0] is int or parts[0] is float) \
+				and (parts[2] is int or parts[2] is float):
+			radius = 0.5 * Vector2(float(parts[0]), float(parts[2])).length()
+	return _cell_toast_focus(
+		candidate.get("center_x"), candidate.get("center_z"), radius
+	)
+
+
+## First operational short/empty civic service site, resolved through its
+## placement centre in one bounded read. Missing/stale ids yield `{}`.
+func _service_staffing_toast_focus(state: Dictionary) -> Dictionary:
+	var raw_sites = state.get("sites", [])
+	if not (raw_sites is Array):
+		return {}
+	var ids: Array = []
+	for raw in raw_sites:
+		if not (raw is Dictionary):
+			continue
+		var site: Dictionary = raw
+		if not bool(site.get("operational", false)):
+			continue
+		var status := str(site.get("status", ""))
+		if status != "short" and status != "empty":
+			continue
+		var id := int(site.get("placement_id", -1))
+		if id >= 0:
+			ids.append(id)
+	if ids.is_empty():
+		return {}
+	var records := _placement_records(ids)
+	for id in ids:
+		var focus := _placement_toast_focus(
+			_placement_record(records, int(id))
+		)
+		if not focus.is_empty():
+			return focus
+	return {}
+
+
+## Full-landfill warning anchor: the first full site in deterministic payload
+## order. Hygiene-only or missing sites stay targetless.
+func _waste_toast_focus(state: Dictionary) -> Dictionary:
+	if not bool(state.get("ok", false)) or not bool(state.get("open", false)):
+		return {}
+	var raw_blocked = state.get("blocked_sites", 0)
+	if not (raw_blocked is int or raw_blocked is float) or int(raw_blocked) <= 0:
+		return {}
+	var raw_sites = state.get("sites", [])
+	if not (raw_sites is Array):
+		return {}
+	for raw in raw_sites:
+		if not (raw is Dictionary):
+			continue
+		var site: Dictionary = raw
+		if str(site.get("kind", "")) != "landfill":
+			continue
+		if not bool(site.get("full", false)):
+			continue
+		var radius = site.get("radius_m", 0.0)
+		var focus := _cell_toast_focus(site.get("x", null), site.get("z", null), radius)
+		if not focus.is_empty():
+			return focus
+	return {}
 
 
 ## Shared camera fly-to for a validated world anchor (toast focus and citizen
@@ -10875,13 +11494,21 @@ func _fly_camera_to_focus(focus) -> Dictionary:
 ## the game. Uses the same `ease_to_view` path as a camera-preset recall, which
 ## snaps in the calling frame when Reduced motion is on.
 func focus_notification(focus) -> bool:
+	_last_notification_focus_refusal = ""
+	if _editing_blocked():
+		_last_notification_focus_refusal = "photo_mode"
+		return false
 	var target := ToastCenter.sanitize_focus(focus)
 	if target.is_empty() or mayor_camera == null:
+		_last_notification_focus_refusal = (
+			"camera_unavailable" if mayor_camera == null else "invalid_target"
+		)
 		return false
 	if mode != "mayor":
 		_return_to_mayor()
 	var record := _fly_camera_to_focus(target)
 	if record.is_empty():
+		_last_notification_focus_refusal = "camera_unavailable"
 		return false
 	_last_toast_focus = record
 	# Gameplay focus: the overlay is fading out but its rows must not keep the
@@ -10896,6 +11523,26 @@ func focus_notification(focus) -> bool:
 
 func last_toast_focus() -> Dictionary:
 	return _last_toast_focus.duplicate(true)
+
+
+## Last notification anchor resolved by the toast sink, or `{}` before any
+## toast. Read-only contract accessor; presentation state only.
+func last_notification_focus() -> Dictionary:
+	return _last_notification_focus.duplicate(true)
+
+
+## Stable read-only notification-focus snapshot for headless contracts.
+func notification_focus_state() -> Dictionary:
+	return {
+		"last": _last_notification_focus.duplicate(true),
+		"landed": _last_toast_focus.duplicate(true),
+		"refusal": _last_notification_focus_refusal,
+		"photo_blocked": _editing_blocked(),
+	}
+
+
+func last_notification_focus_refusal() -> String:
+	return _last_notification_focus_refusal
 
 
 ## Live announcement settings change (Accessibility). The world reads the
@@ -10990,7 +11637,8 @@ func flush_construction_announcements(force := false) -> Dictionary:
 	_construction_announce_calls += 1
 	_construction_announce_batches += 1
 	var shown := _show_campaign_toast(
-		text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus
+		text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus,
+		"construction_complete"
 	)
 	# One cue per coalesced completion batch, never one per site.
 	_play_world_cue("completion")
@@ -11550,7 +12198,11 @@ func _on_first_hour_show_me(id: String) -> void:
 			if target < 0:
 				return
 			_select_placement(target)
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.%s" % id))
+			var target_focus := _placement_toast_focus(_placement_by_id(target))
+			_show_campaign_toast(
+				i18n.t("base.ui.first_hour.show.%s" % id), CAMPAIGN_TOAST_SECONDS,
+				"info", "system", target_focus, "first_hour_show"
+			)
 			return
 		"services":
 			if not service_coverage_visible:
@@ -11572,7 +12224,11 @@ func _on_first_hour_show_me(id: String) -> void:
 			if selected_id != target_id:
 				_select_placement(target_id)
 			_trigger_selected_upgrade()
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.upgrade"))
+			var target_focus := _placement_toast_focus(_placement_by_id(target_id))
+			_show_campaign_toast(
+				i18n.t("base.ui.first_hour.show.upgrade"), CAMPAIGN_TOAST_SECONDS,
+				"info", "system", target_focus, "first_hour_show"
+			)
 			_refresh_first_hour_guide()
 			return
 		"one_way":
@@ -11707,6 +12363,8 @@ func _simulated_now() -> float:
 func reset_notification_history() -> void:
 	toast_center.clear()
 	_last_toast_focus = {}
+	_last_notification_focus = {}
+	_last_notification_focus_refusal = ""
 	_clear_toast_a11y()
 
 
@@ -11865,7 +12523,8 @@ func _maybe_show_campaign_trade_toast(placement: Dictionary) -> void:
 	_show_campaign_toast(i18n.t("base.ui.campaign.toast.press", {
 		"key": keys[_campaign_guided_step],
 		"title": _tutorial_display(_campaign_guided_step, _campaign_guided_step),
-	}), CAMPAIGN_TOAST_SECONDS, "info", "construction", _placement_toast_focus(placement))
+	}), CAMPAIGN_TOAST_SECONDS, "info", "construction",
+	_placement_toast_focus(placement), "campaign_trade")
 
 
 func _start_campaign_intro() -> void:
@@ -13242,6 +13901,7 @@ func _update_hud() -> void:
 	_refresh_stamp_ui()
 	_refresh_stalled_chip()
 	_refresh_bus_chip()
+	_refresh_heatmap_buttons()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
 	var capacity := int(blueprint_info.get("resident_capacity", 0))
@@ -13556,7 +14216,14 @@ func _update_hud() -> void:
 			"far": i18n.format_int(movement_lod_counts.y),
 		})
 	var heatmap_state: String = i18n.t("base.ui.heatmap.on") if heatmap_visible else i18n.t("base.ui.heatmap.off")
-	if heatmap_metric == "road_access":
+	if heatmap_metric == "land_value":
+		var land_status_state: Dictionary = heatmap_last_state if heatmap_visible else {}
+		status_label.text += "\n" + i18n.t("base.ui.heatmap.status_land_value", {
+			"state": heatmap_state,
+			"buildings": i18n.format_int(int(land_status_state.get("count", 0))),
+			"range": _land_value_range_text(),
+		})
+	elif heatmap_metric == "road_access":
 		var road_access_state: Dictionary = heatmap_last_state if heatmap_visible else {}
 		status_label.text += "\n" + i18n.t("base.ui.heatmap.status_road_access", {
 			"state": heatmap_state,
@@ -13627,6 +14294,53 @@ func _update_hud() -> void:
 								),
 							}
 						)
+		elif heatmap_metric == "land_value":
+			var land_state: Dictionary = heatmap_last_state
+			if heatmap_error != "":
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.unavailable", {"code": heatmap_error}
+				)
+			elif not bool(land_state.get("available", false)):
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.land_value_no_values"
+				)
+			elif int(land_state.get("count", 0)) <= 0:
+				status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+				var skipped_empty := _land_value_skipped_text(land_state)
+				if not skipped_empty.is_empty():
+					status_label.text += "\n" + skipped_empty
+			else:
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.land_value_legend",
+					{
+						"lo": i18n.format_float(
+							float(land_state.get("low_below", LandValueHeatmap.LOW_BELOW)), 2
+						),
+						"hi": i18n.format_float(
+							float(land_state.get("high_from", LandValueHeatmap.HIGH_FROM)), 2
+						),
+					}
+				)
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.land_value_counts",
+					{
+						"low": i18n.format_int(int(land_state.get("low", 0))),
+						"fair": i18n.format_int(int(land_state.get("fair", 0))),
+						"high": i18n.format_int(int(land_state.get("high", 0))),
+						"total": i18n.format_int(int(land_state.get("count", 0))),
+					}
+				)
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.land_value_range",
+					{
+						"min": i18n.format_float(float(land_state.get("range_min", 0.0)), 2),
+						"max": i18n.format_float(float(land_state.get("range_max", 0.0)), 2),
+						"clamped": i18n.format_int(int(land_state.get("clamped", 0))),
+					}
+				)
+				var skipped_text := _land_value_skipped_text(land_state)
+				if not skipped_text.is_empty():
+					status_label.text += "\n" + skipped_text
 		else:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.legend", {
 				"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
@@ -13638,9 +14352,13 @@ func _update_hud() -> void:
 	if heatmap_a11y != null:
 		heatmap_a11y.visible = heatmap_visible
 		if heatmap_visible:
-			var live_legend := _road_access_a11y_text() \
-				if heatmap_metric == "road_access" \
-				else _heatmap_a11y_clip(i18n.t("base.ui.heatmap.legend", {
+			var live_legend := ""
+			if heatmap_metric == "road_access":
+				live_legend = _road_access_a11y_text()
+			elif heatmap_metric == "land_value":
+				live_legend = _land_value_a11y_text()
+			else:
+				live_legend = _heatmap_a11y_clip(i18n.t("base.ui.heatmap.legend", {
 					"metric": i18n.t(HEATMAP_METRIC_KEYS.get(
 						heatmap_metric, "base.ui.heatmap.metric.population"
 					)),
@@ -13676,12 +14394,27 @@ func _refresh_waste_state() -> Dictionary:
 	waste_last_state = core.waste_state()
 	if demand_panel != null:
 		demand_panel.set_waste_state(waste_last_state)
-	var warning: String = demand_panel.waste_warning_text() if demand_panel != null else ""
-	if warning != _waste_warning_last:
-		_waste_warning_last = warning
-		if warning != "":
-			_show_campaign_toast(warning, CAMPAIGN_TOAST_SECONDS, "warning", "citizens")
+	_maybe_warn_waste_state(waste_last_state)
 	return waste_last_state
+
+
+## Raise the HUD waste warning through the toast sink when its text changes.
+## A full-landfill warning anchors to the first full site in payload order;
+## the aggregate hygiene warning remains targetless. Callers update
+## `demand_panel` first so the formatted warning and focus use the same state.
+func _maybe_warn_waste_state(state: Dictionary) -> bool:
+	var warning: String = demand_panel.waste_warning_text() if demand_panel != null else ""
+	if warning == _waste_warning_last:
+		return false
+	_waste_warning_last = warning
+	if warning == "":
+		return false
+	var focus := _waste_toast_focus(state)
+	_show_campaign_toast(
+		warning, CAMPAIGN_TOAST_SECONDS, "warning", "citizens", focus,
+		"waste_warning"
+	)
+	return true
 
 
 ## One bounded tourism read per second. The panel and F1 summary format the
@@ -13716,7 +14449,7 @@ func _refresh_time_controls() -> void:
 	var day := int(values.get("day", 0))
 	var seconds := fmod(maxf(_game_seconds, 0.0), LIFECYCLE_SECONDS_PER_DAY)
 	var total_minutes := floori((seconds / LIFECYCLE_SECONDS_PER_DAY) * 1440.0)
-	var time_text := "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+	var time_text: String = i18n.format_time(total_minutes / 60, total_minutes % 60)
 	if time_controls.mode() == "server":
 		# Server state arrives through `set_server_state`; the local world only
 		# keeps the clock label fresh and never overwrites authority flags.
@@ -13961,16 +14694,20 @@ func _update_building_detail() -> void:
 func _on_building_repair_requested(placement_id: int) -> void:
 	if placement_id < 0:
 		return
+	var placement := _placement_by_id(placement_id)
 	var result: Dictionary = core.world_repair(SEED, placement_id)
+	var focus := _placement_toast_focus(placement)
 	if bool(result.get("ok", false)) and bool(result.get("applied", false)):
 		_show_campaign_toast(i18n.t("base.ui.repair.done", {
 			"name": str(result.get("name", "")),
 			"cost": i18n.format_float(float(result.get("charged", 0.0)), 2),
-		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction", focus,
+		"building_repair")
 	else:
 		var code := str(result.get("code", result.get("error_code", "unknown")))
 		_show_campaign_toast(i18n.t("base.ui.repair.failed", {"code": code}),
-			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction", focus,
+			"building_repair")
 	_refresh_condition_overlay()
 	_update_building_detail()
 	_update_hud()
@@ -14014,6 +14751,10 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 	_zone_grow_calls += 1
 	var plan: Dictionary = core.zone_growth_plan(SEED)
 	var raw_fresh = plan.get("candidate", null)
+	var fresh_candidate: Dictionary = (
+		(raw_fresh as Dictionary).duplicate(true)
+		if raw_fresh is Dictionary else {}
+	)
 	var code := ""
 	if not bool(plan.get("ok", false)):
 		code = str(plan.get("error_code", "unknown"))
@@ -14041,12 +14782,16 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 				last_zone_growth_result = result
 				if bool(result.get("ok", false)):
 					var raw_placement = result.get("placement", {})
+					var focus := {}
 					if raw_placement is Dictionary:
 						var placed: Dictionary = raw_placement
 						_add_placement_visual(placed)
 						_note_first_hour_placement(placed)
 						_refresh_construction_overlay()
 						_refresh_night_lights()
+						focus = _placement_toast_focus(placed)
+					if focus.is_empty():
+						focus = _zone_candidate_toast_focus(fresh_candidate)
 					var display_name := _starter_display(
 						str(fresh.get("starter_id", "")),
 						str(fresh.get("blueprint_name", "")))
@@ -14058,7 +14803,8 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 						"x": x_text,
 						"z": z_text,
 						"cost": i18n.format_float(charged, 2),
-					}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+					}), CAMPAIGN_TOAST_SECONDS, "info", "construction", focus,
+					"zone_growth")
 					_update_dashboard()
 					_update_hud()
 					_update_building_detail()
@@ -14066,8 +14812,10 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 					return
 				code = str(result.get("error_code", result.get("code", "unknown")))
 	last_zone_growth_result = {"ok": false, "code": code, "can_grow": false}
+	var failure_focus := _zone_candidate_toast_focus(fresh_candidate)
 	_show_campaign_toast(i18n.t("base.ui.zone_growth.failed", {"code": code}),
-		CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+		CAMPAIGN_TOAST_SECONDS, "warning", "construction", failure_focus,
+		"zone_growth")
 	_update_dashboard()
 	_update_hud()
 	_refresh_first_hour_guide()
@@ -14238,9 +14986,14 @@ func _on_loan_repay_requested(index: int, amount: float) -> void:
 func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void:
 	if placement_id < 0 or target_tier < 0:
 		return
+	var placement := _placement_by_id(placement_id)
 	var result: Dictionary = core.upgrade_apply(SEED, placement_id, target_tier)
+	var focus := {}
 	if bool(result.get("ok", false)):
 		var updated: Dictionary = result.get("placement", {})
+		focus = _placement_toast_focus(updated)
+		if focus.is_empty():
+			focus = _placement_toast_focus(placement)
 		var tier_label := _localized_tier_name(str(result.get("to_tier_name", "")))
 		var building_name := str(updated.get("name", ""))
 		if building_name.strip_edges() == "":
@@ -14249,13 +15002,16 @@ func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void
 			"name": building_name,
 			"tier": tier_label,
 			"cost": i18n.format_float(float(result.get("charged", 0.0)), 2),
-		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction", focus,
+		"building_upgrade")
 		_refresh_placement_node(placement_id)
 		_refresh_condition_overlay()
 	else:
+		focus = _placement_toast_focus(placement)
 		var code := str(result.get("error_code", result.get("code", "unknown")))
 		_show_campaign_toast(i18n.t("base.ui.upgrade.failed", {"code": code}),
-			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction", focus,
+			"building_upgrade")
 	_update_building_detail()
 	_update_hud()
 	_refresh_first_hour_guide()
@@ -15799,19 +16555,24 @@ func accessibility_snapshot() -> Dictionary:
 ## Mirrors the two settlement blocks the visible dashboard just rendered. The
 ## payloads come from this rebuild, so the proxies add no bridge call.
 func _update_dashboard_settlement_a11y(
-	state: Dictionary, district: Dictionary, policy_state: Dictionary
+	state: Dictionary,
+	district: Dictionary,
+	policy_state: Dictionary,
+	zone_mix: Dictionary = {}
 ) -> void:
 	if dashboard_settlement_a11y_list != null:
 		dashboard_settlement_a11y_list.accessibility_name = "Settlements"
 		dashboard_settlement_a11y_list.accessibility_description = _a11y_clip(
-			_settlements_section(state, district, policy_state)
+			_settlements_section(state, district, policy_state, zone_mix)
 		)
 		dashboard_settlement_a11y_list.accessibility_live = A11Y_LIVE_POLITE
 	if dashboard_settlement_a11y_detail != null:
 		var selected := _settlement_by_id(selected_settlement_id, state)
 		var detail := ""
 		if not selected.is_empty():
-			detail = _settlement_detail_section(selected, district, policy_state)
+			detail = _settlement_detail_section(
+				selected, district, policy_state, zone_mix
+			)
 		dashboard_settlement_a11y_detail.accessibility_name = "Selected settlement"
 		dashboard_settlement_a11y_detail.accessibility_description = _a11y_clip(
 			detail if not detail.is_empty() else "No settlement selected."
@@ -15882,7 +16643,10 @@ func _maybe_warn_service_staffing(state: Dictionary) -> void:
 	var text: String = str(i18n.t("base.ui.service_staffing.warning", {
 		"kinds": ", ".join(names),
 	}))
-	_show_campaign_toast(text, CAMPAIGN_TOAST_SECONDS, "warning", "citizens")
+	_show_campaign_toast(
+		text, CAMPAIGN_TOAST_SECONDS, "warning", "citizens",
+		_service_staffing_toast_focus(state), "service_staffing"
+	)
 
 
 ## Cache the bridge health summary and raise one citizens warning when the sick
@@ -16004,7 +16768,8 @@ func _refresh_condition_warnings() -> Dictionary:
 		CAMPAIGN_TOAST_SECONDS,
 		"warning",
 		"construction",
-		_placement_toast_focus(first_new)
+		_placement_toast_focus(first_new),
+		"condition_warning"
 	)
 	return {"announced": warned_id}
 
@@ -16045,10 +16810,15 @@ func _update_dashboard() -> void:
 	var district: Dictionary = core.district_summary(
 		SEED, district_center.x, district_center.y, DISTRICT_RADIUS_M
 	)
+	var district_zone_mix: Dictionary = core.district_zone_mix(
+		SEED, district_center.x, district_center.y, DISTRICT_RADIUS_M
+	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_refresh_dashboard_policy_row(policy_state)
 	_refresh_dashboard_advisor_actions(advice, utilities, services, industry)
-	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
+	_update_dashboard_settlement_a11y(
+		settlement_state, district, policy_state, district_zone_mix
+	)
 	_refresh_demand_hints()
 	_refresh_waste_state()
 	_refresh_tourism_state()
@@ -16165,8 +16935,10 @@ func _update_dashboard() -> void:
 			"detailed": i18n.format_int(materialization_counts.y),
 		}) + "\n"
 	text += _milestones_section(milestone_state)
-	text += _district_section(district, district_focus)
-	text += _settlements_section(settlement_state, district, policy_state)
+	text += _district_section(district, district_focus, district_zone_mix)
+	text += _settlements_section(
+		settlement_state, district, policy_state, district_zone_mix
+	)
 	text += _policies_section(policy_state)
 	var age_line := "—"
 	if bool(progression.get("ok", false)):
@@ -16625,6 +17397,60 @@ func last_advisor_action() -> Dictionary:
 	return _last_advisor_action.duplicate(true)
 
 
+## Suppress the focused advisor warning for this session/city and keep focus on
+## a remaining warning, or move to the next dashboard control when none remain.
+## View-only: photo mode refuses and no store/save/simulation state changes.
+func _dismiss_focused_advisor() -> bool:
+	if _editing_blocked() or advisor_panel == null \
+			or not advisor_panel.has_row_focus():
+		return false
+	if not advisor_panel.handle_dismiss():
+		return false
+	if advisor_panel.count() <= 0:
+		_focus_after_advisor_dismissal()
+	return true
+
+
+func _focus_after_advisor_dismissal() -> bool:
+	if loans_panel != null and loans_panel.focus_first():
+		return true
+	if season_panel != null and season_panel.focus_first():
+		return true
+	if service_staffing_panel != null and service_staffing_panel.focus_first():
+		return true
+	if age_roadmap_panel != null and age_roadmap_panel.focus_first():
+		return true
+	if events_summary_panel != null and events_summary_panel.focus_first():
+		return true
+	if construction_queue_panel != null and construction_queue_panel.focus_first():
+		return true
+	if dashboard_index != null and dashboard_index.visible_count() > 0 \
+			and dashboard_index.focus_first():
+		return true
+	if maintenance_panel != null and maintenance_panel.focus_first():
+		return true
+	if zone_growth_panel != null and zone_growth_panel.focus_first():
+		return true
+	if happiness_panel != null and happiness_panel.focus_first():
+		return true
+	if budget_panel != null and budget_panel.focus_first():
+		return true
+	if _build_pad != null:
+		_build_pad.grab_focus()
+		return _build_pad.has_focus()
+	_ensure_focus_owner(_build_pad)
+	return false
+
+
+func _reset_advisor_dismissals() -> void:
+	if advisor_panel != null:
+		advisor_panel.reset_dismissals()
+
+
+func last_advisor_dismissal() -> Dictionary:
+	return advisor_panel.last_dismissal() if advisor_panel != null else {}
+
+
 func _advisor_placement_for_focus(id: int) -> Dictionary:
 	if id < 0 or core == null:
 		return {}
@@ -16870,7 +17696,51 @@ func _milestones_section(state: Dictionary) -> String:
 	return section
 
 
-func _district_section(district: Dictionary, focus_selected := false) -> String:
+## Read-only per-district (256 m circle) painted-zone lines shared by the F1
+## District section and the selected-settlement detail block. Reuses the
+## authoritative bridge counts and the same deterministic largest-remainder
+## percentages as the standalone district overview. An absent payload renders
+## nothing; an explicit failed payload renders the localized unavailable line
+## and an empty district renders dashes plus the named empty state.
+func _district_zone_mix_lines(zone_mix: Dictionary) -> Array[String]:
+	var lines: Array[String] = []
+	if zone_mix.is_empty():
+		return lines
+	lines.append(i18n.t("base.ui.district.zone_mix.title"))
+	if not bool(zone_mix.get("ok", false)):
+		lines.append(i18n.t("base.ui.district.zone_mix.unavailable"))
+		return lines
+	var counts := ZoneMixPanel.parse_zone_counts(zone_mix.get("counts", {}))
+	var total := int(counts.get("total", 0))
+	if total <= 0:
+		for key in ZoneMixPanel.ZONE_ORDER:
+			lines.append(i18n.t("base.ui.district.zone_mix.row_unavailable", {
+				"name": i18n.t("base.ui.world.zone_%s" % key),
+				"value": i18n.NOT_AVAILABLE,
+			}))
+		lines.append(i18n.t("base.ui.district.zone_mix.total_unavailable", {
+			"value": i18n.NOT_AVAILABLE,
+		}))
+		lines.append(i18n.t("base.ui.district.zone_mix.empty"))
+		return lines
+	var percentages := ZoneMixPanel.largest_remainder_percentages(counts)
+	for key in ZoneMixPanel.ZONE_ORDER:
+		lines.append(i18n.t("base.ui.district.zone_mix.row", {
+			"name": i18n.t("base.ui.world.zone_%s" % key),
+			"count": i18n.format_int(int(counts.get(key, 0))),
+			"percent": i18n.format_int(int(percentages.get(key, 0))),
+		}))
+	lines.append(i18n.t("base.ui.district.zone_mix.total", {
+		"count": i18n.format_int(total),
+	}))
+	return lines
+
+
+func _district_section(
+	district: Dictionary,
+	focus_selected := false,
+	zone_mix: Dictionary = {}
+) -> String:
 	var section := "[b]%s[/b]\n" % i18n.t("base.ui.dashboard.section.district")
 	var action_key := "base.ui.dashboard.body.district_focus_action_camera" if focus_selected else "base.ui.dashboard.body.district_focus_action_selection"
 	var settlement := _selected_settlement()
@@ -16910,6 +17780,8 @@ func _district_section(district: Dictionary, focus_selected := false) -> String:
 		"needs": needs,
 		"commute": i18n.format_float(float(district.get("average_commute_m", 0.0)), 0),
 	}) + "\n"
+	for mix_line in _district_zone_mix_lines(zone_mix):
+		section += mix_line + "\n"
 	if settlement_focus:
 		section += i18n.t("base.ui.dashboard.body.settlement_focus_hint", {
 			"radius": i18n.format_float(DISTRICT_RADIUS_M, 0),
@@ -16928,7 +17800,12 @@ func _district_section(district: Dictionary, focus_selected := false) -> String:
 ## When a settlement is selected, a read-only detail block follows the list:
 ## it reuses the dashboard's existing 256 m `district_summary` payload and the
 ## `district_policies_state` result, so it never adds a bridge call or save field.
-func _settlements_section(state: Dictionary, district: Dictionary = {}, policy_state: Dictionary = {}) -> String:
+func _settlements_section(
+	state: Dictionary,
+	district: Dictionary = {},
+	policy_state: Dictionary = {},
+	zone_mix: Dictionary = {}
+) -> String:
 	var section := "[b]%s[/b]\n" % i18n.t("base.ui.dashboard.section.settlements")
 	if not bool(state.get("ok", true)):
 		section += i18n.t("base.ui.dashboard.body.settlements_unavailable") + "\n"
@@ -16963,14 +17840,21 @@ func _settlements_section(state: Dictionary, district: Dictionary = {}, policy_s
 			section += i18n.t("base.ui.dashboard.body.settlement_row", params) + "\n"
 	section += i18n.t("base.ui.dashboard.body.settlement_hint") + "\n"
 	if not selected.is_empty():
-		section += _settlement_detail_section(selected, district, policy_state)
+		section += _settlement_detail_section(
+			selected, district, policy_state, zone_mix
+		)
 	return section
 
 ## Read-only per-settlement detail block under the Settlements list. The caller
 ## passes the payloads the dashboard already queried this rebuild, so this adds
 ## no bridge call. Missing, malformed, foreign-seed, or `ok=false` district data
 ## clears every derived value and falls back to the existing unavailable line.
-func _settlement_detail_section(settlement: Dictionary, district: Dictionary, policy_state: Dictionary) -> String:
+func _settlement_detail_section(
+	settlement: Dictionary,
+	district: Dictionary,
+	policy_state: Dictionary,
+	zone_mix: Dictionary = {}
+) -> String:
 	var center := _settlement_center(settlement)
 	if settlement.is_empty() or not is_finite(center.x) or not is_finite(center.y):
 		return ""
@@ -17025,6 +17909,8 @@ func _settlement_detail_section(settlement: Dictionary, district: Dictionary, po
 			"completed": i18n.format_int(int(district.get("completed_buildings", 0))),
 			"sites": i18n.format_int(int(district.get("construction_sites", 0))),
 		}) + "\n"
+	for mix_line in _district_zone_mix_lines(zone_mix):
+		block += mix_line + "\n"
 	if not bool(policy_state.get("ok", false)):
 		block += i18n.t("base.ui.dashboard.body.policies_unavailable") + "\n"
 		return block
@@ -19657,8 +20543,13 @@ func _cycle_road_tier() -> String:
 ## Apply a committed-road tier edit through the bridge. Refusals show a toast
 ## and leave the road, selection, and treasury untouched.
 func _change_road_tier(id: int, target_tier: String) -> Dictionary:
+	var existing_road := _road_segment_by_id(id)
 	var result: Dictionary = core.road_set_tier(SEED, id, target_tier)
 	road_tier_last_result = result
+	var focus_road = result.get("road", {}) if result.get("road", {}) is Dictionary else {}
+	if focus_road.is_empty():
+		focus_road = existing_road
+	var focus := _road_toast_focus(focus_road)
 	if not bool(result.get("ok", false)):
 		var code := str(result.get("error_code", result.get("error", "unknown")))
 		_set_road_modal(i18n.t("base.ui.modal.road_tier_rejected", {"code": code}), true)
@@ -19666,7 +20557,9 @@ func _change_road_tier(id: int, target_tier: String) -> Dictionary:
 			i18n.t("base.ui.road.tier_failed", {"code": code}),
 			CAMPAIGN_TOAST_SECONDS,
 			"warning",
-			"system"
+			"system",
+			focus,
+			"road_tier"
 		)
 		_update_hud()
 		return result
@@ -19686,7 +20579,10 @@ func _change_road_tier(id: int, target_tier: String) -> Dictionary:
 		})
 	else:
 		toast_text = i18n.t("base.ui.road.tier_unchanged", {"tier": _road_tier_name(tier)})
-	_show_campaign_toast(toast_text, CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	_show_campaign_toast(
+		toast_text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus,
+		"road_tier"
+	)
 	_rebuild_roads()
 	if road_selected_id == id:
 		_select_road(id)
@@ -19894,9 +20790,11 @@ func _announce_fire_incident(id: int) -> void:
 	fire_last_toast_id = id
 	var focus := _placement_toast_focus(placement)
 	if photo_mode != null and photo_mode.is_active():
-		toast_center.record(text, "warning", _game_seconds, focus)
+		toast_center.record(text, "warning", _game_seconds, focus, "system")
 		return
-	_show_campaign_toast(text, FIRE_TOAST_SECONDS, "warning", "system", focus)
+	_show_campaign_toast(
+		text, FIRE_TOAST_SECONDS, "warning", "system", focus, "fire_incident"
+	)
 
 
 func _toggle_zone_mode() -> void:
@@ -21035,7 +21933,8 @@ func _announce_stalled_site(notice: Dictionary) -> bool:
 		"focus": focus,
 	}
 	var shown := _show_campaign_toast(
-		text, CAMPAIGN_TOAST_SECONDS, "warning", "construction", focus
+		text, CAMPAIGN_TOAST_SECONDS, "warning", "construction", focus,
+		"stalled_site"
 	)
 	_last_stalled_notice["shown"] = shown
 	return shown
@@ -22360,6 +23259,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_sound_age_baseline()
 	_reset_condition_warnings()
 	_reset_land_value_state()
+	_reset_advisor_dismissals()
 	if tourism_markers != null:
 		tourism_markers.clear()
 		tourism_markers.set_overlay_visible(false)
@@ -24766,7 +25666,7 @@ func _run_pause_smoke() -> void:
 		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
 			a11y_ok = false
 	var settings_entries: Dictionary = snapshot.get("settings", {}) as Dictionary
-	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label", "sound_cues", "sound_cues_label"]:
+	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label", "sound_cues", "sound_cues_label", "sound_cue_volume", "sound_cue_volume_label"]:
 		var entry: Dictionary = settings_entries.get(key, {}) as Dictionary
 		var label_name := str(entry.get("name", ""))
 		var label_desc := str(entry.get("description", ""))
@@ -24890,7 +25790,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 6 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 7 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -25007,11 +25907,12 @@ func _run_pause_smoke() -> void:
 	MenuSettings.apply_camera_edge_scroll(false)
 	MenuSettings.apply_camera_zoom_to_cursor(false)
 	MenuSettings.apply_sound_cues(MenuSettings.DEFAULT_SOUND_CUES)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -25098,7 +25999,33 @@ func _run_pause_smoke() -> void:
 			or not bool(persisted_sound_on.get("sound_cues", false)):
 		settings_status = "settings_sound_cues_on"
 	settings_checks += 1
-	# Pointer-camera rows follow Sound cues: keyboard/D-pad toggles apply live
+	# Sound cue volume follows Sound cues (docs/102): keyboard adjusts and
+	# persists the per-profile playback gain immediately.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "sound_cue_volume":
+		settings_status = "settings_focus_sound_cue_volume"
+	settings_checks += 1
+	if pause_menu.sound_cue_volume() != MenuSettings.DEFAULT_SOUND_CUE_VOLUME \
+			or MenuSettings.sound_cue_volume != MenuSettings.DEFAULT_SOUND_CUE_VOLUME:
+		settings_status = "settings_sound_cue_volume_default"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_LEFT)
+	var persisted_cue_lower: Dictionary = MenuSettings.load_from(settings_path)
+	if pause_menu.sound_cue_volume() != MenuSettings.DEFAULT_SOUND_CUE_VOLUME - 5 \
+			or MenuSettings.sound_cue_volume != MenuSettings.DEFAULT_SOUND_CUE_VOLUME - 5 \
+			or int(persisted_cue_lower.get("sound_cue_volume", -1)) \
+				!= MenuSettings.DEFAULT_SOUND_CUE_VOLUME - 5:
+		settings_status = "settings_sound_cue_volume_left"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_cue_restore: Dictionary = MenuSettings.load_from(settings_path)
+	if pause_menu.sound_cue_volume() != MenuSettings.DEFAULT_SOUND_CUE_VOLUME \
+			or MenuSettings.sound_cue_volume != MenuSettings.DEFAULT_SOUND_CUE_VOLUME \
+			or int(persisted_cue_restore.get("sound_cue_volume", -1)) \
+				!= MenuSettings.DEFAULT_SOUND_CUE_VOLUME:
+		settings_status = "settings_sound_cue_volume_right"
+	settings_checks += 1
+	# Pointer-camera rows follow Sound cue volume: keyboard/D-pad toggles apply live
 	# and persist immediately, and the running camera picks up the live flags.
 	pause_menu.handle_key(KEY_DOWN)
 	if pause_menu.focused_id() != "edge_scroll":
@@ -25139,10 +26066,15 @@ func _run_pause_smoke() -> void:
 	var mute_entry: Dictionary = settings_a11y.get("mute", {}) as Dictionary
 	var volume_desc := str(volume_entry.get("description", ""))
 	var mute_desc := str(mute_entry.get("description", ""))
+	var cue_volume_entry: Dictionary = settings_a11y.get("sound_cue_volume", {}) as Dictionary
+	var cue_volume_desc := str(cue_volume_entry.get("description", ""))
 	if str(volume_entry.get("name", "")).is_empty() or volume_desc.is_empty() \
 		or not volume_desc.contains(str(pause_menu.volume())) \
 		or str(mute_entry.get("name", "")).is_empty() or mute_desc.is_empty() \
-		or volume_desc.length() > 160 or mute_desc.length() > 160:
+		or str(cue_volume_entry.get("name", "")).is_empty() \
+		or not cue_volume_desc.contains(str(pause_menu.sound_cue_volume())) \
+		or volume_desc.length() > 160 or mute_desc.length() > 160 \
+		or cue_volume_desc.length() > 160:
 		settings_status = "settings_a11y"
 	settings_checks += 1
 	if pause_menu.settings_save_count() < 3 or pause_menu.settings_failure_count() != 0:
@@ -28474,6 +29406,13 @@ func _run_scene_smoke() -> void:
 				var heatmap_road_access_cycle: String = _cycle_heatmap_metric()
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_road_access_cycle == "road_access"
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "road_access"
+				var heatmap_land_value_cycle: String = _cycle_heatmap_metric()
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_land_value_cycle == "land_value"
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "land_value"
+				heatmap_modes_ok = heatmap_modes_ok and bool(
+					land_value_heatmap_state().get("ok", false)
+				)
+				heatmap_modes_ok = heatmap_modes_ok and not status_label.text.contains("!base.ui.")
 				var heatmap_wrapped: String = _cycle_heatmap_metric()
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_wrapped == "population"
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "population"

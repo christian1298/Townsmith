@@ -61,6 +61,15 @@ run_phase() {
 		exit 1
 	fi
 	printf '%s\n' "$line"
+	if [[ "$phase" == "full" ]]; then
+		local delete_line
+		delete_line="$(grep '^PROFILE_DELETE ' <<<"$output" | tail -1 || true)"
+		if [[ ! "$delete_line" =~ ^PROFILE_DELETE\ status=ok\ checks=[0-9]+\ confirm=1\ refuse=1\ remove=1\ refresh=1\ pad=1\ i18n=1$ ]]; then
+			echo "Profile delete contract mismatch ($label): ${delete_line:-no marker}" >&2
+			exit 1
+		fi
+		printf '%s\n' "$delete_line"
+	fi
 }
 
 FULL_LINE="$(run_phase full "$MARKER" work_2 "" full)"

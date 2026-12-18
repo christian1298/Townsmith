@@ -57,6 +57,12 @@ run_smoke() {
 		echo "Sound cues contract mismatch ($label): ${line:-no marker}" >&2
 		exit 1
 	fi
+	local volume_line
+	volume_line="$(grep '^SOUND_CUE_VOLUME ' <<<"$output" | tail -1 || true)"
+	if [[ ! "$volume_line" =~ ^SOUND_CUE_VOLUME\ status=ok\ checks=[0-9]+\ default=1\ clamp=1\ persist=1\ isolate=1\ apply=1\ zero=1\ off=1\ ui=1\ pad=1\ i18n=1$ ]]; then
+		echo "Sound cue volume contract mismatch ($label): ${volume_line:-no marker}" >&2
+		exit 1
+	fi
 	synth="$(grep '^SOUND_CUES_SYNTH ' <<<"$output" | tail -1 || true)"
 	if [[ ! "$synth" =~ ^SOUND_CUES_SYNTH\ cues=8\ rate=22050\ total_bytes=[0-9]+\ max_ms=[0-9]+\ hash=[0-9a-f]{8}$ ]]; then
 		echo "Sound cues synthesis marker mismatch ($label): ${synth:-no marker}" >&2
@@ -66,7 +72,7 @@ run_smoke() {
 		echo "Sound cues smoke failed ($label): no SOUND_CUES_SMOKE status=ok" >&2
 		exit 1
 	fi
-	printf '%s\n%s\n' "$line" "$synth" >"$SMOKE_DIR/$label.markers"
+	printf '%s\n%s\n%s\n' "$line" "$volume_line" "$synth" >"$SMOKE_DIR/$label.markers"
 }
 
 run_smoke first
@@ -77,6 +83,7 @@ if ! cmp -s "$SMOKE_DIR/first.markers" "$SMOKE_DIR/second.markers"; then
 	exit 1
 fi
 LINE="$(sed -n '1p' "$SMOKE_DIR/first.markers")"
-SYNTH="$(sed -n '2p' "$SMOKE_DIR/first.markers")"
-printf '%s\n%s\n' "$LINE" "$SYNTH"
+VOLUME_LINE="$(sed -n '2p' "$SMOKE_DIR/first.markers")"
+SYNTH="$(sed -n '3p' "$SMOKE_DIR/first.markers")"
+printf '%s\n%s\n%s\n' "$LINE" "$VOLUME_LINE" "$SYNTH"
 echo "SOUND_CUES_SMOKE OK"

@@ -30,19 +30,25 @@ extends Control
 ##   DISTRICT_PANEL_A11Y status=ok checks=<n>
 ##   DISTRICT_PANEL_GAMEPAD status=ok checks=<n>
 ##
+## The 256 m painted-zone breakdown is read through the additive read-only
+## `district_zone_mix` bridge call and pinned by:
+##   DISTRICT_ZONE_MIX status=ok checks=<n> rows=4 empty=1 rounding=1 sum=1 multi=1 select=1 pad=1 i18n=1 readonly=1
+##
 ## `--empty` prints the empty contract:
 ##   DISTRICT_PANEL status=ok settlements=0 selected=none population=0 policy=none checksum=<8 hex>
 ##
 ## Most chrome is still English-only developer text; the settlement member block
-## is keyed under `base.ui.district.*` so the panel already proves the EN/DE
-## slice. Player names come from the local bridge registry (`players_list()`,
-## cached once per refresh) and fall back to the plain `#id` when an id is
-## absent, empty, or malformed. Settlement names, owners, roles, bridge error
-## codes, and policy ids stay verbatim; `--locale de` previews the localized
-## block. Display numbers go through `WorldI18n.format_int`/`format_float` so
-## the tool follows the EN/DE number rules from `docs/16 - Localization.md`.
+## and the per-district zone mix readout are keyed under `base.ui.district.*` so
+## the panel already proves the EN/DE slice. Player names come from the local
+## bridge registry (`players_list()`, cached once per refresh) and fall back to
+## the plain `#id` when an id is absent, empty, or malformed. Settlement names,
+## owners, roles, bridge error codes, and policy ids stay verbatim; `--locale
+## de` previews the localized block. Display numbers go through
+## `WorldI18n.format_int`/`format_float` so the tool follows the EN/DE number
+## rules from `docs/16 - Localization.md`.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const ZoneMixPanel = preload("res://zone_mix_panel.gd")
 
 const SUITE := "district_panel"
 const DEFAULT_SEED := 2026
@@ -99,6 +105,21 @@ const FIXTURE_POLICIES := [
 	{"name": "Smoke Outer", "x": 0.0, "z": 0.0, "radius": 400.0, "tax": 0.75, "funding": 1.5},
 ]
 
+# Painted 4 m zone cells for the two 256 m districts. Alpha (centre 0,0) has
+# 3/2/2/2 cells = 9 total -> largest-remainder 34/22/22/22 (sum 100). Beta
+# (centre 1024,0) has 2/3/0/2 = 7 total -> 29/43/0/28 (sum 100, zero
+# industrial exercises an explicit 0 cells · 0% row). Cells near x=0 and
+# x=1022 are ~1 km apart, so neither district query can see the other.
+const FIXTURE_ZONES := [
+	{"kind": "residential", "cells": [[0, 0], [1, 0], [2, 0]]},
+	{"kind": "commercial", "cells": [[0, 1], [1, 1]]},
+	{"kind": "industrial", "cells": [[0, 2], [1, 2]]},
+	{"kind": "park", "cells": [[0, 3], [1, 3]]},
+	{"kind": "residential", "cells": [[254, 0], [255, 0]]},
+	{"kind": "commercial", "cells": [[254, 1], [255, 1], [256, 1]]},
+	{"kind": "park", "cells": [[254, 2], [255, 2]]},
+]
+
 const OK_COLOR := Color(0.36, 0.86, 0.55)
 const ERROR_COLOR := Color(0.96, 0.42, 0.38)
 const MUTED_COLOR := Color(0.66, 0.71, 0.78)
@@ -144,6 +165,9 @@ var _member_lines: Array[String] = []
 var _player_names: Dictionary = {}
 var _district: Dictionary = {}
 var _district_ok := false
+var _zone_mix: Dictionary = {}
+var _zone_mix_ok := false
+var _zone_mix_state_cache: Dictionary = {}
 var _policies: Array = []
 var _policy_checksum := ""
 var _policy_error := ""
@@ -181,6 +205,10 @@ var _district_line: Label
 var _jobs_line: Label
 var _needs_line: Label
 var _build_line: Label
+var _zone_mix_title: Label
+var _zone_mix_rows: Dictionary = {}
+var _zone_mix_total: Label
+var _zone_mix_note: Label
 var _policy_title: Label
 var _policy_line: Label
 var _checksum_line: Label
@@ -235,6 +263,9 @@ func _reset_session(reset_seed: bool) -> void:
 	_selected_id = 0
 	_district = {}
 	_district_ok = false
+	_zone_mix = {}
+	_zone_mix_ok = false
+	_zone_mix_state_cache = {}
 	_policies = []
 	_policy_checksum = ""
 	_policy_error = ""
@@ -260,6 +291,9 @@ func _refresh() -> void:
 		_selected_id = 0
 		_district = {}
 		_district_ok = false
+		_zone_mix = {}
+		_zone_mix_ok = false
+		_zone_mix_state_cache = {}
 		_policies = []
 		_policy_checksum = ""
 		_policy_error = ""
@@ -278,6 +312,7 @@ func _select_settlement(id: int) -> void:
 	_selected_id = id
 	_sync_list_selection()
 	_load_district()
+	_load_zone_mix()
 	_load_policies()
 	_render_selection()
 
@@ -295,6 +330,24 @@ func _load_district() -> void:
 	if bool(result.get("ok", false)):
 		_district = result
 		_district_ok = true
+
+
+## Read-only per-district zone mix for the same 256 m circle around the
+## settlement centre. A failed query clears the payload so the readout renders
+## the explicit unavailable state instead of stale counts.
+func _load_zone_mix() -> void:
+	_zone_mix = {}
+	_zone_mix_ok = false
+	var settlement := _find_settlement(_selected_id)
+	if settlement.is_empty() or _core == null:
+		return
+	var center := _settlement_center(settlement)
+	var result: Dictionary = _core.district_zone_mix(
+		_seed, center.x, center.y, DISTRICT_RADIUS_M
+	)
+	if bool(result.get("ok", false)):
+		_zone_mix = result
+		_zone_mix_ok = true
 
 
 func _load_policies() -> void:
@@ -562,6 +615,10 @@ func _show_empty() -> void:
 		_jobs_line.text = "—"
 		_needs_line.text = "—"
 		_build_line.text = "—"
+		_zone_mix = {}
+		_zone_mix_ok = false
+		_zone_mix_state_cache = {}
+		_render_zone_mix(false)
 		_policy_title.text = "Containing policy"
 		_policy_line.text = "—"
 		_checksum_line.text = "settlements %s · district — · policies —" % _settlement_checksum
@@ -596,6 +653,10 @@ func _show_unavailable(code: String, message: String) -> void:
 		_jobs_line.text = "—"
 		_needs_line.text = "—"
 		_build_line.text = "—"
+		_zone_mix = {}
+		_zone_mix_ok = false
+		_zone_mix_state_cache = {}
+		_render_zone_mix(true)
 		_policy_title.text = "Containing policy"
 		_policy_line.text = "—"
 		_checksum_line.text = "settlements — · district — · policies —"
@@ -629,6 +690,7 @@ func _render_selection() -> void:
 			_membership_line.text = _membership_summary(settlement)
 		_render_members(settlement)
 		_render_district()
+		_render_zone_mix(true)
 		_render_policy(center)
 		_checksum_line.text = "settlements %s · district %s · policies %s" % [
 			_settlement_checksum if not _settlement_checksum.is_empty() else "—",
@@ -682,6 +744,115 @@ func _render_district() -> void:
 		_i18n.format_int(int(_district.get("construction_sites", 0))),
 		_i18n.format_float(float(_district.get("radius_m", DISTRICT_RADIUS_M)), 0),
 	]
+
+
+## Parse the current bridge payload into a stable read-only state. Percentages
+## use the shared integer largest-remainder helper so every positive total sums
+## to 100; an empty district produces zero counts and no fabricated shares.
+func _zone_mix_state_for(payload: Dictionary, payload_ok: bool) -> Dictionary:
+	var counts_source = payload.get("counts", null) if payload_ok else null
+	var available := payload_ok and bool(payload.get("ok", false)) and counts_source is Dictionary
+	var counts := ZoneMixPanel.parse_zone_counts(counts_source if available else {})
+	var total := int(counts.get("total", 0))
+	var percentages := ZoneMixPanel.largest_remainder_percentages(counts) \
+		if available and total > 0 else ZoneMixPanel.largest_remainder_percentages({})
+	var percent_sum := 0
+	for key in ZoneMixPanel.ZONE_ORDER:
+		percent_sum += int(percentages.get(key, 0))
+	return {
+		"ok": available,
+		"selected_id": _selected_id,
+		"radius_m": float(payload.get("radius_m", DISTRICT_RADIUS_M)) if available else DISTRICT_RADIUS_M,
+		"checksum": str(payload.get("checksum", "0000000000000000")) if available else "0000000000000000",
+		"counts": counts,
+		"percentages": percentages,
+		"percent_sum": percent_sum,
+		"total": total,
+		"empty": available and total == 0,
+	}
+
+
+## Render the locale-aware read-only zone mix block. `show_unavailable_note`
+## is false only for the no-settlement empty-session clearing path.
+func _render_zone_mix(show_unavailable_note: bool = true) -> void:
+	var state := _zone_mix_state_for(_zone_mix, _zone_mix_ok)
+	_zone_mix_state_cache = state
+	var available := bool(state.get("ok", false))
+	var empty := bool(state.get("empty", false))
+	var has_rows := available and not empty
+	var counts: Dictionary = state.get("counts", {})
+	var percentages: Dictionary = state.get("percentages", {})
+	if _zone_mix_title != null:
+		_zone_mix_title.text = _i18n.t("base.ui.district.zone_mix.title")
+	for key in ZoneMixPanel.ZONE_ORDER:
+		var label = _zone_mix_rows.get(key, null)
+		if label == null:
+			continue
+		var row_name: String = _i18n.t("base.ui.world.zone_%s" % key)
+		if has_rows:
+			label.text = _i18n.t("base.ui.district.zone_mix.row", {
+				"name": row_name,
+				"count": _i18n.format_int(int(counts.get(key, 0))),
+				"percent": _i18n.format_int(int(percentages.get(key, 0))),
+			})
+			label.add_theme_color_override("font_color", TEXT_COLOR)
+		else:
+			label.text = _i18n.t("base.ui.district.zone_mix.row_unavailable", {
+				"name": row_name,
+				"value": _i18n.NOT_AVAILABLE,
+			})
+			label.add_theme_color_override("font_color", MUTED_COLOR)
+	if _zone_mix_total != null:
+		if has_rows:
+			_zone_mix_total.text = _i18n.t("base.ui.district.zone_mix.total", {
+				"count": _i18n.format_int(int(state.get("total", 0))),
+			})
+			_zone_mix_total.add_theme_color_override("font_color", TEXT_COLOR)
+		else:
+			_zone_mix_total.text = _i18n.t("base.ui.district.zone_mix.total_unavailable", {
+				"value": _i18n.NOT_AVAILABLE,
+			})
+			_zone_mix_total.add_theme_color_override("font_color", MUTED_COLOR)
+	if _zone_mix_note != null:
+		if available and empty:
+			_zone_mix_note.text = _i18n.t("base.ui.district.zone_mix.empty")
+			_zone_mix_note.add_theme_color_override("font_color", MUTED_COLOR)
+			_zone_mix_note.visible = true
+		elif not available and show_unavailable_note:
+			_zone_mix_note.text = _i18n.t("base.ui.district.zone_mix.unavailable")
+			_zone_mix_note.add_theme_color_override("font_color", ERROR_COLOR)
+			_zone_mix_note.visible = true
+		else:
+			_zone_mix_note.text = ""
+			_zone_mix_note.visible = false
+
+
+# --- Read-only state accessors (smoke and tests) ---------------------------
+
+## Current per-district zone mix state. Pure copy; never touches the bridge.
+func zone_mix_state() -> Dictionary:
+	return _zone_mix_state_cache.duplicate(true)
+
+
+func zone_mix_title_text() -> String:
+	return _zone_mix_title.text if _zone_mix_title != null else ""
+
+
+func zone_mix_row_text(key: String) -> String:
+	var label = _zone_mix_rows.get(key, null)
+	return label.text if label != null else ""
+
+
+func zone_mix_total_text() -> String:
+	return _zone_mix_total.text if _zone_mix_total != null else ""
+
+
+func zone_mix_note_text() -> String:
+	return _zone_mix_note.text if _zone_mix_note != null else ""
+
+
+func zone_mix_empty_visible() -> bool:
+	return _zone_mix_note != null and _zone_mix_note.visible
 
 
 func _render_policy(settlement_center: Vector2) -> void:
@@ -840,6 +1011,13 @@ func accessibility_snapshot() -> Dictionary:
 		"jobs": _a11y_entry(_jobs_line, "status"),
 		"needs": _a11y_entry(_needs_line, "status"),
 		"build": _a11y_entry(_build_line, "status"),
+		"zone_mix_title": _a11y_entry(_zone_mix_title, "heading"),
+		"zone_mix_residential": _a11y_entry(_zone_mix_rows.get("residential", null), "status"),
+		"zone_mix_commercial": _a11y_entry(_zone_mix_rows.get("commercial", null), "status"),
+		"zone_mix_industrial": _a11y_entry(_zone_mix_rows.get("industrial", null), "status"),
+		"zone_mix_park": _a11y_entry(_zone_mix_rows.get("park", null), "status"),
+		"zone_mix_total": _a11y_entry(_zone_mix_total, "status"),
+		"zone_mix_note": _a11y_entry(_zone_mix_note, "status"),
 		"policy_heading": _a11y_entry(_policy_title, "heading"),
 		"policy": _a11y_entry(_policy_line, "status"),
 		"checksum": _a11y_entry(_checksum_line, "status"),
@@ -967,6 +1145,61 @@ func _refresh_accessibility() -> void:
 			"District buildings",
 			"Completed buildings, construction sites, and query radius."
 		)
+	if _zone_mix_title != null:
+		_zone_mix_title.accessibility_name = _i18n.t(
+			"base.ui.district.zone_mix.a11y.title"
+		)
+		_zone_mix_title.accessibility_description = _clip_text(
+			_i18n.t("base.ui.district.zone_mix.title"), 240
+		)
+	var zone_state := zone_mix_state()
+	var zone_available := bool(zone_state.get("ok", false))
+	var zone_has_rows := zone_available and not bool(zone_state.get("empty", false))
+	var zone_counts: Dictionary = zone_state.get("counts", {})
+	var zone_percentages: Dictionary = zone_state.get("percentages", {})
+	for key in ZoneMixPanel.ZONE_ORDER:
+		var zone_label = _zone_mix_rows.get(key, null)
+		if zone_label == null:
+			continue
+		var zone_name: String = _i18n.t("base.ui.world.zone_%s" % key)
+		if zone_has_rows:
+			zone_label.accessibility_name = _clip_text(_i18n.t(
+				"base.ui.district.zone_mix.a11y.row", {
+					"name": zone_name,
+					"count": _i18n.format_int(int(zone_counts.get(key, 0))),
+					"percent": _i18n.format_int(int(zone_percentages.get(key, 0))),
+				}
+			), 120)
+		else:
+			zone_label.accessibility_name = _clip_text(_i18n.t(
+				"base.ui.district.zone_mix.a11y.row_unavailable",
+				{"name": zone_name}
+			), 120)
+		zone_label.accessibility_description = _clip_text(
+			_i18n.t("base.ui.district.zone_mix.a11y.title") + " · " + zone_label.text,
+			240
+		)
+	if _zone_mix_total != null:
+		if zone_has_rows:
+			_zone_mix_total.accessibility_name = _clip_text(_i18n.t(
+				"base.ui.district.zone_mix.a11y.total",
+				{"count": _i18n.format_int(int(zone_state.get("total", 0)))}
+			), 120)
+		else:
+			_zone_mix_total.accessibility_name = _clip_text(_i18n.t(
+				"base.ui.district.zone_mix.a11y.total_unavailable"
+			), 120)
+		_zone_mix_total.accessibility_description = _clip_text(
+			_i18n.t("base.ui.district.zone_mix.a11y.title") + " · " + _zone_mix_total.text,
+			240
+		)
+	if _zone_mix_note != null:
+		var note_name: String = _i18n.t(
+			"base.ui.district.zone_mix.a11y.empty"
+			if zone_available
+			else "base.ui.district.zone_mix.a11y.unavailable"
+		)
+		_set_a11y_text(_zone_mix_note, note_name, note_name)
 	if _policy_title != null:
 		_policy_title.accessibility_name = "Containing policy"
 		_policy_title.accessibility_description = (
@@ -1029,13 +1262,22 @@ func _refresh_accessibility() -> void:
 
 
 func _set_a11y_text(control: Control, name: String, fallback: String) -> void:
-	control.accessibility_name = name
+	control.accessibility_name = _clip_text(name, 120)
 	var text := ""
 	if control is Label:
 		text = (control as Label).text.strip_edges()
 	elif control is Button:
 		text = (control as Button).text.strip_edges()
-	control.accessibility_description = text if not text.is_empty() else fallback
+	control.accessibility_description = _clip_text(
+		text if not text.is_empty() else fallback, 240
+	)
+
+
+func _clip_text(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit)
+	return clipped
 
 
 ## Row text for the currently selected id, or an empty string when absent.
@@ -1375,6 +1617,16 @@ func _build_summary_panel() -> Control:
 	_jobs_line = _add_summary_label(box, "—", TEXT_COLOR)
 	_needs_line = _add_summary_label(box, "—", TEXT_COLOR)
 	_build_line = _add_summary_label(box, "—", TEXT_COLOR)
+	_zone_mix_title = _add_summary_heading(
+		box, _i18n.t("base.ui.district.zone_mix.title")
+	)
+	_zone_mix_title.text = _i18n.t("base.ui.district.zone_mix.title")
+	for key in ZoneMixPanel.ZONE_ORDER:
+		var row_label := _add_summary_label(box, "—", MUTED_COLOR)
+		_zone_mix_rows[key] = row_label
+	_zone_mix_total = _add_summary_label(box, "—", MUTED_COLOR)
+	_zone_mix_note = _add_summary_label(box, "", MUTED_COLOR)
+	_zone_mix_note.visible = false
 
 	_policy_title = _add_summary_heading(box, "Containing policy")
 	_policy_line = _add_summary_label(box, "—", TEXT_COLOR)
@@ -1522,10 +1774,27 @@ func _load_fixture() -> bool:
 				true
 			)
 			return false
+	for entry in FIXTURE_ZONES:
+		var packed := PackedInt32Array()
+		for cell in entry["cells"]:
+			packed.append(int(cell[0]))
+			packed.append(int(cell[1]))
+		var painted: Dictionary = _core.zone_paint(
+			_seed, packed, str(entry["kind"])
+		)
+		if not bool(painted.get("ok", false)):
+			_set_message(
+				"Fixture zones failed: %s" % str(painted.get("error_code", "error")),
+				true
+			)
+			return false
 	if not _register_fixture_players():
 		return false
 	_refresh()
-	_set_message("Deterministic fixture loaded (2 settlements, 2 policies).", false)
+	_set_message(
+		"Deterministic fixture loaded (2 settlements, 2 policies, 16 zone cells).",
+		false
+	)
 	return true
 
 
@@ -1572,6 +1841,392 @@ func _run_empty() -> void:
 		status = "empty_district"
 	_print_marker(status, 0, 0, 0, 0)
 	get_tree().quit(0 if status == "ok" else 1)
+
+
+func _zone_expect(
+	out: Dictionary,
+	condition: bool,
+	reason: String,
+	flag: String = ""
+) -> bool:
+	out["checks"] = int(out.get("checks", 0)) + 1
+	if not condition:
+		out["status"] = reason
+		if not flag.is_empty():
+			var flags: Dictionary = out["flags"]
+			flags[flag] = 0
+	return condition
+
+
+## Read-only per-district zone mix contract: bridge bounds/read-only, mixed
+## districts, zero kind, empty/unavailable fallbacks, largest-remainder sum,
+## keyboard/pad selection switches, EN/DE, and bounded a11y. Leaves selection 1
+## and locale EN for the existing markers that follow.
+func _run_zone_mix_smoke(seed: int) -> Dictionary:
+	var out := {
+		"status": "ok",
+		"checks": 0,
+		"flags": {
+			"rows": 4,
+			"empty": 1,
+			"rounding": 1,
+			"sum": 1,
+			"multi": 1,
+			"select": 1,
+			"pad": 1,
+			"i18n": 1,
+			"readonly": 1,
+		},
+	}
+	if _core == null or _settlements.size() != 2:
+		out["status"] = "fixture"
+		return out
+
+	var zones_before := str(_core.zone_state(seed).get("checksum", ""))
+	var placements_before := str(_core.world_placement_checksum())
+	var settlements_before := str(_core.settlements().get("checksum", ""))
+	var policies_before := str(_core.district_policies_state(seed).get("checksum", ""))
+
+	# 1. Bridge query: bounded validation, deterministic payload, read-only
+	# zone checksum, and mixed 256 m district counts.
+	var alpha_payload: Dictionary = _core.district_zone_mix(
+		seed, 0.0, 0.0, DISTRICT_RADIUS_M
+	)
+	var alpha_again: Dictionary = _core.district_zone_mix(
+		seed, 0.0, 0.0, DISTRICT_RADIUS_M
+	)
+	_zone_expect(out, bool(alpha_payload.get("ok", false)), "bridge_ok", "readonly")
+	_zone_expect(out, str(alpha_payload) == str(alpha_again), "bridge_deterministic", "readonly")
+	_zone_expect(
+		out,
+		str(alpha_payload.get("checksum", "")) == zones_before and zones_before != "",
+		"bridge_checksum",
+		"readonly"
+	)
+	_zone_expect(
+		out,
+		not bool((_core.district_zone_mix(seed, 0.0, 0.0, -1.0)).get("ok", true))
+			and str((_core.district_zone_mix(seed, 0.0, 0.0, -1.0)).get("error_code", ""))
+				== "invalid_radius",
+		"bridge_invalid_radius",
+		"readonly"
+	)
+	_zone_expect(
+		out,
+		str((_core.district_zone_mix(seed + 1, 0.0, 0.0, DISTRICT_RADIUS_M)).get("error_code", ""))
+			== "seed_mismatch",
+		"bridge_foreign_seed",
+		"readonly"
+	)
+	var alpha_counts: Dictionary = alpha_payload.get("counts", {})
+	_zone_expect(
+		out,
+		int(alpha_counts.get("residential", -1)) == 3
+			and int(alpha_counts.get("commercial", -1)) == 2
+			and int(alpha_counts.get("industrial", -1)) == 2
+			and int(alpha_counts.get("park", -1)) == 2
+			and int(alpha_counts.get("total", -1)) == 9,
+		"bridge_alpha_counts",
+		"rows"
+	)
+	var beta_payload: Dictionary = _core.district_zone_mix(
+		seed, 1024.0, 0.0, DISTRICT_RADIUS_M
+	)
+	var beta_counts: Dictionary = beta_payload.get("counts", {})
+	_zone_expect(
+		out,
+		bool(beta_payload.get("ok", false))
+			and int(beta_counts.get("residential", -1)) == 2
+			and int(beta_counts.get("commercial", -1)) == 3
+			and int(beta_counts.get("industrial", -1)) == 0
+			and int(beta_counts.get("park", -1)) == 2
+			and int(beta_counts.get("total", -1)) == 7,
+		"bridge_beta_counts",
+		"multi"
+	)
+
+	# 2. Alpha district: all four rows, deterministic largest-remainder
+	# percentages (34/22/22/22, not rounded 33/22/22/22 which sums to 99), total.
+	_select_settlement(1)
+	var alpha_state := zone_mix_state()
+	_zone_expect(out, bool(alpha_state.get("ok", false)), "alpha_state_ok", "rows")
+	_zone_expect(out, int(alpha_state.get("selected_id", 0)) == 1, "alpha_selected", "select")
+	_zone_expect(
+		out,
+		zone_mix_title_text() == "Zone mix (256 m)",
+		"alpha_title",
+		"rows"
+	)
+	_zone_expect(
+		out,
+		zone_mix_row_text("residential").contains("Residential: 3 cells · 34%")
+			and zone_mix_row_text("commercial").contains("Commercial: 2 cells · 22%")
+			and zone_mix_row_text("industrial").contains("Industrial: 2 cells · 22%")
+			and zone_mix_row_text("park").contains("Park: 2 cells · 22%"),
+		"alpha_rows",
+		"rows"
+	)
+	_zone_expect(
+		out,
+		zone_mix_total_text().contains("Total zoned cells: 9")
+			and not zone_mix_empty_visible(),
+		"alpha_total",
+		"rows"
+	)
+	var alpha_percentages: Dictionary = alpha_state.get("percentages", {})
+	_zone_expect(
+		out,
+		int(alpha_percentages.get("residential", -1)) == 34
+			and int(alpha_percentages.get("commercial", -1)) == 22
+			and int(alpha_percentages.get("industrial", -1)) == 22
+			and int(alpha_percentages.get("park", -1)) == 22,
+		"alpha_rounding",
+		"rounding"
+	)
+	_zone_expect(
+		out,
+		int(alpha_state.get("percent_sum", 0)) == 100,
+		"alpha_sum",
+		"sum"
+	)
+
+	# 3. Beta district: selection switch swaps counts, zero industrial shows
+	# 0 cells · 0%, percentages still sum to 100.
+	_select_settlement(2)
+	var beta_state := zone_mix_state()
+	_zone_expect(
+		out,
+		bool(beta_state.get("ok", false))
+			and int(beta_state.get("selected_id", 0)) == 2
+			and int(beta_state.get("total", -1)) == 7,
+		"beta_state",
+		"multi"
+	)
+	_zone_expect(
+		out,
+		zone_mix_row_text("residential").contains("Residential: 2 cells · 29%")
+			and zone_mix_row_text("commercial").contains("Commercial: 3 cells · 43%")
+			and zone_mix_row_text("industrial").contains("Industrial: 0 cells · 0%")
+			and zone_mix_row_text("park").contains("Park: 2 cells · 28%"),
+		"beta_rows",
+		"multi"
+	)
+	_zone_expect(
+		out,
+		int(beta_state.get("percent_sum", 0)) == 100
+			and zone_mix_total_text().contains("Total zoned cells: 7"),
+		"beta_sum",
+		"sum"
+	)
+
+	# 4. Keyboard/button and pad selection switches keep the readout in sync.
+	_select_settlement(1)
+	_on_next_pressed()
+	_zone_expect(
+		out,
+		_selected_id == 2
+			and zone_mix_state().get("counts", {}).get("total", -1) == 7,
+		"keyboard_next",
+		"select"
+	)
+	_on_previous_pressed()
+	_zone_expect(
+		out,
+		_selected_id == 1
+			and zone_mix_state().get("counts", {}).get("total", -1) == 9,
+		"keyboard_previous",
+		"select"
+	)
+	var pad_result: Dictionary = gamepad_action("ui_down")
+	_zone_expect(
+		out,
+		int(pad_result.get("selected", 0)) == 2
+			and zone_mix_state().get("counts", {}).get("total", -1) == 7,
+		"pad_down",
+		"pad"
+	)
+	pad_result = gamepad_action("ui_up")
+	_zone_expect(
+		out,
+		int(pad_result.get("selected", 0)) == 1
+			and zone_mix_state().get("counts", {}).get("total", -1) == 9,
+		"pad_up",
+		"pad"
+	)
+	gamepad_action("ui_cancel")
+
+	# 5. Empty and unavailable payloads: no fake percentages, explicit em-dash
+	# and localized named state. Probe the panel renderer directly so the
+	# fixture selection and bridge stores stay untouched.
+	var empty_payload: Dictionary = _core.district_zone_mix(
+		seed, 4096.0, 4096.0, DISTRICT_RADIUS_M
+	)
+	_zone_expect(
+		out,
+		bool(empty_payload.get("ok", false))
+			and int(empty_payload.get("count", -1)) == 0
+			and int(empty_payload.get("counts", {}).get("total", -1)) == 0,
+		"bridge_empty",
+		"empty"
+	)
+	var saved_payload := _zone_mix.duplicate(true)
+	var saved_payload_ok := _zone_mix_ok
+	_zone_mix = empty_payload
+	_zone_mix_ok = true
+	_render_zone_mix(true)
+	var empty_state := zone_mix_state()
+	_zone_expect(
+		out,
+		bool(empty_state.get("empty", false))
+			and int(empty_state.get("total", -1)) == 0
+			and int(empty_state.get("percent_sum", 0)) == 0,
+		"empty_state",
+		"empty"
+	)
+	var empty_rows_ok := true
+	for key in ZoneMixPanel.ZONE_ORDER:
+		var text := zone_mix_row_text(key)
+		empty_rows_ok = empty_rows_ok and text.contains("—") and not text.contains("%")
+	_zone_expect(out, empty_rows_ok, "empty_rows_dash", "empty")
+	_zone_expect(
+		out,
+		zone_mix_total_text().contains("—")
+			and not zone_mix_total_text().contains("0")
+			and zone_mix_empty_visible()
+			and zone_mix_note_text().contains("No zoned cells in this district"),
+		"empty_total_note",
+		"empty"
+	)
+	_zone_mix = {"ok": false, "error_code": "invalid_radius"}
+	_zone_mix_ok = false
+	_render_zone_mix(true)
+	var unavailable_state := zone_mix_state()
+	_zone_expect(
+		out,
+		not bool(unavailable_state.get("ok", true))
+			and int(unavailable_state.get("total", -1)) == 0
+			and zone_mix_row_text("park").contains("—")
+			and zone_mix_total_text().contains("—")
+			and zone_mix_empty_visible()
+			and zone_mix_note_text().contains("Zone mix unavailable"),
+		"unavailable_state",
+		"empty"
+	)
+	_zone_mix = saved_payload
+	_zone_mix_ok = saved_payload_ok
+	_render_zone_mix(true)
+
+	# 6. EN/DE localized labels, counts, percentages, empty/unavailable copy,
+	# bounded a11y names/descriptions, and preserved polite live regions.
+	var snapshot := accessibility_snapshot()
+	var entries: Dictionary = snapshot.get("entries", {})
+	for key in ["zone_mix_title", "zone_mix_residential", "zone_mix_commercial", "zone_mix_industrial", "zone_mix_park", "zone_mix_total", "zone_mix_note"]:
+		var entry: Dictionary = entries.get(key, {})
+		_zone_expect(
+			out,
+			not entry.is_empty()
+				and _a11y_labelled(entry)
+				and str(entry.get("name", "")).length() <= 120
+				and str(entry.get("description", "")).length() <= 240,
+			"a11y_" + key,
+			"i18n"
+		)
+	_zone_expect(out, _a11y_no_leak(snapshot), "a11y_no_leak", "i18n")
+	_zone_expect(
+		out,
+		str(entries.get("zone_mix_residential", {}).get("name", "")).contains("3 cells")
+			and str(entries.get("zone_mix_residential", {}).get("name", "")).contains("34 percent"),
+		"a11y_row_text",
+		"i18n"
+	)
+	var live_snapshot: Dictionary = snapshot.get("live", {})
+	_zone_expect(
+		out,
+		str(live_snapshot.get("list", "")) == "polite"
+			and str(live_snapshot.get("selection", "")) == "polite"
+			and str(live_snapshot.get("empty", "")) == "polite"
+			and str(live_snapshot.get("message", "")) == "polite",
+		"a11y_live",
+		"i18n"
+	)
+
+	_i18n.set_locale("de")
+	_render_selection()
+	_zone_expect(
+		out,
+		zone_mix_title_text() == "Zonenmix (256 m)"
+			and zone_mix_row_text("residential").contains("Wohngebiet: 3 Zellen · 34%")
+			and zone_mix_total_text().contains("Zonenzellen gesamt: 9")
+			and not zone_mix_row_text("residential").contains("!base.ui."),
+		"de_active",
+		"i18n"
+	)
+	var de_snapshot := accessibility_snapshot()
+	_zone_expect(
+		out,
+		_a11y_no_leak(de_snapshot)
+			and str((de_snapshot.get("entries", {}) as Dictionary).get(
+				"zone_mix_residential", {}
+			).get("name", "")).contains("3 Zellen")
+			and str((de_snapshot.get("entries", {}) as Dictionary).get(
+				"zone_mix_residential", {}
+			).get("name", "")).contains("34 Prozent"),
+		"de_a11y",
+		"i18n"
+	)
+	_zone_mix = empty_payload
+	_zone_mix_ok = true
+	_render_zone_mix(true)
+	_zone_expect(
+		out,
+		zone_mix_empty_visible()
+			and zone_mix_note_text().contains("Keine Zonenzellen in diesem Stadtteil")
+			and zone_mix_row_text("park").contains("—"),
+		"de_empty",
+		"i18n"
+	)
+	_zone_mix = {"ok": false, "error_code": "invalid_radius"}
+	_zone_mix_ok = false
+	_render_zone_mix(true)
+	_zone_expect(
+		out,
+		zone_mix_note_text().contains("Zonenmix nicht verfügbar")
+			and not zone_mix_note_text().contains("!base.ui."),
+		"de_unavailable",
+		"i18n"
+	)
+	_i18n.set_locale("en")
+	_zone_mix = saved_payload
+	_zone_mix_ok = saved_payload_ok
+	_select_settlement(1)
+
+	# 7. Read-only: no bridge store, checksum, or save-path state changed by the
+	# fixture reads, selection switches, locale switches, or panel rendering.
+	_zone_expect(
+		out,
+		str(_core.zone_state(seed).get("checksum", "")) == zones_before,
+		"readonly_zones",
+		"readonly"
+	)
+	_zone_expect(
+		out,
+		str(_core.world_placement_checksum()) == placements_before,
+		"readonly_placements",
+		"readonly"
+	)
+	_zone_expect(
+		out,
+		str(_core.settlements().get("checksum", "")) == settlements_before,
+		"readonly_settlements",
+		"readonly"
+	)
+	_zone_expect(
+		out,
+		str(_core.district_policies_state(seed).get("checksum", "")) == policies_before,
+		"readonly_policies",
+		"readonly"
+	)
+	return out
 
 
 func _run_smoke() -> void:
@@ -1815,6 +2470,27 @@ func _run_smoke() -> void:
 			status = "settlement_checksum_unstable"
 		elif first_policies != _policy_checksum:
 			status = "policy_checksum_unstable"
+
+	# 8b. Per-district zone mix readout: bridge bounds, mixed districts,
+	# rounding/sum, empty/unavailable fallback, selection/pad switches, EN/DE,
+	# a11y and read-only checksums.
+	var zone_result := _run_zone_mix_smoke(seed)
+	var zone_flags: Dictionary = zone_result.get("flags", {})
+	print("DISTRICT_ZONE_MIX status=%s checks=%d rows=%d empty=%d rounding=%d sum=%d multi=%d select=%d pad=%d i18n=%d readonly=%d" % [
+		"ok" if str(zone_result.get("status", "")) == "ok" else "failed",
+		int(zone_result.get("checks", 0)),
+		int(zone_flags.get("rows", 0)),
+		int(zone_flags.get("empty", 0)),
+		int(zone_flags.get("rounding", 0)),
+		int(zone_flags.get("sum", 0)),
+		int(zone_flags.get("multi", 0)),
+		int(zone_flags.get("select", 0)),
+		int(zone_flags.get("pad", 0)),
+		int(zone_flags.get("i18n", 0)),
+		int(zone_flags.get("readonly", 0)),
+	])
+	if str(zone_result.get("status", "")) != "ok" and status == "ok":
+		status = "zone_mix_" + str(zone_result.get("status", "failed"))
 
 	# 9. Accessibility model: every entry is labelled, nothing leaks an i18n
 	# fallback, and the live regions stay polite except an error message.

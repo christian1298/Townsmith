@@ -78,36 +78,37 @@ use core_city::{
     normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
     projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
     road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
-    service_staffing_report, settle_first_installment, starter, structure_age_error, summarize,
-    summarize_district, summarize_heatmap, weighted_condition_factor, AchievementId,
-    AchievementState, AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState,
-    CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary,
-    CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
-    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
-    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
-    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    RentKind, RepairAllApplied, RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier,
-    RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite,
-    ServiceStaffingReport, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
-    TerraformMode, TerraformPlan, TerraformRequest, TerraformUndo, TourismAttraction,
-    TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade, TradePool,
-    TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStore, TutorialInput,
-    UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit, VoxelEditError,
-    WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix,
-    ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
-    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    service_staffing_report, settle_first_installment, settlement_police_coverage, starter,
+    structure_age_error, summarize, summarize_district, summarize_heatmap,
+    weighted_condition_factor, AchievementId, AchievementState, AchievementStats, ActiveFire,
+    AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition,
+    CityEvent, CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge,
+    CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack,
+    ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
+    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
+    EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
+    FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput,
+    LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
+    RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError, RoadGraph,
+    RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStaffingReport, ServiceStore,
+    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
+    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
+    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
+    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
+    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
+    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
+    MAX_CRIME_BREAKDOWN_ROWS, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE,
+    MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
     MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
     RESEARCH_PER_RESIDENT_PER_DAY, SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE,
     TAX_COMPOSITION_CAP,
@@ -7046,6 +7047,7 @@ impl TownsmithCore {
             sites.push(&construction_site_to_dictionary(
                 site,
                 store.site_trade(site.placement_id),
+                store.time_scale(),
             ));
         }
         let mut result = VarDictionary::new();
@@ -8636,6 +8638,60 @@ impl TownsmithCore {
         result.set("mix", &zone_mix_dictionary(mix));
         result.set("settlement_count", settlement_list.len() as i64);
         result.set("settlements", &settlement_list.to_variant());
+        result
+    }
+
+    /// Read-only painted-zone mix inside one circular district query.
+    ///
+    /// Reuses the authoritative `ZoneStore::mix_in_circle` predicate: a 4 m
+    /// zone cell belongs to the district when its world-space centre lies
+    /// inside the inclusive XZ radius. `counts` carries residential,
+    /// commercial, industrial, park, and total counts; `mix` carries the
+    /// derived home/work cells and shares. An absent store returns zero
+    /// counts for the seed; a store for another seed is `seed_mismatch`.
+    /// The bounds match `district_summary`. This read adds no save field and
+    /// changes no checksum.
+    #[func]
+    fn district_zone_mix(
+        &self,
+        seed: i64,
+        center_x: f64,
+        center_z: f64,
+        radius_m: f64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let center = [center_x as f32, center_z as f32];
+        if !center.iter().all(|value| value.is_finite()) {
+            return placement_simple_error("invalid_center", "district center must be finite");
+        }
+        let max_radius_m = f64::from(MAX_WORLD_COORD_M);
+        if !radius_m.is_finite() || !(0.0..=max_radius_m).contains(&radius_m) {
+            return placement_simple_error(
+                "invalid_radius",
+                "district radius must be finite and within 0..=1,000,000 m",
+            );
+        }
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let mix = match district_zone_mix_report(zones.as_ref(), seed, center, radius_m as f32) {
+            Ok(mix) => mix,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let checksum = zones
+            .as_ref()
+            .filter(|store| store.seed == seed)
+            .map_or(0, ZoneStore::checksum);
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("center", &PackedFloat32Array::from(center));
+        result.set("radius_m", radius_m);
+        result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+        result.set("count", mix.total() as i64);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result.set("counts", &zone_counts_dictionary(mix));
+        result.set("mix", &zone_mix_dictionary(mix));
         result
     }
 
@@ -14010,7 +14066,9 @@ impl TownsmithCore {
     /// Advance crime from completed consumers and operational police sites.
     ///
     /// Coverage is the civic-demand share of a settlement covered by at least
-    /// one operational police site. Lock order is services -> settlements ->
+    /// one operational police site, derived through the shared read-only
+    /// `core_city::crime::settlement_police_coverage` helper so the breakdown
+    /// query reports the same values. Lock order is settlements -> services ->
     /// crime, with crime last.
     fn advance_crime(&self, seed: u64, days: f32) -> Result<(), String> {
         let consumers = self.collect_service_consumers();
@@ -14034,32 +14092,12 @@ impl TownsmithCore {
             return Ok(());
         }
         let settlements = settlements.as_ref().filter(|store| store.seed == seed);
-
-        let mut demand: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
-        for consumer in &consumers {
-            let Some(settlement) = settlement_for_consumer(settlements, consumer) else {
-                continue;
-            };
-            let weight = consumer.civic_demand();
-            let entry = demand.entry(settlement).or_insert((0.0, 0.0));
-            entry.0 += weight;
-            if police_sites
-                .iter()
-                .any(|site| police_site_covers(site, consumer))
-            {
-                entry.1 += weight;
-            }
-        }
-        let coverage: BTreeMap<u64, f32> = demand
-            .into_iter()
-            .map(|(settlement, (total, covered))| {
-                let share = if total > 0.0 {
-                    (covered / total).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0
-                };
-                (settlement, share)
+        let coverage: BTreeMap<u64, f32> =
+            settlement_police_coverage(&consumers, &police_sites, |consumer| {
+                settlement_for_consumer(settlements, consumer)
             })
+            .into_iter()
+            .map(|(settlement, row)| (settlement, row.coverage))
             .collect();
 
         let mut crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
@@ -14074,6 +14112,124 @@ impl TownsmithCore {
             |consumer| settlement_for_consumer(settlements, consumer),
         );
         store.validate().map_err(|error| error.to_string())
+    }
+
+    /// Return one deterministic read-only crime and police coverage row per
+    /// settlement in ascending id order.
+    ///
+    /// The rows reuse the exact completed consumers, operational police site
+    /// geometry, and `settlement_police_coverage` helper that drive
+    /// [`Self::advance_crime`], plus the existing `CrimeStore` states. Missing
+    /// settlements, citizens, services, police sites, or crime states stay
+    /// explicit through `open`/`*_open` fields and stable per-row `reason`
+    /// codes (`zero_population`, `services_closed`, `no_police_coverage`,
+    /// `crime_closed`, `crime_pending`) instead of fabricated zeroes. Rows are
+    /// capped at `MAX_CRIME_BREAKDOWN_ROWS` with `truncated` counting omitted
+    /// settlements. This query writes no store and adds no save field.
+    #[func]
+    fn crime_settlements_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let consumers = self.collect_service_consumers();
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if settlements.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the settlement layer belongs to a different seed",
+            );
+        }
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if services.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the services store belongs to a different seed",
+            );
+        }
+        let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        if crime.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the crime store belongs to a different seed",
+            );
+        }
+        let report = crime_settlements_report(
+            seed,
+            settlements.as_ref().filter(|store| store.seed == seed),
+            services.as_ref().filter(|store| store.seed == seed),
+            crime.as_ref().filter(|store| store.seed == seed),
+            &consumers,
+        );
+        let mut rows: Array<VarDictionary> = Array::new();
+        for row in &report.rows {
+            let mut item = VarDictionary::new();
+            item.set("id", row.id as i64);
+            item.set("name", &GString::from(row.name.as_str()));
+            item.set("police_available", row.police_available);
+            item.set("has_police_coverage", row.has_police_coverage);
+            item.set("police_coverage", f64::from(row.police_coverage));
+            item.set(
+                "police_coverage_percent",
+                i64::from(row.police_coverage_percent),
+            );
+            item.set("police_sites", row.police_sites as i64);
+            item.set("consumers", row.consumers as i64);
+            item.set("covered_consumers", row.covered_consumers as i64);
+            item.set("population", row.population as i64);
+            item.set("served_population", row.served_population as i64);
+            item.set("crime_open", row.crime_open);
+            item.set("crime_available", row.crime_available);
+            item.set("crime_covered", row.crime_covered);
+            item.set("crime_rate", row.crime_rate);
+            item.set("crime_safety", row.crime_safety);
+            item.set("crime_incidents", row.crime_incidents as i64);
+            item.set("crime_tax_penalty", row.crime_tax_penalty);
+            item.set("crime_land_value_penalty", row.crime_land_value_penalty);
+            item.set("reason", &GString::from(row.reason));
+            item.set("status", &GString::from(row.status));
+            rows.push(&item);
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", report.seed as i64);
+        result.set("open", report.open);
+        result.set("services_open", report.services_open);
+        result.set("crime_open", report.crime_open);
+        result.set("count", report.rows.len() as i64);
+        result.set("total", report.total as i64);
+        result.set("truncated", report.truncated as i64);
+        result.set("covered", report.tracked as i64);
+        result.set("empty", report.rows.is_empty());
+        result.set("reason", &GString::from(report.reason));
+        result.set(
+            "settlement_checksum",
+            &GString::from(&format!("{:016x}", report.settlement_checksum)),
+        );
+        result.set(
+            "services_checksum",
+            &GString::from(&format!("{:016x}", report.services_checksum)),
+        );
+        result.set(
+            "crime_checksum",
+            &GString::from(&format!("{:016x}", report.crime_checksum)),
+        );
+        result.set("settlements", &rows.to_variant());
+        result
     }
 
     fn collect_service_consumers(&self) -> Vec<ServiceConsumer> {
@@ -21739,7 +21895,21 @@ fn settle_construction_payments(
     report
 }
 
-fn construction_site_to_dictionary(site: &ConstructionSite, trade: Option<Trade>) -> VarDictionary {
+/// Read-only remaining construction estimate in simulated seconds.
+///
+/// Thin bridge adapter over [`ConstructionSite::remaining_seconds`]; `None`
+/// omits `eta_s` from the site payload so stalled, under-crewed, complete, or
+/// malformed sites never pretend to have an active ETA. No store or save field
+/// is read or written beyond the committed site state.
+fn construction_site_eta_s(site: &ConstructionSite, scale: ConstructionTimeScale) -> Option<f64> {
+    site.remaining_seconds(scale).map(f64::from)
+}
+
+fn construction_site_to_dictionary(
+    site: &ConstructionSite,
+    trade: Option<Trade>,
+    scale: ConstructionTimeScale,
+) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("id", site.placement_id as i64);
     result.set("phase", &GString::from(site.phase.code()));
@@ -21748,6 +21918,9 @@ fn construction_site_to_dictionary(site: &ConstructionSite, trade: Option<Trade>
     result.set("progress", f64::from(site.progress()));
     result.set("elapsed_s", f64::from(site.elapsed_s));
     result.set("total_s", f64::from(site.total_s));
+    if let Some(eta_s) = construction_site_eta_s(site, scale) {
+        result.set("eta_s", eta_s);
+    }
     result.set("completed_at_s", site.completed_at_s.unwrap_or(-1.0));
     result.set("materials_required", site.materials_required as i64);
     result.set("materials_delivered", site.materials_delivered as i64);
@@ -22697,6 +22870,172 @@ fn completed_service_consumers(
         .collect()
 }
 
+/// One pure per-settlement crime/police breakdown row.
+#[derive(Debug, Clone, PartialEq)]
+struct CrimeSettlementRow {
+    id: u64,
+    name: String,
+    police_available: bool,
+    has_police_coverage: bool,
+    police_coverage: f32,
+    police_coverage_percent: u8,
+    police_sites: u64,
+    consumers: u64,
+    covered_consumers: u64,
+    population: u64,
+    served_population: u64,
+    crime_open: bool,
+    crime_available: bool,
+    crime_covered: bool,
+    crime_rate: f64,
+    crime_safety: f64,
+    crime_incidents: u64,
+    crime_tax_penalty: f64,
+    crime_land_value_penalty: f64,
+    reason: &'static str,
+    status: &'static str,
+}
+
+/// Pure per-settlement crime/police breakdown shared by the bridge query and
+/// unit tests. Inputs are already seed-filtered by the caller; no store is
+/// mutated.
+#[derive(Debug, Clone, PartialEq)]
+struct CrimeSettlementsReport {
+    seed: u64,
+    open: bool,
+    services_open: bool,
+    crime_open: bool,
+    total: usize,
+    truncated: usize,
+    tracked: usize,
+    reason: &'static str,
+    settlement_checksum: u64,
+    services_checksum: u64,
+    crime_checksum: u64,
+    rows: Vec<CrimeSettlementRow>,
+}
+
+fn crime_settlements_report(
+    seed: u64,
+    settlement_store: Option<&SettlementStore>,
+    service_store: Option<&ServiceStore>,
+    crime_store: Option<&CrimeStore>,
+    consumers: &[ServiceConsumer],
+) -> CrimeSettlementsReport {
+    let police_sites: Vec<&ServiceSite> = service_store
+        .map(|store| {
+            store
+                .sites
+                .values()
+                .filter(|site| site.kind == ServiceKind::Police && site.is_operational())
+                .collect()
+        })
+        .unwrap_or_default();
+    let coverage: BTreeMap<u64, core_city::SettlementPoliceCoverage> = settlement_store
+        .map_or_else(BTreeMap::new, |store| {
+            settlement_police_coverage(consumers, &police_sites, |consumer| {
+                store
+                    .owner_at(
+                        health_coord(consumer.center[0]),
+                        health_coord(consumer.center[1]),
+                    )
+                    .map(|settlement| settlement.id)
+            })
+        });
+    let mut records: Vec<&Settlement> = settlement_store
+        .map(|store| store.settlements().iter().collect())
+        .unwrap_or_default();
+    records.sort_by_key(|settlement| settlement.id);
+    let total = records.len();
+    let truncated = total.saturating_sub(MAX_CRIME_BREAKDOWN_ROWS);
+    records.truncate(MAX_CRIME_BREAKDOWN_ROWS);
+    let service_open = service_store.is_some();
+    let crime_open = crime_store.is_some();
+    let mut rows = Vec::with_capacity(records.len());
+    let mut tracked_count = 0_usize;
+    for settlement in records {
+        let fallback = core_city::SettlementPoliceCoverage {
+            settlement_id: settlement.id,
+            ..core_city::SettlementPoliceCoverage::default()
+        };
+        let coverage_row = coverage.get(&settlement.id).copied().unwrap_or(fallback);
+        let state = crime_store.and_then(|store| store.settlement(settlement.id));
+        let tracked = state.is_some();
+        if tracked {
+            tracked_count += 1;
+        }
+        let reason = if coverage_row.population == 0 {
+            "zero_population"
+        } else if !service_open {
+            "services_closed"
+        } else if coverage_row.coverage <= 0.0 || coverage_row.police_sites == 0 {
+            "no_police_coverage"
+        } else if !crime_open {
+            "crime_closed"
+        } else if !tracked {
+            "crime_pending"
+        } else {
+            ""
+        };
+        let neutral = CrimeState::neutral();
+        let crime_state_value = state.copied().unwrap_or(neutral);
+        rows.push(CrimeSettlementRow {
+            id: settlement.id,
+            name: settlement.name.clone(),
+            police_available: service_open,
+            has_police_coverage: coverage_row.coverage > 0.0 && coverage_row.police_sites > 0,
+            police_coverage: coverage_row.coverage,
+            police_coverage_percent: coverage_row.coverage_percent(),
+            police_sites: coverage_row.police_sites,
+            consumers: coverage_row.consumers,
+            covered_consumers: coverage_row.covered_consumers,
+            population: coverage_row.population,
+            served_population: coverage_row.served_population,
+            crime_open,
+            crime_available: tracked,
+            crime_covered: tracked && crime_state_value.covered,
+            crime_rate: crime_state_value.rate,
+            crime_safety: crime_state_value.safety,
+            crime_incidents: crime_state_value.incidents,
+            crime_tax_penalty: crime_state_value.tax_penalty(),
+            crime_land_value_penalty: crime_state_value.land_value_penalty(),
+            reason,
+            status: if reason.is_empty() {
+                "tracked"
+            } else {
+                "neutral"
+            },
+        });
+    }
+    let reason = if settlement_store.is_none() {
+        "settlement_closed"
+    } else if total == 0 {
+        "no_settlements"
+    } else if !service_open {
+        "services_closed"
+    } else if !crime_open {
+        "crime_closed"
+    } else if tracked_count == 0 {
+        "no_crime_tracked"
+    } else {
+        ""
+    };
+    CrimeSettlementsReport {
+        seed,
+        open: settlement_store.is_some(),
+        services_open: service_open,
+        crime_open,
+        total,
+        truncated,
+        tracked: tracked_count,
+        reason,
+        settlement_checksum: settlement_store.map_or(0, SettlementStore::checksum),
+        services_checksum: service_store.map_or(0, ServiceStore::checksum),
+        crime_checksum: crime_store.map_or(0, CrimeStore::checksum),
+        rows,
+    }
+}
+
 fn crime_closed_payload() -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -22775,16 +23114,6 @@ fn settlement_for_consumer(
             consumer.center[1].round() as i32,
         )
         .map(|settlement| settlement.id)
-}
-
-fn police_site_covers(site: &ServiceSite, consumer: &ServiceConsumer) -> bool {
-    if site.kind != ServiceKind::Police || !site.is_operational() {
-        return false;
-    }
-    let dx = f64::from(site.center[0]) - f64::from(consumer.center[0]);
-    let dz = f64::from(site.center[2]) - f64::from(consumer.center[1]);
-    let radius = f64::from(site.radius_m);
-    dx * dx + dz * dz <= radius * radius
 }
 
 fn service_closed_payload(consumers: usize) -> VarDictionary {
@@ -25666,9 +25995,16 @@ fn event_row(event: &CityEvent) -> VarDictionary {
     row.set("days_elapsed", i64::from(event.days_elapsed));
     row.set("remaining_days", i64::from(event.remaining_days()));
     row.set("attendance_total", event.attendance_total as i64);
+    row.set("duration_days", i64::from(event.kind.duration_days()));
+    row.set("cost", event.kind.cost());
     row.set(
         "happiness_per_day",
         f64::from(event.kind.happiness_per_day()),
+    );
+    row.set(
+        "happiness_total",
+        f64::from(event.kind.happiness_hundredths_per_day()) / 100.0
+            * f64::from(event.kind.duration_days()),
     );
     row.set("active", event.is_active());
     row
@@ -25693,9 +26029,16 @@ fn event_status_row(event: &EventStatus) -> VarDictionary {
         ),
     );
     row.set("attendance_total", event.attendance_total as i64);
+    row.set("duration_days", i64::from(event.kind.duration_days()));
+    row.set("cost", event.kind.cost());
     row.set(
         "happiness_per_day",
         f64::from(event.kind.happiness_per_day()),
+    );
+    row.set(
+        "happiness_total",
+        f64::from(event.kind.happiness_hundredths_per_day()) / 100.0
+            * f64::from(event.kind.duration_days()),
     );
     row.set("active", !event.is_completed());
     row
@@ -25960,6 +26303,28 @@ fn zone_cells_from_packed(
         .iter()
         .map(|pair| [pair[0], pair[1]])
         .collect())
+}
+
+/// Validate a zone store seed and compute its circular district mix.
+///
+/// Shared by the bridge method and pure Rust tests. The bridge validates the
+/// center and radius before calling; `ZoneStore::mix_in_circle` repeats the
+/// range check defensively.
+fn district_zone_mix_report(
+    zones: Option<&ZoneStore>,
+    seed: u64,
+    center: [f32; 2],
+    radius_m: f32,
+) -> Result<ZoneMix, (&'static str, String)> {
+    if zones.is_some_and(|store| store.seed != seed) {
+        return Err((
+            "seed_mismatch",
+            "the zone store belongs to a different seed".to_string(),
+        ));
+    }
+    Ok(zones.map_or(ZoneMix::default(), |store| {
+        store.mix_in_circle(center, radius_m)
+    }))
 }
 
 fn zone_counts_dictionary(mix: ZoneMix) -> VarDictionary {
@@ -28807,6 +29172,40 @@ mod tests {
                 .0,
             "invalid_time_scale"
         );
+    }
+
+    #[test]
+    fn construction_site_eta_tracks_crew_stalls_and_clock() {
+        let developer = ConstructionTimeScale::DeveloperSeconds;
+        let mut site = ConstructionSite::new(1, 10_000);
+        site.total_s = 100.0;
+        site.phase = core_city::ConstructionPhase::Survey;
+        site.phase_progress = 0.5;
+        site.crew_required = 1;
+        site.crew_assigned = 1;
+        let eta = construction_site_eta_s(&site, developer).expect("active estimate");
+        assert!((eta - 98.5).abs() < 1e-4, "eta {eta}");
+
+        site.stall_reason = Some("crew".to_string());
+        assert_eq!(construction_site_eta_s(&site, developer), None);
+        site.stall_reason = None;
+        site.crew_assigned = 0;
+        assert_eq!(construction_site_eta_s(&site, developer), None);
+        site.crew_assigned = 1;
+        site.payment_stalled = true;
+        assert_eq!(construction_site_eta_s(&site, developer), None);
+        site.payment_stalled = false;
+
+        let campaign = ConstructionTimeScale::campaign_default();
+        let campaign_eta = construction_site_eta_s(&site, campaign).expect("campaign estimate");
+        assert!(
+            campaign_eta > eta,
+            "campaign {campaign_eta} should exceed developer {eta}"
+        );
+
+        site.phase = core_city::ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        assert_eq!(construction_site_eta_s(&site, developer), None);
     }
 
     #[test]
@@ -32463,6 +32862,83 @@ mod tests {
         assert_eq!(no_ready.ready, 0);
         assert_eq!(no_ready.blocked, 2);
         assert!(no_ready.candidate.is_none());
+    }
+
+    #[test]
+    fn district_zone_mix_report_is_radius_scoped_read_only_and_seeded() {
+        let mut zones = ZoneStore::new(2026);
+        // Alpha cluster around the origin: centres (2,2)..(10,10).
+        zones
+            .paint(&[[0, 0], [1, 0], [2, 0]], ZoneKind::Residential)
+            .expect("alpha homes");
+        zones
+            .paint(&[[0, 1], [1, 1]], ZoneKind::Commercial)
+            .expect("alpha shops");
+        zones
+            .paint(&[[0, 2], [1, 2]], ZoneKind::Industrial)
+            .expect("alpha industry");
+        zones
+            .paint(&[[0, 3], [1, 3]], ZoneKind::Park)
+            .expect("alpha parks");
+        // Beta cluster about 1 km east: outside the 256 m alpha query.
+        zones
+            .paint(&[[254, 0], [255, 0]], ZoneKind::Residential)
+            .expect("beta homes");
+        zones
+            .paint(&[[254, 1], [255, 1], [256, 1]], ZoneKind::Commercial)
+            .expect("beta shops");
+        zones
+            .paint(&[[254, 2], [255, 2]], ZoneKind::Park)
+            .expect("beta parks");
+
+        let checksum = zones.checksum();
+        let alpha =
+            district_zone_mix_report(Some(&zones), 2026, [0.0, 0.0], 256.0).expect("alpha mix");
+        assert_eq!(
+            alpha,
+            ZoneMix {
+                residential: 3,
+                commercial: 2,
+                industrial: 2,
+                park: 2,
+            }
+        );
+        assert_eq!(alpha.total(), 9);
+        let alpha_again =
+            district_zone_mix_report(Some(&zones), 2026, [0.0, 0.0], 256.0).expect("repeat");
+        assert_eq!(alpha, alpha_again);
+
+        let beta =
+            district_zone_mix_report(Some(&zones), 2026, [1024.0, 0.0], 256.0).expect("beta mix");
+        assert_eq!(
+            beta,
+            ZoneMix {
+                residential: 2,
+                commercial: 3,
+                industrial: 0,
+                park: 2,
+            }
+        );
+        let empty = district_zone_mix_report(Some(&zones), 2026, [4096.0, 4096.0], 256.0)
+            .expect("empty mix");
+        assert_eq!(empty, ZoneMix::default());
+
+        // The boundary is inclusive at the cell centre and excludes the next.
+        let exact =
+            district_zone_mix_report(Some(&zones), 2026, [2.0, 2.0], 0.0).expect("centre cell");
+        assert_eq!(exact.residential, 1);
+        assert_eq!(exact.total(), 1);
+
+        // The query is read-only and rejects a foreign seed.
+        assert_eq!(zones.checksum(), checksum);
+        let (code, message) =
+            district_zone_mix_report(Some(&zones), 2027, [0.0, 0.0], 256.0).expect_err("seed");
+        assert_eq!(code, "seed_mismatch");
+        assert_eq!(message, "the zone store belongs to a different seed");
+        assert_eq!(
+            district_zone_mix_report(None, 2026, [0.0, 0.0], 256.0).expect("absent"),
+            ZoneMix::default()
+        );
     }
 
     #[test]
@@ -36429,6 +36905,203 @@ mod tests {
             store.to_json_pretty().expect("source json")
         );
         assert!(crime_tax_penalty(Some(&store)) < 1.0);
+    }
+
+    fn crime_breakdown_harness(seed: u64) -> TownsmithCore {
+        let core = land_value_harness(
+            seed,
+            &[
+                (20.0, 20.0, 10.0, 8.0, 100, 0, "base:cottage"),
+                (35.0, 20.0, 8.0, 8.0, 0, 50, "base:workshop"),
+                (20.0, 300.0, 10.0, 8.0, 40, 0, "base:cottage"),
+                (500.0, 20.0, 10.0, 8.0, 40, 0, "base:cottage"),
+            ],
+        );
+        let mut settlements = SettlementStore::new(seed);
+        for (name, center, radius_m) in [
+            ("Alpha", [20, 20], 400),
+            ("Beta", [500, 20], 100),
+            ("Gamma", [800, 800], 20),
+        ] {
+            settlements
+                .found(&SettlementRequest {
+                    name: name.to_string(),
+                    owner: "player".to_string(),
+                    center,
+                    radius_m,
+                })
+                .expect("settlement");
+        }
+        *core.settlements.lock().expect("settlements") = Some(settlements);
+
+        let mut runtime = CityRuntime::new(seed);
+        for (id, residents) in [(1, 100), (3, 40), (4, 40)] {
+            runtime.households.insert(
+                id,
+                Household {
+                    capacity: 100,
+                    residents,
+                    workers: 0,
+                    food: 1.0,
+                    water: 1.0,
+                    rest: 1.0,
+                    commute_m: 0.0,
+                    commute_time_s: 0.0,
+                    income_per_day: 0.0,
+                    home: [0.0, 0.0],
+                    workplace_id: None,
+                },
+            );
+        }
+        runtime.staffing.insert(2, 50);
+        *core.population.lock().expect("population") = Some(runtime);
+
+        let mut services = ServiceStore::new(seed);
+        services
+            .add_site(
+                10,
+                ServiceKind::Police,
+                ServiceTier::Basic,
+                [20.0, 0.0, 20.0],
+            )
+            .expect("police");
+        *core.services.lock().expect("services") = Some(services);
+        core
+    }
+
+    fn crime_report_for(core: &TownsmithCore, seed: u64) -> CrimeSettlementsReport {
+        let consumers = core.collect_service_consumers();
+        let settlements = core
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let services = core
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let crime = core.crime.lock().unwrap_or_else(|error| error.into_inner());
+        crime_settlements_report(
+            seed,
+            settlements.as_ref().filter(|store| store.seed == seed),
+            services.as_ref().filter(|store| store.seed == seed),
+            crime.as_ref().filter(|store| store.seed == seed),
+            &consumers,
+        )
+    }
+
+    #[test]
+    fn crime_settlements_breakdown_aggregates_coverage_and_missing_states() {
+        let core = crime_breakdown_harness(2026);
+        let report = crime_report_for(&core, 2026);
+        assert!(report.open);
+        assert!(report.services_open);
+        assert!(!report.crime_open);
+        assert_eq!(report.rows.len(), 3);
+        assert_eq!(report.total, 3);
+        assert_eq!(report.truncated, 0);
+        assert_eq!(report.tracked, 0);
+        assert_eq!(report.reason, "crime_closed");
+
+        let alpha = &report.rows[0];
+        assert_eq!(alpha.id, 1);
+        assert_eq!(alpha.name, "Alpha");
+        assert_eq!(alpha.consumers, 3);
+        assert_eq!(alpha.covered_consumers, 2);
+        assert_eq!(alpha.population, 190);
+        assert_eq!(alpha.served_population, 150);
+        assert_eq!(alpha.police_sites, 1);
+        assert!((alpha.police_coverage - 125.0 / 165.0).abs() < 1e-5);
+        assert_eq!(alpha.police_coverage_percent, 76);
+        assert!(alpha.has_police_coverage);
+        assert!(alpha.police_available);
+        assert!(!alpha.crime_available);
+        assert_eq!(alpha.reason, "crime_closed");
+        assert_eq!(alpha.status, "neutral");
+        assert_eq!(alpha.crime_tax_penalty, 1.0);
+        assert_eq!(alpha.crime_land_value_penalty, 1.0);
+
+        let beta = &report.rows[1];
+        assert_eq!(beta.id, 2);
+        assert_eq!(beta.name, "Beta");
+        assert_eq!(beta.police_coverage_percent, 0);
+        assert_eq!(beta.police_sites, 0);
+        assert!(!beta.has_police_coverage);
+        assert_eq!(beta.reason, "no_police_coverage");
+
+        let gamma = &report.rows[2];
+        assert_eq!(gamma.id, 3);
+        assert_eq!(gamma.name, "Gamma");
+        assert_eq!(gamma.population, 0);
+        assert_eq!(gamma.police_coverage_percent, 0);
+        assert_eq!(gamma.reason, "zero_population");
+
+        // Advancing crime uses the same coverage helper: only Alpha is tracked.
+        core.advance_crime(2026, 30.0).expect("advance crime");
+        let tracked = crime_report_for(&core, 2026);
+        assert!(tracked.crime_open);
+        assert_eq!(tracked.tracked, 1);
+        let alpha_tracked = &tracked.rows[0];
+        assert!(alpha_tracked.crime_available);
+        assert!(alpha_tracked.crime_covered);
+        assert!(alpha_tracked.crime_rate > 0.0);
+        assert!(alpha_tracked.crime_safety < 1.0);
+        assert_eq!(alpha_tracked.reason, "");
+        assert_eq!(alpha_tracked.status, "tracked");
+        assert_eq!(tracked.rows[1].reason, "no_police_coverage");
+        assert_eq!(tracked.rows[2].reason, "zero_population");
+        assert_eq!(tracked, crime_report_for(&core, 2026), "deterministic");
+    }
+
+    #[test]
+    fn crime_settlements_breakdown_handles_closed_empty_and_mismatch_states() {
+        let empty = TownsmithCore::default();
+        let report = crime_report_for(&empty, 2026);
+        assert!(!report.open);
+        assert!(report.rows.is_empty());
+        assert_eq!(report.total, 0);
+        assert_eq!(report.reason, "settlement_closed");
+        let mut empty_settlements = SettlementStore::new(2026);
+        empty_settlements.clear();
+        let no_rows = crime_settlements_report(2026, Some(&empty_settlements), None, None, &[]);
+        assert_eq!(no_rows.reason, "no_settlements");
+
+        let core = crime_breakdown_harness(2026);
+        *core.services.lock().expect("services") = None;
+        let no_services = crime_report_for(&core, 2026);
+        assert!(!no_services.services_open);
+        assert_eq!(no_services.rows[0].reason, "services_closed");
+        assert_eq!(no_services.rows[0].population, 190);
+        assert!(!no_services.rows[0].police_available);
+
+        // Foreign seeds are rejected by the generated bridge method wrapper;
+        // the pure report treats mismatched inputs as closed stores.
+        let foreign = crime_settlements_report(2027, None, None, None, &[]);
+        assert!(!foreign.open);
+        assert_eq!(foreign.seed, 2027);
+    }
+
+    #[test]
+    fn crime_settlements_breakdown_sorts_and_caps_synthetic_settlements() {
+        let core = crime_breakdown_harness(2026);
+        {
+            let mut guard = core.settlements.lock().expect("settlements");
+            let store = guard.as_mut().expect("settlements");
+            let template = store.settlements[0].clone();
+            store.settlements.clear();
+            for id in (1..=1005_u64).rev() {
+                let mut record = template.clone();
+                record.id = id;
+                record.name = format!("S{id:04}");
+                store.settlements.push(record);
+            }
+        }
+        let report = crime_report_for(&core, 2026);
+        assert_eq!(report.rows.len(), 1000);
+        assert_eq!(report.total, 1005);
+        assert_eq!(report.truncated, 5);
+        assert_eq!(report.rows[0].id, 1);
+        assert_eq!(report.rows[0].name, "S0001");
+        assert_eq!(report.rows[999].id, 1000);
     }
 
     #[test]

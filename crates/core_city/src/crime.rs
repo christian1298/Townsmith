@@ -28,22 +28,29 @@
 //!
 //! # Status
 //!
-//! This module is not wired into the economy tick, the bridge, or the server
-//! yet. The effect helpers are exposed for that later integration.
+//! The local bridge wires the aggregate state, crime ticks, and the read-only
+//! per-settlement breakdown; the economy tick and authoritative server are not
+//! wired yet. The effect helpers are exposed for that later integration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::ServiceConsumer;
+use crate::services::{ServiceConsumer, ServiceKind, ServiceSite};
 
 /// Current crime save format.
 pub const CRIME_FORMAT_VERSION: u16 = 1;
 
 /// Maximum settlements tracked in one save.
 pub const MAX_CRIME_SETTLEMENTS: usize = 100_000;
+
+/// Maximum rows in one read-only per-settlement breakdown.
+///
+/// Matches the settlement store cap; larger synthetic stores truncate
+/// deterministically after sorting by ascending id.
+pub const MAX_CRIME_BREAKDOWN_ROWS: usize = 1_000;
 
 /// Largest accepted cumulative incident count.
 pub const MAX_CRIME_INCIDENTS: u64 = 1_000_000_000_000;
@@ -163,6 +170,124 @@ impl CrimeState {
         }
         clamp_unit(1.0 - self.rate * CRIME_LAND_VALUE_PENALTY_RATE)
     }
+}
+
+/// Read-only per-settlement police coverage derived from completed consumers
+/// and operational police sites.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SettlementPoliceCoverage {
+    /// Settlement id.
+    pub settlement_id: u64,
+    /// Demand-weighted coverage share, `0..=1`.
+    pub coverage: f32,
+    /// Total civic demand of completed consumers in the settlement.
+    pub demand: f64,
+    /// Civic demand inside at least one operational police site radius.
+    pub covered_demand: f64,
+    /// Completed consumers with positive civic demand.
+    pub consumers: u64,
+    /// Completed consumers with positive demand covered by police.
+    pub covered_consumers: u64,
+    /// Residents plus workers in positive-demand consumers.
+    pub population: u64,
+    /// Residents plus workers in covered positive-demand consumers.
+    pub served_population: u64,
+    /// Operational police sites covering at least one consumer here.
+    pub police_sites: u64,
+}
+
+impl SettlementPoliceCoverage {
+    /// Whole-percent coverage, rounded half away from zero and clamped.
+    #[must_use]
+    pub fn coverage_percent(&self) -> u8 {
+        if !self.coverage.is_finite() {
+            return 0;
+        }
+        let clamped = self.coverage.clamp(0.0, 1.0);
+        let percent = (f64::from(clamped) * 100.0).round();
+        if percent <= 0.0 {
+            0
+        } else if percent >= 100.0 {
+            100
+        } else {
+            percent as u8
+        }
+    }
+}
+
+/// Aggregate police coverage per settlement without mutating any store.
+///
+/// Uses the same civic demand (`residents + 0.5 * workers`), squared-radius
+/// site geometry, and settlement callback as [`CrimeStore::advance`]. Only
+/// operational police sites count; non-police, under-construction, zero-demand
+/// consumers, and unattributed consumers contribute nothing. Results are keyed
+/// in ascending settlement id, so input order does not change the totals.
+#[must_use]
+pub fn settlement_police_coverage<S>(
+    consumers: &[ServiceConsumer],
+    police_sites: &[&ServiceSite],
+    settlement_of: S,
+) -> BTreeMap<u64, SettlementPoliceCoverage>
+where
+    S: Fn(&ServiceConsumer) -> Option<u64>,
+{
+    struct Accum {
+        row: SettlementPoliceCoverage,
+        sites: BTreeSet<usize>,
+    }
+
+    let mut rows: BTreeMap<u64, Accum> = BTreeMap::new();
+    for consumer in consumers {
+        let Some(settlement) = settlement_of(consumer) else {
+            continue;
+        };
+        let demand = consumer.civic_demand();
+        if !demand.is_finite() || demand <= 0.0 {
+            continue;
+        }
+        let population = u64::from(consumer.residents).saturating_add(u64::from(consumer.workers));
+        let entry = rows.entry(settlement).or_insert_with(|| Accum {
+            row: SettlementPoliceCoverage {
+                settlement_id: settlement,
+                ..SettlementPoliceCoverage::default()
+            },
+            sites: BTreeSet::new(),
+        });
+        entry.row.demand += demand;
+        entry.row.consumers = entry.row.consumers.saturating_add(1);
+        entry.row.population = entry.row.population.saturating_add(population);
+
+        let mut covered = false;
+        for (index, site) in police_sites.iter().enumerate() {
+            if site.kind != ServiceKind::Police || !site.is_operational() {
+                continue;
+            }
+            let dx = f64::from(site.center[0]) - f64::from(consumer.center[0]);
+            let dz = f64::from(site.center[2]) - f64::from(consumer.center[1]);
+            let radius = f64::from(site.radius_m);
+            if dx * dx + dz * dz <= radius * radius {
+                covered = true;
+                entry.sites.insert(index);
+            }
+        }
+        if covered {
+            entry.row.covered_demand += demand;
+            entry.row.covered_consumers = entry.row.covered_consumers.saturating_add(1);
+            entry.row.served_population = entry.row.served_population.saturating_add(population);
+        }
+    }
+
+    rows.into_iter()
+        .map(|(id, mut accum)| {
+            accum.row.police_sites = accum.sites.len() as u64;
+            accum.row.coverage = if accum.row.demand > 0.0 {
+                (accum.row.covered_demand / accum.row.demand).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            (id, accum.row)
+        })
+        .collect()
 }
 
 /// Per-settlement consumer totals used to derive pressure.
@@ -762,5 +887,144 @@ mod tests {
         store.advance(30.0, &consumers, covered, |_| None);
         assert!(store.is_neutral());
         assert_eq!(store.day, 0);
+    }
+
+    fn site(kind: ServiceKind, center: [f32; 3]) -> ServiceSite {
+        let mut site = ServiceSite::default_for(kind, crate::ServiceTier::Basic);
+        site.center = center;
+        site
+    }
+
+    #[test]
+    fn police_coverage_aggregates_by_settlement_and_sorts_ids() {
+        let consumers = vec![
+            ServiceConsumer {
+                id: 1,
+                center: [0.0, 0.0],
+                residents: 100,
+                workers: 50,
+            },
+            ServiceConsumer {
+                id: 2,
+                center: [600.0, 0.0],
+                residents: 100,
+                workers: 50,
+            },
+            ServiceConsumer {
+                id: 3,
+                center: [500.0, 0.0],
+                residents: 40,
+                workers: 20,
+            },
+            ServiceConsumer {
+                id: 4,
+                center: [500.0, 0.0],
+                residents: 0,
+                workers: 0,
+            },
+            ServiceConsumer {
+                id: 5,
+                center: [0.0, 0.0],
+                residents: 999,
+                workers: 999,
+            },
+        ];
+        let police = site(ServiceKind::Police, [0.0, 0.0, 0.0]);
+        let school = site(ServiceKind::School, [0.0, 0.0, 0.0]);
+        let mut building = site(ServiceKind::Police, [500.0, 0.0, 0.0]);
+        building.build_days_remaining = 2.0;
+        let sites = [&police, &school, &building];
+        let rows = settlement_police_coverage(&consumers, &sites, |consumer| match consumer.id {
+            1 | 2 | 4 => Some(1),
+            3 => Some(2),
+            _ => None,
+        });
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+
+        let first = rows.get(&1).expect("settlement 1");
+        assert_eq!(first.settlement_id, 1);
+        assert_eq!(first.consumers, 2);
+        assert_eq!(first.covered_consumers, 1);
+        assert_eq!(first.population, 300);
+        assert_eq!(first.served_population, 150);
+        assert_eq!(first.police_sites, 1);
+        assert!((first.coverage - 0.5).abs() < f32::EPSILON);
+        assert_eq!(first.coverage_percent(), 50);
+        assert!((first.demand - 250.0).abs() < 1e-9);
+        assert!((first.covered_demand - 125.0).abs() < 1e-9);
+
+        let second = rows.get(&2).expect("settlement 2");
+        assert_eq!(second.consumers, 1);
+        assert_eq!(second.covered_consumers, 0);
+        assert_eq!(second.population, 60);
+        assert_eq!(second.served_population, 0);
+        assert_eq!(second.police_sites, 0);
+        assert_eq!(second.coverage, 0.0);
+        assert_eq!(second.coverage_percent(), 0);
+    }
+
+    #[test]
+    fn police_coverage_rounds_percent_and_handles_zero_demand() {
+        let consumers = vec![
+            ServiceConsumer {
+                id: 1,
+                center: [0.0, 0.0],
+                residents: 10,
+                workers: 0,
+            },
+            ServiceConsumer {
+                id: 2,
+                center: [500.0, 0.0],
+                residents: 10,
+                workers: 0,
+            },
+            ServiceConsumer {
+                id: 3,
+                center: [500.0, 0.0],
+                residents: 10,
+                workers: 0,
+            },
+        ];
+        let police = site(ServiceKind::Police, [0.0, 0.0, 0.0]);
+        let single = settlement_police_coverage(&consumers, &[&police], |_| Some(1));
+        let row = single.get(&1).expect("row");
+        assert!((row.coverage - (1.0 / 3.0) as f32).abs() < 1e-6);
+        assert_eq!(row.coverage_percent(), 33);
+        let double = settlement_police_coverage(
+            &[
+                consumers[0].to_owned(),
+                ServiceConsumer {
+                    id: 2,
+                    center: [4.0, 0.0],
+                    residents: 10,
+                    workers: 0,
+                },
+                consumers[2].to_owned(),
+            ],
+            &[&police],
+            |_| Some(1),
+        );
+        assert_eq!(double.get(&1).expect("row").coverage_percent(), 67);
+
+        let empty = vec![ServiceConsumer {
+            id: 7,
+            center: [0.0, 0.0],
+            residents: 0,
+            workers: 0,
+        }];
+        let none = settlement_police_coverage(&empty, &[&police], |_| Some(1));
+        assert!(none.is_empty());
+        let no_site = settlement_police_coverage(&consumers, &[], |_| Some(1));
+        let row = no_site.get(&1).expect("row");
+        assert_eq!(row.coverage, 0.0);
+        assert_eq!(row.coverage_percent(), 0);
+        assert_eq!(row.police_sites, 0);
+
+        let mut zero = SettlementPoliceCoverage::default();
+        assert_eq!(zero.coverage_percent(), 0);
+        zero.coverage = f32::NAN;
+        assert_eq!(zero.coverage_percent(), 0);
+        zero.coverage = 4.0;
+        assert_eq!(zero.coverage_percent(), 100);
     }
 }

@@ -490,7 +490,10 @@ func _tr(key: String, params: Dictionary = {}) -> String:
 
 
 func _clock_text() -> String:
-	return _tr("base.ui.time.clock", {"day": _day, "time": _time_text})
+	var day_text: String = str(_day)
+	if _i18n != null and _i18n.has_method("format_int"):
+		day_text = str(_i18n.format_int(_day))
+	return _tr("base.ui.time.clock", {"day": day_text, "time": _time_text})
 
 
 func _pause_text() -> String:

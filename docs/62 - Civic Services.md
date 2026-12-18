@@ -2,7 +2,7 @@
 title: Civic Services
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-29
 tags:
   - townsmith
   - phase-4
@@ -157,6 +157,13 @@ Service sites already attach to completed job buildings, and the household runti
 - Bridge: `TownsmithCore.service_staffing_state(seed)` returns `{ ok, seed, open, workers_available, available, reason, city_workers, population, counts{...}, kinds[], sites[], checksum }`; `kind` rows add `available, sites, operational, incomplete, required_staff, assigned_staff, ratio, status, reason, supply, coverage, demand, capacity, covered_buildings, uncovered_buildings`; `site` rows add `placement_id, kind, tier, operational, required_staff, assigned_staff, ratio, status, reason, build_days_remaining`. `counts.shortage_kinds` lists operational short/empty kinds in kind order. Negative seeds return `invalid_seed`; a foreign placement or service store seed returns `seed_mismatch`. No save field or tick changes.
 
 The F1 dashboard adds a **Service staffing** section (built once, refreshed at the 0.5 s dashboard cadence) with four focusable kind rows and per-site lines; it is hidden with the dashboard in photo mode, snaps its reveal under Reduced motion, and joins the existing dashboard pad focus chain after Maintenance. A populated city (`population > 0`) with an operational short/empty kind raises one localized warning toast/history row per distinct shortage signature through the existing notification preference, history, and live-region path; repeated refreshes and the load history reset keep the same signature quiet, and the signature clears when the shortage clears. Headless contract: `SERVICE_STAFFING status=ok checks=245 staffed=1 short=1 empty=1 missing=1 warn=1 dedupe=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_service_staffing.sh`).
+
+### 7.2 Per-settlement crime and police coverage breakdown (read-only)
+
+> [!note] Read-only query and settlement-screen rows
+> `core_city::crime::settlement_police_coverage` aggregates completed service consumers and operational police sites per settlement with the same civic demand (`residents + 0.5 × workers`), squared-radius geometry, and settlement callback as `CrimeStore::advance`. The bridge query `TownsmithCore.crime_settlements_state(seed)` returns one deterministic row per settlement in ascending id order, capped at `MAX_CRIME_BREAKDOWN_ROWS = 1_000` with `truncated` counting omitted records. Each row carries stable `id`/`name`, `police_available`, `has_police_coverage`, `police_coverage` ratio and rounded whole `police_coverage_percent`, covering `police_sites`, `consumers`/`covered_consumers`, `population`/`served_population`, `crime_open`/`crime_available`/`crime_covered`, tracked `crime_rate`/`crime_safety`/`crime_incidents`/`crime_tax_penalty`/`crime_land_value_penalty`, and a stable `reason` (`zero_population`, `services_closed`, `no_police_coverage`, `crime_closed`, `crime_pending`, or empty when tracked). Closed or empty states report `settlement_closed`/`no_settlements`; `invalid_seed` and `seed_mismatch` reject without mutation.
+>
+> The production settlement screen (`godot/settlement_screen.gd`, also embedded via `F10`) renders the breakdown read-only as a compact `Safety:` second line on each settlement list row and localized `Police coverage`/`Crime & safety` detail rows for the selected settlement. Zero/no-police/zero-population and missing-service/crime states get explicit localized fallbacks (`—` with a reason, never fabricated values); connected mode reports that crime/police data is unavailable there. The rows add no focus stops, mutations, save fields, or checksum changes. EN/DE keys live under `base.ui.settlement_screen.crime.*` (26 new keys per locale). Rust tests cover aggregation, percent rounding, ascending-id ordering, synthetic cap/truncation, and closed/empty/service-missing states; the headless contract is `CRIME_SETTLEMENTS status=ok checks=<n> coverage=1 crime=1 empty=1 pad=1 readonly=1 i18n=1` (`scripts/smoke_crime_settlements.sh`).
 
 ## 8. Smoke
 

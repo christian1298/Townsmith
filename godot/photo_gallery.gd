@@ -17,6 +17,11 @@ extends RefCounted
 ##   and neither raises, crashes, or shows a broken thumbnail.
 ## - The overlay lives on its own CanvasLayer above photo mode (88) and below
 ##   the pause overlay (90), and it is hidden unless opened.
+## - Thumbnail textures come from a bounded in-memory LRU cache keyed by path +
+##   modification time + file size + load settings, so reopening or refreshing
+##   the 24-photo grid reuses decoded textures. Deleted, renamed, or replaced
+##   files and changed folders invalidate stale entries; corrupt files are
+##   never cached. Nothing is persisted to disk.
 
 const UiDirection = preload("res://ui_direction.gd")
 const MAX_ENTRIES := 24
@@ -26,6 +31,16 @@ const LAYER := 89
 const THUMB_SIZE := Vector2(112, 63)
 const EXT := ".png"
 const A11Y_LIVE_POLITE := 1
+## The grid displays THUMB_SIZE, so decoding to a 2x bounded thumbnail keeps a
+## 24-photo grid's cache small even for full-resolution captures.
+const CACHE_THUMB_WIDTH := 224
+const CACHE_THUMB_HEIGHT := 126
+const CACHE_LOAD_KEY := "v1:png:224x126:bilinear"
+## One cache slot per grid entry, plus an approximate-memory ceiling. Each
+## entry's bytes are its pixel data plus a small texture/metadata overhead.
+const CACHE_MAX_ENTRIES := MAX_ENTRIES
+const CACHE_MAX_BYTES := 8 * 1024 * 1024
+const CACHE_ENTRY_OVERHEAD_BYTES := 512
 
 var _host: Node
 var _i18n
@@ -56,6 +71,15 @@ var _corrupt := 0
 var _last_deleted := ""
 var _announce_count := 0
 var _open := false
+## path -> {key, modified, size, bytes, texture}; _cache_order is LRU -> MRU.
+var _cache: Dictionary = {}
+var _cache_order: Array = []
+var _cache_bytes := 0
+var _cache_hits := 0
+var _cache_misses := 0
+var _cache_decodes := 0
+var _cache_evictions := 0
+var _cache_invalidations := 0
 
 
 ## Build the overlay on the host scene. `directory` is a Godot path
@@ -142,6 +166,60 @@ func live_region() -> Label:
 	return _a11y
 
 
+## Read-only thumbnail cache diagnostics for tests.
+func cache_hits() -> int:
+	return _cache_hits
+
+
+func cache_misses() -> int:
+	return _cache_misses
+
+
+func cache_decode_count() -> int:
+	return _cache_decodes
+
+
+func cache_entries() -> int:
+	return _cache.size()
+
+
+func cache_bytes() -> int:
+	return _cache_bytes
+
+
+func cache_limit_entries() -> int:
+	return CACHE_MAX_ENTRIES
+
+
+func cache_limit_bytes() -> int:
+	return CACHE_MAX_BYTES
+
+
+func cache_evictions() -> int:
+	return _cache_evictions
+
+
+func cache_invalidations() -> int:
+	return _cache_invalidations
+
+
+## One read-only snapshot of the cache counters, limits, and LRU order.
+func cache_snapshot() -> Dictionary:
+	return {
+		"entries": _cache.size(),
+		"limit_entries": CACHE_MAX_ENTRIES,
+		"bytes": _cache_bytes,
+		"limit_bytes": CACHE_MAX_BYTES,
+		"hits": _cache_hits,
+		"misses": _cache_misses,
+		"decodes": _cache_decodes,
+		"evictions": _cache_evictions,
+		"invalidations": _cache_invalidations,
+		"load_key": CACHE_LOAD_KEY,
+		"paths": _cache_order.duplicate(),
+	}
+
+
 ## Scan the folder and rebuild the grid. Returns the number of listed photos.
 ## A missing folder, an unreadable folder, and a corrupt PNG are all quiet:
 ## the first two list zero photos and the corrupt file is counted, skipped.
@@ -149,30 +227,38 @@ func refresh() -> int:
 	_free_buttons()
 	_entries.clear()
 	_corrupt = 0
-	var absolute := ProjectSettings.globalize_path(_directory)
-	if DirAccess.dir_exists_absolute(absolute):
-		var dir := DirAccess.open(absolute)
-		if dir != null:
-			var names: Array = []
-			for file in dir.get_files():
-				var name := str(file)
-				if name.to_lower().ends_with(EXT):
-					names.append(name)
-			for name in names:
-				var path := _directory.path_join(name)
-				var image := _load_image(path)
-				if image == null:
-					_corrupt += 1
-					continue
-				_entries.append({
-					"path": path,
-					"name": name,
-					"modified": int(FileAccess.get_modified_time(path)),
-					"texture": ImageTexture.create_from_image(image),
-				})
-	_entries.sort_custom(_newest_first)
-	if _entries.size() > MAX_ENTRIES:
-		_entries.resize(MAX_ENTRIES)
+	var files := _scan_photo_files()
+	_prune_cache(files)
+	var pending: Array = []
+	for item in files:
+		var path := str(item["path"])
+		var name := str(item["name"])
+		var modified := int(item["modified"])
+		var size := int(item["size"])
+		var thumb := _thumbnail_for(path, modified, size)
+		if thumb.is_empty():
+			_corrupt += 1
+			continue
+		pending.append({
+			"path": path,
+			"name": name,
+			"modified": modified,
+			"texture": thumb["texture"],
+			"_cache_key": str(thumb["key"]),
+			"_cache_hit": bool(thumb["hit"]),
+			"_cache_bytes": int(thumb.get("bytes", 0)),
+			"_cache_size": size,
+		})
+	pending.sort_custom(_newest_first)
+	if pending.size() > MAX_ENTRIES:
+		pending.resize(MAX_ENTRIES)
+	_finalize_cache(pending)
+	for entry in pending:
+		entry.erase("_cache_key")
+		entry.erase("_cache_hit")
+		entry.erase("_cache_bytes")
+		entry.erase("_cache_size")
+	_entries = pending
 	_build_buttons()
 	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
 	_apply_labels()
@@ -216,6 +302,7 @@ func dispose() -> void:
 	_root = null
 	_buttons.clear()
 	_entries.clear()
+	_clear_cache()
 	_open = false
 
 
@@ -320,10 +407,12 @@ func confirm_delete() -> bool:
 	if not _confirm or _entries.is_empty():
 		return false
 	var name := selected_name()
-	var absolute := ProjectSettings.globalize_path(selected_path())
+	var deleted_path := selected_path()
+	var absolute := ProjectSettings.globalize_path(deleted_path)
 	var removed := DirAccess.remove_absolute(absolute) == OK
 	_close_confirm_state()
 	if removed:
+		_invalidate_cache_path(deleted_path)
 		_last_deleted = name
 		_announce(_t(
 			"base.ui.photo.gallery.deleted", "Deleted {name}", {"name": name}
@@ -770,6 +859,167 @@ static func _is_stamp(stamp: String) -> bool:
 		if code < 48 or code > 57:
 			return false
 	return true
+
+
+func _scan_photo_files() -> Array:
+	var files: Array = []
+	var absolute := ProjectSettings.globalize_path(_directory)
+	if DirAccess.dir_exists_absolute(absolute):
+		var dir := DirAccess.open(absolute)
+		if dir != null:
+			var names: Array = []
+			for file in dir.get_files():
+				var name := str(file)
+				if name.to_lower().ends_with(EXT):
+					names.append(name)
+			names.sort()
+			for name in names:
+				var path := _directory.path_join(name)
+				files.append({
+					"path": path,
+					"name": name,
+					"modified": int(FileAccess.get_modified_time(path)),
+					"size": _photo_size(path),
+				})
+	return files
+
+
+func _photo_size(path: String) -> int:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return -1
+	var file := FileAccess.open(ProjectSettings.globalize_path(path), FileAccess.READ)
+	if file == null:
+		return -1
+	return file.get_length()
+
+
+static func _cache_key(path: String, modified: int, size: int) -> String:
+	return "%s|%d|%d|%s" % [path, modified, size, CACHE_LOAD_KEY]
+
+
+func _thumbnail_for(path: String, modified: int, size: int) -> Dictionary:
+	var key := _cache_key(path, modified, size)
+	if _cache.has(path):
+		var cached: Dictionary = _cache[path]
+		if str(cached.get("key", "")) == key:
+			_cache_hits += 1
+			return {"texture": cached["texture"], "key": key, "hit": true}
+		_invalidate_cache_path(path)
+	_cache_misses += 1
+	var image := _load_image(path)
+	if image == null:
+		return {}
+	_make_cache_thumbnail(image)
+	var bytes := image.get_data().size() + CACHE_ENTRY_OVERHEAD_BYTES
+	var texture := ImageTexture.create_from_image(image)
+	_cache_decodes += 1
+	return {"texture": texture, "key": key, "bytes": bytes, "hit": false}
+
+
+func _make_cache_thumbnail(image: Image) -> void:
+	if image.is_empty():
+		return
+	var width := image.get_width()
+	var height := image.get_height()
+	if width <= CACHE_THUMB_WIDTH and height <= CACHE_THUMB_HEIGHT:
+		return
+	var scale := minf(
+		float(CACHE_THUMB_WIDTH) / float(width),
+		float(CACHE_THUMB_HEIGHT) / float(height)
+	)
+	var target_width := clampi(int(round(width * scale)), 1, CACHE_THUMB_WIDTH)
+	var target_height := clampi(int(round(height * scale)), 1, CACHE_THUMB_HEIGHT)
+	image.resize(target_width, target_height, Image.INTERPOLATE_BILINEAR)
+
+
+## Drop cached entries for files that vanished, were renamed/replaced, or no
+## longer match the current folder listing (changed contents).
+func _prune_cache(files: Array) -> void:
+	var current: Dictionary = {}
+	for item in files:
+		var path := str(item["path"])
+		var modified := int(item["modified"])
+		var size := int(item["size"])
+		current[path] = {
+			"modified": modified,
+			"size": size,
+			"key": _cache_key(path, modified, size),
+		}
+	for path in _cache_order.duplicate():
+		var cached: Dictionary = _cache.get(path, {})
+		if cached.is_empty():
+			_cache_order.erase(path)
+			continue
+		if not current.has(path):
+			_invalidate_cache_path(path)
+			continue
+		var meta: Dictionary = current[path]
+		if int(cached.get("modified", 0)) != int(meta["modified"]) \
+				or int(cached.get("size", 0)) != int(meta["size"]) \
+				or str(cached.get("key", "")) != str(meta["key"]):
+			_invalidate_cache_path(path)
+
+
+## Commit only the listed grid entries to the cache, oldest first so the
+## newest stays most-recently-used and displaced older entries are evicted.
+func _finalize_cache(entries: Array) -> void:
+	for index in range(entries.size() - 1, -1, -1):
+		var entry: Dictionary = entries[index]
+		var path := str(entry["path"])
+		if bool(entry.get("_cache_hit", false)) and _cache.has(path):
+			_touch_cache_path(path)
+			continue
+		if _cache.has(path):
+			_invalidate_cache_path(path)
+		var bytes := int(entry.get("_cache_bytes", 0))
+		_cache[path] = {
+			"key": str(entry["_cache_key"]),
+			"modified": int(entry["modified"]),
+			"size": int(entry.get("_cache_size", -1)),
+			"bytes": bytes,
+			"texture": entry["texture"],
+		}
+		_cache_order.append(path)
+		_cache_bytes += bytes
+		_trim_cache()
+
+
+func _touch_cache_path(path: String) -> void:
+	if not _cache.has(path):
+		return
+	_cache_order.erase(path)
+	_cache_order.append(path)
+
+
+func _invalidate_cache_path(path: String) -> void:
+	if _remove_cache_path(path):
+		_cache_invalidations += 1
+
+
+func _remove_cache_path(path: String) -> bool:
+	if not _cache.has(path):
+		return false
+	var cached: Dictionary = _cache[path]
+	_cache_bytes = maxi(0, _cache_bytes - int(cached.get("bytes", 0)))
+	_cache.erase(path)
+	_cache_order.erase(path)
+	return true
+
+
+func _trim_cache() -> void:
+	while not _cache_order.is_empty() \
+			and (_cache.size() > CACHE_MAX_ENTRIES or _cache_bytes > CACHE_MAX_BYTES):
+		var victim := str(_cache_order[0])
+		if not _remove_cache_path(victim):
+			_cache_order.pop_front()
+			continue
+		_cache_evictions += 1
+
+
+func _clear_cache() -> void:
+	_cache.clear()
+	_cache_order.clear()
+	_cache_bytes = 0
 
 
 func _load_image(path: String) -> Image:

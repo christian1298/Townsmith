@@ -12,6 +12,11 @@ extends RefCounted
 ##       "font": "res://fonts/PackSans-Regular.ttf",
 ##       "fallbacks": ["res://fonts/PackSans-Symbols.ttf"],
 ##       "number_format": {"group": ",", "decimal": ".", "group_size": 3},
+##       "formats": {
+##         "date": "{day}/{month}/{year}",
+##         "time": "{hour}h{minute}",
+##         "datetime": "{day}.{month}.{year} {hour}:{minute}"
+##       },
 ##       "keys": {
 ##         "base.ui.menu.title": "Villeforge"
 ##       }
@@ -42,6 +47,21 @@ extends RefCounted
 ## and an empty `number_format`, so formatting falls back to the locale
 ## default with no partial application. A pack without `number_format` keeps
 ## `number_format_valid: true`.
+##
+## Date/clock formats (docs/16 §11g): a pack may declare a `formats` object
+## with `date`, `time`, and/or `datetime` pattern strings. Tokens are named
+## (`{year}`, `{month}`, `{day}` for dates; `{hour}`, `{minute}`, `{second}`
+## for times; both sets for `datetime`) and are substituted with zero-padded
+## ASCII digits. A pattern is 1..`MAX_FORMAT_LENGTH` characters with at least
+## one allowed token, no control characters, and no malformed, unclosed, or
+## unknown `{...}` tokens.
+## Omitted fields keep the locale default (`datetime` composes the resolved
+## date and time patterns when omitted). Any invalid pattern rejects the whole
+## `formats` object with a warning and leaves the pack's strings loaded: the
+## pack reports `formats_valid: false`, `formats_errors:
+## ["formats.<field>:<reason>"]`, and an empty `formats`, so formatting falls
+## back to the locale default with no partial application. A pack without
+## `formats` keeps `formats_valid: true`.
 ##
 ## Rules:
 ## - `code` matches `^[a-z]{2,3}(_[A-Z]{2})?$` and is not `en` or `de`;
@@ -101,6 +121,28 @@ const NUMBER_SEPARATOR_TOKENS := {
 	"comma": ",",
 	"dot": ".",
 }
+const FORMAT_FIELDS := ["date", "time", "datetime"]
+const MAX_FORMAT_LENGTH := 80
+const DATE_FORMAT_TOKENS := ["year", "month", "day"]
+const TIME_FORMAT_TOKENS := ["hour", "minute", "second"]
+const DATETIME_FORMAT_TOKENS := ["year", "month", "day", "hour", "minute", "second"]
+const DEFAULT_DATE_FORMAT := "{year}-{month}-{day}"
+const DEFAULT_TIME_FORMAT := "{hour}:{minute}"
+const DEFAULT_DATETIME_FORMAT := "{year}-{month}-{day} {hour}:{minute}"
+## Built-in defaults; a pack `formats` object overrides them for its locale.
+## Both launch locales keep the pre-pack ISO date and 24-hour clock output.
+const DEFAULT_FORMATS := {
+	"en": {
+		"date": "{year}-{month}-{day}",
+		"time": "{hour}:{minute}",
+		"datetime": "{year}-{month}-{day} {hour}:{minute}",
+	},
+	"de": {
+		"date": "{year}-{month}-{day}",
+		"time": "{hour}:{minute}",
+		"datetime": "{year}-{month}-{day} {hour}:{minute}",
+	},
+}
 
 ## Test-only override used by `--language-pack-smoke`. Empty means
 ## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
@@ -119,7 +161,8 @@ static func pack_dir() -> String:
 ## Read every `*.json` in `dir` (default: `pack_dir()`). Returns
 ## `{packs: [{code, name, direction, font, fallbacks, font_valid,
 ## font_errors, number_format, number_format_valid, number_format_errors,
-## keys}], skipped: [{file, reason}]}`; both arrays are sorted. A missing
+## formats, formats_valid, formats_errors, keys}], skipped:
+## [{file, reason}]}`; both arrays are sorted. A missing
 ## directory is an empty result, not an error: a fresh installation simply
 ## has no packs.
 static func load_all(dir: String = "") -> Dictionary:
@@ -230,6 +273,41 @@ static func number_format(locale: String, packs: Array = []) -> Dictionary:
 	return (DEFAULT_NUMBER_FORMATS[fallback_key] as Dictionary).duplicate()
 
 
+## Resolve the date/clock format patterns for a locale code.
+##
+## `packs` is the loaded pack array from `load_all()` (or `WorldI18n`'s
+## discovered packs). A matching pack (exact code first, then language) with a
+## valid `formats` object wins; an invalid declaration is ignored as a whole
+## and the locale default applies. Built-in EN/DE keep the existing ISO date
+## and 24-hour clock output.
+static func formats(locale: String, packs: Array = []) -> Dictionary:
+	var code := _normalize_locale(locale)
+	var language := code.get_slice("_", 0)
+	var exact: Dictionary = {}
+	var language_match: Dictionary = {}
+	for pack in packs:
+		if typeof(pack) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = pack
+		var pack_code := _normalize_locale(str(entry.get("code", "")))
+		if pack_code == code and exact.is_empty():
+			exact = entry
+		elif pack_code == language and language_match.is_empty():
+			language_match = entry
+	var chosen: Dictionary = exact if not exact.is_empty() else language_match
+	if not chosen.is_empty() and bool(chosen.get("formats_valid", true)):
+		var raw_spec = chosen.get("formats", {})
+		if typeof(raw_spec) == TYPE_DICTIONARY and not (raw_spec as Dictionary).is_empty():
+			var spec: Dictionary = raw_spec
+			return {
+				"date": str(spec.get("date", DEFAULT_DATE_FORMAT)),
+				"time": str(spec.get("time", DEFAULT_TIME_FORMAT)),
+				"datetime": str(spec.get("datetime", DEFAULT_DATETIME_FORMAT)),
+			}
+	var fallback_key := "de" if language == "de" else "en"
+	return (DEFAULT_FORMATS[fallback_key] as Dictionary).duplicate()
+
+
 static func _normalize_locale(locale: String) -> String:
 	return locale.strip_edges().to_lower().replace("-", "_")
 
@@ -298,6 +376,7 @@ static func _read_pack(path: String) -> Dictionary:
 	# problem so diagnostics and the smoke can see it.
 	var font_spec := _read_fonts(data, code)
 	var number_spec := _read_number_format(data, code)
+	var formats_spec := _read_formats(data, code)
 
 	var raw_keys = data.get("keys", null)
 	if typeof(raw_keys) != TYPE_DICTIONARY:
@@ -332,6 +411,9 @@ static func _read_pack(path: String) -> Dictionary:
 			"number_format": number_spec["number_format"],
 			"number_format_valid": number_spec["number_format_valid"],
 			"number_format_errors": number_spec["number_format_errors"],
+			"formats": formats_spec["formats"],
+			"formats_valid": formats_spec["formats_valid"],
+			"formats_errors": formats_spec["formats_errors"],
 			"keys": keys,
 		}
 	}
@@ -462,6 +544,127 @@ static func _read_number_format(data: Dictionary, code: String) -> Dictionary:
 		"number_format_valid": errors.is_empty(),
 		"number_format_errors": errors,
 	}
+
+
+## Validate the optional `formats` object. Returns `{formats, formats_valid,
+## formats_errors}`. Omitted fields keep defaults; a malformed declaration is
+## ignored wholesale (empty dictionary) so no partial format is applied.
+static func _read_formats(data: Dictionary, code: String) -> Dictionary:
+	var format := {}
+	var errors := PackedStringArray()
+	if not data.has("formats"):
+		return {
+			"formats": format,
+			"formats_valid": true,
+			"formats_errors": errors,
+		}
+	var raw_formats = data["formats"]
+	if typeof(raw_formats) != TYPE_DICTIONARY:
+		errors.append("formats:invalid_type")
+	else:
+		var source: Dictionary = raw_formats
+		var keys := source.keys()
+		keys.sort()
+		for raw_key in keys:
+			var key := str(raw_key)
+			if not FORMAT_FIELDS.has(key):
+				errors.append("formats.%s:unknown_field" % key)
+		var date_pattern := DEFAULT_DATE_FORMAT
+		var time_pattern := DEFAULT_TIME_FORMAT
+		var datetime_pattern := ""
+		if source.has("date"):
+			var result := _validate_format_pattern(
+				source["date"], "formats.date", DATE_FORMAT_TOKENS
+			)
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				date_pattern = str(result["value"])
+		if source.has("time"):
+			var result := _validate_format_pattern(
+				source["time"], "formats.time", TIME_FORMAT_TOKENS
+			)
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				time_pattern = str(result["value"])
+		if source.has("datetime"):
+			var result := _validate_format_pattern(
+				source["datetime"], "formats.datetime", DATETIME_FORMAT_TOKENS
+			)
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				datetime_pattern = str(result["value"])
+		else:
+			datetime_pattern = date_pattern + " " + time_pattern
+		if errors.is_empty():
+			format = {
+				"date": date_pattern,
+				"time": time_pattern,
+				"datetime": datetime_pattern,
+			}
+	if not errors.is_empty():
+		for error in errors:
+			push_warning(
+				"language pack '%s': %s; date/time formatting falls back to the locale default"
+				% [code, error]
+			)
+	return {
+		"formats": format,
+		"formats_valid": errors.is_empty(),
+		"formats_errors": errors,
+	}
+
+
+## Validate one date/clock pattern: non-empty bounded text with no control
+## characters, at least one allowed `{token}`, and no malformed or unknown
+## token. Returns `{value}` or `{error}`.
+static func _validate_format_pattern(raw, field: String, allowed_tokens: Array) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return {"error": "%s:invalid_type" % field}
+	var text := str(raw)
+	if text.strip_edges().is_empty():
+		return {"error": "%s:empty" % field}
+	if text.length() > MAX_FORMAT_LENGTH:
+		return {"error": "%s:too_long" % field}
+	var token_count := 0
+	var index := 0
+	while index < text.length():
+		var code := text.unicode_at(index)
+		if code < 32 or code == 127:
+			return {"error": "%s:control" % field}
+		var character := text[index]
+		if character == "{":
+			var close_index := text.find("}", index + 1)
+			if close_index < 0:
+				return {"error": "%s:unclosed_token" % field}
+			var token_name := text.substr(index + 1, close_index - index - 1)
+			if token_name.is_empty() or not _valid_token_name(token_name):
+				return {"error": "%s:malformed_token" % field}
+			if not allowed_tokens.has(token_name):
+				return {"error": "%s:unknown_token" % field}
+			token_count += 1
+			index = close_index + 1
+		elif character == "}":
+			return {"error": "%s:malformed_token" % field}
+		else:
+			index += 1
+	if token_count == 0:
+		return {"error": "%s:no_tokens" % field}
+	return {"value": text}
+
+
+## Token names are lowercase ASCII letters/underscores; unknown names get their
+## own reason rather than masquerading as a malformed brace.
+static func _valid_token_name(name: String) -> bool:
+	if name.is_empty():
+		return false
+	for index in name.length():
+		var code := name.unicode_at(index)
+		if not ((code >= 97 and code <= 122) or code == 95):
+			return false
+	return true
 
 
 ## Validate one separator: a documented token or a single printable non-digit,

@@ -9,14 +9,16 @@ extends Node3D
 ## paused, disappears on completion, and never changes the world checksum.
 ##
 ## It then drives the presentation-only distance cull and deterministic site
-## budget with synthetic bridge readers: boundary/near/far sites, camera-move
-## updates, nearest-first selection with placement-id tie-break, and a 5,120
-## site set proving only the budget is materialized while input state and
-## checksums stay unchanged.
+## budget with synthetic bridge readers: boundary/near/far sites, modest lists
+## drawn in full, camera-move updates, nearest-first selection with
+## placement-id tie-break, completed/removed site cleanup, repeated-rebuild
+## leak checks, and a 5,120 site set proving only the budget is materialized
+## while input state and checksums stay unchanged.
 ##
 ## Prints one stable `CONSTRUCTION_VISUALS status=...` line, one
-## `CONSTRUCTION_VISUALS_BUDGET status=...` line, and
-## `CONSTRUCTION_VISUALS_SMOKE status=...`. No display or input is required.
+## `CONSTRUCTION_VISUALS_BUDGET status=...` line, one `CONSTRUCTION_BUDGET
+## status=...` line, and `CONSTRUCTION_VISUALS_SMOKE status=...`. No display or
+## input is required.
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -89,12 +91,17 @@ func _finish(reason: String) -> void:
 			"CONSTRUCTION_VISUALS_BUDGET status=ok checks=%d distance=1 budget=1 nearest=1 tie=1 truncated=1 readonly=1"
 			% budget_checks
 		)
+		print(
+			"CONSTRUCTION_BUDGET status=ok checks=%d budget=%d distance=1 modest=1 nearest=1 tie=1 truncated=1 camera=1 stale=1 leak=1 readonly=1"
+			% [budget_checks, ConstructionVisuals.DEFAULT_SITE_BUDGET]
+		)
 		print("CONSTRUCTION_VISUALS_SMOKE status=ok")
 		get_tree().quit(0)
 		return
 	var detail := reason if reason != "" else ",".join(failures)
 	print("CONSTRUCTION_VISUALS status=failed checks=%d reason=%s" % [checks, detail])
 	print("CONSTRUCTION_VISUALS_BUDGET status=failed checks=%d reason=%s" % [budget_checks, detail])
+	print("CONSTRUCTION_BUDGET status=failed checks=%d reason=%s" % [budget_checks, detail])
 	print("CONSTRUCTION_VISUALS_SMOKE status=failed")
 	get_tree().quit(1)
 
@@ -225,8 +232,15 @@ func _run_budget_checks() -> void:
 	_bcheck("readonly_placement_matches_run", placement_before == placement_checksum)
 	_bcheck("readonly_construction_checksum", str(core.construction_checksum()) == construction_before)
 	_run_distance_checks()
+	_run_modest_budget_checks()
 	_run_nearest_and_tie_checks()
 	_run_large_budget_checks()
+	_run_stale_and_leak_checks()
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
 
 func _run_distance_checks() -> void:
 	visuals.clear()
@@ -260,9 +274,11 @@ func _run_distance_checks() -> void:
 	_bcheck("distance_selected", int(result.get("selected", -1)) == 3)
 	_bcheck("distance_culled", int(result.get("culled", -1)) == 1)
 	_bcheck("distance_truncated", int(result.get("truncated", -1)) == 0)
+	_bcheck("distance_dropped", int(result.get("dropped", -1)) == 1 and visuals.dropped_count() == 1)
 	_bcheck("distance_boundary_drawn", visuals.node_for(2) != null)
 	_bcheck("distance_far_culled", visuals.node_for(3) == null)
-	_bcheck("distance_live_count", visuals.visual_count() == 3)
+	_bcheck("distance_live_count", visuals.visual_count() == 3 and visuals.visible_count() == 3)
+	_bcheck("distance_accessors", visuals.budget() == ConstructionVisuals.DEFAULT_SITE_BUDGET and visuals.retained_ids() == visuals.selected_ids())
 	var state: Dictionary = visuals.status()
 	_bcheck(
 		"distance_state_counts",
@@ -270,10 +286,14 @@ func _run_distance_checks() -> void:
 		and int(state.get("selected", -1)) == 3
 		and int(state.get("culled", -1)) == 1
 		and int(state.get("truncated", -1)) == 0
+		and int(state.get("dropped", -1)) == 1
 		and int(state.get("budget", -1)) == ConstructionVisuals.DEFAULT_SITE_BUDGET
 		and is_equal_approx(float(state.get("radius_m", 0.0)), ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M)
 	)
 	# Moving the bound camera past the far sites updates the cull immediately.
+	var old_1 = visuals.node_for(1)
+	var old_4 = visuals.node_for(4)
+	_bcheck("distance_camera_move_had_nodes", old_1 != null and old_4 != null)
 	synthetic_camera.position = Vector3(300.0, 0.0, 0.0)
 	result = visuals.refresh()
 	_bcheck("distance_camera_move_selected", visuals.visual_count() == 2 and int(result.get("selected", -1)) == 2)
@@ -282,7 +302,57 @@ func _run_distance_checks() -> void:
 		"distance_camera_move_nodes",
 		visuals.node_for(2) != null and visuals.node_for(3) != null and visuals.node_for(1) == null and visuals.node_for(4) == null
 	)
+	_bcheck(
+		"distance_camera_move_frees",
+		not is_instance_valid(old_1) and not is_instance_valid(old_4)
+	)
 	_bcheck("distance_readonly_inputs", fake.site_records.size() == 6 and fake.placement_records.size() == 6)
+	visuals.clear()
+
+func _run_modest_budget_checks() -> void:
+	# A modest city (well under the default 256 budget and inside 240 m) draws
+	# every active site, with no drops and ids retained in sorted order.
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	var modest_count := 16
+	var modest := SyntheticCore.new()
+	for index in range(modest_count, 0, -1):
+		modest.site_records.append(_site_record(100 + index, "foundation"))
+		modest.placement_records.append(_placement_record(100 + index, float(index) * 2.0, 1.0))
+	visuals.bind(modest)
+	synthetic_camera.position = Vector3.ZERO
+	var result: Dictionary = visuals.refresh()
+	_bcheck("modest_ok", bool(result.get("ok", false)))
+	_bcheck("modest_all_shown", int(result.get("selected", -1)) == modest_count and visuals.visible_count() == modest_count)
+	_bcheck(
+		"modest_no_drops",
+		int(result.get("culled", -1)) == 0
+		and int(result.get("truncated", -1)) == 0
+		and int(result.get("dropped", -1)) == 0
+		and visuals.dropped_count() == 0
+	)
+	_bcheck("modest_children", visuals.get_child_count() == modest_count)
+	var ids: Array = visuals.retained_ids()
+	_bcheck(
+		"modest_retained_ids",
+		ids == visuals.selected_ids()
+		and ids.size() == modest_count
+		and int(ids[0]) == 101
+		and int(ids[modest_count - 1]) == 100 + modest_count
+	)
+	_bcheck(
+		"modest_accessors",
+		visuals.budget() == ConstructionVisuals.DEFAULT_SITE_BUDGET
+		and int(result.get("budget", -1)) == ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	_bcheck(
+		"modest_readonly_inputs",
+		modest.site_records.size() == modest_count
+		and modest.placement_records.size() == modest_count
+	)
 	visuals.clear()
 
 func _run_nearest_and_tie_checks() -> void:
@@ -355,6 +425,7 @@ func _run_large_budget_checks() -> void:
 	_bcheck("large_selected", int(result.get("selected", -1)) == budget and visuals.visual_count() == budget)
 	_bcheck("large_truncated", int(result.get("truncated", -1)) == large_count - budget)
 	_bcheck("large_culled_zero", int(result.get("culled", -1)) == 0)
+	_bcheck("large_dropped", int(result.get("dropped", -1)) == large_count - budget and visuals.dropped_count() == large_count - budget)
 	_bcheck("large_nodes_budget_only", visuals.get_child_count() == budget)
 	_bcheck("large_nearest_first", visuals.node_for(1) != null and visuals.node_for(budget) != null)
 	_bcheck(
@@ -369,10 +440,12 @@ func _run_large_budget_checks() -> void:
 		and int(state.get("selected", -1)) == budget
 		and int(state.get("truncated", -1)) == large_count - budget
 		and int(state.get("culled", -1)) == 0
+		and int(state.get("dropped", -1)) == large_count - budget
 		and int(state.get("budget", -1)) == budget
 		and is_equal_approx(float(state.get("radius_m", 0.0)), ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M)
 	)
-	_bcheck("large_selected_ids", visuals.selected_ids().size() == budget)
+	var first_ids: Array = visuals.selected_ids()
+	_bcheck("large_selected_ids", first_ids.size() == budget and visuals.retained_ids() == first_ids)
 	var large_signature := str(visuals.signature())
 	var large_meshes: int = int(visuals.mesh_count())
 	result = visuals.refresh()
@@ -382,10 +455,15 @@ func _run_large_budget_checks() -> void:
 		and visuals.visual_count() == budget
 		and visuals.mesh_count() == large_meshes
 		and visuals.get_child_count() == budget
+		and visuals.selected_ids() == first_ids
 	)
-	# Camera pan within the large set re-selects the nearest window.
+	# Camera pan within the large set re-selects the nearest window and frees
+	# the nodes that left the retained set.
+	var first_window_node = visuals.node_for(1)
+	_bcheck("large_camera_had_old", first_window_node != null)
 	synthetic_camera.position = Vector3(float(large_count) * 0.04, 0.0, 0.0)
 	result = visuals.refresh()
+	var moved_ids: Array = visuals.selected_ids()
 	_bcheck(
 		"large_camera_move",
 		visuals.visual_count() == budget
@@ -395,11 +473,172 @@ func _run_large_budget_checks() -> void:
 		and int(result.get("truncated", -1)) == large_count - budget
 	)
 	_bcheck(
+		"large_camera_changes_retained",
+		moved_ids != first_ids and moved_ids.size() == budget and moved_ids == visuals.retained_ids()
+	)
+	_bcheck(
+		"large_camera_frees_old",
+		not is_instance_valid(first_window_node)
+		and visuals.get_child_count() == budget
+	)
+	# Repeating the moved state is deterministic; moving back restores the exact
+	# nearest window, proving the selection is a pure function of camera + ids.
+	var moved_signature := str(visuals.signature())
+	result = visuals.refresh()
+	_bcheck(
+		"large_camera_repeat_deterministic",
+		str(visuals.signature()) == moved_signature and visuals.selected_ids() == moved_ids
+	)
+	synthetic_camera.position = Vector3.ZERO
+	result = visuals.refresh()
+	_bcheck("large_camera_return_deterministic", visuals.selected_ids() == first_ids)
+	_bcheck(
 		"large_readonly_inputs",
 		fake.site_records.size() == large_count
 		and fake.placement_records.size() == large_count
 		and float(fake.site_records[0].get("progress", -1.0)) == 0.25
 		and fake.site_reads > 0 and fake.placement_reads > 0
+	)
+	visuals.clear()
+
+func _run_stale_and_leak_checks() -> void:
+	# Completed, survey, or removed sites clear their nodes; live sites keep or
+	# rebuild exactly as their key requires.
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	var fake := SyntheticCore.new()
+	for id in [1, 2, 3, 4]:
+		fake.site_records.append(_site_record(id, "foundation"))
+		fake.placement_records.append(_placement_record(id, float(id) * 3.0, 0.0))
+	visuals.bind(fake)
+	synthetic_camera.position = Vector3.ZERO
+	visuals.refresh()
+	var old_nodes := {}
+	for id in [1, 2, 3, 4]:
+		old_nodes[id] = visuals.node_for(id)
+	_bcheck("stale_initial", visuals.visible_count() == 4 and visuals.get_child_count() == 4)
+	fake.site_records = [
+		_site_record(1, "complete"),
+		_site_record(2, "survey"),
+		_site_record(4, "structure"),
+		_site_record(5, "foundation"),
+	]
+	fake.placement_records.append(_placement_record(5, 15.0, 0.0))
+	var result: Dictionary = visuals.refresh()
+	var ids: Array = visuals.retained_ids()
+	_bcheck("stale_retains_live", ids.size() == 2 and int(ids[0]) == 4 and int(ids[1]) == 5)
+	_bcheck("stale_completed_cleared", visuals.node_for(1) == null and not is_instance_valid(old_nodes[1]))
+	_bcheck("stale_survey_cleared", visuals.node_for(2) == null and not is_instance_valid(old_nodes[2]))
+	_bcheck("stale_removed_cleared", visuals.node_for(3) == null and not is_instance_valid(old_nodes[3]))
+	_bcheck(
+		"stale_changed_rebuilt",
+		visuals.node_for(4) != null
+		and visuals.node_for(4) != old_nodes[4]
+		and not is_instance_valid(old_nodes[4])
+	)
+	_bcheck(
+		"stale_children_match",
+		visuals.get_child_count() == 2
+		and visuals.visual_count() == 2
+		and int(result.get("selected", -1)) == 2
+		and visuals.mesh_count() > 0
+	)
+	# No active sites (or no matching placements) clears every stale node/mesh.
+	fake.site_records = []
+	result = visuals.refresh()
+	_bcheck(
+		"stale_empty_clears",
+		visuals.visible_count() == 0
+		and visuals.get_child_count() == 0
+		and visuals.mesh_count() == 0
+		and int(result.get("selected", -1)) == 0
+	)
+
+	# Repeated rebuilds + camera movement must never accumulate nodes or meshes.
+	visuals.clear()
+	visuals.configure(ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M, 8)
+	var leak := SyntheticCore.new()
+	var leak_count := 96
+	for index in range(1, leak_count + 1):
+		leak.site_records.append(_site_record(index, "foundation"))
+		leak.placement_records.append(_placement_record(index, float(index), 0.0))
+	visuals.bind(leak)
+	synthetic_camera.position = Vector3.ZERO
+	visuals.refresh()
+	var expected_meshes: int = int(visuals.mesh_count())
+	_bcheck(
+		"leak_initial_bounded",
+		visuals.visible_count() == 8
+		and visuals.get_child_count() == 8
+		and expected_meshes > 0
+	)
+	var previous_nodes := {}
+	for id in visuals.retained_ids():
+		previous_nodes[int(id)] = visuals.node_for(int(id))
+	var leak_ok := true
+	for step in range(1, 13):
+		# Progress changes rebuild every selected node; camera pans rotate the
+		# selected window so old nodes also leave the selection.
+		for record in leak.site_records:
+			record["progress"] = 0.05 * float(step)
+		synthetic_camera.position = Vector3(float(step % 4) * 40.0, 0.0, 0.0)
+		visuals.refresh()
+		var step_ids: Array = visuals.retained_ids()
+		if visuals.visible_count() != 8 \
+				or visuals.get_child_count() != 8 \
+				or visuals.mesh_count() != expected_meshes \
+				or step_ids.size() != 8:
+			leak_ok = false
+			break
+		for id in previous_nodes.keys():
+			if is_instance_valid(previous_nodes[id]):
+				leak_ok = false
+		if not leak_ok:
+			break
+		previous_nodes = {}
+		for id in step_ids:
+			var node = visuals.node_for(int(id))
+			if node == null or not is_instance_valid(node):
+				leak_ok = false
+				break
+			previous_nodes[int(id)] = node
+		if not leak_ok:
+			break
+	_bcheck("leak_repeat_rebuilds", leak_ok)
+	_bcheck(
+		"leak_children_bounded",
+		visuals.get_child_count() == 8
+		and visuals.visible_count() == 8
+		and visuals.mesh_count() == expected_meshes
+	)
+	# A no-op refresh reuses the same node instances rather than rebuilding.
+	var stable_ids: Array = visuals.retained_ids()
+	var stable_ok := true
+	var before_nodes := {}
+	for id in stable_ids:
+		before_nodes[int(id)] = visuals.node_for(int(id))
+	visuals.refresh()
+	for id in stable_ids:
+		if visuals.node_for(int(id)) != before_nodes[int(id)] or not is_instance_valid(before_nodes[int(id)]):
+			stable_ok = false
+	_bcheck("leak_noop_reuses_nodes", stable_ok and visuals.selected_ids() == stable_ids)
+	# Moving far away clears every node/mesh and frees the last set.
+	synthetic_camera.position = Vector3(1000.0, 0.0, 0.0)
+	result = visuals.refresh()
+	var freed_ok := true
+	for id in stable_ids:
+		if is_instance_valid(before_nodes[int(id)]):
+			freed_ok = false
+	_bcheck(
+		"leak_far_clears",
+		freed_ok
+		and visuals.visible_count() == 0
+		and visuals.get_child_count() == 0
+		and visuals.mesh_count() == 0
+		and int(result.get("culled", -1)) == leak_count
 	)
 	visuals.clear()
 

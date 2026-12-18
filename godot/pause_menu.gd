@@ -45,10 +45,14 @@ extends CanvasLayer
 ##
 ## **Notifications** is a modal history panel inside the same overlay
 ## (docs/102, docs/100 B-126). It lists the bounded in-memory toast history the
-## world records, newest first, with severity, message, and age. The list is a
-## `ScrollContainer` with a closed focus ring over the entry rows, Clear all,
-## and Close; Esc/B returns focus to the Notifications row. Rows that carry a
-## validated world anchor are actions: Enter/Space/A or a click closes the
+## world records, newest first, with severity, message, and age. Two focusable
+## filter controls cycle the category (All + the five authoritative categories)
+## and severity (All + info/warning/error); filtering is read-only and
+## deterministic, preserves chronological order, and shows a distinct localized
+## empty-filter state from the no-history empty state. The list is a
+## `ScrollContainer` with a closed focus ring over the entry rows, the filter
+## controls, Clear all, and Close; Esc/B returns focus to the Notifications row.
+## Rows that carry a validated world anchor are actions: Enter/Space/A or a click closes the
 ## panel and overlay through the normal resume flow, restores gameplay focus,
 ## and flies the camera to the recorded anchor. Rows without an anchor stay
 ## visible and focusable but are visually muted, announce a localized reason,
@@ -99,15 +103,17 @@ const A11Y_DESCRIPTION_MAX := 160
 ## Notification history a11y copy stays within 120 characters even when the
 ## pseudo-locale expands every string (docs/100 B-126, docs/102).
 const NOTIFICATION_A11Y_MAX := 120
+## "All" choice shared by the notification-history filters.
+const NOTIFICATION_FILTER_ALL := "all"
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants).
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
 const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
-## Focus ring order: the action buttons, then volume, autosave, mute, edge
-## scroll, and zoom to cursor.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]
+## Focus ring order: the action buttons, then volume, autosave, mute, sound
+## cues, sound cue volume, edge scroll, and zoom to cursor.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -124,8 +130,9 @@ const SAVE_AS_IDS := ["slot_1", "slot_2", "slot_3", "name", "save", "cancel"]
 const SAVE_AS_CONFIRM_IDS := ["overwrite_cancel", "overwrite"]
 ## Save-to-slot cycles the same three numbered slots as the world autosave.
 const SAVE_SLOT_COUNT := 3
-## One key press moves the master volume by this many whole points.
+## One key press moves the master volume or sound cue volume by this many whole points.
 const VOLUME_KEY_STEP := 5
+const SOUND_CUE_VOLUME_KEY_STEP := 5
 const MASTER_BUS := "Master"
 
 var _i18n
@@ -179,6 +186,11 @@ var _settings_note: Label
 var _notifications_open := false
 var _notifications_focus := 0
 var _notifications_clears := 0
+## Session-only display filters over the read-only history model. Filtering
+## never mutates, clears, or reorders stored entries.
+var _notification_category_filter := NOTIFICATION_FILTER_ALL
+var _notification_severity_filter := NOTIFICATION_FILTER_ALL
+var _notifications_filter_empty := false
 var _notifications_root: Control
 var _notifications_panel: PanelContainer
 var _notifications_title: Label
@@ -187,6 +199,8 @@ var _notifications_status: Label
 var _notifications_scroll: ScrollContainer
 var _notifications_list: VBoxContainer
 var _notifications_empty: Label
+var _notifications_category_filter_button: Button
+var _notifications_severity_filter_button: Button
 var _notifications_rows: Array[Button] = []
 ## What each rendered row was built from: text, stamp, and normalized anchor.
 ## Activation rechecks this snapshot before acting, so a replaced or cleared
@@ -302,6 +316,9 @@ var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
 var _sound_cues_label: Label
 var _sound_cues_option: OptionButton
+var _sound_cue_volume_label: Label
+var _sound_cue_volume_value: Label
+var _sound_cue_volume_slider: HSlider
 var _sound_cues_node
 var _edge_scroll_label: Label
 var _edge_scroll_option: OptionButton
@@ -316,6 +333,7 @@ var _settings_path: String = MenuSettings.active_settings_path()
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
 var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
+var _sound_cue_volume := MenuSettings.DEFAULT_SOUND_CUE_VOLUME
 ## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
 ## world through the shared signal and persists with the other pause settings.
 var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
@@ -548,7 +566,7 @@ func _build_ui() -> void:
 	column.add_child(_hint)
 
 	# The focus ring is the nine buttons plus the volume slider, autosave cadence,
-	# and mute toggle.
+	# mute toggle, sound cues, sound cue volume, edge scroll, and zoom cursor.
 	_focusables.clear()
 	for button in _buttons:
 		_focusables.append(button)
@@ -556,6 +574,7 @@ func _build_ui() -> void:
 	_focusables.append(_autosave_option)
 	_focusables.append(_mute_toggle)
 	_focusables.append(_sound_cues_option)
+	_focusables.append(_sound_cue_volume_slider)
 	_focusables.append(_edge_scroll_option)
 	_focusables.append(_zoom_cursor_option)
 	for index in _focusables.size():
@@ -712,6 +731,43 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	)
 	sound_cues_row.add_child(_sound_cues_option)
 
+	var sound_cue_volume_row := HBoxContainer.new()
+	sound_cue_volume_row.name = "SoundCueVolumeRow"
+	sound_cue_volume_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(sound_cue_volume_row)
+
+	_sound_cue_volume_label = Label.new()
+	_sound_cue_volume_label.name = "SoundCueVolumeLabel"
+	_sound_cue_volume_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_sound_cue_volume_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_sound_cue_volume_label.add_theme_font_size_override("font_size", 14)
+	sound_cue_volume_row.add_child(_sound_cue_volume_label)
+
+	_sound_cue_volume_slider = HSlider.new()
+	_sound_cue_volume_slider.name = "SoundCueVolumeSlider"
+	_sound_cue_volume_slider.min_value = float(MenuSettings.MIN_VOLUME)
+	_sound_cue_volume_slider.max_value = float(MenuSettings.MAX_VOLUME)
+	_sound_cue_volume_slider.step = 1.0
+	_sound_cue_volume_slider.value = float(_sound_cue_volume)
+	_sound_cue_volume_slider.custom_minimum_size = Vector2(150.0, 18.0)
+	_sound_cue_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sound_cue_volume_slider.focus_mode = Control.FOCUS_ALL
+	_sound_cue_volume_slider.value_changed.connect(_on_sound_cue_volume_changed)
+	_sound_cue_volume_slider.drag_ended.connect(_on_sound_cue_volume_drag_ended)
+	_sound_cue_volume_slider.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
+	)
+	sound_cue_volume_row.add_child(_sound_cue_volume_slider)
+
+	_sound_cue_volume_value = Label.new()
+	_sound_cue_volume_value.name = "SoundCueVolumeValue"
+	_sound_cue_volume_value.custom_minimum_size = Vector2(44.0, 0.0)
+	_sound_cue_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_sound_cue_volume_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_sound_cue_volume_value.add_theme_font_size_override("font_size", 14)
+	_sound_cue_volume_value.add_theme_color_override("font_color", ContrastAudit.PAUSE_VALUE_COLOR)
+	sound_cue_volume_row.add_child(_sound_cue_volume_value)
+
 	var edge_row := HBoxContainer.new()
 	edge_row.name = "EdgeScrollRow"
 	edge_row.add_theme_constant_override("separation", 8)
@@ -737,7 +793,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_edge_scroll_option.item_selected.connect(_on_edge_scroll_selected)
 	_edge_scroll_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 5)
 	)
 	edge_row.add_child(_edge_scroll_option)
 
@@ -766,7 +822,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_zoom_cursor_option.item_selected.connect(_on_zoom_cursor_selected)
 	_zoom_cursor_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 5)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 6)
 	)
 	zoom_cursor_row.add_child(_zoom_cursor_option)
 
@@ -1252,6 +1308,37 @@ func _build_notifications_overlay() -> void:
 	_notifications_list.add_theme_constant_override("separation", 6)
 	_notifications_scroll.add_child(_notifications_list)
 
+	var filter_column := VBoxContainer.new()
+	filter_column.name = "Filters"
+	filter_column.add_theme_constant_override("separation", 6)
+	column.add_child(filter_column)
+
+	_notifications_category_filter_button = Button.new()
+	_notifications_category_filter_button.name = "CategoryFilter"
+	_notifications_category_filter_button.custom_minimum_size = Vector2(460.0, 36.0)
+	_notifications_category_filter_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_notifications_category_filter_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_notifications_category_filter_button.focus_mode = Control.FOCUS_ALL
+	_notifications_category_filter_button.add_theme_font_size_override("font_size", 15)
+	_notifications_category_filter_button.pressed.connect(_notification_category_pressed)
+	_notifications_category_filter_button.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_category_filter_button)
+	)
+	filter_column.add_child(_notifications_category_filter_button)
+
+	_notifications_severity_filter_button = Button.new()
+	_notifications_severity_filter_button.name = "SeverityFilter"
+	_notifications_severity_filter_button.custom_minimum_size = Vector2(460.0, 36.0)
+	_notifications_severity_filter_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_notifications_severity_filter_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_notifications_severity_filter_button.focus_mode = Control.FOCUS_ALL
+	_notifications_severity_filter_button.add_theme_font_size_override("font_size", 15)
+	_notifications_severity_filter_button.pressed.connect(_notification_severity_pressed)
+	_notifications_severity_filter_button.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_severity_filter_button)
+	)
+	filter_column.add_child(_notifications_severity_filter_button)
+
 	_notifications_status = Label.new()
 	_notifications_status.name = "NotificationsStatus"
 	_notifications_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1431,9 +1518,11 @@ func _build_controls_overlay() -> void:
 	_root.add_child(_controls)
 
 
-## Rebuild the scroll list from the history and rewire the closed focus ring
-## (entry rows, then Clear all when enabled, then Close). The newest entry owns
-## the initial focus so a keyboard/pad player lands on the message they missed.
+## Rebuild the scroll list from the filtered history and rewire the closed
+## focus ring (entry rows, the two filter controls, Clear all when enabled,
+## then Close). Filtering keeps the model's chronological order and only
+## chooses which entries render. The newest entry owns the initial focus so a
+## keyboard/pad player lands on the message they missed.
 func _refresh_notifications() -> void:
 	if _notifications_list == null:
 		return
@@ -1447,13 +1536,16 @@ func _refresh_notifications() -> void:
 	if _toast_center != null:
 		history = _toast_center.entries()
 	var now := _notification_now()
-	for index in history.size():
-		var entry: Dictionary = history[index]
+	var display_index := 0
+	for history_index in history.size():
+		var entry: Dictionary = history[history_index]
+		if not _notification_entry_matches_filters(entry):
+			continue
 		var formatted: Dictionary = _toast_center.format_entry(entry, now)
 		var focus: Dictionary = _toast_center.focus_target(entry)
 		var actionable := not focus.is_empty()
 		var row := Button.new()
-		row.name = "Notification%d" % index
+		row.name = "Notification%d" % display_index
 		row.custom_minimum_size = Vector2(460.0, 38.0)
 		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1488,19 +1580,29 @@ func _refresh_notifications() -> void:
 		row.set_meta("actionable", actionable)
 		row.accessibility_name = _notification_bounded(str(formatted.get("a11y", "")))
 		row.focus_entered.connect(_on_notification_focus_entered.bind(row))
-		row.pressed.connect(activate_notification.bind(index))
+		row.pressed.connect(_activate_notification_row.bind(display_index))
 		_notifications_list.add_child(row)
 		_notifications_rows.append(row)
 		_notifications_row_entries.append({
 			"text": str(entry.get("text", "")),
 			"at_seconds": float(entry.get("at_seconds", 0.0)),
 			"focus": focus.duplicate(true),
+			"history_index": history_index,
+			"severity": str(entry.get("severity", "info")),
+			"category": str(entry.get("category", ToastCenter.DEFAULT_CATEGORY)),
 		})
-	if history.is_empty():
+		display_index += 1
+	_notifications_filter_empty = not history.is_empty() and display_index == 0
+	if history.is_empty() or _notifications_filter_empty:
 		_notifications_empty = Label.new()
 		_notifications_empty.name = "Empty"
-		_notifications_empty.text = _t(
-			"base.ui.notifications.empty", "No notifications yet."
+		_notifications_empty.text = (
+			_t(
+				"base.ui.notifications.empty_filter",
+				"No notifications match these filters."
+			)
+			if _notifications_filter_empty
+			else _t("base.ui.notifications.empty", "No notifications yet.")
 		)
 		_notifications_empty.accessibility_name = _notification_bounded(
 			_notifications_empty.text
@@ -1515,10 +1617,98 @@ func _refresh_notifications() -> void:
 	_notifications_focusables.clear()
 	for row in _notifications_rows:
 		_notifications_focusables.append(row)
+	_notifications_focusables.append(_notifications_category_filter_button)
+	_notifications_focusables.append(_notifications_severity_filter_button)
 	if not _notifications_clear.disabled:
 		_notifications_focusables.append(_notifications_clear)
 	_notifications_focusables.append(_notifications_close)
 	_wire_closed_ring(_notifications_focusables)
+
+
+## True when a history entry passes both session display filters. Unknown or
+## missing category/severity fields fold into the model defaults rather than
+## hiding rows accidentally.
+func _notification_entry_matches_filters(entry: Dictionary) -> bool:
+	var category := str(entry.get("category", ToastCenter.DEFAULT_CATEGORY))
+	var severity := str(entry.get("severity", "info"))
+	if _notification_category_filter != NOTIFICATION_FILTER_ALL \
+			and category != _notification_category_filter:
+		return false
+	if _notification_severity_filter != NOTIFICATION_FILTER_ALL \
+			and severity != _notification_severity_filter:
+		return false
+	return true
+
+
+func _notification_category_choices() -> Array:
+	return [NOTIFICATION_FILTER_ALL] + MenuSettings.NOTIFICATION_CATEGORIES
+
+
+func _notification_severity_choices() -> Array:
+	return [NOTIFICATION_FILTER_ALL] + ToastCenter.SEVERITIES
+
+
+func _notification_filter_value_text(kind: String, value: String) -> String:
+	if value == NOTIFICATION_FILTER_ALL:
+		return _t("base.ui.notifications.filter.all", "All")
+	if kind == "category":
+		var category_fallback := value.capitalize()
+		return _t(
+			"base.ui.notifications.filter.category.value." + value,
+			category_fallback
+		)
+	if _toast_center != null:
+		return _toast_center.severity_text(value)
+	return _severity_fallback(value)
+
+
+func _severity_fallback(value: String) -> String:
+	var fallback := value.capitalize() if ToastCenter.SEVERITIES.has(value) else "Info"
+	return _t("base.ui.notifications.severity." + value, fallback)
+
+
+func _apply_notification_filter_labels() -> void:
+	if _notifications_category_filter_button == null \
+			or _notifications_severity_filter_button == null:
+		return
+	var category_value := _notification_filter_value_text(
+		"category", _notification_category_filter
+	)
+	var severity_value := _notification_filter_value_text(
+		"severity", _notification_severity_filter
+	)
+	var category_label := _t(
+		"base.ui.notifications.filter.category",
+		"Category: {value}",
+		{"value": category_value}
+	)
+	_notifications_category_filter_button.text = category_label
+	_notifications_category_filter_button.accessibility_name = _notification_bounded(
+		category_label
+	)
+	_notifications_category_filter_button.accessibility_description = _notification_bounded(
+		_t(
+			"base.ui.notifications.filter.category.a11y",
+			"Category filter: {value}. Activate or Left/Right to cycle.",
+			{"value": category_value}
+		)
+	)
+	var severity_label := _t(
+		"base.ui.notifications.filter.severity",
+		"Severity: {value}",
+		{"value": severity_value}
+	)
+	_notifications_severity_filter_button.text = severity_label
+	_notifications_severity_filter_button.accessibility_name = _notification_bounded(
+		severity_label
+	)
+	_notifications_severity_filter_button.accessibility_description = _notification_bounded(
+		_t(
+			"base.ui.notifications.filter.severity.a11y",
+			"Severity filter: {value}. Activate or Left/Right to cycle.",
+			{"value": severity_value}
+		)
+	)
 
 
 ## Closed neighbour ring used by Tab, Up/Down, and the four D-pad directions.
@@ -1642,6 +1832,13 @@ func _apply_labels() -> void:
 	_sound_cues_label.accessibility_description = _bounded(
 		_t("base.ui.pause.a11y.sound_cues_label", "Sound cues label")
 	)
+	_sound_cue_volume_label.text = _t(
+		"base.ui.pause.sound_cue_volume", "Sound cue volume"
+	)
+	_sound_cue_volume_label.accessibility_name = _sound_cue_volume_label.text
+	_sound_cue_volume_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.sound_cue_volume_label", "Sound cue volume label")
+	)
 	_edge_scroll_label.text = _t(
 		"base.ui.menu.settings.camera_edge_scroll", "Edge scroll"
 	)
@@ -1715,8 +1912,15 @@ func _update_settings_labels() -> void:
 	_sound_cues_option.accessibility_name = _sound_cues_label.text
 	_sound_cues_option.accessibility_description = _bounded(_t(
 		"base.ui.pause.a11y.sound_cues",
-		"Sound cues: {state}",
+		"Short synthesized UI and city sound cues ({state})",
 		{"state": _on_off_state_text(_sound_cues)}
+	))
+	_sound_cue_volume_value.text = "%d%%" % _sound_cue_volume
+	_sound_cue_volume_slider.accessibility_name = _sound_cue_volume_label.text
+	_sound_cue_volume_slider.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.sound_cue_volume",
+		"Sound cue playback volume, {volume} percent",
+		{"volume": str(_sound_cue_volume)}
 	))
 	_edge_scroll_option.accessibility_name = _edge_scroll_label.text
 	_edge_scroll_option.accessibility_description = _bounded(_t(
@@ -2044,6 +2248,7 @@ func _apply_notifications_labels() -> void:
 	_notifications_close.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
+	_apply_notification_filter_labels()
 
 
 ## Report-dialog chrome and the live inclusion preview. Privacy copy depends on
@@ -2533,6 +2738,9 @@ func _load_settings() -> void:
 	_sound_cues = MenuSettings.apply_sound_cues(
 		loaded.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
 	)
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(
+		loaded.get("sound_cue_volume", MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
+	)
 	# The running world owns the live cadence; the file is the persistence
 	# target, not the source, so an unsaved preview is never overwritten here.
 	_autosave_seconds = MenuSettings.sanitize_autosave(MenuSettings.autosave_seconds)
@@ -2556,6 +2764,7 @@ func _sync_settings_ui() -> void:
 	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
 	_mute_toggle.button_pressed = _muted
 	_sound_cues_option.select(0 if _sound_cues else 1)
+	_sound_cue_volume_slider.value = float(_sound_cue_volume)
 	_edge_scroll_option.select(0 if _camera_edge_scroll else 1)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
@@ -2581,7 +2790,7 @@ func _persist_settings() -> void:
 		_settings_path, _volume, _muted, null, null, null, null, null, null, null,
 		_autosave_seconds, null, null, null, null, null, null, null, null,
 		_camera_edge_scroll, _camera_zoom_to_cursor, null, null,
-		MenuSettings.zone_auto_grow, _sound_cues
+		MenuSettings.zone_auto_grow, _sound_cues, _sound_cue_volume
 	)
 	if error == OK:
 		_settings_saves += 1
@@ -2715,6 +2924,29 @@ func _cycle_sound_cues(step: int) -> void:
 		return
 	_sound_cues_option.select(next)
 	_on_sound_cues_selected(next)
+
+
+## Preview the per-profile sound cue volume and persist it like master volume.
+func _on_sound_cue_volume_changed(value: float) -> void:
+	if _updating_settings_ui:
+		return
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(roundi(value))
+	_settings_dirty = true
+	_update_settings_labels()
+
+
+func _on_sound_cue_volume_drag_ended(value_changed: bool) -> void:
+	if value_changed:
+		_persist_settings()
+
+
+func _adjust_sound_cue_volume(step: int) -> void:
+	var current := roundi(_sound_cue_volume_slider.value)
+	var target := clampi(current + step, MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
+	if target == current:
+		return
+	_sound_cue_volume_slider.value = float(target)
+	_persist_settings()
 
 
 ## Play a UI cue through the pause overlay's single procedural sound node.
@@ -2899,6 +3131,8 @@ func _activate() -> void:
 			_cycle_autosave(1)
 		"sound_cues":
 			_cycle_sound_cues(1)
+		"sound_cue_volume":
+			pass
 		"edge_scroll":
 			_play_ui_cue("ui_confirm")
 			_cycle_edge_scroll(1)
@@ -3694,35 +3928,62 @@ func _activate_notifications() -> void:
 	var control := _notifications_focusables[
 		clampi(_notifications_focus, 0, _notifications_focusables.size() - 1)
 	]
-	if control == _notifications_clear:
+	if control == _notifications_category_filter_button:
+		_cycle_notification_category(1)
+	elif control == _notifications_severity_filter_button:
+		_cycle_notification_severity(1)
+	elif control == _notifications_clear:
 		_clear_notifications()
 	elif control == _notifications_close:
 		close_notifications()
 	else:
 		var index := _notifications_rows.find(control)
 		if index >= 0:
-			activate_notification(index)
+			_activate_notification_row(index)
 
 
-## Activate one history row. Only a row carrying a validated world anchor
+## Activate one history row by its model index (the stable contract older
+## smokes and callers use). Under filters the displayed row maps back to its
+## original history index, so an entry that is hidden cannot be activated.
+func activate_notification(index: int) -> bool:
+	if not _notifications_open or _toast_center == null:
+		return false
+	var history: Array = _toast_center.entries()
+	if index < 0 or index >= history.size():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
+	for display_index in _notifications_row_entries.size():
+		if int(_notifications_row_entries[display_index].get("history_index", -1)) == index:
+			return _activate_notification_row(display_index)
+	return false
+
+
+## Activate one displayed row. Only a row carrying a validated world anchor
 ## acts: the panel closes through the normal modal flow, the overlay resumes
 ## through `resume()`, and the injected world hook eases the camera to the
 ## recorded point. Returns false without closing for a row with no anchor, a
 ## stale snapshot, or a callback that refuses the target; the panel stays open
 ## and the tree stays consistently paused with a localized reason.
-func activate_notification(index: int) -> bool:
+func _activate_notification_row(display_index: int) -> bool:
 	if not _notifications_open or _toast_center == null:
 		return false
 	var history: Array = _toast_center.entries()
-	if index < 0 or index >= history.size() \
-			or index >= _notifications_rows.size() \
-			or index >= _notifications_row_entries.size():
+	if display_index < 0 or display_index >= _notifications_rows.size() \
+			or display_index >= _notifications_row_entries.size():
 		_show_notification_refusal(
 			"base.ui.notifications.stale", "This location is no longer available."
 		)
 		return false
-	var entry: Dictionary = history[index]
-	var snapshot: Dictionary = _notifications_row_entries[index]
+	var snapshot: Dictionary = _notifications_row_entries[display_index]
+	var history_index := int(snapshot.get("history_index", display_index))
+	if history_index < 0 or history_index >= history.size():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
+	var entry: Dictionary = history[history_index]
 	if not _notification_snapshot_matches(snapshot, entry):
 		_show_notification_refusal(
 			"base.ui.notifications.stale", "This location is no longer available."
@@ -3790,6 +4051,11 @@ func _notification_snapshot_matches(snapshot: Dictionary, entry: Dictionary) -> 
 	var actual_at := float(entry.get("at_seconds", -2.0))
 	if not is_equal_approx(expected_at, actual_at):
 		return false
+	if str(snapshot.get("severity", "info")) != str(entry.get("severity", "info")):
+		return false
+	if str(snapshot.get("category", ToastCenter.DEFAULT_CATEGORY)) \
+			!= str(entry.get("category", ToastCenter.DEFAULT_CATEGORY)):
+		return false
 	return ToastCenter.same_focus(
 		snapshot.get("focus", {}), entry.get("focus", {})
 	)
@@ -3803,12 +4069,97 @@ func _show_notification_refusal(key: String, fallback: String) -> void:
 	_notifications_status.accessibility_description = _notification_bounded(text)
 
 
+## Left/Right or D-pad left/right only cycles when a filter control owns focus;
+## elsewhere the caller keeps the existing ring movement (analog) or ignores it.
+func _cycle_notification_filter_from_focus(step: int) -> bool:
+	if not _notifications_open:
+		return false
+	var id := _notification_focus_id()
+	if id == "notifications_category":
+		_cycle_notification_category(step)
+		return true
+	if id == "notifications_severity":
+		_cycle_notification_severity(step)
+		return true
+	return false
+
+
+func _notification_category_pressed() -> void:
+	_cycle_notification_category(1)
+
+
+func _notification_severity_pressed() -> void:
+	_cycle_notification_severity(1)
+
+
+## Cycle the category filter through All plus the five authoritative category
+## tokens and refresh only the displayed rows. Focus stays on the filter.
+func _cycle_notification_category(step: int) -> void:
+	if not _notifications_open:
+		return
+	var choices := _notification_category_choices()
+	var current := maxi(0, choices.find(_notification_category_filter))
+	var next := wrapi(current + step, 0, choices.size())
+	_notification_category_filter = str(choices[next])
+	_after_notification_filter_change(_notifications_category_filter_button)
+
+
+## Cycle the severity filter through All plus info/warning/error.
+func _cycle_notification_severity(step: int) -> void:
+	if not _notifications_open:
+		return
+	var choices := _notification_severity_choices()
+	var current := maxi(0, choices.find(_notification_severity_filter))
+	var next := wrapi(current + step, 0, choices.size())
+	_notification_severity_filter = str(choices[next])
+	_after_notification_filter_change(_notifications_severity_filter_button)
+
+
+func _after_notification_filter_change(control: Control) -> void:
+	_apply_notification_filter_labels()
+	_refresh_notifications()
+	_announce_notification_filter_result()
+	var index := _notifications_focusables.find(control)
+	_set_notifications_focus(index if index >= 0 else 0)
+
+
+func _announce_notification_filter_result() -> void:
+	if _notifications_status == null:
+		return
+	if _notifications_filter_empty:
+		_notifications_status.text = _t(
+			"base.ui.notifications.empty_filter",
+			"No notifications match these filters."
+		)
+	else:
+		_notifications_status.text = _t(
+			"base.ui.notifications.filter.result",
+			"Category: {category} · Severity: {severity} · {count} shown",
+			{
+				"category": _notification_filter_value_text(
+					"category", _notification_category_filter
+				),
+				"severity": _notification_filter_value_text(
+					"severity", _notification_severity_filter
+				),
+				"count": str(_notifications_rows.size()),
+			}
+		)
+	_notifications_status.accessibility_description = _notification_bounded(
+		_notifications_status.text
+	)
+
+
 func _notification_focus_id() -> String:
 	if _notifications_focusables.is_empty():
 		return ""
 	var control := _notifications_focusables[
 		clampi(_notifications_focus, 0, _notifications_focusables.size() - 1)
 	]
+	if control == _notifications_category_filter_button:
+		return "notifications_category"
+	if control == _notifications_severity_filter_button:
+		return "notifications_severity"
 	if control == _notifications_clear:
 		return "notifications_clear"
 	if control == _notifications_close:
@@ -3985,6 +4336,10 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			KEY_TAB:
 				_move_notifications_focus(-1 if shift else 1)
 				return true
+			KEY_LEFT:
+				return _cycle_notification_filter_from_focus(-1)
+			KEY_RIGHT:
+				return _cycle_notification_filter_from_focus(1)
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				_activate_notifications()
 				return true
@@ -4068,6 +4423,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			if focused_id() == "sound_cues":
 				_cycle_sound_cues(-1)
 				return true
+			if focused_id() == "sound_cue_volume":
+				_adjust_sound_cue_volume(-SOUND_CUE_VOLUME_KEY_STEP)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -4083,6 +4441,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 				return true
 			if focused_id() == "sound_cues":
 				_cycle_sound_cues(1)
+				return true
+			if focused_id() == "sound_cue_volume":
+				_adjust_sound_cue_volume(SOUND_CUE_VOLUME_KEY_STEP)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -4115,6 +4476,10 @@ func handle_joy_button(button: int) -> bool:
 			JOY_BUTTON_DPAD_DOWN:
 				_move_notifications_focus(1)
 				return true
+			JOY_BUTTON_DPAD_LEFT:
+				return _cycle_notification_filter_from_focus(-1)
+			JOY_BUTTON_DPAD_RIGHT:
+				return _cycle_notification_filter_from_focus(1)
 			JOY_BUTTON_A:
 				_activate_notifications()
 				return true
@@ -4186,6 +4551,9 @@ func handle_joy_button(button: int) -> bool:
 			if focused_id() == "sound_cues":
 				_cycle_sound_cues(-1)
 				return true
+			if focused_id() == "sound_cue_volume":
+				_adjust_sound_cue_volume(-SOUND_CUE_VOLUME_KEY_STEP)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -4201,6 +4569,9 @@ func handle_joy_button(button: int) -> bool:
 				return true
 			if focused_id() == "sound_cues":
 				_cycle_sound_cues(1)
+				return true
+			if focused_id() == "sound_cue_volume":
+				_adjust_sound_cue_volume(SOUND_CUE_VOLUME_KEY_STEP)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -4287,7 +4658,8 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
 		if _notifications_open:
-			_move_notifications_focus(-1)
+			if not _cycle_notification_filter_from_focus(-1):
+				_move_notifications_focus(-1)
 		elif _save_as_open:
 			if not _save_as_confirm and _save_as_focus_id() != "name":
 				_move_save_as_focus(-1)
@@ -4301,6 +4673,9 @@ func _input(event: InputEvent) -> void:
 		elif focused_id() == "sound_cues":
 			_cycle_sound_cues(-1)
 			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cue_volume":
+			_adjust_sound_cue_volume(-SOUND_CUE_VOLUME_KEY_STEP)
+			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(-1)
 			get_viewport().set_input_as_handled()
@@ -4309,7 +4684,8 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
 		if _notifications_open:
-			_move_notifications_focus(1)
+			if not _cycle_notification_filter_from_focus(1):
+				_move_notifications_focus(1)
 		elif _save_as_open:
 			if not _save_as_confirm and _save_as_focus_id() != "name":
 				_move_save_as_focus(1)
@@ -4322,6 +4698,9 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "sound_cues":
 			_cycle_sound_cues(1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cue_volume":
+			_adjust_sound_cue_volume(SOUND_CUE_VOLUME_KEY_STEP)
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(1)
@@ -4557,6 +4936,10 @@ func sound_cues_enabled() -> bool:
 	return _sound_cues
 
 
+func sound_cue_volume() -> int:
+	return _sound_cue_volume
+
+
 func camera_edge_scroll() -> bool:
 	return _camera_edge_scroll
 
@@ -4685,28 +5068,39 @@ func notification_row_a11y(index: int) -> String:
 	return _notifications_rows[index].accessibility_name
 
 
-## Whether a row carries a world anchor and can fly the camera. Read-only rows
-## answer false and show the localized disabled reason instead of a Look
-## action.
+## Whether a displayed row carries a world anchor and can fly the camera.
+## Read-only rows answer false and show the localized disabled reason instead
+## of a Look action. `index` names the currently displayed row, so it follows
+## the active category/severity filters.
 func notification_row_actionable(index: int) -> bool:
 	if _toast_center == null:
 		return false
-	var history: Array = _toast_center.entries()
-	if index < 0 or index >= history.size():
+	if index < 0 or index >= _notifications_row_entries.size():
 		return false
-	return _toast_center.has_focus(history[index])
+	var history_index := int(
+		_notifications_row_entries[index].get("history_index", -1)
+	)
+	var history: Array = _toast_center.entries()
+	if history_index < 0 or history_index >= history.size():
+		return false
+	return _toast_center.has_focus(history[history_index])
 
 
-## Localized reason a row is non-actionable, or an empty string when it is an
-## anchored action. Rows without an anchor stay visible/listable with this
-## reason; no coordinate is ever invented.
+## Localized reason a displayed row is non-actionable, or an empty string when
+## it is an anchored action. Rows without an anchor stay visible/listable with
+## this reason; no coordinate is ever invented.
 func notification_row_reason(index: int) -> String:
 	if _toast_center == null:
 		return ""
-	var history: Array = _toast_center.entries()
-	if index < 0 or index >= history.size():
+	if index < 0 or index >= _notifications_row_entries.size():
 		return ""
-	if _toast_center.has_focus(history[index]):
+	var history_index := int(
+		_notifications_row_entries[index].get("history_index", -1)
+	)
+	var history: Array = _toast_center.entries()
+	if history_index < 0 or history_index >= history.size():
+		return ""
+	if _toast_center.has_focus(history[history_index]):
 		return ""
 	return _t(
 		"base.ui.notifications.no_location",
@@ -4715,6 +5109,7 @@ func notification_row_reason(index: int) -> String:
 
 
 ## Stable focus ids for the panel: `notification_<row>`,
+## `notifications_category`, `notifications_severity`,
 ## `notifications_clear`, or `notifications_close`.
 func notification_focus_id() -> String:
 	return _notification_focus_id()
@@ -4740,6 +5135,38 @@ func notification_empty_visible() -> bool:
 	return _notifications_empty != null and _notifications_empty.visible
 
 
+## Session display filter state and honest counts for deterministic smokes.
+## Reading these changes nothing; filtering never mutates the stored history.
+func notification_category_filter() -> String:
+	return _notification_category_filter
+
+
+func notification_severity_filter() -> String:
+	return _notification_severity_filter
+
+
+func notification_history_count() -> int:
+	if _toast_center == null:
+		return 0
+	return _toast_center.size()
+
+
+func notification_shown_count() -> int:
+	return _notifications_rows.size()
+
+
+## True only when stored history exists but the active filters hide every row;
+## the no-history empty state answers false.
+func notification_filter_empty() -> bool:
+	return _notifications_filter_empty
+
+
+func notification_empty_text() -> String:
+	if _notifications_empty == null:
+		return ""
+	return _notifications_empty.text
+
+
 ## Headless a11y snapshot for the panel. Bounded like the pause rows so the
 ## smoke can pin labels without reading private controls.
 func notifications_snapshot() -> Dictionary:
@@ -4762,8 +5189,19 @@ func notifications_snapshot() -> Dictionary:
 		"clear": _a11y_entry(_notifications_clear),
 		"clear_enabled": notification_clear_enabled(),
 		"close": _a11y_entry(_notifications_close),
+		"filters": {
+			"category": _a11y_entry(_notifications_category_filter_button),
+			"severity": _a11y_entry(_notifications_severity_filter_button),
+			"category_value": notification_category_filter(),
+			"severity_value": notification_severity_filter(),
+			"shown": notification_shown_count(),
+			"history": notification_history_count(),
+			"empty_filter": notification_filter_empty(),
+			"empty_text": notification_empty_text(),
+		},
 		"rows": rows,
 		"empty": _notifications_empty != null,
+		"empty_label": _a11y_entry(_notifications_empty),
 		"scroll": notification_panel_has_scroll(),
 		"focus": notification_focus_id(),
 	}
@@ -4789,18 +5227,22 @@ func accessibility_snapshot() -> Dictionary:
 			"autosave": _a11y_entry(_autosave_option),
 			"mute": _a11y_entry(_mute_toggle),
 			"sound_cues": _a11y_entry(_sound_cues_option),
+			"sound_cue_volume": _a11y_entry(_sound_cue_volume_slider),
 			"edge_scroll": _a11y_entry(_edge_scroll_option),
 			"zoom_cursor": _a11y_entry(_zoom_cursor_option),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
 			"autosave_label": _a11y_entry(_autosave_label),
 			"sound_cues_label": _a11y_entry(_sound_cues_label),
+			"sound_cue_volume_label": _a11y_entry(_sound_cue_volume_label),
+			"sound_cue_volume_value": _a11y_entry(_sound_cue_volume_value),
 			"edge_scroll_label": _a11y_entry(_edge_scroll_label),
 			"zoom_cursor_label": _a11y_entry(_zoom_cursor_label),
 			"value": _volume,
 			"autosave_seconds": _autosave_seconds,
 			"muted": _muted,
 			"sound_cues_on": _sound_cues,
+			"sound_cue_volume_percent": _sound_cue_volume,
 			"camera_edge_scroll": _camera_edge_scroll,
 			"camera_zoom_to_cursor": _camera_zoom_to_cursor,
 			"focus_order": focus_order(),

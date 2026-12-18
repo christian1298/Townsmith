@@ -1,5 +1,7 @@
 extends RefCounted
 
+const LanguagePacks = preload("res://language_packs.gd")
+
 ## Slice-local editor string table and runtime lookup.
 ##
 ## Every user-facing editor string lives here under the `base.editor.` key
@@ -142,6 +144,12 @@ const TABLES := {
 		"base.editor.palette.props": "Props  (keys 6-9)",
 		"base.editor.palette.prop_row": "{0} {1}  {2}",
 		"base.editor.palette.chip": "{0}  {1}",
+
+		# Recently used material chips (docs/98 §27).
+		"base.editor.recent.title": "Recent materials",
+		"base.editor.recent.empty": "No recent materials yet (pick one with 1–5)",
+		"base.editor.recent.chip_a11y": "Recent material: {0}",
+
 		"base.editor.material.timber": "timber",
 		"base.editor.material.stone": "stone",
 		"base.editor.material.roof": "roof",
@@ -511,6 +519,12 @@ const TABLES := {
 		"base.editor.palette.props": "Objekte  (Tasten 6–9)",
 		"base.editor.palette.prop_row": "{0} {1}  {2}",
 		"base.editor.palette.chip": "{0}  {1}",
+
+		# Zuletzt verwendete Material-Chips (docs/98 §27).
+		"base.editor.recent.title": "Zuletzt verwendete Materialien",
+		"base.editor.recent.empty": "Noch keine zuletzt verwendeten Materialien (mit 1–5 wählen)",
+		"base.editor.recent.chip_a11y": "Zuletzt verwendetes Material: {0}",
+
 		"base.editor.material.timber": "Holz",
 		"base.editor.material.stone": "Stein",
 		"base.editor.material.roof": "Dach",
@@ -763,6 +777,11 @@ const TABLES := {
 }
 
 var _locale: String = DEFAULT_LOCALE
+## Test-only pseudo-RTL table and explicit direction override (docs/16 §11c).
+## Empty in play: `direction()` then resolves through `LanguagePacks` so a
+## future RTL editor locale follows the shared resolver without new tables.
+var _override_table: Dictionary = {}
+var _direction_override := ""
 
 
 func _init(locale: String = DEFAULT_LOCALE) -> void:
@@ -781,6 +800,37 @@ func locale() -> String:
 	return _locale
 
 
+## Resolved layout direction for the active editor locale (`ltr` / `rtl`).
+## EN/DE resolve to `ltr`; the shared `LanguagePacks` table and pack overrides
+## remain the single source of truth for future RTL locales.
+func direction() -> String:
+	if not _direction_override.is_empty():
+		return _direction_override
+	return direction_for(_locale)
+
+
+## Direction of a locale using the shared closed table and pack overrides.
+static func direction_for(locale: String) -> String:
+	return LanguagePacks.direction(locale)
+
+
+## Test-only override used by the pseudo-RTL editor smoke. Empty or unknown
+## values clear the override so production direction follows the locale.
+func set_direction_override(direction: String) -> void:
+	var value := direction.strip_edges().to_lower()
+	_direction_override = value if LanguagePacks.DIRECTIONS.has(value) else ""
+
+
+## Test-only pseudo-RTL text table, keyed like `TABLES[locale]`. Empty restores
+## the normal EN/DE table.
+func set_override_table(table: Dictionary) -> void:
+	_override_table = table
+
+
+func has_override_table() -> bool:
+	return not _override_table.is_empty()
+
+
 ## Switch to the next supported locale, wrapping around.
 func toggle() -> String:
 	var index := SUPPORTED_LOCALES.find(_locale)
@@ -793,6 +843,8 @@ func toggle() -> String:
 ## Returns `!key!` when the key is absent so a missing translation is visible
 ## in the UI and in the locale smoke instead of silently falling back.
 func t(key: String, params = []) -> String:
+	if not _override_table.is_empty() and _override_table.has(key):
+		return _apply_params(str(_override_table[key]), params)
 	var table: Dictionary = TABLES.get(_locale, {})
 	if not table.has(key):
 		return "!%s!" % key
@@ -800,7 +852,10 @@ func t(key: String, params = []) -> String:
 
 
 func has_key(key: String, locale: String = "") -> bool:
-	var table: Dictionary = TABLES.get(locale if not locale.is_empty() else _locale, {})
+	var code := locale if not locale.is_empty() else _locale
+	if not _override_table.is_empty() and code == _locale and _override_table.has(key):
+		return true
+	var table: Dictionary = TABLES.get(code, {})
 	return table.has(key)
 
 

@@ -2,7 +2,7 @@
 title: Construction Trades
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-18
 tags:
   - townsmith
   - phase-4
@@ -111,7 +111,7 @@ The world-space construction label adds the phase trade:
 Foundation · Mason 42%
 ```
 
-The F1 **Construction queue** section (`godot/construction_queue_panel.gd`) reuses the same per-site `trade`/`trade_name`, `crew_required`/`crew_assigned`, phase, progress, materials, and stall-reason fields from `construction_sites()` plus `world_placements()` names: stalled sites sort first with the existing funds/trade/materials/other reason codes, then in-progress sites by placement id ascending, bounded at 32 rows with `+N more` overflow and phase counts. It is read-only and joins the dashboard pad chain with camera-jump rows; see docs/100 B-136 and `scripts/smoke_construction_queue.sh` (`CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1`).
+The F1 **Construction queue** section (`godot/construction_queue_panel.gd`) reuses the same per-site `trade`/`trade_name`, `crew_required`/`crew_assigned`, phase, progress, materials, and stall-reason fields from `construction_sites()` plus `world_placements()` names: stalled sites sort first with the existing funds/trade/materials/other reason codes, then in-progress sites by placement id ascending, bounded at 32 rows with `+N more` overflow and phase counts. The bridge also projects a read-only `eta_s` derived by `ConstructionSite::remaining_seconds(scale)` from the committed phase, phase progress, material requirement, and active clock (nominal full crew, stocked materials, clear-weather speed); it returns no estimate for complete, stalled, payment-stalled, under-crewed, or malformed sites, and adds no store, save field, tick, or checksum change. The queue row renders progress plus a compact localized duration (`12 s`, `1m 5s`, `1h 2m`, `1d 1h`; EN/DE keys under `base.ui.construction_queue.duration.*`) or `ETA —` with the localized `missing.eta` reason when not estimable; stalled rows never advertise an active ETA. It is read-only and joins the dashboard pad chain with camera-jump rows; see docs/100 B-136, `scripts/smoke_construction_queue.sh` (`CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1`, `CONSTRUCTION_ETA status=ok checks=<n> active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1`, `CONSTRUCTION_QUEUE_SMOKE OK`), and `core_city::construction` / `godot_ext` tests for the estimate derivation.
 
 ## 5. Persistence
 
@@ -151,3 +151,14 @@ The F1 **Construction queue** section (`godot/construction_queue_panel.gd`) reus
 3. Construction offices, training, and contractor imports.
 4. Trade-aware wages and labor-market demand.
 5. Trade coverage in the dashboard and advisor.
+
+## 10. Construction phase visuals budget
+
+`godot/construction_visuals.gd` is a presentation-only overlay for active construction sites (docs/100 B-17). To keep a 250k-site city cheap it applies two deterministic bounds before building any nodes:
+
+- **Distance cull:** sites whose placement centre is farther than `visible_distance_m` (default 240 m, matching the weather visibility cutoff) from the active camera/interest point are dropped (`culled`). `configure(radius_m, budget)` or `set_visible_distance_m()`/`set_site_budget()` change the bounds.
+- **Site budget:** at most `site_budget` (default 256) in-range sites are drawn, nearest first; equal squared distances break by placement id ascending (`truncated` counts the rest). Only the retained sites build or keep nodes; nodes whose key (phase, quantized progress, material ratio, footprint) is unchanged are reused, and completed/removed/distant sites are freed. Placement scanning only retains entries for active site ids, so refresh does not allocate a map for every placement.
+
+`refresh()` returns and `state()`/`status()` report `total`, `in_range`, `selected`, `culled`, `truncated`, `dropped` and `budget`; read-only helpers are `visible_count()`, `selected_ids()`/`retained_ids()`, `budget()`, `dropped_count()`, `node_for(id)`, `mesh_count()`, and `signature()`. The world scene binds the camera and calls the throttled camera-move refresh once per second (`CONSTRUCTION_VISUALS_REFRESH_SECONDS`), while construction ticks still refresh phase changes directly. The overlay never writes to the bridge, so placement/construction checksums and save bytes stay unchanged, and keyboard/photo-mode presentation is unaffected.
+
+Headless evidence (`scripts/smoke_construction_visuals.sh`): modest site lists are drawn in full, tie-break and camera moves are deterministic, stale nodes are freed, and a 5,120-site synthetic set materializes only the 256 nearest (`CONSTRUCTION_VISUALS_BUDGET status=ok checks=<n> distance=1 budget=1 nearest=1 tie=1 truncated=1 readonly=1`, `CONSTRUCTION_BUDGET status=ok checks=<n> budget=256 distance=1 modest=1 nearest=1 tie=1 truncated=1 camera=1 stale=1 leak=1 readonly=1`).

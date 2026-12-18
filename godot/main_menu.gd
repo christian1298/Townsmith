@@ -307,6 +307,7 @@ const LAYOUT_150_ROWS := [
 	"LanguageRow",
 	"VolumeRow",
 	"SoundCuesRow",
+	"SoundCueVolumeRow",
 	"WindowRow",
 	"VsyncRow",
 	"FpsRow",
@@ -366,6 +367,9 @@ var _settings_slider: HSlider
 var _settings_mute: CheckButton
 var _settings_sound_cues_label: Label
 var _settings_sound_cues: OptionButton
+var _settings_sound_cue_volume_label: Label
+var _settings_sound_cue_volume_value: Label
+var _settings_sound_cue_volume: HSlider
 var _sound_cues_node
 var _settings_window_label: Label
 var _settings_window: OptionButton
@@ -385,6 +389,8 @@ var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
 var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
 var _open_sound_cues := MenuSettings.DEFAULT_SOUND_CUES
+var _sound_cue_volume := MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+var _open_sound_cue_volume := MenuSettings.DEFAULT_SOUND_CUE_VOLUME
 var _window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _open_window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _vsync := MenuSettings.DEFAULT_VSYNC
@@ -586,8 +592,19 @@ var _profile_cycle: Button
 var _profile_name_label: Label
 var _profile_name: LineEdit
 var _profile_create: Button
+var _profile_delete_label: Label
+var _profile_delete_cycle: Button
+var _profile_delete: Button
+var _profile_delete_note: Label
 var _profile_close: Button
 var _profile_status: Label
+var _profile_delete_target := Profile.DEFAULT_PROFILE
+var _profile_confirm_overlay: Control
+var _profile_confirm_title: Label
+var _profile_confirm_body: Label
+var _profile_confirm_delete: Button
+var _profile_confirm_cancel: Button
+var _profile_confirm_pending := ""
 var _profile_active_id := Profile.DEFAULT_PROFILE
 var _profile_locked := false
 var _profile_locked_source := ""
@@ -1679,14 +1696,32 @@ func _build_profile_overlay() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_profile_overlay.add_child(dim)
 
-	var center := CenterContainer.new()
+	var center := MarginContainer.new()
+	center.name = "ProfileCenter"
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.add_theme_constant_override("margin_left", 24)
+	center.add_theme_constant_override("margin_top", 24)
+	center.add_theme_constant_override("margin_right", 24)
+	center.add_theme_constant_override("margin_bottom", 24)
 	_profile_overlay.add_child(center)
+
+	# Scrollable so the Profile overlay fits at 150% UI scale and under long
+	# pseudo-localized strings, matching the Settings overlay.
+	var scroll := ScrollContainer.new()
+	scroll.name = "ProfileScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(scroll)
 
 	var panel := PanelContainer.new()
 	panel.name = "ProfilePanel"
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	panel.add_theme_stylebox_override("panel", _panel_style())
-	center.add_child(panel)
+	scroll.add_child(panel)
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 28)
@@ -1746,6 +1781,34 @@ func _build_profile_overlay() -> void:
 	_profile_cycle.pressed.connect(_cycle_profile)
 	column.add_child(_profile_cycle)
 
+	_profile_delete_label = Label.new()
+	_profile_delete_label.name = "ProfileDeleteLabel"
+	_profile_delete_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_delete_label.add_theme_font_size_override("font_size", 14)
+	_profile_delete_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_delete_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_delete_label)
+
+	_profile_delete_cycle = _settings_button("ProfileDeleteCycle")
+	_profile_delete_cycle.custom_minimum_size = Vector2(220, 40)
+	_profile_delete_cycle.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_profile_delete_cycle.pressed.connect(_cycle_profile_delete_target)
+	column.add_child(_profile_delete_cycle)
+
+	_profile_delete = _settings_button("ProfileDelete")
+	_profile_delete.custom_minimum_size = Vector2(170, 40)
+	_profile_delete.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_profile_delete.pressed.connect(_begin_profile_delete)
+	column.add_child(_profile_delete)
+
+	_profile_delete_note = Label.new()
+	_profile_delete_note.name = "ProfileDeleteNote"
+	_profile_delete_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_delete_note.add_theme_font_size_override("font_size", 12)
+	_profile_delete_note.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_delete_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_delete_note)
+
 	_profile_name_label = Label.new()
 	_profile_name_label.name = "ProfileNameLabel"
 	_profile_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1793,6 +1856,70 @@ func _build_profile_overlay() -> void:
 	_profile_close.pressed.connect(_close_profile_picker)
 	buttons_row.add_child(_profile_close)
 
+	# Delete confirmation modal. It sits above the picker, focuses Cancel by
+	# default, and blocks the picker controls while open.
+	_profile_confirm_overlay = Control.new()
+	_profile_confirm_overlay.name = "ProfileConfirmOverlay"
+	_profile_confirm_overlay.visible = false
+	_profile_confirm_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_profile_confirm_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_overlay.add_child(_profile_confirm_overlay)
+
+	var confirm_dim := ColorRect.new()
+	confirm_dim.name = "Dim"
+	confirm_dim.color = Color(0, 0, 0, 0.45)
+	confirm_dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	confirm_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_confirm_overlay.add_child(confirm_dim)
+
+	var confirm_center := CenterContainer.new()
+	confirm_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_confirm_overlay.add_child(confirm_center)
+
+	var confirm_panel := PanelContainer.new()
+	confirm_panel.name = "ProfileConfirmPanel"
+	confirm_panel.add_theme_stylebox_override("panel", _panel_style())
+	confirm_center.add_child(confirm_panel)
+
+	var confirm_margin := MarginContainer.new()
+	confirm_margin.add_theme_constant_override("margin_left", 28)
+	confirm_margin.add_theme_constant_override("margin_top", 22)
+	confirm_margin.add_theme_constant_override("margin_right", 28)
+	confirm_margin.add_theme_constant_override("margin_bottom", 20)
+	confirm_panel.add_child(confirm_margin)
+
+	var confirm_column := VBoxContainer.new()
+	confirm_column.add_theme_constant_override("separation", 12)
+	confirm_margin.add_child(confirm_column)
+
+	_profile_confirm_title = Label.new()
+	_profile_confirm_title.name = "ProfileConfirmTitle"
+	_profile_confirm_title.add_theme_font_size_override("font_size", 22)
+	_profile_confirm_title.add_theme_color_override("font_color", TITLE_COLOR)
+	confirm_column.add_child(_profile_confirm_title)
+
+	_profile_confirm_body = Label.new()
+	_profile_confirm_body.name = "ProfileConfirmBody"
+	_profile_confirm_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_confirm_body.add_theme_font_size_override("font_size", 14)
+	_profile_confirm_body.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	confirm_column.add_child(_profile_confirm_body)
+
+	var confirm_buttons := HBoxContainer.new()
+	confirm_buttons.name = "ProfileConfirmButtons"
+	confirm_buttons.alignment = BoxContainer.ALIGNMENT_END
+	confirm_buttons.add_theme_constant_override("separation", 8)
+	confirm_column.add_child(confirm_buttons)
+
+	_profile_confirm_cancel = _settings_button("ProfileConfirmCancel")
+	_profile_confirm_cancel.pressed.connect(_cancel_profile_delete_confirm)
+	confirm_buttons.add_child(_profile_confirm_cancel)
+
+	_profile_confirm_delete = _settings_button("ProfileConfirmDelete")
+	_profile_confirm_delete.pressed.connect(_confirm_profile_delete)
+	confirm_buttons.add_child(_profile_confirm_delete)
+
 
 func _refresh_profile_state() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -1801,6 +1928,15 @@ func _refresh_profile_state() -> void:
 	_profile_locked_source = Profile.override_source(args, env)
 	_profile_locked = not _profile_locked_source.is_empty()
 	_profile_names = Profile.list_profiles(_profile_active_id)
+	if (
+		_profile_delete_target.is_empty()
+		or not _profile_names.has(_profile_delete_target)
+	):
+		_profile_delete_target = (
+			_profile_active_id
+			if _profile_names.has(_profile_active_id)
+			else Profile.DEFAULT_PROFILE
+		)
 
 
 func _profile_hint_text() -> String:
@@ -1831,7 +1967,11 @@ func _on_profile_pressed() -> void:
 func _open_profile_picker() -> void:
 	if _profile_overlay == null:
 		return
+	_profile_confirm_pending = ""
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = false
 	_refresh_profile_state()
+	_profile_delete_target = _profile_active_id
 	_set_profile_status("")
 	_profile_overlay.visible = true
 	_set_menu_focusable(false)
@@ -1845,6 +1985,9 @@ func _open_profile_picker() -> void:
 func _close_profile_picker() -> void:
 	if _profile_overlay == null:
 		return
+	_profile_confirm_pending = ""
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = false
 	_profile_overlay.visible = false
 	UiMotion.cancel(null, _profile_overlay, 1.0)
 	_set_menu_focusable(true)
@@ -1923,17 +2066,76 @@ func _refresh_profile_overlay() -> void:
 	_profile_list_label.text = _i18n.t(
 		"base.ui.menu.profile.list", {"names": ", ".join(_profile_names)}
 	)
+	if _profile_delete_label == null:
+		return
+	var confirm_open := not _profile_confirm_pending.is_empty()
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = confirm_open
+	if not _profile_names.has(_profile_delete_target):
+		_profile_delete_target = (
+			_profile_active_id
+			if _profile_names.has(_profile_active_id)
+			else Profile.DEFAULT_PROFILE
+		)
+	_profile_delete_label.text = _i18n.t(
+		"base.ui.menu.profile.delete_target", {"name": _profile_delete_target}
+	)
+	_profile_delete_cycle.text = _i18n.t(
+		"base.ui.menu.profile.delete_target_button"
+	)
+	_profile_delete.text = _i18n.t("base.ui.menu.profile.delete")
+	var block_key := _profile_delete_block_key()
+	if block_key.is_empty():
+		_profile_delete_note.text = _i18n.t(
+			"base.ui.menu.profile.delete_note.ready"
+		)
+	else:
+		_profile_delete_note.text = _i18n.t(block_key, {
+			"source": _profile_locked_source,
+			"name": _profile_delete_target,
+		})
+	_refresh_profile_confirm()
 	var editable := not _profile_locked
+	var deletable := editable and block_key.is_empty()
 	_profile_cycle.disabled = not editable
-	_profile_cycle.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
-	_profile_name.editable = editable
-	_profile_name.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_cycle.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_delete_cycle.disabled = not editable
+	_profile_delete_cycle.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_delete.disabled = not deletable
+	_profile_delete.focus_mode = (
+		Control.FOCUS_ALL
+		if deletable and not confirm_open
+		else Control.FOCUS_NONE
+	)
+	_profile_name.editable = editable and not confirm_open
+	_profile_name.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
 	_profile_create.disabled = not editable
-	_profile_create.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_create.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_close.focus_mode = (
+		Control.FOCUS_ALL if not confirm_open else Control.FOCUS_NONE
+	)
 	if editable:
 		_profile_cycle.focus_neighbor_top = _profile_close.get_path()
-		_profile_cycle.focus_neighbor_bottom = _profile_name.get_path()
-		_profile_name.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_cycle.focus_neighbor_bottom = _profile_delete_cycle.get_path()
+		_profile_delete_cycle.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_delete_cycle.focus_neighbor_bottom = (
+			_profile_delete.get_path() if deletable else _profile_name.get_path()
+		)
+		_profile_delete.focus_neighbor_top = _profile_delete_cycle.get_path()
+		_profile_delete.focus_neighbor_bottom = _profile_name.get_path()
+		_profile_name.focus_neighbor_top = (
+			_profile_delete.get_path()
+			if deletable
+			else _profile_delete_cycle.get_path()
+		)
 		_profile_name.focus_neighbor_bottom = _profile_create.get_path()
 		_profile_create.focus_neighbor_top = _profile_name.get_path()
 		_profile_create.focus_neighbor_bottom = _profile_close.get_path()
@@ -1944,6 +2146,199 @@ func _refresh_profile_overlay() -> void:
 		_profile_close.focus_neighbor_bottom = _profile_close.get_path()
 	_profile_close.focus_neighbor_left = _profile_close.get_path()
 	_profile_close.focus_neighbor_right = _profile_close.get_path()
+	if confirm_open:
+		_wire_profile_confirm_focus()
+
+
+func _profile_delete_block_key() -> String:
+	if _profile_locked:
+		return "base.ui.menu.profile.delete_note.locked"
+	if _profile_delete_target == Profile.DEFAULT_PROFILE:
+		return "base.ui.menu.profile.delete_note.default"
+	if _profile_delete_target == _profile_active_id:
+		return "base.ui.menu.profile.delete_note.active"
+	if not _profile_names.has(_profile_delete_target):
+		return "base.ui.menu.profile.delete_note.active"
+	return ""
+
+
+func _refresh_profile_confirm() -> void:
+	if _profile_confirm_title == null:
+		return
+	var target := (
+		_profile_confirm_pending
+		if not _profile_confirm_pending.is_empty()
+		else _profile_delete_target
+	)
+	_profile_confirm_title.text = _i18n.t(
+		"base.ui.menu.profile.delete_confirm_title"
+	)
+	_profile_confirm_body.text = _i18n.t(
+		"base.ui.menu.profile.delete_confirm_body", {"name": target}
+	)
+	_profile_confirm_delete.text = _i18n.t("base.ui.menu.profile.delete")
+	_profile_confirm_cancel.text = _i18n.t(
+		"base.ui.menu.profile.delete_confirm_cancel"
+	)
+	var open := not _profile_confirm_pending.is_empty()
+	_profile_confirm_delete.disabled = not open
+	_profile_confirm_delete.focus_mode = (
+		Control.FOCUS_ALL if open else Control.FOCUS_NONE
+	)
+	_profile_confirm_cancel.disabled = not open
+	_profile_confirm_cancel.focus_mode = (
+		Control.FOCUS_ALL if open else Control.FOCUS_NONE
+	)
+
+
+func _wire_profile_confirm_focus() -> void:
+	if _profile_confirm_delete == null or _profile_confirm_cancel == null:
+		return
+	var delete_path := _profile_confirm_delete.get_path()
+	var cancel_path := _profile_confirm_cancel.get_path()
+	_profile_confirm_delete.focus_neighbor_top = cancel_path
+	_profile_confirm_delete.focus_neighbor_bottom = cancel_path
+	_profile_confirm_delete.focus_neighbor_left = cancel_path
+	_profile_confirm_delete.focus_neighbor_right = cancel_path
+	_profile_confirm_delete.focus_next = cancel_path
+	_profile_confirm_delete.focus_previous = cancel_path
+	_profile_confirm_cancel.focus_neighbor_top = delete_path
+	_profile_confirm_cancel.focus_neighbor_bottom = delete_path
+	_profile_confirm_cancel.focus_neighbor_left = delete_path
+	_profile_confirm_cancel.focus_neighbor_right = delete_path
+	_profile_confirm_cancel.focus_next = delete_path
+	_profile_confirm_cancel.focus_previous = delete_path
+
+
+func _cycle_profile_delete_target() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	if not _profile_confirm_pending.is_empty():
+		return false
+	_refresh_profile_state()
+	if _profile_names.is_empty():
+		return false
+	var index := _profile_names.find(_profile_delete_target)
+	if index < 0:
+		index = 0
+	_profile_delete_target = _profile_names[
+		(index + 1 + _profile_names.size()) % _profile_names.size()
+	]
+	_set_profile_status("")
+	_refresh_profile_overlay()
+	_refresh_accessibility()
+	_update_focus_ring()
+	return true
+
+
+func _begin_profile_delete() -> bool:
+	if (
+		_profile_overlay == null
+		or _profile_confirm_overlay == null
+		or not _profile_confirm_pending.is_empty()
+	):
+		return false
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	var target := Profile.normalize_new(_profile_delete_target)
+	if target.is_empty() or not _profile_names.has(target):
+		_set_profile_status("base.ui.menu.profile.error.delete.invalid")
+		_refresh_accessibility()
+		return false
+	if target == Profile.DEFAULT_PROFILE:
+		_set_profile_status("base.ui.menu.profile.error.delete.default")
+		_refresh_accessibility()
+		return false
+	if target == _profile_active_id:
+		_set_profile_status("base.ui.menu.profile.error.delete.active")
+		_refresh_accessibility()
+		return false
+	_profile_confirm_pending = target
+	_profile_confirm_overlay.visible = true
+	_refresh_profile_overlay()
+	_set_profile_status("")
+	_refresh_accessibility()
+	if _profile_confirm_cancel != null:
+		_ring_target = _profile_confirm_cancel
+		_profile_confirm_cancel.grab_focus()
+	_update_focus_ring()
+	return true
+
+
+func _cancel_profile_delete_confirm() -> void:
+	if _profile_confirm_pending.is_empty():
+		return
+	_profile_confirm_pending = ""
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = false
+	_refresh_profile_overlay()
+	_refresh_accessibility()
+	_focus_profile_delete_control()
+	_update_focus_ring()
+
+
+func _confirm_profile_delete() -> bool:
+	if _profile_confirm_pending.is_empty():
+		return false
+	var target := _profile_confirm_pending
+	var result := Profile.delete_profile(target)
+	_profile_confirm_pending = ""
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = false
+	var status := str(result.get("status", "error"))
+	var error := str(result.get("error", ""))
+	if status == "removed" or status == "missing":
+		_refresh_profile_state()
+		_profile_delete_target = Profile.DEFAULT_PROFILE
+		_refresh_profile_locale()
+		_set_profile_status(
+			"base.ui.menu.profile.deleted", {"name": target}
+		)
+		_refresh_accessibility()
+		_focus_profile_delete_control()
+		_update_focus_ring()
+		return true
+	_refresh_profile_locale()
+	if error == "active_profile":
+		_set_profile_status("base.ui.menu.profile.error.delete.active")
+	elif error == "default_profile":
+		_set_profile_status("base.ui.menu.profile.error.delete.default")
+	elif error == "invalid_id":
+		_set_profile_status("base.ui.menu.profile.error.delete.invalid")
+	else:
+		_set_profile_status("base.ui.menu.profile.error.delete.failed")
+	_refresh_accessibility()
+	_focus_profile_delete_control()
+	_update_focus_ring()
+	return false
+
+
+func _focus_profile_delete_control() -> void:
+	if _profile_overlay == null:
+		return
+	var target: Control = null
+	if _profile_delete != null and not _profile_delete.disabled:
+		target = _profile_delete
+	elif (
+		_profile_delete_cycle != null
+		and _profile_delete_cycle.focus_mode == Control.FOCUS_ALL
+	):
+		target = _profile_delete_cycle
+	elif _profile_close != null and _profile_close.focus_mode == Control.FOCUS_ALL:
+		target = _profile_close
+	if target != null:
+		_ring_target = target
+		target.grab_focus()
 
 
 func _cycle_profile() -> bool:
@@ -2179,6 +2574,38 @@ func _build_settings_overlay() -> void:
 		_on_overlay_focus.bind(_settings_sound_cues)
 	)
 	sound_cues_row.add_child(_settings_sound_cues)
+
+	var sound_cue_volume_row := HBoxContainer.new()
+	sound_cue_volume_row.name = "SoundCueVolumeRow"
+	sound_cue_volume_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(sound_cue_volume_row)
+	_settings_sound_cue_volume_label = Label.new()
+	_settings_sound_cue_volume_label.name = "SoundCueVolumeLabel"
+	_settings_sound_cue_volume_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sound_cue_volume_label.add_theme_font_size_override("font_size", 16)
+	_settings_sound_cue_volume_label.add_theme_color_override("font_color", TEXT_COLOR)
+	sound_cue_volume_row.add_child(_settings_sound_cue_volume_label)
+	_settings_sound_cue_volume_value = Label.new()
+	_settings_sound_cue_volume_value.name = "SoundCueVolumeValue"
+	_settings_sound_cue_volume_value.add_theme_font_size_override("font_size", 16)
+	_settings_sound_cue_volume_value.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_settings_sound_cue_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	sound_cue_volume_row.add_child(_settings_sound_cue_volume_value)
+	_settings_sound_cue_volume = HSlider.new()
+	_settings_sound_cue_volume.name = "SoundCueVolumeSlider"
+	_settings_sound_cue_volume.custom_minimum_size = Vector2(SETTINGS_WIDTH, 26)
+	_settings_sound_cue_volume.min_value = MenuSettings.MIN_VOLUME
+	_settings_sound_cue_volume.max_value = MenuSettings.MAX_VOLUME
+	_settings_sound_cue_volume.step = 1
+	_settings_sound_cue_volume.value = _sound_cue_volume
+	_settings_sound_cue_volume.focus_mode = Control.FOCUS_ALL
+	_settings_sound_cue_volume.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_sound_cue_volume)
+	)
+	_settings_sound_cue_volume.value_changed.connect(_on_sound_cue_volume_changed)
+	column.add_child(_settings_sound_cue_volume)
 
 	var window_row := HBoxContainer.new()
 	window_row.name = "WindowRow"
@@ -2930,8 +3357,10 @@ func _build_settings_overlay() -> void:
 	_settings_mute.focus_neighbor_top = _settings_slider.get_path()
 	_settings_mute.focus_neighbor_bottom = _settings_sound_cues.get_path()
 	_settings_sound_cues.focus_neighbor_top = _settings_mute.get_path()
-	_settings_sound_cues.focus_neighbor_bottom = _settings_window.get_path()
-	_settings_window.focus_neighbor_top = _settings_sound_cues.get_path()
+	_settings_sound_cues.focus_neighbor_bottom = _settings_sound_cue_volume.get_path()
+	_settings_sound_cue_volume.focus_neighbor_top = _settings_sound_cues.get_path()
+	_settings_sound_cue_volume.focus_neighbor_bottom = _settings_window.get_path()
+	_settings_window.focus_neighbor_top = _settings_sound_cue_volume.get_path()
 	_settings_window.focus_neighbor_bottom = _settings_vsync.get_path()
 	_settings_vsync.focus_neighbor_top = _settings_window.get_path()
 	_settings_vsync.focus_neighbor_bottom = _settings_fps.get_path()
@@ -3163,6 +3592,10 @@ func _apply_locale(locale: String) -> String:
 		_settings_sound_cues.set_item_text(
 			1, _i18n.t("base.ui.menu.settings.sound_cues.off")
 		)
+	if _settings_sound_cue_volume_label != null:
+		_settings_sound_cue_volume_label.text = _i18n.t(
+			"base.ui.menu.settings.sound_cue_volume"
+		)
 	if _settings_window_label != null:
 		_settings_window_label.text = _i18n.t("base.ui.menu.settings.window")
 	if _settings_window != null:
@@ -3347,6 +3780,7 @@ func _apply_locale(locale: String) -> String:
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 	_update_volume_value()
+	_update_sound_cue_volume_value()
 	_footer_label.text = (
 		_i18n.t("base.ui.menu.save_corrupt")
 		if _has_corrupt_slot()
@@ -3459,6 +3893,46 @@ func _refresh_accessibility() -> void:
 			_i18n.t("base.ui.menu.profile.a11y.cycle")
 		)
 		_a11y_set(
+			_profile_delete_label,
+			_profile_delete_label.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete_target")
+		)
+		_a11y_set(
+			_profile_delete_cycle,
+			_profile_delete_cycle.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete_target_cycle")
+		)
+		_a11y_set(
+			_profile_delete,
+			_profile_delete.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete")
+		)
+		_a11y_set(
+			_profile_delete_note,
+			_profile_delete_note.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete_note")
+		)
+		_a11y_set(
+			_profile_confirm_title,
+			_i18n.t("base.ui.menu.profile.delete_confirm_title"),
+			_i18n.t("base.ui.menu.profile.a11y.delete_confirm_body")
+		)
+		_a11y_set(
+			_profile_confirm_body,
+			_i18n.t("base.ui.menu.profile.delete_confirm_title"),
+			_profile_confirm_body.text
+		)
+		_a11y_set(
+			_profile_confirm_delete,
+			_profile_confirm_delete.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete_confirm")
+		)
+		_a11y_set(
+			_profile_confirm_cancel,
+			_profile_confirm_cancel.text,
+			_i18n.t("base.ui.menu.profile.a11y.delete_cancel")
+		)
+		_a11y_set(
 			_profile_name,
 			_i18n.t("base.ui.menu.profile.a11y.name"),
 			_i18n.t("base.ui.menu.profile.a11y.name_hint")
@@ -3533,6 +4007,21 @@ func _refresh_accessibility() -> void:
 			_settings_sound_cues_label.text,
 			_i18n.t("base.ui.menu.a11y.sound_cues_hint")
 		)
+	_a11y_set(
+		_settings_sound_cue_volume_label,
+		_settings_sound_cue_volume_label.text,
+		_i18n.t("base.ui.menu.a11y.sound_cue_volume_hint")
+	)
+	_a11y_set(
+		_settings_sound_cue_volume_value,
+		_i18n.t("base.ui.menu.a11y.sound_cue_volume_value"),
+		_settings_sound_cue_volume_value.text
+	)
+	_a11y_set(
+		_settings_sound_cue_volume,
+		_settings_sound_cue_volume_label.text,
+		_i18n.t("base.ui.menu.a11y.sound_cue_volume_hint")
+	)
 	_a11y_set(
 		_settings_window,
 		_settings_window_label.text,
@@ -3772,6 +4261,14 @@ func accessibility_snapshot() -> Dictionary:
 			"locked": _a11y_entry(_profile_locked_label, "label"),
 			"list": _a11y_entry(_profile_list_label, "label"),
 			"cycle": _a11y_entry(_profile_cycle, "button"),
+			"delete_label": _a11y_entry(_profile_delete_label, "label"),
+			"delete_cycle": _a11y_entry(_profile_delete_cycle, "button"),
+			"delete": _a11y_entry(_profile_delete, "button"),
+			"delete_note": _a11y_entry(_profile_delete_note, "label"),
+			"confirm_title": _a11y_entry(_profile_confirm_title, "heading"),
+			"confirm_body": _a11y_entry(_profile_confirm_body, "group"),
+			"confirm_delete": _a11y_entry(_profile_confirm_delete, "button"),
+			"confirm_cancel": _a11y_entry(_profile_confirm_cancel, "button"),
 			"name": _a11y_entry(_profile_name, "text"),
 			"create": _a11y_entry(_profile_create, "button"),
 			"close": _a11y_entry(_profile_close, "button"),
@@ -3785,6 +4282,13 @@ func accessibility_snapshot() -> Dictionary:
 			"slider": _a11y_entry(_settings_slider, "slider"),
 			"mute": _a11y_entry(_settings_mute, "checkbox"),
 			"sound_cues": _a11y_entry(_settings_sound_cues, "option"),
+			"sound_cue_volume_label": _a11y_entry(
+				_settings_sound_cue_volume_label, "label"
+			),
+			"sound_cue_volume_value": _a11y_entry(
+				_settings_sound_cue_volume_value, "status"
+			),
+			"sound_cue_volume": _a11y_entry(_settings_sound_cue_volume, "slider"),
 			"window": _a11y_entry(_settings_window, "option"),
 			"vsync": _a11y_entry(_settings_vsync, "option"),
 			"fps_cap": _a11y_entry(_settings_fps, "option"),
@@ -5516,6 +6020,9 @@ func _load_settings() -> void:
 	_sound_cues = MenuSettings.apply_sound_cues(
 		state.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
 	)
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(
+		state.get("sound_cue_volume", MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
+	)
 	_window_mode = MenuSettings.apply_window_mode(
 		state.get("window_mode", MenuSettings.DEFAULT_WINDOW_MODE)
 	)
@@ -5612,6 +6119,24 @@ func _on_muted_toggled(pressed: bool) -> void:
 	if _applying_settings:
 		return
 	MenuSettings.apply(_volume, _muted)
+
+
+func _update_sound_cue_volume_value() -> void:
+	if _settings_sound_cue_volume_value == null:
+		return
+	_settings_sound_cue_volume_value.text = _i18n.t(
+		"base.ui.menu.settings.sound_cue_volume_value",
+		{"value": _i18n.format_int(_sound_cue_volume)}
+	)
+	_refresh_accessibility()
+
+
+func _on_sound_cue_volume_changed(value: float) -> void:
+	_sound_cue_volume = MenuSettings.sanitize_sound_cue_volume(value)
+	_update_sound_cue_volume_value()
+	if _applying_settings:
+		return
+	MenuSettings.apply_sound_cue_volume(_sound_cue_volume)
 
 
 ## Index 0 is On, index 1 is Off, matching the option order.
@@ -6396,6 +6921,7 @@ func _open_settings() -> void:
 	_open_volume = _volume
 	_open_muted = _muted
 	_open_sound_cues = _sound_cues
+	_open_sound_cue_volume = _sound_cue_volume
 	_open_window_mode = _window_mode
 	_open_vsync = _vsync
 	_open_fps_cap = _fps_cap
@@ -6428,6 +6954,7 @@ func _open_settings() -> void:
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
 	_settings_sound_cues.select(_on_off_index(_sound_cues))
+	_settings_sound_cue_volume.value = _sound_cue_volume
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -6456,6 +6983,7 @@ func _open_settings() -> void:
 	_refresh_capture_row()
 	_refresh_conflicts()
 	_update_volume_value()
+	_update_sound_cue_volume_value()
 	_update_sensitivity_value()
 	_refresh_accessibility()
 	_settings_overlay.visible = true
@@ -6513,6 +7041,9 @@ func _on_settings_reset() -> void:
 	_volume = int(defaults["volume"])
 	_muted = bool(defaults["muted"])
 	_sound_cues = MenuSettings.apply_sound_cues(defaults["sound_cues"])
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(
+		defaults["sound_cue_volume"]
+	)
 	_window_mode = str(defaults["window_mode"])
 	_vsync = bool(defaults["vsync"])
 	_fps_cap = int(defaults["fps_cap"])
@@ -6555,6 +7086,7 @@ func _on_settings_reset() -> void:
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
 	_settings_sound_cues.select(_on_off_index(_sound_cues))
+	_settings_sound_cue_volume.value = _sound_cue_volume
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -6582,6 +7114,7 @@ func _on_settings_reset() -> void:
 	_refresh_capture_row()
 	_refresh_conflicts()
 	_update_volume_value()
+	_update_sound_cue_volume_value()
 	_update_sensitivity_value()
 	_apply_locale(_language)
 	_apply_menu_colors()
@@ -6629,7 +7162,8 @@ func _on_settings_save() -> void:
 		_language, _slot_sort, _crash_reports, _toast_announcements,
 		_notification_prefs, _day_night, _weather_visuals,
 		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
-		_weather_affects_sim, MenuSettings.zone_auto_grow, _sound_cues
+		_weather_affects_sim, MenuSettings.zone_auto_grow, _sound_cues,
+		_sound_cue_volume
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -6649,6 +7183,7 @@ func _on_settings_cancel() -> void:
 	_volume = _open_volume
 	_muted = _open_muted
 	_sound_cues = MenuSettings.apply_sound_cues(_open_sound_cues)
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(_open_sound_cue_volume)
 	_window_mode = _open_window_mode
 	_vsync = _open_vsync
 	_fps_cap = _open_fps_cap
@@ -6709,7 +7244,10 @@ func _play_ui_cue(cue_id: String) -> void:
 ## back to.
 func _back() -> void:
 	if _profile_overlay != null and _profile_overlay.visible:
-		_close_profile_picker()
+		if not _profile_confirm_pending.is_empty():
+			_cancel_profile_delete_confirm()
+		else:
+			_close_profile_picker()
 		return
 	if _slots_overlay != null and _slots_overlay.visible:
 		# Esc/B backs out one layer at a time: an active search clears first,
@@ -8372,6 +8910,11 @@ func _layout_row_problem(rows: Array, scroll: Control, phase: String) -> String:
 		var slider_rect := _settings_slider.get_global_rect()
 		if slider_rect.position.x < scroll_rect.position.x - 0.5 or slider_rect.end.x > scroll_rect.end.x + 0.5:
 			return phase + "_slider_outside"
+	# The sound-cue volume slider is a column child, not part of its row.
+	if _settings_sound_cue_volume != null:
+		var cue_slider_rect := _settings_sound_cue_volume.get_global_rect()
+		if cue_slider_rect.position.x < scroll_rect.position.x - 0.5 or cue_slider_rect.end.x > scroll_rect.end.x + 0.5:
+			return phase + "_cue_slider_outside"
 	return ""
 
 
@@ -9358,6 +9901,8 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.sound_cues",
 		"base.ui.menu.settings.sound_cues.on",
 		"base.ui.menu.settings.sound_cues.off",
+		"base.ui.menu.settings.sound_cue_volume",
+		"base.ui.menu.settings.sound_cue_volume_value",
 		"base.ui.menu.settings.vsync",
 		"base.ui.menu.settings.vsync.on",
 		"base.ui.menu.settings.vsync.off",
@@ -9395,6 +9940,8 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.volume_value",
 		"base.ui.menu.a11y.mute_hint",
 		"base.ui.menu.a11y.sound_cues_hint",
+		"base.ui.menu.a11y.sound_cue_volume_hint",
+		"base.ui.menu.a11y.sound_cue_volume_value",
 		"base.ui.menu.a11y.save_hint",
 		"base.ui.menu.a11y.cancel_hint",
 		"base.ui.menu.a11y.status",

@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-29
 tags: [editor, player-guide]
 ---
 
@@ -53,7 +53,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Back to main menu | **Menu** button or `Ctrl+M` (confirmation) |
 | Close dialog / release mouse | `Esc` |
 
-Gamepad: the palette takes `D-pad`/left stick, `A` selects, `B` cancels, and `X` cycles brushes once the pad focus is on the palette. Movement, look, and placing still need mouse and keyboard in this slice.
+Gamepad: the palette takes `D-pad`/left stick, `A` selects, `B` cancels, and `X` cycles brushes once the pad focus is on the palette. `LB` enters the recently used materials row when it has chips; Left/Right walk the chips, `A` selects, and `B` returns to the prior ring focus. Movement, look, and placing still need mouse and keyboard in this slice.
 
 ## 3. Materials
 
@@ -143,6 +143,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
 - Saves write a 128×128 thumbnail; the metadata form covers name, author, and tags; a checked `Add to library` box copies each package into the local library (see §16). The library browser is a standalone scene (see §17), not an editor panel.
 - Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
+- **Right-to-left layout.** The 2D editor shell mirrors for RTL locales (docs/16 §11c): panels/buttons/containers, library popup, help/onboarding/objectives modals, and dialogs flip, while the 3D volume/grid/camera and mirror-plane tools stay unchanged. Numeric/coordinate readouts and blueprint text fields stay LTR-readable. Editor strings remain EN/DE only; full RTL translation, glyph review, and a recorded visual pass remain open.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
 
@@ -194,6 +195,16 @@ The crosshair readout below the reticle shows the aimed cell as `x, y, z` (0-bas
 ## 13. Palette chips (2026-12-07)
 
 The five materials and four props are shown as labeled chips with their number key, localized name, and a one-line description tooltip. The active chip is highlighted; selection order, keyboard shortcuts, and focus behavior are unchanged. `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` covers labels, tooltips, highlight tracking, EN/DE, a11y bounds, and that palette use never adds undo history. `scripts/smoke_editor_palette.sh` runs it headless.
+
+## 13b. Recent materials (2026-12-29)
+
+Under the grid-snap row, a session-only **Recent materials** row mirrors which of the five authoritative `MATERIALS` entries were selected most recently. Selecting a material through any existing path (number keys `1`–`5`, pad Up/Down, pad Accept on the palette, or activating a chip) calls `_select_material`, which pushes that valid id to the front, deduplicates it, and caps the list at **8**; before any selection the row is deterministically empty with a localized hint and no chips. Unknown ids are ignored/filtered, non-material props never enter the list, and nothing is persisted or written to `.tsbp` saves, checksums, preferences, or history.
+
+The chips are focusable `Button`s in their own `HFlowContainer` (pool of 8, visible prefix only); the nine palette chips remain non-focusable labels, and the six-entry `GAMEPAD_FOCUS_RING` is unchanged. Tab reaches the chips, wrapping Left/Right/Up/Down move focus inside the visible chips, and Enter/Space or pad `A` calls the same `_select_material` path; focus is restored to the moved material after reorder, and hidden/invalid chips are no-ops. Pad `LB` (`pad_recent`, mapped when no rebindable editor action owns it) enters the row, Left/Right wrap chips, Accept selects, and Cancel restores the prior pad-ring focus and real focused control. Number keys keep selecting materials even while a chip has focus.
+
+New locale keys (editor table now **338** keys, EN/DE parity): `base.editor.recent.title`, `base.editor.recent.empty`, and `base.editor.recent.chip_a11y`; chip text, accessible names/descriptions, the row live region (`polite`), and empty-state wording follow EN/DE and stay within the 160-character accessibility bound, reusing existing localized material names/descriptions. The row is anchored in the existing 300 px left column below the snap row, wraps through `HFlowContainer`, keeps its minimum width inside the column at 100% and 150% UI scale, and inherits the editor root `layout_direction` so RTL mirroring flips anchored placement/chip flow and restores exact LTR geometry. It adds no transitions, so reduced motion has nothing to suppress.
+
+Headless contract: `scripts/smoke_editor_recent_materials.sh` runs `--recent-materials-smoke` and prints `EDITOR_RECENT_MATERIALS status=ok checks=38 empty=1 order=1 dedupe=1 cap=1 select=1 pad=1 i18n=1`, covering empty state, most-recent-first order/dedupe/cap helper, chip/number-key/pad selection with focus restoration, unknown-material fallback, EN/DE divergence and bounds, 150% wrapping, RTL-compatible anchor mirroring, and no volume/history mutation.
 
 ## 14. Undo history panel (2026-12-07)
 
@@ -247,7 +258,7 @@ Every labelled editor surface carries a stable English name and a localized, bou
 - stats and history descriptions capped at 160 characters;
 - the first-run card, asserted separately so it never changes the main labelled count.
 
-`BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` covers names/descriptions, the 160-character budget, chip focus, visible-only readout labelling, EN/DE divergence for chips/stats/history, live-region modes, and no key leak. `scripts/smoke_editor.sh` runs it with the other editor contracts.
+`BLUEPRINT_EDITOR_A11Y status=ok checks=154 labelled=24` covers names/descriptions, the 160-character budget, chip focus, visible-only readout labelling, EN/DE divergence for chips/stats/history/recent row, live-region modes, and no key leak; the recent row's own labelled group and chips are reported separately in `recent` so the 15-core + 9-chip labelled count stays 24. `scripts/smoke_editor.sh` runs it with the other editor contracts.
 
 ## 21. Usage metrics for playtests (2026-12-07)
 
@@ -349,3 +360,31 @@ content, an unwritable target, no volume/history mutation, and EN/DE.
 
 Only the package and its thumbnail are exported. World references, mod
 dependencies, and resource packs are not bundled.
+
+
+## 26. Right-to-left shell mirroring (2026-12-29)
+
+The editor 2D shell follows the shared locale direction resolver through
+`UiDirection`. On every locale change (`L` or programmatic), `_apply_direction()`
+sets the full-rect `_ui_root` direction and mirrors the palette, snap row,
+language/help/status/stats readouts, room and history panels, blueprint and
+metadata bars, library popup, help/onboarding/objectives modal roots, and every
+dialog window (`ConfirmationDialog`, `FileDialog`, snap `OptionButton` popup).
+Anchored panels move to the opposite edge and HBox/Grid rows reverse. The
+blueprint name/author/tags fields keep explicit LTR layout/text direction, and
+the coordinate/stats readouts keep LTR text direction so numbers and tokens
+stay readable.
+
+The 3D volume, build grid, camera, selection/room overlays, and mirror-plane
+tool semantics are untouched; direction changes add no undo entry, save write,
+or volume mutation. EN/DE layouts, focus order, keyboard/pad behavior, and a11y
+names/descriptions are preserved; editor string tables remain EN/DE only and a
+future RTL editor locale uses the shared resolver.
+
+Headless contract: `scripts/smoke_rtl_editor.sh` runs the pseudo-RTL gate and
+`godot/rtl_editor_smoke.gd` at 1920×1080 under an isolated data directory. It
+prints `RTL_EDITOR status=ok checks=<n> root=1 mirror=1 modals=1 state=1 pad=1
+layout=1 switch=1 readonly=1 i18n=1` and `RTL_EDITOR_SMOKE OK`, covering exact
+EN baseline rects, mirrored shell/library/modal/dialog controls, preserved
+grid/tool/camera state, keyboard/pad focus acceptance, pseudo-RTL bidi text at
+100% and 150% scale, EN/DE parity and restore, a11y bounds, and no mutation.

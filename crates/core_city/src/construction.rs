@@ -548,6 +548,60 @@ impl ConstructionSite {
         }
     }
 
+    /// Remaining work at nominal speed under `scale`, in simulated seconds.
+    ///
+    /// This is a read-only estimate derived from the committed phase, phase
+    /// progress, material requirement, and clock — it never ticks, mutates, or
+    /// serializes a site, so saves and checksums stay unchanged. It assumes the
+    /// site keeps full crew, a stocked material supply, and clear-weather speed
+    /// (`1.0`), summing the rest of the current phase plus every later phase.
+    ///
+    /// Returns `None` when the estimate is not meaningful: a complete site, a
+    /// stalled or payment-stalled site, a site without its full crew assigned,
+    /// or malformed/non-finite progress or timing data.
+    #[must_use]
+    pub fn remaining_seconds(&self, scale: ConstructionTimeScale) -> Option<f32> {
+        if self.is_complete()
+            || self.payment_stalled
+            || self.stall_reason.is_some()
+            || self.crew_required == 0
+            || self.crew_assigned < self.crew_required
+            || !self.phase_progress.is_finite()
+            || !(0.0..=1.0).contains(&self.phase_progress)
+        {
+            return None;
+        }
+        let developer = scale.is_developer();
+        if developer && (!self.total_s.is_finite() || self.total_s <= 0.0) {
+            return None;
+        }
+        let mut remaining = 0.0_f64;
+        let mut reached = false;
+        for phase in ConstructionPhase::ALL {
+            if phase.is_complete() {
+                break;
+            }
+            let duration = if developer {
+                f64::from(self.total_s * phase.weight())
+            } else {
+                f64::from(scale.phase_seconds_for(phase, self.materials_required))
+            };
+            if !duration.is_finite() || duration < 0.0 {
+                return None;
+            }
+            if phase == self.phase {
+                remaining += (1.0 - f64::from(self.phase_progress)).clamp(0.0, 1.0) * duration;
+                reached = true;
+            } else if reached {
+                remaining += duration;
+            }
+        }
+        if !reached || !remaining.is_finite() || remaining < 0.0 {
+            return None;
+        }
+        Some(remaining as f32)
+    }
+
     /// Overall build progress in `0.0..=1.0`.
     #[must_use]
     pub fn progress(&self) -> f32 {
@@ -1210,6 +1264,141 @@ mod tests {
 
     fn site(store: &ConstructionStore, id: u64) -> &ConstructionSite {
         store.site(id).expect("site")
+    }
+
+    #[test]
+    fn remaining_seconds_is_derived_from_committed_progress_and_clock() {
+        let mut site = ConstructionSite::new(1, 10_000);
+        site.total_s = 100.0;
+        // A freshly placed site has no crew yet, so no estimate is exposed.
+        assert_eq!(
+            site.remaining_seconds(ConstructionTimeScale::DeveloperSeconds),
+            None
+        );
+        site.crew_required = 1;
+        site.crew_assigned = 1;
+        site.phase = ConstructionPhase::Survey;
+        site.phase_progress = 0.25;
+        let developer = ConstructionTimeScale::DeveloperSeconds;
+        let expected = (1.0 - 0.25) * f64::from(ConstructionPhase::Survey.weight())
+            + ConstructionPhase::ALL
+                .iter()
+                .filter(|phase| **phase > ConstructionPhase::Survey && !phase.is_complete())
+                .map(|phase| f64::from(phase.weight()))
+                .sum::<f64>();
+        let estimated = f64::from(site.remaining_seconds(developer).expect("estimate"));
+        assert!(
+            (estimated - expected * 100.0).abs() < 1e-4,
+            "expected {}, got {estimated}",
+            expected * 100.0
+        );
+
+        site.phase = ConstructionPhase::Structure;
+        site.phase_progress = 0.5;
+        let expected = 0.5 * 0.35 + 0.20 + 0.10 + 0.12 + 0.03;
+        let estimated = f64::from(site.remaining_seconds(developer).expect("estimate"));
+        assert!(
+            (estimated - expected * 100.0).abs() < 1e-4,
+            "expected {}, got {estimated}",
+            expected * 100.0
+        );
+
+        // Campaign pacing derives from the same committed progress on the
+        // active clock rather than the saved developer baseline.
+        let campaign = ConstructionTimeScale::campaign_default();
+        let mut expected = (1.0 - 0.5)
+            * f64::from(campaign.phase_seconds_for(ConstructionPhase::Structure, 10_000));
+        for phase in [
+            ConstructionPhase::Envelope,
+            ConstructionPhase::Utilities,
+            ConstructionPhase::Finish,
+            ConstructionPhase::Inspection,
+        ] {
+            expected += f64::from(campaign.phase_seconds_for(phase, 10_000));
+        }
+        let estimated = f64::from(site.remaining_seconds(campaign).expect("campaign estimate"));
+        assert!(
+            (estimated - expected).abs() < 1.0,
+            "expected {expected}, got {estimated}"
+        );
+
+        let mut store = ConstructionStore::new(4, 1_000_000);
+        store.add_site(1, 10_000).expect("site");
+        store.tick(0.5);
+        let before = store.checksum();
+        let site = store.site(1).expect("site");
+        let _ = site.remaining_seconds(developer);
+        let _ = site.remaining_seconds(campaign);
+        assert_eq!(store.checksum(), before);
+    }
+
+    #[test]
+    fn remaining_seconds_is_absent_when_not_estimable() {
+        let scale = ConstructionTimeScale::DeveloperSeconds;
+        let mut site = ConstructionSite::new(1, 10_000);
+        site.crew_required = 1;
+        site.crew_assigned = 1;
+        assert!(site.remaining_seconds(scale).is_some());
+
+        for reason in ["crew", "materials", "payment", "other"] {
+            site.stall_reason = Some(reason.to_string());
+            assert_eq!(site.remaining_seconds(scale), None, "{reason}");
+            site.stall_reason = None;
+        }
+        site.payment_stalled = true;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.payment_stalled = false;
+
+        site.crew_assigned = 0;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.crew_assigned = 1;
+        site.crew_required = 0;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.crew_required = 1;
+
+        site.phase_progress = f32::NAN;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.phase_progress = 1.5;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.phase_progress = 0.0;
+        site.total_s = 0.0;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.total_s = f32::INFINITY;
+        assert_eq!(site.remaining_seconds(scale), None);
+        site.total_s = 10.0;
+
+        site.phase = ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        assert_eq!(site.remaining_seconds(scale), None);
+    }
+
+    #[test]
+    fn remaining_seconds_tracks_remaining_ticks_at_nominal_speed() {
+        let mut store = ConstructionStore::new(4, 1_000_000);
+        store.add_site(1, 10_000).expect("site");
+        store.site_mut(1).expect("site").materials_delivered = 10_000;
+        store.tick(0.5);
+        let site = store.site(1).expect("site").clone();
+        assert!(!site.is_complete());
+        let estimate = site
+            .remaining_seconds(store.time_scale())
+            .expect("estimate");
+        assert!(estimate > 0.0);
+
+        let mut probe = store.clone();
+        let mut elapsed = 0.0;
+        for _ in 0..10_000 {
+            if probe.site(1).expect("site").is_complete() {
+                break;
+            }
+            probe.tick(0.01);
+            elapsed += 0.01;
+        }
+        assert!(probe.site(1).expect("site").is_complete());
+        assert!(
+            (f64::from(estimate) - elapsed).abs() <= 0.05,
+            "estimate {estimate}, actual {elapsed}"
+        );
     }
 
     #[test]

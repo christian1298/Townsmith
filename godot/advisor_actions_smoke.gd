@@ -17,10 +17,17 @@ extends Node
 ##     chain work; EN/DE labels differ and a11y names stay <=120 after pseudo
 ##     expansion;
 ##   - world/construction/population/economy/road/utility/service/industry/
-##     settlement/policy/zone/land-value checksums and save bytes never change.
+##     settlement/policy/zone/land-value checksums and save bytes never change;
+##   - session-only warning dismissal via keyboard X and pad Y hides only the
+##     chosen stable-key row, preserves other rows/actions, moves focus to the
+##     replacement row or next dashboard control, re-arms after the warning
+##     clears and retriggers, resets on the new-session hook, stays keyed across
+##     EN/DE locale switches, announces politely, and leaves save/checksums
+##     unchanged.
 ##
 ## Prints exactly:
 ##   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
+##   ADVISOR_DISMISS status=ok checks=<n> dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
@@ -303,6 +310,9 @@ func _run() -> void:
 	# --- EN/DE labels, a11y bounds, live region -----------------------------
 	var i18n_ok := _check_i18n(panel)
 
+	# --- Session-only warning dismissal / re-arm / focus / a11y / i18n ------
+	var dismiss_ok := _check_dismiss(panel)
+
 	# --- Readonly: checksums + save bytes unchanged -------------------------
 	_world._update_dashboard()
 	if _world.land_value_panel.is_open():
@@ -330,7 +340,7 @@ func _run() -> void:
 
 	var all_flags := _check(
 		rows_ok and map_ok and act_ok and focus_ok and missing_ok
-		and readonly_ok and pad_ok and i18n_ok,
+		and readonly_ok and pad_ok and i18n_ok and dismiss_ok,
 		"flags"
 	)
 	if all_flags and _failures.is_empty():
@@ -338,9 +348,249 @@ func _run() -> void:
 			"ADVISOR_ACTIONS status=ok checks=%d rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1"
 			% _checks
 		)
+		print(
+			"ADVISOR_DISMISS status=ok checks=%d dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1"
+			% _checks
+		)
 		get_tree().quit(0)
 		return
 	_report()
+
+
+func _check_dismiss(panel) -> bool:
+	var ok := true
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	var messages := [
+		_msg("city.vacant_homes", "warning"),
+		_msg("city.budget_deficit", "warning"),
+		_msg("city.no_roads", "warning"),
+	]
+	var context := _real_context(messages)
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 3
+		and panel.row_enabled(0) and panel.row_enabled(1) and panel.row_enabled(2),
+		"dismiss.fixture"
+	) and ok
+	if not ok:
+		panel.reset_dismissals()
+		return false
+	var keys_before: Array[String] = []
+	var targets_before: Array = []
+	var codes_before: Array[String] = []
+	for index in panel.count():
+		keys_before.append(panel.row_warning_key(index))
+		targets_before.append(panel.row_target(index).duplicate(true))
+		codes_before.append(str(panel.row_info(index).get("code", "")))
+	ok = _check(
+		codes_before == ["city.vacant_homes", "city.budget_deficit", "city.no_roads"]
+		and keys_before[0] != "" and keys_before[1] != "" and keys_before[2] != ""
+		and keys_before[0] != keys_before[1] and keys_before[1] != keys_before[2]
+		and keys_before[0].contains("city.vacant_homes")
+		and not keys_before[0].contains(str(panel.row_info(0).get("title", "")))
+		and panel.row_dismissible(0) and panel.row_dismissible(1) and panel.row_dismissible(2)
+		and panel.hint_text().contains("X")
+		and panel.dismiss_hint() != ""
+		and not panel.dismiss_hint().contains("!base.ui.")
+		and panel.row_text(0).contains(panel.dismiss_hint())
+		and panel.row_a11y_description(0).contains("dismiss"),
+		"dismiss.keys_hint_a11y"
+	) and ok
+	if not _check(panel.focus_first() and panel.focused_index() == 0, "dismiss.focus_initial"):
+		panel.reset_dismissals()
+		return false
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	var before_checksums := _checksums(_world)
+	var selected_before: int = _world.selected_id
+	_key(_world, KEY_X)
+	MenuSettings.apply_reduced_motion(motion_before)
+	ok = _check(
+		panel.count() == 2
+		and str(panel.row_info(0).get("code", "")) == "city.budget_deficit"
+		and str(panel.row_info(1).get("code", "")) == "city.no_roads"
+		and panel.hidden_count() == 1
+		and panel.dismissed_count() == 1
+		and panel.dismissed_keys().size() == 1
+		and panel.is_dismissed_key(keys_before[0])
+		and not panel.is_dismissed_key(keys_before[1])
+		and panel.row_warning_key(0) == keys_before[1]
+		and panel.row_warning_key(1) == keys_before[2]
+		and panel.row_target(0) == targets_before[1]
+		and panel.row_target(1) == targets_before[2]
+		and panel.row_enabled(0) and panel.row_enabled(1)
+		and _same_checksums(before_checksums, _checksums(_world))
+		and _world.selected_id == selected_before,
+		"dismiss.keyboard_hides_only_selected"
+	) and ok
+	var last: Dictionary = _world.last_advisor_dismissal()
+	ok = _check(
+		bool(last.get("ok", false))
+		and str(last.get("key", "")) == keys_before[0]
+		and str(last.get("code", "")) == "city.vacant_homes"
+		and int(last.get("index", -1)) == 0
+		and int(last.get("remaining", -1)) == 2,
+		"dismiss.last_record"
+	) and ok
+	ok = _check(
+		panel.has_row_focus()
+		and panel.focused_index() == 0
+		and panel.focus_style_present(),
+		"dismiss.focus_retained"
+	) and ok
+	ok = _check(
+		panel.live_region() != null
+		and panel.live_region().accessibility_live == 1
+		and not panel.live_text().is_empty()
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80
+		and _pseudo_length(panel.live_text()) <= A11Y_NAME_LIMIT
+		and panel.live_region().accessibility_description == panel.live_text()
+		and panel.live_text().contains("Dismissed"),
+		"dismiss.live_announcement"
+	) and ok
+	# Refresh with the same report keeps only the chosen warning suppressed;
+	# the other rows retain their targets and actions.
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 2
+		and panel.dismissed_count() == 1
+		and str(panel.row_info(0).get("code", "")) == "city.budget_deficit"
+		and panel.row_warning_key(0) == keys_before[1]
+		and panel.row_target(1) == targets_before[2],
+		"dismiss.persists_while_active"
+	) and ok
+	if panel.focus_index(1):
+		_pad(_world, JOY_BUTTON_A)
+		var demand_on: bool = _world.demand_hints != null and _world.demand_hints.is_enabled()
+		ok = _check(
+			demand_on and panel.focused_index() == 1
+			and bool(_world.last_advisor_action().get("ok", false)),
+			"dismiss.other_action_intact"
+		) and ok
+		if demand_on:
+			_world._toggle_demand_hints()
+	# Clearing the warning prunes its key; retrigger shows it again.
+	panel.refresh(messages.slice(1), context)
+	ok = _check(
+		panel.count() == 2
+		and panel.dismissed_count() == 0
+		and panel.hidden_count() == 0
+		and panel.dismissed_keys().is_empty(),
+		"dismiss.pruned_on_clear"
+	) and ok
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 3
+		and str(panel.row_info(0).get("code", "")) == "city.vacant_homes"
+		and panel.row_warning_key(0) == keys_before[0]
+		and panel.dismissed_count() == 0,
+		"dismiss.rearm_retrigger"
+	) and ok
+	# Pad Y dismisses the last row and keeps focus on the previous remaining
+	# row; dismissing down to zero moves focus to a visible dashboard control.
+	if not _check(panel.focus_last() and panel.focused_index() == 2, "dismiss.pad_initial_focus"):
+		panel.reset_dismissals()
+		return false
+	_pad(_world, JOY_BUTTON_Y)
+	ok = _check(
+		panel.count() == 2
+		and panel.dismissed_count() == 1
+		and panel.is_dismissed_key(keys_before[2])
+		and str(panel.row_info(0).get("code", "")) == "city.vacant_homes"
+		and str(panel.row_info(1).get("code", "")) == "city.budget_deficit"
+		and panel.has_row_focus()
+		and panel.focused_index() == 1
+		and panel.live_region().accessibility_live == 1,
+		"dismiss.pad_last_row_focus"
+	) and ok
+	if panel.focus_index(1):
+		_pad(_world, JOY_BUTTON_Y)
+	ok = _check(
+		panel.count() == 1
+		and panel.focused_index() == 0
+		and panel.has_row_focus(),
+		"dismiss.focus_same_index_after_pad"
+	) and ok
+	if panel.has_row_focus():
+		_key(_world, KEY_X)
+	var focus_owner: Control = _world.get_viewport().gui_get_focus_owner()
+	ok = _check(
+		panel.count() == 0
+		and panel.hidden_count() == 3
+		and panel.dismissed_count() == 3
+		and not panel.has_row_focus()
+		and _world.dashboard_visible
+		and focus_owner != null and focus_owner.is_visible_in_tree(),
+		"dismiss.focus_fallback_when_empty"
+	) and ok
+	ok = _check(
+		panel.live_region().accessibility_live == 1
+		and not panel.live_text().is_empty()
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80,
+		"dismiss.live_empty"
+	) and ok
+	_world._reset_advisor_dismissals()
+	ok = _check(
+		panel.count() == 3
+		and panel.dismissed_count() == 0
+		and panel.hidden_count() == 0,
+		"dismiss.reset_new_session"
+	) and ok
+	# Suppression keys are locale independent; copy and dismissal live text
+	# differ in EN/DE and a11y bounds still hold.
+	panel.reset_dismissals()
+	panel.refresh(messages, context)
+	var hint_en: String = panel.hint_text()
+	var dismiss_en: String = panel.dismiss_hint()
+	var row_en: String = panel.row_text(0)
+	var desc_en: String = panel.row_a11y_description(0)
+	panel.focus_first()
+	_pad(_world, JOY_BUTTON_Y)
+	var live_en: String = panel.live_text()
+	var dismissed_key: String = keys_before[0]
+	_world.i18n.set_locale("de")
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 2
+		and panel.is_dismissed_key(dismissed_key)
+		and panel.hint_text() != hint_en
+		and panel.dismiss_hint() != dismiss_en
+		and panel.row_text(0) != row_en
+		and panel.row_a11y_description(0) != desc_en
+		and not panel.hint_text().contains("!base.ui.")
+		and not panel.dismiss_hint().contains("!base.ui.")
+		and not panel.row_text(0).contains("!base.ui.")
+		and not panel.row_a11y_description(0).contains("!base.ui.")
+		and not panel.live_text().contains("!base.ui."),
+		"dismiss.i18n_key_stable"
+	) and ok
+	ok = _check_i18n_snapshot(panel, "de") and ok
+	if panel.focus_index(0):
+		_pad(_world, JOY_BUTTON_Y)
+	var live_de: String = panel.live_text()
+	ok = _check(
+		live_de != live_en
+		and not live_de.is_empty()
+		and not live_de.contains("!base.ui.")
+		and live_de.length() <= 80
+		and live_de.contains("verworfen"),
+		"dismiss.i18n_live"
+	) and ok
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	_world._update_dashboard()
+	ok = _check(
+		panel.hint_text() == hint_en
+		and panel.dismissed_count() == 0
+		and panel.hidden_count() == 0,
+		"dismiss.restore_en"
+	) and ok
+	if _world.demand_hints != null and _world.demand_hints.is_enabled():
+		_world._toggle_demand_hints()
+	return ok
 
 
 func _check_real_rows(panel) -> bool:

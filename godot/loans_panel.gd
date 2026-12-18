@@ -8,8 +8,11 @@ extends VBoxContainer
 ## active loan is listed read-only with original amount, remaining principal,
 ## daily interest and payment, next payment, remaining term, projected total,
 ## and projected payoff day. Pressing **Repay** opens an inline confirmation
-## naming the exact amount and resulting treasury/principal with focus on
-## **Cancel**; confirming emits `repay_requested` once for the world to call
+## with a numeric amount field (defaulting to the full remaining principal),
+## decrease/increase step buttons, and a live quote of the exact charge and
+## resulting treasury/principal with focus on **Cancel**. Invalid input stays
+## open with a localized error and changes nothing; confirming emits
+## `repay_requested` once for the world to call
 ## `economy_repay_loan(seed, index, amount)`.
 
 signal repay_requested(index: int, amount: float)
@@ -18,6 +21,7 @@ const UiMotion = preload("res://ui_motion.gd")
 
 const MAX_ROWS := 8
 const REVEAL_SECONDS := 0.10
+const REPAY_STEP := 1_000.0
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const NOT_AVAILABLE := "—"
@@ -43,6 +47,12 @@ var _confirm_box: VBoxContainer
 var _confirm_label: Label
 var _confirm_treasury: Label
 var _confirm_principal: Label
+var _amount_label: Label
+var _amount_row: HBoxContainer
+var _amount_dec_button: Button
+var _amount_edit: LineEdit
+var _amount_inc_button: Button
+var _confirm_error: Label
 var _confirm_button: Button
 var _cancel_button: Button
 var _confirm_open := false
@@ -50,6 +60,10 @@ var _confirm_row := -1
 var _confirm_index := -1
 var _confirm_amount := 0.0
 var _confirm_balance_before := 0.0
+var _confirm_principal_before := 0.0
+var _amount_seen_text := ""
+var _amount_error_code := ""
+var _confirm_refusal_code := ""
 var _last_refusal := ""
 var _last_reveal_instant := true
 var _reveal_tween = null
@@ -110,6 +124,52 @@ func _init() -> void:
 	_confirm_principal = _make_detail_label("ConfirmPrincipal")
 	_confirm_box.add_child(_confirm_principal)
 
+	_amount_label = _make_detail_label("AmountLabel")
+	_amount_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_confirm_box.add_child(_amount_label)
+
+	_amount_row = HBoxContainer.new()
+	_amount_row.name = "AmountControls"
+	_amount_row.add_theme_constant_override("separation", 4)
+	_confirm_box.add_child(_amount_row)
+
+	_amount_dec_button = _make_step_button("AmountDecrease")
+	_amount_dec_button.text = "−"
+	_amount_dec_button.pressed.connect(_on_amount_step_pressed.bind(-1))
+	_amount_row.add_child(_amount_dec_button)
+
+	_amount_edit = LineEdit.new()
+	_amount_edit.name = "AmountInput"
+	_amount_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_amount_edit.custom_minimum_size = Vector2(110.0, 30.0)
+	_amount_edit.max_length = 24
+	_amount_edit.select_all_on_focus = true
+	_amount_edit.add_theme_font_size_override("font_size", 12)
+	_amount_edit.add_theme_color_override("font_color", TEXT_COLOR)
+	_amount_edit.add_theme_color_override("font_placeholder_color", DETAIL_COLOR)
+	_amount_edit.add_theme_stylebox_override("normal", _make_input_box())
+	_amount_edit.add_theme_stylebox_override("focus", _make_input_focus_ring())
+	_amount_edit.text_changed.connect(_on_amount_text_changed)
+	_amount_edit.text_submitted.connect(_on_amount_submitted)
+	_amount_edit.gui_input.connect(_on_amount_gui_input)
+	_amount_row.add_child(_amount_edit)
+
+	_amount_inc_button = _make_step_button("AmountIncrease")
+	_amount_inc_button.text = "+"
+	_amount_inc_button.pressed.connect(_on_amount_step_pressed.bind(1))
+	_amount_row.add_child(_amount_inc_button)
+
+	_confirm_error = Label.new()
+	_confirm_error.name = "ConfirmError"
+	_confirm_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_error.add_theme_font_size_override("font_size", 12)
+	_confirm_error.add_theme_color_override("font_color", REASON_COLOR)
+	_confirm_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_confirm_error.focus_mode = Control.FOCUS_NONE
+	_confirm_error.accessibility_live = 1
+	_confirm_error.visible = false
+	_confirm_box.add_child(_confirm_error)
+
 	var confirm_row := HBoxContainer.new()
 	confirm_row.name = "ConfirmButtons"
 	confirm_row.add_theme_constant_override("separation", 6)
@@ -155,11 +215,13 @@ func refresh(data: Dictionary) -> Dictionary:
 				var entry := _parse_loan(loan, parsed.size())
 				parsed.append(entry)
 	_loans = parsed
-	# A stale confirmation names values that no longer match the treasury.
+	# A stale confirmation names values that no longer match the treasury or
+	# the loan it quoted (including a partial amount edited by the player).
 	if _confirm_open:
 		if not _row_confirmable(_confirm_row) \
 				or int(_loans[_confirm_row].get("index", -1)) != _confirm_index \
-				or absf(float(_loans[_confirm_row].get("balance", 0.0)) - _confirm_amount) > 0.001:
+				or absf(float(_loans[_confirm_row].get("balance", 0.0)) - _confirm_principal_before) > 0.001 \
+				or absf(_balance - _confirm_balance_before) > 0.001:
 			_reset_confirm()
 	if _last_refusal != "" and not _open_economy:
 		_last_refusal = ""
@@ -180,11 +242,17 @@ func last_reveal_instant() -> bool:
 
 func set_refusal(code: String) -> void:
 	_last_refusal = code
+	if confirm_open():
+		_confirm_refusal_code = code
+		_apply_confirm()
 	_refresh_reason()
 
 
 func clear_refusal() -> void:
 	_last_refusal = ""
+	if confirm_open():
+		_confirm_refusal_code = ""
+		_apply_confirm()
 	_refresh_reason()
 
 
@@ -309,6 +377,27 @@ func accessibility_snapshot() -> Dictionary:
 			"principal": {
 				"name": _confirm_principal.accessibility_name if _confirm_principal != null else "",
 			},
+			"amount_label": {
+				"name": _amount_label.accessibility_name if _amount_label != null else "",
+				"description": _amount_label.accessibility_description if _amount_label != null else "",
+			},
+			"amount": {
+				"name": _amount_edit.accessibility_name if _amount_edit != null else "",
+				"description": _amount_edit.accessibility_description if _amount_edit != null else "",
+			},
+			"amount_dec": {
+				"name": _amount_dec_button.accessibility_name if _amount_dec_button != null else "",
+				"description": _amount_dec_button.accessibility_description if _amount_dec_button != null else "",
+			},
+			"amount_inc": {
+				"name": _amount_inc_button.accessibility_name if _amount_inc_button != null else "",
+				"description": _amount_inc_button.accessibility_description if _amount_inc_button != null else "",
+			},
+			"error": {
+				"visible": _confirm_error.visible if _confirm_error != null else false,
+				"name": _confirm_error.accessibility_name if _confirm_error != null else "",
+				"description": _confirm_error.accessibility_description if _confirm_error != null else "",
+			},
 			"confirm_button": {
 				"name": _confirm_button.accessibility_name if _confirm_button != null else "",
 				"description": _confirm_button.accessibility_description if _confirm_button != null else "",
@@ -359,6 +448,54 @@ func confirm_amount() -> float:
 	return _confirm_amount if _confirm_open else 0.0
 
 
+func amount_label_text() -> String:
+	return _amount_label.text if _amount_label != null else ""
+
+
+func amount_input_text() -> String:
+	return _amount_edit.text if _amount_edit != null else ""
+
+
+func amount_input_node() -> LineEdit:
+	return _amount_edit
+
+
+func amount_error_code() -> String:
+	return _amount_error_code if _confirm_open else ""
+
+
+func confirm_error_code() -> String:
+	if not _confirm_open:
+		return ""
+	if _amount_error_code != "":
+		return _amount_error_code
+	return _confirm_refusal_code
+
+
+func confirm_error_text() -> String:
+	if not confirm_open() or _confirm_error == null or not _confirm_error.visible:
+		return ""
+	return _confirm_error.text
+
+
+func confirm_error_visible() -> bool:
+	return confirm_open() and _confirm_error != null and _confirm_error.visible
+
+
+func step_amount_up() -> bool:
+	if not confirm_open():
+		return false
+	_on_amount_step_pressed(1)
+	return true
+
+
+func step_amount_down() -> bool:
+	if not confirm_open():
+		return false
+	_on_amount_step_pressed(-1)
+	return true
+
+
 func focused_row() -> int:
 	for index in _loans.size():
 		var button: Button = _row_widgets[index]["button"]
@@ -375,6 +512,12 @@ func has_control_focus() -> bool:
 			return true
 		if _cancel_button != null and _cancel_button.has_focus():
 			return true
+		if _amount_edit != null and _amount_edit.has_focus():
+			return true
+		if _amount_dec_button != null and _amount_dec_button.has_focus():
+			return true
+		if _amount_inc_button != null and _amount_inc_button.has_focus():
+			return true
 	return false
 
 
@@ -383,6 +526,12 @@ func focused_control_id() -> String:
 	if row >= 0:
 		return "repay_%d" % row
 	if _confirm_open:
+		if _amount_dec_button != null and _amount_dec_button.has_focus():
+			return "amount_dec"
+		if _amount_edit != null and _amount_edit.has_focus():
+			return "amount"
+		if _amount_inc_button != null and _amount_inc_button.has_focus():
+			return "amount_inc"
 		if _confirm_button != null and _confirm_button.has_focus():
 			return "confirm"
 		if _cancel_button != null and _cancel_button.has_focus():
@@ -416,6 +565,27 @@ func focus_confirm() -> bool:
 		return false
 	_confirm_button.grab_focus()
 	return _confirm_button.has_focus()
+
+
+func focus_amount() -> bool:
+	if not confirm_open() or _amount_edit == null:
+		return false
+	_amount_edit.grab_focus()
+	return _amount_edit.has_focus()
+
+
+func focus_amount_dec() -> bool:
+	if not confirm_open() or _amount_dec_button == null:
+		return false
+	_amount_dec_button.grab_focus()
+	return _amount_dec_button.has_focus()
+
+
+func focus_amount_inc() -> bool:
+	if not confirm_open() or _amount_inc_button == null:
+		return false
+	_amount_inc_button.grab_focus()
+	return _amount_inc_button.has_focus()
 
 
 func press_repay_at(row_index: int) -> bool:
@@ -461,18 +631,37 @@ func handle_accept() -> bool:
 
 func handle_pad(action: String) -> bool:
 	if _confirm_open:
+		var on_amount := _amount_control_focused()
 		match action:
-			"ui_left", "ui_up":
-				focus_cancel()
+			"ui_left":
+				if on_amount:
+					_move_amount_focus(-1)
+				else:
+					focus_cancel()
 				return true
-			"ui_right", "ui_down":
-				focus_confirm()
+			"ui_right":
+				if on_amount:
+					_move_amount_focus(1)
+				else:
+					focus_confirm()
+				return true
+			"ui_up", "ui_down":
+				if on_amount:
+					focus_cancel()
+				else:
+					focus_amount()
 				return true
 			"ui_accept":
 				if _cancel_button.has_focus():
 					_on_cancel_pressed()
 				elif _confirm_button.has_focus():
 					_on_confirm_pressed()
+				elif _amount_dec_button.has_focus():
+					_on_amount_step_pressed(-1)
+				elif _amount_inc_button.has_focus():
+					_on_amount_step_pressed(1)
+				elif _amount_edit.has_focus():
+					_on_amount_submitted(_amount_edit.text)
 				return true
 			"ui_cancel":
 				_on_cancel_pressed()
@@ -504,12 +693,22 @@ func focus_neighbors_ok() -> bool:
 			ok = false
 		if not button.has_theme_stylebox_override("focus"):
 			ok = false
-	if _confirm_button == null or _cancel_button == null:
+	if _confirm_button == null or _cancel_button == null \
+			or _amount_edit == null or _amount_dec_button == null \
+			or _amount_inc_button == null:
 		return false
-	if _confirm_button.focus_neighbor_left.is_empty() or _confirm_button.focus_neighbor_right.is_empty():
-		ok = false
-	if _cancel_button.focus_neighbor_left.is_empty() or _cancel_button.focus_neighbor_right.is_empty():
-		ok = false
+	for control in [_confirm_button, _cancel_button]:
+		if control.focus_neighbor_left.is_empty() or control.focus_neighbor_right.is_empty():
+			ok = false
+		if control.focus_neighbor_top.is_empty() or control.focus_neighbor_bottom.is_empty():
+			ok = false
+	for control in [_amount_edit, _amount_dec_button, _amount_inc_button]:
+		if control.focus_neighbor_left.is_empty() or control.focus_neighbor_right.is_empty():
+			ok = false
+		if control.focus_neighbor_top.is_empty() or control.focus_neighbor_bottom.is_empty():
+			ok = false
+		if not control.has_theme_stylebox_override("focus"):
+			ok = false
 	return ok
 
 
@@ -644,14 +843,17 @@ func _apply_row(row_index: int) -> void:
 
 
 func _apply_confirm() -> void:
+	if not _confirm_open or not _row_confirmable(_confirm_row):
+		return
 	var loan: Dictionary = _loans[_confirm_row]
 	var index_number := int(loan.get("index", _confirm_row)) + 1
 	var amount_text := _fmt_float(_confirm_amount, 2)
 	var treasury_before := _fmt_float(_confirm_balance_before, 2)
 	var treasury_after := _fmt_float(_confirm_balance_before - _confirm_amount, 2)
-	var principal_before := _fmt_float(float(loan.get("balance", _confirm_amount)), 2)
+	var principal_before := _fmt_float(_confirm_principal_before, 2)
 	var principal_after := _fmt_float(
-		maxf(float(loan.get("balance", _confirm_amount)) - _confirm_amount, 0.0), 2)
+		maxf(_confirm_principal_before - _confirm_amount, 0.0), 2)
+	var step_text := _fmt_float(REPAY_STEP, 2)
 	_confirm_label.text = _t(
 		"base.ui.debt.confirm",
 		"Repay loan {index} for {amount}?",
@@ -667,6 +869,44 @@ func _apply_confirm() -> void:
 	for label in [_confirm_label, _confirm_treasury, _confirm_principal]:
 		label.accessibility_name = _clip(label.text, A11Y_NAME_LIMIT)
 		label.accessibility_description = _clip(label.text, A11Y_DESCRIPTION_LIMIT)
+	_amount_label.text = _t("base.ui.debt.amount_label", "Repay amount")
+	_amount_label.accessibility_name = _clip(_amount_label.text, A11Y_NAME_LIMIT)
+	_amount_label.accessibility_description = _clip(
+		_t("base.ui.debt.a11y.amount_desc",
+			"Up to {amount}; step buttons adjust by {step}.",
+			{"amount": principal_before, "step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_amount_edit.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.amount", "Amount for loan {index}",
+			{"index": _fmt_int(index_number)}),
+		A11Y_NAME_LIMIT)
+	_amount_edit.accessibility_description = _clip(
+		_t("base.ui.debt.a11y.amount_desc",
+			"Up to {amount}; step buttons adjust by {step}.",
+			{"amount": principal_before, "step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_amount_dec_button.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.amount_dec", "Decrease amount"),
+		A11Y_NAME_LIMIT)
+	_amount_dec_button.accessibility_description = _clip(
+		_t("base.ui.debt.a11y.amount_dec_desc",
+			"Lowers the repayment amount by {step}.",
+			{"step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_amount_inc_button.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.amount_inc", "Increase amount"),
+		A11Y_NAME_LIMIT)
+	_amount_inc_button.accessibility_description = _clip(
+		_t("base.ui.debt.a11y.amount_inc_desc",
+			"Raises the repayment amount by {step}.",
+			{"step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	var error_code := _confirm_error_code()
+	var error_text := _reason_text_for(error_code) if error_code != "" else ""
+	_confirm_error.text = error_text
+	_confirm_error.visible = error_text != ""
+	_confirm_error.accessibility_name = _clip(error_text, A11Y_NAME_LIMIT)
+	_confirm_error.accessibility_description = _clip(error_text, A11Y_DESCRIPTION_LIMIT)
 	_confirm_button.text = _t("base.ui.debt.confirm_button", "Confirm repayment")
 	_confirm_button.accessibility_name = _clip(
 		_t(
@@ -723,6 +963,10 @@ func _reason_text_for(code: String) -> String:
 			return _t("base.ui.debt.reason.no_active_loan", "Loan is no longer active.")
 		"invalid_amount":
 			return _t("base.ui.debt.reason.invalid_amount", "Invalid repayment amount.")
+		"exceeds_balance":
+			return _t(
+				"base.ui.debt.reason.exceeds_balance",
+				"Amount exceeds remaining principal.")
 		"bankrupt":
 			return _t("base.ui.debt.reason.bankrupt", "Bankrupt city cannot repay.")
 		"seed_mismatch":
@@ -735,14 +979,226 @@ func _reason_text_for(code: String) -> String:
 
 # --- interaction -----------------------------------------------------------
 
+func _confirm_error_code() -> String:
+	if _amount_error_code != "":
+		return _amount_error_code
+	return _confirm_refusal_code
+
+
+func _amount_control_focused() -> bool:
+	if _amount_edit != null and _amount_edit.has_focus():
+		return true
+	if _amount_dec_button != null and _amount_dec_button.has_focus():
+		return true
+	if _amount_inc_button != null and _amount_inc_button.has_focus():
+		return true
+	return false
+
+
+func _move_amount_focus(direction: int) -> bool:
+	var current := 1
+	if _amount_dec_button != null and _amount_dec_button.has_focus():
+		current = 0
+	elif _amount_inc_button != null and _amount_inc_button.has_focus():
+		current = 2
+	match clampi(current + direction, 0, 2):
+		0:
+			return focus_amount_dec()
+		1:
+			return focus_amount()
+		_:
+			return focus_amount_inc()
+
+
+func _on_amount_text_changed(text: String) -> void:
+	if not confirm_open():
+		return
+	_amount_seen_text = text
+	_confirm_refusal_code = ""
+	var check := _validate_amount_text(text)
+	if bool(check.get("ok", false)):
+		_amount_error_code = ""
+		_confirm_amount = float(check.get("amount", 0.0))
+	else:
+		_amount_error_code = str(check.get("code", "invalid_amount"))
+	_apply_confirm()
+
+
+func _on_amount_submitted(text: String) -> void:
+	if not confirm_open():
+		return
+	if text != _amount_seen_text:
+		_on_amount_text_changed(text)
+	if _amount_error_code == "":
+		focus_confirm()
+
+
+func _on_amount_gui_input(event: InputEvent) -> void:
+	if not confirm_open() or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	if key.physical_keycode == KEY_ESCAPE:
+		_amount_edit.accept_event()
+		_on_cancel_pressed()
+	elif key.physical_keycode == KEY_UP:
+		_amount_edit.accept_event()
+		handle_pad("ui_up")
+	elif key.physical_keycode == KEY_DOWN:
+		_amount_edit.accept_event()
+		handle_pad("ui_down")
+
+
+func _on_amount_step_pressed(direction: int) -> void:
+	if not confirm_open():
+		return
+	var balance := _confirm_principal_before
+	if not is_finite(balance) or balance <= 0.0:
+		return
+	var current := _confirm_amount
+	var next := current + float(direction) * REPAY_STEP
+	var minimum := minf(REPAY_STEP, balance)
+	next = clampf(next, minimum, balance)
+	if direction > 0 and next >= balance - 0.0001:
+		next = balance
+	else:
+		next = snappedf(next, 0.01)
+		if next > balance:
+			next = balance
+	var text := _fmt_float(next, 2)
+	_amount_error_code = ""
+	_confirm_refusal_code = ""
+	_confirm_amount = next
+	_amount_seen_text = text
+	_amount_edit.text = text
+	_apply_confirm()
+
+
+func _parse_amount_text(raw: String) -> Dictionary:
+	var text := raw.strip_edges()
+	if text.is_empty():
+		return {"ok": false}
+	for index in text.length():
+		var ch := text.substr(index, 1)
+		if not ((ch >= "0" and ch <= "9") or ch == "." or ch == ","):
+			return {"ok": false}
+	var decimal := "."
+	var group := ","
+	if _i18n != null and _i18n.has_method("number_format"):
+		var fmt: Dictionary = _i18n.number_format()
+		decimal = str(fmt.get("decimal", "."))
+		group = str(fmt.get("group", ","))
+	if decimal != "":
+		var strict := _parse_locale_amount(text, group, decimal)
+		if bool(strict.get("ok", false)):
+			return strict
+	return _parse_plain_amount(text)
+
+
+func _parse_locale_amount(text: String, group: String, decimal: String) -> Dictionary:
+	var decimal_count := text.count(decimal)
+	if decimal_count > 1:
+		return {"ok": false}
+	var int_part := text
+	var frac_part := ""
+	if decimal_count == 1:
+		var at := text.find(decimal)
+		int_part = text.substr(0, at)
+		frac_part = text.substr(at + decimal.length())
+		if int_part.is_empty() or frac_part.is_empty():
+			return {"ok": false}
+		if not frac_part.is_valid_int() or frac_part.length() > 2:
+			return {"ok": false}
+	if int_part.is_empty() or not _is_grouped_integer(int_part, group):
+		return {"ok": false}
+	var digits := int_part.replace(group, "") if group != "" else int_part
+	if digits.is_empty() or not digits.is_valid_int():
+		return {"ok": false}
+	var normalized := digits
+	if not frac_part.is_empty():
+		normalized += "." + frac_part
+	var value := normalized.to_float()
+	if not is_finite(value):
+		return {"ok": false}
+	return {"ok": true, "amount": value}
+
+
+func _is_grouped_integer(text: String, group: String) -> bool:
+	if group.is_empty() or not text.contains(group):
+		return text.is_valid_int()
+	var parts := text.split(group, true)
+	if parts.is_empty():
+		return false
+	for part_index in parts.size():
+		var part := parts[part_index]
+		if part.is_empty() or not part.is_valid_int():
+			return false
+		if part_index == 0:
+			if part.length() < 1 or part.length() > 3:
+				return false
+		elif part.length() != 3:
+			return false
+	return true
+
+
+func _parse_plain_amount(text: String) -> Dictionary:
+	var has_dot := text.contains(".")
+	var has_comma := text.contains(",")
+	if has_dot and has_comma:
+		return {"ok": false}
+	var separator := ""
+	if has_dot:
+		separator = "."
+	elif has_comma:
+		separator = ","
+	var normalized := text
+	if separator != "":
+		if text.count(separator) > 1:
+			return {"ok": false}
+		var at := text.find(separator)
+		var int_part := text.substr(0, at)
+		var frac_part := text.substr(at + 1)
+		if int_part.is_empty() or frac_part.is_empty():
+			return {"ok": false}
+		if not int_part.is_valid_int() or not frac_part.is_valid_int():
+			return {"ok": false}
+		if frac_part.length() > 2:
+			return {"ok": false}
+		normalized = int_part + "." + frac_part
+	elif not text.is_valid_int():
+		return {"ok": false}
+	var value := normalized.to_float()
+	if not is_finite(value):
+		return {"ok": false}
+	return {"ok": true, "amount": value}
+
+
+func _validate_amount_text(text: String) -> Dictionary:
+	var parsed := _parse_amount_text(text)
+	if not bool(parsed.get("ok", false)):
+		return {"ok": false, "code": "invalid_amount"}
+	var amount := float(parsed.get("amount", 0.0))
+	if not is_finite(amount) or amount <= 0.0:
+		return {"ok": false, "code": "invalid_amount"}
+	if amount > _confirm_principal_before + 0.000001:
+		return {"ok": false, "code": "exceeds_balance"}
+	return {"ok": true, "code": "", "amount": snappedf(amount, 0.01)}
+
+
 func _open_confirm(row_index: int) -> void:
 	if not _row_confirmable(row_index):
 		return
 	_confirm_open = true
 	_confirm_row = row_index
 	_confirm_index = int(_loans[row_index].get("index", row_index))
-	_confirm_amount = float(_loans[row_index].get("balance", 0.0))
+	_confirm_principal_before = float(_loans[row_index].get("balance", 0.0))
+	_confirm_amount = _confirm_principal_before
 	_confirm_balance_before = _balance
+	_amount_error_code = ""
+	_confirm_refusal_code = ""
+	_amount_seen_text = _fmt_float(_confirm_amount, 2)
+	_amount_edit.text = _amount_seen_text
 	_confirm_box.visible = true
 	_apply_confirm()
 	_confirm_tween = UiMotion.fade_in(_confirm_box, REVEAL_SECONDS)
@@ -753,10 +1209,20 @@ func _open_confirm(row_index: int) -> void:
 
 
 func _reset_confirm() -> void:
+	if _amount_edit != null and _amount_edit.has_focus():
+		_amount_edit.release_focus()
 	_confirm_open = false
 	_confirm_row = -1
 	_confirm_index = -1
 	_confirm_amount = 0.0
+	_confirm_principal_before = 0.0
+	_confirm_balance_before = 0.0
+	_amount_seen_text = ""
+	_amount_error_code = ""
+	_confirm_refusal_code = ""
+	if _confirm_error != null:
+		_confirm_error.text = ""
+		_confirm_error.visible = false
 	if _confirm_box != null:
 		_confirm_box.visible = false
 		_reveal_confirm_settle()
@@ -774,11 +1240,21 @@ func _on_cancel_pressed() -> void:
 func _on_confirm_pressed() -> void:
 	if not _confirm_open:
 		return
+	if _amount_edit != null and _amount_edit.text != _amount_seen_text:
+		_on_amount_text_changed(_amount_edit.text)
+	if _amount_error_code != "":
+		_apply_confirm()
+		return
 	var row := _confirm_row
 	var index := _confirm_index
 	var amount := _confirm_amount
-	_reset_confirm()
+	_confirm_refusal_code = ""
 	repay_requested.emit(index, amount)
+	if _last_refusal != "":
+		_confirm_refusal_code = _last_refusal
+		_apply_confirm()
+		return
+	_reset_confirm()
 	if _row_confirmable(row):
 		_focus_row(row)
 	elif _loans.size() > 0:
@@ -898,6 +1374,32 @@ func _make_confirm_button(node_name: String) -> Button:
 	return button
 
 
+func _make_step_button(node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.focus_mode = Control.FOCUS_ALL
+	button.custom_minimum_size = Vector2(30.0, 30.0)
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	return button
+
+
+func _make_input_box() -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = FOCUS_FILL
+	box.border_color = Color(0.3, 0.36, 0.44, 0.7)
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(4)
+	box.set_content_margin_all(5)
+	return box
+
+
+func _make_input_focus_ring() -> StyleBoxFlat:
+	var ring := _make_focus_ring()
+	ring.set_content_margin_all(5)
+	return ring
+
+
 func _wire_focus_ring() -> void:
 	for index in MAX_ROWS:
 		var button: Button = _row_widgets[index]["button"]
@@ -908,6 +1410,25 @@ func _wire_focus_ring() -> void:
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
 		_cancel_button.focus_neighbor_left = _confirm_button.get_path()
 		_cancel_button.focus_neighbor_right = _confirm_button.get_path()
+	if _amount_edit != null and _amount_dec_button != null and _amount_inc_button != null:
+		var cancel_path := _cancel_button.get_path() if _cancel_button != null else NodePath("")
+		_amount_dec_button.focus_neighbor_left = _amount_dec_button.get_path()
+		_amount_dec_button.focus_neighbor_right = _amount_edit.get_path()
+		_amount_dec_button.focus_neighbor_top = cancel_path
+		_amount_dec_button.focus_neighbor_bottom = cancel_path
+		_amount_edit.focus_neighbor_left = _amount_dec_button.get_path()
+		_amount_edit.focus_neighbor_right = _amount_inc_button.get_path()
+		_amount_edit.focus_neighbor_top = cancel_path
+		_amount_edit.focus_neighbor_bottom = cancel_path
+		_amount_inc_button.focus_neighbor_left = _amount_edit.get_path()
+		_amount_inc_button.focus_neighbor_right = _amount_inc_button.get_path()
+		_amount_inc_button.focus_neighbor_top = cancel_path
+		_amount_inc_button.focus_neighbor_bottom = cancel_path
+		if _confirm_button != null and _cancel_button != null:
+			_confirm_button.focus_neighbor_top = _amount_edit.get_path()
+			_confirm_button.focus_neighbor_bottom = _amount_edit.get_path()
+			_cancel_button.focus_neighbor_top = _amount_edit.get_path()
+			_cancel_button.focus_neighbor_bottom = _amount_edit.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:

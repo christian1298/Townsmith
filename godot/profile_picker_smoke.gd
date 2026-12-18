@@ -35,6 +35,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const CHOSEN_PROFILE := "work_2"
 
 var _checks := 0
+var _delete_checks := 0
 var _failures: PackedStringArray = []
 var _phase := "full"
 var _menu
@@ -42,6 +43,10 @@ var _flags := {
 	"show": false, "cycle": false, "create": false, "sanitize": false,
 	"persist": false, "override": false, "isolated": false, "pad": false,
 	"i18n": false,
+}
+var _delete_flags := {
+	"confirm": false, "refuse": false, "remove": false,
+	"refresh": false, "pad": false, "i18n": false,
 }
 
 
@@ -56,8 +61,33 @@ func _initialize() -> void:
 				"PROFILE_PICKER status=ok checks=%d show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1"
 				% _checks
 			)
+			if _delete_checks > 0:
+				if (
+					_delete_flags["confirm"] and _delete_flags["refuse"]
+					and _delete_flags["remove"] and _delete_flags["refresh"]
+					and _delete_flags["pad"] and _delete_flags["i18n"]
+				):
+					print(
+						"PROFILE_DELETE status=ok checks=%d confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1"
+						% _delete_checks
+					)
+				else:
+					print(
+						"PROFILE_DELETE status=error checks=%d confirm=%d refuse=%d remove=%d refresh=%d pad=%d i18n=%d"
+						% [
+							_delete_checks,
+							int(_delete_flags["confirm"]),
+							int(_delete_flags["refuse"]),
+							int(_delete_flags["remove"]),
+							int(_delete_flags["refresh"]),
+							int(_delete_flags["pad"]),
+							int(_delete_flags["i18n"]),
+						]
+					)
 		else:
 			print("PROFILE_PICKER status=error checks=%d" % _checks)
+			if _delete_checks > 0:
+				print("PROFILE_DELETE status=error checks=%d" % _delete_checks)
 	elif _phase == "restart":
 		if ok:
 			print("PROFILE_PICKER_RESTART status=ok active=%s" % _argument("--expect", ""))
@@ -77,6 +107,15 @@ func _initialize() -> void:
 
 func _check(condition: bool, label: String) -> bool:
 	_checks += 1
+	if not condition:
+		_failures.append(label)
+	return condition
+
+
+## Delete-helper and delete-UI checks use their own counter so the pinned
+## PROFILE_PICKER checks=22 contract stays unchanged.
+func _dcheck(condition: bool, label: String) -> bool:
+	_delete_checks += 1
 	if not condition:
 		_failures.append(label)
 	return condition
@@ -402,6 +441,9 @@ func _run_full() -> void:
 		and _menu._profile_cycle.has_focus()
 	)
 	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	pad_ok2 = pad_ok2 and _menu._profile_delete_cycle.has_focus() \
+		and _menu._ring_target == _menu._profile_delete_cycle
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
 	pad_ok2 = pad_ok2 and _menu._profile_name.has_focus() \
 		and _menu._ring_target == _menu._profile_name
 	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
@@ -438,6 +480,465 @@ func _run_full() -> void:
 		and Profile.load_preference() == CHOSEN_PROFILE
 	)
 	check_isolated(isolated_ok)
+	await _run_profile_delete_checks()
+
+
+func _run_profile_delete_checks() -> void:
+	# Helper: only a valid inactive non-default named directory is removed.
+	# Refusals never touch global saves/slots/blueprints or the preference.
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path("user://profiles/gamma/nested")
+	)
+	_write_text("user://profiles/gamma/settings.cfg", "[settings]\nversion = 1\n")
+	_write_text("user://profiles/gamma/nested/deep.cfg", "deep")
+	_write_text("user://profiles/gamma/keep.txt", "profile-only")
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path("user://profiles/default")
+	)
+	_write_text("user://profiles/default/sentinel.cfg", "default-kept")
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path("user://delete_sentinel")
+	)
+	_write_text("user://delete_sentinel/keep.txt", "outside-kept")
+	_write_text("user://profiles/file_entry", "not-a-dir")
+
+	var refuse_ok := true
+	var global_before := _snapshot_global_state()
+	var pref_before := FileAccess.get_file_as_string("user://profile.cfg")
+	var active_now := Profile.active_profile()
+	if not _dcheck(active_now == CHOSEN_PROFILE, "delete.fixture_active"):
+		refuse_ok = false
+	var invalid_cases: Array = [
+		null, 7, "", "bad space", "../evil", "../delete_sentinel",
+		"a/b", "abcdefghijklmnopqrstuvwxyz0123456",
+	]
+	for index in invalid_cases.size():
+		var result: Dictionary = Profile.delete_profile(invalid_cases[index])
+		if not _dcheck(
+			str(result.get("status", "")) == "refused"
+			and str(result.get("error", "")) == "invalid_id"
+			and not bool(result.get("ok", true)),
+			"delete.invalid_%d" % index
+		):
+			refuse_ok = false
+	for raw_default in ["default", " DEFAULT "]:
+		var default_result: Dictionary = Profile.delete_profile(raw_default)
+		if not _dcheck(
+			str(default_result.get("status", "")) == "refused"
+			and str(default_result.get("error", "")) == "default_profile"
+			and str(default_result.get("id", "")) == Profile.DEFAULT_PROFILE
+			and not bool(default_result.get("ok", true)),
+			"delete.default_refused"
+		):
+			refuse_ok = false
+	for raw_active in ["work_2", " Work_2 "]:
+		var active_result: Dictionary = Profile.delete_profile(raw_active)
+		if not _dcheck(
+			str(active_result.get("status", "")) == "refused"
+			and str(active_result.get("error", "")) == "active_profile"
+			and str(active_result.get("id", "")) == CHOSEN_PROFILE
+			and not bool(active_result.get("ok", true)),
+			"delete.active_refused"
+		):
+			refuse_ok = false
+	if not _dcheck(
+		FileAccess.file_exists("user://profiles/default/sentinel.cfg")
+		and FileAccess.get_file_as_string("user://profiles/default/sentinel.cfg")
+			== "default-kept"
+		and DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/gamma")
+		)
+		and FileAccess.file_exists("user://delete_sentinel/keep.txt")
+		and FileAccess.get_file_as_string("user://delete_sentinel/keep.txt")
+			== "outside-kept"
+		and not DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/work_2")
+		)
+		and Profile.list_profiles() == PackedStringArray(
+			["default", "alpha", "beta", "gamma"]
+		)
+		and _snapshot_global_state() == global_before
+		and FileAccess.get_file_as_string("user://profile.cfg") == pref_before,
+		"delete.refused_untouched"
+	):
+		refuse_ok = false
+	var missing_one: Dictionary = Profile.delete_profile("ghost")
+	var missing_two: Dictionary = Profile.delete_profile("ghost")
+	if not _dcheck(
+		str(missing_one.get("status", "")) == "missing"
+		and str(missing_one.get("error", "")) == ""
+		and bool(missing_one.get("ok", false))
+		and str(missing_two.get("status", "")) == "missing"
+		and str(missing_two.get("error", "")) == ""
+		and str(missing_two.get("id", "")) == "ghost",
+		"delete.missing_idempotent"
+	):
+		refuse_ok = false
+	var file_result: Dictionary = Profile.delete_profile("file_entry")
+	if not _dcheck(
+		str(file_result.get("status", "")) == "error"
+		and str(file_result.get("error", "")) == "not_directory"
+		and FileAccess.file_exists("user://profiles/file_entry"),
+		"delete.not_directory"
+	):
+		refuse_ok = false
+	_delete_flags["refuse"] = refuse_ok
+
+	# Recursive removal of one inactive named profile, with global fixtures
+	# and preference byte-identical and discovery refreshed.
+	var remove_ok := true
+	var remove_result: Dictionary = Profile.delete_profile(" Gamma ")
+	if not _dcheck(
+		str(remove_result.get("status", "")) == "removed"
+		and str(remove_result.get("error", "")) == ""
+		and str(remove_result.get("id", "")) == "gamma"
+		and bool(remove_result.get("ok", false)),
+		"delete.gamma_result"
+	):
+		remove_ok = false
+	if not _dcheck(
+		not DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/gamma")
+		)
+		and not FileAccess.file_exists("user://profiles/gamma/settings.cfg")
+		and not FileAccess.file_exists("user://profiles/gamma/nested/deep.cfg")
+		and Profile.list_profiles() == PackedStringArray(
+			["default", "alpha", "beta"]
+		)
+		and Profile.list_profiles(CHOSEN_PROFILE) == PackedStringArray(
+			["default", "alpha", "beta", CHOSEN_PROFILE]
+		),
+		"delete.gamma_removed_refresh"
+	):
+		remove_ok = false
+	if not _dcheck(
+		_snapshot_global_state() == global_before
+		and FileAccess.get_file_as_string("user://profile.cfg") == pref_before
+		and FileAccess.file_exists("user://profiles/default/sentinel.cfg")
+		and FileAccess.file_exists("user://delete_sentinel/keep.txt"),
+		"delete.globals_pref_untouched"
+	):
+		remove_ok = false
+	var gamma_again: Dictionary = Profile.delete_profile("gamma")
+	if not _dcheck(
+		str(gamma_again.get("status", "")) == "missing"
+		and str(gamma_again.get("error", "")) == ""
+		and bool(gamma_again.get("ok", false)),
+		"delete.gamma_missing_idempotent"
+	):
+		remove_ok = false
+	_delete_flags["remove"] = remove_ok
+
+	# UI: active/default refusal, switching active first allows deletion,
+	# Cancel-default confirmation with focus restoration, recursive delete,
+	# list refresh, and preference safety.
+	await process_frame
+	_menu._open_profile_picker()
+	await process_frame
+	var pad_flag := true
+	var confirm_flag := true
+	var refresh_flag := true
+	if not _dcheck(
+		_menu._profile_overlay.visible
+		and _menu._profile_delete_target == CHOSEN_PROFILE
+		and _menu._profile_delete.disabled
+		and _menu._profile_delete.focus_mode == Control.FOCUS_NONE
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.active")
+		and _menu._profile_delete_label.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_target", {"name": CHOSEN_PROFILE}),
+		"delete.ui_active_disabled"
+	):
+		pad_flag = false
+		confirm_flag = false
+	if not _dcheck(
+		_menu._begin_profile_delete() == false
+		and not _menu._profile_confirm_overlay.visible
+		and _menu._profile_status.text
+			== _menu._i18n.t("base.ui.menu.profile.error.delete.active"),
+		"delete.ui_active_refused"
+	):
+		confirm_flag = false
+	if not _dcheck(
+		_menu._cycle_profile_delete_target()
+		and _menu._profile_delete_target == Profile.DEFAULT_PROFILE
+		and _menu._profile_delete.disabled
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.default")
+		and _menu._begin_profile_delete() == false
+		and _menu._profile_status.text
+			== _menu._i18n.t("base.ui.menu.profile.error.delete.default"),
+		"delete.ui_default_disabled_refused"
+	):
+		confirm_flag = false
+	if not _dcheck(
+		_menu._cycle_profile_delete_target()
+		and _menu._profile_delete_target == "alpha"
+		and not _menu._profile_delete.disabled
+		and _menu._profile_delete.focus_mode == Control.FOCUS_ALL
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.ready"),
+		"delete.ui_alpha_ready"
+	):
+		confirm_flag = false
+
+	# Switching active to alpha blocks deletion of alpha; switching back to
+	# work_2 makes alpha inactive and deletable again.
+	_menu._apply_profile_selection("alpha", "base.ui.menu.profile.selected")
+	await process_frame
+	if not _dcheck(
+		Profile.load_preference() == "alpha"
+		and _menu._profile_active_id == "alpha"
+		and _menu._profile_delete_target == "alpha"
+		and _menu._profile_delete.disabled
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.active")
+		and _menu._begin_profile_delete() == false
+		and _menu._profile_status.text
+			== _menu._i18n.t("base.ui.menu.profile.error.delete.active"),
+		"delete.ui_switched_active_refused"
+	):
+		confirm_flag = false
+	_menu._apply_profile_selection(CHOSEN_PROFILE, "base.ui.menu.profile.selected")
+	await process_frame
+	if not _dcheck(
+		Profile.load_preference() == CHOSEN_PROFILE
+		and _menu._profile_active_id == CHOSEN_PROFILE
+		and _menu._profile_delete_target == "alpha"
+		and not _menu._profile_delete.disabled
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.ready"),
+		"delete.ui_switched_back_ready"
+	):
+		confirm_flag = false
+
+	# i18n: new delete labels/modal copy differ EN/DE, no raw keys, bounded
+	# pseudo-expanded a11y names/descriptions.
+	var delete_i18n_ok := true
+	_menu._apply_locale("en")
+	var en_a11y: Dictionary = _menu.accessibility_snapshot()
+	var en_delete_label: String = _menu._profile_delete_label.text
+	var en_delete_cycle: String = _menu._profile_delete_cycle.text
+	var en_delete_button: String = _menu._profile_delete.text
+	var en_delete_note: String = _menu._profile_delete_note.text
+	var en_confirm_cancel: String = _menu._profile_confirm_cancel.text
+	var en_confirm_body: String = _menu._profile_confirm_body.text
+	_menu._apply_locale("de")
+	var de_a11y: Dictionary = _menu.accessibility_snapshot()
+	if not _dcheck(
+		_menu._profile_delete_label.text != en_delete_label
+		and _menu._profile_delete_cycle.text != en_delete_cycle
+		and _menu._profile_delete.text != en_delete_button
+		and _menu._profile_delete_note.text != en_delete_note
+		and _menu._profile_confirm_cancel.text != en_confirm_cancel
+		and _menu._profile_confirm_body.text != en_confirm_body
+		and str(de_a11y["profile"]["delete_cycle"]["name"])
+			!= str(en_a11y["profile"]["delete_cycle"]["name"])
+		and _menu._a11y_no_leak(en_a11y)
+		and _menu._a11y_no_leak(de_a11y)
+		and _menu._a11y_descriptions_bounded(en_a11y)
+		and _menu._a11y_descriptions_bounded(de_a11y),
+		"delete.i18n_bounded"
+	):
+		delete_i18n_ok = false
+	_menu._apply_locale("en")
+	_delete_flags["i18n"] = delete_i18n_ok
+
+	# Pad focus order reaches delete target then delete; Cancel is focused by
+	# default, B/Esc and Cancel restore focus to Delete without deleting.
+	_menu._focus_profile_default()
+	var pref_before_delete := FileAccess.get_file_as_string("user://profile.cfg")
+	var globals_before_delete := _snapshot_global_state()
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	if not _dcheck(
+		_menu._profile_delete_cycle.has_focus()
+		and _menu._ring_target == _menu._profile_delete_cycle,
+		"delete.pad_cycle_focus"
+	):
+		pad_flag = false
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	if not _dcheck(
+		_menu._profile_delete.has_focus()
+		and _menu._ring_target == _menu._profile_delete,
+		"delete.pad_delete_focus"
+	):
+		pad_flag = false
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	if not _dcheck(
+		_menu._profile_confirm_overlay.visible
+		and _menu._profile_confirm_pending == "alpha"
+		and _menu._profile_confirm_cancel.has_focus()
+		and _menu._ring_target == _menu._profile_confirm_cancel
+		and _menu._profile_confirm_cancel.disabled == false
+		and _menu._profile_confirm_delete.disabled == false
+		and _menu._profile_cycle.focus_mode == Control.FOCUS_NONE
+		and _menu._profile_delete.focus_mode == Control.FOCUS_NONE
+		and _menu._profile_confirm_body.text.contains("alpha"),
+		"delete.confirm_open_cancel_focus"
+	):
+		pad_flag = false
+		confirm_flag = false
+	await _tap_pad(JOY_BUTTON_B)
+	await process_frame
+	if not _dcheck(
+		not _menu._profile_confirm_overlay.visible
+		and _menu._profile_overlay.visible
+		and _menu._profile_confirm_pending.is_empty()
+		and DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/alpha")
+		)
+		and _menu._profile_delete.has_focus()
+		and _menu._ring_target == _menu._profile_delete
+		and FileAccess.get_file_as_string("user://profile.cfg")
+			== pref_before_delete,
+		"delete.pad_b_cancel"
+	):
+		pad_flag = false
+		confirm_flag = false
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	await _tap_pad(JOY_BUTTON_DPAD_RIGHT)
+	if not _dcheck(
+		_menu._profile_confirm_delete.has_focus()
+		and _menu._ring_target == _menu._profile_confirm_delete,
+		"delete.pad_confirm_focus"
+	):
+		pad_flag = false
+	await _tap_pad(JOY_BUTTON_DPAD_LEFT)
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	if not _dcheck(
+		not _menu._profile_confirm_overlay.visible
+		and _menu._profile_overlay.visible
+		and DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/alpha")
+		)
+		and _menu._profile_delete.has_focus()
+		and _menu._ring_target == _menu._profile_delete
+		and _menu._profile_names.has("alpha"),
+		"delete.pad_cancel_button"
+	):
+		pad_flag = false
+		confirm_flag = false
+
+	# Confirm deletes only alpha recursively, refreshes the list, leaves the
+	# preference and global fixtures untouched, and never selects it.
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	await _tap_pad(JOY_BUTTON_DPAD_RIGHT)
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	if not _dcheck(
+		not _menu._profile_confirm_overlay.visible
+		and not DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://profiles/alpha")
+		)
+		and not FileAccess.file_exists("user://profiles/alpha/settings.cfg")
+		and _menu._profile_active_id == CHOSEN_PROFILE
+		and Profile.active_profile() == CHOSEN_PROFILE
+		and Profile.load_preference() == CHOSEN_PROFILE
+		and FileAccess.get_file_as_string("user://profile.cfg")
+			== pref_before_delete
+		and FileAccess.file_exists("user://profile.cfg")
+		and not FileAccess.file_exists("user://profile.cfg.tmp")
+		and _menu._settings_path == "user://profiles/work_2/settings.cfg"
+		and _menu._profile_button.text == "Profile: work_2"
+		and _menu._profile_active_label.text.contains(CHOSEN_PROFILE)
+		and _menu._profile_delete_target == Profile.DEFAULT_PROFILE
+		and _menu._profile_delete.disabled
+		and _menu._profile_delete_note.text
+			== _menu._i18n.t("base.ui.menu.profile.delete_note.default")
+		and _menu._profile_status.text
+			== _menu._i18n.t("base.ui.menu.profile.deleted", {"name": "alpha"}),
+		"delete.confirm_removes_keeps_active"
+	):
+		confirm_flag = false
+		refresh_flag = false
+	if not _dcheck(
+		_menu._profile_names == PackedStringArray(
+			["default", "beta", CHOSEN_PROFILE]
+		)
+		and Profile.list_profiles(CHOSEN_PROFILE) == PackedStringArray(
+			["default", "beta", CHOSEN_PROFILE]
+		)
+		and not _menu._profile_list_label.text.contains("alpha")
+		and _menu._profile_list_label.text.contains("beta")
+		and _menu._profile_list_label.text.contains(CHOSEN_PROFILE)
+		and _menu._profile_delete_cycle.has_focus()
+		and _menu._ring_target == _menu._profile_delete_cycle
+		and _snapshot_global_state() == globals_before_delete,
+		"delete.refresh_focus_globals"
+	):
+		refresh_flag = false
+		pad_flag = false
+
+	# Closing and reopening the picker shows the refreshed list and keeps the
+	# active profile valid; locked overrides disable/refuse deletion.
+	await _tap_pad(JOY_BUTTON_B)
+	await process_frame
+	var closed_ok: bool = (
+		not _menu._profile_overlay.visible
+		and _menu._profile_button.has_focus()
+	)
+	await _tap_pad(JOY_BUTTON_A)
+	await process_frame
+	closed_ok = closed_ok and (
+		_menu._profile_overlay.visible
+		and _menu._profile_active_id == CHOSEN_PROFILE
+		and _menu._profile_delete_target == CHOSEN_PROFILE
+		and _menu._profile_delete.disabled
+		and not _menu._profile_list_label.text.contains("alpha")
+	)
+	if not _dcheck(closed_ok, "delete.reopen_refreshed"):
+		refresh_flag = false
+		pad_flag = false
+	_menu._profile_locked = true
+	_menu._profile_locked_source = "--profile"
+	_menu._refresh_profile_overlay()
+	var locked_delete_ok: bool = (
+		_menu._profile_delete.disabled
+		and _menu._profile_delete_cycle.disabled
+		and _menu._profile_delete.focus_mode == Control.FOCUS_NONE
+		and _menu._profile_delete_cycle.focus_mode == Control.FOCUS_NONE
+		and _menu._cycle_profile_delete_target() == false
+		and _menu._begin_profile_delete() == false
+		and _menu._profile_status.text
+			== _menu._i18n.t("base.ui.menu.profile.error.locked", {"source": "--profile"})
+	)
+	_menu._profile_locked = false
+	_menu._profile_locked_source = ""
+	_menu._refresh_profile_overlay()
+	_menu._set_profile_status("")
+	if not _dcheck(locked_delete_ok, "delete.locked_refused"):
+		confirm_flag = false
+
+	# 150% UI scale keeps the new controls inside the scrollable profile panel.
+	var window: Window = _menu.get_window()
+	var original_size: Vector2i = window.size
+	window.size = Vector2i(1280, 720)
+	MenuSettings.apply_ui_scale(1.5)
+	await process_frame
+	await process_frame
+	var viewport: Vector2 = _menu.get_viewport_rect().size
+	var panel: Control = _menu._profile_overlay.find_child("ProfilePanel", true, false)
+	var scroll: Control = _menu._profile_overlay.find_child("ProfileScroll", true, false)
+	var layout_ok: bool = (
+		panel != null
+		and scroll != null
+		and panel.get_combined_minimum_size().x <= viewport.x + 0.5
+		and scroll.get_global_rect().end.x <= viewport.x + 0.5
+		and scroll.get_global_rect().end.y <= viewport.y + 0.5
+	)
+	if not _dcheck(layout_ok, "delete.layout_150"):
+		pad_flag = false
+	MenuSettings.apply_ui_scale(1.0)
+	window.size = original_size
+	await process_frame
+	_menu._close_profile_picker()
+	_delete_flags["confirm"] = confirm_flag
+	_delete_flags["pad"] = pad_flag
+	_delete_flags["refresh"] = refresh_flag
 
 
 func _run_restart() -> void:
@@ -613,6 +1114,17 @@ func _snapshot_state() -> Dictionary:
 		"user://editor_prefs.cfg",
 		"user://onboarding.cfg",
 		"user://profiles",
+		"user://world_placement",
+		"user://blueprints",
+	]:
+		_collect_snapshot(root_path, result)
+	return result
+
+
+func _snapshot_global_state() -> Dictionary:
+	var result := {}
+	for root_path in [
+		"user://settings.cfg",
 		"user://world_placement",
 		"user://blueprints",
 	]:

@@ -17,7 +17,7 @@
 //! townsmith-content list  <dir> [--json]
 //! townsmith-content resolve <dir> [--json]
 //! townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
-//! townsmith-content save inspect <path> [--json]
+//! townsmith-content save inspect <path> [--content-dir DIR] [--json]
 //! townsmith-content save migrate <in> <out> [--json]
 //! ```
 
@@ -31,13 +31,13 @@ use core_city::content_validate::{validate_content_tree, ContentTreeError};
 use core_city::runtime_content::DefinitionCounts;
 
 use crate::save::{
-    inspect_path, migrate_paths, DiffEntry, MigrationReport, SaveCliError, SaveInspection,
-    StoreInspection,
+    check_content_dir, inspect_path, migrate_paths, ContentCheck, DiffEntry, MigrationReport,
+    SaveCliError, SaveInspection, StoreInspection,
 };
 
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
        townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
-       townsmith-content save inspect <path> [--json]
+       townsmith-content save inspect <path> [--content-dir DIR] [--json]
        townsmith-content save migrate <in> <out> [--json]";
 
 /// Changed-path lines printed before the remainder is summarized.
@@ -409,19 +409,95 @@ fn run_save(args: &[String]) -> Result<(), u8> {
     }
 }
 
+struct InspectArgs {
+    path: PathBuf,
+    content_dir: Option<PathBuf>,
+    json: bool,
+}
+
+fn parse_save_inspect_args(args: &[String]) -> Result<InspectArgs, String> {
+    let mut paths = Vec::new();
+    let mut content_dir: Option<PathBuf> = None;
+    let mut json = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--content-dir" => {
+                let value = inspect_option_value(&mut iter, "--content-dir")?;
+                if content_dir.is_some() {
+                    return Err("--content-dir specified more than once".to_string());
+                }
+                content_dir = Some(value);
+            }
+            other if other.starts_with("--content-dir=") => {
+                if content_dir.is_some() {
+                    return Err("--content-dir specified more than once".to_string());
+                }
+                content_dir = Some(PathBuf::from(inspect_non_empty(
+                    &other["--content-dir=".len()..],
+                    "--content-dir",
+                )?));
+            }
+            other if other.starts_with('-') && other.len() > 1 => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => paths.push(PathBuf::from(other)),
+        }
+    }
+    if paths.len() != 1 {
+        return Err(format!("expected 1 path argument(s), got {}", paths.len()));
+    }
+    Ok(InspectArgs {
+        path: paths.remove(0),
+        content_dir,
+        json,
+    })
+}
+
+fn inspect_option_value(
+    iter: &mut std::slice::Iter<'_, String>,
+    option: &str,
+) -> Result<PathBuf, String> {
+    let Some(value) = iter.next() else {
+        return Err(format!("{option} needs a directory"));
+    };
+    if value.starts_with("--") {
+        return Err(format!("{option} needs a directory"));
+    }
+    Ok(PathBuf::from(inspect_non_empty(value, option)?))
+}
+
+fn inspect_non_empty<'a>(value: &'a str, option: &str) -> Result<&'a str, String> {
+    if value.is_empty() {
+        return Err(format!("{option} needs a directory"));
+    }
+    Ok(value)
+}
+
 fn run_save_inspect(args: &[String]) -> Result<(), u8> {
-    let (paths, json) = match parse_positionals(args, 1) {
+    let parsed = match parse_save_inspect_args(args) {
         Ok(parsed) => parsed,
         Err(message) => return usage(&message),
     };
-    let inspection = match inspect_path(&paths[0]) {
+    let inspection = match inspect_path(&parsed.path) {
         Ok(inspection) => inspection,
-        Err(error) => return fail_save("SAVE_INSPECT", &error, json),
+        Err(error) => return fail_save("SAVE_INSPECT", &error, parsed.json),
     };
-    if json {
-        println!("{}", inspection_json(&inspection));
+    let content_check = parsed
+        .content_dir
+        .as_deref()
+        .map(|dir| check_content_dir(&inspection, dir));
+    if parsed.json {
+        println!("{}", inspection_json(&inspection, content_check.as_ref()));
     } else {
         print_inspection(&inspection);
+        if let Some(check) = &content_check {
+            print_content_check(check);
+        }
+    }
+    if content_check.as_ref().is_some_and(|check| !check.is_ok()) {
+        return Err(1);
     }
     Ok(())
 }
@@ -543,8 +619,11 @@ fn store_json(store: &StoreInspection) -> serde_json::Value {
     })
 }
 
-fn inspection_json(inspection: &SaveInspection) -> serde_json::Value {
-    serde_json::json!({
+fn inspection_json(
+    inspection: &SaveInspection,
+    content_check: Option<&ContentCheck>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
         "status": "ok",
         "file": inspection.path.as_ref().map(|path| path.display().to_string()),
         "bytes": inspection.bytes,
@@ -567,7 +646,55 @@ fn inspection_json(inspection: &SaveInspection) -> serde_json::Value {
             "code": blocked.code,
             "message": blocked.message,
         })),
+    });
+    if let Some(check) = content_check {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("content_check".to_string(), content_check_json(check));
+        }
+    }
+    value
+}
+
+fn content_identity_json(
+    identity: Option<&townsmith_server::save::ContentIdentity>,
+) -> serde_json::Value {
+    identity.map_or(serde_json::Value::Null, |identity| {
+        serde_json::json!({
+            "pack_id": identity.pack_id,
+            "pack_version": identity.pack_version,
+            "documents_checksum": identity.documents_checksum,
+        })
     })
+}
+
+fn content_check_json(check: &ContentCheck) -> serde_json::Value {
+    serde_json::json!({
+        "status": check.status.as_str(),
+        "reason": check.reason,
+        "code": check.code,
+        "content_dir": check.content_dir.display().to_string(),
+        "saved": content_identity_json(check.saved.as_ref()),
+        "resolved": content_identity_json(check.resolved.as_ref()),
+        "detail": check.detail,
+    })
+}
+
+fn print_content_check(check: &ContentCheck) {
+    let text = |value: Option<&str>| value.unwrap_or("-").to_string();
+    println!(
+        "SAVE_CONTENT status={} reason={} code={} dir={} saved_pack_id={} saved_version={} saved_checksum={} resolved_pack_id={} resolved_version={} resolved_checksum={} detail={}",
+        check.status.as_str(),
+        check.reason,
+        text(check.code),
+        check.content_dir.display(),
+        text(check.saved.as_ref().map(|identity| identity.pack_id.as_str())),
+        text(check.saved.as_ref().map(|identity| identity.pack_version.as_str())),
+        text(check.saved.as_ref().map(|identity| identity.documents_checksum.as_str())),
+        text(check.resolved.as_ref().map(|identity| identity.pack_id.as_str())),
+        text(check.resolved.as_ref().map(|identity| identity.pack_version.as_str())),
+        text(check.resolved.as_ref().map(|identity| identity.documents_checksum.as_str())),
+        text(check.detail.as_deref()),
+    );
 }
 
 fn count_kind(changes: &[DiffEntry], kind: save::DiffKind) -> usize {
