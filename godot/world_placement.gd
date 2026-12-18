@@ -1471,7 +1471,6 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
-<<<<<<< HEAD
 	MenuSettings.ensure_audio_loaded()
 	if get_node_or_null("SoundCues") == null:
 		sound_cues = SoundCues.new()
@@ -1479,10 +1478,8 @@ func _ready() -> void:
 		add_child(sound_cues)
 	else:
 		sound_cues = get_node("SoundCues")
-=======
 	if not i18n.locale_changed.is_connected(_on_locale_changed):
 		i18n.locale_changed.connect(_on_locale_changed)
->>>>>>> origin/feat/w88-rtl-world-hud
 	toast_center.configure(i18n)
 	toast_a11y.configure(
 		MenuSettings.ensure_toast_announcements_loaded(),
@@ -3843,22 +3840,13 @@ func _setup_ui() -> void:
 	perf_hud.name = "PerfHud"
 	add_child(perf_hud)
 	perf_hud.configure(self)
-<<<<<<< HEAD
-	_setup_events_panel(layer)
-	_setup_achievements(layer)
-	_setup_land_value_panel(layer)
-	_setup_build_catalog(layer)
-	_setup_locate_building(layer)
-	_setup_research_ui(layer)
-	_setup_district_policy_panel(layer)
-=======
 	_setup_events_panel(hud_root)
 	_setup_achievements(hud_root)
 	_setup_land_value_panel(hud_root)
 	_setup_build_catalog(hud_root)
+	_setup_locate_building(hud_root)
 	_setup_research_ui(hud_root)
 	_setup_district_policy_panel(hud_root)
->>>>>>> origin/feat/w88-rtl-world-hud
 	_setup_radius_preview()
 	# Polite live-region proxy for the F7 heatmap legend; created before photo
 	# mode captures `_photo_hud_items()` so photo mode hides and restores it.
