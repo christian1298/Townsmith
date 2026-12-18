@@ -34,6 +34,7 @@ use townsmith_server::listen::{
     run_listen_with_heartbeat, run_rollback_smoke, run_save_load_smoke, ListenConfig,
 };
 use townsmith_server::load_smoke;
+use townsmith_server::move_smoke::run_move_smoke;
 use townsmith_server::placement::{
     run_dep_activation_smoke, run_placement_smoke, write_placement_fixture,
 };
@@ -1444,7 +1445,7 @@ fn print_usage() {
             "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --bans-smoke | --live-pricing-smoke |\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --bans-smoke | --live-pricing-smoke |\n",
             "                 --dep-activation-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
@@ -1896,6 +1897,28 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_PLACEMENT status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--move-smoke") {
+        match run_move_smoke() {
+            Ok(report) => println!(
+                "SERVER_MOVE status=ok placed={} moved={} overlap={} policy={} funds={} unauthorized={} save={} reload={} checksum={}",
+                u8::from(report.placed),
+                u8::from(report.moved),
+                u8::from(report.overlap),
+                u8::from(report.policy),
+                u8::from(report.funds),
+                u8::from(report.unauthorized),
+                u8::from(report.save),
+                u8::from(report.reload),
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("SERVER_MOVE status=error error={error}");
                 std::process::exit(1);
             }
         }

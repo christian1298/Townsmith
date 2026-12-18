@@ -226,6 +226,12 @@ pub mod codes {
     /// A placement or construction failure not covered by a narrower code.
     pub const PLACEMENT_REJECTED: &str = "PLACEMENT_REJECTED";
 
+    // Authoritative building move (additive, docs/101 B-134).
+    /// The transport-only reference session has no authoritative placement store.
+    pub const MOVE_UNAVAILABLE: &str = "MOVE_UNAVAILABLE";
+    /// No authoritative placement record has the requested id.
+    pub const MOVE_UNKNOWN_PLACEMENT: &str = "MOVE_UNKNOWN_PLACEMENT";
+
     // Time votes. The state-machine codes live in `vote::codes`; this one is
     // specific to the transport-only session, which has no vote state.
     pub const VOTE_UNAVAILABLE: &str = "vote.unavailable";
@@ -481,6 +487,24 @@ pub enum ClientCommand {
         /// Footprint centre Z in world metres.
         z: f64,
         /// Rotation around Y in degrees; must be a multiple of 90.
+        rotation: i32,
+    },
+    /// Additive authoritative move of one existing placement (docs/101 B-134).
+    ///
+    /// Relocates one existing placement in place. The wire carries only the
+    /// placement id from `place_blueprint`, the new rotated footprint centre in
+    /// metres, and a rotation in degrees. Only the geometry fields move: the
+    /// id, blueprint, name, material cost, condition/repair stamp, occupancy,
+    /// and construction site are untouched, and the move is free. Requires the
+    /// Mayor role.
+    MoveBuilding {
+        /// Placement id from `place_blueprint`.
+        placement_id: u64,
+        /// New footprint centre X in world metres.
+        x: f64,
+        /// New footprint centre Z in world metres.
+        z: f64,
+        /// New rotation around Y in degrees; must be a multiple of 90.
         rotation: i32,
     },
     /// Found a settlement owned by the calling player (D-033).
@@ -817,6 +841,7 @@ impl ClientCommand {
             ClientCommand::PlaceRoad { .. } => "place_road",
             ClientCommand::SetInterest { .. } => "set_interest",
             ClientCommand::PlaceBlueprint { .. } => "place_blueprint",
+            ClientCommand::MoveBuilding { .. } => "move_building",
             ClientCommand::FoundSettlement { .. } => "found_settlement",
             ClientCommand::SettlementList { .. } => "settlement_list",
             ClientCommand::PlayerList { .. } => "player_list",
@@ -1346,6 +1371,27 @@ pub enum ServerMessage {
         /// Copy of the stored placement without any server filesystem path.
         placement: PlacementView,
     },
+    /// Accepted authoritative building move (additive).
+    ///
+    /// Sent only when an existing placement was relocated. `charge` is always
+    /// `0.0`; `placement_checksum` and `world_checksum` are the post-move
+    /// stable hex values, and `placement` is the moved record.
+    MoveBuildingResult {
+        /// Authoritative tick after the accepted move.
+        tick: u64,
+        /// Id of the relocated placement.
+        placement_id: u64,
+        /// Canonical `blake3:<hex>` hash of the relocated placement.
+        blueprint_hash: String,
+        /// Stable checksum of the server placement store.
+        placement_checksum: String,
+        /// Stable checksum of the whole world.
+        world_checksum: String,
+        /// Always `0.0`: relocating a building is free.
+        charge: f64,
+        /// Copy of the moved placement without any server filesystem path.
+        placement: PlacementView,
+    },
     /// Accepted advisory blueprint lock or refresh (v0).
     ///
     /// `checksum` is a stable 16-hex FNV over the lock table's sorted
@@ -1780,6 +1826,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "place_road",
         "set_interest",
         "place_blueprint",
+        "move_building",
         "found_settlement",
         "settlement_list",
         "player_list",
@@ -2064,6 +2111,20 @@ pub fn validate_place_blueprint(
     rotation: i32,
 ) -> Result<(), Rejection> {
     normalize_blueprint_hash(blueprint_hash)?;
+    validate_placement_target(x, z, rotation)
+}
+
+/// Validate a `move_building` target before the executor touches a store.
+///
+/// The placement id is checked against the world's store (an unknown id is
+/// [`codes::MOVE_UNKNOWN_PLACEMENT`]); the target coordinates must be finite,
+/// fit in `f32`, and stay within [`MAX_WORLD_COORD`], and the rotation must be
+/// a multiple of 90 degrees. Store-independent, so it runs first.
+pub fn validate_move_building(x: f64, z: f64, rotation: i32) -> Result<(), Rejection> {
+    validate_placement_target(x, z, rotation)
+}
+
+fn validate_placement_target(x: f64, z: f64, rotation: i32) -> Result<(), Rejection> {
     for (axis, value) in [("x", x), ("z", z)] {
         if !value.is_finite() || !(value as f32).is_finite() {
             return Err(Rejection::new(
@@ -2306,6 +2367,10 @@ impl Session {
             ClientCommand::PlaceBlueprint { .. } => reject(
                 codes::PLACEMENT_UNAVAILABLE,
                 "blueprint placement requires the authoritative executor with a package library, not the transport-only session",
+            ),
+            ClientCommand::MoveBuilding { .. } => reject(
+                codes::MOVE_UNAVAILABLE,
+                "building moves require the authoritative executor with a placement store, not the transport-only session",
             ),
             ClientCommand::PlayerList { .. } => reject(
                 codes::PLAYER_UNAVAILABLE,
@@ -2897,6 +2962,108 @@ mod tests {
             codes::PLACEMENT_OUT_OF_RANGE
         );
         assert!(validate_place_blueprint(&valid, -1_000_000.0, 1_000_000.0, 0).is_ok());
+    }
+
+    #[test]
+    fn move_building_decodes_and_validates_its_payload() {
+        let payload =
+            r#"{"type":"move_building","placement_id":7,"x":16.5,"z":-4.0,"rotation":-90}"#;
+        let decoded = decode_client_command(payload.as_bytes()).expect("move_building decodes");
+        assert_eq!(
+            decoded,
+            ClientCommand::MoveBuilding {
+                placement_id: 7,
+                x: 16.5,
+                z: -4.0,
+                rotation: -90,
+            }
+        );
+        assert_eq!(decoded.tag(), "move_building");
+        assert_eq!(
+            crate::world::ClientRole::required_role_for(&decoded),
+            crate::world::ClientRole::Mayor
+        );
+        assert!(validate_move_building(16.5, -4.0, -90).is_ok());
+
+        let rejection = decode_client_command(
+            br#"{"type":"move_building","placement_id":"7","x":0,"z":0,"rotation":0}"#,
+        )
+        .expect_err("string id must not decode");
+        assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+        let rejection =
+            decode_client_command(br#"{"type":"move_building","placement_id":7,"x":0,"z":0}"#)
+                .expect_err("missing rotation must not decode");
+        assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+        let rejection = decode_client_command(
+            br#"{"type":"move_building","placement_id":-1,"x":0,"z":0,"rotation":0}"#,
+        )
+        .expect_err("negative id must not decode");
+        assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+    }
+
+    #[test]
+    fn move_building_rejects_bad_targets_like_placement() {
+        for rotation in [1, 45, 89, 91, -45, i32::MAX] {
+            assert_eq!(
+                validate_move_building(0.0, 0.0, rotation).unwrap_err().code,
+                codes::PLACEMENT_ROTATION_INVALID,
+                "rotation {rotation} must be rejected"
+            );
+        }
+        for rotation in [0, 90, 180, 270, -90, 360, -270] {
+            assert!(validate_move_building(0.0, 0.0, rotation).is_ok());
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            assert_eq!(
+                validate_move_building(value, 0.0, 0).unwrap_err().code,
+                codes::PLACEMENT_OUT_OF_RANGE
+            );
+            assert_eq!(
+                validate_move_building(0.0, value, 0).unwrap_err().code,
+                codes::PLACEMENT_OUT_OF_RANGE
+            );
+        }
+        assert_eq!(
+            validate_move_building(1_000_001.0, 0.0, 0)
+                .unwrap_err()
+                .code,
+            codes::PLACEMENT_OUT_OF_RANGE
+        );
+        assert!(validate_move_building(-1_000_000.0, 1_000_000.0, 0).is_ok());
+    }
+
+    #[test]
+    fn move_building_result_round_trips() {
+        let message = ServerMessage::MoveBuildingResult {
+            tick: 5,
+            placement_id: 1,
+            blueprint_hash: format!("{BLUEPRINT_HASH_PREFIX}{}", "ab".repeat(32)),
+            placement_checksum: "0123456789abcdef".to_string(),
+            world_checksum: "fedcba9876543210".to_string(),
+            charge: 0.0,
+            placement: PlacementView {
+                id: 1,
+                blueprint_id: "local:move".to_string(),
+                blueprint_hash: format!("{BLUEPRINT_HASH_PREFIX}{}", "ab".repeat(32)),
+                name: "Move House".to_string(),
+                center: [64.0, 40.0, 0.0],
+                rotation_deg: 90,
+                footprint_m: [3.2, 3.2],
+                bounds_m: [3.2, 3.2, 3.2],
+                foundation_m: 0.0,
+                material_cost: 1_000.0,
+                resident_capacity: 2,
+                job_slots: 1,
+                solid_voxels: 1,
+            },
+        };
+        let json = String::from_utf8(encode_json(&message).expect("encode")).expect("utf8");
+        assert!(json.contains("\"type\":\"move_building_result\""));
+        assert!(json.contains("\"charge\":0.0"));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            message
+        );
     }
 
     #[test]
@@ -3543,6 +3710,23 @@ mod tests {
             rotation: 0,
         });
         expect_reject(&messages, codes::PLACEMENT_UNAVAILABLE);
+        assert_eq!(session.tick(), tick);
+        assert_eq!(session.checksum(), checksum);
+    }
+
+    #[test]
+    fn transport_session_rejects_move_building_without_mutation() {
+        let mut session = Session::new(LOOPBACK_SEED);
+        session.handle(hello());
+        let tick = session.tick();
+        let checksum = session.checksum();
+        let messages = session.handle(ClientCommand::MoveBuilding {
+            placement_id: 1,
+            x: 0.0,
+            z: 0.0,
+            rotation: 0,
+        });
+        expect_reject(&messages, codes::MOVE_UNAVAILABLE);
         assert_eq!(session.tick(), tick);
         assert_eq!(session.checksum(), checksum);
     }

@@ -63,13 +63,13 @@ use crate::auth::AuthState;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
-    validate_place_blueprint, validate_road, validate_tax_rates, write_json_frame, AuditLogEntry,
-    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementEditOp,
-    PlacementEditView, PlacementView, PlayerView, Rejection, RoadView, ServerMessage,
-    SessionConfig, SettlementMemberView, SettlementView, TimeAction, CHAT_LOG_CAPACITY,
-    DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS,
-    MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION,
-    SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    validate_move_building, validate_place_blueprint, validate_road, validate_tax_rates,
+    write_json_frame, AuditLogEntry, BlueprintLockView, BuildingView, ChatEntry, ClientCommand,
+    FrameError, PlacementEditOp, PlacementEditView, PlacementView, PlayerView, Rejection, RoadView,
+    ServerMessage, SessionConfig, SettlementMemberView, SettlementView, TimeAction,
+    CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS,
+    MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP,
+    PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
@@ -397,6 +397,7 @@ impl ClientRole {
             "set_tax"
             | "place_road"
             | "place_blueprint"
+            | "move_building"
             | "edit_placement_voxels"
             | "blueprint_lock"
             | "blueprint_unlock"
@@ -2961,6 +2962,12 @@ impl ServerWorld {
                 z,
                 rotation,
             } => self.apply_place_blueprint(blueprint_hash, *x, *z, *rotation),
+            ClientCommand::MoveBuilding {
+                placement_id,
+                x,
+                z,
+                rotation,
+            } => self.apply_move_building(*placement_id, *x, *z, *rotation),
             ClientCommand::FoundSettlement {
                 name,
                 x,
@@ -3969,6 +3976,167 @@ impl ServerWorld {
             placement_checksum: format!("{placement_checksum:016x}"),
             world_checksum: self.checksum(),
             placement: placement_view(&placement),
+        })
+    }
+
+    /// Additive authoritative `move_building` (docs/101 B-134).
+    ///
+    /// Applies the same relocation rule as the single-player bridge
+    /// (`world_move_placement`): [`PlacementStore::relocate`] rewrites only
+    /// `center`, `rotation_deg`, `footprint_m`, and `foundation_m`. The id,
+    /// insertion order, blueprint fields, name, material cost, condition and
+    /// repair stamp, occupancy, and construction site stay untouched, and the
+    /// treasury is never charged (`charge = 0.0`). No package library is
+    /// needed because the request is rebuilt from the stored record.
+    ///
+    /// Validation order is fixed and every rejection mutates nothing:
+    ///
+    /// 1. payload target: finite/in-range coordinates and a rotation multiple
+    ///    of 90 degrees;
+    /// 2. the placement id exists;
+    /// 3. a live blueprint lock held by another player
+    ///    ([`crate::protocol::codes::BLUEPRINT_LOCKED`], Admin bypass);
+    /// 4. D-033 settlement `build` permission at the origin and destination;
+    /// 5. idempotency: moving to the placement's own current anchor/rotation
+    ///    returns the existing record without advancing the tick;
+    /// 6. district policy at the destination;
+    /// 7. core geometry: bounds, terrain, structure, and overlap with other
+    ///    placements (never itself).
+    fn apply_move_building(
+        &mut self,
+        placement_id: u64,
+        x: f64,
+        z: f64,
+        rotation: i32,
+    ) -> (Vec<ServerMessage>, &'static str) {
+        self.expire_blueprint_locks();
+        if let Err(rejection) = validate_move_building(x, z, rotation) {
+            return from_rejection(rejection);
+        }
+        let Ok(rotation_deg) = normalize_rotation(i64::from(rotation)) else {
+            return reject_with(
+                crate::protocol::codes::PLACEMENT_ROTATION_INVALID,
+                format!("placement rotation {rotation} is not a multiple of 90 degrees"),
+            );
+        };
+        let Some(placement) = self
+            .placements
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .placements
+                    .iter()
+                    .find(|placement| placement.id == placement_id)
+            })
+            .cloned()
+        else {
+            return reject_with(
+                crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                format!("placement {placement_id} does not exist"),
+            );
+        };
+        if self.role != ClientRole::Admin {
+            if let Some(lock) = self.blueprint_locks.get(&placement.blueprint_hash) {
+                if Some(lock.player_id) != self.player_id.map(PlayerId::get) {
+                    return reject_with(
+                        crate::protocol::codes::BLUEPRINT_LOCKED,
+                        format!(
+                            "blueprint {} is locked by player #{}",
+                            placement.blueprint_hash, lock.player_id
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some((code, message)) = self
+            .settlement_build_denial(
+                f64::from(placement.center[0]),
+                f64::from(placement.center[2]),
+            )
+            .or_else(|| self.settlement_build_denial(x, z))
+        {
+            return reject_with(code, message);
+        }
+        // An exact move to the current anchor/rotation is a no-op success,
+        // matching `place_blueprint`'s exact-placement idempotency: it consumes
+        // no tick and never re-charges or re-checks policy.
+        if placement.rotation_deg == rotation_deg
+            && centre_mm(placement.center[0]) == centre_mm(x as f32)
+            && centre_mm(placement.center[2]) == centre_mm(z as f32)
+        {
+            let placement_checksum = self.placements.as_ref().map_or(0, PlacementStore::checksum);
+            return accepted(ServerMessage::MoveBuildingResult {
+                tick: self.tick,
+                placement_id,
+                blueprint_hash: placement.blueprint_hash.clone(),
+                placement_checksum: format!("{placement_checksum:016x}"),
+                world_checksum: self.checksum(),
+                charge: 0.0,
+                placement: placement_view(&placement),
+            });
+        }
+        if let Some(policies) = self.policies.as_ref() {
+            if policies.seed == self.seed {
+                if let Some(policy) = policies.policy_at([x as f32, z as f32]) {
+                    if let Some(denial) = policy_placement_denial(policy, &placement.blueprint_id) {
+                        return reject_with(
+                            crate::protocol::codes::PLACEMENT_POLICY_DENIED,
+                            format!(
+                                "district policy {} blocks moving blueprint {} here ({})",
+                                policy.id,
+                                placement.blueprint_id,
+                                denial.code()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        let request = PlacementRequest {
+            blueprint_id: placement.blueprint_id,
+            blueprint_hash: placement.blueprint_hash,
+            blueprint_path: placement.blueprint_path,
+            name: placement.name,
+            bounds_m: placement.bounds_m,
+            center_x: x as f32,
+            center_z: z as f32,
+            rotation_deg,
+            material_cost: placement.material_cost,
+            resident_capacity: placement.resident_capacity,
+            job_slots: placement.job_slots,
+            solid_voxels: placement.solid_voxels,
+            structure: placement.structure,
+        };
+        let height_at = |_, _| PLACEHOLDER_GROUND_M;
+        let Some(store) = self.placements.as_mut() else {
+            return reject_with(
+                crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                format!("placement {placement_id} does not exist"),
+            );
+        };
+        let previous = match store.relocate(placement_id, &request, height_at) {
+            Ok(previous) => previous,
+            Err(error) => return reject_placement_error(error),
+        };
+        debug_assert_eq!(previous.id, placement_id);
+        let moved = store
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+            .cloned()
+            .expect("a relocated placement stays in the store");
+        let placement_checksum = format!("{:016x}", store.checksum());
+
+        self.tick = self.tick.saturating_add(1);
+        self.refresh_checksum();
+        accepted(ServerMessage::MoveBuildingResult {
+            tick: self.tick,
+            placement_id,
+            blueprint_hash: moved.blueprint_hash.clone(),
+            placement_checksum,
+            world_checksum: self.checksum(),
+            charge: 0.0,
+            placement: placement_view(&moved),
         })
     }
 
@@ -11624,6 +11792,342 @@ mod tests {
             ServerMessage::PlaceBlueprintResult { .. }
         ));
         assert_eq!(world.placements.as_ref().unwrap().placements.len(), 2);
+    }
+
+    fn move_building(placement_id: u64, x: f64, z: f64, rotation: i32) -> ClientCommand {
+        ClientCommand::MoveBuilding {
+            placement_id,
+            x,
+            z,
+            rotation,
+        }
+    }
+
+    fn expect_move_result(message: &ServerMessage) -> (&PlacementView, u64, &str, &str, f64) {
+        match message {
+            ServerMessage::MoveBuildingResult {
+                tick,
+                placement_id: _,
+                blueprint_hash: _,
+                placement_checksum,
+                world_checksum,
+                charge,
+                placement,
+            } => (
+                placement,
+                *tick,
+                placement_checksum,
+                world_checksum,
+                *charge,
+            ),
+            other => panic!("expected move_building_result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn move_building_relocates_without_charge_or_record_loss() {
+        let dir = PlacementTempDir::new("move-basic");
+        let hash = write_test_package(&dir, "townsmith:move_basic", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, _, _, _) = expect_placement_result(&placed);
+        let id = view.id;
+        {
+            let store = world.placements.as_mut().expect("placements");
+            let record = store
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == id)
+                .expect("placed record");
+            record.condition = 0.45;
+            record.condition_at_s = Some(120.0);
+            record.upgrade_tier = 2;
+        }
+        let site_before = world
+            .construction
+            .as_ref()
+            .and_then(|store| store.site(id))
+            .cloned()
+            .expect("site");
+        let balance_before = world.economy.balance;
+        let tick_before = world.tick;
+        let checksum_before = world.checksum();
+        let placement_checksum_before = format!(
+            "{:016x}",
+            world.placements.as_ref().expect("placements").checksum()
+        );
+
+        let moved_message = world.apply(&move_building(id, 64.0, 0.0, 90));
+        let (moved, tick, placement_checksum, world_checksum, charge) =
+            expect_move_result(&moved_message);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, tick_before + 1);
+        assert_eq!(moved.id, id);
+        assert_eq!(moved.blueprint_hash, hash);
+        assert_eq!(moved.blueprint_id, view.blueprint_id);
+        assert_eq!(moved.name, view.name);
+        assert_eq!(moved.center[0], 64.0);
+        assert_eq!(moved.center[1], view.center[1]);
+        assert_eq!(moved.center[2], 0.0);
+        assert_eq!(moved.rotation_deg, 90);
+        assert_eq!(moved.bounds_m, view.bounds_m);
+        assert_eq!(moved.footprint_m, [view.bounds_m[2], view.bounds_m[0]]);
+        assert_eq!(moved.material_cost, view.material_cost);
+        assert_eq!(moved.resident_capacity, view.resident_capacity);
+        assert_eq!(moved.job_slots, view.job_slots);
+        assert_eq!(moved.solid_voxels, view.solid_voxels);
+        assert_eq!(world.economy.balance, balance_before, "moves are free");
+        assert_eq!(world.placement_edits.len(), 0);
+        assert_eq!(
+            world
+                .construction
+                .as_ref()
+                .and_then(|store| store.site(id))
+                .cloned(),
+            Some(site_before),
+            "the construction site is untouched"
+        );
+        let stored = world
+            .placements
+            .as_ref()
+            .expect("placements")
+            .placements
+            .iter()
+            .find(|placement| placement.id == id)
+            .expect("moved record");
+        assert_eq!(stored.blueprint_path, placement_package_reference(&hash));
+        assert_eq!(stored.condition, 0.45);
+        assert_eq!(stored.condition_at_s, Some(120.0));
+        assert_eq!(stored.upgrade_tier, 2);
+        assert_eq!(stored.structure, None);
+        assert_eq!(
+            placement_checksum,
+            format!("{:016x}", world.placements.as_ref().unwrap().checksum())
+        );
+        assert_ne!(placement_checksum, placement_checksum_before);
+        assert_eq!(world_checksum, world.checksum());
+        assert_ne!(world.checksum(), checksum_before);
+
+        // Round-trip the moved record through a save without changing shape.
+        let saved = world.to_save_json_pretty().expect("save json");
+        let loaded = ServerWorld::from_save_json(&saved).expect("load json");
+        assert_eq!(loaded.checksum(), world.checksum());
+        assert_eq!(loaded.placements, world.placements);
+        assert_eq!(loaded.construction, world.construction);
+        assert_eq!(loaded.economy, world.economy);
+        let reloaded = loaded
+            .placements
+            .as_ref()
+            .and_then(|store| store.placements.iter().find(|p| p.id == id))
+            .expect("reloaded record");
+        assert_eq!(reloaded.center[0], 64.0);
+        assert_eq!(reloaded.center[2], 0.0);
+        assert_eq!(reloaded.rotation_deg, 90);
+        assert_eq!(reloaded.condition, 0.45);
+        assert_eq!(reloaded.condition_at_s, Some(120.0));
+    }
+
+    #[test]
+    fn move_building_is_idempotent_at_the_target() {
+        let dir = PlacementTempDir::new("move-idempotent");
+        let hash = write_test_package(&dir, "townsmith:move_idempotent", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        let id = view.id;
+
+        let first = world.apply(&move_building(id, 64.0, 0.0, 90));
+        let (_, tick, placement_checksum, world_checksum, _) = expect_move_result(&first);
+        let balance = world.economy.balance;
+        for rotation in [90, 90, -270, 450] {
+            let repeat = world.apply(&move_building(id, 64.0, 0.0, rotation));
+            let (repeat_view, repeat_tick, repeat_placement, repeat_world, repeat_charge) =
+                expect_move_result(&repeat);
+            assert_eq!(repeat_view.id, id);
+            assert_eq!(repeat_view.center[0], 64.0);
+            assert_eq!(repeat_view.rotation_deg, 90);
+            assert_eq!(repeat_charge, 0.0);
+            assert_eq!(repeat_tick, tick, "a no-op move must not advance tick");
+            assert_eq!(repeat_placement, placement_checksum);
+            assert_eq!(repeat_world, world_checksum);
+            assert_eq!(world.tick, tick);
+            assert_eq!(world.economy.balance, balance);
+            assert_eq!(world.checksum(), world_checksum);
+        }
+    }
+
+    #[test]
+    fn move_building_rejects_unknown_invalid_overlap_and_policy_without_mutation() {
+        let dir = PlacementTempDir::new("move-reject");
+        let hash = write_test_package(&dir, "townsmith:move_reject", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let first = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (first_view, ..) = expect_placement_result(&first);
+        let id = first_view.id;
+        assert!(matches!(
+            world.apply(&place(&hash, 16.0, 0.0, 0)),
+            ServerMessage::PlaceBlueprintResult { .. }
+        ));
+        let mut policies = DistrictPolicyStore::new(SEED);
+        policies
+            .create(&DistrictPolicyRequest {
+                name: "No Move".to_string(),
+                center: [256.0, 0.0],
+                radius_m: 32.0,
+                tax_multiplier: 1.0,
+                service_funding: 1.0,
+                construction_allowed: false,
+                blueprint_allowlist: BTreeSet::new(),
+            })
+            .expect("policy");
+        world.set_policy_registry(policies).expect("registry");
+        let before = placement_state(&world);
+
+        let cases = [
+            (
+                move_building(9_999, 64.0, 0.0, 0),
+                protocol_codes::MOVE_UNKNOWN_PLACEMENT,
+            ),
+            (
+                move_building(id, f64::NAN, 0.0, 0),
+                protocol_codes::PLACEMENT_OUT_OF_RANGE,
+            ),
+            (
+                move_building(id, 1_000_001.0, 0.0, 0),
+                protocol_codes::PLACEMENT_OUT_OF_RANGE,
+            ),
+            (
+                move_building(id, 64.0, 0.0, 45),
+                protocol_codes::PLACEMENT_ROTATION_INVALID,
+            ),
+            (
+                move_building(id, 16.0, 0.0, 0),
+                protocol_codes::PLACEMENT_OVERLAP,
+            ),
+            (
+                move_building(id, 256.0, 0.0, 0),
+                protocol_codes::PLACEMENT_POLICY_DENIED,
+            ),
+        ];
+        for (command, code) in cases {
+            let rejected = world.apply(&command);
+            assert_eq!(
+                rejection_code(&rejected),
+                code,
+                "command {command:?} rejected with {rejected:?}"
+            );
+            assert_eq!(
+                placement_state(&world),
+                before,
+                "rejection for {command:?} must not mutate"
+            );
+        }
+
+        // A denied move is accepted once the policy no longer blocks it, with
+        // zero charge even when the treasury is empty.
+        world.economy.balance = 0.0;
+        let accepted = world.apply(&move_building(id, 128.0, 0.0, 0));
+        let (moved, ..) = expect_move_result(&accepted);
+        assert_eq!(moved.center[0], 128.0);
+        assert_eq!(world.economy.balance, 0.0, "an empty treasury is enough");
+    }
+
+    #[test]
+    fn move_building_requires_mayor_and_honors_locks_and_settlement_build() {
+        assert_eq!(
+            ClientRole::required_role("move_building"),
+            ClientRole::Mayor
+        );
+        assert_eq!(
+            ClientRole::required_role_for(&move_building(1, 0.0, 0.0, 0)),
+            ClientRole::Mayor
+        );
+
+        let dir = PlacementTempDir::new("move-auth");
+        let hash = write_test_package(&dir, "townsmith:move_auth", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        let id = view.id;
+
+        // Viewer cannot move and nothing mutates.
+        world.set_role(ClientRole::Viewer);
+        let before = placement_state(&world);
+        expect_reject(
+            &world.apply(&move_building(id, 64.0, 0.0, 0)),
+            codes::FORBIDDEN,
+        );
+        assert_eq!(placement_state(&world), before);
+        world.set_role(ClientRole::Mayor);
+
+        // Another player's live blueprint lock blocks the move.
+        let alice = world.open_connection();
+        assert!(matches!(
+            world.apply_session(alice, &hello_named("alice")).as_slice(),
+            [ServerMessage::Welcome { .. }]
+        ));
+        let bob = world.open_connection();
+        assert!(matches!(
+            world.apply_session(bob, &hello_named("bob")).as_slice(),
+            [ServerMessage::Welcome { .. }]
+        ));
+        assert!(matches!(
+            world.apply_session(bob, &lock_command(&hash)).as_slice(),
+            [ServerMessage::BlueprintLockResult { .. }]
+        ));
+        let before = placement_state(&world);
+        let denied = world.apply_session(alice, &move_building(id, 64.0, 0.0, 0));
+        assert_eq!(rejection_code(&denied[0]), protocol_codes::BLUEPRINT_LOCKED);
+        assert_eq!(placement_state(&world), before);
+
+        // An Admin bypasses the lock.
+        world.set_session_role(alice, ClientRole::Admin);
+        let unlocked = world.apply_session(alice, &move_building(id, 64.0, 0.0, 0));
+        let (moved, ..) = expect_move_result(&unlocked[0]);
+        assert_eq!(moved.center[0], 64.0);
+
+        // D-033 settlement build permission blocks moving into an unowned
+        // settlement without mutating the placement.
+        assert!(matches!(
+            world.apply_session(bob, &unlock_command(&hash)).as_slice(),
+            [ServerMessage::BlueprintUnlockResult { .. }]
+        ));
+        seed_settlement(&mut world, None, "Unowned", [32, 0], 32);
+        world.set_session_role(alice, ClientRole::Mayor);
+        let before = placement_state(&world);
+        let denied = world.apply_session(alice, &move_building(id, 32.0, 0.0, 0));
+        assert_eq!(rejection_code(&denied[0]), codes::SETTLEMENT_UNOWNED);
+        assert_eq!(placement_state(&world), before);
+    }
+
+    #[test]
+    fn move_building_is_rate_limited_and_audited() {
+        let dir = PlacementTempDir::new("move-rate");
+        let hash = write_test_package(&dir, "townsmith:move_rate", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        let id = view.id;
+
+        let mut limited = false;
+        for _ in 0..(RATE_BURST_CREDITS * 4) {
+            match world.apply(&move_building(id, 0.0, 0.0, 0)) {
+                ServerMessage::MoveBuildingResult { .. } => {}
+                ServerMessage::Reject { code, .. } if code == codes::RATE_LIMITED => {
+                    limited = true;
+                    break;
+                }
+                other => panic!("unexpected response {other:?}"),
+            }
+        }
+        assert!(limited, "moving must consume the shared rate budget");
+        let audit = world.audit_state();
+        assert!(audit
+            .iter()
+            .any(|entry| entry.tag == "move_building" && entry.code == AUDIT_ACCEPTED));
+        assert!(audit
+            .iter()
+            .any(|entry| entry.tag == "move_building" && entry.code == codes::RATE_LIMITED));
     }
 
     // ---- D-033 settlement build permission ----
