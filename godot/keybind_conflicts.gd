@@ -321,6 +321,9 @@ const TABLE := [
 	{"id": "build_catalog", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_B, "mod": "ctrl"},
 	]},
+	{"id": "locate_building", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F, "mod": "ctrl"},
+	]},
 	{"id": "research_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_R, "mod": "ctrl"},
 	]},
