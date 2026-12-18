@@ -31,6 +31,18 @@ const SCROLL_STEP := 48
 ## One Page Up / Page Down press scrolls this many pixels.
 const SCROLL_PAGE := 240
 
+## Rows that map to a rebindable gamepad button action. The pad column resolves
+## the live `[pad_actions]` map on every `_apply_labels`/open, so a Settings
+## rebind shows up without restarting.
+const PAD_ROW_ACTIONS := {
+	"base.ui.controls.row.architect": "build",
+	"base.ui.controls.row.rotate_blueprint": "rotate",
+	"base.ui.controls.row.bulldoze": "delete",
+	"base.ui.controls.row.first_hour": "guide",
+	"base.ui.controls.row.save": "save",
+	"base.ui.controls.row.time": "time",
+}
+
 ## Groups and rows. Each row is `[keys, action_key]`; the keys column is a
 ## literal token, the action column is localized. Group ids are stable for the
 ## smoke and the accessibility snapshot.
@@ -113,6 +125,7 @@ var _title: Label
 var _hint: Label
 var _scroll: ScrollContainer
 var _columns: VBoxContainer
+var _column_headers: Dictionary = {}
 var _group_nodes: Array = []
 var _row_nodes: Array = []
 
@@ -195,6 +208,7 @@ func _build_ui() -> void:
 	_columns.add_theme_constant_override("separation", 14)
 	_scroll.add_child(_columns)
 
+	_build_header()
 	for group in GROUPS:
 		_build_group(group)
 
@@ -205,6 +219,31 @@ func _build_ui() -> void:
 	_hint.add_theme_font_size_override("font_size", 13)
 	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_hint)
+
+
+func _build_header() -> void:
+	var header := GridContainer.new()
+	header.name = "ColumnHeader"
+	header.columns = 3
+	header.add_theme_constant_override("h_separation", 18)
+	_columns.add_child(header)
+	_column_headers["keys"] = _header_label("Keys", "base.ui.controls.column.keys")
+	_column_headers["pad"] = _header_label("Gamepad", "base.ui.controls.column.gamepad")
+	_column_headers["action"] = _header_label("Action", "base.ui.controls.column.action")
+	header.add_child(_column_headers["keys"])
+	header.add_child(_column_headers["pad"])
+	header.add_child(_column_headers["action"])
+
+
+func _header_label(fallback: String, key: String) -> Label:
+	var label := Label.new()
+	label.name = "Header_" + key.get_file()
+	label.text = fallback
+	label.custom_minimum_size = Vector2(190.0 if fallback != "Action" else 0.0, 0.0)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL if fallback == "Action" else Control.SIZE_FILL
+	label.add_theme_font_size_override("font_size", 13)
+	label.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	return label
 
 
 func _build_group(group: Dictionary) -> void:
@@ -222,7 +261,7 @@ func _build_group(group: Dictionary) -> void:
 
 	var grid := GridContainer.new()
 	grid.name = "Rows"
-	grid.columns = 2
+	grid.columns = 3
 	grid.add_theme_constant_override("h_separation", 18)
 	grid.add_theme_constant_override("v_separation", 3)
 	box.add_child(grid)
@@ -234,6 +273,12 @@ func _build_group(group: Dictionary) -> void:
 		keys_label.add_theme_font_size_override("font_size", 15)
 		keys_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
 		grid.add_child(keys_label)
+		var pad_label := Label.new()
+		pad_label.name = "Pad"
+		pad_label.custom_minimum_size = Vector2(190.0, 0.0)
+		pad_label.add_theme_font_size_override("font_size", 15)
+		pad_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+		grid.add_child(pad_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -242,6 +287,7 @@ func _build_group(group: Dictionary) -> void:
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"keys": keys_label,
+			"pad": pad_label,
 			"action": action_label,
 			"keys_text": str(row[0]),
 			"action_key": str(row[1]),
@@ -261,6 +307,12 @@ func _apply_labels() -> void:
 		"Controls reference"
 	))
 
+	if _column_headers.has("keys"):
+		(_column_headers["keys"] as Label).text = _t("base.ui.controls.column.keys", "Keys")
+	if _column_headers.has("pad"):
+		(_column_headers["pad"] as Label).text = _t("base.ui.controls.column.gamepad", "Gamepad")
+	if _column_headers.has("action"):
+		(_column_headers["action"] as Label).text = _t("base.ui.controls.column.action", "Action")
 	for entry in _group_nodes:
 		var node: Label = entry["node"]
 		var group_title := _t(str(_group_title_key(str(entry["id"]))), "")
@@ -273,13 +325,18 @@ func _apply_labels() -> void:
 
 	for entry in _row_nodes:
 		var keys: Label = entry["keys"]
+		var pad: Label = entry["pad"]
 		var action: Label = entry["action"]
 		var keys_text := str(entry["keys_text"])
+		var action_key := str(entry["action_key"])
 		if str(entry.get("dynamic", "")) == "time":
 			keys_text = _time_keys_text()
 			entry["keys_text"] = keys_text
-		var action_text := _t(str(entry["action_key"]), keys_text)
+		var pad_text := _pad_row_text(action_key)
+		entry["pad_text"] = pad_text
+		var action_text := _t(action_key, keys_text)
 		keys.text = keys_text
+		pad.text = pad_text
 		action.text = action_text
 		action.accessibility_name = action_text
 		action.accessibility_description = _bounded(_t(
@@ -289,6 +346,12 @@ func _apply_labels() -> void:
 		))
 		keys.accessibility_name = keys_text
 		keys.accessibility_description = action.accessibility_description
+		pad.accessibility_name = pad_text
+		pad.accessibility_description = _bounded(_t(
+			"base.ui.controls.a11y.pad",
+			"Gamepad: {keys}",
+			{"keys": pad_text}
+		))
 
 	var hint := _t(
 		"base.ui.controls.hint",
@@ -313,6 +376,20 @@ func _time_keys_text() -> String:
 			label = "#%d" % code
 		parts.append(label)
 	return " / ".join(parts)
+
+
+## Live gamepad label for one row (— when no rebindable pad action owns it).
+func _pad_row_text(action_key: String) -> String:
+	if not PAD_ROW_ACTIONS.has(action_key):
+		return "—"
+	var pad_action := str(PAD_ROW_ACTIONS[action_key])
+	if pad_action == "time":
+		var focus_button := InputBindings.pad_action_button("time_focus")
+		return "%s · A / D-pad" % InputBindings.pad_button_label(focus_button)
+	var button := InputBindings.pad_action_button(pad_action)
+	if button < 0:
+		return "—"
+	return InputBindings.pad_button_label(button)
 
 
 func _group_title_key(id: String) -> String:
@@ -486,6 +563,22 @@ func key_tokens() -> Array:
 	return tokens
 
 
+## Every gamepad column value the player sees, in render order.
+func pad_tokens() -> Array:
+	var tokens: Array = []
+	for entry in _row_nodes:
+		tokens.append(str(entry.get("pad_text", "—")))
+	return tokens
+
+
+## Gamepad label for one localized action key (empty when not a pad row).
+func pad_text_for_action(action_key: String) -> String:
+	for entry in _row_nodes:
+		if str(entry["action_key"]) == action_key:
+			return str(entry.get("pad_text", "—"))
+	return ""
+
+
 func scroll_offset() -> int:
 	return _scroll.scroll_vertical
 
@@ -514,8 +607,10 @@ func accessibility_snapshot() -> Dictionary:
 	for entry in _row_nodes:
 		var action: Label = entry["action"]
 		var keys: Label = entry["keys"]
+		var pad: Label = entry["pad"]
 		rows.append({
 			"keys": keys.text,
+			"pad": pad.text,
 			"name": action.accessibility_name,
 			"description": action.accessibility_description,
 		})

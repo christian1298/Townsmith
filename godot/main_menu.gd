@@ -320,6 +320,7 @@ const LAYOUT_150_ROWS := [
 	"PrivacyRow",
 	"MovementRow",
 	"RebindActionsRow",
+	"RebindPadActionsRow",
 	"KeybindConflictsRow",
 	"ControlsReferenceRow",
 ]
@@ -328,6 +329,9 @@ const LAYOUT_LONG_TEXT_BOUND := 120
 ## Settings overlay fade-in (docs/102). `UiMotion.duration()` returns 0.0 under
 ## Reduced motion, so the overlay lands fully visible in the same frame.
 const SETTINGS_OPEN_SECONDS := 0.12
+## Deterministic pad capture timeout, counted from `_process(delta)` (simulated
+## frame delta, never the wall clock). A headless smoke advances it directly.
+const PAD_CAPTURE_TIMEOUT_SECONDS := 8.0
 
 var _i18n
 var _smoke_mode := false
@@ -470,6 +474,12 @@ var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
 var _settings_actions: Button
+var _settings_pad_actions: Button
+var _pad_actions_panel: VBoxContainer
+var _pad_actions_reset: Button
+var _pad_action_labels: Dictionary = {}
+var _pad_action_buttons: Dictionary = {}
+var _pad_capture_elapsed := 0.0
 var _settings_export: Button
 var _settings_import: Button
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
@@ -624,6 +634,7 @@ func _ready() -> void:
 	_print_startup_conflicts()
 	_build_ui()
 	_apply_locale(_i18n.locale())
+	set_process(false)
 	var startup_error := AppState.menu_load_error
 	AppState.menu_load_error = ""
 	if not startup_error.is_empty():
@@ -2198,6 +2209,24 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
 
+	# Gamepad buttons row: opens one capture row per non-movement pad action.
+	# Capture consumes the next pressed gamepad button (not a stick axis);
+	# Escape/B cancels and the deterministic `_process` timeout is delta-based.
+	var pad_actions_row := HBoxContainer.new()
+	pad_actions_row.name = "RebindPadActionsRow"
+	pad_actions_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(pad_actions_row)
+	_settings_pad_actions = Button.new()
+	_settings_pad_actions.name = "RebindPadActions"
+	_settings_pad_actions.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_pad_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_pad_actions.focus_mode = Control.FOCUS_ALL
+	_settings_pad_actions.add_theme_font_size_override("font_size", 16)
+	_settings_pad_actions.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_pad_actions.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_pad_actions.pressed.connect(_on_pad_actions_pressed)
+	_settings_pad_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_pad_actions))
+	pad_actions_row.add_child(_settings_pad_actions)
 
 	# Keybind profiles: export the current bindings or import a saved JSON.
 	var profiles_row := HBoxContainer.new()
@@ -2315,6 +2344,50 @@ func _build_settings_overlay() -> void:
 	_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_actions_reset))
 	action_reset_row.add_child(_actions_reset)
 
+	_pad_actions_panel = VBoxContainer.new()
+	_pad_actions_panel.name = "PadActionsPanel"
+	_pad_actions_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_pad_actions_panel.add_theme_constant_override("separation", 6)
+	_pad_actions_panel.visible = false
+	column.add_child(_pad_actions_panel)
+	for action in InputBindings.PAD_ACTION_SET:
+		var pad_row := HBoxContainer.new()
+		pad_row.name = "PadActionRow_" + str(action)
+		pad_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+		_pad_actions_panel.add_child(pad_row)
+		var pad_label := Label.new()
+		pad_label.name = "PadActionLabel_" + str(action)
+		pad_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pad_label.add_theme_font_size_override("font_size", 15)
+		pad_label.add_theme_color_override("font_color", TEXT_COLOR)
+		pad_row.add_child(pad_label)
+		_pad_action_labels[action] = pad_label
+		var pad_button := Button.new()
+		pad_button.name = "PadActionKey_" + str(action)
+		pad_button.custom_minimum_size = Vector2(150, 32)
+		pad_button.focus_mode = Control.FOCUS_ALL
+		pad_button.add_theme_font_size_override("font_size", 15)
+		pad_button.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+		pad_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		pad_button.pressed.connect(_on_pad_action_rebind_pressed.bind(str(action)))
+		pad_button.focus_entered.connect(_on_overlay_focus.bind(pad_button))
+		_pad_action_buttons[action] = pad_button
+		pad_row.add_child(pad_button)
+	var pad_reset_row := HBoxContainer.new()
+	pad_reset_row.name = "PadActionResetRow"
+	pad_reset_row.alignment = BoxContainer.ALIGNMENT_END
+	_pad_actions_panel.add_child(pad_reset_row)
+	_pad_actions_reset = Button.new()
+	_pad_actions_reset.name = "PadActionsReset"
+	_pad_actions_reset.custom_minimum_size = Vector2(180, 32)
+	_pad_actions_reset.focus_mode = Control.FOCUS_ALL
+	_pad_actions_reset.add_theme_font_size_override("font_size", 15)
+	_pad_actions_reset.add_theme_color_override("font_color", TEXT_COLOR)
+	_pad_actions_reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_pad_actions_reset.pressed.connect(_on_pad_actions_reset)
+	_pad_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_pad_actions_reset))
+	pad_reset_row.add_child(_pad_actions_reset)
+
 	_conflicts_panel = VBoxContainer.new()
 	_conflicts_panel.name = "ConflictsPanel"
 	_conflicts_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2431,12 +2504,14 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
 	_settings_rebind.focus_neighbor_bottom = _settings_actions.get_path()
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
-	_settings_actions.focus_neighbor_bottom = _settings_export.get_path()
-	_settings_export.focus_neighbor_top = _settings_actions.get_path()
+	_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
+	_settings_pad_actions.focus_neighbor_top = _settings_actions.get_path()
+	_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
+	_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
 	_settings_export.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_export.focus_neighbor_left = _settings_import.get_path()
 	_settings_export.focus_neighbor_right = _settings_import.get_path()
-	_settings_import.focus_neighbor_top = _settings_actions.get_path()
+	_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
 	_settings_import.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_import.focus_neighbor_left = _settings_export.get_path()
 	_settings_import.focus_neighbor_right = _settings_export.get_path()
@@ -2473,6 +2548,22 @@ func _build_settings_overlay() -> void:
 	).get_path()
 	_actions_reset.focus_neighbor_bottom = _settings_reference.get_path()
 	_action_buttons[InputBindings.ACTION_SET[0]].focus_neighbor_top = _settings_actions.get_path()
+	var previous_pad_control: Control = _settings_pad_actions
+	for index in InputBindings.PAD_ACTION_SET.size():
+		var pad_action := str(InputBindings.PAD_ACTION_SET[index])
+		var pad_key_button: Button = _pad_action_buttons[pad_action]
+		pad_key_button.focus_neighbor_top = previous_pad_control.get_path()
+		previous_pad_control = pad_key_button
+		if index + 1 < InputBindings.PAD_ACTION_SET.size():
+			var next_pad := str(InputBindings.PAD_ACTION_SET[index + 1])
+			pad_key_button.focus_neighbor_bottom = (_pad_action_buttons[next_pad] as Button).get_path()
+		else:
+			pad_key_button.focus_neighbor_bottom = _pad_actions_reset.get_path()
+	_pad_actions_reset.focus_neighbor_top = (
+		_pad_action_buttons[InputBindings.PAD_ACTION_SET[InputBindings.PAD_ACTION_SET.size() - 1]] as Button
+	).get_path()
+	_pad_actions_reset.focus_neighbor_bottom = _settings_reference.get_path()
+	_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]].focus_neighbor_top = _settings_pad_actions.get_path()
 
 	# Reuse the world's read-only controls reference. Opening it from the menu
 	# works with no city loaded; closing it hands focus back to its button.
@@ -2735,15 +2826,22 @@ func _apply_locale(locale: String) -> String:
 		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
 	if _settings_actions != null:
 		_settings_actions.text = _i18n.t("base.ui.menu.settings.actions")
+	if _settings_pad_actions != null:
+		_settings_pad_actions.text = _i18n.t("base.ui.menu.settings.pad_actions")
 	if _settings_conflicts != null:
 		_refresh_conflicts()
 	if _settings_reference != null:
 		_settings_reference.text = _i18n.t("base.ui.menu.settings.controls_reference")
 	if _actions_reset != null:
 		_actions_reset.text = _i18n.t("base.ui.menu.settings.actions.reset")
+	if _pad_actions_reset != null:
+		_pad_actions_reset.text = _i18n.t("base.ui.menu.settings.pad_actions.reset")
 	for action in InputBindings.ACTION_SET:
 		if _action_labels.has(action):
 			(_action_labels[action] as Label).text = _action_label(action)
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_labels.has(action):
+			(_pad_action_labels[action] as Label).text = _pad_action_label(action)
 	_refresh_capture_row()
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
@@ -3001,6 +3099,12 @@ func _refresh_accessibility() -> void:
 		_settings_actions.text,
 		_i18n.t("base.ui.menu.a11y.actions_hint")
 	)
+	if _settings_pad_actions != null:
+		_a11y_set(
+			_settings_pad_actions,
+			_settings_pad_actions.text,
+			_i18n.t("base.ui.menu.a11y.pad_actions_hint")
+		)
 	if _settings_conflicts != null:
 		_a11y_set(
 			_settings_conflicts,
@@ -3028,6 +3132,19 @@ func _refresh_accessibility() -> void:
 		_actions_reset.text,
 		_i18n.t("base.ui.menu.a11y.actions_reset_hint")
 	)
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action):
+			_a11y_set(
+				_pad_action_buttons[action],
+				_pad_action_label(action),
+				InputBindings.pad_button_label(InputBindings.pad_action_button(action))
+			)
+	if _pad_actions_reset != null:
+		_a11y_set(
+			_pad_actions_reset,
+			_pad_actions_reset.text,
+			_i18n.t("base.ui.menu.a11y.pad_actions_reset_hint")
+		)
 	_a11y_set(
 		_settings_capture,
 		_i18n.t("base.ui.menu.a11y.capture"),
@@ -3115,9 +3232,12 @@ func accessibility_snapshot() -> Dictionary:
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"rebind": _a11y_entry(_settings_rebind, "button"),
 			"actions": _a11y_entry(_settings_actions, "button"),
+			"pad_actions": _a11y_entry(_settings_pad_actions, "button"),
 			"conflicts": _a11y_entry(_settings_conflicts, "button"),
 			"action_keys": _action_a11y_entries(),
 			"actions_reset": _a11y_entry(_actions_reset, "button"),
+			"pad_action_keys": _pad_action_a11y_entries(),
+			"pad_actions_reset": _a11y_entry(_pad_actions_reset, "button"),
 			"capture": _a11y_entry(_settings_capture, "status"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
@@ -3136,6 +3256,14 @@ func _action_a11y_entries() -> Dictionary:
 	for action in InputBindings.ACTION_SET:
 		if _action_buttons.has(action):
 			entries[action] = _a11y_entry(_action_buttons[action], "button")
+	return entries
+
+
+func _pad_action_a11y_entries() -> Dictionary:
+	var entries := {}
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action):
+			entries[str(action)] = _a11y_entry(_pad_action_buttons[action], "button")
 	return entries
 
 
@@ -5125,6 +5253,7 @@ func _on_rebind_pressed() -> void:
 	if _settings_overlay == null or not _settings_overlay.visible:
 		return
 	InputBindings.begin_capture("forward")
+	set_process(false)
 	_settings_status.text = ""
 	_refresh_capture_row()
 
@@ -5178,6 +5307,11 @@ func _on_actions_pressed() -> void:
 	if _actions_panel == null:
 		return
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	if _pad_actions_panel != null and _pad_actions_panel.visible:
+		_pad_actions_panel.visible = false
+		_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
 	_set_actions_open(not _actions_panel.visible)
 	_settings_status.text = ""
 	_refresh_capture_row()
@@ -5189,10 +5323,10 @@ func _set_actions_open(open: bool) -> void:
 	_actions_panel.visible = open
 	_settings_actions.focus_neighbor_bottom = (
 		(_action_buttons[InputBindings.ACTION_SET[0]] as Button).get_path()
-		if open else _settings_cancel.get_path()
+		if open else _settings_pad_actions.get_path()
 	)
 	_settings_cancel.focus_neighbor_top = (
-		_actions_reset.get_path() if open else _settings_actions.get_path()
+		_actions_reset.get_path() if open else _settings_reference.get_path()
 	)
 	if open:
 		var first: Button = _action_buttons[InputBindings.ACTION_SET[0]]
@@ -5226,9 +5360,141 @@ func _on_actions_reset() -> void:
 	_refresh_conflicts()
 
 
+## Open or close the gamepad button list. Opening focuses the first row so
+## keyboard and D-pad players reach every capture row without a mouse.
+func _on_pad_actions_pressed() -> void:
+	if _pad_actions_panel == null:
+		return
+	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	if _actions_panel != null and _actions_panel.visible:
+		_actions_panel.visible = false
+		_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
+	_set_pad_actions_open(not _pad_actions_panel.visible)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+func _set_pad_actions_open(open: bool) -> void:
+	if _pad_actions_panel == null:
+		return
+	_pad_actions_panel.visible = open
+	_settings_pad_actions.focus_neighbor_bottom = (
+		(_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]] as Button).get_path()
+		if open else _settings_export.get_path()
+	)
+	_settings_cancel.focus_neighbor_top = (
+		_pad_actions_reset.get_path() if open else _settings_reference.get_path()
+	)
+	if open:
+		var first: Button = _pad_action_buttons[InputBindings.PAD_ACTION_SET[0]]
+		_ring_target = first
+		first.grab_focus()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+		var scroll := _settings_overlay.find_child("SettingsScroll", true, false)
+		if scroll is ScrollContainer:
+			(scroll as ScrollContainer).ensure_control_visible(first)
+	elif _settings_overlay != null and _settings_overlay.visible:
+		_ring_target = _settings_pad_actions
+		_settings_pad_actions.grab_focus()
+		_update_focus_ring()
+
+
+## Start a pad-button capture for one action. The next pressed gamepad button
+## is accepted; the timer is simulated delta in `_process`, never wall-clock.
+func _on_pad_action_rebind_pressed(action: String) -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	if not InputBindings.begin_pad_capture(action):
+		return
+	_pad_capture_elapsed = 0.0
+	set_process(true)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+## Reset only the gamepad button actions; keyboard and movement keep theirs.
+func _on_pad_actions_reset() -> void:
+	InputBindings.reset_pad_actions()
+	set_process(false)
+	_settings_status.text = _i18n.t("base.ui.menu.settings.pad_actions.reset_done")
+	_refresh_capture_row()
+	_refresh_conflicts()
+
+
+func _process(delta: float) -> void:
+	if not InputBindings.is_pad_capturing():
+		set_process(false)
+		return
+	_pad_capture_elapsed += maxf(delta, 0.0)
+	if _pad_capture_elapsed >= PAD_CAPTURE_TIMEOUT_SECONDS:
+		InputBindings.cancel_pad_capture()
+		set_process(false)
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.pad_timeout")
+		_refresh_capture_row()
+
+
+func _handle_pad_capture_button(button: int) -> void:
+	var action := InputBindings.pad_capture_action()
+	if action.is_empty():
+		return
+	# B is ui_cancel: it cancels the capture rather than binding itself.
+	if int(button) == JOY_BUTTON_B:
+		_cancel_pad_capture_ui()
+		return
+	var catalog_id := KeybindConflicts.catalog_id_for_pad_action(action)
+	var other := KeybindConflicts.conflict_for_pad_capture(catalog_id, int(button))
+	if not other.is_empty():
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.capture.pad_conflict_action",
+			{"action": _action_label(other)},
+		)
+		_refresh_capture_row()
+		return
+	var result := InputBindings.capture_pad_button(action, int(button))
+	match result:
+		InputBindings.CAPTURE_OK:
+			set_process(false)
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_action_done",
+				{"action": _pad_action_label(action)},
+			)
+		InputBindings.CAPTURE_RESERVED:
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_reserved")
+		InputBindings.CAPTURE_CONFLICT:
+			var conflict_action := InputBindings.pad_conflict_action(action, int(button))
+			if conflict_action.is_empty():
+				_settings_status.text = _i18n.t(
+					"base.ui.menu.settings.capture.pad_reserved")
+			else:
+				_settings_status.text = _i18n.t(
+					"base.ui.menu.settings.capture.pad_conflict_action",
+					{"action": _pad_action_label(conflict_action)},
+				)
+		_:
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_invalid")
+	_refresh_capture_row()
+
+
+func _cancel_pad_capture_ui() -> void:
+	if not InputBindings.is_pad_capturing():
+		return
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	_settings_status.text = _i18n.t(
+		"base.ui.menu.settings.capture.pad_canceled")
+	_refresh_capture_row()
+
+
 ## Toggle the conflict list. Nothing opens when the catalog is clean.
 func _on_conflicts_pressed() -> void:
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_conflicts_open(not _conflicts_open)
 	_settings_status.text = ""
 	_refresh_capture_row()
@@ -5263,13 +5529,19 @@ func _refresh_conflicts() -> void:
 	)
 	if _conflicts_panel != null:
 		if _settings_conflicts.visible:
-			_settings_conflicts.focus_neighbor_top = _settings_actions.get_path()
+			_settings_conflicts.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
-			_settings_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
+			_settings_pad_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
+			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
 		else:
-			_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
-			_settings_reference.focus_neighbor_top = _settings_actions.get_path()
+			_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
+			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_reference.focus_neighbor_top = _settings_export.get_path()
+			if _actions_panel == null or not _actions_panel.visible:
+				_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
 		if not _settings_conflicts.visible:
 			_set_conflicts_open(false)
 		elif _conflicts_open:
@@ -5404,6 +5676,11 @@ func _action_label(action: String) -> String:
 	return _i18n.t("base.ui.menu.settings.actions." + str(action))
 
 
+## Localized label for one gamepad button action.
+func _pad_action_label(action: String) -> String:
+	return _i18n.t("base.ui.menu.settings.actions.pad_" + str(action))
+
+
 ## Display name for a keycode. Falls back to the number when the engine has no
 ## printable name (for example a media key on a headless build).
 func _key_label(keycode: int) -> String:
@@ -5422,8 +5699,17 @@ func _refresh_capture_row() -> void:
 	if _settings_capture == null:
 		return
 	var action := InputBindings.capture_action()
-	_settings_capture.visible = not action.is_empty()
-	if action.is_empty():
+	var pad_action := InputBindings.pad_capture_action() \
+		if InputBindings.is_pad_capturing() else ""
+	_settings_capture.visible = not action.is_empty() or not pad_action.is_empty()
+	if not pad_action.is_empty():
+		_settings_capture.text = "%s  %s" % [
+			_i18n.t("base.ui.menu.settings.capture.pad_action", {
+				"action": _pad_action_label(pad_action),
+			}),
+			_i18n.t("base.ui.menu.settings.capture.pad_hint"),
+		]
+	elif action.is_empty():
 		_settings_capture.text = ""
 	elif InputBindings.is_move_action(action):
 		_settings_capture.text = "%s  %s" % [
@@ -5448,6 +5734,13 @@ func _refresh_capture_row() -> void:
 			(_action_buttons[action_key] as Button).text = _key_label(
 				InputBindings.key_for_action(action_key)
 			)
+	for action_key in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action_key):
+			(_pad_action_buttons[action_key] as Button).text = InputBindings.pad_button_label(
+				InputBindings.pad_action_button(action_key)
+			)
+	if not InputBindings.is_pad_capturing():
+		set_process(false)
 	_refresh_accessibility()
 
 
@@ -5515,7 +5808,10 @@ func _open_settings() -> void:
 	_open_movement_scheme = _movement_scheme
 	_open_bindings = InputBindings.snapshot()
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_actions_open(false)
+	_set_pad_actions_open(false)
 	_set_conflicts_open(false)
 	_open_language = _language
 	_rebuild_language_options()
@@ -5568,7 +5864,10 @@ func _close_settings() -> void:
 		return
 	if _clear_thumbs_dialog != null:
 		_clear_thumbs_dialog.hide()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_actions_open(false)
+	_set_pad_actions_open(false)
 	_settings_overlay.visible = false
 	# Cancel/hide is immediate; never leave the next open starting mid-fade.
 	UiMotion.cancel(null, _settings_overlay, 1.0)
@@ -5629,6 +5928,8 @@ func _on_settings_reset() -> void:
 	)
 	_crash_reports = MenuSettings.apply_crash_reports(defaults["crash_reports"])
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_movement_scheme = InputBindings.reset_defaults()
 	_language = _i18n.set_locale(MenuSettings.DEFAULT_LANGUAGE)
 	MenuSettings.apply(_volume, _muted)
@@ -5708,6 +6009,8 @@ func _confirm_clear_thumbnails() -> void:
 
 func _on_settings_save() -> void:
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
@@ -5759,6 +6062,8 @@ func _on_settings_cancel() -> void:
 	)
 	_crash_reports = MenuSettings.apply_crash_reports(_open_crash_reports)
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_movement_scheme = InputBindings.restore(_open_bindings)
 	_refresh_conflicts()
 	_language = _i18n.set_locale(_open_language)
@@ -5789,6 +6094,15 @@ func _back() -> void:
 			return
 		_close_slot_picker()
 		return
+	if InputBindings.is_pad_capturing():
+		_cancel_pad_capture_ui()
+		return
+	if _pad_actions_panel != null and _pad_actions_panel.visible:
+		_set_pad_actions_open(false)
+		_ring_target = _settings_pad_actions
+		_settings_pad_actions.grab_focus()
+		_update_focus_ring()
+		return
 	if _actions_panel != null and _actions_panel.visible:
 		_set_actions_open(false)
 		_ring_target = _settings_actions
@@ -5805,9 +6119,29 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Gamepad buttons are reserved like Escape/Tab/F-keys: the capture state
-	# machine only stores keycodes, so a pad press must be rejected rather than
-	# silently ignored.
+	# Pad-button capture owns the next button press: B/Esc cancel, stick
+	# motion is not a button and never binds, other keys are swallowed so a
+	# stray shortcut cannot move focus while the prompt is live.
+	if (
+		_settings_overlay != null
+		and _settings_overlay.visible
+		and InputBindings.is_pad_capturing()
+	):
+		if event is InputEventJoypadButton and event.pressed:
+			_handle_pad_capture_button((event as InputEventJoypadButton).button_index)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventJoypadMotion:
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey and event.pressed and not event.echo:
+			if int(event.keycode) == KEY_ESCAPE or int(event.physical_keycode) == KEY_ESCAPE:
+				_cancel_pad_capture_ui()
+			get_viewport().set_input_as_handled()
+			return
+	# Gamepad buttons are reserved like Escape/Tab/F-keys while keyboard
+	# capture is active: the keyboard state machine only stores keycodes, so a
+	# pad press must be rejected rather than silently ignored.
 	if (
 		event is InputEventJoypadButton
 		and event.pressed
@@ -6895,9 +7229,16 @@ func _run_keybind_conflicts_smoke() -> void:
 			status = "world_context_" + action_id
 		checks += 1
 		var action_slots := KeybindConflicts.slots(action_id)
-		if action_slots.size() != 1 \
-				or str((action_slots[0] as Dictionary).get("kind", "")) != "key" \
-				or int((action_slots[0] as Dictionary).get("code", 0)) <= 0:
+		var key_slot_ok := false
+		var slots_ok := not action_slots.is_empty()
+		for raw_slot in action_slots:
+			var slot: Dictionary = raw_slot
+			var kind := str(slot.get("kind", ""))
+			if kind == "key" and int(slot.get("code", 0)) > 0:
+				key_slot_ok = true
+			elif kind != "pad":
+				slots_ok = false
+		if not slots_ok or not key_slot_ok:
 			status = "world_slots_" + action_id
 		checks += 1
 		var label := KeybindConflicts.label_key(action_id)
@@ -6911,9 +7252,14 @@ func _run_keybind_conflicts_smoke() -> void:
 			status = "world_missing_" + str(action_id)
 		var expected_slot: Array = world_slots[action_id]
 		var got := KeybindConflicts.slots(str(action_id))
-		if got.size() != 1 \
-				or int((got[0] as Dictionary).get("code", 0)) != int(expected_slot[0]) \
-				or str((got[0] as Dictionary).get("mod", "")) != str(expected_slot[1]):
+		var key_match := false
+		for raw_slot in got:
+			var slot: Dictionary = raw_slot
+			if str(slot.get("kind", "")) == "key" \
+					and int(slot.get("code", 0)) == int(expected_slot[0]) \
+					and str(slot.get("mod", "")) == str(expected_slot[1]):
+				key_match = true
+		if not key_match:
 			status = "world_slot_" + str(action_id)
 	checks += 1
 	if world_new_count < 77:
