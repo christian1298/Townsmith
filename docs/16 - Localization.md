@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-28
 tags:
   - townsmith
   - localization
@@ -252,8 +252,9 @@ file). `en` and `de` are reserved and always win.
   file restores the English fallback.
 - Packs are data only: no scripts. Layout direction is one optional
   `direction` field (`ltr` / `rtl`, §11c); per-pack fonts are optional
-  `font` / `fonts` / `fallbacks` fields (§11d). RTL translations remain open.
-  Number/date separators stay EN/DE-only.
+  `font` / `fonts` / `fallbacks` fields (§11d); number separators and grouping
+  come from an optional `number_format` object (§11f). RTL translations remain
+  open. Date/clock formatting has no shared UI helper yet and stays inline.
 - `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
@@ -387,6 +388,58 @@ table. The full contract lives in [[06 - Modding and Resource Packs]] §6.4;
 `PACK_HOT_RELOAD status=ok checks=<n> tiles=1 strings=1 atomic=1 identity=1
 remesh=1 noclockskip=1` (`scripts/smoke_pack_hot_reload.sh`) is the headless
 gate.
+
+## 11f. Pack-supplied number formats (2026-12-28)
+
+A pack can override how `WorldI18n.format_int` / `format_float` separate digits
+so a translated locale no longer has to accept EN defaults (DE keeps its
+built-in `.`/`,` and 3-digit groups).
+
+**Schema.** Optional top-level `number_format` object:
+
+```json
+{
+  "code": "fr",
+  "number_format": {"group": " ", "decimal": ",", "group_size": 3},
+  "keys": { "base.ui.menu.title": "Villeforge" }
+}
+```
+
+- `group` (default `","`), `decimal` (default `"."`), and `group_size`
+  (default `3`, integer `1`–`4`) are optional; unknown fields are rejected.
+- Each separator is either one printable non-digit, non-sign character
+  (space, `.`, `,`, `'`, `_`, U+00A0, U+202F, ...) or one closed token:
+  `none` (group only; disables grouping), `space`, `nbsp`, `narrow_nbsp`,
+  `apostrophe`, `comma`, `dot`.
+- `decimal` cannot be `none`/empty, and the resolved `group` and `decimal`
+  must differ.
+
+**Validation and fallback.** `LanguagePacks` validates the object when the pack
+loads. Any malformed field rejects the whole object (no partial apply) with a
+warning; the pack's strings still load, and the pack carries
+`number_format_valid: false`, `number_format_errors`
+(`number_format.<field>:invalid_type|empty|unknown_field|unknown_token|control|digit|sign|none_not_allowed|out_of_range|same_as_decimal`),
+and an empty `number_format`. Formatting then falls back to the existing locale
+defaults (DE `.`/`,`, otherwise `,`/`.`), including negative numbers, zero,
+rounding, large values, NaN/unreadable fallbacks, and numbers inside localized
+templates. A pack without the field is valid (`number_format_valid: true`).
+
+**Resolution and lifecycle.** `LanguagePacks.number_format(locale, packs)`
+(and `WorldI18n.number_format()` / `number_format_for(locale)`) resolves the
+active pack by exact code, then language, otherwise the built-in default.
+Built-in EN/DE output is unchanged. `WorldI18n.new`, `set_locale`, and
+`reload_language_packs` follow the existing pack lifecycle: changing or removing
+the active pack updates formatting on the next call/refresh, removal restores
+the EN fallback and drops its strings, and an invalid pack never crashes or
+partially applies. RTL direction and pseudo override tables are unchanged.
+`ContentI18n` has no number formatter, and date/clock formatting has no shared
+helper yet, so both stay out of this contract.
+
+`PACK_NUMBERS status=ok checks=116 default=1 custom=1 negative=1 invalid=1
+fallback=1 remove=1 i18n=1 readonly=1` (`scripts/smoke_pack_numbers.sh`) covers
+built-in EN/DE, valid custom grouping/decimal/tokens/sizes, negative/zero/large/
+rounding, invalid reasons plus fallback, reload/removal, localized-template use,
+RTL/pseudo compatibility, and no pack/save/settings writes.
 
 ## 12. Testing and CI
 

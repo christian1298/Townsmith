@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -573,6 +573,19 @@ chords in EN/DE, and the boot line.
   `PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`
   (`scripts/smoke_pack_fonts.sh`) covers this, including an RTL pack whose
   numeric runs stay LTR and whose Latin glyphs use the fallback chain.
+- Pack number formats are optional and locale-relevant: a pack may declare
+  `number_format` with `group`, `decimal`, and `group_size` (1–4; docs/16
+  §11f) so HUD/dashboard amounts, percentages, and coordinates use the
+  locale's separators without a code change. A malformed declaration warns,
+  reports `number_format_valid: false` with a reason, ignores the whole object
+  (no partial apply), and falls back to the existing EN/DE formatting while
+  the pack's strings still load; removal or change updates formatting on the
+  next refresh/relaunch. Built-in EN/DE output is unchanged.
+  `PACK_NUMBERS status=ok checks=116 default=1 custom=1 negative=1 invalid=1
+  fallback=1 remove=1 i18n=1 readonly=1` plus `PACK_NUMBERS_SMOKE OK`
+  (`scripts/smoke_pack_numbers.sh`) covers defaults, custom formats,
+  negative/zero/large/rounding, invalid fallback, removal, localized
+  templates, RTL/pseudo compatibility, and no pack/save/settings writes.
 
 ## 7. Testing
 
@@ -594,6 +607,7 @@ GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
+GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
 GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
