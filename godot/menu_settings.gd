@@ -1353,8 +1353,8 @@ static func save_to(
 	camera_zoom_to_cursor_value = null,
 	toast_verbosity_value = null,
 	weather_affects_sim_value = null,
-	sound_cues_value = null,
-	zone_auto_grow_value = null
+	zone_auto_grow_value = null,
+	sound_cues_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
