@@ -1,7 +1,8 @@
 extends VBoxContainer
 
-## F1 "Zone growth" section: readiness summary plus the player-triggered
-## **Grow next** action (docs/57 §5.12, docs/100 B-100).
+## F1 "Zone growth" section: readiness summary, the player-triggered
+## **Grow next** action, and the per-profile **Auto-grow** toggle
+## (docs/57 §5.12, docs/100 B-103, B-123).
 ##
 ## Consumes one `zone_growth_readiness(seed)` payload and one deterministic
 ## `zone_growth_plan(seed)` payload from the bridge. It renders painted/ready/
@@ -11,13 +12,20 @@ extends VBoxContainer
 ## `grow_requested(candidate)` once so the world calls the normal authoritative
 ## placement path with exactly the previewed blueprint, centre, and rotation.
 ##
+## `auto_grow_toggled(enabled)` asks the world to persist the opt-in per-profile
+## toggle (default Off) and apply it live; the panel only renders the state and
+## announces changes through its polite live region. The toggle is always
+## focusable, including empty/refused plans, so keyboard and pad users can arm
+## automatic growth before painting cells.
+##
 ## Layout is built once in `_init()`; `refresh()` only rewrites text,
 ## visibility, and accessibility properties, so the dashboard's 0.5 s cadence
 ## allocates no nodes. When no candidate is growable the Grow button and hidden
-## confirmation buttons have `FOCUS_NONE`, keeping the empty/dashboard focus
-## chain unchanged for readiness-only fixtures.
+## confirmation buttons have `FOCUS_NONE`; the Auto-grow toggle remains the
+## section's single focus stop.
 
 signal grow_requested(candidate: Dictionary)
+signal auto_grow_toggled(enabled: bool)
 
 const ContentI18n = preload("res://content_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
@@ -25,6 +33,8 @@ const UiMotion = preload("res://ui_motion.gd")
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_LIMIT := 120
+const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
@@ -41,6 +51,8 @@ var _reasons: Label
 var _candidate_label: Label
 var _reason_label: Label
 var _grow_button: Button
+var _auto_grow_button: Button
+var _live: Label
 var _confirm_box: VBoxContainer
 var _confirm_label: Label
 var _confirm_row: HBoxContainer
@@ -56,6 +68,9 @@ var _plan_status := ""
 var _plan_candidate: Dictionary = {}
 var _confirm_open := false
 var _confirm_candidate: Dictionary = {}
+var _auto_grow_state := false
+var _last_announcement := ""
+var _announce_count := 0
 var _last_reveal_instant := true
 var _reveal_tween = null
 var _confirm_tween = null
@@ -121,6 +136,35 @@ func _init() -> void:
 	_grow_button.add_theme_stylebox_override("focus", _make_focus_ring())
 	_grow_button.pressed.connect(_on_grow_pressed)
 	add_child(_grow_button)
+
+	_auto_grow_button = Button.new()
+	_auto_grow_button.name = "AutoGrowToggle"
+	_auto_grow_button.focus_mode = Control.FOCUS_ALL
+	_auto_grow_button.flat = true
+	_auto_grow_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_auto_grow_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_auto_grow_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_auto_grow_button.add_theme_font_size_override("font_size", 13)
+	_auto_grow_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_auto_grow_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_auto_grow_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_auto_grow_button.add_theme_color_override("font_disabled_color", DETAIL_COLOR)
+	_auto_grow_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	_auto_grow_button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	_auto_grow_button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	_auto_grow_button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
+	_auto_grow_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	_auto_grow_button.pressed.connect(_on_auto_grow_pressed)
+	add_child(_auto_grow_button)
+
+	_live = Label.new()
+	_live.name = "ZoneGrowthLive"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live)
 
 	_confirm_box = VBoxContainer.new()
 	_confirm_box.name = "ZoneGrowthConfirm"
@@ -298,7 +342,39 @@ func cancel_button_text() -> String:
 	return _cancel_button.text if _cancel_button != null else ""
 
 
-func focus_first() -> bool:
+func auto_grow_text() -> String:
+	return _auto_grow_button.text if _auto_grow_button != null else ""
+
+
+func auto_grow_enabled() -> bool:
+	return _auto_grow_state
+
+
+func auto_grow_focusable() -> bool:
+	return _auto_grow_button != null and not _auto_grow_button.disabled \
+		and _auto_grow_button.focus_mode != Control.FOCUS_NONE
+
+
+func set_auto_grow(enabled: bool, announce := false) -> void:
+	_auto_grow_state = enabled
+	_apply_auto_grow()
+	if announce:
+		_announce(_t(
+			"base.ui.zone_growth.auto_grow.announce.on"
+				if enabled else "base.ui.zone_growth.auto_grow.announce.off",
+			"Auto-grow on: one ready cell per game day."
+				if enabled else "Auto-grow off."),
+			"auto_grow_on" if enabled else "auto_grow_off")
+
+
+func press_auto_grow() -> bool:
+	if _auto_grow_button == null or not _auto_grow_button.is_visible_in_tree():
+		return false
+	_on_auto_grow_pressed()
+	return true
+
+
+func focus_grow() -> bool:
 	if _grow_button == null or not _grow_button.is_visible_in_tree():
 		return false
 	if _grow_button.disabled or _grow_button.focus_mode == Control.FOCUS_NONE:
@@ -307,8 +383,37 @@ func focus_first() -> bool:
 	return _grow_button.has_focus()
 
 
+func focus_auto_grow() -> bool:
+	if _auto_grow_button == null or not _auto_grow_button.is_visible_in_tree():
+		return false
+	if _auto_grow_button.disabled or _auto_grow_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_auto_grow_button.grab_focus()
+	return _auto_grow_button.has_focus()
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func live_label() -> Label:
+	return _live
+
+
+func focus_first() -> bool:
+	if focus_grow():
+		return true
+	return focus_auto_grow()
+
+
 func has_control_focus() -> bool:
 	if _grow_button != null and _grow_button.has_focus():
+		return true
+	if _auto_grow_button != null and _auto_grow_button.has_focus():
 		return true
 	if _confirm_open:
 		if _confirm_button != null and _confirm_button.has_focus():
@@ -321,6 +426,8 @@ func has_control_focus() -> bool:
 func focused_control_id() -> String:
 	if _grow_button != null and _grow_button.has_focus():
 		return "grow"
+	if _auto_grow_button != null and _auto_grow_button.has_focus():
+		return "auto_grow"
 	if _confirm_open:
 		if _confirm_button != null and _confirm_button.has_focus():
 			return "confirm"
@@ -392,6 +499,14 @@ func handle_pad(action: String) -> bool:
 				_on_cancel_pressed()
 				return true
 		return false
+	if _auto_grow_button != null and _auto_grow_button.has_focus():
+		match action:
+			"ui_accept", "ui_left", "ui_right":
+				_on_auto_grow_pressed()
+				return true
+		return false
+	if action in ["ui_left", "ui_right"]:
+		return true
 	if action == "ui_accept":
 		if _grow_button != null and _grow_button.has_focus():
 			if not _grow_button.disabled:
@@ -413,6 +528,9 @@ func a11y_names() -> Dictionary:
 		"title": _title.accessibility_name,
 		"summary": _summary.accessibility_name,
 		"reasons": _reasons.accessibility_name,
+		"auto_grow": (
+			_auto_grow_button.accessibility_name
+			if _auto_grow_button != null else ""),
 	}
 
 
@@ -421,6 +539,9 @@ func a11y_descriptions() -> Dictionary:
 		"title": _title.accessibility_description,
 		"summary": _summary.accessibility_description,
 		"reasons": _reasons.accessibility_description,
+		"auto_grow": (
+			_auto_grow_button.accessibility_description
+			if _auto_grow_button != null else ""),
 	}
 
 
@@ -450,6 +571,19 @@ func accessibility_snapshot() -> Dictionary:
 			"text": grow_button_text(),
 			"name": _grow_button.accessibility_name,
 			"description": _grow_button.accessibility_description,
+		},
+		"auto_grow": {
+			"text": auto_grow_text(),
+			"enabled": _auto_grow_state,
+			"name": (
+				_auto_grow_button.accessibility_name
+				if _auto_grow_button != null else ""),
+			"description": (
+				_auto_grow_button.accessibility_description
+				if _auto_grow_button != null else ""),
+			"live": (
+				_live.accessibility_live
+				if _live != null else 0),
 		},
 		"confirm": {
 			"open": confirm_open(),
@@ -494,6 +628,15 @@ func _refresh_titles() -> void:
 	_title.text = _t("base.ui.zone_growth.title", "Zone growth")
 	var a11y_title := _t("base.ui.zone_growth.a11y.name", "Zone growth readiness")
 	_title.accessibility_name = _clip(a11y_title, A11Y_NAME_LIMIT)
+	if _live != null:
+		_live.accessibility_name = _clip(
+			_t("base.ui.zone_growth.auto_grow.a11y.live", "Auto-grow announcements"),
+			A11Y_NAME_LIMIT)
+		_live.accessibility_description = _clip(
+			_t(
+				"base.ui.zone_growth.auto_grow.a11y.live_desc",
+				"Auto-grow toggle and automatic growth announcements."),
+			A11Y_DESCRIPTION_LIMIT)
 
 
 func _apply_empty() -> void:
@@ -545,6 +688,7 @@ func _apply_plan() -> void:
 	if _grow_button == null:
 		return
 	_refresh_confirm_buttons_text()
+	_apply_auto_grow()
 	if _empty:
 		_candidate_label.text = ""
 		_candidate_label.visible = false
@@ -649,6 +793,53 @@ func _set_grow_state(enabled: bool, focusable: bool, text: String, a11y: Diction
 		str(a11y.get("name", text)), A11Y_NAME_LIMIT)
 	_grow_button.accessibility_description = _clip(
 		str(a11y.get("description", "")), A11Y_DESCRIPTION_LIMIT)
+
+
+func _apply_auto_grow() -> void:
+	if _auto_grow_button == null:
+		return
+	if _auto_grow_state:
+		_auto_grow_button.text = _t(
+			"base.ui.zone_growth.auto_grow.on",
+			"Auto-grow: On (1/game day)")
+		_auto_grow_button.accessibility_name = _clip(
+			_t(
+				"base.ui.zone_growth.auto_grow.a11y.on",
+				"Auto-grow: on, one ready cell per game day"),
+			A11Y_NAME_LIMIT)
+		_auto_grow_button.accessibility_description = _clip(
+			_t(
+				"base.ui.zone_growth.auto_grow.on_desc",
+				"Auto-grow is on. Attempts one ready cell per game day."),
+			A11Y_DESCRIPTION_LIMIT)
+	else:
+		_auto_grow_button.text = _t(
+			"base.ui.zone_growth.auto_grow.off",
+			"Auto-grow: Off")
+		_auto_grow_button.accessibility_name = _clip(
+			_t(
+				"base.ui.zone_growth.auto_grow.a11y.off",
+				"Auto-grow: off, one ready cell per game day when on"),
+			A11Y_NAME_LIMIT)
+		_auto_grow_button.accessibility_description = _clip(
+			_t(
+				"base.ui.zone_growth.auto_grow.off_desc",
+				"Auto-grow is off. Grows one ready cell per game day when enabled."),
+			A11Y_DESCRIPTION_LIMIT)
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _clip(text, A11Y_LIVE_LIMIT)
+	if _live == null:
+		return
+	_live.text = message
+	_live.accessibility_name = _clip(
+		_t("base.ui.zone_growth.auto_grow.a11y.live", "Auto-grow announcements"),
+		A11Y_NAME_LIMIT)
+	_live.accessibility_description = message
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	_last_announcement = message
+	_announce_count += 1
 
 
 func _apply_confirm() -> void:
@@ -757,6 +948,10 @@ func _set_confirm_focusable(enabled: bool) -> void:
 		_confirm_button.focus_mode = mode
 	if _cancel_button != null:
 		_cancel_button.focus_mode = mode
+
+
+func _on_auto_grow_pressed() -> void:
+	auto_grow_toggled.emit(not _auto_grow_state)
 
 
 func _on_grow_pressed() -> void:
@@ -887,7 +1082,14 @@ func _make_confirm_button(node_name: String) -> Button:
 func _wire_focus_ring() -> void:
 	if _grow_button != null:
 		_grow_button.focus_neighbor_top = _grow_button.get_path()
-		_grow_button.focus_neighbor_bottom = _grow_button.get_path()
+		_grow_button.focus_neighbor_bottom = (
+			_auto_grow_button.get_path()
+			if _auto_grow_button != null else _grow_button.get_path())
+	if _auto_grow_button != null:
+		_auto_grow_button.focus_neighbor_top = (
+			_grow_button.get_path()
+			if _grow_button != null else _auto_grow_button.get_path())
+		_auto_grow_button.focus_neighbor_bottom = _auto_grow_button.get_path()
 	if _confirm_button != null and _cancel_button != null:
 		_confirm_button.focus_neighbor_left = _cancel_button.get_path()
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()

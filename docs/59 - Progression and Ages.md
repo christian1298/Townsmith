@@ -2,7 +2,7 @@
 title: Progression and Ages
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-4
@@ -69,9 +69,38 @@ pub struct AgeState {
 
 - `TownsmithCore.progression_state(seed)` validates the world seed and returns:
   `ok`, `seed`, `population`, `age`, `age_index`, `next_age`, `next_threshold`, `progress`, `final_age`, and `materials`.
+- The same payload also includes `ages`: all five ages in order with `age`, `threshold`, `state` (`reached`, `current`, `next`, or `locked`), and `materials`, derived read-only by `core_city::age_roadmap(population)` with no save field.
 - The HUD adds `Age: wood · next masonry at 250 (0%)`.
 - The dashboard adds an **Age** section before Work.
+- The F1 dashboard also appends a compact read-only **Age roadmap** section (`godot/age_roadmap_panel.gd`) showing the current age, population, progress to the next threshold, remaining residents, all five age rows with thresholds/states/material signatures, and the starter blueprints unlocking at each age grouped from `starter_library(seed)` entries. Missing/closed/invalid data renders `—` with a reason; the section is read-only, hides in photo mode, joins the pad chain after Service staffing, and is covered by `AGE_ROADMAP status=ok checks=<n> rows=5 current=1 next=1 locked=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_age_roadmap.sh`).
 - The scene smoke checks `age=ok` after the acceptance house is occupied: wood, next masonry, threshold 250.
+
+### 4.1 Age transition announcements (B-121)
+
+When the derived age rises (Wood → Masonry → Industrial → Modern → Information),
+the world announces it once through the existing toast / pause history /
+screen-reader live-region sink as an informational **System** notification:
+
+- Example EN: `New age: Masonry — brick and stone buildings (unlocked at 250 residents).`
+  German names the age, unlock, and locale-formatted threshold.
+- The poll runs on the normal 0.5 s HUD/dashboard cadence from the existing
+  `core.progression_state(SEED)`; it adds no save field and writes no store or
+  checksum.
+- The baseline is seeded silently from the current age on boot, load, resume,
+  and New City, so an old save never replays old transitions. Repeated ticks
+  in the same age do nothing, and a debug/multi-age jump announces only the
+  final age once (the derived state is a snapshot; intermediate edges are not
+  fabricated).
+- The System notification preference applies as with other toast copy: **Off**
+  suppresses banner, history, and live-region text while still advancing the
+  edge (re-enabling does not replay it), **Banner** shows/announces without a
+  history row, and **Banner + history** records one row.
+- Pausing the simulated clock (D-021) or photo mode skips the poll. A toast
+  active on photo-mode entry hides and restores with the rest of the HUD; no
+  second announcement is queued. Reduced motion never suppresses the text.
+- Headless contract: `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1
+  once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` and
+  `AGE_TRANSITION_SMOKE OK` (`scripts/smoke_age_transition.sh`).
 
 ## 4b. Balance report
 

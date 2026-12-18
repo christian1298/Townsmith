@@ -309,11 +309,12 @@ static func parse(text: String) -> Dictionary:
 	var raw_actions = body.get("actions", null)
 	if typeof(raw_actions) != TYPE_DICTIONARY:
 		return _result("error", CODE_SCHEMA, {"detail": "actions is missing"})
-	var actions: Dictionary = raw_actions
+	var actions: Dictionary = (raw_actions as Dictionary).duplicate(true)
 
 	# Action names: the file must name the catalog exactly. An unknown id is
 	# refused by name so a hand-edited file cannot smuggle an action that the
-	# game would ignore.
+	# game would ignore. Older exported profiles predate the `pad_*` rows and
+	# stay importable: missing pad rows fall back to their shipped defaults.
 	for raw_id in actions.keys():
 		var action_id := str(raw_id)
 		if not KeybindConflicts.exists(action_id):
@@ -322,10 +323,19 @@ static func parse(text: String) -> Dictionary:
 			})
 	var catalog_ids := KeybindConflicts.ids()
 	for raw_id in catalog_ids:
-		if not actions.has(raw_id):
-			return _result("error", CODE_MISSING_ACTION, {
-				"detail": "missing action %s" % str(raw_id), "action": str(raw_id)
-			})
+		var action_name := str(raw_id)
+		if actions.has(action_name):
+			continue
+		if KeybindConflicts.is_pad_rebindable(action_name):
+			var base := KeybindConflicts.pad_action_of(action_name)
+			var default_button := InputBindings.default_pad_action_button(base)
+			actions[action_name] = events_from_slots([{
+				"kind": "pad", "code": default_button, "mod": "none",
+			}])
+			continue
+		return _result("error", CODE_MISSING_ACTION, {
+			"detail": "missing action %s" % action_name, "action": action_name
+		})
 	if actions.size() != catalog_ids.size():
 		return _result("error", CODE_MISSING_ACTION, {
 			"detail": "action count is %d" % actions.size()
@@ -335,6 +345,7 @@ static func parse(text: String) -> Dictionary:
 	# catalog expects. Nothing is applied until every action passes.
 	var movement := {}
 	var action_keys := {}
+	var pad_actions := {}
 	for action_id in catalog_ids:
 		var raw_events = actions[action_id]
 		if typeof(raw_events) != TYPE_ARRAY:
@@ -373,20 +384,35 @@ static func parse(text: String) -> Dictionary:
 					"action": str(action_id),
 				})
 			continue
-		var key := _single_key(events)
-		if key <= 0:
-			return _result("error", CODE_MISMATCH, {
-				"detail": "%s needs exactly one key" % str(action_id),
-				"action": str(action_id),
-			})
-		if InputBindings.is_move_action(str(action_id)):
-			movement[str(action_id)] = key
+		if KeybindConflicts.is_pad_rebindable(str(action_id)):
+			var button := _single_pad_button(events)
+			if button < 0:
+				return _result("error", CODE_MISMATCH, {
+					"detail": "%s needs exactly one gamepad button" % str(action_id),
+					"action": str(action_id),
+				})
+			pad_actions[KeybindConflicts.pad_action_of(str(action_id))] = button
 		else:
-			action_keys[str(action_id)] = key
+			var key := _single_key(events)
+			if key <= 0:
+				return _result("error", CODE_MISMATCH, {
+					"detail": "%s needs exactly one key" % str(action_id),
+					"action": str(action_id),
+				})
+			if InputBindings.is_move_action(str(action_id)):
+				movement[str(action_id)] = key
+			else:
+				action_keys[str(action_id)] = key
 
-	# Every rebindable action must own one key event and nothing else, so the
-	# multiset rule also refuses an extra pad event on a keyboard-only row.
-	var candidate := {"scheme": scheme, "movement": movement, "actions": action_keys}
+	# Every rebindable action must own one matching event and nothing else,
+	# so the multiset rule also refuses an extra event on a row of the other
+	# input kind.
+	var candidate := {
+		"scheme": scheme,
+		"movement": movement,
+		"actions": action_keys,
+		"pad_actions": pad_actions,
+	}
 	for action_id in catalog_ids:
 		if not KeybindConflicts.is_rebindable(str(action_id)):
 			continue
@@ -409,7 +435,12 @@ static func parse(text: String) -> Dictionary:
 	return _result("ok", CODE_OK, {
 		"detail": "",
 		"payload": body,
-		"snapshot": {"scheme": derived, "keys": movement, "actions": action_keys},
+		"snapshot": {
+			"scheme": derived,
+			"keys": movement,
+			"actions": action_keys,
+			"pad_actions": pad_actions,
+		},
 		"scheme": derived,
 		"declared_scheme": scheme,
 	})
@@ -488,6 +519,17 @@ static func _single_key(events: Array) -> int:
 	if str(event.get("type", "")) != EVENT_KEY:
 		return 0
 	return int(event.get("code", 0))
+
+
+## The one joy button a pad-rebindable action must own, or `-1`.
+static func _single_pad_button(events: Array) -> int:
+	if events.size() != 1:
+		return -1
+	var event: Dictionary = events[0]
+	if str(event.get("type", "")) != EVENT_JOY_BUTTON:
+		return -1
+	var button := int(event.get("button", -1))
+	return button if button >= 0 else -1
 
 
 static func _derive_scheme(movement: Dictionary) -> String:

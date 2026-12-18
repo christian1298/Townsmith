@@ -72,7 +72,8 @@ const GROUPS := [
 			"research", "founder", "clear_settlements", "materials_boost",
 			"demand_hints", "service_coverage", "heatmap", "heatmap_metric",
 			"materialization", "district_focus", "construction_clock", "follow",
-			"minimap", "photo_mode", "events_panel", "build_catalog", "research_panel", "data_table", "perf_hud",
+			"minimap", "photo_mode", "events_panel", "build_catalog", "locate_building",
+			"research_panel", "data_table", "perf_hud",
 			"perf_hud_page", "dashboard", "citizen_panel", "first_hour",
 			"settlement_screen", "policy_create", "policy_remove",
 			"policy_construction", "policy_tax_down", "policy_tax_up",
@@ -452,6 +453,21 @@ func _pad_text(action: String) -> String:
 		var live := _ui_events_text(action, true)
 		if not live.is_empty():
 			return live
+	# Rebindable pad actions read the live `[pad_actions]` map so a custom
+	# button shows on the next open (and immediately through `refresh()`).
+	if InputBindings.PAD_ACTION_SET.has(action):
+		var button := InputBindings.pad_action_button(action)
+		if button >= 0:
+			return InputBindings.pad_button_label(button)
+	if action == "time_pause":
+		var focus_button := InputBindings.pad_action_button("time_focus")
+		if focus_button == InputBindings.default_pad_action_button("time_focus"):
+			return _t("base.ui.pause.controls.pad.time_focus", "Back, then A")
+		return _t(
+			"base.ui.pause.controls.pad.time_focus_custom",
+			"{button}, then A",
+			{"button": InputBindings.pad_button_label(focus_button)},
+		)
 	var hint := str(PAD_HINTS.get(action, ""))
 	if hint.is_empty():
 		return _t("base.ui.pause.controls.pad.none", "—")
@@ -484,24 +500,9 @@ func _ui_events_text(action: String, pad: bool) -> String:
 
 
 func _joy_label(button: int) -> String:
-	match button:
-		JOY_BUTTON_A:
-			return "A"
-		JOY_BUTTON_B:
-			return "B"
-		JOY_BUTTON_X:
-			return "X"
-		JOY_BUTTON_Y:
-			return "Y"
-		JOY_BUTTON_DPAD_UP:
-			return "D-pad Up"
-		JOY_BUTTON_DPAD_DOWN:
-			return "D-pad Down"
-		JOY_BUTTON_DPAD_LEFT:
-			return "D-pad Left"
-		JOY_BUTTON_DPAD_RIGHT:
-			return "D-pad Right"
-	return ""
+	if button < 0 or button > JOY_BUTTON_MAX:
+		return ""
+	return InputBindings.pad_button_label(button)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

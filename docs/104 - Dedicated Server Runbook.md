@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-28
 tags:
   - townsmith
   - server
@@ -21,6 +21,8 @@ tags:
 cargo build --release -p townsmith-server
 cargo run --release -p townsmith-server -- --loopback-smoke
 cargo run --release -p townsmith-server -- --resume-smoke
+cargo run --release -p townsmith-server -- --move-smoke
+# SERVER_MOVE status=ok placed=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
 ```
 
 Before exposing a world:

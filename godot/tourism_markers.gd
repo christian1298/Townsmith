@@ -16,6 +16,7 @@ extends Node3D
 ## and the bridge's visitor estimate. Nothing here writes a store, charges the
 ## treasury, advances a day, or changes a checksum.
 
+const UiDirection = preload("res://ui_direction.gd")
 const KIND_ORDER: Array[String] = ["landmark", "park", "civic", "lodging"]
 const KIND_COLORS := {
 	"landmark": Color(1.0, 0.84, 0.28),
@@ -146,6 +147,14 @@ func _build_legend() -> void:
 func configure(translator) -> void:
 	_i18n = translator
 	_refresh_legend()
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom legend panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _legend_panel != null and is_instance_valid(_legend_panel):
+		UiDirection.apply_standalone(_legend_panel, direction)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

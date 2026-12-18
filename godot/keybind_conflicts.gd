@@ -42,7 +42,7 @@ const InputBindings = preload("res://input_bindings.gd")
 
 ## Groups only label the catalog for docs and the audit; conflict checks use
 ## contexts. Every table entry belongs to exactly one group.
-const GROUPS := ["camera", "build", "editor", "ui", "system", "world", "photo"]
+const GROUPS := ["camera", "build", "editor", "ui", "system", "world", "photo", "gamepad"]
 ## Runtime contexts. Two actions can share an input only when these intersect.
 const CONTEXTS := ["menu", "world", "editor", "photo"]
 ## Prefix of the single headless startup line.
@@ -104,6 +104,20 @@ const TABLE := [
 	{"id": "rotate", "group": "build", "contexts": ["world"], "rebindable": true, "source": "action"},
 	{"id": "delete", "group": "build", "contexts": ["world", "editor"], "rebindable": true, "source": "action"},
 	{"id": "snap", "group": "build", "contexts": ["editor"], "rebindable": true, "source": "action", "shift_default": true},
+
+	# Gamepad: rebindable button actions stored under `[pad_actions]`. Defaults
+	# preserve every fixed mapping in `world_placement.gd`/`editor.gd`; see
+	# InputBindings.DEFAULT_PAD_ACTION_BUTTONS. Editor-only snap and world-only
+	# detail share RB across disjoint contexts; every other default is unique.
+	{"id": "pad_build", "group": "gamepad", "contexts": ["world", "editor"], "rebindable": true, "source": "pad_action", "pad_action": "build"},
+	{"id": "pad_rotate", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "rotate"},
+	{"id": "pad_delete", "group": "gamepad", "contexts": ["world", "editor"], "rebindable": true, "source": "pad_action", "pad_action": "delete"},
+	{"id": "pad_snap", "group": "gamepad", "contexts": ["editor"], "rebindable": true, "source": "pad_action", "pad_action": "snap"},
+	{"id": "pad_library", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "library"},
+	{"id": "pad_detail", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "detail"},
+	{"id": "pad_guide", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "guide"},
+	{"id": "pad_time_focus", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "time_focus"},
+	{"id": "pad_save", "group": "gamepad", "contexts": ["world"], "rebindable": true, "source": "pad_action", "pad_action": "save"},
 
 	# Editor: fixed shipped shortcuts that a captured key could collide with.
 	{"id": "editor_undo", "group": "editor", "contexts": ["editor"], "rebindable": false, "slots": [
@@ -284,9 +298,11 @@ const TABLE := [
 	]},
 	{"id": "heatmap", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F7, "mod": "none"},
+		{"kind": "pad", "code": JOY_BUTTON_LEFT_SHOULDER, "mod": "none"},
 	]},
 	{"id": "heatmap_metric", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F7, "mod": "shift"},
+		{"kind": "pad", "code": JOY_BUTTON_RIGHT_SHOULDER, "mod": "none"},
 	]},
 	{"id": "materialization", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F4, "mod": "none"},
@@ -305,15 +321,19 @@ const TABLE := [
 	]},
 	{"id": "bus_markers", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_M, "mod": "ctrl"},
+		{"kind": "pad", "code": JOY_BUTTON_MISC1, "mod": "none"},
 	]},
 	{"id": "stalled_sites", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_H, "mod": "ctrl"},
+		{"kind": "pad", "code": JOY_BUTTON_MISC2, "mod": "none"},
 	]},
 	{"id": "land_value_overlay", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_V, "mod": "shift"},
+		{"kind": "pad", "code": JOY_BUTTON_MISC4, "mod": "none"},
 	]},
 	{"id": "photo_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
+		{"kind": "pad", "code": JOY_BUTTON_LEFT_STICK, "mod": "none"},
 	]},
 	{"id": "events_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_E, "mod": "ctrl"},
@@ -321,8 +341,12 @@ const TABLE := [
 	{"id": "build_catalog", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_B, "mod": "ctrl"},
 	]},
+	{"id": "locate_building", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F, "mod": "ctrl"},
+	]},
 	{"id": "research_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_R, "mod": "ctrl"},
+		{"kind": "pad", "code": JOY_BUTTON_MISC3, "mod": "none"},
 	]},
 	{"id": "data_table", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_T, "mod": "ctrl"},
@@ -335,6 +359,9 @@ const TABLE := [
 	]},
 	{"id": "dashboard", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F1, "mod": "none"},
+	]},
+	{"id": "dashboard_index", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_HOME, "mod": "none"},
 	]},
 	{"id": "citizen_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F2, "mod": "none"},
@@ -426,6 +453,7 @@ const TABLE := [
 	]},
 	{"id": "photo_exit", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
+		{"kind": "pad", "code": JOY_BUTTON_LEFT_STICK, "mod": "none"},
 	]},
 ]
 
@@ -436,6 +464,7 @@ const ALLOWED_PAIRS := [
 	{"a": "camera_view_store_2", "b": "camera_view_recall_2", "why": "D-pad Down: LB stores, RB recalls"},
 	{"a": "camera_view_store_3", "b": "camera_view_recall_3", "why": "D-pad Left: LB stores, RB recalls"},
 	{"a": "camera_view_store_4", "b": "camera_view_recall_4", "why": "D-pad Right: LB stores, RB recalls"},
+	{"a": "pad_detail", "b": "heatmap_metric", "why": "RB cycles the heatmap metric while open and focuses details otherwise"},
 	{"a": "camera_preset_1", "b": "dashboard", "why": "F1 slots are placeholders; the world opens the dashboard"},
 	{"a": "camera_preset_2", "b": "citizen_panel", "why": "F2 slots are placeholders; the world opens the citizens panel"},
 	{"a": "photo_mode", "b": "policy_create", "why": "P enters photo mode only while the dashboard is closed"},
@@ -483,6 +512,23 @@ static func is_rebindable(action_id: String) -> bool:
 	return bool(entry(action_id).get("rebindable", false))
 
 
+static func is_pad_rebindable(action_id: String) -> bool:
+	var spec := entry(action_id)
+	return bool(spec.get("rebindable", false)) \
+		and str(spec.get("source", "")) == "pad_action"
+
+
+static func pad_action_of(action_id: String) -> String:
+	var spec := entry(action_id)
+	if str(spec.get("source", "")) != "pad_action":
+		return ""
+	return str(spec.get("pad_action", str(action_id).trim_prefix("pad_")))
+
+
+static func catalog_id_for_pad_action(action: String) -> String:
+	return "pad_" + str(action)
+
+
 ## Live `{scheme, movement, actions}` snapshot. Movement resolves through the
 ## active scheme, so a conflict check sees the four keys in use today.
 static func live_bindings() -> Dictionary:
@@ -493,6 +539,7 @@ static func live_bindings() -> Dictionary:
 		"scheme": InputBindings.scheme(),
 		"movement": movement,
 		"actions": InputBindings.action_keys(),
+		"pad_actions": InputBindings.pad_action_buttons(),
 	}
 
 
@@ -507,6 +554,7 @@ static func default_bindings() -> Dictionary:
 		"scheme": InputBindings.DEFAULT_SCHEME,
 		"movement": movement,
 		"actions": InputBindings.DEFAULT_ACTION_KEYS.duplicate(),
+		"pad_actions": InputBindings.default_pad_action_buttons(),
 	}
 
 
@@ -519,6 +567,13 @@ static func slots(action_id: String, bindings = null) -> Array:
 	if spec.has("slots"):
 		return (spec["slots"] as Array).duplicate(true)
 	var map: Dictionary = bindings if bindings != null else live_bindings()
+	if str(spec.get("source", "")) == "pad_action":
+		var base := str(spec.get("pad_action", action_id.trim_prefix("pad_")))
+		var pad_map: Dictionary = map.get("pad_actions", {})
+		var button := int(pad_map.get(base, InputBindings.default_pad_action_button(base)))
+		if button < 0:
+			return []
+		return [{"kind": "pad", "code": button, "mod": "none"}]
 	var key := 0
 	if str(spec.get("source", "")) == "movement":
 		key = int((map.get("movement", {}) as Dictionary).get(action_id, 0))
@@ -633,6 +688,30 @@ static func conflict_for_capture(action_id: String, key: int, bindings = null) -
 		if not is_rebindable(other):
 			continue
 		return other
+	return ""
+
+
+## The other catalog action that already owns `button` for a pad action in a
+## shared context, or `""`. Checks fitted fixed pad slots too, so binding a
+## button to MISC1/LB/RB names the shipped shortcut it would shadow. The UI
+## calls this before `capture_pad_button` so a refusal never mutates the map.
+static func conflict_for_pad_capture(action_id: String, button: int, bindings = null) -> String:
+	var spec := entry(action_id)
+	if str(spec.get("source", "")) != "pad_action" \
+			or not bool(spec.get("rebindable", false)):
+		return ""
+	var base := pad_action_of(action_id)
+	var map: Dictionary = (bindings if bindings != null else live_bindings()).duplicate(true)
+	if not map.has("pad_actions") or not (map["pad_actions"] is Dictionary):
+		map["pad_actions"] = InputBindings.pad_action_buttons()
+	(map["pad_actions"] as Dictionary)[base] = int(button)
+	for conflict in scan(map):
+		var a := str(conflict["a"])
+		var b := str(conflict["b"])
+		if a == action_id:
+			return b
+		if b == action_id:
+			return a
 	return ""
 
 

@@ -120,6 +120,90 @@ impl Age {
     }
 }
 
+/// Roadmap status for one age row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgeRoadmapState {
+    /// The city has already passed this age.
+    Reached,
+    /// The city is in this age.
+    Current,
+    /// The next age the city can reach.
+    Next,
+    /// A future age beyond the next threshold.
+    Locked,
+}
+
+impl AgeRoadmapState {
+    /// Stable UI/read-only payload name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reached => "reached",
+            Self::Current => "current",
+            Self::Next => "next",
+            Self::Locked => "locked",
+        }
+    }
+}
+
+/// One row of the deterministic five-age roadmap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AgeRoadmapEntry {
+    /// Age represented by this row.
+    pub age: Age,
+    /// Minimum population that unlocks the age.
+    pub threshold: u64,
+    /// Reached/current/next/locked state for the current population.
+    pub state: AgeRoadmapState,
+    /// Materials associated with the age.
+    pub materials: &'static [&'static str],
+}
+
+/// Deterministic five-age roadmap derived from one population value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgeRoadmap {
+    /// Current derived age state.
+    pub state: AgeState,
+    /// All five ages in progression order.
+    pub entries: Vec<AgeRoadmapEntry>,
+}
+
+/// Build the ordered five-age roadmap for `population`.
+///
+/// Read-only and save-free: every field derives from `Age::ALL` and the
+/// population passed in. Previous ages are `reached`, the selected age is
+/// `current`, its successor is `next`, and later ages are `locked`.
+#[must_use]
+pub fn age_roadmap(population: u64) -> AgeRoadmap {
+    let state = AgeState::from_population(population);
+    let current_index = Age::ALL
+        .iter()
+        .position(|age| *age == state.age)
+        .unwrap_or(0);
+    let entries = Age::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, age)| {
+            let status = if index < current_index {
+                AgeRoadmapState::Reached
+            } else if index == current_index {
+                AgeRoadmapState::Current
+            } else if Some(*age) == state.next_age {
+                AgeRoadmapState::Next
+            } else {
+                AgeRoadmapState::Locked
+            };
+            AgeRoadmapEntry {
+                age: *age,
+                threshold: age.min_population(),
+                state: status,
+                materials: age.materials(),
+            }
+        })
+        .collect();
+    AgeRoadmap { state, entries }
+}
+
 /// Derived age state for the current population.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AgeState {
@@ -249,5 +333,60 @@ mod tests {
             AgeState::from_population(750_000),
             AgeState::from_population(750_000)
         );
+    }
+
+    #[test]
+    fn roadmap_lists_all_ages_in_order_with_current_next_and_locked() {
+        let roadmap = age_roadmap(100);
+        assert_eq!(roadmap.state, AgeState::from_population(100));
+        assert_eq!(roadmap.entries.len(), Age::ALL.len());
+        let names: Vec<&str> = roadmap.entries.iter().map(|row| row.age.name()).collect();
+        assert_eq!(
+            names,
+            vec!["wood", "masonry", "industrial", "modern", "information"]
+        );
+        let thresholds: Vec<u64> = roadmap.entries.iter().map(|row| row.threshold).collect();
+        assert_eq!(thresholds, vec![0, 250, 20_000, 150_000, 750_000]);
+        let states: Vec<&str> = roadmap
+            .entries
+            .iter()
+            .map(|row| row.state.as_str())
+            .collect();
+        assert_eq!(
+            states,
+            vec!["current", "next", "locked", "locked", "locked"]
+        );
+        for (row, age) in roadmap.entries.iter().zip(Age::ALL) {
+            assert_eq!(row.materials, age.materials());
+        }
+    }
+
+    #[test]
+    fn roadmap_marks_passed_ages_reached_and_final_age_complete() {
+        let masonry = age_roadmap(300);
+        let states: Vec<&str> = masonry
+            .entries
+            .iter()
+            .map(|row| row.state.as_str())
+            .collect();
+        assert_eq!(
+            states,
+            vec!["reached", "current", "next", "locked", "locked"]
+        );
+
+        let final_age = age_roadmap(1_000_000);
+        let final_states: Vec<&str> = final_age
+            .entries
+            .iter()
+            .map(|row| row.state.as_str())
+            .collect();
+        assert_eq!(
+            final_states,
+            vec!["reached", "reached", "reached", "reached", "current"]
+        );
+        assert_eq!(final_age.entries[4].age, Age::Information);
+        assert_eq!(final_age.entries[4].threshold, 750_000);
+        assert!(final_age.state.is_final());
+        assert_eq!(final_age, age_roadmap(1_000_000));
     }
 }

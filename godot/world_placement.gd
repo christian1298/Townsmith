@@ -25,11 +25,13 @@ const TutorialToolsSmoke = preload("res://tutorial_tools_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const BuildingOpsSmoke = preload("res://building_ops_smoke.gd")
+const BuildingContextSmoke = preload("res://building_context_smoke.gd")
 const UpgradeSmoke = preload("res://upgrade_smoke.gd")
 const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
+const DashboardIndex = preload("res://dashboard_index.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const RadiusPreviewNode = preload("res://radius_preview.gd")
 const ZoneMixPanel = preload("res://zone_mix_panel.gd")
@@ -47,6 +49,9 @@ const AdvisorPanel = preload("res://advisor_panel.gd")
 const LoansPanel = preload("res://loans_panel.gd")
 const SeasonPanel = preload("res://season_panel.gd")
 const ServiceStaffingPanel = preload("res://service_staffing_panel.gd")
+const AgeRoadmapPanel = preload("res://age_roadmap_panel.gd")
+const EventsSummaryPanel = preload("res://events_summary_panel.gd")
+const ConstructionQueuePanel = preload("res://construction_queue_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -59,6 +64,7 @@ const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const BuildCatalog = preload("res://build_catalog.gd")
+const LocatePanel = preload("res://locate_panel.gd")
 const ResearchPanel = preload("res://research_panel.gd")
 const PlacementStats = preload("res://placement_stats.gd")
 const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
@@ -76,6 +82,7 @@ const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const ConditionVisuals = preload("res://condition_visuals.gd")
@@ -84,6 +91,7 @@ const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
 const NightLights = preload("res://night_lights.gd")
 const TourismMarkers = preload("res://tourism_markers.gd")
+const SoundCues = preload("res://sound_cues.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -185,6 +193,10 @@ const BULLDOZE_DRAG_MAX := 64
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Sections quick-jump index owns while focused.
+const DASHBOARD_INDEX_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Happiness breakdown rows own while focused.
@@ -201,6 +213,12 @@ const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui
 const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Service staffing rows own while focused.
 const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Age roadmap rows own while focused.
+const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only City events rows own while focused.
+const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Construction queue rows own while focused.
+const CONSTRUCTION_QUEUE_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -447,6 +465,12 @@ const FOLLOW_ARRIVE_EPS_M := 0.05
 # scene smoke) keep the clock paused so save/load checksums and benchmark
 # baselines stay fixed; a script may drive `_tick_named_lifecycle(days)`.
 const LIFECYCLE_SECONDS_PER_DAY := 60.0
+## Opt-in automatic zone growth (docs/100 B-123). One ready cell is attempted
+## per full simulated game day while the simulation runs. A single advance
+## step consumes at most two cadence slots; any excess backlog is dropped so a
+## long frame stall or batched advance cannot cause a runaway burst.
+const ZONE_AUTO_GROW_CADENCE_SECONDS := LIFECYCLE_SECONDS_PER_DAY
+const ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK := 2
 # `named_lifecycle_tick` accepts at most 36,500 days (100 years) per call.
 const LIFECYCLE_MAX_DAYS_PER_TICK := 36500
 const TAX_POLICIES := [
@@ -503,11 +527,14 @@ var toast_a11y = ToastA11y.new()
 ## construction tick reports each completed site exactly once, so this model
 ## only remembers what it already announced; a load seeds every site that is
 ## already complete, so a reload or a HUD refresh cannot replay a line. A burst
-## inside the window becomes one "N buildings completed" line instead of one
-## line per site; when it spans named districts, up to two top district groups
-## and the outside count are itemized with a bounded "and N more" tail.
+## inside the window becomes one grouped line instead of one line per site;
+## when it spans named districts, up to three top district groups, the outside
+## count, and a bounded "and N others" tail are itemized in one line.
 const CONSTRUCTION_ANNOUNCE_COALESCE_SECONDS := 0.75
-const CONSTRUCTION_GROUP_NAMED_LIMIT := 2
+const CONSTRUCTION_GROUP_NAMED_LIMIT := 3
+## Keep the rendered line (toast, history row, live region) bounded at the
+## screen-reader budget even with long user-named districts.
+const CONSTRUCTION_ANNOUNCE_TEXT_LIMIT := 120
 var _construction_announced: Dictionary = {}
 var _construction_pending: Array = []
 var _construction_pending_since := -1.0
@@ -878,6 +905,7 @@ var dashboard_panel: PanelContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
+var dashboard_index
 var demand_panel: VBoxContainer
 ## Read-only spatial demand hints (KEY_F). The overlay only draws markers for
 ## the gaps `city_summary()` already reports; it never mutates the world.
@@ -935,6 +963,15 @@ var _advisor_return_row := -1
 var loans_panel: VBoxContainer
 var season_panel: VBoxContainer
 var service_staffing_panel: VBoxContainer
+var age_roadmap_panel: VBoxContainer
+## Read-only F1 City events summary (active + upcoming rows from the cached
+## events_state payload). Activation opens the existing events calendar.
+var events_summary_panel: VBoxContainer
+## Read-only F1 Construction queue (docs/57 §5.14, docs/100 B-136). Fed by the
+## existing construction_sites() + world_placements() reads; activating a row
+## only moves the camera through the shared fly-to path.
+var construction_queue_panel: VBoxContainer
+var _last_construction_queue_jump: Dictionary = {}
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -943,6 +980,17 @@ var last_repair_all_result: Dictionary = {}
 ## state only; it proves one confirmation reaches the placement bridge once.
 var _zone_grow_calls := 0
 var last_zone_growth_result: Dictionary = {}
+## Automatic zone growth cadence state (docs/100 B-123). Process state only:
+## no save field, no checksum. `_zone_auto_grow_accum` counts simulated seconds
+## toward the next game-day attempt and resets on load, new city, pause,
+## photo mode, and toggle changes so missed days never backfill.
+var _zone_auto_grow_accum := 0.0
+var _zone_auto_grow_attempts := 0
+var _zone_auto_grow_grown := 0
+var _zone_auto_grow_refused := 0
+var _zone_auto_grow_last_code := ""
+var _zone_auto_grow_last_result: Dictionary = {}
+var _zone_auto_grow_loading := false
 ## Early loan repayment handler call counter for the debt panel smoke.
 var _loan_repay_calls := 0
 var last_loan_repay_result: Dictionary = {}
@@ -970,6 +1018,10 @@ var settlement_rename_title: Label
 var settlement_rename_input: LineEdit
 var settlement_rename_hint: Label
 var ui_layer: CanvasLayer
+## Full-rect Control root under `ui_layer`; every world HUD/dashboard/modal
+## Control is parented here so one `layout_direction` mirror flips anchored
+## panels, chips, toasts, and rows without per-widget restructuring.
+var hud_root: Control
 ## In-game Esc overlay (docs/94). It owns the paused state and the four
 ## actions; the world supplies the save hook and remains the persistence owner.
 var pause_menu
@@ -1053,6 +1105,14 @@ var _refresh_counts: Dictionary = {}
 ## starter selection path. Session state only: no save or store checksum write.
 var build_catalog
 var catalog_button: Button
+## Read-only Locate building search modal (Ctrl+F / Locate HUD button).
+## Presentation lives in `locate_panel.gd`; the world supplies raw placement rows
+## from `world_placements()` plus district/settlement names and owns the shared
+## camera fly-to. No store, selection, pause, or save write.
+var locate_panel
+var locate_button: Button
+var locate_refresh_accum := 0.0
+var _last_locate_jump: Dictionary = {}
 ## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3).
 ## Presentation lives in `research_panel.gd`; the world reads `research_state`
 ## and calls `research_unlock(seed, id)` only after an explicit confirmation.
@@ -1095,6 +1155,7 @@ const CONTROLS_HELP_KEYS := [
 	"X",
 	"Shift+B",
 	"Ctrl+B",
+	"Ctrl+F",
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
@@ -1109,6 +1170,7 @@ const CONTROLS_HELP_KEYS := [
 	"O / Shift+O",
 	"1 / 2 / 3",
 	"F1",
+	"Home",
 	"F2",
 	"Shift+F3 / F6 / F8",
 	"F7 / Shift+F7",
@@ -1137,6 +1199,7 @@ const EVENTS_REFRESH_SECONDS := 1.0
 ## Land value panel refresh cadence while the modal is open (a bridge tick).
 const LAND_VALUE_REFRESH_SECONDS := 1.0
 const RESEARCH_REFRESH_SECONDS := 1.0
+const LOCATE_REFRESH_SECONDS := 1.0
 ## Read-only world land-value/rent overlay refresh cadence (no bridge tick).
 const LAND_VALUE_OVERLAY_REFRESH_SECONDS := 0.5
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
@@ -1268,6 +1331,15 @@ var campaign_toast_remaining := 0.0
 var _milestones_announced := {}
 var _milestones_refresh_accum := 0.0
 var _milestones_seeded := false
+## City age transition edge trigger (docs/100 B-121). The index baseline starts
+## at -1 and is seeded silently from the current derived age on load/resume/new
+## city, so old cities never replay past transitions. An upward change toasts
+## once; a jump across several ages announces only the final age once.
+const AGE_TRANSITION_ORDER := ["wood", "masonry", "industrial", "modern", "information"]
+const AGE_TRANSITION_THRESHOLDS := [0, 250, 20000, 150000, 750000]
+const AGE_TRANSITION_SECONDS := CAMPAIGN_TOAST_SECONDS
+var _age_transition_last_index := -1
+var _age_transition_refresh_accum := 0.0
 ## Last world anchor a notification flew the camera to. Serialized data (cell,
 ## position, radius, and whether Reduced motion made it instant) so the headless
 ## contract can pin the result without reading private camera state.
@@ -1313,6 +1385,13 @@ var _campaign_guided_selecting := false
 var _free_play_hint_state := -1
 var hud_dirty := false
 var first_click_guard := true
+## Procedural UI/city cue node (docs/100 B-138). One node + one player per
+## world; gating, rate limiting, and synthesis live in `sound_cues.gd`.
+var sound_cues
+## Seeded from the first observed city age so loading a save never plays the
+## age-up cue; a later real change plays the objective progression cue once.
+var _sound_last_age := ""
+var _sound_age_seeded := false
 ## Blueprint stamp (docs/100 B-30). While armed, every successful placement
 ## keeps the same blueprint selected, so each click/tap is another charged copy
 ## with its own construction site. `stamp_count` is presentation only: it counts
@@ -1356,6 +1435,7 @@ var _last_stalled_notice: Dictionary = {}
 var _last_stalled_action: Dictionary = {}
 var _stalled_focus_id := -1
 var _stalled_focus_name := ""
+var _stalled_cursor := -1
 const STALLED_A11Y_LIMIT := 120
 
 var rotation_deg := 0
@@ -1391,12 +1471,22 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	MenuSettings.ensure_audio_loaded()
+	if get_node_or_null("SoundCues") == null:
+		sound_cues = SoundCues.new()
+		sound_cues.name = "SoundCues"
+		add_child(sound_cues)
+	else:
+		sound_cues = get_node("SoundCues")
+	if not i18n.locale_changed.is_connected(_on_locale_changed):
+		i18n.locale_changed.connect(_on_locale_changed)
 	toast_center.configure(i18n)
 	toast_a11y.configure(
 		MenuSettings.ensure_toast_announcements_loaded(),
 		MenuSettings.ensure_toast_verbosity_loaded()
 	)
 	MenuSettings.ensure_notification_prefs_loaded()
+	MenuSettings.ensure_zone_auto_grow_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
@@ -1408,6 +1498,7 @@ func _ready() -> void:
 	_reset_construction_announcements()
 	_reset_stalled_sites()
 	_reset_achievement_announcements()
+	_reset_age_transition_state()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
@@ -1419,6 +1510,7 @@ func _ready() -> void:
 		_reset_construction_announcements()
 		_reset_stalled_sites()
 		_reset_achievement_announcements()
+		_reset_age_transition_state()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -1443,6 +1535,9 @@ func _ready() -> void:
 	_setup_bus_lines()
 	photo_mode.set_world_items(_photo_world_items())
 	_refresh_bus_overlay(true)
+	# Overlays built after `_setup_ui` (zone/service/tourism/pedestrian) join
+	# the same direction refresh; calling it once here covers their configure.
+	_apply_ui_direction()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -1499,6 +1594,8 @@ func _ready() -> void:
 	# One initial read-only fire projection so the first HUD line is real; the
 	# 1 Hz refresh in `_process` owns every later update.
 	_refresh_fire_state()
+	if _age_transition_last_index < 0:
+		_seed_age_transition_baseline()
 	_update_hud()
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
@@ -1526,6 +1623,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--building-ops-smoke"):
 		BuildingOpsSmoke.new().run(self)
+		return
+	if user_args.has("--building-context-smoke"):
+		BuildingContextSmoke.new().run(self)
 		return
 	if user_args.has("--upgrade-smoke"):
 		UpgradeSmoke.new().run(self)
@@ -1560,6 +1660,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--one-way-roads-smoke"):
 		_run_one_way_roads_smoke()
+		return
+	if user_args.has("--one-way-recalc-smoke"):
+		_run_one_way_recalc_smoke()
 		return
 	if user_args.has("--road-drag-smoke"):
 		_run_road_drag_smoke()
@@ -1599,6 +1702,7 @@ func _process(delta: float) -> void:
 	# delta. Presentation-only feedback (the hint, the screenshot toast) still
 	# ticks, and the camera keeps its own `_process`, so the view stays free.
 	if photo_mode != null and photo_mode.is_active():
+		_reset_zone_auto_grow_cadence()
 		photo_mode.tick(delta)
 		_tick_campaign_toast(delta)
 		_tick_toast_a11y(delta)
@@ -1626,10 +1730,12 @@ func _process(delta: float) -> void:
 	_tick_async_save()
 	_tick_save_indicator(delta)
 	_tick_milestones(delta)
+	_tick_age_transition(delta)
 	_tick_achievements(delta)
 	_refresh_free_play_hint()
 	_sync_placement_stats_visibility()
 	if settlement_screen_visible:
+		_reset_zone_auto_grow_cadence()
 		return
 	if _autosave_enabled and _autosave_interval > 0.0:
 		_autosave_accum += delta
@@ -1697,6 +1803,13 @@ func _process(delta: float) -> void:
 			_refresh_research_panel()
 	else:
 		research_refresh_accum = 0.0
+	if locate_panel != null and locate_panel.is_open():
+		locate_refresh_accum += delta
+		if locate_refresh_accum >= LOCATE_REFRESH_SECONDS:
+			locate_refresh_accum = 0.0
+			locate_panel.refresh(_locate_building_state())
+	else:
+		locate_refresh_accum = 0.0
 	if land_value_overlay_visible:
 		land_value_overlay_refresh_accum += delta
 		if land_value_overlay_refresh_accum >= LAND_VALUE_OVERLAY_REFRESH_SECONDS:
@@ -1824,8 +1937,10 @@ func _process(delta: float) -> void:
 		construction_tick_accum += sim_delta
 	else:
 		# A paused clock drops any partial tick instead of banking it for a
-		# burst when the player resumes.
+		# burst when the player resumes. The auto-grow debounce resets too so
+		# resuming never triggers an early attempt.
 		construction_tick_accum = 0.0
+		_reset_zone_auto_grow_cadence()
 	# A long frame stall must not silently vanish into `fmod`. Clamp the backlog
 	# to exactly what one frame can consume, then step it; the remainder of a
 	# pathological stall is dropped by this explicit clamp, not by truncation.
@@ -1994,6 +2109,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.ctrl_pressed
 				)
 		return
+	# The locate building search is modal in Mayor view: Ctrl+F toggles it,
+	# Esc/B closes it, and every other key is routed to the panel and swallowed.
+	if locate_panel != null and locate_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_F:
+				_toggle_locate_panel()
+			else:
+				locate_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# The achievements panel is modal. Ctrl+A toggles it, Esc/B closes it, and
 	# every other key is consumed by the panel.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -2136,6 +2265,33 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
 			return
+		# F1 dashboard Sections quick-jump index (docs/100 B-122): Home
+		# focuses it; while focused Up/Down/Home/Enter/Space stay local and
+		# Esc/B close the dashboard consistently with every other section.
+		if dashboard_visible and dashboard_index != null:
+			if event.physical_keycode == KEY_HOME and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if dashboard_index.focus_first():
+					return
+			if dashboard_index.has_row_focus():
+				match event.physical_keycode:
+					KEY_UP:
+						dashboard_index.handle_pad("ui_up")
+						return
+					KEY_DOWN:
+						dashboard_index.handle_pad("ui_down")
+						return
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+						if not event.shift_pressed:
+							dashboard_index.handle_pad("ui_accept")
+							return
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_B:
+						if not event.shift_pressed and not event.ctrl_pressed:
+							_toggle_dashboard()
+							return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
 		# photo mode is handled above.
@@ -2150,6 +2306,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				and event.physical_keycode == KEY_B \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
+			return
+		# Ctrl+F opens the read-only building search in Mayor view. Ctrl+F is
+		# free in both world modes (plain F is demand hints, Shift+F coverage)
+		# and photo mode owns keys above, so the chord never collides.
+		if event.ctrl_pressed and not event.shift_pressed \
+				and not event.alt_pressed \
+				and event.physical_keycode == KEY_F \
+				and mode == "mayor" and not _library_picker_open:
+			_toggle_locate_panel()
 			return
 		# Ctrl+H cycles the actionable stalled chip: focuses the next currently
 		# stalled site through the same anchor path as its toast. Free in the
@@ -2197,6 +2362,41 @@ func _unhandled_input(event: InputEvent) -> void:
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
 			return
+		# The F1 City events summary rows own arrows and Enter/Space while
+		# focused, before the time hotkeys can consume Space. The keyboard path
+		# mirrors the pad branch below and opens the existing events calendar
+		# (or focuses an upcoming row's matching cancel action).
+		if dashboard_visible and events_summary_panel != null \
+				and events_summary_panel.has_row_focus():
+			if event.physical_keycode == KEY_UP:
+				events_summary_panel.handle_pad("ui_up")
+				return
+			if event.physical_keycode == KEY_DOWN:
+				events_summary_panel.handle_pad("ui_down")
+				return
+			if (event.physical_keycode == KEY_ENTER \
+					or event.physical_keycode == KEY_KP_ENTER \
+					or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				if events_summary_panel.handle_accept():
+					return
+		# The F1 Construction queue rows own keyboard Up/Down and
+		# Enter/A/Space while one has focus, ahead of the time-pause key and
+		# build keys so a camera jump changes neither pause nor placement.
+		if dashboard_visible and mode == "mayor" and construction_queue_panel != null \
+				and construction_queue_panel.has_row_focus():
+			if event.physical_keycode == KEY_UP:
+				construction_queue_panel.handle_pad("ui_up")
+				return
+			if event.physical_keycode == KEY_DOWN:
+				construction_queue_panel.handle_pad("ui_down")
+				return
+			if (event.physical_keycode == KEY_ENTER
+					or event.physical_keycode == KEY_KP_ENTER
+					or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				construction_queue_panel.handle_accept()
+				return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -2313,7 +2513,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if dashboard_visible and zone_growth_panel != null \
 					and zone_growth_panel.has_control_focus() \
 					and (event.physical_keycode == KEY_ENTER \
-						or event.physical_keycode == KEY_KP_ENTER) \
+						or event.physical_keycode == KEY_KP_ENTER \
+						or event.physical_keycode == KEY_SPACE) \
 					and not event.shift_pressed:
 				if zone_growth_panel.handle_accept():
 					return
@@ -2810,10 +3011,16 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	elif args.has("--minimap-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
+	elif args.has("--sound-cues-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_sound_cues_smoke")
 	elif args.has("--minimap-layers-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
+	elif args.has("--minimap-districts-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_districts_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
+	elif args.has("--one-way-recalc-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_one_way_recalc_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -3249,6 +3456,12 @@ func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
 	add_child(layer)
+	hud_root = Control.new()
+	hud_root.name = "HudRoot"
+	hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_root.focus_mode = Control.FOCUS_NONE
+	layer.add_child(hud_root)
 	var panel := PanelContainer.new()
 	hud_panel = panel
 	panel.position = Vector2(16.0, 16.0)
@@ -3257,7 +3470,7 @@ func _setup_ui() -> void:
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = ContrastAudit.HUD_PANEL_BG
 	panel.add_theme_stylebox_override("panel", panel_style)
-	layer.add_child(panel)
+	hud_root.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -3298,7 +3511,7 @@ func _setup_ui() -> void:
 	_save_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_save_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_save_status_label.visible = false
-	layer.add_child(_save_status_label)
+	hud_root.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3343,7 +3556,7 @@ func _setup_ui() -> void:
 	bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
 	bulldoze_button.accessibility_description = i18n.t("base.ui.world.bulldoze_desc")
 	bulldoze_button.pressed.connect(_toggle_bulldoze_mode)
-	layer.add_child(bulldoze_button)
+	hud_root.add_child(bulldoze_button)
 
 	campaign_panel = CampaignPanel.new()
 	campaign_panel.name = "CampaignPanel"
@@ -3353,7 +3566,7 @@ func _setup_ui() -> void:
 	campaign_panel.offset_right = 180.0
 	campaign_panel.offset_top = 16.0
 	campaign_panel.configure(i18n)
-	layer.add_child(campaign_panel)
+	hud_root.add_child(campaign_panel)
 
 	# Transient objective feedback sits directly under the panel. It never
 	# receives input or focus: it is a passive status line, not a control.
@@ -3372,7 +3585,7 @@ func _setup_ui() -> void:
 	campaign_toast.add_theme_color_override("font_color", Color(0.98, 0.88, 0.55))
 	campaign_toast.add_theme_constant_override("outline_size", 4)
 	campaign_toast.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.1, 0.9))
-	layer.add_child(campaign_toast)
+	hud_root.add_child(campaign_toast)
 
 	# Dedicated screen-reader live region for the same toasts (docs/102). It is
 	# a zero-alpha, 1x1 proxy outside the focus order and pointer input, so it
@@ -3384,7 +3597,7 @@ func _setup_ui() -> void:
 	campaign_toast_a11y.accessibility_description = i18n.t(
 		"base.ui.notifications.a11y.live_hint", "Transient game notifications"
 	)
-	layer.add_child(campaign_toast_a11y)
+	hud_root.add_child(campaign_toast_a11y)
 	# The first-hour guide is a compact top-right card, not a modal: its root
 	# passes pointer input through and it never pauses the tree. The world owns
 	# the live state; the card only renders and detects step edges.
@@ -3395,19 +3608,19 @@ func _setup_ui() -> void:
 	first_hour_guide.guide_completed.connect(_on_first_hour_completed)
 	first_hour_guide.show_me_requested.connect(_on_first_hour_show_me)
 	first_hour_guide.reset_requested.connect(_on_first_hour_reset)
-	layer.add_child(first_hour_guide)
+	hud_root.add_child(first_hour_guide)
 	first_hour_guide.set_slot(AppState.selected_slot)
 	building_detail = BuildingDetail.new()
 	building_detail.name = "BuildingDetail"
 	building_detail.configure(i18n)
 	building_detail.repair_requested.connect(_on_building_repair_requested)
 	building_detail.upgrade_requested.connect(_on_building_upgrade_requested)
-	layer.add_child(building_detail)
+	hud_root.add_child(building_detail)
 	citizen_detail = CitizenDetail.new()
 	citizen_detail.name = "CitizenDetail"
 	citizen_detail.configure(i18n)
 	citizen_detail.focus_requested.connect(_on_citizen_focus_requested)
-	layer.add_child(citizen_detail)
+	hud_root.add_child(citizen_detail)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -3420,7 +3633,7 @@ func _setup_ui() -> void:
 	dashboard_panel.offset_top = 16.0
 	dashboard_panel.offset_bottom = -16.0
 	dashboard_panel.visible = false
-	layer.add_child(dashboard_panel)
+	hud_root.add_child(dashboard_panel)
 	var dashboard_box := VBoxContainer.new()
 	dashboard_box.add_theme_constant_override("separation", 6)
 	dashboard_panel.add_child(dashboard_box)
@@ -3428,6 +3641,11 @@ func _setup_ui() -> void:
 	dashboard_title.text = i18n.t("base.ui.dashboard.title")
 	dashboard_title.add_theme_font_size_override("font_size", 20)
 	dashboard_box.add_child(dashboard_title)
+	dashboard_index = DashboardIndex.new()
+	dashboard_index.name = "DashboardIndex"
+	dashboard_index.configure(i18n)
+	dashboard_index.jump_requested.connect(_on_dashboard_index_jump_requested)
+	dashboard_box.add_child(dashboard_index)
 	demand_panel = DemandPanel.new()
 	demand_panel.name = "DemandPanel"
 	demand_panel.configure(i18n)
@@ -3466,6 +3684,8 @@ func _setup_ui() -> void:
 	zone_growth_panel.name = "ZoneGrowthPanel"
 	zone_growth_panel.configure(i18n)
 	zone_growth_panel.grow_requested.connect(_on_zone_growth_requested)
+	zone_growth_panel.auto_grow_toggled.connect(_on_zone_auto_grow_toggled)
+	zone_growth_panel.set_auto_grow(MenuSettings.ensure_zone_auto_grow_loaded())
 	dashboard_box.add_child(zone_growth_panel)
 	maintenance_panel = MaintenancePanel.new()
 	maintenance_panel.name = "MaintenancePanel"
@@ -3490,6 +3710,20 @@ func _setup_ui() -> void:
 	service_staffing_panel.name = "ServiceStaffingPanel"
 	service_staffing_panel.configure(i18n)
 	dashboard_box.add_child(service_staffing_panel)
+	age_roadmap_panel = AgeRoadmapPanel.new()
+	age_roadmap_panel.name = "AgeRoadmapPanel"
+	age_roadmap_panel.configure(i18n)
+	dashboard_box.add_child(age_roadmap_panel)
+	events_summary_panel = EventsSummaryPanel.new()
+	events_summary_panel.name = "EventsSummaryPanel"
+	events_summary_panel.configure(i18n)
+	events_summary_panel.event_requested.connect(_on_events_summary_event_requested)
+	dashboard_box.add_child(events_summary_panel)
+	construction_queue_panel = ConstructionQueuePanel.new()
+	construction_queue_panel.name = "ConstructionQueuePanel"
+	construction_queue_panel.configure(i18n)
+	construction_queue_panel.jump_requested.connect(_on_construction_queue_jump_requested)
+	dashboard_box.add_child(construction_queue_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -3522,7 +3756,7 @@ func _setup_ui() -> void:
 	settlement_rename_panel.offset_top = -80.0
 	settlement_rename_panel.offset_bottom = 80.0
 	settlement_rename_panel.visible = false
-	layer.add_child(settlement_rename_panel)
+	hud_root.add_child(settlement_rename_panel)
 	var rename_box := VBoxContainer.new()
 	rename_box.add_theme_constant_override("separation", 6)
 	settlement_rename_panel.add_child(rename_box)
@@ -3553,7 +3787,7 @@ func _setup_ui() -> void:
 	citizen_panel.offset_top = -320.0
 	citizen_panel.offset_bottom = -16.0
 	citizen_panel.visible = false
-	layer.add_child(citizen_panel)
+	hud_root.add_child(citizen_panel)
 	citizen_text = RichTextLabel.new()
 	citizen_text.name = "CitizenText"
 	citizen_text.bbcode_enabled = true
@@ -3563,15 +3797,15 @@ func _setup_ui() -> void:
 	citizen_text.custom_minimum_size = Vector2(380.0, 280.0)
 	citizen_panel.add_child(citizen_text)
 
-	_setup_build_pad(layer)
-	_setup_stamp_ui(layer)
-	_setup_stalled_ui(layer)
-	_setup_bus_ui(layer)
-	_setup_bus_markers(layer)
-	_setup_building_move(layer)
-	_setup_terraform(layer)
-	_setup_pedestrian(layer)
-	_setup_library_picker(layer)
+	_setup_build_pad(hud_root)
+	_setup_stamp_ui(hud_root)
+	_setup_stalled_ui(hud_root)
+	_setup_bus_ui(hud_root)
+	_setup_bus_markers(hud_root)
+	_setup_building_move(hud_root)
+	_setup_terraform(hud_root)
+	_setup_pedestrian(hud_root)
+	_setup_library_picker(hud_root)
 
 	pause_menu = PauseMenuScene.instantiate()
 	pause_menu.name = "PauseMenu"
@@ -3606,19 +3840,20 @@ func _setup_ui() -> void:
 	perf_hud.name = "PerfHud"
 	add_child(perf_hud)
 	perf_hud.configure(self)
-	_setup_events_panel(layer)
-	_setup_achievements(layer)
-	_setup_land_value_panel(layer)
-	_setup_build_catalog(layer)
-	_setup_research_ui(layer)
-	_setup_district_policy_panel(layer)
+	_setup_events_panel(hud_root)
+	_setup_achievements(hud_root)
+	_setup_land_value_panel(hud_root)
+	_setup_build_catalog(hud_root)
+	_setup_locate_building(hud_root)
+	_setup_research_ui(hud_root)
+	_setup_district_policy_panel(hud_root)
 	_setup_radius_preview()
 	# Polite live-region proxy for the F7 heatmap legend; created before photo
 	# mode captures `_photo_hud_items()` so photo mode hides and restores it.
 	heatmap_a11y = _make_a11y_proxy("HeatmapA11y")
 	heatmap_a11y.accessibility_live = A11Y_LIVE_POLITE
 	heatmap_a11y.visible = false
-	layer.add_child(heatmap_a11y)
+	hud_root.add_child(heatmap_a11y)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3638,11 +3873,63 @@ func _setup_ui() -> void:
 	time_controls.offset_right = 300.0
 	time_controls.offset_top = -122.0
 	time_controls.offset_bottom = -58.0
-	layer.add_child(time_controls)
+	hud_root.add_child(time_controls)
 	time_controls.configure(i18n)
 	time_controls.pause_requested.connect(_on_time_pause_requested)
 	time_controls.rate_requested.connect(_on_time_rate_requested)
 	time_controls.vote_requested.connect(_on_time_vote_requested)
+	_apply_ui_direction()
+
+
+## Active layout direction ("ltr"/"rtl") for HUD/dashboard mirroring.
+func ui_direction() -> String:
+	if i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(i18n.direction())
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_ui_direction()
+
+
+## Mirror/unmirror the world HUD, dashboard, world modals, pause overlay, and
+## standalone 3D overlay legends from the active `WorldI18n.direction()`.
+## `hud_root` carries the inherited direction and automatic anchor mirroring
+## for every anchored child; explicit roots keep their own property readable
+## for open-panel refresh and tests. Legacy overlay CanvasLayers call their
+## `apply_direction()` helpers, which use `UiDirection.apply_standalone()`
+## for idempotent LTR-restoring anchors. Nothing here writes a save or store.
+func _apply_ui_direction() -> void:
+	if hud_root == null or not is_instance_valid(hud_root):
+		return
+	var direction := ui_direction()
+	UiDirection.apply_root(hud_root, direction)
+	var roots := [
+		hud_panel, placement_stats, weather_forecast, campaign_panel,
+		campaign_toast, bulldoze_button, _save_status_label, modal_label,
+		bulldoze_label, dashboard_panel, dashboard_text, settlement_rename_panel,
+		citizen_panel, _build_pad, stamp_chip, stamp_button, stalled_chip,
+		stalled_action_button, move_chip, terraform_chip, pedestrian_chip,
+		bus_chip, bus_button, bus_markers_chip, bus_markers_button, time_controls,
+		minimap, first_hour_guide, building_detail, citizen_detail,
+		_library_picker_root, events_panel, achievements_panel, land_value_panel,
+		land_value_overlay_button, land_value_overlay_mode_button,
+		build_catalog, catalog_button, research_panel, research_button,
+		district_policy_panel, heatmap_a11y,
+	]
+	for root in roots:
+		if root is Control and is_instance_valid(root):
+			UiDirection.apply_root(root, direction)
+	for panel in [pause_menu, controls_help, perf_hud, data_table, photo_gallery]:
+		if panel != null and is_instance_valid(panel) and panel.has_method("apply_direction"):
+			panel.apply_direction(direction)
+	for overlay in [
+		land_value_overlay, pedestrian_overlay, zone_overlay,
+		service_coverage_overlay, tourism_markers, radius_preview,
+	]:
+		if overlay != null and is_instance_valid(overlay) \
+				and overlay.has_method("apply_direction"):
+			overlay.apply_direction(direction)
 
 
 ## Photo mode owns its own CanvasLayer and a11y live region (docs/102 §4). The
@@ -3745,10 +4032,10 @@ func _focus_dashboard_policy_row() -> bool:
 	return dashboard_policy_button.has_focus()
 
 
-func _setup_district_policy_panel(layer: CanvasLayer) -> void:
+func _setup_district_policy_panel(layer: Control) -> void:
 	district_policy_panel = DistrictPolicyPanel.new()
 	district_policy_panel.name = "DistrictPolicyPanel"
-	layer.add_child(district_policy_panel)
+	hud_root.add_child(district_policy_panel)
 	district_policy_panel.configure(i18n)
 	district_policy_panel.confirm_requested.connect(_on_district_policy_confirm_requested)
 	district_policy_panel.closed.connect(_on_district_policy_panel_closed)
@@ -3756,10 +4043,10 @@ func _setup_district_policy_panel(layer: CanvasLayer) -> void:
 
 ## City events calendar (Ctrl+E). The panel is presentation and emits
 ## schedule/cancel requests; the world owns every bridge call and save/load.
-func _setup_events_panel(layer: CanvasLayer) -> void:
+func _setup_events_panel(layer: Control) -> void:
 	events_panel = EventsPanel.new()
 	events_panel.name = "EventsPanel"
-	layer.add_child(events_panel)
+	hud_root.add_child(events_panel)
 	events_panel.configure(i18n)
 	events_panel.closed.connect(_on_events_panel_closed)
 	events_panel.schedule_requested.connect(_on_events_schedule_requested)
@@ -3772,7 +4059,7 @@ func _setup_events_panel(layer: CanvasLayer) -> void:
 	events_countdown_a11y.accessibility_description = _a11y_clip(
 		events_countdown_line()
 	)
-	layer.add_child(events_countdown_a11y)
+	hud_root.add_child(events_countdown_a11y)
 	_refresh_events_state(true)
 
 
@@ -3813,6 +4100,22 @@ func _close_events_panel() -> bool:
 	if events_panel == null or not events_panel.is_open():
 		return false
 	return events_panel.close()
+
+
+## Read-only City events summary row activation. Opens the existing events
+## calendar and, for an upcoming row whose Cancel action is present, focuses
+## that matching row. Read-only: changes view/focus state only, no bridge call.
+func _on_events_summary_event_requested(
+	event_id: int, _kind: String, status: String
+) -> void:
+	if _editing_blocked() or events_panel == null:
+		return
+	if not _open_events_panel():
+		return
+	if event_id >= 0 and status == "upcoming":
+		var action_id := "cancel:%d" % event_id
+		if events_panel.action_ids().has(action_id):
+			events_panel.focus_action(action_id)
 
 
 func _on_events_schedule_requested(kind: String) -> void:
@@ -3906,6 +4209,8 @@ func _apply_events_state(state: Dictionary, seed_only := false) -> void:
 	_sync_event_markers()
 	if events_panel != null:
 		events_panel.refresh(_events_panel_state())
+	if events_summary_panel != null:
+		events_summary_panel.refresh(events_state_cache)
 	if seed_only or str(state.get("checksum", "")) != previous_checksum:
 		hud_dirty = true
 
@@ -3974,6 +4279,8 @@ func _reset_events_state() -> void:
 	events_state_cache = {}
 	if event_markers != null:
 		event_markers.clear()
+	if events_summary_panel != null:
+		events_summary_panel.refresh({})
 
 
 func _events_kind_name(kind: String) -> String:
@@ -4133,16 +4440,16 @@ func events_snapshot() -> Dictionary:
 ## Land value and rent panel (Ctrl+V). Presentation-only: the world ticks the
 ## bridge once per second while the panel is open, joins placements to
 ## settlements once per open, and owns the optional drop-band toast.
-func _setup_land_value_panel(layer: CanvasLayer) -> void:
+func _setup_land_value_panel(layer: Control) -> void:
 	land_value_panel = LandValuePanel.new()
 	land_value_panel.name = "LandValuePanel"
-	layer.add_child(land_value_panel)
+	hud_root.add_child(land_value_panel)
 	land_value_panel.configure(i18n)
 	land_value_panel.closed.connect(_on_land_value_panel_closed)
 	_setup_land_value_overlay(layer)
 
 
-func _setup_land_value_overlay(layer: CanvasLayer) -> void:
+func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay = LandValueOverlay.new()
 	land_value_overlay.name = "LandValueOverlay"
 	land_value_overlay.configure(i18n)
@@ -4177,7 +4484,7 @@ func _setup_land_value_overlay(layer: CanvasLayer) -> void:
 		i18n.t("base.ui.land_value_overlay.button_desc")
 	)
 	land_value_overlay_button.pressed.connect(_toggle_land_value_overlay)
-	layer.add_child(land_value_overlay_button)
+	hud_root.add_child(land_value_overlay_button)
 
 	land_value_overlay_mode_button = Button.new()
 	land_value_overlay_mode_button.name = "LandValueOverlayModeButton"
@@ -4207,7 +4514,7 @@ func _setup_land_value_overlay(layer: CanvasLayer) -> void:
 	)
 	land_value_overlay_mode_button.pressed.connect(_cycle_land_value_overlay_mode)
 	land_value_overlay_mode_button.visible = false
-	layer.add_child(land_value_overlay_mode_button)
+	hud_root.add_child(land_value_overlay_mode_button)
 	_refresh_land_value_overlay_buttons()
 
 
@@ -4667,10 +4974,10 @@ func _toggle_data_table() -> bool:
 ## Achievements panel (Ctrl+A, docs/100 B-58). Presentation lives in
 ## `achievements_panel.gd`; this node owns the bridge reads, claims, 1 Hz
 ## polling, and the new-earned toast with per-id dedupe.
-func _setup_achievements(layer: CanvasLayer) -> void:
+func _setup_achievements(layer: Control) -> void:
 	achievements_panel = AchievementsPanel.new()
 	achievements_panel.name = "Achievements"
-	layer.add_child(achievements_panel)
+	hud_root.add_child(achievements_panel)
 	achievements_panel.configure(i18n)
 	achievements_panel.closed.connect(_on_achievements_closed)
 	achievements_panel.claim_requested.connect(_on_achievement_claim_requested)
@@ -4689,7 +4996,7 @@ func _on_achievements_closed() -> void:
 ## presentation only; the world owns the `starter_library` / `starter_blueprint`
 ## reads and reuses `_select_starter`, so selection stays session state and no
 ## world, construction, population, economy, or save checksum is written.
-func _setup_build_catalog(layer: CanvasLayer) -> void:
+func _setup_build_catalog(layer: Control) -> void:
 	catalog_button = Button.new()
 	catalog_button.name = "CatalogButton"
 	catalog_button.text = i18n.t("base.ui.world.catalog_button")
@@ -4714,11 +5021,11 @@ func _setup_build_catalog(layer: CanvasLayer) -> void:
 	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
 	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
 	catalog_button.pressed.connect(_toggle_build_catalog)
-	layer.add_child(catalog_button)
+	hud_root.add_child(catalog_button)
 
 	build_catalog = BuildCatalog.new()
 	build_catalog.name = "BuildCatalog"
-	layer.add_child(build_catalog)
+	hud_root.add_child(build_catalog)
 	build_catalog.configure(i18n)
 	build_catalog.select_requested.connect(_on_build_catalog_select_requested)
 	build_catalog.closed.connect(_on_build_catalog_closed)
@@ -4830,10 +5137,326 @@ func _on_build_catalog_select_requested(id: String) -> void:
 		build_catalog.report_failure("starter_failed")
 
 
+## Read-only Locate building search modal (Ctrl+F / Locate HUD button,
+## docs/100 B-137). Presentation lives in `locate_panel.gd`; this world owns the
+## `world_placements()` read, district/settlement attribution, and the shared
+## camera fly-to. Never selects a building, writes a store/save, or changes
+## pause/time state.
+func _setup_locate_building(layer: Control) -> void:
+	locate_button = Button.new()
+	locate_button.name = "LocateButton"
+	locate_button.text = i18n.t("base.ui.world.locate_button")
+	locate_button.focus_mode = Control.FOCUS_ALL
+	locate_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	locate_button.anchor_left = 0.5
+	locate_button.anchor_right = 0.5
+	locate_button.anchor_top = 1.0
+	locate_button.anchor_bottom = 1.0
+	locate_button.offset_left = 428.0
+	locate_button.offset_right = 572.0
+	locate_button.offset_top = -238.0
+	locate_button.offset_bottom = -198.0
+	locate_button.add_theme_font_size_override("font_size", 14)
+	locate_button.add_theme_color_override("font_color", Color(0.78, 0.95, 0.86))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.06, 0.12, 0.10, 0.86)
+	ring.border_color = Color(0.55, 0.90, 0.76, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	locate_button.add_theme_stylebox_override("focus", ring)
+	locate_button.accessibility_name = i18n.t("base.ui.world.locate_button_a11y")
+	locate_button.accessibility_description = i18n.t("base.ui.world.locate_button_desc")
+	locate_button.pressed.connect(_toggle_locate_panel)
+	layer.add_child(locate_button)
+
+	locate_panel = LocatePanel.new()
+	locate_panel.name = "LocatePanel"
+	layer.add_child(locate_panel)
+	locate_panel.configure(i18n)
+	locate_panel.jump_requested.connect(_on_locate_jump_requested)
+	locate_panel.closed.connect(_on_locate_closed)
+
+
+func _on_locate_closed() -> void:
+	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_locate_panel() -> bool:
+	if locate_panel == null:
+		return false
+	if locate_panel.is_open():
+		return _close_locate_panel()
+	return _open_locate_panel()
+
+
+func _open_locate_panel() -> bool:
+	if locate_panel == null:
+		return false
+	if locate_panel.is_open():
+		return true
+	if mode != "mayor":
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if _library_picker_open:
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	locate_refresh_accum = 0.0
+	if not locate_panel.open(_locate_building_state()):
+		return false
+	_set_cameras_frozen(true)
+	_sync_placement_stats_visibility()
+	return true
+
+
+func _close_locate_panel() -> bool:
+	if locate_panel == null or not locate_panel.is_open():
+		return false
+	if not locate_panel.close():
+		return false
+	_sync_placement_stats_visibility()
+	return true
+
+
+## Read-only state for the Locate modal built from the existing
+## `world_placements()` read plus the same first-match district rule and
+## smallest-containing-radius settlement rule used elsewhere in the HUD.
+func locate_building_state() -> Dictionary:
+	return _locate_building_state()
+
+
+func _locate_building_state() -> Dictionary:
+	if core == null:
+		return {
+			"ok": false,
+			"open": false,
+			"error_code": "no_core",
+			"placements": [],
+		}
+	var state = core.world_placements()
+	if not (state is Dictionary):
+		return {
+			"ok": false,
+			"open": false,
+			"error_code": "invalid_payload",
+			"placements": [],
+		}
+	var ok := bool((state as Dictionary).get("ok", false))
+	var open := bool((state as Dictionary).get("open", false))
+	var error_code := str((state as Dictionary).get(
+		"error_code", (state as Dictionary).get("error", "unknown")
+	))
+	if not ok or not open:
+		return {
+			"ok": ok,
+			"open": open,
+			"error_code": error_code,
+			"placements": [],
+		}
+	var settlements := _locate_settlements()
+	var policies := _district_policies()
+	var rows: Array = []
+	var raw_items = (state as Dictionary).get("placements", [])
+	if raw_items is Array:
+		for raw in raw_items:
+			if not (raw is Dictionary):
+				continue
+			var item: Dictionary = raw
+			var id := int(item.get("id", -1))
+			if id < 0:
+				continue
+			var blueprint_id := str(item.get("blueprint_id", ""))
+			var category := _starter_category(blueprint_id)
+			var settlement_match := _locate_settlement_match(item, settlements)
+			rows.append({
+				"id": id,
+				"name": str(item.get("name", "")),
+				"blueprint_id": blueprint_id,
+				"kind": category if not category.is_empty() else "other",
+				"district": _district_name_for(item, policies),
+				"settlement": str(settlement_match.get("name", "")),
+				"settlement_id": int(settlement_match.get("id", -1)),
+				"rotation_deg": float(item.get("rotation_deg", 0.0)),
+				"center": item.get("center", []),
+			})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
+	return {
+		"ok": true,
+		"open": true,
+		"error_code": "",
+		"placements": rows,
+		"count": rows.size(),
+	}
+
+
+func _locate_settlements() -> Array:
+	var result: Array = []
+	if core == null:
+		return result
+	var state = core.settlements()
+	if not (state is Dictionary):
+		return result
+	var raw_items = (state as Dictionary).get("settlements", [])
+	if not (raw_items is Array):
+		return result
+	for raw in raw_items:
+		if not (raw is Dictionary):
+			continue
+		var item: Dictionary = raw
+		var id := int(item.get("id", -1))
+		if id < 0:
+			continue
+		var center = item.get("center", null)
+		if not (center is Array or center is PackedInt32Array 				or center is PackedFloat32Array):
+			continue
+		if center.size() < 2:
+			continue
+		var x := float(center[0])
+		var z := float(center[1])
+		if not is_finite(x) or not is_finite(z):
+			continue
+		var radius := float(item.get("radius_m", 0.0))
+		if not is_finite(radius) or radius <= 0.0:
+			continue
+		result.append({
+			"id": id,
+			"name": str(item.get("name", "")).strip_edges(),
+			"x": x,
+			"z": z,
+			"radius": radius,
+		})
+	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
+	return result
+
+
+func _locate_settlement_match(placement: Dictionary, settlements: Array) -> Dictionary:
+	var center = placement.get("center", null)
+	if not (center is Array or center is PackedFloat32Array 			or center is PackedInt32Array):
+		return {"id": -1, "name": ""}
+	if center.size() < 3:
+		return {"id": -1, "name": ""}
+	var x := float(center[0])
+	var z := float(center[2])
+	if not is_finite(x) or not is_finite(z):
+		return {"id": -1, "name": ""}
+	var best_id := -1
+	var best_radius := INF
+	var best_name := ""
+	for raw in settlements:
+		if not (raw is Dictionary):
+			continue
+		var settlement: Dictionary = raw
+		var dx := x - float(settlement.get("x", 0.0))
+		var dz := z - float(settlement.get("z", 0.0))
+		var radius := float(settlement.get("radius", 0.0))
+		if dx * dx + dz * dz > radius * radius + 0.000001:
+			continue
+		var sid := int(settlement.get("id", -1))
+		if radius < best_radius - 0.000001 				or (absf(radius - best_radius) <= 0.000001 					and (best_id < 0 or sid < best_id)):
+			best_id = sid
+			best_radius = radius
+			best_name = str(settlement.get("name", ""))
+	return {"id": best_id, "name": best_name}
+
+
+func _locate_placement_by_id(id: int) -> Dictionary:
+	if core == null or id < 0:
+		return {}
+	var state = core.world_placements()
+	if not (state is Dictionary):
+		return {}
+	var raw_items = (state as Dictionary).get("placements", [])
+	if not (raw_items is Array):
+		return {}
+	for raw in raw_items:
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == id:
+			return raw
+	return {}
+
+
+func _locate_name_for(placement: Dictionary) -> String:
+	var blueprint_id := str(placement.get("blueprint_id", ""))
+	var raw_name := str(placement.get("name", "")).strip_edges()
+	var localized := _starter_display(blueprint_id, raw_name).strip_edges()
+	if not localized.is_empty():
+		return localized
+	if not blueprint_id.is_empty():
+		return blueprint_id
+	return "#%d" % int(placement.get("id", -1))
+
+
+func _on_locate_jump_requested(id: int) -> void:
+	_last_locate_jump = {
+		"ok": false,
+		"placement_id": id,
+		"reason": "unavailable",
+	}
+	if locate_panel == null or core == null:
+		if locate_panel != null:
+			locate_panel.report_failure("unavailable")
+		return
+	if _editing_blocked():
+		_last_locate_jump["reason"] = "photo_mode"
+		locate_panel.report_failure("photo_mode")
+		return
+	var placement := _locate_placement_by_id(id)
+	if placement.is_empty():
+		_last_locate_jump["reason"] = "missing"
+		locate_panel.refresh(_locate_building_state())
+		locate_panel.report_failure("missing")
+		return
+	var focus := _placement_toast_focus(placement)
+	if focus.is_empty():
+		_last_locate_jump["reason"] = "no_center"
+		locate_panel.report_failure("no_center")
+		return
+	var display_name := _locate_name_for(placement)
+	var was_open: bool = locate_panel.is_open()
+	if was_open:
+		_close_locate_panel()
+	if mode != "mayor":
+		_return_to_mayor()
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		_last_locate_jump["reason"] = "camera_unavailable"
+		locate_panel.report_failure("camera_unavailable")
+		return
+	_last_locate_jump = {
+		"ok": true,
+		"placement_id": id,
+		"name": display_name,
+		"x": float(record.get("x", 0.0)),
+		"y": float(record.get("y", 0.0)),
+		"z": float(record.get("z", 0.0)),
+		"radius": float(record.get("radius", 0.0)),
+		"instant": bool(record.get("instant", false)),
+		"closed": was_open,
+		"focus": focus.duplicate(true),
+		"reason": "",
+	}
+	locate_panel.report_jump(display_name)
+
+
+func last_locate_jump() -> Dictionary:
+	return _last_locate_jump.duplicate(true)
+
+
 ## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3,
 ## docs/61, docs/101). The panel is presentation only; the world owns the
 ## read-only `research_state` read and the confirmed `research_unlock` call.
-func _setup_research_ui(layer: CanvasLayer) -> void:
+func _setup_research_ui(layer: Control) -> void:
 	research_button = Button.new()
 	research_button.name = "ResearchButton"
 	research_button.text = i18n.t("base.ui.world.research_button")
@@ -4858,11 +5481,11 @@ func _setup_research_ui(layer: CanvasLayer) -> void:
 	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
 	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
 	research_button.pressed.connect(_toggle_research_panel)
-	layer.add_child(research_button)
+	hud_root.add_child(research_button)
 
 	research_panel = ResearchPanel.new()
 	research_panel.name = "ResearchPanel"
-	layer.add_child(research_panel)
+	hud_root.add_child(research_panel)
 	research_panel.configure(i18n)
 	research_panel.unlock_requested.connect(_on_research_unlock_requested)
 	research_panel.closed.connect(_on_research_panel_closed)
@@ -5034,6 +5657,8 @@ func apply_achievements_state(state: Dictionary) -> int:
 		)
 		achievements_toast_count += 1
 		shown += 1
+	if shown > 0:
+		_play_world_cue("objective")
 	return shown
 
 
@@ -5155,6 +5780,8 @@ func _photo_hud_items() -> Array:
 		achievements_panel,
 		build_catalog,
 		catalog_button,
+		locate_panel,
+		locate_button,
 		research_panel,
 		research_button,
 		district_policy_panel,
@@ -5198,7 +5825,7 @@ func _photo_world_items() -> Array:
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
 ## mouse users keep the existing click-to-place path untouched.
-func _setup_build_pad(layer: CanvasLayer) -> void:
+func _setup_build_pad(layer: Control) -> void:
 	_build_pad = Button.new()
 	_build_pad.name = "BuildPad"
 	_build_pad.text = i18n.t("base.ui.world.build_pad")
@@ -5223,7 +5850,7 @@ func _setup_build_pad(layer: CanvasLayer) -> void:
 	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
 	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
 	_build_pad.pressed.connect(_on_build_pad_pressed)
-	layer.add_child(_build_pad)
+	hud_root.add_child(_build_pad)
 
 
 func _on_build_pad_pressed() -> void:
@@ -5236,7 +5863,7 @@ func _on_build_pad_pressed() -> void:
 ## transparent) and names the armed blueprint, the Esc hint, and this session's
 ## count. The button mirrors the Bulldoze button on the opposite side of the
 ## build strip so a pad player can arm stamp without the keyboard.
-func _setup_stamp_ui(layer: CanvasLayer) -> void:
+func _setup_stamp_ui(layer: Control) -> void:
 	stamp_chip = PanelContainer.new()
 	stamp_chip.name = "StampChip"
 	stamp_chip.anchor_top = 1.0
@@ -5253,7 +5880,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	stamp_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(stamp_chip)
+	hud_root.add_child(stamp_chip)
 	stamp_chip_label = Label.new()
 	stamp_chip_label.name = "StampChipLabel"
 	stamp_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5286,7 +5913,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
 	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
-	layer.add_child(stamp_button)
+	hud_root.add_child(stamp_button)
 
 
 ## Stalled-site chip: bottom-left, just above the stamp chip. The panel and
@@ -5296,7 +5923,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 ## focuses the camera through the existing notification anchor path. A polite
 ## zero-alpha live region announces each cycle. Hidden while none are stalled,
 ## and hidden/disabled while photo mode is active.
-func _setup_stalled_ui(layer: CanvasLayer) -> void:
+func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip = PanelContainer.new()
 	stalled_chip.name = "StalledChip"
 	stalled_chip.anchor_top = 1.0
@@ -5314,7 +5941,7 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	stalled_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(stalled_chip)
+	hud_root.add_child(stalled_chip)
 	var chip_row := HBoxContainer.new()
 	chip_row.name = "StalledChipRow"
 	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5359,13 +5986,13 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	stalled_chip_a11y.accessibility_description = i18n.t(
 		"base.ui.stalled.action.desc"
 	)
-	layer.add_child(stalled_chip_a11y)
+	hud_root.add_child(stalled_chip_a11y)
 
 
 ## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
 ## is the minimap toggle; the chip reuses the passive stamp-chip shape and the
 ## tool owns its own ghost, so the build preview is never disturbed.
-func _setup_building_move(layer: CanvasLayer) -> void:
+func _setup_building_move(layer: Control) -> void:
 	building_move = BuildingMove.new()
 	building_move.name = "BuildingMove"
 	add_child(building_move)
@@ -5387,7 +6014,7 @@ func _setup_building_move(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	move_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(move_chip)
+	hud_root.add_child(move_chip)
 	move_chip_label = Label.new()
 	move_chip_label.name = "MoveChipLabel"
 	move_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5500,7 +6127,7 @@ func _refresh_building_move() -> void:
 
 ## Costed terrain brush tool (docs/101). `Shift+T` arms it when the dashboard
 ## does not own settlement-tax cycling; the chip mirrors the move chip shape.
-func _setup_terraform(layer: CanvasLayer) -> void:
+func _setup_terraform(layer: Control) -> void:
 	terraform_tool = TerraformTool.new()
 	terraform_tool.name = "TerraformTool"
 	add_child(terraform_tool)
@@ -5522,7 +6149,7 @@ func _setup_terraform(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	terraform_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(terraform_chip)
+	hud_root.add_child(terraform_chip)
 	terraform_chip_label = Label.new()
 	terraform_chip_label.name = "TerraformChipLabel"
 	terraform_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5697,7 +6324,7 @@ func _handle_terraform_key(event: InputEventKey) -> bool:
 ## Pedestrian path tool (`Shift+P` when the dashboard is closed; the chord is
 ## free in the Mayor KEY match — plain `P` stays photo mode and dashboard
 ## `Shift+P` stays policy removal).
-func _setup_pedestrian(layer: CanvasLayer) -> void:
+func _setup_pedestrian(layer: Control) -> void:
 	pedestrian_tool = PedestrianTool.new()
 	pedestrian_tool.name = "PedestrianTool"
 	add_child(pedestrian_tool)
@@ -5719,7 +6346,7 @@ func _setup_pedestrian(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	pedestrian_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(pedestrian_chip)
+	hud_root.add_child(pedestrian_chip)
 	pedestrian_chip_label = Label.new()
 	pedestrian_chip_label.name = "PedestrianChipLabel"
 	pedestrian_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6020,13 +6647,13 @@ func _refresh_pedestrian() -> void:
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
 ## packages, so a pad player can choose a blueprint without leaving the world.
-func _setup_library_picker(layer: CanvasLayer) -> void:
+func _setup_library_picker(layer: Control) -> void:
 	_library_picker_root = Control.new()
 	_library_picker_root.name = "BlueprintLibraryPicker"
 	_library_picker_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_library_picker_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_library_picker_root.visible = false
-	layer.add_child(_library_picker_root)
+	hud_root.add_child(_library_picker_root)
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
@@ -6176,6 +6803,17 @@ func _input(event: InputEvent) -> void:
 			var catalog_action := _gamepad_action_for_event(event)
 			if not catalog_action.is_empty():
 				build_catalog.handle_pad(catalog_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
+	# The locate building search is modal in Mayor view: pad navigation, A, and
+	# B belong to its focus ring before GUI focus or the build dispatcher.
+	if locate_panel != null and locate_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var locate_action := _gamepad_action_for_event(event)
+			if not locate_action.is_empty():
+				locate_panel.handle_pad(locate_action)
 			get_viewport().set_input_as_handled()
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
@@ -6341,23 +6979,34 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 		var button := event as InputEventJoypadButton
 		if not button.pressed:
 			return ""
+		# Rebindable gamepad actions resolve from the live `[pad_actions]` map
+		# first, so a Settings capture applies on the next button press with no
+		# restart and old defaults are no longer claimed by the action.
+		var pad_action := InputBindings.pad_action_for_button(button.button_index, "world")
+		if not pad_action.is_empty():
+			match pad_action:
+				"build":
+					return "ui_accept"
+				"rotate":
+					return "rotate"
+				"delete":
+					return "bulldoze"
+				"library":
+					return "library"
+				"detail":
+					return "detail"
+				"guide":
+					return "guide"
+				"time_focus":
+					return "time_focus"
+				"save":
+					return "save"
+		# Reserved navigation and fixed world pads: B cancels/pauses, the
+		# D-pad moves the ghost/UI, and MISC1-4 keep their shipped shortcuts
+		# (captures refuse these to avoid stealing them).
 		match button.button_index:
-			JOY_BUTTON_A:
-				return "ui_accept"
 			JOY_BUTTON_B:
 				return "ui_cancel"
-			JOY_BUTTON_X:
-				return "rotate"
-			JOY_BUTTON_Y:
-				return "library"
-			JOY_BUTTON_START:
-				return "save"
-			JOY_BUTTON_BACK:
-				return "time_focus"
-			JOY_BUTTON_RIGHT_STICK:
-				return "guide"
-			JOY_BUTTON_RIGHT_SHOULDER:
-				return "detail"
 			JOY_BUTTON_MISC1:
 				return "bus_markers"
 			JOY_BUTTON_MISC2:
@@ -6374,7 +7023,18 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "ui_left"
 			JOY_BUTTON_DPAD_RIGHT:
 				return "ui_right"
+		# Fixed/optional project-override actions only. Rebindable actions and
+		# UI accept/cancel were resolved above (or are reserved); letting the
+		# InputMap's default A=ui_accept fallback fire here would re-trigger a
+		# rebound Build action from its old default button.
+		var pad_owned := {
+			"ui_accept": true, "ui_cancel": true, "rotate": true,
+			"library": true, "save": true, "time_focus": true,
+			"guide": true, "detail": true, "bulldoze": true,
+		}
 		for action in GAMEPAD_ACTIONS:
+			if pad_owned.has(str(action)):
+				continue
 			# Project overrides may omit the optional build actions; probing a
 			# missing action logs an engine error, so skip it instead of
 			# treating absence as a match.
@@ -6408,6 +7068,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		return research_panel.handle_pad(action)
 	if build_catalog != null and build_catalog.is_open():
 		return build_catalog.handle_pad(action)
+	if locate_panel != null and locate_panel.is_open():
+		return locate_panel.handle_pad(action)
 	if achievements_panel != null and achievements_panel.is_open():
 		return achievements_panel.handle_pad(action)
 	if district_policy_panel != null and district_policy_panel.is_open():
@@ -6439,6 +7101,16 @@ func _dispatch_gamepad(action: String) -> bool:
 		if building_detail.cancel_upgrade_confirm():
 			return true
 		return _close_building_detail()
+	# Focusable read-only context rows own D-pad navigation (and A on a row)
+	# while the card holds focus, so the ghost never moves or places underneath.
+	if building_detail != null and building_detail.is_open() and building_detail.focus_inside():
+		if action in ["ui_up", "ui_down"]:
+			if building_detail.handle_pad(action):
+				return true
+		elif action == "ui_accept" and building_detail.context_has_row_focus():
+			return building_detail.handle_pad(action)
+		elif action in ["ui_left", "ui_right"] and building_detail.context_has_row_focus():
+			return true
 	if pedestrian_tool != null and pedestrian_tool.is_armed():
 		if action == "ui_cancel":
 			return _cancel_pedestrian()
@@ -6487,6 +7159,17 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and dashboard_index != null \
+			and dashboard_index.has_row_focus() \
+			and DASHBOARD_INDEX_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			_toggle_dashboard()
+			handled = true
+		elif action == "ui_up" or action == "ui_down" or action == "ui_accept" \
+				or action == "ui_left" or action == "ui_right":
+			handled = dashboard_index.handle_pad(action)
+		else:
+			handled = false
 	elif dashboard_visible and dashboard_policy_button != null \
 			and dashboard_policy_button.has_focus() \
 			and DASHBOARD_POLICY_ROW_PAD_ACTIONS.has(action):
@@ -6625,16 +7308,21 @@ func _dispatch_gamepad(action: String) -> bool:
 			and ZONE_GROWTH_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel" and not zone_growth_panel.confirm_open():
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and not zone_growth_panel.confirm_open():
-			if happiness_panel != null and happiness_panel.focus_last():
+		elif zone_growth_panel.confirm_open():
+			handled = zone_growth_panel.handle_pad(action)
+		elif action == "ui_up":
+			if zone_growth_panel.focused_control_id() == "auto_grow" \
+					and zone_growth_panel.focus_grow():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
 				handled = true
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
-		elif action in ["ui_left", "ui_right"] \
-				and not zone_growth_panel.confirm_open():
-			handled = true
-		elif action == "ui_down" and not zone_growth_panel.confirm_open():
-			if maintenance_panel != null and maintenance_panel.focus_first():
+		elif action == "ui_down":
+			if zone_growth_panel.focused_control_id() == "grow" \
+					and zone_growth_panel.focus_auto_grow():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
 			elif advisor_panel != null and advisor_panel.count() > 0 \
 					and advisor_panel.focus_first():
@@ -6782,12 +7470,119 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and service_staffing_panel.focused_index() \
+					== service_staffing_panel.rows().size() - 1:
+			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
+				handled = true
+			elif events_summary_panel != null and events_summary_panel.focus_first():
+				handled = true
+			elif construction_queue_panel != null and construction_queue_panel.focus_first():
+				handled = true
+			else:
+				handled = service_staffing_panel.handle_pad(action)
 		else:
 			handled = service_staffing_panel.handle_pad(action)
+	elif dashboard_visible and age_roadmap_panel != null \
+			and age_roadmap_panel.has_row_focus() \
+			and AGE_ROADMAP_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and age_roadmap_panel.focused_index() == 0:
+			if service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and age_roadmap_panel.focused_index() == age_roadmap_panel.rows().size() - 1:
+			if events_summary_panel != null and events_summary_panel.focus_first():
+				handled = true
+			else:
+				handled = age_roadmap_panel.handle_pad(action)
+		else:
+			handled = age_roadmap_panel.handle_pad(action)
+	elif dashboard_visible and events_summary_panel != null \
+			and events_summary_panel.has_row_focus() \
+			and EVENTS_SUMMARY_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and events_summary_panel.focused_index() == 0:
+			if age_roadmap_panel != null and age_roadmap_panel.focus_last():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and events_summary_panel.focused_index() == events_summary_panel.rows().size() - 1:
+			if construction_queue_panel != null and construction_queue_panel.focus_first():
+				handled = true
+			else:
+				handled = events_summary_panel.handle_pad(action)
+		else:
+			handled = events_summary_panel.handle_pad(action)
+	elif dashboard_visible and construction_queue_panel != null \
+			and construction_queue_panel.has_row_focus() \
+			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
+			if events_summary_panel != null and events_summary_panel.focus_last():
+				handled = true
+			elif age_roadmap_panel != null and age_roadmap_panel.focus_last():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		else:
+			handled = construction_queue_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_up" and demand_panel.focused_index() == 0 \
+				and dashboard_index != null and dashboard_index.visible_count() > 0:
+			handled = dashboard_index.focus_first()
 		elif action == "ui_down" \
 				and demand_panel.focused_index() == demand_panel.rows().size() - 1:
 			if production_panel != null:
@@ -8157,9 +8952,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
 ## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
 ## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
-## Home) and data layers (Base, Services, Traffic, Zones) cycled locally via its
-## Layer button, focused `L`, or focused pad `X`. None of that reaches the world,
-## the save, or a checksum.
+## Home) and data layers (Base, Services, Traffic, Zones, Districts) cycled
+## locally via its Layer button, focused `L`, or focused pad `X`. None of that
+## reaches the world, the save, or a checksum.
 func _setup_minimap() -> void:
 	if ui_layer == null or core == null:
 		return
@@ -8173,7 +8968,7 @@ func _setup_minimap() -> void:
 	minimap.offset_right = 216.0
 	minimap.offset_top = -216.0
 	minimap.offset_bottom = -16.0
-	ui_layer.add_child(minimap)
+	hud_root.add_child(minimap)
 	minimap.configure(
 		i18n,
 		Callable(core, "roads"),
@@ -8183,7 +8978,8 @@ func _setup_minimap() -> void:
 		Callable(core, "services_state"),
 		Callable(core, "utilities_state"),
 		Callable(self, "_minimap_traffic_state"),
-		Callable(self, "_minimap_zone_state")
+		Callable(self, "_minimap_zone_state"),
+		Callable(self, "_minimap_districts_state")
 	)
 	minimap.set_open(false)
 
@@ -8204,6 +9000,35 @@ func _minimap_zone_state() -> Dictionary:
 	if core == null:
 		return {}
 	return core.zone_state(SEED)
+
+
+## Read-only district-policy + settlement boundary projection for the minimap's
+## Districts layer. Both are the existing read-only bridge calls; the minimap
+## invokes this only while the Districts layer is active and at its cached
+## 0.5 s static snapshot cadence, so there is no per-frame bridge read and no
+## store, save, or checksum change.
+func _minimap_districts_state() -> Dictionary:
+	if core == null:
+		return {}
+	var policy_state: Dictionary = core.district_policies_state(SEED)
+	var settlement_state: Dictionary = core.settlements()
+	var ok: bool = bool(policy_state.get("ok", false)) \
+		and bool(settlement_state.get("ok", false))
+	var raw_policies = policy_state.get("policies", [])
+	var raw_settlements = settlement_state.get("settlements", [])
+	var policies: Array = raw_policies if raw_policies is Array else []
+	var settlements: Array = raw_settlements if raw_settlements is Array else []
+	return {
+		"ok": ok,
+		"policies": policies,
+		"settlements": settlements,
+		"districts_count": maxi(
+			int(policy_state.get("count", policies.size())), policies.size()
+		),
+		"settlements_count": maxi(
+			int(settlement_state.get("count", settlements.size())), settlements.size()
+		),
+	}
 
 
 ## Mayor camera target and yaw for the minimap marker and cone. Empty while
@@ -8295,7 +9120,7 @@ func _refresh_demand_hints() -> Dictionary:
 ## Passive riders/coverage chip and its focusable HUD button. The chip reads
 ## `transit_state()`; the button mirrors the stamp/bulldoze buttons for
 ## pointer and accessibility users.
-func _setup_bus_ui(layer: CanvasLayer) -> void:
+func _setup_bus_ui(layer: Control) -> void:
 	bus_chip = PanelContainer.new()
 	bus_chip.name = "BusChip"
 	bus_chip.anchor_top = 1.0
@@ -8312,7 +9137,7 @@ func _setup_bus_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	bus_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(bus_chip)
+	hud_root.add_child(bus_chip)
 	bus_chip_label = Label.new()
 	bus_chip_label.name = "BusChipLabel"
 	bus_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8345,7 +9170,7 @@ func _setup_bus_ui(layer: CanvasLayer) -> void:
 	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
 	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
-	layer.add_child(bus_button)
+	hud_root.add_child(bus_button)
 
 
 ## Bus overlay node. Built once in `_ready` after the road store exists.
@@ -8874,7 +9699,7 @@ func _refresh_bus_chip() -> void:
 ## HUD/world hide lists; the node owns no instance until enabled. The
 ## focusable button sits between the bus line tool button and the build strip,
 ## and the pad MISC1 action mirrors the keyboard chord.
-func _setup_bus_markers(layer: CanvasLayer) -> void:
+func _setup_bus_markers(layer: Control) -> void:
 	bus_markers = BusMarkers.new()
 	bus_markers.name = "BusMarkers"
 	bus_markers.configure(i18n)
@@ -8897,7 +9722,7 @@ func _setup_bus_markers(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	bus_markers_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(bus_markers_chip)
+	hud_root.add_child(bus_markers_chip)
 	bus_markers_chip_label = Label.new()
 	bus_markers_chip_label.name = "BusMarkersChipLabel"
 	bus_markers_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8930,7 +9755,7 @@ func _setup_bus_markers(layer: CanvasLayer) -> void:
 	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
 	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
 	bus_markers_button.pressed.connect(_toggle_bus_markers)
-	layer.add_child(bus_markers_button)
+	hud_root.add_child(bus_markers_button)
 
 
 ## Ctrl+M / pad MISC1 view toggle only: no bridge write, no simulation step,
@@ -9829,7 +10654,128 @@ func apply_milestones_state(state: Dictionary) -> int:
 			"construction"
 		)
 		shown += 1
+	if shown > 0:
+		_play_world_cue("objective")
 	return shown
+
+
+## Poll the derived age on the normal 0.5 s HUD cadence. The baseline is seeded
+## silently on the first read/load/new city; only upward edges announce. The
+## D-021 pause and photo-mode freeze skip the poll entirely, so a frozen clock
+## can never advance a transition.
+func _tick_age_transition(delta: float) -> void:
+	_count_refresh("age_transition")
+	if core == null:
+		return
+	_age_transition_refresh_accum += delta
+	if _age_transition_refresh_accum < DASHBOARD_REFRESH_SECONDS:
+		return
+	_age_transition_refresh_accum = 0.0
+	if time_paused or (photo_mode != null and photo_mode.is_active()):
+		return
+	apply_age_transition_state(core.progression_state(SEED))
+
+
+func _age_transition_index_from_state(state: Dictionary) -> int:
+	if not bool(state.get("ok", false)):
+		return -1
+	var raw_index = state.get("age_index", -1)
+	if (raw_index is int or raw_index is float) and is_finite(float(raw_index)):
+		var index := int(raw_index)
+		if index >= 0 and index < AGE_TRANSITION_ORDER.size():
+			return index
+	var age_id := str(state.get("age", "")).strip_edges().to_lower()
+	return AGE_TRANSITION_ORDER.find(age_id)
+
+
+## Clear the age-transition edge trigger. Called on load and New City so the
+## next baseline seed matches the loaded city instead of the previous one.
+func _reset_age_transition_state() -> void:
+	_age_transition_last_index = -1
+	_age_transition_refresh_accum = 0.0
+
+
+## Seed the current age silently (load, resume, fresh New City). Accepts an
+## explicit payload for the smoke; the live path reads `progression_state`.
+func _seed_age_transition_baseline(state: Dictionary = {}) -> bool:
+	var effective := state
+	if effective.is_empty():
+		if core == null:
+			return false
+		effective = core.progression_state(SEED)
+	var index := _age_transition_index_from_state(effective)
+	if index < 0:
+		return false
+	_age_transition_last_index = index
+	_age_transition_refresh_accum = 0.0
+	return true
+
+
+## Edge-triggered age change through the existing toast/history/live-region
+## sink. Returns 1 when an upward edge fired (even if the System notification
+## preference suppressed the toast), 0 otherwise. A multi-age jump announces
+## only the final age once; a downward/debug reset re-baselines silently.
+func apply_age_transition_state(state: Dictionary) -> int:
+	var index := _age_transition_index_from_state(state)
+	if index < 0:
+		return 0
+	if _age_transition_last_index < 0 or index < _age_transition_last_index:
+		_age_transition_last_index = index
+		return 0
+	if index == _age_transition_last_index:
+		return 0
+	_age_transition_last_index = index
+	_announce_age_transition(index)
+	return 1
+
+
+func _announce_age_transition(index: int) -> bool:
+	var age_id := str(AGE_TRANSITION_ORDER[index])
+	var age_name: String = i18n.t("base.ui.build_catalog.age.%s" % age_id)
+	var unlock: String = i18n.t("base.ui.age_transition.unlock.%s" % age_id)
+	var threshold: String = i18n.format_int(int(AGE_TRANSITION_THRESHOLDS[index]))
+	var text: String = i18n.t("base.ui.age_transition.toast", {
+		"age": age_name,
+		"unlock": unlock,
+		"threshold": threshold,
+	})
+	var shown: bool = _show_campaign_toast(
+		text, AGE_TRANSITION_SECONDS, "info", "system"
+	)
+	# Photo mode hides the visible toast but the history/live-region copy above
+	# still records the edge exactly once; never un-hide it behind the mode.
+	if photo_mode != null and photo_mode.is_active() and campaign_toast != null:
+		campaign_toast.visible = false
+	return shown
+## Play a world-context cue. Suppressed while the tree is paused, under the
+## D-021 time freeze, or in photo mode; UI cues from menus are separate.
+func _play_world_cue(cue_id: String) -> Dictionary:
+	if sound_cues == null:
+		return {"ok": false, "reason": "no_node"}
+	var suppressed: bool = get_tree().paused or time_paused \
+		or (photo_mode != null and photo_mode.is_active())
+	sound_cues.set_world_suppressed(suppressed)
+	return sound_cues.play_world_cue(cue_id)
+
+
+## Forget the observed city age after a load/New City so the next HUD read
+## seeds quietly instead of replaying an age-up cue.
+func _reset_sound_age_baseline() -> void:
+	_sound_last_age = ""
+	_sound_age_seeded = false
+
+
+func _note_age_change(city_age: String) -> void:
+	if city_age.is_empty():
+		return
+	if not _sound_age_seeded:
+		_sound_age_seeded = true
+		_sound_last_age = city_age
+		return
+	if city_age == _sound_last_age:
+		return
+	_sound_last_age = city_age
+	_play_world_cue("objective")
 
 
 func _show_campaign_toast(
@@ -9839,6 +10785,10 @@ func _show_campaign_toast(
 	category := "system",
 	focus := {}
 ) -> bool:
+	# Bridge and command failures surface here as error toasts; one error cue
+	# per edge (rate-limited/deduped by the node).
+	if str(severity) == "error":
+		_play_world_cue("error")
 	# An error is a system event even if the caller labelled its flavour as
 	# construction/economy: the System/errors category must never lose it.
 	var safe_category := "system" if str(severity) == "error" else MenuSettings.notification_category(category)
@@ -10042,6 +10992,8 @@ func flush_construction_announcements(force := false) -> Dictionary:
 	var shown := _show_campaign_toast(
 		text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus
 	)
+	# One cue per coalesced completion batch, never one per site.
+	_play_world_cue("completion")
 	return {
 		"ok": true,
 		"text": text,
@@ -10062,16 +11014,20 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 	if count > 1:
 		var shared := _construction_shared_district(batch, records, policies)
 		if not shared.is_empty():
-			return i18n.t("base.ui.construction.announce.batch_place", {
-				"count": i18n.format_int(count),
-				"district": shared,
-			})
+			return _construction_bounded_text(
+				i18n.t("base.ui.construction.announce.batch_place", {
+					"count": i18n.format_int(count),
+					"district": shared,
+				})
+			)
 		var groups := _construction_district_groups(batch, records, policies)
 		var named: Array = groups.get("named", [])
 		if named.is_empty():
-			return i18n.t("base.ui.construction.announce.batch", {
-				"count": i18n.format_int(count),
-			})
+			return _construction_bounded_text(
+				i18n.t("base.ui.construction.announce.batch", {
+					"count": i18n.format_int(count),
+				})
+			)
 		return _construction_grouped_text(count, named, int(groups.get("outside", 0)))
 	var placement := _placement_record(records, int(batch[0]))
 	var name := str(placement.get("name", "")).strip_edges()
@@ -10079,11 +11035,15 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 		name = i18n.t("base.ui.construction.announce.building")
 	var district := _district_name_for(placement, policies)
 	if district.is_empty():
-		return i18n.t("base.ui.construction.announce.one", {"name": name})
-	return i18n.t("base.ui.construction.announce.one_place", {
-		"name": name,
-		"district": district,
-	})
+		return _construction_bounded_text(
+			i18n.t("base.ui.construction.announce.one", {"name": name})
+		)
+	return _construction_bounded_text(
+		i18n.t("base.ui.construction.announce.one_place", {
+			"name": name,
+			"district": district,
+		})
+	)
 
 
 ## Deterministic district counts for one coalesced batch: named groups sorted by
@@ -10113,37 +11073,81 @@ func _construction_district_groups(
 	return {"named": named, "outside": outside}
 
 
-## Compact localized group line. At most `CONSTRUCTION_GROUP_NAMED_LIMIT`
-## named districts are itemized, the outside count is always named when
-## non-zero, and any remaining sites collapse into one "and N more" tail.
-## Bounded by groups, never by batch or district count.
+## Localized district-group line: `2 buildings completed in Market District,
+## 1 elsewhere.` Named groups are ordered count descending then name ascending;
+## at most `CONSTRUCTION_GROUP_NAMED_LIMIT` are itemized, the outside count is
+## always named when non-zero, and omitted sites collapse into one `and N
+## others` tail. Singular/plural templates cover one-building groups and a
+## one-site tail, and the final line is clipped to the 120-character budget.
 func _construction_grouped_text(count: int, named: Array, outside: int) -> String:
+	if named.is_empty():
+		return _construction_bounded_text(
+			i18n.t("base.ui.construction.announce.batch", {
+				"count": i18n.format_int(count),
+			})
+		)
+	var sorted: Array = named.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_count := int(a.get("count", 0))
+		var b_count := int(b.get("count", 0))
+		if a_count != b_count:
+			return a_count > b_count
+		var a_name := str(a.get("name", ""))
+		var b_name := str(b.get("name", ""))
+		if a_name != b_name:
+			return a_name < b_name
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
 	var fragments: PackedStringArray = []
 	var listed := 0
-	var limit := mini(named.size(), CONSTRUCTION_GROUP_NAMED_LIMIT)
-	for index in limit:
-		var group: Dictionary = named[index]
+	var shown_named := mini(sorted.size(), CONSTRUCTION_GROUP_NAMED_LIMIT)
+	for index in shown_named:
+		var group: Dictionary = sorted[index]
 		var group_count := int(group.get("count", 0))
-		fragments.append(i18n.t("base.ui.construction.announce.group", {
-			"count": i18n.format_int(group_count),
-			"district": str(group.get("name", "")),
-		}))
+		if index == 0:
+			fragments.append(i18n.t(
+				"base.ui.construction.announce.group_first_one"
+				if group_count == 1
+				else "base.ui.construction.announce.group_first_many",
+				{
+					"count": i18n.format_int(group_count),
+					"district": str(group.get("name", "")),
+				}
+			))
+		else:
+			fragments.append(i18n.t("base.ui.construction.announce.group_named", {
+				"count": i18n.format_int(group_count),
+				"district": str(group.get("name", "")),
+			}))
 		listed += group_count
 	if outside > 0:
-		fragments.append(i18n.t("base.ui.construction.announce.group_outside", {
+		fragments.append(i18n.t("base.ui.construction.announce.group_elsewhere", {
 			"count": i18n.format_int(outside),
 		}))
 		listed += outside
-	var remaining := count - listed
+	var remaining := maxi(0, count - listed)
 	if remaining > 0:
-		fragments.append(i18n.t("base.ui.construction.announce.more", {
-			"count": i18n.format_int(remaining),
-		}))
+		fragments.append(i18n.t(
+			"base.ui.construction.announce.group_others_one"
+			if remaining == 1
+			else "base.ui.construction.announce.group_others_many",
+			{"count": i18n.format_int(remaining)}
+		))
 	var separator: String = i18n.t("base.ui.construction.announce.group_separator")
-	return i18n.t("base.ui.construction.announce.batch_groups", {
-		"count": i18n.format_int(count),
-		"groups": separator.join(fragments),
-	})
+	return _construction_bounded_text(
+		i18n.t("base.ui.construction.announce.group_end", {
+			"groups": separator.join(fragments),
+		})
+	)
+
+
+## Trimmed completion line clipped to the 120-character toast/live-region
+## budget. Normal lines are already short; this only guards long district names.
+func _construction_bounded_text(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > CONSTRUCTION_ANNOUNCE_TEXT_LIMIT:
+		clipped = clipped.substr(0, CONSTRUCTION_ANNOUNCE_TEXT_LIMIT).strip_edges()
+	return clipped
 
 
 ## Only a single completion carries a world anchor. A batch spans several
@@ -10680,6 +11684,7 @@ func _refresh_first_hour_guide() -> void:
 
 func _on_first_hour_step_completed(_id: String, title: String) -> void:
 	_first_hour_toast_calls += 1
+	_play_world_cue("objective")
 	_show_campaign_toast(i18n.t("base.ui.first_hour.toast", {"title": title}))
 
 
@@ -10688,6 +11693,7 @@ func _on_first_hour_completed() -> void:
 		return
 	_first_hour_complete_toasted = true
 	_first_hour_toast_calls += 1
+	_play_world_cue("objective")
 	_show_campaign_toast(i18n.t("base.ui.first_hour.toast.done"))
 
 
@@ -11891,6 +12897,8 @@ func _radius_preview_armed() -> bool:
 		return false
 	if build_catalog != null and build_catalog.is_open():
 		return false
+	if locate_panel != null and locate_panel.is_open():
+		return false
 	if achievements_panel != null and achievements_panel.is_open():
 		return false
 	if events_panel != null and events_panel.is_open():
@@ -11991,6 +12999,8 @@ func _placement_stats_wanted() -> bool:
 		return false
 	if build_catalog != null and build_catalog.is_open():
 		return false
+	if locate_panel != null and locate_panel.is_open():
+		return false
 	if data_table != null and data_table.is_open():
 		return false
 	if events_panel != null and events_panel.is_open():
@@ -12026,6 +13036,7 @@ func _sync_placement_stats_visibility() -> void:
 
 func _refresh_placement_stats(city_age: String) -> void:
 	_placement_stats_city_age = city_age
+	_note_age_change(city_age)
 	if placement_stats == null:
 		return
 	var wanted := _placement_stats_wanted()
@@ -12521,6 +13532,8 @@ func _update_hud() -> void:
 			"clock": _construction_clock_text(),
 		}),
 	]
+	if MenuSettings.ensure_zone_auto_grow_loaded():
+		status_lines.append(i18n.t("base.ui.hud.zone_auto_grow"))
 	if not lifecycle_last_result.is_empty():
 		status_lines.append(i18n.t("base.ui.hud.lifecycle", {
 			"day": i18n.format_int(lifecycle_days_total),
@@ -12745,6 +13758,7 @@ func _apply_time_pause(paused: bool, reason: String = "manual") -> bool:
 	time_pause_reason = reason if paused else ""
 	if paused:
 		construction_tick_accum = 0.0
+	_reset_zone_auto_grow_cadence()
 	_refresh_time_controls()
 	return true
 
@@ -12757,6 +13771,7 @@ func _apply_time_rate(rate: int) -> bool:
 	time_paused = false
 	time_pause_reason = ""
 	construction_tick_accum = 0.0
+	_reset_zone_auto_grow_cadence()
 	_refresh_time_controls()
 	return true
 
@@ -12856,8 +13871,8 @@ func _time_control_key_blocked() -> bool:
 	if photo_mode != null and photo_mode.is_active():
 		return true
 	for panel in [
-		build_catalog, achievements_panel, data_table, events_panel,
-		district_policy_panel, land_value_panel,
+		build_catalog, locate_panel, achievements_panel, data_table,
+		events_panel, district_policy_panel, land_value_panel,
 	]:
 		if panel != null and panel.is_open():
 			return true
@@ -13056,6 +14071,121 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 	_update_dashboard()
 	_update_hud()
 	_refresh_first_hour_guide()
+
+
+## True only when automatic growth may act: the setting is on, the world is
+## initialized and not loading, the simulation is running (not paused, photo
+## mode, pause overlay, or settlement screen), and the player is in the world.
+func _zone_auto_grow_running() -> bool:
+	if core == null or _zone_auto_grow_loading:
+		return false
+	if not MenuSettings.ensure_zone_auto_grow_loaded():
+		return false
+	if get_tree() != null and get_tree().paused:
+		return false
+	if pause_menu != null and pause_menu.is_open():
+		return false
+	if time_paused:
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if settlement_screen_visible:
+		return false
+	return true
+
+
+## Drop partial cadence progress so pause/photo/load/new-city/resume never
+## banks simulated seconds or backfills missed days.
+func _reset_zone_auto_grow_cadence() -> void:
+	_zone_auto_grow_accum = 0.0
+
+
+## Advance the simulated-time auto-grow debounce. Called once per authoritative
+## construction tick. At most ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK game-day
+## slots are consumed per call; excess backlog is discarded, not banked.
+func _tick_zone_auto_grow(delta_seconds: float) -> void:
+	if delta_seconds <= 0.0 or not is_finite(delta_seconds):
+		return
+	if not _zone_auto_grow_running():
+		_zone_auto_grow_accum = 0.0
+		return
+	_zone_auto_grow_accum += delta_seconds
+	var attempts := 0
+	while _zone_auto_grow_accum >= ZONE_AUTO_GROW_CADENCE_SECONDS \
+			and attempts < ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK:
+		_zone_auto_grow_accum -= ZONE_AUTO_GROW_CADENCE_SECONDS
+		attempts += 1
+		_zone_auto_grow_attempts += 1
+		_attempt_zone_auto_grow()
+	if _zone_auto_grow_accum >= ZONE_AUTO_GROW_CADENCE_SECONDS:
+		_zone_auto_grow_accum = fmod(
+			_zone_auto_grow_accum, ZONE_AUTO_GROW_CADENCE_SECONDS)
+
+
+## Attempt the next ready painted cell through the exact normal player path
+## (`_on_zone_growth_requested`). Refusals stay enabled and change nothing until
+## the next cadence; no store, ledger, toast, or save behavior is bypassed.
+func _attempt_zone_auto_grow() -> Dictionary:
+	_zone_auto_grow_last_result = {}
+	if not _zone_auto_grow_running():
+		return {"ok": false, "code": "not_running", "attempted": false}
+	var plan: Dictionary = core.zone_growth_plan(SEED)
+	var status := str(plan.get(
+		"status", plan.get("reason", plan.get("error_code", "unknown"))))
+	var raw_candidate = plan.get("candidate", null)
+	if not bool(plan.get("ok", false)) \
+			or not bool(plan.get("can_grow", false)) \
+			or not (raw_candidate is Dictionary) \
+			or (raw_candidate as Dictionary).is_empty():
+		_zone_auto_grow_refused += 1
+		_zone_auto_grow_last_code = status
+		_zone_auto_grow_last_result = {
+			"ok": false, "code": status, "attempted": false,
+		}
+		return _zone_auto_grow_last_result.duplicate(true)
+	var candidate: Dictionary = (raw_candidate as Dictionary).duplicate(true)
+	_on_zone_growth_requested(candidate)
+	var result: Dictionary = last_zone_growth_result.duplicate(true)
+	if bool(result.get("ok", false)):
+		_zone_auto_grow_grown += 1
+		_zone_auto_grow_last_code = "ok"
+	else:
+		_zone_auto_grow_refused += 1
+		_zone_auto_grow_last_code = str(
+			result.get("code", result.get("error_code", "unknown")))
+	_zone_auto_grow_last_result = result
+	return result.duplicate(true)
+
+
+## Toggle from the F1 Zone growth panel. Persists only [gameplay]
+## zone_auto_grow in the active profile, applies live, resets the cadence, and
+## refreshes the panel/HUD. Photo mode blocks the hidden panel's action.
+func _on_zone_auto_grow_toggled(enabled: bool) -> void:
+	if _editing_blocked():
+		return
+	MenuSettings.save_zone_auto_grow(enabled)
+	_reset_zone_auto_grow_cadence()
+	if zone_growth_panel != null:
+		zone_growth_panel.set_auto_grow(
+			MenuSettings.ensure_zone_auto_grow_loaded(), true)
+	_update_dashboard()
+	_update_hud()
+
+
+## Read-only cadence snapshot for the HUD and the headless contract.
+func zone_auto_grow_snapshot() -> Dictionary:
+	return {
+		"enabled": MenuSettings.ensure_zone_auto_grow_loaded(),
+		"running": _zone_auto_grow_running(),
+		"accum": _zone_auto_grow_accum,
+		"cadence_seconds": ZONE_AUTO_GROW_CADENCE_SECONDS,
+		"max_attempts_per_tick": ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK,
+		"attempts": _zone_auto_grow_attempts,
+		"grown": _zone_auto_grow_grown,
+		"refused": _zone_auto_grow_refused,
+		"last_code": _zone_auto_grow_last_code,
+		"last_result": _zone_auto_grow_last_result.duplicate(true),
+	}
 
 
 func _same_zone_growth_candidate(left: Dictionary, right: Dictionary) -> bool:
@@ -13373,8 +14503,142 @@ func _building_detail_state() -> Dictionary:
 			placement, preview, category, population_state, population_loaded)
 		if not operations.is_empty():
 			state["operations"] = operations
+	state["context"] = _building_context_state(placement, category)
 	state["missing"] = missing
 	return state
+
+
+## Read-only city-economy context rows for the selected building card
+## (docs/100 B-125). Every value is read from existing bridge state:
+## `settlements()` + `settlement_at`, `district_policies_state()` with the same
+## smallest-id inclusive containment the dashboard uses, and the cached
+## `land_value_state()` row (never a tick, never a new formula). Missing stores
+## or values carry localization keys, never fabricated numbers. Nothing here
+## writes a store, charges a treasury, or changes a checksum.
+func _building_context_state(placement: Dictionary, category: String) -> Dictionary:
+	var rows: Dictionary = {}
+	var missing: Dictionary = {}
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	var center_ok := center.size() == 3 and is_finite(float(center[0])) \
+		and is_finite(float(center[1])) and is_finite(float(center[2]))
+	var point := Vector2(float(center[0]), float(center[2])) if center_ok else Vector2(NAN, NAN)
+
+	# Owning settlement: nearest containing settlement, lower id on a tie.
+	var settlements_state: Dictionary = core.settlements()
+	if not bool(settlements_state.get("ok", false)):
+		missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+	elif not bool(settlements_state.get("open", false)):
+		missing["settlement"] = "base.ui.building_detail.context.missing.settlement_not_tracked"
+	elif not center_ok:
+		missing["settlement"] = "base.ui.building_detail.context.missing.no_center"
+	else:
+		var owner: Dictionary = core.settlement_at(roundi(point.x), roundi(point.y))
+		if not bool(owner.get("ok", false)):
+			missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+		elif not bool(owner.get("found", false)):
+			missing["settlement"] = "base.ui.building_detail.context.missing.no_settlement"
+		else:
+			var raw_settlement = owner.get("settlement", null)
+			if raw_settlement is Dictionary \
+					and int((raw_settlement as Dictionary).get("id", -1)) >= 0:
+				var settlement_entry: Dictionary = raw_settlement
+				rows["settlement"] = {
+					"id": int(settlement_entry.get("id", -1)),
+					"name": str(settlement_entry.get("name", "")),
+				}
+			else:
+				missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+
+	# Containing district policy: same smallest-id inclusive circle as the F1
+	# Policies section. Outside every circle is an explicit honest value.
+	var policy_state: Dictionary = core.district_policies_state(SEED)
+	var policy: Dictionary = {}
+	if not bool(policy_state.get("ok", false)):
+		missing["district"] = "base.ui.building_detail.context.missing.policies_unavailable"
+		missing["policy"] = "base.ui.building_detail.context.missing.policies_unavailable"
+	elif not center_ok:
+		missing["district"] = "base.ui.building_detail.context.missing.no_center"
+		missing["policy"] = "base.ui.building_detail.context.missing.no_center"
+	else:
+		var policies_value = policy_state.get("policies", [])
+		var policies: Array = policies_value if policies_value is Array else []
+		policy = _containing_policy(policies, point)
+		if policy.is_empty():
+			rows["district"] = {"outside": true}
+			missing["policy"] = "base.ui.building_detail.context.missing.outside_district"
+		else:
+			rows["district"] = {
+				"id": int(policy.get("id", -1)),
+				"name": str(policy.get("name", "")),
+			}
+			var policy_entry: Dictionary = {
+				"id": int(policy.get("id", -1)),
+				"name": str(policy.get("name", "")),
+			}
+			var zone_kind := ""
+			match category:
+				"residential":
+					zone_kind = "residential"
+				"industry":
+					zone_kind = "industrial"
+				"commercial":
+					zone_kind = "commercial"
+			var editable: Dictionary = _policy_editable_values(policy)
+			if zone_kind != "":
+				policy_entry["zone_kind"] = zone_kind
+				policy_entry["zone_rate"] = int(editable.get(zone_kind, 100))
+			if _policy_is_number(policy.get("service_funding_percent", null)) \
+					or _policy_is_number(policy.get("service_funding", null)):
+				policy_entry["funding_percent"] = int(editable.get("funding", 100))
+			var tax = policy.get("tax_multiplier", null)
+			if _policy_is_number(tax) and is_finite(float(tax)):
+				policy_entry["tax_multiplier"] = float(tax)
+			var construction = policy.get("construction_allowed", null)
+			if construction is bool:
+				policy_entry["construction_allowed"] = bool(construction)
+			if policy_entry.has("zone_rate") or policy_entry.has("funding_percent") \
+					or policy_entry.has("tax_multiplier") \
+					or policy_entry.has("construction_allowed"):
+				rows["policy"] = policy_entry
+			else:
+				missing["policy"] = "base.ui.building_detail.context.missing.policy_fields"
+
+	# Land value context: reuse the cached per-placement bridge row, never
+	# tick or recompute with new formulas. Band uses the existing overlay helper.
+	var placement_id := int(placement.get("id", -1))
+	var land_state: Dictionary = core.land_value_state()
+	if not bool(land_state.get("ok", false)):
+		missing["land_value"] = "base.ui.building_detail.context.missing.land_unavailable"
+	elif not bool(land_state.get("open", false)):
+		missing["land_value"] = "base.ui.building_detail.context.missing.land_closed"
+	else:
+		var land_row: Dictionary = {}
+		var raw_rows = land_state.get("placements", [])
+		if raw_rows is Array:
+			for raw in raw_rows:
+				if raw is Dictionary \
+						and int((raw as Dictionary).get("placement_id", -1)) == placement_id:
+					land_row = raw
+					break
+		if land_row.is_empty() \
+				or not _policy_is_number(land_row.get("value", null)) \
+				or not is_finite(float(land_row.get("value", 0.0))):
+			missing["land_value"] = "base.ui.building_detail.context.missing.land_no_record"
+		else:
+			var land_value := float(land_row.get("value", 0.0))
+			var land_entry: Dictionary = {
+				"value": land_value,
+				"band": LandValueOverlay.band_for_value(land_value),
+			}
+			var rent = land_row.get("monthly_rent", null)
+			if _policy_is_number(rent) and is_finite(float(rent)):
+				land_entry["monthly_rent"] = float(rent)
+			var area = land_row.get("area_m2", null)
+			if _policy_is_number(area) and is_finite(float(area)):
+				land_entry["area_m2"] = float(area)
+			rows["land_value"] = land_entry
+
+	return {"rows": rows, "missing": missing}
 
 
 ## Read-only Operations summary for a completed placement (docs/100 B-100).
@@ -13983,6 +15247,7 @@ func _toggle_photo_mode() -> bool:
 func _enter_photo_mode() -> bool:
 	if photo_mode == null or photo_mode.is_active():
 		return false
+	_reset_zone_auto_grow_cadence()
 	# Keep the camera free: a running opening fly-in would fight the player.
 	if campaign_intro_active:
 		_cancel_campaign_intro()
@@ -13994,6 +15259,8 @@ func _enter_photo_mode() -> bool:
 		achievements_panel.close()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if locate_panel != null and locate_panel.is_open():
+		locate_panel.close()
 	if research_panel != null and research_panel.is_open():
 		_close_research_panel()
 	if district_policy_panel != null and district_policy_panel.is_open():
@@ -14027,6 +15294,7 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	_reset_zone_auto_grow_cadence()
 	# Photo time scrub is presentation-only: replay the normal simulated clock
 	# and [gameplay] day_night setting so a pinned noon or live cycle is back
 	# exactly as before entry.
@@ -14044,6 +15312,8 @@ func _exit_photo_mode() -> bool:
 	_refresh_land_value_overlay_buttons()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if locate_panel != null and locate_panel.is_open():
+		locate_panel.close()
 	if research_panel != null and research_panel.is_open():
 		_close_research_panel()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
@@ -14421,6 +15691,14 @@ func _toggle_dashboard() -> bool:
 			production_panel.reveal()
 		if service_staffing_panel != null:
 			service_staffing_panel.reveal()
+		if dashboard_index != null:
+			dashboard_index.reveal()
+		if age_roadmap_panel != null:
+			age_roadmap_panel.reveal()
+		if events_summary_panel != null:
+			events_summary_panel.reveal()
+		if construction_queue_panel != null:
+			construction_queue_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14787,6 +16065,7 @@ func _update_dashboard() -> void:
 	if happiness_panel != null:
 		happiness_panel.refresh(core.happiness_breakdown(SEED))
 	if zone_growth_panel != null:
+		zone_growth_panel.set_auto_grow(MenuSettings.ensure_zone_auto_grow_loaded())
 		var growth_readiness: Dictionary = core.zone_growth_readiness(SEED)
 		var growth_plan: Dictionary = core.zone_growth_plan(SEED)
 		zone_growth_panel.refresh(growth_readiness, growth_plan)
@@ -14807,7 +16086,13 @@ func _update_dashboard() -> void:
 					)
 				)
 		season_panel.refresh(weather_state, weather_forecast_rows)
+	if age_roadmap_panel != null:
+		age_roadmap_panel.refresh(progression, core.starter_library(SEED))
+	if events_summary_panel != null:
+		events_summary_panel.refresh(events_state_cache)
 	_refresh_service_staffing_state()
+	if construction_queue_panel != null:
+		construction_queue_panel.refresh(core.construction_sites(), core.world_placements())
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
@@ -14994,6 +16279,251 @@ func _update_dashboard() -> void:
 				detail,
 			]
 	dashboard_text.text = text
+	_refresh_dashboard_index()
+
+
+## Rebuild the compact Sections index from the panels' current visibility and
+## focusability. It is read-only and never steals focus from another section.
+func _refresh_dashboard_index() -> void:
+	if dashboard_index == null:
+		return
+	dashboard_index.refresh(_dashboard_index_entries())
+
+
+func _panel_first_row_focusable(panel) -> bool:
+	if panel == null or not is_instance_valid(panel):
+		return false
+	var rows: Array = panel.rows()
+	if rows.is_empty():
+		return false
+	var first = rows[0]
+	if not (first is Control):
+		return false
+	var control := first as Control
+	return control.visible and control.focus_mode != Control.FOCUS_NONE
+
+
+func _dashboard_index_entry(
+	entries: Array,
+	section_id: String,
+	label_key: String,
+	enabled: bool,
+	reason: String = ""
+) -> void:
+	var detail := reason.strip_edges()
+	if not enabled and detail.is_empty():
+		detail = str(i18n.t("base.ui.dashboard.index.unavailable"))
+	entries.append({
+		"id": section_id,
+		"label": str(i18n.t(label_key)),
+		"enabled": enabled,
+		"reason": detail,
+	})
+
+
+## One truthful entry per currently visible dashboard section, in the exact
+## top-to-bottom visual order of the dashboard stack. Empty or not-yet-
+## focusable panels stay listed as disabled with their own localized reason;
+## hidden/absent panels are omitted.
+func _dashboard_index_entries() -> Array:
+	var entries: Array = []
+	if dashboard_index == null:
+		return entries
+	if demand_panel != null and demand_panel.visible:
+		_dashboard_index_entry(
+			entries, "demand", "base.ui.demand.title",
+			_panel_first_row_focusable(demand_panel)
+		)
+	if production_panel != null and production_panel.visible:
+		_dashboard_index_entry(
+			entries, "production", "base.ui.production.title",
+			_panel_first_row_focusable(production_panel)
+		)
+	if zone_mix_panel != null and zone_mix_panel.visible:
+		_dashboard_index_entry(
+			entries, "zone_mix", "base.ui.zone_mix.title",
+			_panel_first_row_focusable(zone_mix_panel)
+		)
+	if district_budget_panel != null and district_budget_panel.visible:
+		var budget_rows_ok: bool = district_budget_panel.row_count() > 0
+		var budget_reason := ""
+		if not budget_rows_ok:
+			budget_reason = str(district_budget_panel.reason_text()).strip_edges()
+			if budget_reason.is_empty():
+				budget_reason = str(district_budget_panel.empty_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "district_budget", "base.ui.district_budget.title",
+			budget_rows_ok, budget_reason
+		)
+	if dashboard_policy_button != null and dashboard_policy_button.visible:
+		var policy_ok: bool = dashboard_policy_button.focus_mode != Control.FOCUS_NONE \
+			and (dashboard_policy_box == null or dashboard_policy_box.visible)
+		_dashboard_index_entry(
+			entries, "policy", "base.ui.district_policy.row_title", policy_ok
+		)
+	if budget_panel != null and budget_panel.visible:
+		_dashboard_index_entry(
+			entries, "budget", "base.ui.budget.title",
+			_panel_first_row_focusable(budget_panel)
+		)
+	if happiness_panel != null and happiness_panel.visible:
+		_dashboard_index_entry(
+			entries, "happiness", "base.ui.happiness.title",
+			_panel_first_row_focusable(happiness_panel)
+		)
+	if zone_growth_panel != null and zone_growth_panel.visible:
+		var growth_ok: bool = zone_growth_panel.grow_button_enabled()
+		var growth_reason := ""
+		if not growth_ok:
+			growth_reason = str(zone_growth_panel.reason_text()).strip_edges()
+			if growth_reason.is_empty():
+				growth_reason = str(zone_growth_panel.reasons_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "zone_growth", "base.ui.zone_growth.title",
+			growth_ok, growth_reason
+		)
+	if maintenance_panel != null and maintenance_panel.visible:
+		var repair_ok: bool = maintenance_panel.repair_button_enabled()
+		var repair_reason := ""
+		if not repair_ok:
+			repair_reason = str(maintenance_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "maintenance", "base.ui.maintenance.title",
+			repair_ok, repair_reason
+		)
+	if advisor_panel != null and advisor_panel.visible:
+		var advice_ok: bool = advisor_panel.count() > 0
+		var advice_reason := ""
+		if not advice_ok:
+			advice_reason = str(i18n.t("base.ui.dashboard.body.no_advice"))
+		_dashboard_index_entry(
+			entries, "advisor", "base.ui.advisor.title",
+			advice_ok, advice_reason
+		)
+	if loans_panel != null and loans_panel.visible:
+		var loans_ok: bool = loans_panel.row_count() > 0
+		var loans_reason := ""
+		if not loans_ok:
+			loans_reason = str(loans_panel.empty_text()).strip_edges()
+			if loans_reason.is_empty():
+				loans_reason = str(loans_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "loans", "base.ui.debt.title", loans_ok, loans_reason
+		)
+	if season_panel != null and season_panel.visible:
+		_dashboard_index_entry(
+			entries, "season", "base.ui.season.title",
+			_panel_first_row_focusable(season_panel)
+		)
+	if service_staffing_panel != null and service_staffing_panel.visible:
+		_dashboard_index_entry(
+			entries, "service_staffing", "base.ui.service_staffing.title",
+			_panel_first_row_focusable(service_staffing_panel)
+		)
+	if age_roadmap_panel != null and age_roadmap_panel.visible:
+		_dashboard_index_entry(
+			entries, "age_roadmap", "base.ui.age_roadmap.title",
+			_panel_first_row_focusable(age_roadmap_panel)
+		)
+	if events_summary_panel != null and events_summary_panel.visible:
+		_dashboard_index_entry(
+			entries, "events_summary", "base.ui.events_summary.title",
+			_panel_first_row_focusable(events_summary_panel)
+		)
+	if construction_queue_panel != null and construction_queue_panel.visible:
+		var queue_ok: bool = construction_queue_panel.visible_count() > 0
+		var queue_reason := ""
+		if not queue_ok:
+			queue_reason = str(construction_queue_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "construction_queue", "base.ui.construction_queue.title",
+			queue_ok, queue_reason
+		)
+	return entries
+
+
+func _dashboard_index_disabled_reason(section_id: String) -> String:
+	for raw in _dashboard_index_entries():
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		if str(entry.get("id", "")) == section_id:
+			var reason := str(entry.get("reason", "")).strip_edges()
+			if not reason.is_empty():
+				return reason
+	return str(i18n.t("base.ui.dashboard.index.unavailable"))
+
+
+func _on_dashboard_index_jump_requested(section_id: String) -> void:
+	if dashboard_index == null:
+		return
+	if _jump_to_dashboard_section(section_id):
+		dashboard_index.report_jump_success(section_id)
+	else:
+		dashboard_index.report_jump_failure(
+			section_id, _dashboard_index_disabled_reason(section_id)
+		)
+
+
+## Focus the first control of one currently enabled dashboard section. A
+## missing, hidden, empty, or disabled target refuses without moving focus.
+func _jump_to_dashboard_section(section_id: String) -> bool:
+	if not dashboard_visible or dashboard_panel == null \
+			or not dashboard_panel.visible or _editing_blocked():
+		return false
+	var found := false
+	var enabled := false
+	for raw in _dashboard_index_entries():
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		if str(entry.get("id", "")) == section_id:
+			found = true
+			enabled = bool(entry.get("enabled", false))
+			break
+	if not found or not enabled:
+		return false
+	match section_id:
+		"demand":
+			return demand_panel != null and demand_panel.focus_first()
+		"production":
+			return production_panel != null and production_panel.focus_first()
+		"zone_mix":
+			return zone_mix_panel != null and zone_mix_panel.focus_first()
+		"district_budget":
+			return district_budget_panel != null \
+				and district_budget_panel.row_count() > 0 \
+				and district_budget_panel.focus_first()
+		"policy":
+			return _focus_dashboard_policy_row()
+		"budget":
+			return budget_panel != null and budget_panel.focus_first()
+		"happiness":
+			return happiness_panel != null and happiness_panel.focus_first()
+		"zone_growth":
+			return zone_growth_panel != null and zone_growth_panel.focus_first()
+		"maintenance":
+			return maintenance_panel != null and maintenance_panel.focus_first()
+		"advisor":
+			return advisor_panel != null and advisor_panel.count() > 0 \
+				and advisor_panel.focus_first()
+		"loans":
+			return loans_panel != null and loans_panel.row_count() > 0 \
+				and loans_panel.focus_first()
+		"season":
+			return season_panel != null and season_panel.focus_first()
+		"service_staffing":
+			return service_staffing_panel != null and service_staffing_panel.focus_first()
+		"age_roadmap":
+			return age_roadmap_panel != null and age_roadmap_panel.focus_first()
+		"events_summary":
+			return events_summary_panel != null and events_summary_panel.focus_first()
+		"construction_queue":
+			return construction_queue_panel != null \
+				and construction_queue_panel.visible_count() > 0 \
+				and construction_queue_panel.focus_first()
+	return false
+
 
 ## Feed the action rows the advisor report plus the read-only context the
 ## deterministic target resolution needs. Placement and construction-site
@@ -15132,6 +16662,53 @@ func _advisor_focus_placement(id: int) -> bool:
 		"instant": bool(record.get("instant", false)),
 	}
 	return true
+
+
+## Focus one construction queue row's placement through the shared camera
+## fly-to path. Selection and pause mode are untouched; photo mode, missing
+## placements, and stale ids refuse without moving the camera. The panel's
+## polite live region names the result.
+func _on_construction_queue_jump_requested(placement_id: int) -> bool:
+	_last_construction_queue_jump = {"ok": false, "placement_id": placement_id}
+	if placement_id < 0 or core == null or _editing_blocked() or mode != "mayor":
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var placement := _advisor_placement_for_focus(placement_id)
+	if placement.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var focus := _placement_toast_focus(placement)
+	if focus.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var selected_before := selected_id
+	var paused_before := time_paused
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	_last_construction_queue_jump = {
+		"ok": true,
+		"placement_id": placement_id,
+		"focus": focus.duplicate(true),
+		"camera": record.duplicate(true),
+		"instant": bool(record.get("instant", false)),
+		"selected_before": selected_before,
+		"selected_after": selected_id,
+		"paused_before": paused_before,
+		"paused_after": time_paused,
+	}
+	if construction_queue_panel != null:
+		construction_queue_panel.announce_jump(placement_id, true)
+	return true
+
+
+func last_construction_queue_jump() -> Dictionary:
+	return _last_construction_queue_jump.duplicate(true)
 
 
 func _advisor_open_overlay(overlay: String) -> bool:
@@ -18813,6 +20390,7 @@ func _commit_road_run() -> bool:
 		return false
 	var end := _road_snap_end(road_start, road_drag_hover)
 	if end == road_start:
+		_play_world_cue("placement_invalid")
 		_set_modal(i18n.t("base.ui.modal.road_zero_length"), true)
 		return false
 	var start_cell := road_start
@@ -18837,6 +20415,7 @@ func _commit_road_run() -> bool:
 	road_last_run_cost = float(result.get("cost", road_last_add_cost))
 	var length := absi(end.x - road_start.x) + absi(end.y - road_start.y)
 	_cancel_road_drag_state()
+	_play_world_cue("placement")
 	_set_modal(i18n.t("base.ui.modal.road_run_added", {
 		"length": i18n.format_int(length),
 		"cost": i18n.format_float(road_last_run_cost, 0),
@@ -18893,6 +20472,7 @@ func _add_road(
 		result = core.road_add_tiered(SEED, x1, z1, x2, z2, 8, chosen)
 	if not bool(result.get("ok", false)):
 		road_last_add_cost = 0.0
+		_play_world_cue("error")
 		_set_modal(i18n.t("base.ui.modal.road_run_rejected", {
 			"code": str(result.get("error_code", "unknown")),
 		}), true)
@@ -18982,12 +20562,14 @@ func _place_at_target() -> bool:
 	if _editing_blocked():
 		return false
 	if not preview_valid or blueprint_mesh == null:
+		_play_world_cue("placement_invalid")
 		_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": preview_error}), true)
 		return false
 	var result: Dictionary = core.world_place_blueprint(
 		SEED, blueprint_path, target_x, target_z, rotation_deg
 	)
 	if not bool(result.get("ok", false)):
+		_play_world_cue("error")
 		preview_error = str(result.get("error_code", result.get("error", "place_failed")))
 		_set_modal(i18n.t("base.ui.modal.placement_failed", {"error": preview_error}), true)
 		_update_hud()
@@ -19006,6 +20588,7 @@ func _place_at_target() -> bool:
 	if stamp_mode:
 		stamp_count += 1
 		_refresh_stamp_ui()
+	_play_world_cue("placement")
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
 	_refresh_preview(true)
 	_refresh_first_hour_guide()
@@ -19394,6 +20977,7 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	_advance_events_clock(seconds)
 	_refresh_construction_visuals()
 	_track_stalled_sites(report)
+	_tick_zone_auto_grow(seconds)
 	if bulldoze_mode and not bulldoze_target.is_empty() \
 			and not bool(bulldoze_target.get("complete", true)):
 		_refresh_bulldoze_target(true)
@@ -19458,26 +21042,46 @@ func _announce_stalled_site(notice: Dictionary) -> bool:
 
 
 ## Passive count chip plus its focusable action button: visible only while at
-## least one site is stalled and photo mode is off. The count label keeps its
-## passive text until the player inspects a site; then it appends the focused
-## index/total and building name. All writes are presentation only.
+## least one site is stalled and photo mode is off. Below the grouped threshold
+## the count label keeps its original text and the building name when focused.
+## Above it the chip/button use a compact locale-grouped count summary with a
+## bounded `<cap>+` overflow summary. If the stalled count changes while
+## cycling, the cursor clamps deterministically to the nearest remaining site.
+## All writes are presentation only.
 func _refresh_stalled_chip() -> void:
 	if stalled_chip == null:
 		return
 	var count := stalled_sites.count()
 	var photo_active: bool = photo_mode != null and photo_mode.is_active()
 	var ids: Array = stalled_sites.ordered_ids() if count > 0 else []
+	if count <= 0:
+		_stalled_focus_id = -1
+		_stalled_focus_name = ""
+		_stalled_cursor = -1
+	elif _stalled_focus_id >= 0:
+		var found := ids.find(_stalled_focus_id)
+		if found >= 0:
+			_stalled_cursor = found
+		else:
+			var clamped := StalledSites.clamp_cursor(_stalled_cursor, count)
+			_stalled_cursor = clamped
+			_stalled_focus_id = int(ids[clamped])
+			_stalled_focus_name = _stalled_site_name(_stalled_focus_id)
 	var focus_index := -1
 	if count > 0 and _stalled_focus_id >= 0:
 		focus_index = ids.find(_stalled_focus_id)
-		if focus_index < 0:
-			_stalled_focus_id = -1
-			_stalled_focus_name = ""
+	var grouped := StalledSites.is_grouped(count)
+	var count_text: String = _stalled_grouped_count_text(count)
 	var visible_now := count > 0 and not photo_active
 	stalled_chip.visible = visible_now
 	if stalled_action_button != null:
 		stalled_action_button.visible = visible_now
-		stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+		if grouped:
+			stalled_action_button.text = i18n.t(
+				"base.ui.stalled.action.button_grouped", {"count": count_text}
+			)
+		else:
+			stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
 		stalled_action_button.accessibility_name = _stalled_a11y_clip(
 			i18n.t("base.ui.stalled.action.button_a11y")
 		)
@@ -19496,20 +21100,50 @@ func _refresh_stalled_chip() -> void:
 		return
 	var chip_text := ""
 	if focus_index >= 0 and not _stalled_focus_name.is_empty():
-		chip_text = i18n.t("base.ui.stalled.chip_focus", {
-			"count": i18n.format_int(count),
-			"index": i18n.format_int(focus_index + 1),
-			"total": i18n.format_int(ids.size()),
-			"name": _stalled_focus_name,
-		})
+		if grouped:
+			chip_text = i18n.t("base.ui.stalled.chip_grouped_focus", {
+				"count": count_text,
+				"index": i18n.format_int(focus_index + 1),
+				"total": i18n.format_int(ids.size()),
+				"name": _stalled_focus_name,
+			})
+		else:
+			chip_text = i18n.t("base.ui.stalled.chip_focus", {
+				"count": i18n.format_int(count),
+				"index": i18n.format_int(focus_index + 1),
+				"total": i18n.format_int(ids.size()),
+				"name": _stalled_focus_name,
+			})
+	elif grouped:
+		chip_text = i18n.t("base.ui.stalled.chip_grouped", {"count": count_text})
 	else:
 		chip_text = i18n.t("base.ui.stalled.chip", {
 			"count": i18n.format_int(count),
 		})
-	stalled_chip_label.text = chip_text
-	var chip_a11y := _stalled_a11y_clip(chip_text)
-	stalled_chip_label.accessibility_name = chip_a11y
-	stalled_chip_label.accessibility_description = chip_a11y
+	var clipped_chip := _stalled_a11y_clip(chip_text)
+	stalled_chip_label.text = clipped_chip
+	stalled_chip_label.accessibility_name = clipped_chip
+	stalled_chip_label.accessibility_description = clipped_chip
+
+
+## Localized count text for the grouped chip/button: locale digit grouping,
+## capped with a deterministic `+` overflow summary above GROUP_OVERFLOW_CAP.
+func _stalled_grouped_count_text(count: int) -> String:
+	if StalledSites.is_overflow(count):
+		return i18n.format_int(StalledSites.GROUP_OVERFLOW_CAP) + "+"
+	return i18n.format_int(count)
+
+
+## Name for one stalled site id, reading only that placement record.
+func _stalled_site_name(id: int) -> String:
+	return _stalled_name_from_placement(_placement_record(_placement_records([id]), id))
+
+
+func _stalled_name_from_placement(placement: Dictionary) -> String:
+	var site_name := str(placement.get("name", "")).strip_edges()
+	if site_name.is_empty():
+		site_name = i18n.t("base.ui.construction.announce.building")
+	return site_name
 
 
 ## Clip dynamic stalled copy to the bounded screen-reader budget (120 chars).
@@ -19547,6 +21181,7 @@ func _activate_stalled_site() -> bool:
 	if total <= 0:
 		_stalled_focus_id = -1
 		_stalled_focus_name = ""
+		_stalled_cursor = -1
 		var none_text: String = i18n.t("base.ui.stalled.action.none")
 		_last_stalled_action = {
 			"ok": false,
@@ -19555,20 +21190,24 @@ func _activate_stalled_site() -> bool:
 			"index": 0,
 			"total": 0,
 			"wrapped": false,
+			"grouped": false,
 			"text": none_text,
 			"focus": {},
 		}
 		_announce_stalled_chip_action(none_text)
 		_refresh_stalled_chip()
 		return false
-	var current := ids.find(_stalled_focus_id)
+	var had_focus := _stalled_focus_id >= 0
+	var current := ids.find(_stalled_focus_id) if had_focus else -1
+	if current < 0 and had_focus:
+		# The focused site disappeared since the last refresh: clamp the old
+		# cursor into the new list, then cycle forward from that position.
+		current = StalledSites.clamp_cursor(_stalled_cursor, total)
 	var next_index := 0 if current < 0 else (current + 1) % total
 	var wrapped := current >= 0 and next_index == 0
 	var id := int(ids[next_index])
 	var placement := _placement_record(_placement_records([id]), id)
-	var site_name := str(placement.get("name", "")).strip_edges()
-	if site_name.is_empty():
-		site_name = i18n.t("base.ui.construction.announce.building")
+	var site_name := _stalled_name_from_placement(placement)
 	var code := stalled_sites.reason_for(id)
 	if code.is_empty():
 		code = "other"
@@ -19582,15 +21221,29 @@ func _activate_stalled_site() -> bool:
 		focused = focus_notification(focus)
 	_stalled_focus_id = id
 	_stalled_focus_name = site_name
+	_stalled_cursor = next_index
 	var index_number := next_index + 1
+	var index_text: String = i18n.format_int(index_number)
+	var total_text: String = i18n.format_int(total)
+	var grouped := StalledSites.is_grouped(total)
+	var count_text: String = _stalled_grouped_count_text(total)
 	var toast_line: String = i18n.t(
 		"base.ui.stalled.toast.%s" % code, {"name": site_name}
 	)
-	var hint: String = i18n.t("base.ui.stalled.action.hint", {
-		"index": i18n.format_int(index_number),
-		"total": i18n.format_int(total),
-		"text": toast_line,
-	})
+	var hint: String = ""
+	if grouped:
+		hint = i18n.t("base.ui.stalled.action.hint_grouped", {
+			"count": count_text,
+			"index": index_text,
+			"total": total_text,
+			"text": toast_line,
+		})
+	else:
+		hint = i18n.t("base.ui.stalled.action.hint", {
+			"index": index_text,
+			"total": total_text,
+			"text": toast_line,
+		})
 	_last_stalled_action = {
 		"ok": focused,
 		"none": false,
@@ -19598,6 +21251,7 @@ func _activate_stalled_site() -> bool:
 		"index": index_number,
 		"total": total,
 		"wrapped": wrapped,
+		"grouped": grouped,
 		"name": site_name,
 		"code": code,
 		"text": hint,
@@ -19633,6 +21287,7 @@ func _reset_stalled_sites() -> void:
 	_last_stalled_action = {}
 	_stalled_focus_id = -1
 	_stalled_focus_name = ""
+	_stalled_cursor = -1
 	_refresh_stalled_chip()
 
 
@@ -19764,6 +21419,7 @@ func _open_pause_menu() -> bool:
 		return false
 	if not pause_menu.open():
 		return false
+	_reset_zone_auto_grow_cadence()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if radius_preview != null:
 		radius_preview_was_armed = false
@@ -19997,6 +21653,7 @@ func _content_pack_dir_setting() -> String:
 ## unpaused the tree; this marks a fresh campaign and reloads the world scene.
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
 func _pause_restart_city() -> bool:
+	_reset_zone_auto_grow_cadence()
 	AppState.new_city_requested = true
 	AppState.resume_requested = false
 	var error := get_tree().change_scene_to_file("res://world_placement.tscn")
@@ -20014,6 +21671,7 @@ func _pause_restart_city() -> bool:
 ## reloads the world so the fresh city boots through `_ready`'s new-city path:
 ## campaign mode, the welcome modal, the first-hour guide, and the intro.
 func _pause_new_city() -> bool:
+	_reset_zone_auto_grow_cadence()
 	Profile.clear_onboarding()
 	FirstHourGuide.clear_stored(AppState.selected_slot)
 	AppState.resume_requested = false
@@ -20659,12 +22317,17 @@ func _touch_slot_info() -> void:
 
 func _load_world(from_menu := false) -> bool:
 	# A scene/save load must never leave a photo time override or hidden HUD
-	# state behind; clear the view-only mode first.
+	# state behind; clear the view-only mode first. A load with auto-grow on
+	# never backfills missed days: the cadence starts from zero and the loading
+	# guard blocks attempts while the stores rebuild.
+	_reset_zone_auto_grow_cadence()
+	_zone_auto_grow_loading = true
 	if photo_mode != null and photo_mode.is_active():
 		_exit_photo_mode()
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
+		_zone_auto_grow_loading = false
 		var error_code := str(result.get("error_code", result.get("error", "")))
 		var message: String = (
 			i18n.t("base.ui.campaign.save_corrupt")
@@ -20694,6 +22357,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	_reset_sound_age_baseline()
 	_reset_condition_warnings()
 	_reset_land_value_state()
 	if tourism_markers != null:
@@ -20749,7 +22413,10 @@ func _load_world(from_menu := false) -> bool:
 	_refresh_construction_overlay()
 	_refresh_night_lights()
 	_refresh_condition_overlay()
+	_reset_age_transition_state()
+	_seed_age_transition_baseline()
 	if placed_nodes.size() != int(state.get("count", -1)):
+		_zone_auto_grow_loading = false
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {
 				"placements": core.world_placement_count(),
@@ -20759,6 +22426,8 @@ func _load_world(from_menu := false) -> bool:
 		)
 		_update_hud()
 		return false
+	_zone_auto_grow_loading = false
+	_reset_zone_auto_grow_cadence()
 	_set_modal(i18n.t("base.ui.modal.loaded", {
 		"placements": core.world_placement_count(),
 		"path": source,
@@ -23097,7 +24766,7 @@ func _run_pause_smoke() -> void:
 		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
 			a11y_ok = false
 	var settings_entries: Dictionary = snapshot.get("settings", {}) as Dictionary
-	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label"]:
+	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label", "sound_cues", "sound_cues_label"]:
 		var entry: Dictionary = settings_entries.get(key, {}) as Dictionary
 		var label_name := str(entry.get("name", ""))
 		var label_desc := str(entry.get("description", ""))
@@ -23221,7 +24890,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 5 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 6 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -23337,11 +25006,12 @@ func _run_pause_smoke() -> void:
 	MenuSettings.apply_autosave(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
 	MenuSettings.apply_camera_edge_scroll(false)
 	MenuSettings.apply_camera_zoom_to_cursor(false)
+	MenuSettings.apply_sound_cues(MenuSettings.DEFAULT_SOUND_CUES)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -23407,8 +25077,29 @@ func _run_pause_smoke() -> void:
 		or not bool(persisted_mute.get("muted", false)):
 		settings_status = "settings_mute"
 	settings_checks += 1
-	# Pointer-camera rows follow Mute: keyboard/D-pad toggles apply live and
-	# persist immediately, and the running camera picks up the live flags.
+	# Procedural sound cues row follows Mute (docs/100 B-138): Left/Right
+	# previews/persists per profile and updates the live gate immediately.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "sound_cues":
+		settings_status = "settings_focus_sound_cues"
+	settings_checks += 1
+	if not pause_menu.sound_cues_enabled() or not MenuSettings.sound_cues:
+		settings_status = "settings_sound_cues_default"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_sound_off: Dictionary = MenuSettings.load_from(settings_path)
+	if pause_menu.sound_cues_enabled() or MenuSettings.sound_cues \
+			or bool(persisted_sound_off.get("sound_cues", true)):
+		settings_status = "settings_sound_cues_off"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_LEFT)
+	var persisted_sound_on: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.sound_cues_enabled() or not MenuSettings.sound_cues \
+			or not bool(persisted_sound_on.get("sound_cues", false)):
+		settings_status = "settings_sound_cues_on"
+	settings_checks += 1
+	# Pointer-camera rows follow Sound cues: keyboard/D-pad toggles apply live
+	# and persist immediately, and the running camera picks up the live flags.
 	pause_menu.handle_key(KEY_DOWN)
 	if pause_menu.focused_id() != "edge_scroll":
 		settings_status = "settings_focus_edge"
@@ -23581,6 +25272,245 @@ func _run_one_way_roads_smoke() -> void:
 	)
 	for failure in failures:
 		printerr("ONE_WAY_ROADS_FAIL %s" % failure)
+	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+## One-way route recalculation smoke: a live city with a home/workplace
+## commute and two one-way routes. Reversing the direct road in place must
+## rebuild the derived graph and route-preview cache, block the old forward
+## path while enabling the reverse, reroute the live congestion flow, update
+## the next population tick's cached commute distances, and survive save/load
+## without read-only queries mutating any store checksum.
+func _run_one_way_recalc_smoke() -> void:
+	var checks := 0
+	var failures: Array[String] = []
+	core.road_clear()
+	core.economy_clear()
+	core.world_clear_placements()
+	var route_path := OS.get_user_data_dir().path_join("one_way_recalc_smoke.json")
+	if FileAccess.file_exists(route_path):
+		DirAccess.remove_absolute(route_path)
+
+	# Net: direct A(169,125)->B(200,125), plus a longer one-way detour
+	# A->(160,125)->(160,150)->(200,150)->B. The detour stays on dry cells
+	# (x=150, z=125 is water).
+	var road_specs := [
+		[169, 125, 200, 125],
+		[169, 125, 160, 125],
+		[160, 125, 160, 150],
+		[160, 150, 200, 150],
+		[200, 150, 200, 125],
+	]
+	var direct_id := -1
+	var roads_ok := true
+	for index in range(road_specs.size()):
+		var spec: Array = road_specs[index]
+		var added: Dictionary = core.road_add_one_way(
+			SEED, int(spec[0]), int(spec[1]), int(spec[2]), int(spec[3]), 8
+		)
+		if not bool(added.get("ok", false)):
+			roads_ok = false
+			failures.append("roads_add:%s" % str(added.get("error_code", "unknown")))
+			break
+		if index == 0:
+			direct_id = int(added.get("road", {}).get("id", -1))
+	_rebuild_roads()
+	checks += 1
+	if not roads_ok or direct_id <= 0 or int(core.roads().get("count", 0)) != 5:
+		if roads_ok:
+			failures.append("roads_count")
+		for failure in failures:
+			printerr("ONE_WAY_RECALC_FAIL %s" % failure)
+		print("ONE_WAY_RECALC status=failed checks=%d forward=0 reverse=0 invalidate=0 live=0 persist=0 readonly=0" % checks)
+		get_tree().quit(1)
+		return
+
+	# A completed home by A and workplace by B give the live city a commute.
+	var cottage: Dictionary = core.starter_blueprint(SEED, "base:cottage")
+	var workshop: Dictionary = core.starter_blueprint(SEED, "base:workshop")
+	var home: Dictionary = core.world_place_blueprint(
+		SEED, str(cottage.get("path", "")), 169.0, 135.0, 0.0
+	)
+	var workplace: Dictionary = core.world_place_blueprint(
+		SEED, str(workshop.get("path", "")), 189.0, 135.0, 0.0
+	)
+	core.construction_add_materials(100_000)
+	for _step in range(4):
+		core.construction_tick(3600.0)
+	for _step in range(5):
+		core.population_tick(SEED, 120.0)
+		if int(core.city_summary().get("population", 0)) > 0:
+			break
+	var summary_before: Dictionary = core.city_summary()
+	checks += 1
+	if not bool(home.get("ok", false)) or not bool(workplace.get("ok", false)) \
+			or int(summary_before.get("population", 0)) <= 0 \
+			or int(summary_before.get("employed", 0)) <= 0:
+		failures.append("live")
+
+	# Forward route works; the reverse direction is blocked by the one-way net.
+	var forward_before: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var reverse_before: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	var cached_before: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	checks += 1
+	if not bool(forward_before.get("ok", false)) \
+			or bool(forward_before.get("cached", true)) \
+			or not bool(cached_before.get("cached", false)) \
+			or float(forward_before.get("length_m", 0.0)) <= 0.0 \
+			or bool(reverse_before.get("ok", true)) \
+			or str(reverse_before.get("error_code", "")) != "route_unavailable":
+		failures.append("forward")
+	var forward_before_len := float(forward_before.get("length_m", 0.0))
+	var forward_before_checksum := str(forward_before.get("checksum", ""))
+	var graph_before: String = str(core.traffic_state(SEED).get("checksum", ""))
+
+	# Read-only queries leave every store checksum untouched.
+	var before_road_checksum := str(core.road_checksum())
+	var before_world_checksum := str(core.world_placement_checksum())
+	var before_construction_checksum := str(core.construction_checksum())
+	var before_population_checksum := str(core.population_checksum())
+	var before_economy_checksum := str(core.economy_checksum())
+	var congestion_before: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	var _road_state: Dictionary = core.traffic_state(SEED)
+	var _route_state: Dictionary = core.route_cache_state()
+	var _graph_state: Dictionary = core.road_graph_cache_state()
+	checks += 1
+	if str(core.road_checksum()) != before_road_checksum \
+			or str(core.world_placement_checksum()) != before_world_checksum \
+			or str(core.construction_checksum()) != before_construction_checksum \
+			or str(core.population_checksum()) != before_population_checksum \
+			or str(core.economy_checksum()) != before_economy_checksum \
+			or not bool(congestion_before.get("ok", false)) \
+			or int(congestion_before.get("routed_flows", 0)) <= 0 \
+			or float(congestion_before.get("total_route_length_m", 0.0)) <= 0.0:
+		failures.append("readonly")
+	var congestion_before_checksum := str(congestion_before.get("checksum", ""))
+	var congestion_before_length := float(congestion_before.get("total_route_length_m", 0.0))
+	var congestion_before_edges := int(congestion_before.get("edges", 0))
+	var before_avg_commute := float(summary_before.get("average_commute_m", 0.0))
+	var before_avg_time := float(summary_before.get("average_commute_time_s", 0.0))
+	var before_balance := float(core.economy_state().get("balance", 0.0))
+
+	# Rejections leave the road store and route cache untouched.
+	var bad_reverse: Dictionary = core.road_reverse_one_way(SEED, 999999)
+	checks += 1
+	if bool(bad_reverse.get("ok", true)) \
+			or str(bad_reverse.get("error_code", "")) != "unknown_id" \
+			or str(core.road_checksum()) != before_road_checksum:
+		failures.append("invalidate")
+
+	# Reverse the direct one-way road in place.
+	var reversed: Dictionary = core.road_reverse_one_way(SEED, direct_id)
+	var reversed_road: Dictionary = reversed.get("road", {})
+	checks += 1
+	if not bool(reversed.get("ok", false)) \
+			or not bool(reversed.get("reversed", false)) \
+			or not bool(reversed_road.get("one_way", false)) \
+			or int(reversed_road.get("start", [0, 0])[0]) != 200 \
+			or int(reversed_road.get("end", [0, 0])[0]) != 169 \
+			or int(core.roads().get("count", 0)) != 5 \
+			or str(core.road_checksum()) == before_road_checksum \
+			or absf(float(core.economy_state().get("balance", 0.0)) - before_balance) > 0.001:
+		failures.append("reverse")
+
+	# Direction edits explicitly drop the derived graph and route caches.
+	var route_state_after: Dictionary = core.route_cache_state()
+	var graph_state_after: Dictionary = core.road_graph_cache_state()
+	var graph_after: String = str(core.traffic_state(SEED).get("checksum", ""))
+	checks += 1
+	if bool(route_state_after.get("open", true)) \
+			or int(route_state_after.get("entries", -1)) != 0 \
+			or bool(graph_state_after.get("open", true)) \
+			or graph_after == graph_before:
+		failures.append("invalidate")
+	_rebuild_roads()
+
+	# The forward route now takes the detour; the reverse route is the direct
+	# road. The fresh cache starts at zero and caches the new routes.
+	var forward_after: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var cached_after: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var reverse_after: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	var forward_after_len := float(forward_after.get("length_m", 0.0))
+	var reverse_after_len := float(reverse_after.get("length_m", 0.0))
+	checks += 1
+	if not bool(forward_after.get("ok", false)) \
+			or bool(forward_after.get("cached", true)) \
+			or not bool(cached_after.get("cached", false)) \
+			or int(forward_after.get("cache_misses", -1)) != 1 \
+			or int(forward_after.get("cache_hits", -1)) != 0 \
+			or forward_after_len <= forward_before_len * 1.5 \
+			or str(forward_after.get("checksum", "")) == forward_before_checksum:
+		failures.append("forward")
+	checks += 1
+	if not bool(reverse_after.get("ok", false)) \
+			or reverse_after_len <= 0.0 \
+			or reverse_after_len >= forward_after_len \
+			or absf(reverse_after_len - forward_before_len) > 0.5:
+		failures.append("reverse")
+
+	# Live congestion and the next population tick reroute on the reversed road.
+	var congestion_after: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	core.population_tick(SEED, 1.0)
+	var summary_after: Dictionary = core.city_summary()
+	checks += 1
+	if not bool(congestion_after.get("ok", false)) \
+			or int(congestion_after.get("routed_flows", 0)) <= 0 \
+			or str(congestion_after.get("checksum", "")) == congestion_before_checksum \
+			or float(congestion_after.get("total_route_length_m", 0.0)) <= congestion_before_length \
+			or int(congestion_after.get("edges", 0)) <= congestion_before_edges \
+			or float(summary_after.get("average_commute_m", 0.0)) <= before_avg_commute + 20.0 \
+			or float(summary_after.get("average_commute_time_s", 0.0)) <= before_avg_time \
+			or int(summary_after.get("employed", 0)) <= 0:
+		failures.append("live")
+
+	# Direction persists through save/load and still routes the same way.
+	var saved: Dictionary = core.world_save(route_path)
+	var saved_text := FileAccess.get_file_as_string(route_path)
+	var loaded: Dictionary = core.world_load(route_path, SEED)
+	var loaded_forward: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var loaded_reverse: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	checks += 1
+	if not bool(saved.get("ok", false)) \
+			or not bool(loaded.get("ok", false)) \
+			or not saved_text.contains("\"one_way\": true") \
+			or int(core.roads().get("count", 0)) != 5 \
+			or int(core.roads().get("roads", [])[0].get("start", [0, 0])[0]) != 200 \
+			or not bool(loaded_forward.get("ok", false)) \
+			or not bool(loaded_reverse.get("ok", false)) \
+			or absf(float(loaded_forward.get("length_m", 0.0)) - forward_after_len) > 0.5 \
+			or absf(float(loaded_reverse.get("length_m", 0.0)) - reverse_after_len) > 0.5:
+		failures.append("persist")
+
+	# Post-load read-only queries still leave every checksum unchanged.
+	var final_road_checksum := str(core.road_checksum())
+	var final_world_checksum := str(core.world_placement_checksum())
+	var final_construction_checksum := str(core.construction_checksum())
+	var final_population_checksum := str(core.population_checksum())
+	var final_economy_checksum := str(core.economy_checksum())
+	var _final_forward: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var _final_congestion: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	var _final_state: Dictionary = core.traffic_state(SEED)
+	var _final_cache: Dictionary = core.route_cache_state()
+	checks += 1
+	if str(core.road_checksum()) != final_road_checksum \
+			or str(core.world_placement_checksum()) != final_world_checksum \
+			or str(core.construction_checksum()) != final_construction_checksum \
+			or str(core.population_checksum()) != final_population_checksum \
+			or str(core.economy_checksum()) != final_economy_checksum:
+		failures.append("readonly")
+
+	var status := "ok" if failures.is_empty() else "failed"
+	print(
+		"ONE_WAY_RECALC status=%s checks=%d forward=%d reverse=%d invalidate=%d live=%d persist=%d readonly=%d"
+		% [
+			status, checks, int(not failures.has("forward")),
+			int(not failures.has("reverse")), int(not failures.has("invalidate")),
+			int(not failures.has("live")), int(not failures.has("persist")),
+			int(not failures.has("readonly")),
+		]
+	)
+	for failure in failures:
+		printerr("ONE_WAY_RECALC_FAIL %s" % failure)
 	get_tree().quit(0 if failures.is_empty() else 1)
 
 

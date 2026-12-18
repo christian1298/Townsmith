@@ -22,8 +22,8 @@ extends Node3D
 ##   politeness - informational completions are polite, not assertive
 ##   group  - a burst spanning named districts (and mixed named/outside)
 ##            groups deterministically by district, keeps a single-district
-##            burst on `batch_place`, caps named groups with a tail, stays
-##            EN/DE, and leaves every store checksum untouched
+##            burst on `batch_place`, caps three named groups with a tail,
+##            stays EN/DE, and leaves every store checksum untouched
 ##
 ## Run with `--headless`; prints the stable contract line, the group contract
 ## line, and the smoke marker.
@@ -359,8 +359,8 @@ func _run_district_group_contract() -> void:
 	var policy_ids: Array = []
 
 	# Seven sites: Beta and Alpha each have two (placed Beta first to prove
-	# ordering is count/name, not insertion order), Gamma has one hidden by
-	# the cap, and two sit outside every district.
+	# ordering is count/name, not insertion order), Gamma has one inside the
+	# three-name cap, and two sit outside every district.
 	var beta_ids: Array = [
 		_place_one(361.0, 205.0), _place_one(385.0, 205.0),
 	]
@@ -420,15 +420,14 @@ func _run_district_group_contract() -> void:
 	var accepted_before: int = _world.toast_a11y.accepted_count()
 	var history_before: int = _world.toast_center.entries().size()
 	var burst: Dictionary = _world.flush_construction_announcements(true)
-	var expected := "7 buildings completed: 2 in Alpha, 2 in Beta, 2 outside any district, and 1 more."
+	var expected := "2 buildings completed in Alpha, 2 in Beta, 1 in Gamma, 2 elsewhere."
 	_check(int(burst.get("count", 0)) == 7, "group.count")
 	_check(str(burst.get("text", "")) == expected, "group.split_mixed_order")
 	_check(
 		str(burst.get("text", "")) == expected
-		and str(burst.get("text", "")).contains("2 in Alpha")
 		and str(burst.get("text", "")).contains("2 in Beta")
-		and str(burst.get("text", "")).contains("2 outside any district")
-		and str(burst.get("text", "")).contains("and 1 more"),
+		and str(burst.get("text", "")).contains("1 in Gamma")
+		and str(burst.get("text", "")).contains("2 elsewhere"),
 		"group.tokens"
 	)
 	_check(_world.toast_a11y.accepted_count() == accepted_before + 1, "group.once")
@@ -451,26 +450,26 @@ func _run_district_group_contract() -> void:
 	_world.i18n.set_locale("de")
 	_check(
 		_world._construction_completion_text(all_ids, group_records)
-		== "7 Gebäude fertiggestellt: 2 in Alpha, 2 in Beta, 2 außerhalb aller Bezirke, und 1 mehr.",
+		== "2 Gebäude fertiggestellt in Alpha, 2 in Beta, 1 in Gamma, 2 anderswo.",
 		"group.i18n_de"
 	)
 	_world.i18n.set_locale("en")
 
-	# Bounded output: many named groups collapse to two named + outside + tail.
+	# Bounded output: many named groups collapse to three named + outside + tail.
 	var many_named: Array = []
 	for index in 12:
 		many_named.append({"name": "Ward %02d" % (index + 1), "count": 12 - index})
 	var bounded: String = _world._construction_grouped_text(100, many_named, 5)
 	_check(
-		bounded == "100 buildings completed: 12 in Ward 01, 11 in Ward 02, 5 outside any district, and 72 more.",
+		bounded == "12 buildings completed in Ward 01, 11 in Ward 02, 10 in Ward 03, 5 elsewhere, and 62 others.",
 		"group.bounded"
 	)
-	_check(not bounded.contains("Ward 03"), "group.bounded_cap")
+	_check(not bounded.contains("Ward 04"), "group.bounded_cap")
 	_check(bounded.length() <= 120, "group.bounded_length")
 	_world.i18n.set_locale("de")
 	var bounded_de: String = _world._construction_grouped_text(100, many_named, 5)
 	_check(
-		bounded_de == "100 Gebäude fertiggestellt: 12 in Ward 01, 11 in Ward 02, 5 außerhalb aller Bezirke, und 72 mehr.",
+		bounded_de == "12 Gebäude fertiggestellt in Ward 01, 11 in Ward 02, 10 in Ward 03, 5 anderswo, und 62 weitere.",
 		"group.i18n_de_bounded"
 	)
 	_check(not bounded_de.contains("!base.ui."), "group.i18n_de_raw")

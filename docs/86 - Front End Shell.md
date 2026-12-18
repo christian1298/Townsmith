@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-17
+updated: 2026-12-28
 tags:
   - townsmith
   - ui
@@ -27,6 +27,7 @@ Related: [[00 - Start Here]], [[02 - Game Design]], [[30 - Editor Shell]], [[44 
 | Blueprint Editor | `editor.tscn` | Existing voxel authoring space |
 | Terrain Preview | `main.tscn` | Phase 0 terrain and city benchmark scene |
 | Multiplayer | `mp_world_client.tscn` | Needs `townsmith-server --listen PORT` |
+| Profile | In-menu overlay | Active profile id; cycles `default` + `user://profiles/<id>`, creates sanitized names; persists only `user://profile.cfg` |
 | Settings | In-menu overlay | Master volume, mute, and window mode (windowed/fullscreen/borderless), persisted locally |
 | Quit | — | Exits the process |
 
@@ -34,12 +35,13 @@ The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to 
 
 ## 2. Controls
 
-- Up/Down or D-pad: move focus with a visible ring.
+- Up/Down or D-pad: move focus with a visible ring (the **Profile** row sits before **Settings**).
 - Enter / south face: activate.
-- Esc / east face: close the settings overlay, or return focus to New City.
+- Esc / east face: close the Settings or Profile overlay, or return focus to New City.
 - The Settings overlay edits master volume (0–100), mute, and window mode (windowed/fullscreen/borderless), previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Window mode is a no-op under the headless driver. Missing/corrupt/future-version files fall back to 100/unmuted/windowed.
 
-All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **665** world keys after the chat and settlement accessibility additions (`LOCALE_CHECK editor=111 world=665 content=34 status=ok`).
+All strings are keyed through `world_i18n.gd` in English and German. The menu includes the Profile picker keys; the current suite reports `LOCALE_CHECK editor=335 world=3073 content=34 missing_de=0 status=ok` (floor 3073).
+All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **3071** world keys after the input-rebinding and accessibility additions (`LOCALE_CHECK editor=335 world=3071 content=34 missing_de=0 status=ok`).
 
 ## 3. Smoke
 
@@ -55,13 +57,16 @@ MAIN_MENU_SETTINGS status=ok volume=37 muted=true checks=9
 MENU_DISPLAY status=ok checks=13 fullscreen=1 cancel=1
 ### Accessibility
 
-The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=2cf1465e` or the settings marker. Locale keys are 988.
+The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=2cf1465e` or the settings marker. World locale keys are 3071.
 
 MAIN_MENU_SMOKE runs=2 status=ok ...
 MAIN_MENU_FORWARD --smoke chunks=9 status=ok
 ```
 
 The forward probe runs the legacy `-- --smoke` path and asserts the terrain streaming marker, proving the menu does not hide the Phase 0 gate.
+
+The profile picker has its own isolated contract:
+`GODOT=/path/to/godot ./scripts/smoke_profile_picker.sh` runs the real main menu under a temporary `XDG_DATA_HOME` and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK` (with restart, CLI-override, and env-override helper markers).
 
 ## 4. Save state and corrupt-save handling
 
@@ -92,7 +97,7 @@ When more than one readable slot exists, **Load Game** opens a modal picker; Con
 
 ## 5. Limits
 
-- No continue screen beyond the slot picker, profile, resolution/quality/input settings, or cloud sync.
+- No continue screen beyond the slot picker, no account/cloud sync, and no resolution/quality controls; the local **Profile** row only switches per-profile settings files (saves/slots and crash reports stay global).
 - Multiplayer opens the debug world client; it does not discover or start a server.
 - The menu is a launcher, not an onboarding flow; tutorial copy and first-run guidance remain Phase 8 work.
 - No mouse-only affordance beyond the buttons themselves; focus is keyboard/gamepad first.
@@ -162,8 +167,10 @@ scale=1.5` (`scripts/smoke_layout_150.sh`).
 Settings offers a **Movement keys** choice of WASD or arrow keys. It lives in
 `user://input_bindings.cfg` (separate from `settings.cfg`), applies to the
 editor and world cameras, previews live, restores on Cancel, and resets to WASD
-with **Reset defaults**. This is v1: arbitrary per-action rebinding is not
-implemented. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
+with **Reset defaults**. Per-action keyboard rebinding (`Rebind actions`,
+including the four time controls) and gamepad button rebinding (`Rebind
+gamepad buttons`) ship in the same file; see [[102 - Settings and
+Accessibility]]. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
 (`scripts/smoke_keybinds.sh`).
 
 ## Color modes (2026-12-10)
@@ -209,7 +216,24 @@ sequence. A completed capture selects the **Custom** scheme and persists all
 four keys in `user://input_bindings.cfg`; Settings Cancel restores the
 pre-capture snapshot and Reset defaults returns to WASD.
 `MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`
-(`scripts/smoke_keybinds.sh`). Only the four movement actions are rebindable.
+(`scripts/smoke_keybinds.sh`). Movement capture sequences only the four
+movement actions; the separate **Rebind actions** and **Rebind gamepad
+buttons** rows cover non-movement keyboard keys and pad buttons.
+
+## Gamepad button rebind (2026-12-28)
+
+Settings adds **Rebind gamepad buttons** beside **Rebind actions**. Nine pad
+rows capture one pressed gamepad button (stick motion never binds; Esc/B or
+the deterministic 8 s delta timeout cancels), refuse duplicates in a shared
+context and reserved B/D-pad/L3/Guide, and persist under `[pad_actions]` in
+the profile's `input_bindings.cfg` with defaults matching the shipped
+world/editor controls (`A/X/MISC5/RB/Y/RB/R3/Back/Start`; editor Snap and
+world Detail share RB across disjoint contexts). Reset restores defaults,
+old files without the section load defaults, and profiles stay isolated. The
+world and editor read the live map on the next press, controls overlay/help
+Pad columns follow it, and no save or checksum changes. `GAMEPAD_REBIND
+status=ok checks=<n> default=1 capture=1 persist=1 conflict=1 cancel=1 reset=1
+live=1 overlay=1 isolate=1 readonly=1 i18n=1` (`scripts/smoke_gamepad_rebind.sh`).
 
 ## First-run objective card (2026-12-12)
 
@@ -229,3 +253,13 @@ instant. Keyboard/gamepad: Tab/Left/Right reach Minimise and Dismiss,
 Enter/Space or `ui_accept` activates the focused button, Esc and `ui_cancel`
 dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1
 persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
+
+## Main-menu profile picker (2026-12-28)
+
+The main menu adds a standalone **Profile: `<id>`** row just before **Settings**. It is not in the base `ITEMS` list, so the pinned `buttons=8` and `checksum=2cf1465e` contract stays unchanged, but it joins the vertical focus chain and carries the shared visible ring, a localized hint, and bounded screen-reader name/description. **Enter/A** opens the Profile overlay; **Esc/B** closes it and returns focus to the row. The overlay shows the active profile, the sorted available list (`default` plus valid directories under `user://profiles/<id>`), a **Next profile** cycle button, a `New profile name` bounded field (`max_length=32`), **Create profile**, and **Close**. All controls are reachable by Tab/D-pad, wrap in a closed ring, and open instantly under Reduced motion; the status line is a polite live region.
+
+Selecting or creating a profile writes only `user://profile.cfg` atomically through `.tmp` → rename, updates main-menu Settings to that profile's paths/values immediately, and is used by later scene launches/restarts. Settings, saves, and blueprints are never copied or rewritten; a newly created profile's directory stays lazy until its first save. Creation trims outer whitespace, lowercases, and applies the same `[a-z0-9_-]{1,32}` rule as `Profile.sanitize`; empty/invalid/over-long names refuse with a localized hint and an existing name selects that profile. A malformed, wrong-type, or future-version preference file falls back to `default`. Explicit `--profile` or non-empty `TOWNSMITH_PROFILE` keeps precedence: the picker shows the profile as locked, disables cycle/name/create, and refuses changes without overwriting the saved preference. EN/DE labels differ and all profile strings stay within the 120-character pseudo bound. Contract: `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` + `PROFILE_PICKER_SMOKE OK` (`scripts/smoke_profile_picker.sh`); docs/102 §1.
+
+## Sound cues (2026-12-28)
+
+The menu and pause overlay expose **Sound cues** (On/Off, default On) beside the audio rows. The choice is stored per profile as `[audio] sound_cues` in `settings.cfg`; old files without the key load On, Cancel restores the opening value, and Reset defaults restores On. Preview and Save gate playback immediately through the shared `MenuSettings.apply_sound_cues`/`SoundCues` path; Master volume 0 or Mute always produces zero streams. `godot/sound_cues.gd` synthesizes eight deterministic mono 16-bit PCM cues at runtime (22,050 Hz, under 0.4 s) with no external audio assets and owns one AudioStreamPlayer; a world owns one shared node, reused by its pause overlay. UI focus/confirm/cancel cues still play from the pause overlay while paused; world cues are suppressed while paused, time-frozen, or in photo mode. Keyboard/pad reach the row, EN/DE copy stays bounded, and Reduced motion adds no new motion path. Headless contract: `SOUND_CUES status=ok checks=<n> synth=1 ui=1 place=1 error=1 completion=1 mute=1 off=1 persist=1 pause=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_sound_cues.sh`); docs/100 B-138, docs/102 §3.

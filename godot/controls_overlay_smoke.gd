@@ -25,7 +25,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
 const GROUPS := ["camera", "build", "time", "ui", "world", "photo"]
-const EXPECTED_ACTIONS := 92
+const EXPECTED_ACTIONS := 93
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -91,6 +91,7 @@ func _run() -> void:
 		"photo_mode": "P",
 		"events_panel": "Ctrl+E",
 		"build_catalog": "Ctrl+B",
+		"locate_building": "Ctrl+F",
 		"research_panel": "Ctrl+R",
 		"data_table": "Ctrl+T",
 		"perf_hud": "F3",
@@ -142,7 +143,7 @@ func _run() -> void:
 	_check(overlay.displayed_pad("forward") == "Left stick", "pad.stick")
 	_check(overlay.displayed_pad("build") == "A", "pad.build")
 	_check(overlay.displayed_pad("ui_accept") == "A", "pad.accept")
-	_check(overlay.displayed_pad("delete") == "—", "pad.none")
+	_check(overlay.displayed_pad("delete") == "MISC5", "pad.delete")
 	_check(overlay.displayed_pad("time_pause") == "Back, then A", "pad.time_pause")
 	_check(overlay.displayed_pad("time_1x") == "A / D-pad", "pad.time_1x")
 	overlay.set_pad_connected(false)

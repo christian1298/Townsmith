@@ -3630,6 +3630,58 @@ mod tests {
     }
 
     #[test]
+    fn direction_flip_rebuilds_a_cached_flow_field() {
+        let forward = one_way_road(1, [0, 0], [20, 0]);
+        let mut reversed = forward.clone();
+        reversed.start = forward.end;
+        reversed.end = forward.start;
+        let graph_forward = RoadGraph::build(std::slice::from_ref(&forward)).expect("forward");
+        let graph_reverse = RoadGraph::build(std::slice::from_ref(&reversed)).expect("reverse");
+        assert_ne!(graph_forward.checksum(), graph_reverse.checksum());
+        assert_ne!(
+            graph_forward.change_version(),
+            graph_reverse.change_version()
+        );
+
+        let goal = [20.0, 0.0];
+        let mut cache = FlowFieldCache::new(2);
+        let base = cache
+            .get_or_build(&graph_forward, goal)
+            .expect("base field");
+        assert_eq!(base.reachable_nodes(), 2);
+        let base_checksum = base.checksum();
+        assert_eq!(cache.misses(), 1);
+        assert_eq!(cache.rebuilds(), 0);
+        assert!(cache.get_for(&graph_forward, goal).is_some());
+
+        // Reversing the one-way direction changes the directed graph version,
+        // so the cached field is refused and rebuilt for the reversed road.
+        assert!(cache.get_for(&graph_reverse, goal).is_none());
+        let rebuilt = cache
+            .get_or_build(&graph_reverse, goal)
+            .expect("rebuilt field");
+        assert_eq!(rebuilt.reachable_nodes(), 1);
+        assert_eq!(
+            rebuilt.checksum(),
+            graph_reverse.flow_to(goal).expect("fresh").checksum()
+        );
+        assert_ne!(rebuilt.checksum(), base_checksum);
+        assert_eq!(cache.misses(), 2);
+        assert_eq!(cache.rebuilds(), 1);
+
+        // Flipping back restores the original field content, with another
+        // rebuild counted because the graph version changed again.
+        assert!(cache.get_for(&graph_forward, goal).is_none());
+        let restored = cache
+            .get_or_build(&graph_forward, goal)
+            .expect("restored field");
+        assert_eq!(restored.reachable_nodes(), 2);
+        assert_eq!(restored.checksum(), base_checksum);
+        assert_eq!(cache.misses(), 3);
+        assert_eq!(cache.rebuilds(), 2);
+    }
+
+    #[test]
     fn two_way_graphs_match_the_undirected_baseline() {
         let roads = [
             road(1, [0, 0], [10, 0]),

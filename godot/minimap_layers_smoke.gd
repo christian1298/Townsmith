@@ -1,7 +1,7 @@
 extends Control
 
 ## Headless contract for the read-only minimap data layers (Base, Services,
-## Traffic, Zones) and their local cycle controls.
+## Traffic, Zones, Districts) and their local cycle controls.
 ##
 ## The panel is fed fixed bridge-shaped dictionaries plus the real world scene
 ## in an isolated user dir, so no save is written and no server is loaded. It
@@ -226,12 +226,12 @@ func _run_all() -> void:
 	panel.set_layer("base")
 	var seq: Array = []
 	var live_texts: Array = []
-	for i in 4:
+	for i in 5:
 		panel._refresh_accum = 0.0
 		seq.append(panel.cycle_layer())
 		live_texts.append(panel.live_region_text())
 	cycle_ok = _expect(
-		seq == ["services", "traffic", "zones", "base"], "cycle.order"
+		seq == ["services", "traffic", "zones", "districts", "base"], "cycle.order"
 	) and cycle_ok
 	cycle_ok = _expect(panel.layer() == "base", "cycle.wrap") and cycle_ok
 	cycle_ok = _expect(live_texts[0] != live_texts[1] and live_texts[1] != live_texts[2], "cycle.announce") and cycle_ok
@@ -457,7 +457,7 @@ func _run_all() -> void:
 		var save_path: String = world.save_path
 		var save_before := FileAccess.file_exists(save_path)
 		w_minimap.set_layer("base")
-		for _i in 4:
+		for _i in 5:
 			w_minimap.cycle_layer()
 			await get_tree().process_frame
 			world_ok = _expect(

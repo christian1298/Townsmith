@@ -3217,17 +3217,7 @@ impl TownsmithCore {
             .route_preview
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if guard
-            .as_ref()
-            .is_none_or(|state| state.seed != seed || state.graph_checksum != graph_checksum)
-        {
-            *guard = Some(RoutePreviewState {
-                seed,
-                graph_checksum,
-                cache: RouteCache::new(core_city::DEFAULT_ROUTE_CACHE_CAPACITY),
-            });
-        }
-        let state = guard.as_mut().expect("route preview state");
+        let state = prepare_route_preview_state(&mut guard, seed, graph_checksum);
         match route_preview_data(state, graph.as_ref(), from, to) {
             Ok(data) => {
                 let mut points = PackedVector2Array::new();
@@ -3303,6 +3293,24 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         true
+    }
+
+    /// Drop derived graph/route caches after a road direction edit.
+    ///
+    /// The road store checksum already changes on a direction edit, but
+    /// clearing here makes the invalidation immediate for `route_cache_state`
+    /// and `road_graph_cache_state` instead of waiting for the next lookup.
+    /// Movement and commute flow fields are keyed by the road checksum and
+    /// graph change version, so they rebuild lazily on their next lookup.
+    fn invalidate_direction_derived_caches(&self) {
+        *self
+            .graph_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        *self
+            .route_preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     /// Cached derived road graph identity and statistics.
@@ -4211,7 +4219,11 @@ impl TownsmithCore {
                 "the road store belongs to a different seed",
             );
         }
-        match set_road_direction(store, id, one_way) {
+        let changed = u64::try_from(id)
+            .ok()
+            .and_then(|id| store.roads.iter().find(|road| road.id == id))
+            .is_some_and(|road| road.one_way != one_way);
+        let result = match set_road_direction(store, id, one_way) {
             Ok(road) => {
                 let mut result = VarDictionary::new();
                 result.set("ok", true);
@@ -4223,6 +4235,63 @@ impl TownsmithCore {
                     &GString::from(&format!("{:016x}", store.checksum())),
                 );
                 result.set("road", &road_to_dictionary(&road).to_variant());
+                result
+            }
+            Err(error) => road_error_result(&error),
+        };
+        drop(roads);
+        if changed && result.get("ok").is_some_and(|value| value.to::<bool>()) {
+            self.invalidate_direction_derived_caches();
+        }
+        result
+    }
+
+    /// Reverse one committed one-way segment's travel direction in place.
+    ///
+    /// Swaps the segment's `start` and `end` so travel flips to the opposite
+    /// direction while the id, width, surface tier, and recorded build charge
+    /// stay intact. Rejections leave the store unchanged: unknown ids surface
+    /// `unknown_id`, two-way segments surface `not_one_way`, and an edit that
+    /// would contradict an overlapping one-way run surfaces
+    /// `direction_conflict`. A successful reversal drops the derived graph and
+    /// route-preview caches so the next route/congestion query rebuilds from
+    /// the reversed direction instead of serving a stale two-way or forward
+    /// path.
+    #[func]
+    fn road_reverse_one_way(&self, seed: i64, id: i64) -> VarDictionary {
+        let seed = match u64::try_from(seed) {
+            Ok(seed) => seed,
+            Err(_) => {
+                return placement_simple_error("invalid_seed", "road seed must be non-negative")
+            }
+        };
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_mut() else {
+            return road_error_result(&RoadError::UnknownId {
+                id: id.max(0) as u64,
+            });
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            );
+        }
+        match reverse_road_direction(store, id) {
+            Ok(road) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", seed as i64);
+                result.set("count", store.roads.len() as i64);
+                result.set("one_way", road.one_way);
+                result.set("reversed", true);
+                result.set(
+                    "checksum",
+                    &GString::from(&format!("{:016x}", store.checksum())),
+                );
+                result.set("road", &road_to_dictionary(&road).to_variant());
+                drop(roads);
+                self.invalidate_direction_derived_caches();
                 result
             }
             Err(error) => road_error_result(&error),
@@ -14694,6 +14763,21 @@ impl TownsmithCore {
         result.set("progress", f64::from(state.progress));
         result.set("final_age", state.is_final());
         result.set("materials", &materials.to_variant());
+        let roadmap = core_city::age_roadmap(population);
+        let mut ages: Array<VarDictionary> = Array::new();
+        for entry in &roadmap.entries {
+            let mut row = VarDictionary::new();
+            row.set("age", &GString::from(entry.age.name()));
+            row.set("threshold", entry.threshold as i64);
+            row.set("state", &GString::from(entry.state.as_str()));
+            let mut row_materials: Array<GString> = Array::new();
+            for material in entry.materials {
+                row_materials.push(&GString::from(*material));
+            }
+            row.set("materials", &row_materials.to_variant());
+            ages.push(&row);
+        }
+        result.set("ages", &ages.to_variant());
         result
     }
 
@@ -19748,6 +19832,15 @@ fn set_road_direction(
         return Err(RoadError::UnknownId { id: 0 });
     };
     store.set_one_way(id, one_way)
+}
+
+/// Apply a shell one-way reversal to a store, keeping id conversion and error
+/// codes in one place.
+fn reverse_road_direction(store: &mut RoadStore, id: i64) -> Result<RoadSegment, RoadError> {
+    let Ok(id) = u64::try_from(id) else {
+        return Err(RoadError::UnknownId { id: 0 });
+    };
+    store.reverse_one_way(id)
 }
 
 /// Parse a road tier save code. Empty/unknown values are refused so a typo
@@ -25356,6 +25449,27 @@ struct RoutePreviewState {
     cache: RouteCache,
 }
 
+/// Return the route-preview cache for this seed and graph contents, replacing
+/// it when either changed so no cached polyline from an older road direction
+/// or geometry can be served.
+fn prepare_route_preview_state(
+    guard: &mut Option<RoutePreviewState>,
+    seed: u64,
+    graph_checksum: u64,
+) -> &mut RoutePreviewState {
+    if guard
+        .as_ref()
+        .is_none_or(|state| state.seed != seed || state.graph_checksum != graph_checksum)
+    {
+        *guard = Some(RoutePreviewState {
+            seed,
+            graph_checksum,
+            cache: RouteCache::new(core_city::DEFAULT_ROUTE_CACHE_CAPACITY),
+        });
+    }
+    guard.as_mut().expect("route preview state")
+}
+
 struct RoutePreviewData {
     points: Vec<[f32; 2]>,
     length_m: f32,
@@ -28822,6 +28936,40 @@ mod tests {
     }
 
     #[test]
+    fn bridge_reverse_one_way_swaps_direction_and_rejects_non_one_way() {
+        let mut store = RoadStore::new(7);
+        let request =
+            road_request_from_args_directed(180, 125, 200, 125, 8, true).expect("directed request");
+        let road = store.add(&request, |_, _| 40).expect("road");
+        let forward_checksum = store.checksum();
+        let reversed = reverse_road_direction(&mut store, road.id as i64).expect("reverse");
+        assert!(reversed.one_way);
+        assert_eq!(reversed.start, road.end);
+        assert_eq!(reversed.end, road.start);
+        assert_ne!(store.checksum(), forward_checksum);
+        let restored = reverse_road_direction(&mut store, road.id as i64).expect("restore");
+        assert_eq!(restored, road);
+        assert_eq!(store.checksum(), forward_checksum);
+
+        let cleared = set_road_direction(&mut store, road.id as i64, false).expect("clear");
+        let cleared_checksum = store.checksum();
+        assert!(!cleared.one_way);
+        assert_eq!(
+            reverse_road_direction(&mut store, road.id as i64)
+                .expect_err("two-way")
+                .code(),
+            "not_one_way"
+        );
+        assert_eq!(
+            reverse_road_direction(&mut store, -1)
+                .expect_err("negative")
+                .code(),
+            "unknown_id"
+        );
+        assert_eq!(store.checksum(), cleared_checksum);
+    }
+
+    #[test]
     fn bridge_direction_update_rejects_unknown_and_conflicting_edits() {
         let mut store = RoadStore::new(7);
         store
@@ -30788,6 +30936,49 @@ mod tests {
         let empty_second =
             cached_road_graph(&mut empty_cache, 2026, Some(&empty)).expect("empty reuse");
         assert!(Arc::ptr_eq(&empty_first, &empty_second));
+    }
+
+    #[test]
+    fn direction_edit_rebuilds_bridge_graph_and_route_cache() {
+        let mut store = RoadStore::new(2026);
+        let request =
+            road_request_from_args_directed(0, 0, 20, 0, 8, true).expect("directed request");
+        let road = store.add(&request, |_, _| 40).expect("road");
+        let mut cache = None;
+        let forward = cached_road_graph(&mut cache, 2026, Some(&store)).expect("forward graph");
+        assert!(forward.distance_m([0.0, 0.0], [20.0, 0.0]).is_some());
+        assert_eq!(forward.distance_m([20.0, 0.0], [0.0, 0.0]), None);
+
+        let mut preview = None;
+        let state = prepare_route_preview_state(&mut preview, 2026, forward.checksum());
+        let first =
+            route_preview_data(state, &forward, [0.0, 0.0], [20.0, 0.0]).expect("forward route");
+        assert!(!first.cached);
+        assert_eq!(first.misses, 1);
+        let hit = route_preview_data(state, &forward, [0.0, 0.0], [20.0, 0.0])
+            .expect("cached forward route");
+        assert!(hit.cached);
+        assert_eq!(hit.hits, 1);
+
+        reverse_road_direction(&mut store, road.id as i64).expect("reverse road");
+        let reverse = cached_road_graph(&mut cache, 2026, Some(&store)).expect("reverse graph");
+        assert_ne!(reverse.checksum(), forward.checksum());
+        assert!(!Arc::ptr_eq(&forward, &reverse));
+        assert_eq!(reverse.distance_m([0.0, 0.0], [20.0, 0.0]), None);
+        assert!(reverse.distance_m([20.0, 0.0], [0.0, 0.0]).is_some());
+
+        // The old cache state is replaced once the graph checksum changes.
+        let state = prepare_route_preview_state(&mut preview, 2026, reverse.checksum());
+        assert_eq!(state.graph_checksum, reverse.checksum());
+        assert_eq!(state.cache.len(), 0);
+        assert_eq!(state.cache.hits(), 0);
+        assert_eq!(state.cache.misses(), 0);
+        assert!(route_preview_data(state, &reverse, [0.0, 0.0], [20.0, 0.0]).is_err());
+        let reverse_route =
+            route_preview_data(state, &reverse, [20.0, 0.0], [0.0, 0.0]).expect("reverse route");
+        assert!(!reverse_route.cached);
+        assert_eq!(reverse_route.misses, 2);
+        assert_ne!(reverse_route.checksum, hit.checksum);
     }
 
     #[test]

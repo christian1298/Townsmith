@@ -17,6 +17,7 @@ extends Node3D
 ## Everything is static geometry and text, so Reduced motion adds no branch.
 
 const LandValuePanel = preload("res://land_value_panel.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const MODE_BAND := "band"
 const MODE_RENT := "rent"
@@ -152,6 +153,14 @@ func configure(translator) -> void:
 	_i18n = translator
 	_apply_labels()
 	_refresh_legend()
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom-left legend panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _legend_panel != null and is_instance_valid(_legend_panel):
+		UiDirection.apply_standalone(_legend_panel, direction)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

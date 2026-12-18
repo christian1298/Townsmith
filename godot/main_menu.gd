@@ -188,6 +188,7 @@ const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const UiDirection = preload("res://ui_direction.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const SoundCues = preload("res://sound_cues.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 
 const MAIN_SCENE := "res://main.tscn"
@@ -305,6 +306,7 @@ const SETTINGS_WIDTH := 440.0
 const LAYOUT_150_ROWS := [
 	"LanguageRow",
 	"VolumeRow",
+	"SoundCuesRow",
 	"WindowRow",
 	"VsyncRow",
 	"FpsRow",
@@ -320,6 +322,7 @@ const LAYOUT_150_ROWS := [
 	"PrivacyRow",
 	"MovementRow",
 	"RebindActionsRow",
+	"RebindPadActionsRow",
 	"KeybindConflictsRow",
 	"ControlsReferenceRow",
 ]
@@ -328,6 +331,9 @@ const LAYOUT_LONG_TEXT_BOUND := 120
 ## Settings overlay fade-in (docs/102). `UiMotion.duration()` returns 0.0 under
 ## Reduced motion, so the overlay lands fully visible in the same frame.
 const SETTINGS_OPEN_SECONDS := 0.12
+## Deterministic pad capture timeout, counted from `_process(delta)` (simulated
+## frame delta, never the wall clock). A headless smoke advances it directly.
+const PAD_CAPTURE_TIMEOUT_SECONDS := 8.0
 
 var _i18n
 var _smoke_mode := false
@@ -358,6 +364,9 @@ var _settings_volume_label: Label
 var _settings_volume_value: Label
 var _settings_slider: HSlider
 var _settings_mute: CheckButton
+var _settings_sound_cues_label: Label
+var _settings_sound_cues: OptionButton
+var _sound_cues_node
 var _settings_window_label: Label
 var _settings_window: OptionButton
 var _settings_vsync_label: Label
@@ -374,6 +383,8 @@ var _clear_thumbs_dialog: ConfirmationDialog
 var _settings_status: Label
 var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
+var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
+var _open_sound_cues := MenuSettings.DEFAULT_SOUND_CUES
 var _window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _open_window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _vsync := MenuSettings.DEFAULT_VSYNC
@@ -470,6 +481,12 @@ var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
 var _settings_actions: Button
+var _settings_pad_actions: Button
+var _pad_actions_panel: VBoxContainer
+var _pad_actions_reset: Button
+var _pad_action_labels: Dictionary = {}
+var _pad_action_buttons: Dictionary = {}
+var _pad_capture_elapsed := 0.0
 var _settings_export: Button
 var _settings_import: Button
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
@@ -554,6 +571,30 @@ var _recover_restored := false
 var _cli_args := PackedStringArray()
 var _recover_dialog: ConfirmationDialog
 
+## Main-menu profile picker (docs/102). The button is a standalone control so
+## the base ITEMS list and its pinned menu checksum stay unchanged; it joins
+## the vertical focus/navigation chain before Settings. The overlay writes only
+## the user-level Profile preference, never per-profile settings/saves.
+var _profile_button: Button
+var _profile_overlay: Control
+var _profile_title: Label
+var _profile_body: Label
+var _profile_active_label: Label
+var _profile_locked_label: Label
+var _profile_list_label: Label
+var _profile_cycle: Button
+var _profile_name_label: Label
+var _profile_name: LineEdit
+var _profile_create: Button
+var _profile_close: Button
+var _profile_status: Label
+var _profile_active_id := Profile.DEFAULT_PROFILE
+var _profile_locked := false
+var _profile_locked_source := ""
+var _profile_names := PackedStringArray([Profile.DEFAULT_PROFILE])
+var _profile_status_key := ""
+var _profile_status_args: Dictionary = {}
+
 
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
@@ -578,6 +619,8 @@ func _ready() -> void:
 	_save_file_path = _compute_save_path(args)
 	_cli_args = args
 	_items = _menu_items()
+	_refresh_profile_state()
+	_settings_path = MenuSettings.active_settings_path()
 	if args.has("--menu-slots-smoke"):
 		_settings_path = "user://settings_slots_smoke.cfg"
 		if FileAccess.file_exists(_settings_path):
@@ -620,10 +663,17 @@ func _ready() -> void:
 		_remove_keybind_conflicts_fixture()
 
 	_i18n = WorldI18n.new()
+	if get_node_or_null("SoundCues") == null:
+		_sound_cues_node = SoundCues.new()
+		_sound_cues_node.name = "SoundCues"
+		add_child(_sound_cues_node)
+	else:
+		_sound_cues_node = get_node("SoundCues")
 	_load_settings()
 	_print_startup_conflicts()
 	_build_ui()
 	_apply_locale(_i18n.locale())
+	set_process(false)
 	var startup_error := AppState.menu_load_error
 	AppState.menu_load_error = ""
 	if not startup_error.is_empty():
@@ -1450,6 +1500,8 @@ func _build_ui() -> void:
 	_slot_summary_label.visible = false
 	_buttons_box.add_child(_slot_summary_label)
 
+	_build_profile_button()
+
 	var hint_gap := Control.new()
 	hint_gap.custom_minimum_size = Vector2(0, 12)
 	column.add_child(hint_gap)
@@ -1473,6 +1525,7 @@ func _build_ui() -> void:
 	column.add_child(_footer_label)
 
 	_build_settings_overlay()
+	_build_profile_overlay()
 	_build_slots_overlay()
 
 	_focus_ring = Panel.new()
@@ -1542,12 +1595,41 @@ func _build_menu_buttons() -> void:
 	# The Continue summary sits directly under Continue, not under the column.
 	if _slot_summary_label != null and _slot_summary_label.get_parent() == _buttons_box:
 		_buttons_box.move_child(_slot_summary_label, mini(1, _buttons_box.get_child_count() - 1))
-	# Vertical focus wraps over enabled buttons only; the engine's ui_up/ui_down
-	# navigation uses these, so a disabled Continue is never a focus stop.
-	var focusable: Array[Button] = []
+	# The profile picker row is a standalone main-menu control placed just
+	# before Settings. It is not in ITEMS so the base button list/checksum
+	# stay pinned; it does join the keyboard/D-pad focus chain.
+	if _profile_button != null and _buttons_box != null:
+		_buttons_box.move_child(_profile_button, 0)
+		var settings_index := _index_of("settings")
+		if settings_index >= 0 and settings_index < _buttons.size():
+			var settings_child: Control = _buttons[settings_index]
+			_buttons_box.move_child(
+				_profile_button, maxi(0, settings_child.get_index() - 1)
+			)
+		# Keep the Continue summary directly under Continue after the profile
+		# row is placed above Settings.
+		if _slot_summary_label != null:
+			_buttons_box.move_child(
+				_slot_summary_label,
+				mini(1, _buttons_box.get_child_count() - 1)
+			)
+	# Vertical focus wraps over enabled buttons plus the profile row; the
+	# engine's ui_up/ui_down navigation uses these, so a disabled Continue is
+	# never a focus stop.
+	var focusable: Array[Control] = []
 	for button in _buttons:
 		if not button.disabled and button.focus_mode == Control.FOCUS_ALL:
 			focusable.append(button)
+	if _profile_button != null and not _profile_button.disabled:
+		var insert_at := focusable.size()
+		var settings_button_index := _index_of("settings")
+		if settings_button_index >= 0 and settings_button_index < _buttons.size():
+			var settings_path := _buttons[settings_button_index].get_path()
+			for index in focusable.size():
+				if focusable[index].get_path() == settings_path:
+					insert_at = index
+					break
+		focusable.insert(insert_at, _profile_button)
 	if focusable.is_empty():
 		return
 	for index in focusable.size():
@@ -1555,6 +1637,393 @@ func _build_menu_buttons() -> void:
 		var next := focusable[(index + 1) % focusable.size()]
 		focusable[index].focus_neighbor_top = previous.get_path()
 		focusable[index].focus_neighbor_bottom = next.get_path()
+
+
+func _build_profile_button() -> void:
+	_profile_button = Button.new()
+	_profile_button.name = "ProfileButton"
+	_profile_button.custom_minimum_size = Vector2(BUTTON_WIDTH, 38)
+	_profile_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_profile_button.focus_mode = Control.FOCUS_ALL
+	_profile_button.add_theme_font_size_override("font_size", 16)
+	_profile_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_profile_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_profile_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_profile_button.add_theme_stylebox_override(
+		"normal", _button_style(ContrastAudit.BUTTON_NORMAL_BG)
+	)
+	_profile_button.add_theme_stylebox_override(
+		"hover", _button_style(ContrastAudit.BUTTON_HOVER_BG)
+	)
+	_profile_button.add_theme_stylebox_override(
+		"pressed", _button_style(ContrastAudit.BUTTON_PRESSED_BG)
+	)
+	_profile_button.focus_entered.connect(_on_profile_focus)
+	_profile_button.pressed.connect(_on_profile_pressed)
+	_buttons_box.add_child(_profile_button)
+
+
+func _build_profile_overlay() -> void:
+	_profile_overlay = Control.new()
+	_profile_overlay.name = "ProfileOverlay"
+	_profile_overlay.visible = false
+	_profile_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_profile_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_profile_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_overlay.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.name = "ProfilePanel"
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	center.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+
+	_profile_title = Label.new()
+	_profile_title.name = "ProfileTitle"
+	_profile_title.add_theme_font_size_override("font_size", 26)
+	_profile_title.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_profile_title)
+
+	_profile_body = Label.new()
+	_profile_body.name = "ProfileBody"
+	_profile_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_body.add_theme_font_size_override("font_size", 14)
+	_profile_body.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_body)
+
+	_profile_active_label = Label.new()
+	_profile_active_label.name = "ProfileActive"
+	_profile_active_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_active_label.add_theme_font_size_override("font_size", 16)
+	_profile_active_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_active_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_active_label)
+
+	_profile_locked_label = Label.new()
+	_profile_locked_label.name = "ProfileLocked"
+	_profile_locked_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_locked_label.add_theme_font_size_override("font_size", 14)
+	_profile_locked_label.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_profile_locked_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_profile_locked_label.visible = false
+	column.add_child(_profile_locked_label)
+
+	_profile_list_label = Label.new()
+	_profile_list_label.name = "ProfileAvailable"
+	_profile_list_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_list_label.add_theme_font_size_override("font_size", 13)
+	_profile_list_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_list_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_list_label)
+
+	_profile_cycle = _settings_button("ProfileCycle")
+	_profile_cycle.custom_minimum_size = Vector2(220, 40)
+	_profile_cycle.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_profile_cycle.pressed.connect(_cycle_profile)
+	column.add_child(_profile_cycle)
+
+	_profile_name_label = Label.new()
+	_profile_name_label.name = "ProfileNameLabel"
+	_profile_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_name_label.add_theme_font_size_override("font_size", 16)
+	_profile_name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	column.add_child(_profile_name_label)
+
+	var name_row := HBoxContainer.new()
+	name_row.name = "ProfileNameRow"
+	name_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	name_row.add_theme_constant_override("separation", 8)
+	column.add_child(name_row)
+
+	_profile_name = LineEdit.new()
+	_profile_name.name = "ProfileName"
+	_profile_name.custom_minimum_size = Vector2(0, 38)
+	_profile_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_profile_name.focus_mode = Control.FOCUS_ALL
+	_profile_name.max_length = Profile.MAX_LENGTH
+	_profile_name.add_theme_font_size_override("font_size", 15)
+	_profile_name.text_submitted.connect(_on_profile_name_submitted)
+	_profile_name.focus_entered.connect(_on_overlay_focus.bind(_profile_name))
+	name_row.add_child(_profile_name)
+
+	_profile_create = _settings_button("ProfileCreate")
+	_profile_create.custom_minimum_size = Vector2(170, 40)
+	_profile_create.pressed.connect(_on_profile_create)
+	name_row.add_child(_profile_create)
+
+	_profile_status = Label.new()
+	_profile_status.name = "ProfileStatus"
+	_profile_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
+	_profile_status.add_theme_font_size_override("font_size", 12)
+	_profile_status.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_status)
+
+	var buttons_row := HBoxContainer.new()
+	buttons_row.name = "ProfileButtons"
+	buttons_row.alignment = BoxContainer.ALIGNMENT_END
+	column.add_child(buttons_row)
+	_profile_close = _settings_button("ProfileClose")
+	_profile_close.pressed.connect(_close_profile_picker)
+	buttons_row.add_child(_profile_close)
+
+
+func _refresh_profile_state() -> void:
+	var args := OS.get_cmdline_user_args()
+	var env := OS.get_environment("TOWNSMITH_PROFILE")
+	_profile_active_id = Profile.active_profile()
+	_profile_locked_source = Profile.override_source(args, env)
+	_profile_locked = not _profile_locked_source.is_empty()
+	_profile_names = Profile.list_profiles(_profile_active_id)
+
+
+func _profile_hint_text() -> String:
+	if _profile_locked:
+		return _i18n.t("base.ui.menu.profile.locked", {
+			"source": _profile_locked_source,
+			"name": _profile_active_id,
+		})
+	return _i18n.t("base.ui.menu.hint.profile")
+
+
+func _on_profile_focus() -> void:
+	if _profile_button == null:
+		return
+	_ring_target = _profile_button
+	if _hint_label != null and _i18n != null:
+		_hint_label.text = _profile_hint_text()
+		_refresh_accessibility()
+	_update_focus_ring()
+
+
+func _on_profile_pressed() -> void:
+	if _smoke_mode:
+		return
+	_open_profile_picker()
+
+
+func _open_profile_picker() -> void:
+	if _profile_overlay == null:
+		return
+	_refresh_profile_state()
+	_set_profile_status("")
+	_profile_overlay.visible = true
+	_set_menu_focusable(false)
+	_refresh_profile_overlay()
+	_focus_profile_default()
+	UiMotion.fade_in(_profile_overlay, SETTINGS_OPEN_SECONDS)
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _close_profile_picker() -> void:
+	if _profile_overlay == null:
+		return
+	_profile_overlay.visible = false
+	UiMotion.cancel(null, _profile_overlay, 1.0)
+	_set_menu_focusable(true)
+	if _profile_button != null:
+		_profile_button.grab_focus()
+		_ring_target = _profile_button
+		if _hint_label != null and _i18n != null:
+			_hint_label.text = _profile_hint_text()
+		_refresh_accessibility()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+
+
+func _focus_profile_default() -> void:
+	if _profile_overlay == null:
+		return
+	var target: Control = _profile_close if _profile_locked else _profile_cycle
+	if target == null:
+		return
+	_ring_target = target
+	target.grab_focus()
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _set_profile_status(key: String, args: Dictionary = {}) -> void:
+	_profile_status_key = key
+	_profile_status_args = args.duplicate()
+	_render_profile_status()
+
+
+func _render_profile_status() -> void:
+	if _profile_status == null:
+		return
+	if _profile_status_key.is_empty():
+		_profile_status.text = ""
+	else:
+		_profile_status.text = _i18n.t(_profile_status_key, _profile_status_args)
+
+
+func _refresh_profile_locale() -> void:
+	if _profile_button == null or _i18n == null:
+		return
+	_profile_button.text = _i18n.t(
+		"base.ui.menu.profile", {"name": _profile_active_id}
+	)
+	if _profile_title != null:
+		_profile_title.text = _i18n.t("base.ui.menu.profile.title")
+		_profile_body.text = _i18n.t("base.ui.menu.profile.body")
+		_profile_name_label.text = _i18n.t("base.ui.menu.profile.name_label")
+		_profile_name.placeholder_text = _i18n.t(
+			"base.ui.menu.profile.name_hint"
+		)
+		_profile_cycle.text = _i18n.t("base.ui.menu.profile.cycle")
+		_profile_create.text = _i18n.t("base.ui.menu.profile.create")
+		_profile_close.text = _i18n.t("base.ui.menu.profile.close")
+		_refresh_profile_overlay()
+		_render_profile_status()
+
+
+func _refresh_profile_overlay() -> void:
+	if _profile_overlay == null:
+		return
+	_profile_active_label.text = _i18n.t(
+		"base.ui.menu.profile.active", {"name": _profile_active_id}
+	)
+	_profile_locked_label.visible = _profile_locked
+	_profile_locked_label.text = (
+		_i18n.t("base.ui.menu.profile.locked", {
+			"source": _profile_locked_source,
+			"name": _profile_active_id,
+		})
+		if _profile_locked
+		else ""
+	)
+	_profile_list_label.text = _i18n.t(
+		"base.ui.menu.profile.list", {"names": ", ".join(_profile_names)}
+	)
+	var editable := not _profile_locked
+	_profile_cycle.disabled = not editable
+	_profile_cycle.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_name.editable = editable
+	_profile_name.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_create.disabled = not editable
+	_profile_create.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	if editable:
+		_profile_cycle.focus_neighbor_top = _profile_close.get_path()
+		_profile_cycle.focus_neighbor_bottom = _profile_name.get_path()
+		_profile_name.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_name.focus_neighbor_bottom = _profile_create.get_path()
+		_profile_create.focus_neighbor_top = _profile_name.get_path()
+		_profile_create.focus_neighbor_bottom = _profile_close.get_path()
+		_profile_close.focus_neighbor_top = _profile_create.get_path()
+		_profile_close.focus_neighbor_bottom = _profile_cycle.get_path()
+	else:
+		_profile_close.focus_neighbor_top = _profile_close.get_path()
+		_profile_close.focus_neighbor_bottom = _profile_close.get_path()
+	_profile_close.focus_neighbor_left = _profile_close.get_path()
+	_profile_close.focus_neighbor_right = _profile_close.get_path()
+
+
+func _cycle_profile() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	_refresh_profile_state()
+	if _profile_names.is_empty():
+		return false
+	var index := _profile_names.find(_profile_active_id)
+	var next_id := _profile_names[(index + 1 + _profile_names.size()) % _profile_names.size()]
+	return _apply_profile_selection(next_id, "base.ui.menu.profile.selected")
+
+
+func _on_profile_name_submitted(_text: String) -> void:
+	_on_profile_create()
+
+
+func _on_profile_create() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	var raw := _profile_name.text if _profile_name != null else ""
+	var profile_id := Profile.normalize_new(raw)
+	if profile_id.is_empty():
+		_set_profile_status("base.ui.menu.profile.error.invalid")
+		_refresh_accessibility()
+		if _profile_name != null and _profile_name.focus_mode == Control.FOCUS_ALL:
+			_profile_name.grab_focus()
+		return false
+	var existed := Profile.list_profiles(_profile_active_id).has(profile_id)
+	var status_key := (
+		"base.ui.menu.profile.selected"
+		if existed
+		else "base.ui.menu.profile.created"
+	)
+	var selected := _apply_profile_selection(profile_id, status_key)
+	if selected and _profile_name != null:
+		_profile_name.text = ""
+	return selected
+
+
+func _apply_profile_selection(profile_id: String, status_key: String) -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	var target := Profile.sanitize(profile_id)
+	var error := Profile.save_preference(target)
+	if error != OK:
+		_set_profile_status("base.ui.menu.profile.error.save")
+		_refresh_accessibility()
+		return false
+	_profile_active_id = target
+	_profile_locked_source = ""
+	_profile_locked = false
+	_profile_names = Profile.list_profiles(_profile_active_id)
+	_settings_path = MenuSettings.active_settings_path()
+	_load_settings()
+	_apply_locale(_language)
+	_apply_menu_colors()
+	if _profile_overlay != null and _profile_overlay.visible:
+		_set_menu_focusable(false)
+		_refresh_profile_overlay()
+	_focus_profile_default()
+	_set_profile_status(status_key, {"name": target})
+	_refresh_accessibility()
+	_update_focus_ring()
+	return true
 
 
 func _build_settings_overlay() -> void:
@@ -1685,6 +2154,31 @@ func _build_settings_overlay() -> void:
 	_settings_mute.focus_entered.connect(_on_overlay_focus.bind(_settings_mute))
 	_settings_mute.toggled.connect(_on_muted_toggled)
 	column.add_child(_settings_mute)
+
+	var sound_cues_row := HBoxContainer.new()
+	sound_cues_row.name = "SoundCuesRow"
+	sound_cues_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(sound_cues_row)
+	_settings_sound_cues_label = Label.new()
+	_settings_sound_cues_label.name = "SoundCuesLabel"
+	_settings_sound_cues_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sound_cues_label.add_theme_font_size_override("font_size", 16)
+	_settings_sound_cues_label.add_theme_color_override("font_color", TEXT_COLOR)
+	sound_cues_row.add_child(_settings_sound_cues_label)
+	_settings_sound_cues = OptionButton.new()
+	_settings_sound_cues.name = "SoundCuesOption"
+	_settings_sound_cues.focus_mode = Control.FOCUS_ALL
+	_settings_sound_cues.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_sound_cues.add_item(_i18n.t(
+			"base.ui.menu.settings.sound_cues.on"
+			if enabled else "base.ui.menu.settings.sound_cues.off"
+		))
+	_settings_sound_cues.item_selected.connect(_on_sound_cues_selected)
+	_settings_sound_cues.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_sound_cues)
+	)
+	sound_cues_row.add_child(_settings_sound_cues)
 
 	var window_row := HBoxContainer.new()
 	window_row.name = "WindowRow"
@@ -2198,6 +2692,24 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
 
+	# Gamepad buttons row: opens one capture row per non-movement pad action.
+	# Capture consumes the next pressed gamepad button (not a stick axis);
+	# Escape/B cancels and the deterministic `_process` timeout is delta-based.
+	var pad_actions_row := HBoxContainer.new()
+	pad_actions_row.name = "RebindPadActionsRow"
+	pad_actions_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(pad_actions_row)
+	_settings_pad_actions = Button.new()
+	_settings_pad_actions.name = "RebindPadActions"
+	_settings_pad_actions.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_pad_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_pad_actions.focus_mode = Control.FOCUS_ALL
+	_settings_pad_actions.add_theme_font_size_override("font_size", 16)
+	_settings_pad_actions.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_pad_actions.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_pad_actions.pressed.connect(_on_pad_actions_pressed)
+	_settings_pad_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_pad_actions))
+	pad_actions_row.add_child(_settings_pad_actions)
 
 	# Keybind profiles: export the current bindings or import a saved JSON.
 	var profiles_row := HBoxContainer.new()
@@ -2315,6 +2827,50 @@ func _build_settings_overlay() -> void:
 	_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_actions_reset))
 	action_reset_row.add_child(_actions_reset)
 
+	_pad_actions_panel = VBoxContainer.new()
+	_pad_actions_panel.name = "PadActionsPanel"
+	_pad_actions_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_pad_actions_panel.add_theme_constant_override("separation", 6)
+	_pad_actions_panel.visible = false
+	column.add_child(_pad_actions_panel)
+	for action in InputBindings.PAD_ACTION_SET:
+		var pad_row := HBoxContainer.new()
+		pad_row.name = "PadActionRow_" + str(action)
+		pad_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+		_pad_actions_panel.add_child(pad_row)
+		var pad_label := Label.new()
+		pad_label.name = "PadActionLabel_" + str(action)
+		pad_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pad_label.add_theme_font_size_override("font_size", 15)
+		pad_label.add_theme_color_override("font_color", TEXT_COLOR)
+		pad_row.add_child(pad_label)
+		_pad_action_labels[action] = pad_label
+		var pad_button := Button.new()
+		pad_button.name = "PadActionKey_" + str(action)
+		pad_button.custom_minimum_size = Vector2(150, 32)
+		pad_button.focus_mode = Control.FOCUS_ALL
+		pad_button.add_theme_font_size_override("font_size", 15)
+		pad_button.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+		pad_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		pad_button.pressed.connect(_on_pad_action_rebind_pressed.bind(str(action)))
+		pad_button.focus_entered.connect(_on_overlay_focus.bind(pad_button))
+		_pad_action_buttons[action] = pad_button
+		pad_row.add_child(pad_button)
+	var pad_reset_row := HBoxContainer.new()
+	pad_reset_row.name = "PadActionResetRow"
+	pad_reset_row.alignment = BoxContainer.ALIGNMENT_END
+	_pad_actions_panel.add_child(pad_reset_row)
+	_pad_actions_reset = Button.new()
+	_pad_actions_reset.name = "PadActionsReset"
+	_pad_actions_reset.custom_minimum_size = Vector2(180, 32)
+	_pad_actions_reset.focus_mode = Control.FOCUS_ALL
+	_pad_actions_reset.add_theme_font_size_override("font_size", 15)
+	_pad_actions_reset.add_theme_color_override("font_color", TEXT_COLOR)
+	_pad_actions_reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_pad_actions_reset.pressed.connect(_on_pad_actions_reset)
+	_pad_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_pad_actions_reset))
+	pad_reset_row.add_child(_pad_actions_reset)
+
 	_conflicts_panel = VBoxContainer.new()
 	_conflicts_panel.name = "ConflictsPanel"
 	_conflicts_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2372,8 +2928,10 @@ func _build_settings_overlay() -> void:
 	_settings_slider.focus_neighbor_top = _settings_cancel.get_path()
 	_settings_slider.focus_neighbor_bottom = _settings_mute.get_path()
 	_settings_mute.focus_neighbor_top = _settings_slider.get_path()
-	_settings_mute.focus_neighbor_bottom = _settings_window.get_path()
-	_settings_window.focus_neighbor_top = _settings_mute.get_path()
+	_settings_mute.focus_neighbor_bottom = _settings_sound_cues.get_path()
+	_settings_sound_cues.focus_neighbor_top = _settings_mute.get_path()
+	_settings_sound_cues.focus_neighbor_bottom = _settings_window.get_path()
+	_settings_window.focus_neighbor_top = _settings_sound_cues.get_path()
 	_settings_window.focus_neighbor_bottom = _settings_vsync.get_path()
 	_settings_vsync.focus_neighbor_top = _settings_window.get_path()
 	_settings_vsync.focus_neighbor_bottom = _settings_fps.get_path()
@@ -2431,12 +2989,14 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
 	_settings_rebind.focus_neighbor_bottom = _settings_actions.get_path()
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
-	_settings_actions.focus_neighbor_bottom = _settings_export.get_path()
-	_settings_export.focus_neighbor_top = _settings_actions.get_path()
+	_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
+	_settings_pad_actions.focus_neighbor_top = _settings_actions.get_path()
+	_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
+	_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
 	_settings_export.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_export.focus_neighbor_left = _settings_import.get_path()
 	_settings_export.focus_neighbor_right = _settings_import.get_path()
-	_settings_import.focus_neighbor_top = _settings_actions.get_path()
+	_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
 	_settings_import.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_import.focus_neighbor_left = _settings_export.get_path()
 	_settings_import.focus_neighbor_right = _settings_export.get_path()
@@ -2473,6 +3033,22 @@ func _build_settings_overlay() -> void:
 	).get_path()
 	_actions_reset.focus_neighbor_bottom = _settings_reference.get_path()
 	_action_buttons[InputBindings.ACTION_SET[0]].focus_neighbor_top = _settings_actions.get_path()
+	var previous_pad_control: Control = _settings_pad_actions
+	for index in InputBindings.PAD_ACTION_SET.size():
+		var pad_action := str(InputBindings.PAD_ACTION_SET[index])
+		var pad_key_button: Button = _pad_action_buttons[pad_action]
+		pad_key_button.focus_neighbor_top = previous_pad_control.get_path()
+		previous_pad_control = pad_key_button
+		if index + 1 < InputBindings.PAD_ACTION_SET.size():
+			var next_pad := str(InputBindings.PAD_ACTION_SET[index + 1])
+			pad_key_button.focus_neighbor_bottom = (_pad_action_buttons[next_pad] as Button).get_path()
+		else:
+			pad_key_button.focus_neighbor_bottom = _pad_actions_reset.get_path()
+	_pad_actions_reset.focus_neighbor_top = (
+		_pad_action_buttons[InputBindings.PAD_ACTION_SET[InputBindings.PAD_ACTION_SET.size() - 1]] as Button
+	).get_path()
+	_pad_actions_reset.focus_neighbor_bottom = _settings_reference.get_path()
+	_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]].focus_neighbor_top = _settings_pad_actions.get_path()
 
 	# Reuse the world's read-only controls reference. Opening it from the menu
 	# works with no city loaded; closing it hands focus back to its button.
@@ -2490,6 +3066,7 @@ func _build_settings_overlay() -> void:
 	for option in [
 		_settings_language, _settings_window, _settings_vsync, _settings_fps,
 		_settings_ui_scale, _settings_invert, _settings_color_mode,
+		_settings_sound_cues,
 		_settings_edge_scroll, _settings_zoom_cursor,
 		_settings_autosave, _settings_motion, _settings_movement,
 		_settings_announcements,
@@ -2575,6 +3152,17 @@ func _apply_locale(locale: String) -> String:
 	_settings_body.text = _i18n.t("base.ui.menu.settings.body")
 	_settings_volume_label.text = _i18n.t("base.ui.menu.settings.volume")
 	_settings_mute.text = _i18n.t("base.ui.menu.settings.mute")
+	if _settings_sound_cues_label != null:
+		_settings_sound_cues_label.text = _i18n.t(
+			"base.ui.menu.settings.sound_cues"
+		)
+	if _settings_sound_cues != null:
+		_settings_sound_cues.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.sound_cues.on")
+		)
+		_settings_sound_cues.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.sound_cues.off")
+		)
 	if _settings_window_label != null:
 		_settings_window_label.text = _i18n.t("base.ui.menu.settings.window")
 	if _settings_window != null:
@@ -2735,15 +3323,22 @@ func _apply_locale(locale: String) -> String:
 		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
 	if _settings_actions != null:
 		_settings_actions.text = _i18n.t("base.ui.menu.settings.actions")
+	if _settings_pad_actions != null:
+		_settings_pad_actions.text = _i18n.t("base.ui.menu.settings.pad_actions")
 	if _settings_conflicts != null:
 		_refresh_conflicts()
 	if _settings_reference != null:
 		_settings_reference.text = _i18n.t("base.ui.menu.settings.controls_reference")
 	if _actions_reset != null:
 		_actions_reset.text = _i18n.t("base.ui.menu.settings.actions.reset")
+	if _pad_actions_reset != null:
+		_pad_actions_reset.text = _i18n.t("base.ui.menu.settings.pad_actions.reset")
 	for action in InputBindings.ACTION_SET:
 		if _action_labels.has(action):
 			(_action_labels[action] as Label).text = _action_label(action)
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_labels.has(action):
+			(_pad_action_labels[action] as Label).text = _pad_action_label(action)
 	_refresh_capture_row()
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
@@ -2757,6 +3352,7 @@ func _apply_locale(locale: String) -> String:
 		if _has_corrupt_slot()
 		else _i18n.t("base.ui.menu.footer")
 	)
+	_refresh_profile_locale()
 	_refresh_slots_locale()
 	_refresh_slot_summary()
 	_refresh_hint()
@@ -2775,6 +3371,7 @@ func _apply_direction() -> void:
 	var direction: String = _i18n.direction()
 	UiDirection.apply_root(self, direction)
 	UiDirection.apply_root(_settings_overlay, direction)
+	UiDirection.apply_root(_profile_overlay, direction)
 	UiDirection.apply_root(_slots_overlay, direction)
 	UiDirection.apply_root(_recover_overlay, direction)
 
@@ -2824,6 +3421,68 @@ func _refresh_accessibility() -> void:
 			_buttons[index].text,
 			_item_hint(item)
 		)
+	if _profile_button != null:
+		_a11y_set(
+			_profile_button,
+			_i18n.t("base.ui.menu.profile.a11y.button", {"name": _profile_active_id}),
+			_profile_hint_text()
+		)
+	if _profile_title != null:
+		_a11y_set(
+			_profile_title,
+			_i18n.t("base.ui.menu.profile.title"),
+			_i18n.t("base.ui.menu.profile.a11y.body")
+		)
+		_a11y_set(
+			_profile_body,
+			_i18n.t("base.ui.menu.profile.title"),
+			_i18n.t("base.ui.menu.profile.a11y.body")
+		)
+		_a11y_set(
+			_profile_active_label,
+			_i18n.t("base.ui.menu.profile.a11y.active"),
+			_profile_active_label.text
+		)
+		_a11y_set(
+			_profile_locked_label,
+			_i18n.t("base.ui.menu.profile.a11y.locked"),
+			_profile_locked_label.text
+		)
+		_a11y_set(
+			_profile_list_label,
+			_i18n.t("base.ui.menu.profile.a11y.list"),
+			_profile_list_label.text
+		)
+		_a11y_set(
+			_profile_cycle,
+			_profile_cycle.text,
+			_i18n.t("base.ui.menu.profile.a11y.cycle")
+		)
+		_a11y_set(
+			_profile_name,
+			_i18n.t("base.ui.menu.profile.a11y.name"),
+			_i18n.t("base.ui.menu.profile.a11y.name_hint")
+		)
+		_a11y_set(
+			_profile_create,
+			_profile_create.text,
+			_i18n.t("base.ui.menu.profile.a11y.create")
+		)
+		_a11y_set(
+			_profile_close,
+			_profile_close.text,
+			_i18n.t("base.ui.menu.profile.a11y.close")
+		)
+		_a11y_set(
+			_profile_status,
+			_i18n.t("base.ui.menu.profile.a11y.status"),
+			(
+				_profile_status.text
+				if not _profile_status.text.is_empty()
+				else _i18n.t("base.ui.menu.profile.a11y.status_idle")
+			)
+		)
+		_profile_status.accessibility_live = A11Y_LIVE_POLITE
 	_a11y_set(
 		_hint_label,
 		_i18n.t("base.ui.menu.a11y.hint"),
@@ -2868,6 +3527,12 @@ func _refresh_accessibility() -> void:
 		_settings_mute.text,
 		_i18n.t("base.ui.menu.a11y.mute_hint")
 	)
+	if _settings_sound_cues != null:
+		_a11y_set(
+			_settings_sound_cues,
+			_settings_sound_cues_label.text,
+			_i18n.t("base.ui.menu.a11y.sound_cues_hint")
+		)
 	_a11y_set(
 		_settings_window,
 		_settings_window_label.text,
@@ -3001,6 +3666,12 @@ func _refresh_accessibility() -> void:
 		_settings_actions.text,
 		_i18n.t("base.ui.menu.a11y.actions_hint")
 	)
+	if _settings_pad_actions != null:
+		_a11y_set(
+			_settings_pad_actions,
+			_settings_pad_actions.text,
+			_i18n.t("base.ui.menu.a11y.pad_actions_hint")
+		)
 	if _settings_conflicts != null:
 		_a11y_set(
 			_settings_conflicts,
@@ -3028,6 +3699,19 @@ func _refresh_accessibility() -> void:
 		_actions_reset.text,
 		_i18n.t("base.ui.menu.a11y.actions_reset_hint")
 	)
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action):
+			_a11y_set(
+				_pad_action_buttons[action],
+				_pad_action_label(action),
+				InputBindings.pad_button_label(InputBindings.pad_action_button(action))
+			)
+	if _pad_actions_reset != null:
+		_a11y_set(
+			_pad_actions_reset,
+			_pad_actions_reset.text,
+			_i18n.t("base.ui.menu.a11y.pad_actions_reset_hint")
+		)
 	_a11y_set(
 		_settings_capture,
 		_i18n.t("base.ui.menu.a11y.capture"),
@@ -3080,6 +3764,19 @@ func accessibility_snapshot() -> Dictionary:
 		"buttons": buttons,
 		"hint": _a11y_entry(_hint_label, "status"),
 		"footer": _a11y_entry(_footer_label, "label"),
+		"profile": {
+			"button": _a11y_entry(_profile_button, "button"),
+			"title": _a11y_entry(_profile_title, "heading"),
+			"body": _a11y_entry(_profile_body, "group"),
+			"active": _a11y_entry(_profile_active_label, "status"),
+			"locked": _a11y_entry(_profile_locked_label, "label"),
+			"list": _a11y_entry(_profile_list_label, "label"),
+			"cycle": _a11y_entry(_profile_cycle, "button"),
+			"name": _a11y_entry(_profile_name, "text"),
+			"create": _a11y_entry(_profile_create, "button"),
+			"close": _a11y_entry(_profile_close, "button"),
+			"status": _a11y_entry(_profile_status, "status"),
+		},
 		"settings": {
 			"title": _a11y_entry(_settings_title, "heading"),
 			"body": _a11y_entry(_settings_body, "group"),
@@ -3087,6 +3784,7 @@ func accessibility_snapshot() -> Dictionary:
 			"volume_value": _a11y_entry(_settings_volume_value, "status"),
 			"slider": _a11y_entry(_settings_slider, "slider"),
 			"mute": _a11y_entry(_settings_mute, "checkbox"),
+			"sound_cues": _a11y_entry(_settings_sound_cues, "option"),
 			"window": _a11y_entry(_settings_window, "option"),
 			"vsync": _a11y_entry(_settings_vsync, "option"),
 			"fps_cap": _a11y_entry(_settings_fps, "option"),
@@ -3115,9 +3813,12 @@ func accessibility_snapshot() -> Dictionary:
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"rebind": _a11y_entry(_settings_rebind, "button"),
 			"actions": _a11y_entry(_settings_actions, "button"),
+			"pad_actions": _a11y_entry(_settings_pad_actions, "button"),
 			"conflicts": _a11y_entry(_settings_conflicts, "button"),
 			"action_keys": _action_a11y_entries(),
 			"actions_reset": _a11y_entry(_actions_reset, "button"),
+			"pad_action_keys": _pad_action_a11y_entries(),
+			"pad_actions_reset": _a11y_entry(_pad_actions_reset, "button"),
 			"capture": _a11y_entry(_settings_capture, "status"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
@@ -3126,6 +3827,7 @@ func accessibility_snapshot() -> Dictionary:
 		"live": {
 			"hint": _a11y_live_name(_hint_label),
 			"settings_status": _a11y_live_name(_settings_status),
+			"profile_status": _a11y_live_name(_profile_status),
 		},
 		"menu_order": _ids.duplicate(),
 	}
@@ -3136,6 +3838,14 @@ func _action_a11y_entries() -> Dictionary:
 	for action in InputBindings.ACTION_SET:
 		if _action_buttons.has(action):
 			entries[action] = _a11y_entry(_action_buttons[action], "button")
+	return entries
+
+
+func _pad_action_a11y_entries() -> Dictionary:
+	var entries := {}
+	for action in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action):
+			entries[str(action)] = _a11y_entry(_pad_action_buttons[action], "button")
 	return entries
 
 
@@ -3248,6 +3958,8 @@ func _set_focus(index: int) -> void:
 		target = _next_focusable_index(index, 1)
 	if target < 0:
 		return
+	if target != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = target
 	_ring_target = _buttons[_focus_index]
 	_buttons[_focus_index].grab_focus()
@@ -3271,6 +3983,8 @@ func _next_focusable_index(index: int, direction: int) -> int:
 
 
 func _on_button_focus(index: int) -> void:
+	if index != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = index
 	_ring_target = _buttons[index]
 	_refresh_hint()
@@ -3278,6 +3992,8 @@ func _on_button_focus(index: int) -> void:
 
 
 func _on_overlay_focus(control: Control) -> void:
+	if control != _ring_target:
+		_play_ui_cue("ui_focus")
 	_ring_target = control
 	var node_name := str(control.name)
 	if node_name.begins_with("Slot") and node_name.substr(4).is_valid_int():
@@ -3366,6 +4082,7 @@ func _restore_backup() -> bool:
 func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
 		return
+	_play_ui_cue("ui_confirm")
 	if item_id == "continue":
 		_activate_continue()
 		return
@@ -4796,6 +5513,9 @@ func _load_settings() -> void:
 	var state := MenuSettings.load_from(_settings_path)
 	_volume = int(state["volume"])
 	_muted = bool(state["muted"])
+	_sound_cues = MenuSettings.apply_sound_cues(
+		state.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
+	)
 	_window_mode = MenuSettings.apply_window_mode(
 		state.get("window_mode", MenuSettings.DEFAULT_WINDOW_MODE)
 	)
@@ -4864,6 +5584,10 @@ func _set_menu_focusable(enabled: bool) -> void:
 			if enabled and not button.disabled
 			else Control.FOCUS_NONE
 		)
+	if _profile_button != null:
+		_profile_button.focus_mode = (
+			Control.FOCUS_ALL if enabled and not _profile_button.disabled else Control.FOCUS_NONE
+		)
 
 
 func _update_volume_value() -> void:
@@ -4888,6 +5612,18 @@ func _on_muted_toggled(pressed: bool) -> void:
 	if _applying_settings:
 		return
 	MenuSettings.apply(_volume, _muted)
+
+
+## Index 0 is On, index 1 is Off, matching the option order.
+func _on_sound_cues_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_sound_cues = MenuSettings.apply_sound_cues(index == 0)
+	if _applying_settings:
+		return
+	_refresh_accessibility()
+	if _sound_cues:
+		_play_ui_cue("ui_confirm")
 
 
 func _on_window_mode_selected(index: int) -> void:
@@ -4980,7 +5716,7 @@ func _apply_menu_colors() -> void:
 	var accent := ContrastAudit.menu_accent(_color_mode)
 	for label in [
 		_settings_volume_value, _settings_sensitivity_value,
-		_settings_capture, _settings_status,
+		_settings_capture, _settings_status, _profile_status,
 	]:
 		if label != null:
 			label.add_theme_color_override("font_color", accent)
@@ -5125,6 +5861,7 @@ func _on_rebind_pressed() -> void:
 	if _settings_overlay == null or not _settings_overlay.visible:
 		return
 	InputBindings.begin_capture("forward")
+	set_process(false)
 	_settings_status.text = ""
 	_refresh_capture_row()
 
@@ -5178,6 +5915,11 @@ func _on_actions_pressed() -> void:
 	if _actions_panel == null:
 		return
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	if _pad_actions_panel != null and _pad_actions_panel.visible:
+		_pad_actions_panel.visible = false
+		_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
 	_set_actions_open(not _actions_panel.visible)
 	_settings_status.text = ""
 	_refresh_capture_row()
@@ -5189,10 +5931,10 @@ func _set_actions_open(open: bool) -> void:
 	_actions_panel.visible = open
 	_settings_actions.focus_neighbor_bottom = (
 		(_action_buttons[InputBindings.ACTION_SET[0]] as Button).get_path()
-		if open else _settings_cancel.get_path()
+		if open else _settings_pad_actions.get_path()
 	)
 	_settings_cancel.focus_neighbor_top = (
-		_actions_reset.get_path() if open else _settings_actions.get_path()
+		_actions_reset.get_path() if open else _settings_reference.get_path()
 	)
 	if open:
 		var first: Button = _action_buttons[InputBindings.ACTION_SET[0]]
@@ -5226,9 +5968,141 @@ func _on_actions_reset() -> void:
 	_refresh_conflicts()
 
 
+## Open or close the gamepad button list. Opening focuses the first row so
+## keyboard and D-pad players reach every capture row without a mouse.
+func _on_pad_actions_pressed() -> void:
+	if _pad_actions_panel == null:
+		return
+	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	if _actions_panel != null and _actions_panel.visible:
+		_actions_panel.visible = false
+		_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
+	_set_pad_actions_open(not _pad_actions_panel.visible)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+func _set_pad_actions_open(open: bool) -> void:
+	if _pad_actions_panel == null:
+		return
+	_pad_actions_panel.visible = open
+	_settings_pad_actions.focus_neighbor_bottom = (
+		(_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]] as Button).get_path()
+		if open else _settings_export.get_path()
+	)
+	_settings_cancel.focus_neighbor_top = (
+		_pad_actions_reset.get_path() if open else _settings_reference.get_path()
+	)
+	if open:
+		var first: Button = _pad_action_buttons[InputBindings.PAD_ACTION_SET[0]]
+		_ring_target = first
+		first.grab_focus()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+		var scroll := _settings_overlay.find_child("SettingsScroll", true, false)
+		if scroll is ScrollContainer:
+			(scroll as ScrollContainer).ensure_control_visible(first)
+	elif _settings_overlay != null and _settings_overlay.visible:
+		_ring_target = _settings_pad_actions
+		_settings_pad_actions.grab_focus()
+		_update_focus_ring()
+
+
+## Start a pad-button capture for one action. The next pressed gamepad button
+## is accepted; the timer is simulated delta in `_process`, never wall-clock.
+func _on_pad_action_rebind_pressed(action: String) -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	if not InputBindings.begin_pad_capture(action):
+		return
+	_pad_capture_elapsed = 0.0
+	set_process(true)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+## Reset only the gamepad button actions; keyboard and movement keep theirs.
+func _on_pad_actions_reset() -> void:
+	InputBindings.reset_pad_actions()
+	set_process(false)
+	_settings_status.text = _i18n.t("base.ui.menu.settings.pad_actions.reset_done")
+	_refresh_capture_row()
+	_refresh_conflicts()
+
+
+func _process(delta: float) -> void:
+	if not InputBindings.is_pad_capturing():
+		set_process(false)
+		return
+	_pad_capture_elapsed += maxf(delta, 0.0)
+	if _pad_capture_elapsed >= PAD_CAPTURE_TIMEOUT_SECONDS:
+		InputBindings.cancel_pad_capture()
+		set_process(false)
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.pad_timeout")
+		_refresh_capture_row()
+
+
+func _handle_pad_capture_button(button: int) -> void:
+	var action := InputBindings.pad_capture_action()
+	if action.is_empty():
+		return
+	# B is ui_cancel: it cancels the capture rather than binding itself.
+	if int(button) == JOY_BUTTON_B:
+		_cancel_pad_capture_ui()
+		return
+	var catalog_id := KeybindConflicts.catalog_id_for_pad_action(action)
+	var other := KeybindConflicts.conflict_for_pad_capture(catalog_id, int(button))
+	if not other.is_empty():
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.capture.pad_conflict_action",
+			{"action": _action_label(other)},
+		)
+		_refresh_capture_row()
+		return
+	var result := InputBindings.capture_pad_button(action, int(button))
+	match result:
+		InputBindings.CAPTURE_OK:
+			set_process(false)
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_action_done",
+				{"action": _pad_action_label(action)},
+			)
+		InputBindings.CAPTURE_RESERVED:
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_reserved")
+		InputBindings.CAPTURE_CONFLICT:
+			var conflict_action := InputBindings.pad_conflict_action(action, int(button))
+			if conflict_action.is_empty():
+				_settings_status.text = _i18n.t(
+					"base.ui.menu.settings.capture.pad_reserved")
+			else:
+				_settings_status.text = _i18n.t(
+					"base.ui.menu.settings.capture.pad_conflict_action",
+					{"action": _pad_action_label(conflict_action)},
+				)
+		_:
+			_settings_status.text = _i18n.t(
+				"base.ui.menu.settings.capture.pad_invalid")
+	_refresh_capture_row()
+
+
+func _cancel_pad_capture_ui() -> void:
+	if not InputBindings.is_pad_capturing():
+		return
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	_settings_status.text = _i18n.t(
+		"base.ui.menu.settings.capture.pad_canceled")
+	_refresh_capture_row()
+
+
 ## Toggle the conflict list. Nothing opens when the catalog is clean.
 func _on_conflicts_pressed() -> void:
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_conflicts_open(not _conflicts_open)
 	_settings_status.text = ""
 	_refresh_capture_row()
@@ -5263,13 +6137,19 @@ func _refresh_conflicts() -> void:
 	)
 	if _conflicts_panel != null:
 		if _settings_conflicts.visible:
-			_settings_conflicts.focus_neighbor_top = _settings_actions.get_path()
+			_settings_conflicts.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
-			_settings_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
+			_settings_pad_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
+			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
 		else:
-			_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
-			_settings_reference.focus_neighbor_top = _settings_actions.get_path()
+			_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
+			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_reference.focus_neighbor_top = _settings_export.get_path()
+			if _actions_panel == null or not _actions_panel.visible:
+				_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
 		if not _settings_conflicts.visible:
 			_set_conflicts_open(false)
 		elif _conflicts_open:
@@ -5404,6 +6284,11 @@ func _action_label(action: String) -> String:
 	return _i18n.t("base.ui.menu.settings.actions." + str(action))
 
 
+## Localized label for one gamepad button action.
+func _pad_action_label(action: String) -> String:
+	return _i18n.t("base.ui.menu.settings.actions.pad_" + str(action))
+
+
 ## Display name for a keycode. Falls back to the number when the engine has no
 ## printable name (for example a media key on a headless build).
 func _key_label(keycode: int) -> String:
@@ -5422,8 +6307,17 @@ func _refresh_capture_row() -> void:
 	if _settings_capture == null:
 		return
 	var action := InputBindings.capture_action()
-	_settings_capture.visible = not action.is_empty()
-	if action.is_empty():
+	var pad_action := InputBindings.pad_capture_action() \
+		if InputBindings.is_pad_capturing() else ""
+	_settings_capture.visible = not action.is_empty() or not pad_action.is_empty()
+	if not pad_action.is_empty():
+		_settings_capture.text = "%s  %s" % [
+			_i18n.t("base.ui.menu.settings.capture.pad_action", {
+				"action": _pad_action_label(pad_action),
+			}),
+			_i18n.t("base.ui.menu.settings.capture.pad_hint"),
+		]
+	elif action.is_empty():
 		_settings_capture.text = ""
 	elif InputBindings.is_move_action(action):
 		_settings_capture.text = "%s  %s" % [
@@ -5448,6 +6342,13 @@ func _refresh_capture_row() -> void:
 			(_action_buttons[action_key] as Button).text = _key_label(
 				InputBindings.key_for_action(action_key)
 			)
+	for action_key in InputBindings.PAD_ACTION_SET:
+		if _pad_action_buttons.has(action_key):
+			(_pad_action_buttons[action_key] as Button).text = InputBindings.pad_button_label(
+				InputBindings.pad_action_button(action_key)
+			)
+	if not InputBindings.is_pad_capturing():
+		set_process(false)
 	_refresh_accessibility()
 
 
@@ -5494,6 +6395,7 @@ func _open_settings() -> void:
 		return
 	_open_volume = _volume
 	_open_muted = _muted
+	_open_sound_cues = _sound_cues
 	_open_window_mode = _window_mode
 	_open_vsync = _vsync
 	_open_fps_cap = _fps_cap
@@ -5515,13 +6417,17 @@ func _open_settings() -> void:
 	_open_movement_scheme = _movement_scheme
 	_open_bindings = InputBindings.snapshot()
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_actions_open(false)
+	_set_pad_actions_open(false)
 	_set_conflicts_open(false)
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
+	_settings_sound_cues.select(_on_off_index(_sound_cues))
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -5568,7 +6474,10 @@ func _close_settings() -> void:
 		return
 	if _clear_thumbs_dialog != null:
 		_clear_thumbs_dialog.hide()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_set_actions_open(false)
+	_set_pad_actions_open(false)
 	_settings_overlay.visible = false
 	# Cancel/hide is immediate; never leave the next open starting mid-fade.
 	UiMotion.cancel(null, _settings_overlay, 1.0)
@@ -5603,6 +6512,7 @@ func _on_settings_reset() -> void:
 	var defaults := MenuSettings.defaults()
 	_volume = int(defaults["volume"])
 	_muted = bool(defaults["muted"])
+	_sound_cues = MenuSettings.apply_sound_cues(defaults["sound_cues"])
 	_window_mode = str(defaults["window_mode"])
 	_vsync = bool(defaults["vsync"])
 	_fps_cap = int(defaults["fps_cap"])
@@ -5629,6 +6539,8 @@ func _on_settings_reset() -> void:
 	)
 	_crash_reports = MenuSettings.apply_crash_reports(defaults["crash_reports"])
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_movement_scheme = InputBindings.reset_defaults()
 	_language = _i18n.set_locale(MenuSettings.DEFAULT_LANGUAGE)
 	MenuSettings.apply(_volume, _muted)
@@ -5642,6 +6554,7 @@ func _on_settings_reset() -> void:
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
+	_settings_sound_cues.select(_on_off_index(_sound_cues))
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -5708,13 +6621,15 @@ func _confirm_clear_thumbnails() -> void:
 
 func _on_settings_save() -> void:
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
 		_notification_prefs, _day_night, _weather_visuals,
 		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
-		_weather_affects_sim
+		_weather_affects_sim, MenuSettings.zone_auto_grow, _sound_cues
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -5724,6 +6639,7 @@ func _on_settings_save() -> void:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 		_refresh_accessibility()
 		return
+	_play_ui_cue("ui_confirm")
 	_close_settings()
 
 
@@ -5732,6 +6648,7 @@ func _on_settings_save() -> void:
 func _on_settings_cancel() -> void:
 	_volume = _open_volume
 	_muted = _open_muted
+	_sound_cues = MenuSettings.apply_sound_cues(_open_sound_cues)
 	_window_mode = _open_window_mode
 	_vsync = _open_vsync
 	_fps_cap = _open_fps_cap
@@ -5759,6 +6676,8 @@ func _on_settings_cancel() -> void:
 	)
 	_crash_reports = MenuSettings.apply_crash_reports(_open_crash_reports)
 	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
 	_movement_scheme = InputBindings.restore(_open_bindings)
 	_refresh_conflicts()
 	_language = _i18n.set_locale(_open_language)
@@ -5774,13 +6693,24 @@ func _on_settings_cancel() -> void:
 	# A language preview changed the labels through `_apply_locale`; restore the
 	# pre-open locale's strings too, not only the persisted code.
 	_apply_locale(_language)
+	_play_ui_cue("ui_cancel")
 	_close_settings()
+
+
+## Play a UI cue through the menu's single procedural sound node. Gating
+## (setting, mute, volume 0, AudioServer availability) lives in the node.
+func _play_ui_cue(cue_id: String) -> void:
+	if _sound_cues_node != null:
+		_sound_cues_node.play_ui_cue(cue_id)
 
 
 ## Esc / B: cancel the settings overlay, otherwise return focus to the first
 ## item. The menu is the root of the scene stack, so there is no scene to go
 ## back to.
 func _back() -> void:
+	if _profile_overlay != null and _profile_overlay.visible:
+		_close_profile_picker()
+		return
 	if _slots_overlay != null and _slots_overlay.visible:
 		# Esc/B backs out one layer at a time: an active search clears first,
 		# the picker closes only on the second press.
@@ -5788,6 +6718,15 @@ func _back() -> void:
 			_clear_slot_search()
 			return
 		_close_slot_picker()
+		return
+	if InputBindings.is_pad_capturing():
+		_cancel_pad_capture_ui()
+		return
+	if _pad_actions_panel != null and _pad_actions_panel.visible:
+		_set_pad_actions_open(false)
+		_ring_target = _settings_pad_actions
+		_settings_pad_actions.grab_focus()
+		_update_focus_ring()
 		return
 	if _actions_panel != null and _actions_panel.visible:
 		_set_actions_open(false)
@@ -5805,9 +6744,29 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Gamepad buttons are reserved like Escape/Tab/F-keys: the capture state
-	# machine only stores keycodes, so a pad press must be rejected rather than
-	# silently ignored.
+	# Pad-button capture owns the next button press: B/Esc cancel, stick
+	# motion is not a button and never binds, other keys are swallowed so a
+	# stray shortcut cannot move focus while the prompt is live.
+	if (
+		_settings_overlay != null
+		and _settings_overlay.visible
+		and InputBindings.is_pad_capturing()
+	):
+		if event is InputEventJoypadButton and event.pressed:
+			_handle_pad_capture_button((event as InputEventJoypadButton).button_index)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventJoypadMotion:
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey and event.pressed and not event.echo:
+			if int(event.keycode) == KEY_ESCAPE or int(event.physical_keycode) == KEY_ESCAPE:
+				_cancel_pad_capture_ui()
+			get_viewport().set_input_as_handled()
+			return
+	# Gamepad buttons are reserved like Escape/Tab/F-keys while keyboard
+	# capture is active: the keyboard state machine only stores keycodes, so a
+	# pad press must be rejected rather than silently ignored.
 	if (
 		event is InputEventJoypadButton
 		and event.pressed
@@ -5842,7 +6801,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	if event.is_action_pressed("ui_cancel") and (
-		(_settings_overlay != null and _settings_overlay.visible)
+		(_profile_overlay != null and _profile_overlay.visible)
+		or (_settings_overlay != null and _settings_overlay.visible)
 		or (_slots_overlay != null and _slots_overlay.visible)
 	):
 		# An open rename field owns Esc/B: cancel the edit, never the picker.
@@ -6895,9 +7855,16 @@ func _run_keybind_conflicts_smoke() -> void:
 			status = "world_context_" + action_id
 		checks += 1
 		var action_slots := KeybindConflicts.slots(action_id)
-		if action_slots.size() != 1 \
-				or str((action_slots[0] as Dictionary).get("kind", "")) != "key" \
-				or int((action_slots[0] as Dictionary).get("code", 0)) <= 0:
+		var key_slot_ok := false
+		var slots_ok := not action_slots.is_empty()
+		for raw_slot in action_slots:
+			var slot: Dictionary = raw_slot
+			var kind := str(slot.get("kind", ""))
+			if kind == "key" and int(slot.get("code", 0)) > 0:
+				key_slot_ok = true
+			elif kind != "pad":
+				slots_ok = false
+		if not slots_ok or not key_slot_ok:
 			status = "world_slots_" + action_id
 		checks += 1
 		var label := KeybindConflicts.label_key(action_id)
@@ -6911,9 +7878,14 @@ func _run_keybind_conflicts_smoke() -> void:
 			status = "world_missing_" + str(action_id)
 		var expected_slot: Array = world_slots[action_id]
 		var got := KeybindConflicts.slots(str(action_id))
-		if got.size() != 1 \
-				or int((got[0] as Dictionary).get("code", 0)) != int(expected_slot[0]) \
-				or str((got[0] as Dictionary).get("mod", "")) != str(expected_slot[1]):
+		var key_match := false
+		for raw_slot in got:
+			var slot: Dictionary = raw_slot
+			if str(slot.get("kind", "")) == "key" \
+					and int(slot.get("code", 0)) == int(expected_slot[0]) \
+					and str(slot.get("mod", "")) == str(expected_slot[1]):
+				key_match = true
+		if not key_match:
 			status = "world_slot_" + str(action_id)
 	checks += 1
 	if world_new_count < 77:
@@ -8383,6 +9355,9 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.volume",
 		"base.ui.menu.settings.volume_value",
 		"base.ui.menu.settings.mute",
+		"base.ui.menu.settings.sound_cues",
+		"base.ui.menu.settings.sound_cues.on",
+		"base.ui.menu.settings.sound_cues.off",
 		"base.ui.menu.settings.vsync",
 		"base.ui.menu.settings.vsync.on",
 		"base.ui.menu.settings.vsync.off",
@@ -8419,10 +9394,40 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.volume_hint",
 		"base.ui.menu.a11y.volume_value",
 		"base.ui.menu.a11y.mute_hint",
+		"base.ui.menu.a11y.sound_cues_hint",
 		"base.ui.menu.a11y.save_hint",
 		"base.ui.menu.a11y.cancel_hint",
 		"base.ui.menu.a11y.status",
 		"base.ui.menu.a11y.status_idle",
+		"base.ui.menu.profile",
+		"base.ui.menu.hint.profile",
+		"base.ui.menu.profile.title",
+		"base.ui.menu.profile.body",
+		"base.ui.menu.profile.active",
+		"base.ui.menu.profile.locked",
+		"base.ui.menu.profile.list",
+		"base.ui.menu.profile.cycle",
+		"base.ui.menu.profile.name_label",
+		"base.ui.menu.profile.name_hint",
+		"base.ui.menu.profile.create",
+		"base.ui.menu.profile.close",
+		"base.ui.menu.profile.selected",
+		"base.ui.menu.profile.created",
+		"base.ui.menu.profile.error.invalid",
+		"base.ui.menu.profile.error.save",
+		"base.ui.menu.profile.error.locked",
+		"base.ui.menu.profile.a11y.button",
+		"base.ui.menu.profile.a11y.body",
+		"base.ui.menu.profile.a11y.active",
+		"base.ui.menu.profile.a11y.locked",
+		"base.ui.menu.profile.a11y.list",
+		"base.ui.menu.profile.a11y.cycle",
+		"base.ui.menu.profile.a11y.name",
+		"base.ui.menu.profile.a11y.name_hint",
+		"base.ui.menu.profile.a11y.create",
+		"base.ui.menu.profile.a11y.close",
+		"base.ui.menu.profile.a11y.status",
+		"base.ui.menu.profile.a11y.status_idle",
 	])
 	for cap in MenuSettings.FPS_CAPS:
 		keys.append("base.ui.menu.settings.fps_cap." + str(cap))

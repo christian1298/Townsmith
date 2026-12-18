@@ -10,6 +10,7 @@ extends RefCounted
 ##     [audio]
 ##     master_volume = 100
 ##     muted = false
+##     sound_cues = true
 ##
 ##     [display]
 ##     window_mode = "windowed"
@@ -33,6 +34,7 @@ extends RefCounted
 ##     day_night = true
 ##     weather_visuals = true
 ##     weather_affects_sim = true
+##     zone_auto_grow = false
 ##
 ##     [privacy]
 ##     crash_reports = "ask"
@@ -111,6 +113,15 @@ extends RefCounted
 ## keyboard-pan and centre-zoom behaviour, and neither touches simulation,
 ## saves, or checksums.
 ##
+## `zone_auto_grow` is a bool (default false) in `[gameplay]`, persisted per
+## profile like every other setting. When true the world attempts one ready
+## painted zone cell per full simulated game day while the simulation runs,
+## through the ordinary `world_place_blueprint` path. It adds no save field or
+## checksum: Off is the shipped manual-only behaviour byte for byte. The
+## world reads the live static every tick through `ensure_zone_auto_grow_loaded`
+## and `save_zone_auto_grow` writes only this key so the F1 toggle can persist
+## immediately without disturbing other settings previews.
+##
 ## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
 ## `polite`, `assertive`) and defaults to `polite`, so old files gain
 ## screen-reader toast announcements without a migration. `polite` announces
@@ -172,6 +183,13 @@ extends RefCounted
 ## `save_slot_sort` writes only this key so choosing a sort does not disturb
 ## unsaved Settings previews.
 ##
+## `sound_cues` is a bool (default true) in `[audio]`. Off silences the
+## procedural UI/city cue node (`sound_cues.gd`); the Master volume and mute
+## still gate playback immediately, volume 0/mute never queues a stream, and an
+## older file without the key loads as On. It lives in `[audio]` so an
+## audio-only pause save preserves it beside volume/mute, and the main-menu and
+## pause-menu rows preview and persist it through the shared helper.
+##
 ## `crash_reports` is one of `PrivacyConsent.MODES` (`off`, `ask`, `always`)
 ## and lives in `[privacy]`. `ask` is the default: the crash wrapper may write
 ## a local report, and the consent copy is shown in Settings and in the report.
@@ -201,6 +219,7 @@ const PrivacyConsent = preload("res://privacy_consent.gd")
 const VERSION := 1
 const DEFAULT_VOLUME := 100
 const DEFAULT_MUTED := false
+const DEFAULT_SOUND_CUES := true
 const MIN_VOLUME := 0
 const MAX_VOLUME := 100
 ## Display order is the UI order: windowed, fullscreen, borderless.
@@ -253,6 +272,13 @@ const DEFAULT_NOTIFICATION_PREFS := {
 static var look_sensitivity := DEFAULT_SENSITIVITY
 static var look_invert_y := DEFAULT_INVERT_Y
 static var _look_loaded := false
+## Live audio mirror updated by `apply` (and `ensure_audio_loaded`), so the
+## procedural cue node can gate playback immediately without re-reading disk.
+static var live_volume := DEFAULT_VOLUME
+static var live_muted := DEFAULT_MUTED
+static var _audio_loaded := false
+static var sound_cues := DEFAULT_SOUND_CUES
+static var _sound_cues_loaded := false
 ## Live color mode read by the editor and menu. Updated by `apply_color_mode`
 ## and `load_color_mode`; the file path is the only persistence.
 static var color_mode := DEFAULT_COLOR_MODE
@@ -302,6 +328,11 @@ static var camera_edge_scroll := DEFAULT_CAMERA_EDGE_SCROLL
 static var _camera_edge_scroll_loaded := false
 static var camera_zoom_to_cursor := DEFAULT_CAMERA_ZOOM_TO_CURSOR
 static var _camera_zoom_to_cursor_loaded := false
+## Opt-in automatic zone growth (docs/100 B-123). Off by default; persisted
+## per profile under [gameplay] zone_auto_grow. No save field or checksum.
+const DEFAULT_ZONE_AUTO_GROW := false
+static var zone_auto_grow := DEFAULT_ZONE_AUTO_GROW
+static var _zone_auto_grow_loaded := false
 
 ## Tiny static notification registry. GDScript 4 has no static signals, so the
 ## live world connects to this shared object's `changed` signal instead of the
@@ -375,6 +406,44 @@ static func sanitize_muted(raw) -> bool:
 	if typeof(raw) == TYPE_BOOL:
 		return raw
 	return DEFAULT_MUTED
+
+
+## Booleans only; old or malformed files keep procedural sound cues On.
+static func sanitize_sound_cues(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_SOUND_CUES
+
+
+## Set the live sound-cue flag and mark it loaded. Returns the applied value.
+static func apply_sound_cues(raw) -> bool:
+	sound_cues = sanitize_sound_cues(raw)
+	_sound_cues_loaded = true
+	return sound_cues
+
+
+## Read `[audio] sound_cues` from `path` into the live value.
+static func load_sound_cues(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_sound_cues(state.get("sound_cues", DEFAULT_SOUND_CUES))
+
+
+## Load the flag once per process; worlds/menus opened without a prior load
+## call this so an older file gets the default On.
+static func ensure_sound_cues_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _sound_cues_loaded:
+		return sound_cues
+	return load_sound_cues(path)
+
+
+## Read the active profile's audio volume/mute into the live statics and push
+## them to the Master bus once per process. Sound cues call this so a world
+## opened directly still gates on the persisted volume/mute.
+static func ensure_audio_loaded(path: String = ACTIVE_PATH) -> void:
+	if _audio_loaded:
+		return
+	var state := load_from(path)
+	apply(state.get("volume", DEFAULT_VOLUME), state.get("muted", DEFAULT_MUTED))
 
 
 ## One of `WINDOW_MODES`; anything unknown or of the wrong type is `windowed`.
@@ -901,6 +970,61 @@ static func ensure_camera_zoom_to_cursor_loaded(path: String = ACTIVE_PATH) -> b
 	return load_camera_zoom_to_cursor(path)
 
 
+## Opt-in automatic zone growth: only a real bool is accepted. Null, strings,
+## and wrong types fall back to Off, so a hand-edited file cannot enable
+## automatic spending. The world calls ensure_* each tick; the F1 toggle uses
+## save_zone_auto_grow to persist just this key.
+static func sanitize_zone_auto_grow(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_ZONE_AUTO_GROW
+
+
+## Set the live auto-grow flag and mark it loaded. Preview only: no file write.
+static func apply_zone_auto_grow(raw) -> bool:
+	zone_auto_grow = sanitize_zone_auto_grow(raw)
+	_zone_auto_grow_loaded = true
+	return zone_auto_grow
+
+
+## Read `[gameplay] zone_auto_grow` from `path` into the live value.
+static func load_zone_auto_grow(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_zone_auto_grow(
+		state.get("zone_auto_grow", DEFAULT_ZONE_AUTO_GROW)
+	)
+
+
+## Load the flag once per process; the world reads the live value every tick.
+static func ensure_zone_auto_grow_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _zone_auto_grow_loaded:
+		return zone_auto_grow
+	return load_zone_auto_grow(path)
+
+
+## Persist only `[gameplay] zone_auto_grow`, preserving every other key in
+## `path` (including unsaved Settings previews elsewhere in the file). A
+## missing or unreadable file starts from an empty ConfigFile; the value is
+## sanitized so a bad value can never reach the file. Applies live on success.
+static func save_zone_auto_grow(raw, path: String = ACTIVE_PATH) -> Error:
+	path = _resolve_path(path)
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var dir := path.get_base_dir()
+	if not dir.is_empty() and not DirAccess.dir_exists_absolute(dir):
+		var dir_error := DirAccess.make_dir_recursive_absolute(dir)
+		if dir_error != OK:
+			return dir_error
+	var config := ConfigFile.new()
+	config.load(path)
+	var value := sanitize_zone_auto_grow(raw)
+	config.set_value("gameplay", "zone_auto_grow", value)
+	var error := config.save(path)
+	if error == OK:
+		apply_zone_auto_grow(value)
+	return error
+
+
 ## The live interval as `float` seconds; `0.0` means Off.
 static func autosave_interval() -> float:
 	return float(sanitize_autosave(ensure_autosave_loaded()))
@@ -1063,6 +1187,7 @@ static func defaults() -> Dictionary:
 		"version": VERSION,
 		"volume": DEFAULT_VOLUME,
 		"muted": DEFAULT_MUTED,
+		"sound_cues": DEFAULT_SOUND_CUES,
 		"window_mode": DEFAULT_WINDOW_MODE,
 		"vsync": DEFAULT_VSYNC,
 		"fps_cap": DEFAULT_FPS_CAP,
@@ -1082,6 +1207,7 @@ static func defaults() -> Dictionary:
 		"weather_affects_sim": DEFAULT_WEATHER_AFFECTS_SIM,
 		"camera_edge_scroll": DEFAULT_CAMERA_EDGE_SCROLL,
 		"camera_zoom_to_cursor": DEFAULT_CAMERA_ZOOM_TO_CURSOR,
+		"zone_auto_grow": DEFAULT_ZONE_AUTO_GROW,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
@@ -1113,6 +1239,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 		config.get_value("audio", "master_volume", DEFAULT_VOLUME)
 	)
 	result["muted"] = sanitize_muted(config.get_value("audio", "muted", DEFAULT_MUTED))
+	result["sound_cues"] = sanitize_sound_cues(
+		config.get_value("audio", "sound_cues", DEFAULT_SOUND_CUES)
+	)
 	result["window_mode"] = sanitize_window_mode(
 		config.get_value("display", "window_mode", DEFAULT_WINDOW_MODE)
 	)
@@ -1183,6 +1312,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 			"gameplay", "camera_zoom_to_cursor", DEFAULT_CAMERA_ZOOM_TO_CURSOR
 		)
 	)
+	result["zone_auto_grow"] = sanitize_zone_auto_grow(
+		config.get_value("gameplay", "zone_auto_grow", DEFAULT_ZONE_AUTO_GROW)
+	)
 	result["crash_reports"] = sanitize_crash_reports(
 		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
 	)
@@ -1220,7 +1352,9 @@ static func save_to(
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null,
 	toast_verbosity_value = null,
-	weather_affects_sim_value = null
+	weather_affects_sim_value = null,
+	zone_auto_grow_value = null,
+	sound_cues_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1271,8 +1405,16 @@ static func save_to(
 		if camera_zoom_to_cursor_value == null
 		else camera_zoom_to_cursor_value
 	)
+	var zone_auto_grow_enabled = (
+		existing["zone_auto_grow"]
+		if zone_auto_grow_value == null
+		else zone_auto_grow_value
+	)
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
+	)
+	var sound_cues_enabled = (
+		existing["sound_cues"] if sound_cues_value == null else sound_cues_value
 	)
 	var toast_announcements_mode = (
 		existing["toast_announcements"]
@@ -1296,6 +1438,9 @@ static func save_to(
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
 	config.set_value("audio", "muted", sanitize_muted(muted))
+	config.set_value(
+		"audio", "sound_cues", sanitize_sound_cues(sound_cues_enabled)
+	)
 	config.set_value("display", "window_mode", sanitize_window_mode(mode_value))
 	config.set_value("display", "vsync", sanitize_vsync(vsync_value))
 	config.set_value("display", "fps_cap", sanitize_fps_cap(cap_value))
@@ -1349,6 +1494,11 @@ static func save_to(
 		sanitize_camera_zoom_to_cursor(zoom_to_cursor_enabled)
 	)
 	config.set_value(
+		"gameplay",
+		"zone_auto_grow",
+		sanitize_zone_auto_grow(zone_auto_grow_enabled)
+	)
+	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)
 	)
 	var error := config.save(path)
@@ -1361,6 +1511,8 @@ static func save_to(
 		apply_day_night(day_night_enabled)
 		apply_weather_visuals(weather_visuals_enabled)
 		apply_weather_affects_sim(weather_affects_sim_enabled)
+		apply_zone_auto_grow(zone_auto_grow_enabled)
+		apply_sound_cues(sound_cues_enabled)
 	return error
 
 
@@ -1368,8 +1520,11 @@ static func save_to(
 ## headless dummy driver still answers these calls, and the guards keep a
 ## stripped bus layout from crashing the menu.
 static func apply(volume: int, muted: bool) -> void:
+	live_volume = sanitize_volume(volume)
+	live_muted = sanitize_muted(muted)
+	_audio_loaded = true
 	if AudioServer.get_bus_count() == 0:
 		return
-	var linear := clampf(float(sanitize_volume(volume)) / 100.0, MIN_LINEAR, 1.0)
+	var linear := clampf(float(live_volume) / 100.0, MIN_LINEAR, 1.0)
 	AudioServer.set_bus_volume_db(0, linear_to_db(linear))
-	AudioServer.set_bus_mute(0, sanitize_muted(muted))
+	AudioServer.set_bus_mute(0, live_muted)

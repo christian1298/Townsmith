@@ -43,14 +43,20 @@ extends CanvasLayer
 ## so the fresh city runs the same first-hour guide and intro as Main Menu ->
 ## New City. Nothing is saved, and a cancel leaves every file untouched.
 ##
-## **Notifications** is a read-only modal inside the same overlay (docs/102).
-## It lists the bounded in-memory toast history the world records, newest
-## first, with severity, message, and age. The list is a `ScrollContainer`
-## with a closed focus ring over the entry rows, Clear all, and Close; Esc/B
-## returns focus to the Notifications row. Opening it never changes the tree
-## pause state, and the panel is usable because the whole overlay runs with
-## `PROCESS_MODE_ALWAYS`. The history itself lives in `toast_center.gd`; this
-## menu only reads it.
+## **Notifications** is a modal history panel inside the same overlay
+## (docs/102, docs/100 B-126). It lists the bounded in-memory toast history the
+## world records, newest first, with severity, message, and age. The list is a
+## `ScrollContainer` with a closed focus ring over the entry rows, Clear all,
+## and Close; Esc/B returns focus to the Notifications row. Rows that carry a
+## validated world anchor are actions: Enter/Space/A or a click closes the
+## panel and overlay through the normal resume flow, restores gameplay focus,
+## and flies the camera to the recorded anchor. Rows without an anchor stay
+## visible and focusable but are visually muted, announce a localized reason,
+## and never move the camera. A stale row or refused anchor keeps the overlay
+## open and pauses consistently with a localized reason. Opening it never
+## changes the tree pause state, and the panel is usable because the whole
+## overlay runs with `PROCESS_MODE_ALWAYS`. The history itself lives in
+## `toast_center.gd`; this menu only reads it.
 ##
 ## Audio, autosave, and pointer-camera settings reuse `MenuSettings`: the same
 ## `user://settings.cfg`, defaults, sanitizing, and save error reporting as the
@@ -66,6 +72,7 @@ extends CanvasLayer
 ## option descriptions include the current state where it is a toggle. The
 ## status line is a polite live region.
 
+const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
@@ -74,6 +81,8 @@ const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
 const ControlsOverlay = preload("res://controls_overlay.gd")
+const ToastCenter = preload("res://toast_center.gd")
+const SoundCues = preload("res://sound_cues.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -87,6 +96,9 @@ const WORLD_SCENE := "res://world_placement.tscn"
 const BUTTON_WIDTH := 320.0
 const BUTTON_HEIGHT := 44.0
 const A11Y_DESCRIPTION_MAX := 160
+## Notification history a11y copy stays within 120 characters even when the
+## pseudo-locale expands every string (docs/100 B-126, docs/102).
+const NOTIFICATION_A11Y_MAX := 120
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants).
 const A11Y_LIVE_OFF := 0
@@ -95,7 +107,7 @@ const A11Y_LIVE_POLITE := 1
 const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
 ## Focus ring order: the action buttons, then volume, autosave, mute, edge
 ## scroll, and zoom to cursor.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -176,6 +188,10 @@ var _notifications_scroll: ScrollContainer
 var _notifications_list: VBoxContainer
 var _notifications_empty: Label
 var _notifications_rows: Array[Button] = []
+## What each rendered row was built from: text, stamp, and normalized anchor.
+## Activation rechecks this snapshot before acting, so a replaced or cleared
+## history refuses a stale row instead of flying to the wrong target.
+var _notifications_row_entries: Array[Dictionary] = []
 var _notifications_clear: Button
 var _notifications_close: Button
 var _notifications_focusables: Array[Control] = []
@@ -284,6 +300,9 @@ var _volume_slider: HSlider
 var _autosave_label: Label
 var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
+var _sound_cues_label: Label
+var _sound_cues_option: OptionButton
+var _sound_cues_node
 var _edge_scroll_label: Label
 var _edge_scroll_option: OptionButton
 var _zoom_cursor_label: Label
@@ -296,6 +315,7 @@ var _reload_reason_labels: Array[Label] = []
 var _settings_path: String = MenuSettings.active_settings_path()
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
+var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
 ## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
 ## world through the shared signal and persists with the other pause settings.
 var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
@@ -327,12 +347,41 @@ func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 90
+	# Share the world's single sound node when the overlay is owned by a world
+	# scene (one node/player per world); standalone menu smokes create one.
+	var parent_node := get_parent()
+	var shared_sound = parent_node.get_node_or_null("SoundCues") if parent_node != null else null
+	if shared_sound != null:
+		_sound_cues_node = shared_sound
+	elif get_node_or_null("SoundCues") == null:
+		_sound_cues_node = SoundCues.new()
+		_sound_cues_node.name = "SoundCues"
+		add_child(_sound_cues_node)
+	else:
+		_sound_cues_node = get_node("SoundCues")
 	_i18n = WorldI18n.new() if _i18n == null else _i18n
 	if _report_root.is_empty():
 		_report_root = BugBundle.default_root()
 	_build_ui()
 	_apply_labels()
+	_apply_direction()
 	_root.visible = false
+
+
+## Mirror/unmirror the pause root and every nested modal (notifications,
+## controls, save-as, report) for the active locale (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
+		if _notifications_root != null and is_instance_valid(_notifications_root):
+			UiDirection.apply_root(_notifications_root, direction)
+		if _report_root_panel != null and is_instance_valid(_report_root_panel):
+			UiDirection.apply_root(_report_root_panel, direction)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
 
 
 ## Wire the world-owned save hook and the scene/callback targets. Called by the
@@ -381,6 +430,7 @@ func configure(
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
+		_apply_direction()
 
 
 ## Point persistence at another `ConfigFile`. The smoke uses an isolated path;
@@ -505,6 +555,7 @@ func _build_ui() -> void:
 	_focusables.append(_volume_slider)
 	_focusables.append(_autosave_option)
 	_focusables.append(_mute_toggle)
+	_focusables.append(_sound_cues_option)
 	_focusables.append(_edge_scroll_option)
 	_focusables.append(_zoom_cursor_option)
 	for index in _focusables.size():
@@ -632,6 +683,35 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 2))
 	_settings_panel.add_child(_mute_toggle)
 
+	var sound_cues_row := HBoxContainer.new()
+	sound_cues_row.name = "SoundCuesRow"
+	sound_cues_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(sound_cues_row)
+
+	_sound_cues_label = Label.new()
+	_sound_cues_label.name = "SoundCuesLabel"
+	_sound_cues_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_sound_cues_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_sound_cues_label.add_theme_font_size_override("font_size", 14)
+	sound_cues_row.add_child(_sound_cues_label)
+
+	_sound_cues_option = OptionButton.new()
+	_sound_cues_option.name = "SoundCuesOption"
+	_sound_cues_option.focus_mode = Control.FOCUS_ALL
+	_sound_cues_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sound_cues_option.add_theme_font_size_override("font_size", 14)
+	for enabled in [true, false]:
+		_sound_cues_option.add_item(_t(
+			"base.ui.menu.settings.sound_cues.on"
+			if enabled else "base.ui.menu.settings.sound_cues.off",
+			"On" if enabled else "Off"
+		))
+	_sound_cues_option.item_selected.connect(_on_sound_cues_selected)
+	_sound_cues_option.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 3)
+	)
+	sound_cues_row.add_child(_sound_cues_option)
+
 	var edge_row := HBoxContainer.new()
 	edge_row.name = "EdgeScrollRow"
 	edge_row.add_theme_constant_override("separation", 8)
@@ -657,7 +737,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_edge_scroll_option.item_selected.connect(_on_edge_scroll_selected)
 	_edge_scroll_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 3)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
 	)
 	edge_row.add_child(_edge_scroll_option)
 
@@ -686,7 +766,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_zoom_cursor_option.item_selected.connect(_on_zoom_cursor_selected)
 	_zoom_cursor_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 5)
 	)
 	zoom_cursor_row.add_child(_zoom_cursor_option)
 
@@ -1361,14 +1441,17 @@ func _refresh_notifications() -> void:
 		_notifications_list.remove_child(child)
 		child.queue_free()
 	_notifications_rows.clear()
+	_notifications_row_entries.clear()
 	_notifications_empty = null
 	var history: Array = []
 	if _toast_center != null:
 		history = _toast_center.entries()
 	var now := _notification_now()
 	for index in history.size():
-		var formatted: Dictionary = _toast_center.format_entry(history[index], now)
-		var actionable := bool(formatted.get("actionable", false))
+		var entry: Dictionary = history[index]
+		var formatted: Dictionary = _toast_center.format_entry(entry, now)
+		var focus: Dictionary = _toast_center.focus_target(entry)
+		var actionable := not focus.is_empty()
 		var row := Button.new()
 		row.name = "Notification%d" % index
 		row.custom_minimum_size = Vector2(460.0, 38.0)
@@ -1376,37 +1459,53 @@ func _refresh_notifications() -> void:
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.focus_mode = Control.FOCUS_ALL
 		row.add_theme_font_size_override("font_size", 15)
-		row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		row.text = str(formatted.get("text", ""))
 		if actionable:
-			# A row with a world anchor advertises its action; a read-only row
-			# looks exactly as it did before.
+			# A row with a world anchor advertises its action.
+			row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 			row.text = _t(
 				"base.ui.notifications.row_action",
 				"{row} · Look",
 				{"row": row.text}
 			)
-		row.accessibility_name = _bounded(str(formatted.get("a11y", "")))
-		row.accessibility_description = _bounded(
-			_t(
-				"base.ui.notifications.a11y.row_action",
-				"Activate to look at this notification's location"
+			row.accessibility_description = _notification_bounded(
+				_t(
+					"base.ui.notifications.a11y.row_action",
+					"Activate to look at this notification's location"
+				)
 			)
-			if actionable
-			else str(formatted.get("a11y", ""))
-		)
+		else:
+			# A row without an anchor stays visible and readable but is
+			# honestly non-actionable: muted styling, no Look suffix, and a
+			# localized reason in its description and when activated.
+			row.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+			row.accessibility_description = _notification_bounded(
+				_t(
+					"base.ui.notifications.no_location",
+					"No camera location is recorded for this notification."
+				)
+			)
+		row.set_meta("actionable", actionable)
+		row.accessibility_name = _notification_bounded(str(formatted.get("a11y", "")))
 		row.focus_entered.connect(_on_notification_focus_entered.bind(row))
 		row.pressed.connect(activate_notification.bind(index))
 		_notifications_list.add_child(row)
 		_notifications_rows.append(row)
+		_notifications_row_entries.append({
+			"text": str(entry.get("text", "")),
+			"at_seconds": float(entry.get("at_seconds", 0.0)),
+			"focus": focus.duplicate(true),
+		})
 	if history.is_empty():
 		_notifications_empty = Label.new()
 		_notifications_empty.name = "Empty"
 		_notifications_empty.text = _t(
 			"base.ui.notifications.empty", "No notifications yet."
 		)
-		_notifications_empty.accessibility_name = _notifications_empty.text
-		_notifications_empty.accessibility_description = _bounded(
+		_notifications_empty.accessibility_name = _notification_bounded(
+			_notifications_empty.text
+		)
+		_notifications_empty.accessibility_description = _notification_bounded(
 			_notifications_empty.text
 		)
 		_notifications_empty.add_theme_font_size_override("font_size", 15)
@@ -1538,6 +1637,11 @@ func _apply_labels() -> void:
 		_t("base.ui.pause.a11y.autosave_label", "Autosave cadence label")
 	)
 	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
+	_sound_cues_label.text = _t("base.ui.pause.sound_cues", "Sound cues")
+	_sound_cues_label.accessibility_name = _sound_cues_label.text
+	_sound_cues_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.sound_cues_label", "Sound cues label")
+	)
 	_edge_scroll_label.text = _t(
 		"base.ui.menu.settings.camera_edge_scroll", "Edge scroll"
 	)
@@ -1556,6 +1660,7 @@ func _apply_labels() -> void:
 	))
 	_update_autosave_option_text()
 	_update_camera_option_text()
+	_update_sound_option_text()
 	_update_settings_labels()
 
 	var settings_name := _t("base.ui.pause.settings_button", "Settings")
@@ -1606,6 +1711,12 @@ func _update_settings_labels() -> void:
 		"base.ui.pause.a11y.mute",
 		"Mute all game audio ({state})",
 		{"state": state}
+	))
+	_sound_cues_option.accessibility_name = _sound_cues_label.text
+	_sound_cues_option.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.sound_cues",
+		"Sound cues: {state}",
+		{"state": _on_off_state_text(_sound_cues)}
 	))
 	_edge_scroll_option.accessibility_name = _edge_scroll_label.text
 	_edge_scroll_option.accessibility_description = _bounded(_t(
@@ -1672,6 +1783,20 @@ func _update_camera_option_text() -> void:
 		1, _t("base.ui.menu.settings.camera_zoom_to_cursor.off", "Off")
 	)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
+	_updating_settings_ui = false
+
+
+func _update_sound_option_text() -> void:
+	if _sound_cues_option == null:
+		return
+	_updating_settings_ui = true
+	_sound_cues_option.set_item_text(
+		0, _t("base.ui.menu.settings.sound_cues.on", "On")
+	)
+	_sound_cues_option.set_item_text(
+		1, _t("base.ui.menu.settings.sound_cues.off", "Off")
+	)
+	_sound_cues_option.select(0 if _sound_cues else 1)
 	_updating_settings_ui = false
 
 
@@ -1880,37 +2005,43 @@ func _apply_notifications_labels() -> void:
 		return
 	var title := _t("base.ui.notifications.title", "Notifications")
 	_notifications_title.text = title
-	_notifications_title.accessibility_name = title
-	_notifications_title.accessibility_description = _bounded(title)
-	_notifications_root.accessibility_name = title
-	_notifications_root.accessibility_description = _bounded(
+	_notifications_title.accessibility_name = _notification_bounded(title)
+	_notifications_title.accessibility_description = _notification_bounded(title)
+	_notifications_root.accessibility_name = _notification_bounded(title)
+	_notifications_root.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.panel", "Notification history list")
 	)
-	_notifications_panel.accessibility_name = title
-	_notifications_panel.accessibility_description = _bounded(
+	_notifications_panel.accessibility_name = _notification_bounded(title)
+	_notifications_panel.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.panel", "Notification history list")
 	)
 	_notifications_hint.text = _t(
-		"base.ui.notifications.hint", "Up/Down: browse · Esc: close"
+		"base.ui.notifications.hint", "Up/Down: browse · Enter: look · Esc: close"
 	)
-	_notifications_hint.accessibility_name = _t(
+	_notifications_hint.accessibility_name = _notification_bounded(_t(
 		"base.ui.notifications.a11y.hint", "Notification history controls"
+	))
+	_notifications_hint.accessibility_description = _notification_bounded(
+		_notifications_hint.text
 	)
-	_notifications_hint.accessibility_description = _bounded(_notifications_hint.text)
-	_notifications_status.accessibility_name = _t(
+	_notifications_status.accessibility_name = _notification_bounded(_t(
 		"base.ui.notifications.a11y.status", "Notification history status"
-	)
-	_notifications_status.accessibility_description = _bounded(
+	))
+	_notifications_status.accessibility_description = _notification_bounded(
 		_notifications_status.text
 	)
 	_notifications_clear.text = _t("base.ui.notifications.clear", "Clear all")
-	_notifications_clear.accessibility_name = _notifications_clear.text
-	_notifications_clear.accessibility_description = _bounded(
+	_notifications_clear.accessibility_name = _notification_bounded(
+		_notifications_clear.text
+	)
+	_notifications_clear.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.clear", "Clears every notification")
 	)
 	_notifications_close.text = _t("base.ui.notifications.close", "Close")
-	_notifications_close.accessibility_name = _notifications_close.text
-	_notifications_close.accessibility_description = _bounded(
+	_notifications_close.accessibility_name = _notification_bounded(
+		_notifications_close.text
+	)
+	_notifications_close.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
 
@@ -2385,6 +2516,13 @@ func _bounded(text: String) -> String:
 	return trimmed
 
 
+func _notification_bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > NOTIFICATION_A11Y_MAX:
+		return trimmed.substr(0, NOTIFICATION_A11Y_MAX).strip_edges()
+	return trimmed
+
+
 # --- audio settings --------------------------------------------------------
 
 ## Read the shared settings file and push it to the Master bus.
@@ -2392,6 +2530,9 @@ func _load_settings() -> void:
 	var loaded: Dictionary = MenuSettings.load_from(_settings_path)
 	_volume = clampi(int(loaded.get("volume", MenuSettings.DEFAULT_VOLUME)), MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
 	_muted = bool(loaded.get("muted", MenuSettings.DEFAULT_MUTED))
+	_sound_cues = MenuSettings.apply_sound_cues(
+		loaded.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
+	)
 	# The running world owns the live cadence; the file is the persistence
 	# target, not the source, so an unsaved preview is never overwritten here.
 	_autosave_seconds = MenuSettings.sanitize_autosave(MenuSettings.autosave_seconds)
@@ -2414,6 +2555,7 @@ func _sync_settings_ui() -> void:
 	_volume_slider.value = float(_volume)
 	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
 	_mute_toggle.button_pressed = _muted
+	_sound_cues_option.select(0 if _sound_cues else 1)
 	_edge_scroll_option.select(0 if _camera_edge_scroll else 1)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
@@ -2423,12 +2565,9 @@ func _sync_settings_ui() -> void:
 ## The single AudioServer touch point. The bus index is looked up by name so a
 ## stripped bus layout never crashes the overlay.
 func _apply_audio() -> void:
-	var bus := AudioServer.get_bus_index(MASTER_BUS)
-	if bus < 0:
-		return
-	var linear := clampf(float(_volume) / 100.0, MenuSettings.MIN_LINEAR, 1.0)
-	AudioServer.set_bus_volume_db(bus, linear_to_db(linear))
-	AudioServer.set_bus_mute(bus, _muted)
+	# MenuSettings.apply updates the live volume/mute mirror (so procedural
+	# sound cues gate immediately) and pushes the Master bus when available.
+	MenuSettings.apply(_volume, _muted)
 
 
 ## Write the current values at most once per discrete change. A failed write
@@ -2441,7 +2580,8 @@ func _persist_settings() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, null, null, null, null, null, null, null,
 		_autosave_seconds, null, null, null, null, null, null, null, null,
-		_camera_edge_scroll, _camera_zoom_to_cursor
+		_camera_edge_scroll, _camera_zoom_to_cursor, null, null,
+		MenuSettings.zone_auto_grow, _sound_cues
 	)
 	if error == OK:
 		_settings_saves += 1
@@ -2553,6 +2693,37 @@ func _cycle_zoom_cursor(step: int) -> void:
 	_on_zoom_cursor_selected(next)
 
 
+## Preview the per-profile sound-cue toggle and persist it immediately, like
+## the other audio rows. Off silences the node; On previews a short confirm.
+func _on_sound_cues_selected(index: int) -> void:
+	if _updating_settings_ui:
+		return
+	if index < 0 or index > 1:
+		return
+	_sound_cues = MenuSettings.apply_sound_cues(index == 0)
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+	if _sound_cues:
+		_play_ui_cue("ui_confirm")
+
+
+func _cycle_sound_cues(step: int) -> void:
+	var current := 0 if _sound_cues else 1
+	var next := wrapi(current + step, 0, 2)
+	if next == current:
+		return
+	_sound_cues_option.select(next)
+	_on_sound_cues_selected(next)
+
+
+## Play a UI cue through the pause overlay's single procedural sound node.
+## UI cues stay audible while the tree is paused; world cues stay suppressed.
+func _play_ui_cue(cue_id: String) -> void:
+	if _sound_cues_node != null:
+		_sound_cues_node.play_ui_cue(cue_id)
+
+
 # --- open/close ------------------------------------------------------------
 
 func is_open() -> bool:
@@ -2620,6 +2791,7 @@ func open() -> bool:
 func resume() -> bool:
 	if not _open:
 		return false
+	_play_ui_cue("ui_cancel")
 	_persist_settings()
 	_open = false
 	remove_from_group("camera_input_modal")
@@ -2682,7 +2854,10 @@ func _on_close_finished() -> void:
 func _set_focus(index: int) -> void:
 	if _focusables.is_empty():
 		return
-	_focus_index = wrapi(index, 0, _focusables.size())
+	var next_index := wrapi(index, 0, _focusables.size())
+	if next_index != _focus_index:
+		_play_ui_cue("ui_focus")
+	_focus_index = next_index
 	_focusables[_focus_index].grab_focus()
 
 
@@ -2691,6 +2866,8 @@ func _move_focus(step: int) -> void:
 
 
 func _on_focus_entered(index: int) -> void:
+	if index != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = index
 
 
@@ -2715,12 +2892,18 @@ func _activate() -> void:
 	var id := focused_id()
 	match id:
 		"mute":
+			_play_ui_cue("ui_confirm")
 			_mute_toggle.button_pressed = not _mute_toggle.button_pressed
 		"autosave":
+			_play_ui_cue("ui_confirm")
 			_cycle_autosave(1)
+		"sound_cues":
+			_cycle_sound_cues(1)
 		"edge_scroll":
+			_play_ui_cue("ui_confirm")
 			_cycle_edge_scroll(1)
 		"zoom_cursor":
+			_play_ui_cue("ui_confirm")
 			_cycle_zoom_cursor(1)
 		"volume":
 			pass
@@ -2729,6 +2912,8 @@ func _activate() -> void:
 
 
 func _on_button_pressed(id: String) -> void:
+	if _open:
+		_play_ui_cue("ui_confirm")
 	match id:
 		"resume":
 			resume()
@@ -3471,7 +3656,7 @@ func _clear_notifications() -> void:
 	_notifications_status.text = _t(
 		"base.ui.notifications.cleared", "Notifications cleared."
 	)
-	_notifications_status.accessibility_description = _bounded(
+	_notifications_status.accessibility_description = _notification_bounded(
 		_notifications_status.text
 	)
 	_refresh_notifications()
@@ -3499,8 +3684,10 @@ func _on_notification_focus_entered(control: Control) -> void:
 	_notifications_focus = maxi(0, _notifications_focusables.find(control))
 
 
-## Enter/A on a row activates its world anchor, when it has one; Clear all and
-## Close do what their labels say. A read-only row is a strict no-op.
+## Enter/Space/A on a row activates its world anchor, when it has one; Clear
+## all and Close do what their labels say. A row without an anchor, or a stale
+## row whose history changed under the panel, stays open with a localized
+## reason instead of guessing a target.
 func _activate_notifications() -> void:
 	if not _notifications_open or _notifications_focusables.is_empty():
 		return
@@ -3517,25 +3704,103 @@ func _activate_notifications() -> void:
 			activate_notification(index)
 
 
-## Activate one history row. Only a row carrying a world anchor acts: the
-## panel closes, the overlay resumes the game, and the injected world hook
-## eases the camera to the recorded point. Returns false without side effects
-## for a row with no anchor.
+## Activate one history row. Only a row carrying a validated world anchor
+## acts: the panel closes through the normal modal flow, the overlay resumes
+## through `resume()`, and the injected world hook eases the camera to the
+## recorded point. Returns false without closing for a row with no anchor, a
+## stale snapshot, or a callback that refuses the target; the panel stays open
+## and the tree stays consistently paused with a localized reason.
 func activate_notification(index: int) -> bool:
 	if not _notifications_open or _toast_center == null:
 		return false
 	var history: Array = _toast_center.entries()
-	if index < 0 or index >= history.size():
+	if index < 0 or index >= history.size() \
+			or index >= _notifications_rows.size() \
+			or index >= _notifications_row_entries.size():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
 		return false
 	var entry: Dictionary = history[index]
+	var snapshot: Dictionary = _notifications_row_entries[index]
+	if not _notification_snapshot_matches(snapshot, entry):
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
 	if not _toast_center.has_focus(entry):
+		_show_notification_refusal(
+			"base.ui.notifications.no_location",
+			"No camera location is recorded for this notification."
+		)
 		return false
 	var focus: Dictionary = _toast_center.focus_target(entry)
+	if focus.is_empty():
+		_show_notification_refusal(
+			"base.ui.notifications.no_location",
+			"No camera location is recorded for this notification."
+		)
+		return false
+	if not _notification_focus_callback.is_valid():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
 	close_notifications()
-	resume()
-	if _notification_focus_callback.is_valid():
-		_notification_focus_callback.call(focus)
-	return true
+	if not resume():
+		# Defensive recovery: if the overlay was not open, never leave a
+		# hidden paused tree behind. Re-open through the normal pause flow so
+		# the panel and pause state stay consistent.
+		if not _open:
+			open()
+		if not _notifications_open:
+			open_notifications()
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
+	var result = _notification_focus_callback.call(focus)
+	var accepted := true
+	var kind := typeof(result)
+	if kind == TYPE_BOOL:
+		accepted = bool(result)
+	elif kind == TYPE_DICTIONARY:
+		accepted = bool((result as Dictionary).get("ok", false))
+	if accepted:
+		return true
+	# The world refused the anchor (a stale or missing target). Reopen through
+	# the normal pause flow so the panel stays modal and the tree is paused
+	# consistently, then explain the refusal in the live status line.
+	if not _open:
+		open()
+	if not _notifications_open:
+		open_notifications()
+	_show_notification_refusal(
+		"base.ui.notifications.stale", "This location is no longer available."
+	)
+	return false
+
+
+## A row snapshot only matches the same message, simulated stamp, and
+## normalized anchor: a cleared, shifted, or replaced history is stale.
+func _notification_snapshot_matches(snapshot: Dictionary, entry: Dictionary) -> bool:
+	if str(snapshot.get("text", "")) != str(entry.get("text", "")):
+		return false
+	var expected_at := float(snapshot.get("at_seconds", -1.0))
+	var actual_at := float(entry.get("at_seconds", -2.0))
+	if not is_equal_approx(expected_at, actual_at):
+		return false
+	return ToastCenter.same_focus(
+		snapshot.get("focus", {}), entry.get("focus", {})
+	)
+
+
+func _show_notification_refusal(key: String, fallback: String) -> void:
+	if _notifications_status == null:
+		return
+	var text := _t(key, fallback)
+	_notifications_status.text = text
+	_notifications_status.accessibility_description = _notification_bounded(text)
 
 
 func _notification_focus_id() -> String:
@@ -3800,6 +4065,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(-1)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -3812,6 +4080,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(1)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -3912,6 +4183,9 @@ func handle_joy_button(button: int) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(-1)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -3924,6 +4198,9 @@ func handle_joy_button(button: int) -> bool:
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(1)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -4021,6 +4298,9 @@ func _input(event: InputEvent) -> void:
 		elif focused_id() == "autosave":
 			_cycle_autosave(-1)
 			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cues":
+			_cycle_sound_cues(-1)
+			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(-1)
 			get_viewport().set_input_as_handled()
@@ -4039,6 +4319,9 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "autosave":
 			_cycle_autosave(1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cues":
+			_cycle_sound_cues(1)
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(1)
@@ -4270,6 +4553,10 @@ func muted() -> bool:
 	return _muted
 
 
+func sound_cues_enabled() -> bool:
+	return _sound_cues
+
+
 func camera_edge_scroll() -> bool:
 	return _camera_edge_scroll
 
@@ -4399,7 +4686,8 @@ func notification_row_a11y(index: int) -> String:
 
 
 ## Whether a row carries a world anchor and can fly the camera. Read-only rows
-## answer false and hide no action.
+## answer false and show the localized disabled reason instead of a Look
+## action.
 func notification_row_actionable(index: int) -> bool:
 	if _toast_center == null:
 		return false
@@ -4407,6 +4695,23 @@ func notification_row_actionable(index: int) -> bool:
 	if index < 0 or index >= history.size():
 		return false
 	return _toast_center.has_focus(history[index])
+
+
+## Localized reason a row is non-actionable, or an empty string when it is an
+## anchored action. Rows without an anchor stay visible/listable with this
+## reason; no coordinate is ever invented.
+func notification_row_reason(index: int) -> String:
+	if _toast_center == null:
+		return ""
+	var history: Array = _toast_center.entries()
+	if index < 0 or index >= history.size():
+		return ""
+	if _toast_center.has_focus(history[index]):
+		return ""
+	return _t(
+		"base.ui.notifications.no_location",
+		"No camera location is recorded for this notification."
+	)
 
 
 ## Stable focus ids for the panel: `notification_<row>`,
@@ -4439,11 +4744,14 @@ func notification_empty_visible() -> bool:
 ## smoke can pin labels without reading private controls.
 func notifications_snapshot() -> Dictionary:
 	var rows: Array = []
-	for row in _notifications_rows:
+	for index in _notifications_rows.size():
+		var row := _notifications_rows[index]
 		rows.append({
 			"name": row.accessibility_name,
 			"description": row.accessibility_description,
 			"focus_mode": row.focus_mode == Control.FOCUS_ALL,
+			"actionable": notification_row_actionable(index),
+			"reason": notification_row_reason(index),
 		})
 	return {
 		"open": _notifications_open,
@@ -4480,16 +4788,19 @@ func accessibility_snapshot() -> Dictionary:
 			"volume": _a11y_entry(_volume_slider),
 			"autosave": _a11y_entry(_autosave_option),
 			"mute": _a11y_entry(_mute_toggle),
+			"sound_cues": _a11y_entry(_sound_cues_option),
 			"edge_scroll": _a11y_entry(_edge_scroll_option),
 			"zoom_cursor": _a11y_entry(_zoom_cursor_option),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
 			"autosave_label": _a11y_entry(_autosave_label),
+			"sound_cues_label": _a11y_entry(_sound_cues_label),
 			"edge_scroll_label": _a11y_entry(_edge_scroll_label),
 			"zoom_cursor_label": _a11y_entry(_zoom_cursor_label),
 			"value": _volume,
 			"autosave_seconds": _autosave_seconds,
 			"muted": _muted,
+			"sound_cues_on": _sound_cues,
 			"camera_edge_scroll": _camera_edge_scroll,
 			"camera_zoom_to_cursor": _camera_zoom_to_cursor,
 			"focus_order": focus_order(),

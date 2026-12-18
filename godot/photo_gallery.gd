@@ -18,6 +18,7 @@ extends RefCounted
 ## - The overlay lives on its own CanvasLayer above photo mode (88) and below
 ##   the pause overlay (90), and it is hidden unless opened.
 
+const UiDirection = preload("res://ui_direction.gd")
 const MAX_ENTRIES := 24
 const GRID_COLUMNS := 6
 ## Above photo mode (88), below the pause overlay (90).
@@ -65,6 +66,13 @@ func setup(host: Node, i18n, directory: String = "user://screenshots") -> void:
 	_i18n = i18n
 	_directory = directory if directory.begins_with("user://") else "user://screenshots"
 	_build_ui()
+	apply_direction(str(_i18n.direction()) if _i18n != null and _i18n.has_method("direction") else "ltr")
+
+
+## Mirror/unmirror the gallery modal root (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
 
 
 func is_open() -> bool:

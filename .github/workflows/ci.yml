@@ -93,6 +93,8 @@ jobs:
           grep -q '^RESTORE_DRILL_SMOKE status=ok$' "$RUNNER_TEMP/restore-drill.txt"
       - name: World stats command
         run: bash scripts/smoke_server_stats.sh
+      - name: Server move smoke
+        run: bash scripts/smoke_server_move.sh
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
       - name: Tool self-tests
@@ -331,6 +333,7 @@ jobs:
             smoke_bulldoze \
             smoke_toast_prefs \
             smoke_toast_focus \
+            smoke_notification_actions \
             smoke_save_thumb \
             smoke_save_search \
             smoke_photo_mode \
@@ -357,6 +360,7 @@ jobs:
             smoke_rtl_layout \
             smoke_keybinds \
             smoke_action_rebind \
+            smoke_gamepad_rebind \
             smoke_color_mode \
             smoke_contrast_audit \
             smoke_autosave \
@@ -364,11 +368,13 @@ jobs:
             smoke_reduced_motion \
             smoke_privacy_consent \
             smoke_profile_settings \
+            smoke_profile_picker \
             smoke_reduced_motion_ui \
             smoke_mod_selection \
             smoke_menu_settings \
             smoke_keybind_conflicts \
             smoke_pack_fonts \
+            smoke_pack_numbers \
             smoke_mod_requires \
             smoke_bug_bundle \
             smoke_env_settings; do
@@ -406,79 +412,6 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_layout.sh 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-      - name: Run standalone UI contract smokes
-        shell: bash
-        run: |
-          set -o pipefail
-          for smoke in \
-            smoke_chat_panel \
-            smoke_settlement_editor \
-            smoke_time_vote_ui \
-            smoke_district_panel \
-            smoke_content_mismatch \
-            smoke_policy_editor \
-            smoke_tax_sliders \
-            smoke_district_policy_ui \
-            smoke_blueprint_browser \
-            smoke_world_library \
-            smoke_road_drag \
-            smoke_time_controls \
-            smoke_time_rebind \
-            smoke_first_hour \
-            smoke_first_hour_service \
-            smoke_building_detail \
-            smoke_building_ops \
-            smoke_construction_visuals \
-            smoke_condition_visuals \
-            smoke_minimap \
-            smoke_minimap_layers \
-            smoke_construction_a11y \
-            smoke_milestones \
-            smoke_utility_lines \
-            smoke_citizen_detail \
-            smoke_repair_tool \
-            smoke_repair_all \
-            smoke_condition_effects \
-            smoke_stalled_sites \
-            smoke_building_move \
-            smoke_one_way_roads \
-            smoke_weather_sim \
-            smoke_waste \
-            smoke_fire_service \
-            smoke_health \
-            smoke_police \
-            smoke_data_table \
-            smoke_night_lights \
-            smoke_tourism \
-            smoke_upgrade \
-            smoke_terraform \
-            smoke_events_panel \
-            smoke_pedestrian_ui \
-            smoke_road_tier \
-            smoke_upgrade_visuals \
-            smoke_achievements \
-            smoke_event_markers \
-            smoke_bus_markers \
-            smoke_build_catalog \
-            smoke_research_ui \
-            smoke_zone_growth \
-            smoke_zone_grow \
-            smoke_advisor_actions \
-            smoke_land_value_overlay \
-            smoke_radius_preview \
-            smoke_road_access \
-            smoke_debt_panel \
-            smoke_season_panel \
-            smoke_happiness_breakdown \
-            smoke_placement_stats \
-            smoke_service_staffing; do
-            echo "== $smoke =="
-            if [ "$smoke" = "smoke_settlement_editor" ]; then
-              bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-            else
-              bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-            fi
-          done
       - name: Run multiplayer client smokes
         shell: bash
         # Bounded by the scripts' own readiness polls; the step timeout only
@@ -527,6 +460,62 @@ jobs:
   # server or TLS handshake cannot eat the base Godot job's budget or hide its
   # result. Each script starts (and stops) its own loopback server; the
   # extension build, Godot install, and runtime libraries match godot-smoke.
+  standalone-ui-smokes:
+    name: Godot standalone UI smokes (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
+            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
+            unzip
+      - name: Install Godot 4.7.2
+        run: |
+          GODOT_VERSION="4.7.2"
+          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          mkdir -p "$RUNNER_TEMP/godot"
+          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
+          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
+          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Verify Godot
+        run: '"$GODOT" --version'
+      - name: Build GDExtension library
+        run: |
+          cargo build -p godot_ext
+          bash ./scripts/build_godot_ext.sh
+      - name: Import Godot project
+        run: |
+          if ! "$GODOT" --headless --path godot --import; then
+            "$GODOT" --headless --path godot --import
+          fi
+      - name: Run standalone UI contract smoke shard
+        shell: bash
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          bash ./scripts/run_standalone_ui_smokes.sh "${{ matrix.shard }}" 8 2>&1 \
+            | tee -a "$RUNNER_TEMP/standalone-smoke-${{ matrix.shard }}.log"
+      - name: Upload standalone UI smoke log (${{ matrix.shard }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-ui-smoke-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/standalone-smoke-${{ matrix.shard }}.log
+          if-no-files-found: warn
+
   godot-network-smokes:
     name: Godot network smokes
     runs-on: ubuntu-latest

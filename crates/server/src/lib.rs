@@ -14,6 +14,7 @@ pub mod journal;
 pub mod journal_cli;
 pub mod listen;
 pub mod load_smoke;
+pub mod move_smoke;
 pub mod placement;
 #[cfg(test)]
 mod player_faults;

@@ -22,6 +22,7 @@ extends Node3D
 ## box mesh and unshaded flat materials: no assets, no textures, no animation.
 ## Nothing here writes the path store, treasury, save, or a checksum.
 
+const UiDirection = preload("res://ui_direction.gd")
 const FOOTPATH_COLOR := Color(0.88, 0.82, 0.66, 0.55)
 const SHORTCUT_COLOR := Color(1.0, 0.68, 0.15, 0.72)
 const SHORTCUT_HIGHLIGHT_COLOR := Color(1.0, 0.88, 0.30, 0.96)
@@ -152,6 +153,14 @@ func _make_label(parent: Node, node_name: String, size: int, color: Color) -> La
 func configure(translator) -> void:
 	_i18n = translator
 	_apply_labels()
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom-left legend panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _legend_panel != null and is_instance_valid(_legend_panel):
+		UiDirection.apply_standalone(_legend_panel, direction)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

@@ -1,7 +1,7 @@
 extends Control
 
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
-## and four data layers: Base, Services, Traffic, and Zones.
+## and five data layers: Base, Services, Traffic, Zones, and Districts.
 ##
 ## A small top-down view of the city. Base shows road segments, placement
 ## footprints coloured by kind, and the Mayor camera's target plus a view cone.
@@ -9,9 +9,12 @@ extends Control
 ## from `services_state()` / `utilities_state()` / `world_placements()`. Traffic
 ## colours road edges by the live `traffic_congestion` load/capacity metric with
 ## a peak hint. Zones paints `zone_state()` cells (residential, commercial,
-## industrial, park). Every mode is a pure projection of bridge dictionaries, so
-## no new bridge method exists and nothing mutates the world, simulation, save,
-## or a checksum.
+## industrial, park). Districts draws named district policy circles with
+## colour-coded fills and distinguishable outlines plus tinted settlement
+## boundary rings from the read-only `district_policies_state()` and
+## `settlements()` reads. Every mode is a pure projection of bridge
+## dictionaries, so no new bridge method exists and nothing mutates the world,
+## simulation, save, or a checksum.
 ##
 ## Layer cycling is local to the panel: the focusable on-panel **Layer** button,
 ## `L` while the panel has focus, or pad `X` while it has focus. Nothing here is
@@ -50,6 +53,9 @@ const MAX_PLACEMENTS := 4096
 const MAX_SERVICE_SITES := 256
 const MAX_TRAFFIC_EDGES := 512
 const MAX_ZONE_CELLS := 4096
+const MAX_DISTRICT_POLICIES := 64
+const MAX_SETTLEMENTS := 64
+const DISTRICT_SEGMENTS := 28
 ## A11y copy stays inside the shared 120-character pseudo-locale bound.
 const A11Y_MAX := 120
 ## `Control.accessibility_live` polite value (Godot 4.7 exposes the property but
@@ -61,8 +67,9 @@ const LAYER_BASE := "base"
 const LAYER_SERVICES := "services"
 const LAYER_TRAFFIC := "traffic"
 const LAYER_ZONES := "zones"
+const LAYER_DISTRICTS := "districts"
 const LAYER_ORDER: Array[String] = [
-	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES,
+	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES, LAYER_DISTRICTS,
 ]
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
@@ -120,6 +127,28 @@ const ZONE_COLORS := {
 const ZONE_ORDER: Array[String] = [
 	"residential", "commercial", "industrial", "park",
 ]
+## Policy circles cycle through distinct fill/outline pairs; settlements use
+## their own palette so both boundary families read apart at a glance.
+const DISTRICT_FILLS: Array[Color] = [
+	Color(0.38, 0.62, 1.0, 0.30),
+	Color(1.0, 0.64, 0.30, 0.30),
+	Color(0.72, 0.52, 1.0, 0.30),
+	Color(0.96, 0.46, 0.66, 0.30),
+	Color(0.32, 0.86, 0.78, 0.30),
+	Color(0.92, 0.86, 0.36, 0.30),
+]
+const DISTRICT_OUTLINES: Array[Color] = [
+	Color(0.64, 0.82, 1.0, 0.96),
+	Color(1.0, 0.80, 0.56, 0.96),
+	Color(0.84, 0.72, 1.0, 0.96),
+	Color(1.0, 0.70, 0.82, 0.96),
+	Color(0.62, 1.0, 0.92, 0.96),
+	Color(1.0, 0.96, 0.62, 0.96),
+]
+const SETTLEMENT_FILL := Color(0.80, 0.90, 0.82, 0.14)
+const SETTLEMENT_OUTLINE := Color(0.80, 0.94, 0.86, 0.95)
+const DISTRICT_OUTLINE_WIDTH := 2.0
+const SETTLEMENT_OUTLINE_WIDTH := 1.25
 ## Blue -> teal -> yellow (monotonic lightness), with a distinct overload tone.
 const TRAFFIC_STOPS: Array[Color] = [
 	Color(0.24, 0.45, 0.88),
@@ -142,6 +171,7 @@ var _services_source := Callable()
 var _utilities_source := Callable()
 var _traffic_source := Callable()
 var _zones_source := Callable()
+var _districts_source := Callable()
 var _title: Label
 var _layer_button: Button
 var _live_label: Label
@@ -165,6 +195,8 @@ var _service_sites: Array = []
 var _service_homes: Array = []
 var _traffic_edges: Array = []
 var _zone_cells: Array = []
+var _district_policies: Array = []
+var _settlement_regions: Array = []
 # Session-only view state: `_zoom` scales the fitted square, `_pan` offsets its
 # centre in metres. Neither is saved anywhere; `_apply_view()` clamps `_pan`.
 var _zoom := 1.0
@@ -305,7 +337,8 @@ func configure(
 	services_source: Callable = Callable(),
 	utilities_source: Callable = Callable(),
 	traffic_source: Callable = Callable(),
-	zones_source: Callable = Callable()
+	zones_source: Callable = Callable(),
+	districts_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
@@ -316,12 +349,13 @@ func configure(
 	_utilities_source = utilities_source
 	_traffic_source = traffic_source
 	_zones_source = zones_source
+	_districts_source = districts_source
 	_ensure_ui()
 	_apply_text()
 	queue_redraw()
 
 
-## Active minimap layer (`base`, `services`, `traffic`, or `zones`).
+## Active minimap layer (`base`, `services`, `traffic`, `zones`, or `districts`).
 func layer() -> String:
 	return _layer
 
@@ -365,7 +399,7 @@ func set_layer(layer_name: String) -> bool:
 	return true
 
 
-## Cycle Base -> Services -> Traffic -> Zones -> Base while the panel is open.
+## Cycle Base -> Services -> Traffic -> Zones -> Districts -> Base while open.
 ## Returns the new layer id, or "" while closed (the selection is retained).
 func cycle_layer() -> String:
 	if not _open:
@@ -789,6 +823,8 @@ func _refresh_layer(base_truncated: int) -> void:
 	_service_homes = []
 	_traffic_edges = []
 	_zone_cells = []
+	_district_policies = []
+	_settlement_regions = []
 	match _layer:
 		LAYER_SERVICES:
 			_refresh_services_layer()
@@ -796,6 +832,8 @@ func _refresh_layer(base_truncated: int) -> void:
 			_refresh_traffic_layer()
 		LAYER_ZONES:
 			_refresh_zones_layer()
+		LAYER_DISTRICTS:
+			_refresh_districts_layer()
 		_:
 			_refresh_base_layer_state(base_truncated)
 
@@ -1115,6 +1153,135 @@ func _refresh_zones_layer() -> void:
 	}
 
 
+func _refresh_districts_layer() -> void:
+	_district_policies = []
+	_settlement_regions = []
+	if not _districts_source.is_valid():
+		_districts_unavailable("base.ui.minimap.reason.district_data")
+		return
+	var raw = _districts_source.call()
+	var payload: Dictionary = raw if typeof(raw) == TYPE_DICTIONARY else {}
+	if not bool(payload.get("ok", false)):
+		_districts_unavailable("base.ui.minimap.reason.district_data")
+		return
+	var raw_policies = payload.get("policies", [])
+	var raw_settlements = payload.get("settlements", [])
+	var policy_rows: Array = raw_policies if raw_policies is Array else []
+	var settlement_rows: Array = raw_settlements if raw_settlements is Array else []
+	var districts_total := maxi(
+		int(payload.get("districts_count", policy_rows.size())), policy_rows.size()
+	)
+	var settlements_total := maxi(
+		int(payload.get("settlements_count", settlement_rows.size())), settlement_rows.size()
+	)
+	districts_total = maxi(0, districts_total)
+	settlements_total = maxi(0, settlements_total)
+	for i in mini(policy_rows.size(), MAX_DISTRICT_POLICIES):
+		var record = policy_rows[i]
+		if typeof(record) != TYPE_DICTIONARY:
+			continue
+		var point := _parse_xz(record.get("center", null))
+		if not is_finite(point.x) or not is_finite(point.y):
+			continue
+		var raw_radius = record.get("radius_m", 0)
+		if typeof(raw_radius) != TYPE_INT and typeof(raw_radius) != TYPE_FLOAT:
+			continue
+		var radius := float(raw_radius)
+		if not is_finite(radius) or radius <= 0.0:
+			continue
+		_district_policies.append({
+			"id": int(record.get("id", 0)),
+			"name": str(record.get("name", "")),
+			"center": point,
+			"radius": radius,
+			"color": Color(0.0, 0.0, 0.0, 0.0),
+			"outline": Color(0.0, 0.0, 0.0, 0.0),
+		})
+	for i in mini(settlement_rows.size(), MAX_SETTLEMENTS):
+		var settlement_record = settlement_rows[i]
+		if typeof(settlement_record) != TYPE_DICTIONARY:
+			continue
+		var settlement_point := _parse_xz(settlement_record.get("center", null))
+		if not is_finite(settlement_point.x) or not is_finite(settlement_point.y):
+			continue
+		var settlement_radius_raw = settlement_record.get("radius_m", 0)
+		if typeof(settlement_radius_raw) != TYPE_INT \
+				and typeof(settlement_radius_raw) != TYPE_FLOAT:
+			continue
+		var settlement_radius := float(settlement_radius_raw)
+		if not is_finite(settlement_radius) or settlement_radius <= 0.0:
+			continue
+		_settlement_regions.append({
+			"id": int(settlement_record.get("id", 0)),
+			"name": str(settlement_record.get("name", "")),
+			"center": settlement_point,
+			"radius": settlement_radius,
+			"color": SETTLEMENT_FILL,
+			"outline": SETTLEMENT_OUTLINE,
+		})
+	_district_policies.sort_custom(_region_before)
+	_settlement_regions.sort_custom(_region_before)
+	for i in _district_policies.size():
+		var policy: Dictionary = _district_policies[i]
+		policy["color"] = DISTRICT_FILLS[i % DISTRICT_FILLS.size()]
+		policy["outline"] = DISTRICT_OUTLINES[i % DISTRICT_OUTLINES.size()]
+	if _district_policies.is_empty() and _settlement_regions.is_empty():
+		_unavailable_layer_state(LAYER_DISTRICTS, "base.ui.minimap.reason.no_districts")
+		_layer_state["districts"] = 0
+		_layer_state["districts_drawn"] = 0
+		_layer_state["settlements"] = 0
+		_layer_state["settlements_drawn"] = 0
+		_layer_state["segments"] = 0
+		return
+	var truncated := maxi(0, districts_total - _district_policies.size()) 		+ maxi(0, settlements_total - _settlement_regions.size())
+	var segments := (_district_policies.size() + _settlement_regions.size()) * DISTRICT_SEGMENTS
+	var legend := _tr("base.ui.minimap.layer_districts", {
+		"districts": _format_int(districts_total),
+		"settlements": _format_int(settlements_total),
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_DISTRICTS,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"districts": districts_total,
+		"districts_drawn": _district_policies.size(),
+		"settlements": settlements_total,
+		"settlements_drawn": _settlement_regions.size(),
+		"segments": segments,
+		"legend": legend,
+	}
+
+
+func _districts_unavailable(reason_key: String) -> void:
+	_unavailable_layer_state(LAYER_DISTRICTS, reason_key)
+	_layer_state["districts"] = 0
+	_layer_state["districts_drawn"] = 0
+	_layer_state["settlements"] = 0
+	_layer_state["settlements_drawn"] = 0
+	_layer_state["segments"] = 0
+
+
+func _parse_xz(value) -> Vector2:
+	if value is PackedFloat32Array or value is PackedInt32Array 			or value is PackedFloat64Array or value is Array:
+		if value.size() < 2:
+			return Vector2(INF, INF)
+		var x := float(value[0])
+		var z := float(value[1])
+		if is_finite(x) and is_finite(z):
+			return Vector2(x, z)
+	return Vector2(INF, INF)
+
+
+func _region_before(a: Dictionary, b: Dictionary) -> bool:
+	if int(a.get("id", 0)) != int(b.get("id", 0)):
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	return str(a.get("name", "")) < str(b.get("name", ""))
+
+
 ## Recompute `_view` from the fitted rect, the zoom, and a clamped pan. The
 ## visible square never leaves the fitted city rect: at 1x and below there is
 ## no room to pan, so the view stays centred.
@@ -1215,6 +1382,11 @@ func _format_layer_legend() -> String:
 				"com": _format_int(int(counts.get("commercial", 0))),
 				"ind": _format_int(int(counts.get("industrial", 0))),
 				"park": _format_int(int(counts.get("park", 0))),
+			})
+		LAYER_DISTRICTS:
+			text = _tr("base.ui.minimap.layer_districts", {
+				"districts": _format_int(int(_layer_state.get("districts", 0))),
+				"settlements": _format_int(int(_layer_state.get("settlements", 0))),
 			})
 	if truncated > 0:
 		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
@@ -1320,6 +1492,8 @@ func _draw() -> void:
 			_draw_traffic(map, scale)
 		LAYER_ZONES:
 			_draw_zones(map, scale)
+		LAYER_DISTRICTS:
+			_draw_districts(map, scale)
 		_:
 			_draw_base(map, scale)
 
@@ -1416,6 +1590,33 @@ func _draw_zones(map: Rect2, scale: float) -> void:
 			continue
 		draw_rect(visible, cell["color"], true)
 	_draw_roads_context(map, scale, Color(0.78, 0.78, 0.72, 0.85))
+
+
+func _draw_districts(map: Rect2, scale: float) -> void:
+	_draw_roads_context(map, scale, Color(0.55, 0.60, 0.66, 0.38))
+	for settlement in _settlement_regions:
+		_draw_district_region(
+			settlement, map, scale, SETTLEMENT_OUTLINE_WIDTH
+		)
+	for policy in _district_policies:
+		_draw_district_region(policy, map, scale, DISTRICT_OUTLINE_WIDTH)
+
+
+func _draw_district_region(
+	region: Dictionary, map: Rect2, scale: float, outline_width: float
+) -> void:
+	var center := _to_panel(region["center"])
+	var radius_px := maxf(2.0, float(region["radius"]) * scale)
+	var clipped := _clip_polygon(
+		_circle_points(center, radius_px, DISTRICT_SEGMENTS), map
+	)
+	if clipped.size() < 3:
+		return
+	draw_colored_polygon(clipped, region["color"])
+	var loop := clipped.duplicate()
+	loop.append(clipped[0])
+	if loop.size() >= 2:
+		draw_polyline(loop, region["outline"], outline_width, true)
 
 
 func _traffic_color(ratio: float) -> Color:

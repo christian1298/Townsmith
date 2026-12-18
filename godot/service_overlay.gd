@@ -26,6 +26,7 @@ extends Node3D
 ## needs no branch.
 
 ## Coverage networks in draw order. Utilities first, then civic services.
+const UiDirection = preload("res://ui_direction.gd")
 const NETWORK_ORDER: Array[String] = [
 	"water", "power", "school", "clinic", "fire", "police",
 ]
@@ -186,6 +187,14 @@ func _make_label(parent: Node, node_name: String, size: int, color: Color) -> La
 func configure(translator) -> void:
 	_i18n = translator
 	_apply_labels()
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom-left legend panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _legend_panel != null and is_instance_valid(_legend_panel):
+		UiDirection.apply_standalone(_legend_panel, direction)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

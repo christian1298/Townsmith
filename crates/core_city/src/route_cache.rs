@@ -329,6 +329,52 @@ mod tests {
     }
 
     #[test]
+    fn direction_reversal_invalidates_after_the_caller_clears() {
+        let mut forward_road = road(1, [0, 0], [20, 0]);
+        forward_road.one_way = true;
+        let forward = RoadGraph::build(std::slice::from_ref(&forward_road)).expect("forward");
+        let mut reverse_road = forward_road.clone();
+        reverse_road.start = forward_road.end;
+        reverse_road.end = forward_road.start;
+        let reverse = RoadGraph::build(std::slice::from_ref(&reverse_road)).expect("reverse");
+        assert_ne!(forward.checksum(), reverse.checksum());
+
+        let home = [0.0, 0.0];
+        let work = [20.0, 0.0];
+        let mut cache = RouteCache::new(4);
+        let first = cache
+            .get_or_build(&forward, home, work)
+            .expect("forward route");
+        let first_checksum = first.checksum();
+        let first_points = first.points().to_vec();
+        assert!(cache.get_or_build(&forward, home, work).is_some());
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.misses(), 1);
+        assert!(cache.get_or_build(&forward, work, home).is_none());
+
+        // RouteCache has no graph version; the caller resets it on a road
+        // edit. The stale forward entry must not satisfy the reversed graph.
+        assert!(cache.get(home, work).is_some());
+        cache.clear();
+        assert!(cache.is_empty());
+        assert!(cache.get_or_build(&reverse, home, work).is_none());
+        let reverse_route = cache
+            .get_or_build(&reverse, work, home)
+            .expect("reverse route");
+        assert_eq!(reverse_route.points(), &[work, home]);
+        assert!((reverse_route.length_m() - 20.0).abs() < 0.001);
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.misses(), 4);
+
+        cache.clear();
+        let restored = cache
+            .get_or_build(&forward, home, work)
+            .expect("forward route restored");
+        assert_eq!(restored.points(), first_points.as_slice());
+        assert_eq!(restored.checksum(), first_checksum);
+    }
+
+    #[test]
     fn a_full_cache_evicts_the_least_recently_used_route() {
         let graph = l_graph();
         let first = ([0.0, 0.0], [10.0, 0.0]);

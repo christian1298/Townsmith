@@ -189,6 +189,8 @@ const GAMEPAD_ACTIONS := [
 	"ui_right",
 	"ui_accept",
 	"ui_cancel",
+	"pad_delete",
+	"pad_snap",
 ]
 const STICK_DEADZONE := 0.5
 ## Linear focus ring in visual order. `palette` owns material selection; the
@@ -815,6 +817,12 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_new_dialog(action)
 	else:
 		match action:
+			"pad_delete":
+				_remove_under_crosshair()
+				handled = true
+			"pad_snap":
+				_toggle_snap()
+				handled = true
 			"ui_up":
 				handled = _gamepad_step(-1)
 			"ui_down":
@@ -978,7 +986,21 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 		var button := event as InputEventJoypadButton
 		if not button.pressed:
 			return ""
+		# Rebindable editor buttons resolve live from `[pad_actions]`:
+		# build/accept, delete under the crosshair, and snap share the same map
+		# as the world; old defaults stop matching as soon as one is rebound.
+		var pad_action := InputBindings.pad_action_for_button(button.button_index, "editor")
+		if not pad_action.is_empty():
+			match pad_action:
+				"build":
+					return "ui_accept"
+				"delete":
+					return "pad_delete"
+				"snap":
+					return "pad_snap"
 		for action in GAMEPAD_ACTIONS:
+			if not InputMap.has_action(str(action)):
+				continue
 			if InputMap.event_is_action(button, action):
 				return action
 		match button.button_index:

@@ -11,6 +11,7 @@ extends RefCounted
 ##       "direction": "ltr",
 ##       "font": "res://fonts/PackSans-Regular.ttf",
 ##       "fallbacks": ["res://fonts/PackSans-Symbols.ttf"],
+##       "number_format": {"group": ",", "decimal": ".", "group_size": 3},
 ##       "keys": {
 ##         "base.ui.menu.title": "Villeforge"
 ##       }
@@ -29,6 +30,18 @@ extends RefCounted
 ## kept when possible, and the pack is reported with `font_valid: false` plus
 ## `font_errors: ["<field>:<reason>"]`; the pack's strings still load. A pack
 ## without a font keeps `font_valid: true` and an empty declaration.
+##
+## Number formats (docs/16 §11f): a pack may declare `number_format` with
+## `group`, `decimal`, and `group_size` (1..4; omitted fields keep `,`, `.`,
+## `3`). Separators are one printable, non-digit, non-sign character or one of
+## the documented tokens (`none`/`space`/`nbsp`/`narrow_nbsp`/`apostrophe`/
+## `comma`/`dot`); `decimal` cannot be `none`, and the two resolved separators
+## must differ. Any invalid field rejects the whole `number_format` object
+## with a warning and leaves the pack's strings loaded: the pack reports
+## `number_format_valid: false`, `number_format_errors: ["<field>:<reason>"]`,
+## and an empty `number_format`, so formatting falls back to the locale
+## default with no partial application. A pack without `number_format` keeps
+## `number_format_valid: true`.
 ##
 ## Rules:
 ## - `code` matches `^[a-z]{2,3}(_[A-Z]{2})?$` and is not `en` or `de`;
@@ -67,6 +80,27 @@ const DEFAULT_DIRECTION := "ltr"
 const FONT_ROLES := ["body", "display"]
 const MAX_FONT_PATH_LENGTH := 256
 const MAX_FALLBACKS := 4
+const NUMBER_FORMAT_FIELDS := ["group", "decimal", "group_size"]
+const MIN_GROUP_SIZE := 1
+const MAX_GROUP_SIZE := 4
+const DEFAULT_GROUP := ","
+const DEFAULT_DECIMAL := "."
+const DEFAULT_GROUP_SIZE := 3
+## Built-in defaults; a pack `number_format` overrides them for its locale.
+const DEFAULT_NUMBER_FORMATS := {
+	"en": {"group": ",", "decimal": ".", "group_size": 3},
+	"de": {"group": ".", "decimal": ",", "group_size": 3},
+}
+## Closed separator token vocabulary. `none` is only valid for `group`.
+const NUMBER_SEPARATOR_TOKENS := {
+	"none": "",
+	"space": " ",
+	"nbsp": "\u00a0",
+	"narrow_nbsp": "\u202f",
+	"apostrophe": "'",
+	"comma": ",",
+	"dot": ".",
+}
 
 ## Test-only override used by `--language-pack-smoke`. Empty means
 ## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
@@ -84,9 +118,10 @@ static func pack_dir() -> String:
 
 ## Read every `*.json` in `dir` (default: `pack_dir()`). Returns
 ## `{packs: [{code, name, direction, font, fallbacks, font_valid,
-## font_errors, keys}], skipped: [{file, reason}]}`; both arrays are sorted. A
-## missing directory is an empty result, not an error: a fresh installation
-## simply has no packs.
+## font_errors, number_format, number_format_valid, number_format_errors,
+## keys}], skipped: [{file, reason}]}`; both arrays are sorted. A missing
+## directory is an empty result, not an error: a fresh installation simply
+## has no packs.
 static func load_all(dir: String = "") -> Dictionary:
 	var trimmed := dir.strip_edges()
 	var root := trimmed if not trimmed.is_empty() else pack_dir()
@@ -156,6 +191,45 @@ static func direction(locale: String, packs: Array = []) -> String:
 	return DEFAULT_DIRECTION
 
 
+## Resolve the number format for a locale code.
+##
+## `packs` is the loaded pack array from `load_all()` (or `WorldI18n`'s
+## discovered packs). A matching pack (exact code first, then language) with
+## a valid `number_format` wins; an invalid declaration is ignored as a whole
+## and the locale default applies. Built-in `de` keeps `.`/`,`, everything
+## else keeps `,`/`.`, so EN/DE output is unchanged.
+static func number_format(locale: String, packs: Array = []) -> Dictionary:
+	var code := _normalize_locale(locale)
+	var language := code.get_slice("_", 0)
+	var exact: Dictionary = {}
+	var language_match: Dictionary = {}
+	for pack in packs:
+		if typeof(pack) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = pack
+		var pack_code := _normalize_locale(str(entry.get("code", "")))
+		if pack_code == code and exact.is_empty():
+			exact = entry
+		elif pack_code == language and language_match.is_empty():
+			language_match = entry
+	var chosen: Dictionary = exact if not exact.is_empty() else language_match
+	if not chosen.is_empty() and bool(chosen.get("number_format_valid", true)):
+		var raw_spec = chosen.get("number_format", {})
+		if typeof(raw_spec) == TYPE_DICTIONARY and not (raw_spec as Dictionary).is_empty():
+			var spec: Dictionary = raw_spec
+			return {
+				"group": str(spec.get("group", DEFAULT_GROUP)),
+				"decimal": str(spec.get("decimal", DEFAULT_DECIMAL)),
+				"group_size": clampi(
+					int(spec.get("group_size", DEFAULT_GROUP_SIZE)),
+					MIN_GROUP_SIZE,
+					MAX_GROUP_SIZE,
+				),
+			}
+	var fallback_key := "de" if language == "de" else "en"
+	return (DEFAULT_NUMBER_FORMATS[fallback_key] as Dictionary).duplicate()
+
+
 static func _normalize_locale(locale: String) -> String:
 	return locale.strip_edges().to_lower().replace("-", "_")
 
@@ -223,6 +297,7 @@ static func _read_pack(path: String) -> Dictionary:
 	# still load, the unusable entries are dropped, and `font_valid` reports the
 	# problem so diagnostics and the smoke can see it.
 	var font_spec := _read_fonts(data, code)
+	var number_spec := _read_number_format(data, code)
 
 	var raw_keys = data.get("keys", null)
 	if typeof(raw_keys) != TYPE_DICTIONARY:
@@ -254,6 +329,9 @@ static func _read_pack(path: String) -> Dictionary:
 			"fallbacks": font_spec["fallbacks"],
 			"font_valid": font_spec["font_valid"],
 			"font_errors": font_spec["font_errors"],
+			"number_format": number_spec["number_format"],
+			"number_format_valid": number_spec["number_format_valid"],
+			"number_format_errors": number_spec["number_format_errors"],
 			"keys": keys,
 		}
 	}
@@ -323,6 +401,110 @@ static func _read_fonts(data: Dictionary, code: String) -> Dictionary:
 		"font_valid": errors.is_empty(),
 		"font_errors": errors,
 	}
+
+
+## Validate the optional `number_format` object. Returns `{number_format,
+## number_format_valid, number_format_errors}`. A malformed declaration is
+## ignored wholesale (empty dictionary) so no partial format is applied.
+static func _read_number_format(data: Dictionary, code: String) -> Dictionary:
+	var format := {}
+	var errors := PackedStringArray()
+	if not data.has("number_format"):
+		return {
+			"number_format": format,
+			"number_format_valid": true,
+			"number_format_errors": errors,
+		}
+	var raw_format = data["number_format"]
+	if typeof(raw_format) != TYPE_DICTIONARY:
+		errors.append("number_format:invalid_type")
+	else:
+		var source: Dictionary = raw_format
+		var keys := source.keys()
+		keys.sort()
+		for raw_key in keys:
+			var key := str(raw_key)
+			if not NUMBER_FORMAT_FIELDS.has(key):
+				errors.append("number_format.%s:unknown_field" % key)
+		var group := DEFAULT_GROUP
+		var decimal := DEFAULT_DECIMAL
+		var group_size := DEFAULT_GROUP_SIZE
+		if source.has("group"):
+			var result := _validate_separator(source["group"], "number_format.group", true)
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				group = str(result["value"])
+		if source.has("decimal"):
+			var result := _validate_separator(source["decimal"], "number_format.decimal", false)
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				decimal = str(result["value"])
+		if source.has("group_size"):
+			var result := _validate_group_size(source["group_size"], "number_format.group_size")
+			if result.has("error"):
+				errors.append(str(result["error"]))
+			else:
+				group_size = int(result["value"])
+		if errors.is_empty() and group == decimal:
+			errors.append("number_format.group:same_as_decimal")
+		if errors.is_empty():
+			format = {"group": group, "decimal": decimal, "group_size": group_size}
+	if not errors.is_empty():
+		for error in errors:
+			push_warning(
+				"language pack '%s': %s; number formatting falls back to the locale default"
+				% [code, error]
+			)
+	return {
+		"number_format": format,
+		"number_format_valid": errors.is_empty(),
+		"number_format_errors": errors,
+	}
+
+
+## Validate one separator: a documented token or a single printable non-digit,
+## non-sign character. The `none` token resolves to empty. Returns `{value}` or
+## `{error}`.
+static func _validate_separator(raw, field: String, allow_none: bool) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return {"error": "%s:invalid_type" % field}
+	var text := str(raw)
+	if text.is_empty():
+		return {"error": "%s:empty" % field}
+	if NUMBER_SEPARATOR_TOKENS.has(text):
+		var mapped := str(NUMBER_SEPARATOR_TOKENS[text])
+		if mapped.is_empty() and not allow_none:
+			return {"error": "%s:none_not_allowed" % field}
+		return {"value": mapped}
+	if text.length() != 1:
+		return {"error": "%s:unknown_token" % field}
+	var point := text.unicode_at(0)
+	if point < 32 or point == 127:
+		return {"error": "%s:control" % field}
+	if point >= 48 and point <= 57:
+		return {"error": "%s:digit" % field}
+	if text == "-" or text == "+":
+		return {"error": "%s:sign" % field}
+	return {"value": text}
+
+
+## Validate a grouping size: an integer-valued number in `MIN_GROUP_SIZE`..
+## `MAX_GROUP_SIZE`. Returns `{value}` or `{error}`.
+static func _validate_group_size(raw, field: String) -> Dictionary:
+	var size := 0
+	if typeof(raw) == TYPE_INT:
+		size = int(raw)
+	elif typeof(raw) == TYPE_FLOAT:
+		if not is_finite(float(raw)) or floorf(float(raw)) != float(raw):
+			return {"error": "%s:invalid_type" % field}
+		size = int(raw)
+	else:
+		return {"error": "%s:invalid_type" % field}
+	if size < MIN_GROUP_SIZE or size > MAX_GROUP_SIZE:
+		return {"error": "%s:out_of_range" % field}
+	return {"value": size}
 
 
 ## One `res://` font path must exist and load as a FontFile. Returns

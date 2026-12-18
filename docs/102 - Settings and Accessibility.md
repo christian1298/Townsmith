@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -38,11 +38,14 @@ user://profiles/<id>/input_bindings.cfg
 user://profiles/<id>/editor_prefs.cfg
 user://profiles/<id>/onboarding.cfg
 user://profiles/<id>/first_hour.cfg
+user://profiles/<id>/policy_presets.cfg
 ```
 
 The first-hour guide dismissal follows the same rule: `default` writes
 `user://first_hour.cfg`, while a named profile writes
 `user://profiles/<id>/first_hour.cfg`.
+
+Saved policy presets from the standalone policy editor follow the same profile layout: `default` writes `user://policy_presets.cfg`, while a named profile writes `user://profiles/<id>/policy_presets.cfg`. The folder is created lazily by the first preset save, never by a load, and a missing/corrupt/future-version file falls back to an empty saved-preset list. Each file is a versioned `[presets]` config holding at most 16 entries with sanitized 1–32-character names and values clamped to the bridge bounds; it is independent of world saves and the bridge registry, and only the editor's existing Create/Save changes/Confirm rates actions can write a policy. Deleting a saved preset asks for confirmation with **Cancel** focused by default and removes only that profile entry. Headless contract: `POLICY_PRESETS_SAVE status=ok checks=138 save=1 apply=1 delete=1 cancel=1 cap=1 invalid=1 persist=1 pad=1 pending=1 readonly=1 i18n=1` and `POLICY_PRESETS_SAVE_SMOKE OK` (`scripts/smoke_policy_presets_save.sh`, isolated temp `XDG_DATA_HOME`, `--profile policy_presets_save_smoke`).
 
 Pick the profile with the `--profile <id>` user argument (the args after `--`)
 or the `TOWNSMITH_PROFILE` environment variable; the flag wins. Ids are
@@ -52,6 +55,31 @@ install keeps its legacy `user://settings.cfg` as `default` — it is never
 copied or moved. A named profile starts from built-in defaults on first use,
 and its directory is created lazily by the first save (a load never creates
 it).
+Pick the profile with the `--profile <id>` user argument (the args after `--`),
+the `TOWNSMITH_PROFILE` environment variable, or the main-menu **Profile**
+picker's persisted preference (`user://profile.cfg`), in that order; the flag
+wins. An empty environment variable counts as unset and does not hide the saved
+preference. Ids are lowercased and sanitized to `[a-z0-9_-]{1,32}`. `Work_1`
+becomes `work_1`; anything else, including `../evil`, falls back to `default`.
+An existing install keeps its legacy `user://settings.cfg` as `default` — it is
+never copied or moved. A named profile starts from built-in defaults on first
+use, and its directory is created lazily by the first save (a load never
+creates it).
+
+The main-menu **Profile** row sits before **Settings** and opens a local
+picker: it shows the active id, cycles `default` plus valid directories under
+`user://profiles/<id>` sorted ascending, and creates a profile whose trimmed,
+lowercased name uses the same `[a-z0-9_-]{1,32}` rule (blank, invalid, or
+over-long names refuse with a localized hint; an existing name selects it;
+creating writes only the preference, never a directory or copy). Selection
+persists atomically through `user://profile.cfg.tmp` → `user://profile.cfg`,
+retargets main-menu Settings to the new profile's paths/values immediately, and
+is picked up by future scene launches and restarts. Settings, saves, and
+blueprints are never copied or rewritten. A missing, unreadable, malformed,
+wrong-version, or invalid preference file falls back to `default`. If
+`--profile` or a non-empty `TOWNSMITH_PROFILE` is present, the picker shows the
+profile as locked, disables cycle/create, and refuses in-menu changes without
+overwriting the persisted preference.
 
 ```bash
 # Default profile (legacy paths; unchanged)
@@ -73,6 +101,7 @@ version=1
 [audio]
 master_volume=80
 muted=false
+sound_cues=true
 
 [display]
 window_mode="windowed"
@@ -89,6 +118,9 @@ economy="banner_history"
 citizens="banner_history"
 multiplayer="banner_history"
 system="banner_history"
+
+[gameplay]
+zone_auto_grow=false
 ```
 
 ## 2. Display settings
@@ -106,16 +138,17 @@ system="banner_history"
 | Time controls (D-021) | `time_pause` / `time_1x` / `time_2x` / `time_4x`, defaults `Space` / `1` / `2` / `4`; pad `Back` focuses the cluster, then A/D-pad + A | Bottom-centre HUD cluster with `Day N · HH:MM`, Pause, 1×/2×/4×, and a visible paused banner. The four keys are rebindable per profile under `[actions]` in `input_bindings.cfg`; the world reads the live map, and Settings / Controls overlay / `?`/F12 controls help / keybind profile Export/Import follow it. Keys are ignored while a text field owns focus or a modal/photo overlay is open, and speed keys are ignored in lot mode (zone keys remain); camera-preset modifiers keep precedence. Pause is a design freeze: construction and citizen ticks stop, but camera, place/remove, and build continue. Loss of window focus auto-pauses; focus return never resumes. Choosing a rate is an explicit resume. Reduced motion is unaffected because the cluster has no tweens. In server mode the host feeds the authoritative state: a client without `time.control` is read-only, the vote button appears only when the host reports a vote is possible, and an admin press emits the existing `time_control` command instead of changing local time; bound keys route through the cluster with the same rules. |
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
-| Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
 | Day/night cycle | On / Off | Animates the sun/moon directional light, ambient colour, and a procedural `ProceduralSkyMaterial` sky gradient (dawn → day → dusk → night, with a readable ambient floor) from the same simulated clock the HUD prints. On is the default; **Off** pins every visual value at noon, the readable "stop the sky moving" counterpart to Reduced motion. Exposed as the **Day/night cycle** Settings row in the shared Settings panel (keyboard/gamepad focus stop, live preview, Cancel/Reset, Save); stored as `[gameplay] day_night` in the active profile's `settings.cfg`; a missing or hand-edited non-bool value falls back to On. Pause freezes the cycle because it freezes the clock; photo mode freezes the simulation but its `Z`/`X` (pad **LB**/**RB**) scrub stages the presentation clock for photos even while Off, and exiting restores the pinned/live day/night state. Simulation rate, save data, and checksums are untouched. |
 | Weather visuals | On / Off | Draws the visual rain/snow particle layer around the camera, with a deterministic type, intensity, and horizontal wind vector from the simulated day, season, and `SEED`. Wind slants rain streaks (velocity-aligned quads) and drifts snowflakes horizontally, stays neutral when clear/disabled, and never reads RNG state or the wall clock. On is the default; **Off** hides every particle but keeps the forecast, so re-enabling needs no reload. Exposed as the **Weather visuals** Settings row in the shared Settings panel (live hide/show, Cancel/Reset, Save); stored as `[gameplay] weather_visuals` in the active profile's `settings.cfg`; a missing or hand-edited non-bool value falls back to On. D-021 pause freezes the live particles in place (preserving the applied wind); photo mode keeps them animating. Presentation only: simulation rate, save data, and checksums are untouched. |
 | Weather affects simulation | On / Off | Applies the deterministic weather forecast to the simulation: rain slows construction to 75%, snow to 60%, and winter raises residential heating demand to 135%; clear days are neutral. On is the default; **Off** keeps construction speed and heating demand exactly neutral. Exposed as the **Weather affects simulation** Settings row in the shared Settings panel (live preview on the next simulated tick, Cancel/Reset, Save); stored as `[gameplay] weather_affects_sim` in the active profile's `settings.cfg`; a missing or hand-edited non-bool value falls back to On. Simulation modifiers only: save data and checksums are untouched. |
+| Auto-grow | On / Off (default Off) | When On and the simulation is actually running (not D-021 paused, pause overlay, photo mode, loading, or empty), attempts one ready painted zone cell per full simulated game day (60 simulated seconds) through the existing normal placement/charge/escrow/construction/ledger/toast handler (`_on_zone_growth_requested`); at most two cadence slots are consumed per construction tick and excess backlog is dropped so long frames never run away, and refusals stay enabled with no spend until the next cadence. Load/new city/restart/pause/resume/photo entry/exit and toggle changes reset the debounce so a save loaded with the toggle On never backfills missed days; no attempt happens while paused or in photo mode. Toggled from the focusable **Auto-grow** control in the F1 **Zone growth** section (keyboard Enter, pad A/Left/Right, polite live-region announcement, EN/DE labels, bounded pseudo a11y names, Reduced motion instant, HUD status line while On); stored per profile as `[gameplay] zone_auto_grow` in `settings.cfg` (missing/wrong-typed values fall back to Off; writes only this key so unsaved Settings previews stay intact). Out of the box Off keeps the world manual-only with no save field or checksum change. |
 | Screen reader announcements | Off / Polite / Assertive | Announces every toast through a dedicated live region. **Polite** (default) announces informational and completion toasts politely and errors assertively; **Assertive** makes every announcement assertive; **Off** queues and announces nothing. Stored as `[accessibility] toast_announcements` in the active profile's `settings.cfg`; unknown values fall back to Polite. The live region itself is 1×1, zero-alpha, focusless, and pointerless. |
 | Screen reader verbosity | Minimal / Normal / Verbose | Orthogonal second filter on the same live region, stored as `[accessibility] toast_verbosity` beside the mode. **Minimal** keeps errors and focus-critical toasts (any toast that anchors a camera target) and drops warnings, routine confirmations, and ordinary info. **Normal** (default) is exactly the chatter that shipped before the setting. **Verbose** also announces routine confirmations: `View N recalled` after a camera-preset recall and the photo filter caption after `G`. **Off** always wins over every level, an error is never filtered, and a dropped line is counted but never queued. Unknown values fall back to Normal. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal, first-hour guide reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
 
 | Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, Camera preset 2, Pause / resume, Speed 1×, Speed 2×, and Speed 4× with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. A key owned by another rebindable catalog action or a movement scheme key in a shared context is refused with that action named (see §5). Stored under `[actions]` in the active profile's `input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap; the world reads Build/Rotate/Delete and the four time controls from the same map; the camera preset slots persist but have no camera handler yet. The four time actions default to Space / 1 / 2 / 4 and preserve the pad cluster Back/A/D-pad path and hints. |
-| Keybind profiles | Export / Import | Writes the current keyboard and gamepad bindings as a versioned JSON in the active profile folder and imports one back, including the four rebindable time actions under `[actions]`/their catalog ids. Import validates the format, version, action names, event kinds, action event shape, and a SHA-256 seal before touching anything, applies atomically with rollback, and reports post-import conflicts without blocking. Invalid files change nothing and name the reason. |
+| Rebind gamepad buttons | Button | Opens nine non-movement pad rows: Build / place (`A`), Rotate (`X`), Delete / bulldoze (`MISC5`), Snap (`RB`, editor only), Blueprint library (`Y`), Focus details (`RB`, world only), First-hour guide (`R3`), Focus time controls (`Back`), and Pause / save (`Start`). Defaults preserve every shipped world/editor mapping: `Delete` uses the previously unbound `MISC5` because every standard face/D-pad/shoulder/stick button already owns a shipped action, while editor-only `Snap` and world-only `Detail` share `RB` across disjoint contexts. Each row captures the next pressed gamepad button (stick motion never binds); Esc/B cancels, a deterministic delta timeout (8 simulated seconds, never wall-clock) cancels, duplicates inside a shared context and reserved/navigation buttons (`B`, D-pad, `L3`, `Guide`) are refused with the owning action named, and **Reset gamepad buttons** restores defaults. Stored under `[pad_actions]` in the active profile's `input_bindings.cfg`, so an older file without that section loads defaults. World and editor dispatch read the live map on the next input with no restart and old defaults become inert; keybind conflicts gains the Gamepad group, keybind profiles carry the `pad_*` rows, and both controls references show the live buttons. Keyboard handling is unchanged. |
+| Keybind profiles | Export / Import | Writes the current keyboard and gamepad bindings as a versioned JSON in the active profile folder and imports one back, including the four rebindable time actions under `[actions]`/their catalog ids and the nine `pad_*` button rows. Import validates the format, version, action names, event kinds, action event shape, and a SHA-256 seal before touching anything, applies atomically with rollback, and reports post-import conflicts without blocking. Older exports missing `pad_*` rows still import with the shipped pad defaults. Invalid files change nothing and name the reason. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The main menu shows the same row **disabled** with an inline explanation until a city is open; the pause menu exposes it enabled. |
@@ -154,9 +187,20 @@ is never fully silenced: with banners Off it is still recallable in
 Reset restores the defaults; only **Save** persists the section. Headless
 evidence: `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1`.
 
+City age transitions (Wood → Masonry → Industrial → Modern → Information) are
+informational **System and errors** announcements. **Off** suppresses the
+banner, history row, and live-region text while the edge still advances, so
+turning notifications back on never replays an old age; **Banner** shows and
+announces the line without a history row; **Banner + history** records one row.
+The baseline is seeded silently on load/resume/New City, the poll is skipped
+while the D-021 pause or photo mode freezes the clock, Reduced motion never
+gates the text, and no save field is written (`AGE_TRANSITION status=ok
+checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1
+i18n=1`; `scripts/smoke_age_transition.sh`).
+
 ### 2.1 Main-menu settings surface
 
-The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, environment (day/night cycle, weather visuals, weather affects simulation), crash consent, movement scheme, per-action rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
+The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, environment (day/night cycle, weather visuals, weather affects simulation), crash consent, movement scheme, per-action keyboard rebind rows, per-action gamepad button rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
 
 Rows that cannot show their effect without a city are kept visible and disabled instead of hidden, so the menu matches the in-game panel:
 
@@ -183,9 +227,14 @@ action (`forward`/`back`/`left`/`right`, `build`, `rotate`, `delete`, `snap`,
 `camera_preset_1`, `camera_preset_2`, `time_pause`, `time_1x`, `time_2x`,
 `time_4x`) therefore appears with its current key, and a rebind shows up on the
 next open. With a gamepad
-connected, a **Gamepad** column adds the pad hint (`Left stick`, `A`, `X`, the
-time rows, or `—` when the action has no pad binding); the column is absent
-otherwise.
+connected, a **Gamepad** column resolves the live `[pad_actions]` map for
+Build/Rotate/Delete/Snap plus the time-focus hint (`Back, then A` by default)
+and movement `Left stick` / time rate hints, so a Settings rebind changes the
+displayed button on the next open (or immediately through `refresh()`); the
+column is absent otherwise. The separate `?`/F12 controls help adds the same
+live **Gamepad** column for Build, Rotate, Bulldoze/Delete, guide, save, and
+the time cluster, reading `InputBindings.pad_action_button` on every open and
+locale refresh.
 
 The list scrolls with Up/Down, Page Up/Page Down, Home/End, the mouse wheel,
 the D-pad, or the left stick and clamps at both ends. It never changes the tree
@@ -197,10 +246,12 @@ localized EN/DE and every heading/row carries a bounded screen-reader
 description.
 
 Headless contract: `scripts/smoke_controls_overlay.sh` prints
-`CONTROLS_OVERLAY status=ok checks=191 actions=92 rebind=1 groups=6 pad=1
+`CONTROLS_OVERLAY status=ok checks=192 actions=93 rebind=1 groups=6 pad=1
 scroll=1 focus=1`. It drives the real pause menu, asserts every rebindable row,
-simulated Build→`B` and Time Pause→`5` rebinds, the six groups, fixed world/photo keys such as
+simulated Build→`B` and Time Pause→`5` rebinds, live pad bindings (Rotate→Paddle 1, Delete `MISC5`), the six groups, fixed world/photo keys such as
 `Shift+M`, `Shift+B`, `Shift+U`, `Shift+G`, `Shift+T`, `Shift+V`, `Ctrl+B`, `Ctrl+E`,
+simulated Build→`B` and Time Pause→`5` rebinds, the six groups, fixed world/photo keys such as
+`Shift+M`, `Shift+B`, `Shift+U`, `Shift+G`, `Shift+T`, `Shift+V`, `Ctrl+B`, `Ctrl+F`, `Ctrl+E`,
 `Ctrl+R`, `Ctrl+T`, `Ctrl+F3`, and `P`, pad labels only while the pad column is forced on, scroll
 clamps at both ends, Esc/B focus restoration, an unchanged pause state,
 closed-panel input passthrough, Reduced-motion instant-open, and EN/DE a11y
@@ -210,8 +261,9 @@ bounds.
 
 | Setting | Range | Behavior |
 |---|---|---|
-| Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. |
-| Mute | On / Off | Mutes the Master bus; persists immediately. |
+| Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. Volume 0 gates procedural sound cues before any stream is queued or played. |
+| Mute | On / Off | Mutes the Master bus; persists immediately and gates sound cues immediately (zero streams played). |
+| Sound cues | On / Off (default On) | Per-profile `[audio] sound_cues` in `settings.cfg`; older files without the key load On. Exposed in both the main-menu Settings overlay (preview, Cancel restore, Save, Reset defaults On) and the pause menu's audio rows (keyboard/pad reachable, applies and persists immediately). Off silences the single procedural cue node (eight deterministic PCM cues, no audio assets) while leaving volume/mute intact. UI focus/confirm/cancel cues play from the pause overlay even while the tree is paused; world cues are suppressed while paused, under the D-021 time freeze, or in photo mode and never replay on load. Cue requests rate-limit and de-dupe on frame/simulated delta, and construction completions use one cue per coalesced batch. Reduced motion adds no cue animation path; Settings opens instantly as before. Bounded EN/DE labels/descriptions (≤120 pseudo-expanded) and polite pause status hold. |
 
 The pause menu exposes the same audio controls, the autosave cadence row, the **Edge scroll** and **Zoom to cursor** rows, a Save to slot action, and a **Save As…** dialog (three slot rows, name field, Save/Cancel, overwrite confirmation). All of its actions write the same settings/save files. Applying a cadence or camera toggle there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio, autosave, and camera rows stay adjustable in place. **Main Menu** asks for confirmation first: Cancel is the safe default, Esc/B cancels, the body names **Unsaved changes will be lost** when the world's dirty flag is set, and confirm calls the main-menu path once without auto-saving.
 
@@ -223,13 +275,17 @@ These are deterministic headless contracts, not a substitute for a platform scre
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
 | Notification categories | `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1` | Five category rows are focus stops in the Settings ring, EN/DE labels and option text, bounded descriptions, live preview, Cancel restore, Save persistence, and the errors-always-history rule |
+| City age transitions | `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` | Once-only System announcements name the new age, unlock, and locale-formatted threshold through the existing toast/history/live-region sink; baseline no-replay on load, edge-only upward transitions, final-age-only multi-age jump, paused/photo behavior, System Off/Banner/Banner+history semantics, Reduced motion text, EN/DE strings, pseudo ≤120, and unchanged store checksums/save bytes (`scripts/smoke_age_transition.sh`) |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
+| Main-menu profile picker | `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` | Active id shown before Settings; existing profiles discovered under `user://profiles/<id>` plus `default` cycle; sanitized bounded create/validation/persistence; Settings retarget and restart pickup; only `user://profile.cfg` changes (settings/saves/blueprints byte-identical); CLI/env override locks and never overwrites; malformed/future preference fallback; D-pad/A/B focus ring and Reduced-motion instant open; EN/DE/pseudo bounded a11y with polite status (`scripts/smoke_profile_picker.sh`) |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
-| Controls help | `CONTROLS_HELP checks=19 rows=42` | Full keyboard reference (movement, build tools, simulation rows including `Ctrl+B` build catalog, `Ctrl+E` events, `Ctrl+R` research tree and `Ctrl+T` table, overlays, live rebindable time keys, settlements, camera presets, bus line tool, `Ctrl+M` bus stop markers, and `Ctrl+H` stalled chip, and `Shift+V` land-value overlay) and focus trap |
+| Dashboard sections index | `DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1` | F1 **Sections** index below the title lists visible sections in real top-to-bottom order; `Home` focuses it (pad Up from Demand also reaches it; Tab/Shift+Tab reach its rows); Up/Down wrap; Enter/A/Space jumps to the first focusable control of an enabled section; hidden panels are omitted and empty/not-focusable sections stay disabled with localized reasons and refuse; Esc/B/pad B close consistently; photo hides/restores and blocks; Reduced motion is instant; EN/DE labels differ with bounded pseudo a11y names/descriptions; jumps/refusals announce politely; stores, save bytes, and checksums stay unchanged (`scripts/smoke_dashboard_index.sh`; docs/100 B-122, docs/57 §5.15) |
+| Controls help | `CONTROLS_HELP checks=19 rows=44` | Full keyboard reference (movement, build tools including `Ctrl+B` build catalog and `Ctrl+F` locate building search, simulation rows including `Ctrl+E` events, `Ctrl+R` research tree and `Ctrl+T` table, overlays, `Home` dashboard sections index, live rebindable time keys, settlements, camera presets, bus line tool, `Ctrl+M` bus stop markers, and `Ctrl+H` stalled chip, and `Shift+V` land-value overlay), a live Gamepad column that follows `[pad_actions]` and `[actions]`, and focus trap |
 | Time control rebinding | `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1` | Four rebindable `time_pause`/`time_1x`/`time_2x`/`time_4x` actions (defaults Space/1/2/4) with conflict-free defaults, per-action capture, conflict/movement/reserved refusal naming the action, live world keys pausing/resuming/setting 1×/2×/4× under text-entry, modal/photo, lot-mode, campaign, and server read-only/admin routing, per-profile `[actions]` persistence, Reset, keybind profile Export/Import round-trip, controls overlay/help rows, preserved pad hints/focus, focus-loss auto-pause semantics, and EN/DE bounded copy (`scripts/smoke_time_rebind.sh`) |
 | Selected-building details | `BUILDING_DETAIL status=ok checks=32 phases=1 crew=1 materials=1 occupancy=1 missing=1 pad=1 focus=1`; `BUILDING_SERVICES status=ok checks=40 water=1 power=1 waste=1 school=1 clinic=1 police=1 fire=1 missing=1 readonly=1 pad=1 i18n=1` | Read-only building card with bounded ≤120-character row names, localized EN/DE service rows and reasons, Reduced-motion instant reopen, and pad/Esc/B close returning focus to the building selection; seven per-network connection rows report Connected/Not covered/`—` with source name/count or reason without mutating checksums |
 | Build catalog palette | `BUILD_CATALOG status=ok checks=<n> open=1 rows=20 select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1`; `BUILD_CATALOG_FILTER status=ok checks=<n> all=1 category=1 search=1 de=1 empty=1 clear=1 select=1 readonly=1 pad=1 i18n=1` | `Ctrl+B` (or the focusable HUD **Catalog** button) opens a modal list of all 20 starter blueprints grouped by category, with localized name, category, age, availability/lock, and locale-formatted cost; the active row is marked `Selected ·` and focused. A filter bar adds category chips with counts (All plus actual categories), a trimmed case-insensitive search over localized EN/DE names, blueprint id, category, and age, a filtered `Showing X of Y` count, a localized no-match empty state with **Clear filters**, and resets to All/empty on each open; filtered-result changes announce politely through the bounded live region, and search-focused text keys never trigger world hotkeys. Tab/Left-Right and the D-pad cycle filter controls, rows, and Close while Up/Down/Home/End/Enter/A row behavior is unchanged; the active row remains marked across a filter refresh. Up/Down or the D-pad moves the gold ring, Home/End jump, Enter/A selects an available row through the existing starter path, locked rows refuse locally, and Esc/B closes without pausing and returns focus to the build strip. Photo mode hides it and refuses `Ctrl+B`; empty/failed states show localized reasons; EN/DE labels differ, a11y names/descriptions stay ≤120 characters under pseudo expansion, Reduced motion reveals instantly, and no store checksum or save changes |
+| Locate building search | `LOCATE_BUILDING status=ok checks=<n> open=1 search=1 filter=1 order=1 jump=1 empty=1 pad=1 readonly=1 i18n=1`; `LOCATE_BUILDING_SMOKE OK` | `Ctrl+F` (or the focusable HUD **Locate** button) opens a read-only modal of placed buildings from `world_placements()` plus district/settlement names: unique placement ids sorted ascending, capped at 32 with an overflow count, each row showing localized starter name, `#id`, localized kind, blueprint id, district/settlement or honest none labels, and rotation. The LineEdit searches name, blueprint id, kind, district, settlement, and id case-insensitively in EN/DE; duplicate names stay separate rows by id. Up/Down wrap rows, PageUp/PageDown step eight, Home/End jump, Enter/A/Space/click jumps the camera to that placement anchor through the shared fly-to (instant under Reduced motion), closes the modal, and returns focus to the build strip without selecting or mutating the city; Esc/B close without pausing; search-focused text letters never trigger world hotkeys; photo mode hides/closes and refuses opening; empty city, closed store, missing store, and no-match states show localized reasons; EN/DE labels differ, all a11y names/descriptions stay ≤120 characters under pseudo expansion, and store checksums/save bytes are unchanged (`scripts/smoke_locate_building.sh`; docs/100 B-137) |
 | Selected-citizen details | `CITIZEN_DETAIL status=ok checks=<n> hidden=1 select=1 fields=1 missing=1 close=1 pad=1 readonly=1 i18n=1`; `CITIZEN_ASSIGN status=ok checks=<n> job=1 commute=1 unassigned=1 pad=1 i18n=1`; `CITIZEN_FOCUS status=ok checks=<n> home=1 work=1 missing=1 refuse=1 readonly=1 pad=1 i18n=1` | Read-only F2 citizen card with focusable **Focus home** / **Focus workplace** actions: Tab/D-pad from Close reaches them, Enter/Space/A/click eases the Mayor camera to the real placement centre, Reduced motion snaps, the card stays open and live, missing ids disable with a localized reason, stale disappearance refuses and refreshes disabled, EN/DE copy, ≤200 a11y names/descriptions, ≤120 polite live region, and unchanged world/construction/population/named/economy checksums (`scripts/smoke_citizen_detail.sh`). |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Camera pointer settings | `CAMERA_SETTINGS status=ok checks=99 edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1`; `SETTINGS_ROWS status=ok checks=99 rows=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1 pause=1` | Defaults off, edge scroll toward both tested edges with a capped step and a dead zone, modal/text/drag blocking, zoom-to-cursor ground point fixed within 5 cm plus the 10 m/420 m clamp, `[gameplay]` round-trip and preservation by an unrelated save, both main-menu rows with a bounded a11y pair and the focus ring, main-menu Save persistence plus Cancel/Reset restore, both pause-menu rows reachable by D-pad/keyboard with live apply and immediate persistence, EN/DE labels |
@@ -241,21 +297,23 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Editor objective card | `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | Dismiss and Minimise are focusable; completed-row names update to “Done”; progress stays a polite live region; descriptions stay ≤160 chars |
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
-| Pause menu | `PAUSE_MENU checks=62 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence, and edge-scroll/zoom-to-cursor rows |
-| Pause controls reference | `CONTROLS_OVERLAY status=ok checks=191 actions=92 rebind=1 groups=6 pad=1 scroll=1 focus=1` | Every rebindable row (including the four time actions) is generated from the live binding model, fixed world/photo rows resolve from the conflict catalog, simulated Build and Time rebinds change the displayed keys, Camera/Build/Time/UI/World/Photo grouping, pad labels only with a pad and time hints preserved, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
+| Pause menu | `PAUSE_MENU checks=66 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence, and edge-scroll/zoom-to-cursor rows |
+| Pause controls reference | `CONTROLS_OVERLAY status=ok checks=192 actions=93 rebind=1 groups=6 pad=1 scroll=1 focus=1` | Every rebindable row (including the four time actions) is generated from the live binding model, fixed world/photo rows resolve from the conflict catalog, simulated Build and Time rebinds change the displayed keys, Camera/Build/Time/UI/World/Photo grouping, pad labels only with a pad and time hints preserved, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
+| Sound cues | `SOUND_CUES status=ok checks=<n> synth=1 ui=1 place=1 error=1 completion=1 mute=1 off=1 persist=1 pause=1 readonly=1 pad=1 i18n=1` | Synthesis determinism/bounds, cue mapping and real UI/world edge triggers, one cue per completion batch, Master mute/volume-0/Off zero-stream gating, On/Off default and persistence/profile isolation, pause/photo/frozen suppression, unchanged world save/checksums, keyboard/pad Settings rows, Reduced-motion instant open, and EN/DE/pseudo bounded copy (`scripts/smoke_sound_cues.sh`) |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
+| Notification actions | `NOTIFICATION_ACTIONS status=ok checks=<n> anchor=1 activate=1 disabled=1 stale=1 pad=1 reduced=1 readonly=1 i18n=1` + `NOTIFICATION_ACTIONS_SMOKE OK` | Anchored rows act from Enter/Space/A/click and close panel+overlay through `resume()`, restore gameplay focus, and ease to the recorded anchor (snap under Reduced motion); rows without a usable anchor stay visible/muted/non-actionable with a localized reason; stale/replaced/out-of-range/missing-or-refused-callback rows stay open and paused without moving the camera; Clear all, Close, Esc/B, D-pad, EN/DE and ≤120-char pseudo a11y hold; no world store checksum, charge, edit, or save write changes |
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | Toast verbosity | `A11Y_VERBOSITY status=ok checks=41 minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1` | Minimal drops warnings and routine lines while keeping errors and focus-critical toasts; Normal keeps the shipped chatter and drops routine; Verbose admits routine confirmations; `filtered_count` proves each drop; Off wins over Verbose and counts nothing; `[accessibility] toast_verbosity` save/load round-trip and Normal default; three-choice reachable Settings row with a live preview; EN/DE labels and the pseudo-locale length budget |
 | Overlay data table | `DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1` | `Ctrl+T` opens a read-only modal table for the active overlay (service coverage sites with radius/served counts and summary, city housing/jobs/utilities plus waste/health/fire when open, traffic graph edges, painted zones). Arrows/D-pad move rows and columns; each cell name/announcement carries its row label, column header, and value through a zero-alpha polite live region; Tab reaches Copy (TSV) and Close; headless Copy records without a clipboard write; Esc/B closes only the modal, leaves the overlay intact, and no store or render checksum changes; EN/DE labels/headers and a 150% scale fit hold |
 | District policy rates | `DISTRICT_POLICY_UI status=ok checks=<n> res=1 com=1 ind=1 clamp=1 cancel=1 confirm=1 persist=1 projection=1 pad=1 i18n=1` | The F1 dashboard row and `Shift+D` open a focused modal for the containing district policy's residential/commercial/industrial zone tax rates and service funding percentage (bounds `50–150%`). Keyboard Left/Right and pad D-pad step a focused row by 5 with an old → new pending display, a visible clamp reason at the bounds, and live read-only bridge projections; Tab/Up/Down or D-pad walk the four rows plus Confirm and Cancel. Esc/B cancels and returns focus to the dashboard row; photo mode hides and closes the editor; Reduced motion reveals it instantly; explicit Confirm writes only changed fields through the dedicated bridge setters and neutral/unchanged confirms leave save bytes identical; confirmed values survive save/load. EN/DE labels differ, never leak keys, and every a11y name/description is bounded at 120 chars after pseudo expansion (`scripts/smoke_district_policy_ui.sh`) |
-| Read-only minimap | `MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1`; `MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1`; `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1`; `MINIMAP_LAYERS status=ok checks=<n> base=1 services=1 traffic=1 zones=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` | Read-only `M` panel samples `roads()` and `world_placements()` on a 0.5 s static refresh with bounded reads and adds session-only Base/Services/Traffic/Zones layers cycled by the focusable on-panel **Layer** button, `L` while focused, or pad `X` while focused (no global chord; Esc/B/M/zoom/pan/recentre unchanged). Services draws operational utility/civic site radii and home coverage tint, Traffic colours loaded edges by the live congestion ratio with overload/peak hint, and Zones paints zone_state cells including park; missing/empty stores read `—` with a localized reason. Layer reads are bounded (512 roads / 4,096 placements / 256 service sites / 512 traffic edges / 4,096 zone cells; overflow noted) and the selection survives hide/show without saving. Wheel/LT/RT zoom 0.5x–4x, middle-drag/arrows pan, `Home` resets, and the view clamps inside the fitted city rect. A left click inside the map square maps through the inverse world→panel transform, clamps to the fitted bounds, recentres the Mayor camera, and is consumed so it never places a building or changes a placement/construction/population/service/utility/zone/economy/save checksum; outside clicks and closed clicks pass through. `Enter` or pad `A` on the focused panel recentres to the map centre; click or `Tab` focuses the panel/button and pad `LT`/`RT` zoom while open; photo mode hides and restores the panel. EN/DE labels, legends, live announcement, and a11y copy stay within the 120-character pseudo-locale bound; camera snap/redraw have no Tween (Reduced motion adds no branch) |
+| Read-only minimap | `MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1`; `MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1`; `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1`; `MINIMAP_LAYERS status=ok checks=<n> base=1 services=1 traffic=1 zones=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1`; `MINIMAP_DISTRICTS status=ok checks=<n> districts=1 settlements=1 legend=1 cycle=1 empty=1 pad=1 readonly=1 i18n=1` | Read-only `M` panel samples `roads()` and `world_placements()` on a 0.5 s static refresh with bounded reads and adds session-only Base/Services/Traffic/Zones/Districts layers cycled by the focusable on-panel **Layer** button, `L` while focused, or pad `X` while focused (no global chord; Esc/B/M/zoom/pan/recentre unchanged). Services draws operational utility/civic site radii and home coverage tint, Traffic colours loaded edges by the live congestion ratio with overload/peak hint, Zones paints zone_state cells including park, and Districts draws named policy circles with colour-coded fills/outlines plus tinted settlement boundary rings with district/settlement counts; missing/empty stores read `—` with a localized reason. Layer reads are lazy per active layer and bounded (512 roads / 4,096 placements / 256 service sites / 512 traffic edges / 4,096 zone cells / 64 district policies / 64 settlements; overflow noted) and the selection survives hide/show without saving. Wheel/LT/RT zoom 0.5x–4x, middle-drag/arrows pan, `Home` resets, and the view clamps inside the fitted city rect. A left click inside the map square maps through the inverse world→panel transform, clamps to the fitted bounds, recentres the Mayor camera, and is consumed so it never places a building or changes a placement/construction/population/service/utility/zone/economy/policy/settlement/save checksum; outside clicks and closed clicks pass through. `Enter` or pad `A` on the focused panel recentres to the map centre; click or `Tab` focuses the panel/button and pad `LT`/`RT` zoom while open; photo mode hides and restores the panel. EN/DE labels, legends, live announcement, and a11y copy stay within the 120-character pseudo-locale bound; camera snap/redraw have no Tween (Reduced motion adds no branch) |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
 | Bus stop markers | `BUS_MARKERS status=ok checks=<n> stops=1 riders=1 stable=1 reduced=1 readonly=1 pad=1 i18n=1` | `Ctrl+M`, the focusable **Bus markers** HUD button, or pad MISC1 toggles read-only stop posts and deterministic rider capsules over active transit lines; Reduced motion pins the rider phase; toggling never changes transit, placement, or economy checksums; save/load clears markers; photo mode hides and restores the layer, chip, and button; EN/DE legends and bounded screen-reader labels |
 | Land value world overlay | `LAND_VALUE_OVERLAY status=ok checks=<n> bands=1 rent=1 legend=1 toggle=1 empty=1 readonly=1 pad=1 i18n=1` | `Shift+V`, the focusable **Land values** HUD button, or pad MISC4 toggles a read-only pooled footprint layer coloured by land-value band or rent level relative to the average; Esc/B close and return focus; old no-land-value worlds show an empty legend with the reason, photo mode hides/restores the layer and buttons, the 0.5 s refresh and mode switches leave every checksum unchanged, the overlay is static under Reduced motion, and EN/DE labels plus a polite ≤120-character a11y bound hold |
 | Building batch repair | `REPAIR_ALL status=ok checks=<n> preview=1 count=2 confirm=1 charge=1 atomic=1 funds=1 persist=1 cancel=1 pad=1 i18n=1` | F1 **Maintenance** section shows eligible damaged count, localized total cost, and per-reason skips from a read-only preview; **Repair all** opens a Cancel-default inline confirm naming the exact count and cost, charges the total once, resets both conditions/anchors, announces through toast + live region, persists across save/load, refuses zero-eligible/insufficient funds atomically with existing codes, hides/blocks in photo mode, reveals instantly under Reduced motion, restores focus on Cancel/Esc/B, and keeps EN/DE labels plus pseudo-expanded a11y names within 120 characters |
-| Stalled construction chip | `STALLED_CHIP status=ok checks=<n> click=1 cycle=1 wrap=1 zero=1 focus=1 readonly=1 pad=1 i18n=1` | The passive count chip stays pointer/focus transparent, with an attached focusable **Inspect stalled** button; `Ctrl+H` (or pad MISC2) cycles currently stalled sites in ascending site id order with an `index/total` and building-name hint, wraps after the last, focuses the camera through the existing notification anchor (instant under Reduced motion), announces politely through a bounded ≤120-character live region, handles zero sites as a graceful status no-op, hides/refuses in photo mode, preserves passive counting with the construction preference Off, and never mutates stores, saves, or checksums; EN/DE labels |
+| Stalled construction chip | `STALLED_CHIP status=ok checks=<n> click=1 cycle=1 wrap=1 zero=1 focus=1 readonly=1 pad=1 i18n=1`; `STALLED_CHIP_GROUP status=ok checks=<n> small=1 large=1 cycle=1 clamp=1 bounded=1 pref=1 photo=1 pad=1 readonly=1 i18n=1` | The passive count chip stays pointer/focus transparent, with an attached focusable **Inspect stalled** button; `Ctrl+H` (or pad MISC2) cycles currently stalled sites in ascending site id order with an `index/total` and building-name hint, wraps after the last, focuses the camera through the existing notification anchor (instant under Reduced motion), announces politely through a bounded ≤120-character live region, handles zero sites as a graceful status no-op, hides/refuses in photo mode, preserves passive counting with the construction preference Off, and never mutates stores, saves, or checksums; above 99 stalled sites the chip/button switch to locale-grouped compact copy (`120 stalled · 1/120`, `Inspect stalled (120)` / DE `120 stockend`, `Baustelle prüfen (120)`), counts above 9,999 use the bounded `9,999+` overflow summary, chip/button/live strings stay ≤120 characters with only the focused placement read, cycling/wrap and count-change cursor clamping stay deterministic, and dropping back to 99 or fewer restores the original copy; EN/DE labels |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
@@ -275,34 +333,55 @@ The open corner minimap (`M` in Mayor view) is a focusable read-only control. Cl
 | `Enter` / keypad `Enter` / pad `A` on the focused panel | Recentres the camera to the visible map centre, clamped to the fitted bounds |
 | Middle-drag, arrow keys while focused | Pan the session view; never leaves the fitted city rect |
 | Wheel, pad `LT`/`RT`, `Home` | Zoom 0.5x–4x in steps, or reset to the fitted 1x view |
-| On-panel **Layer** button, `L` while the panel has focus, pad `X` while the panel/button has focus | Cycle Base → Services → Traffic → Zones → Base; local to the focused minimap only (plain `L` stays the world loan shortcut otherwise), focusable in the Tab/D-pad ring, with a polite bounded live announcement. Selection is session-only and survives hide/show; `Esc`/`B`/`M` keep their existing behavior |
+| On-panel **Layer** button, `L` while the panel has focus, pad `X` while the panel/button has focus | Cycle Base → Services → Traffic → Zones → Districts → Base; local to the focused minimap only (plain `L` stays the world loan shortcut otherwise), focusable in the Tab/D-pad ring, with a polite bounded live announcement. Selection is session-only and survives hide/show; `Esc`/`B`/`M` keep their existing behavior |
 
-The camera snaps in one step with no Tween, so Reduced motion adds no branch; layer redraw is static with no animation. The EN/DE hint line, legend, button/live-region copy, and view description stay bounded, missing/empty layer data reads `—` with a reason, and nothing in this panel writes a profile, save, bridge, or checksum. `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1` is printed by `scripts/smoke_minimap.sh` beside the existing `MINIMAP` and `MINIMAP_VIEW` lines; `MINIMAP_LAYERS status=ok checks=<n> base=1 services=1 traffic=1 zones=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` is printed by `scripts/smoke_minimap_layers.sh`.
+The camera snaps in one step with no Tween, so Reduced motion adds no branch; layer redraw is static with no animation. The EN/DE hint line, legend, button/live-region copy, and view description stay bounded, missing/empty layer data reads `—` with a reason, and nothing in this panel writes a profile, save, bridge, or checksum. `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1` is printed by `scripts/smoke_minimap.sh` beside the existing `MINIMAP` and `MINIMAP_VIEW` lines; `MINIMAP_LAYERS status=ok checks=<n> base=1 services=1 traffic=1 zones=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` is printed by `scripts/smoke_minimap_layers.sh`; `MINIMAP_DISTRICTS status=ok checks=<n> districts=1 settlements=1 legend=1 cycle=1 empty=1 pad=1 readonly=1 i18n=1` is printed by `scripts/smoke_minimap_districts.sh`.
 
 ### Gamepad build loop
 
-`InputBindings.ensure_gamepad_bindings()` adds the standard **A**/**B** face buttons to the built-in `ui_accept`/`ui_cancel` actions once per process (idempotent, no custom action). The world placement scene exposes:
+`InputBindings.ensure_gamepad_bindings()` adds the standard **A**/**B** face buttons to the built-in `ui_accept`/`ui_cancel` actions once per process (idempotent, no custom action). The world placement scene exposes these defaults; the non-movement rows are
+rebindable from **Settings → Rebind gamepad buttons** (`[pad_actions]`) and
+read live on the next press:
 
-| Pad control | Action |
-|---|---|
-| D-pad / left stick | Move the placement ghost (2 m steps) and orbit the mayor camera with it |
-| A | Place the selected blueprint |
-| B | Open the pause overlay / resume from pause |
-| X | Rotate the ghost 90° |
-| Y | Open the blueprint library picker (content-addressed packages) |
-| Back | Toggle bulldoze mode; A arms/removes, B/Esc cancels |
-| Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
-| Back | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse, Show me, **Reset steps**, and **Skip guide**, B releases focus |
-| MISC2 | Cycle stalled construction sites (same as `Ctrl+H` or the focusable **Inspect stalled** chip button); focus the button with Tab and A activates it, B returns to the build strip |
-| MISC4 | Toggle the read-only land-value/rent overlay (same as `Shift+V` or the focusable **Land values** HUD button); B closes the overlay first |
+| Pad control (default) | Action | Rebindable row |
+|---|---|---|
+| D-pad / left stick | Move the placement ghost (2 m steps) and orbit the mayor camera with it | reserved movement/navigation |
+| A | Place the selected blueprint / accept the focused control | `pad_build` → `build` |
+| B | Cancel / open the pause overlay / resume from pause | reserved navigation (`ui_cancel`) |
+| X | Rotate the ghost 90° | `pad_rotate` → `rotate` |
+| Y | Open the blueprint library picker (content-addressed packages) | `pad_library` → `library` |
+| Back | Focus the bottom time cluster; A/D-pad + A reaches Pause / 1× / 2× / 4× | `pad_time_focus` → `time_focus` |
+| Start | Open the pause overlay, where D-pad + A reaches **Save Now** | `pad_save` → `save` |
+| RB | Focus the open detail card (standalone tap cycles the heatmap metric while the heatmap is open) | `pad_detail` → `detail` |
+| R3 (right stick click) | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse, Show me, **Reset steps**, and **Skip guide**, B releases focus | `pad_guide` → `guide` |
+| MISC1 | Toggle bus-stop markers (same as `Ctrl+M`) | fixed |
+| MISC2 | Cycle stalled construction sites (same as `Ctrl+H` or the focusable **Inspect stalled** chip button) | fixed |
+| MISC3 | Open the research tree (same as `Ctrl+R`) | fixed |
+| MISC4 | Toggle the read-only land-value/rent overlay (same as `Shift+V`) | fixed |
+| MISC5 | Toggle bulldoze mode (Delete / bulldoze) | `pad_delete` → `delete` |
+| LB | Tap toggles the heatmap; held with D-pad stores a camera view | fixed |
+| L3 (left stick click) | Toggle photo mode | fixed |
+| D-pad + LB/RB | Store/recall camera view 1–4 | fixed chord |
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged. `X` now toggles bulldoze mode and the developer terrain raise moved to `Ctrl+X`; Shift+X keeps the dashboard settlement-release chord.
+
+The editor uses the same live map: `pad_build` (default `A`) activates its
+focus ring / accepts, `pad_snap` (default `RB`, editor-only) toggles snapping,
+and `pad_delete` (default `MISC5`) removes the voxel under the crosshair. The
+Blueprints library and New dialogs keep A/B/D-pad navigation. `GAMEPAD_REBIND
+status=ok checks=<n> default=1 capture=1 persist=1 conflict=1 cancel=1 reset=1
+live=1 overlay=1 isolate=1 readonly=1 i18n=1` (`scripts/smoke_gamepad_rebind.sh`)
+covers defaults, Settings capture (button only, not stick), Esc/B and delta
+timeout cancel, conflict/invalid/reserved rejection, `[pad_actions]`
+persistence and legacy defaults, Reset, live world/editor dispatch, the
+controls overlay/help Pad columns, profile isolation, unchanged save bytes and
+world checksums, and bounded EN/DE copy.
 
 ### Bulldoze controls
 
 | Input | Action |
 |---|---|
-| `X` / HUD **Bulldoze** / pad **Back** | Toggle bulldoze mode; the ghost hides and the target gets a red outline |
+| `X` / HUD **Bulldoze** / pad `delete` (default `MISC5`) | Toggle bulldoze mode; the ghost hides and the target gets a red outline |
 | Mouse right-click | Select a building as the target |
 | Mouse left-click / `Enter` / pad **A** | Arm the confirmation when the quote requires one; a second press removes |
 | `Esc` / pad **B** | Cancel the armed confirmation first; with nothing armed, leave bulldoze mode |
@@ -328,9 +407,9 @@ works while the tree is paused and never changes the pause state itself.
 | Time | Entries store the simulated day and `HH:MM` they fired at. Recent ages read `just now` / `2 min ago`; older ones show `day 4 · 09:12`. Time comes from `world._game_seconds` (60 simulated seconds per day), never the wall clock |
 | Clear all | Empties the model, shows the empty state, and disables itself until a new toast arrives |
 | Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
-| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
-| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
-| World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/A or a click closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without an anchor has no action and activating it is a strict no-op. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
+| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Enter, Space, or pad A activates the focused row; a row with a world anchor closes the panel and overlay through the normal resume flow, while Clear all and Close do what their labels say. Esc/B closes the panel back to the Notifications row while leaving the pause overlay open and paused |
+| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators); notification a11y copy is bounded at 120 characters even under pseudo expansion. The status line is a polite live region and names the localized reason for disabled, stale, cleared, or refused rows. The panel, hint, status line, and both actions are labelled |
+| World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/Space/A or a click validates the row snapshot and anchor, closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without a usable anchor stays visible and focusable but muted and non-actionable: it has no Look action, its description and activation status give the localized `No camera location is recorded for this notification.` reason, and activating it keeps the panel open, the tree paused, and the camera still. A stale/replaced/out-of-range row or a missing/refused callback keeps the panel open and paused with the localized stale reason and never guesses a target. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
 | Payload | `to_payload()` / `restore()` round-trip the bounded history (50 entries, 240-character messages, fixed six-field anchors). The world still never writes the history into the save file; the serializer exists so a restored or captured history focuses the same cell |
 | Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately. A notification fly-to uses `UiMotion.camera_duration`, so it applies the final pose in the callback frame with no Tween |
 
@@ -347,14 +426,20 @@ the queue and the region; opening **Notifications** while a toast is live does
 not enqueue it again because the panel already has its own labelled controls.
 
 Construction completions use the same sink, history, and live region. One
-completion names the building and its named district; a single-district burst
-reads `N buildings completed in District`; a burst spanning several named
-districts (or named and outside sites) summarizes deterministically in one
-bounded line with up to two top districts (count descending, then name
-ascending), the outside count, and an `and N more` tail when capped. Empty or
-missing district names fold into the outside count instead of leaving
-separators, and the line is presentation-only: it changes no placement,
-construction, population, or district-policy checksum (`scripts/smoke_construction_a11y.sh`).
+completion names the building and its containing named district; a
+single-district burst reads `N buildings completed in District`; an
+all-outside burst stays `N buildings completed`; a partial or mixed burst
+groups deterministically in one bounded line, for example `2 buildings
+completed in Market District, 1 elsewhere.` Named groups order by count
+descending then name ascending, cap at three itemized districts, show outside
+sites as `N elsewhere`, and fold omitted sites into a singular/plural
+`and N other(s)` tail; the rendered line is clipped to the 120-character
+toast/live-region budget and the toast history keeps its 240-character cap.
+Empty or missing district names fold into the outside count instead of leaving
+separators. The construction preference Off / Banner / Banner + history and the
+load baseline behave as above, and the line is presentation-only: it changes
+no placement, construction, population, or district-policy checksum
+(`scripts/smoke_construction_a11y.sh`, `scripts/smoke_completion_groups.sh`).
 
 `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1
 toggle=1 bench=1` (`scripts/smoke_toast_a11y.sh`) drives the real world toast
@@ -372,9 +457,21 @@ drives a real anchored toast through the panel: the camera eases onto the
 recorded cell, a row without an anchor does nothing, the D-pad plus A activate
 the row, focus returns to the build strip, a serialized/restored history
 focuses the same cell, and Reduced motion snaps with no Tween. Anchored
-emitters are the guided construction-complete/add-trade toast and the
+emitters are the guided construction-complete/add-trade toast, single
+construction completions, stalled sites, fire/condition warnings, and the
 camera-view-saved toast; every site-less call site stays non-actionable rather
 than guessing a coordinate.
+
+`NOTIFICATION_ACTIONS status=ok checks=<n> anchor=1 activate=1 disabled=1
+stale=1 pad=1 reduced=1 readonly=1 i18n=1` + `NOTIFICATION_ACTIONS_SMOKE OK`
+(`scripts/smoke_notification_actions.sh`) pins the expanded contract: anchored
+rows activate with Enter/Space/A/click through the normal resume flow, rows
+without usable anchors stay visible but muted/non-actionable with a localized
+reason, stale/replaced/refused rows stay open and paused with a stale reason
+and no camera move, D-pad navigation and Clear all/Close/Esc/B are unchanged,
+Reduced motion snaps, EN/DE/pseudo copy stays bounded at 120 characters, and
+every world store checksum stays fixed through open, refusal, activation, and
+clear.
 
 ### 4.1 Widget contrast audit
 
@@ -471,9 +568,9 @@ Entry and exit each announce **once** through a 1×1 zero-alpha polite live regi
 
 `godot/keybind_conflicts.gd` is the single source of truth for every action
 that owns a key or pad button. The catalog groups actions as **camera**,
-**build**, **editor**, **UI**, **system**, **world**, and **photo**, and it
-covers the rebindable rows plus the fixed shortcuts a captured key could
-otherwise shadow:
+**build**, **editor**, **UI**, **system**, **world**, **photo**, and
+**gamepad**, and it covers the rebindable rows plus the fixed shortcuts a
+captured key or button could otherwise shadow:
 
 | Group | Actions |
 |---|---|
@@ -482,7 +579,8 @@ otherwise shadow:
 | Editor | Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Brush (`X`), Door (`E`), Door options (`Y`), Language (`L`), Line tool (`Shift+L`), Mirror (`M` / `Shift+M`), Room overlay (`R`), Grid (`G`), Structure (`H`) |
 | UI | Accept (`Enter`, pad A), Cancel (`Esc`, pad B), Focus up/down/left/right (arrows, D-pad) |
 | System | Controls help (`F12`, `Shift+/`), Save (`F5`), Load (`F9`) |
-| World | Tools and overlays from `world_placement.gd`: Move (`Shift+M`), Stamp (`Shift+B`), Utility lines (`Shift+U`), Upgrade (`Shift+G`), Terraform (`Shift+T`), land value overlay (`Shift+V`), bus stop markers (`Ctrl+M`), stalled-site cycle (`Ctrl+H`), road/lot/zone/bulldoze/terrain (`G`, `H`, `O`, `Shift+O`, `X`, `Ctrl+X`, `Z`, `Ctrl+Z`), trades (`C`, `I`, `U`, `K`, `B`, `T`, `L`, `Y`, `N`, `Shift+N`, `V`), demand/coverage (`F`, `Shift+F`), heatmap (`F7` / `Shift+F7`), overlays (`F4`, `F6`, `F8`, `Shift+F3`, `M`), panels (`F1`, `F2`, `F3`, `Ctrl+F3`, `F10`, `F11`), photo mode entry (`P`), events/table/catalog/research (`Ctrl+E`, `Ctrl+T`, `Ctrl+B`, `Ctrl+R`), time (`time_pause`/`time_1x`/`time_2x`/`time_4x`, rebindable with defaults `Space`, `1`, `2`, `4`), zones (`1`–`4`, `0`), and dashboard policy/settlement chords (`P`/`Shift+P`, `J`, `[`, `]`, `,`, `.`, `PageUp`/`PageDown`, `Shift+R`, `Shift+T`, `Shift+M`, `Shift+C`, `Shift+Y`, `Shift+X`, `Shift+I`, `Shift+Delete`) |
+| World | Tools and overlays from `world_placement.gd`: Move (`Shift+M`), Stamp (`Shift+B`), Utility lines (`Shift+U`), Upgrade (`Shift+G`), Terraform (`Shift+T`), land value overlay (`Shift+V`), bus stop markers (`Ctrl+M`/pad MISC1), stalled-site cycle (`Ctrl+H`/pad MISC2), road/lot/zone/bulldoze/terrain (`G`, `H`, `O`, `Shift+O`, `X`, `Ctrl+X`, `Z`, `Ctrl+Z`), trades (`C`, `I`, `U`, `K`, `B`, `T`, `L`, `Y`, `N`, `Shift+N`, `V`), demand/coverage (`F`, `Shift+F`), heatmap (`F7` / `Shift+F7`), overlays (`F4`, `F6`, `F8`, `Shift+F3`, `M`), panels (`F1`, `F2`, `F3`, `Ctrl+F3`, `F10`, `F11`), dashboard sections index (`Home` while the dashboard is open), photo mode entry (`P`), events/table/catalog/research (`Ctrl+E`, `Ctrl+T`, `Ctrl+B`, `Ctrl+R`), time (`time_pause`/`time_1x`/`time_2x`/`time_4x`, rebindable with defaults `Space`, `1`, `2`, `4`), zones (`1`–`4`, `0`), and dashboard policy/settlement chords (`P`/`Shift+P`, `J`, `[`, `]`, `,`, `.`, `PageUp`/`PageDown`, `Shift+R`, `Shift+T`, `Shift+M`, `Shift+C`, `Shift+Y`, `Shift+X`, `Shift+I`, `Shift+Delete`) |
+| Gamepad | Rebindable `[pad_actions]` rows: `pad_build` (A, world/editor), `pad_rotate` (X, world), `pad_delete` (MISC5, world/editor), `pad_snap` (RB, editor), `pad_library` (Y, world), `pad_detail` (RB, world), `pad_guide` (R3, world), `pad_time_focus` (Back, world), `pad_save` (Start, world); fixed pad slots on World/Photo/UI actions (LB/RB, D-pad, L3, MISC1–4) are catalogued so captures refuse them |
 | Photo | While photo mode is active: filter (`G`), lens FOV (`[`/`]`), tilt (`,`/`.`), gallery (`L`), screenshot (`F12`), exit (`P`/`Esc`, pad **L3**) |
 
 Photo mode is a fixed world shortcut: `P` (outside the dashboard) toggles it, `Esc` or pad **L3** leaves it, and inside it `F12` captures a screenshot, `G` cycles filters, `[`/`]` and `,`/`.` (pad D-pad) set the lens, and `Z`/`X` (pad **LB**/**RB**) scrub the photo-only time of day. None of these are rebindable, and the catalog does not own them, so a captured movement/build key cannot shadow them.
@@ -513,9 +611,13 @@ store vs `RB` recall), the F1/F2 preset placeholders (`camera_preset_1` /
 (`photo_mode` / `policy_create` on `P`, `building_move` /
 `settlement_member_role` on `Shift+M`, `terraform` / `settlement_tax` on
 `Shift+T`), and time/zone shares (`time_1x` / `zone_residential` on `1`,
-`time_2x` / `zone_commercial` on `2`, `time_4x` / `zone_park` on `4`). `snap`
-models the editor chord too: its default `G` requires `Shift`, while any other
-captured key is plain, so the editor grid's plain `G` does not collide.
+`time_2x` / `zone_commercial` on `2`, `time_4x` / `zone_park` on `4`), and the
+gamepad `pad_detail` / `heatmap_metric` share on `RB` in the world (while the
+heatmap is open RB cycles its metric; the detail focus owns the same button
+otherwise). `snap` models the editor chord too: its default `G` requires `Shift`,
+while any other captured key is plain, so the editor grid's plain `G` does not
+collide. Editor-only `pad_snap` and world-only `pad_detail` never conflict
+because their contexts are disjoint.
 
 Behavior:
 
@@ -523,7 +625,10 @@ Behavior:
   shared context does not change the binding. The Settings status line reads
   “That key is already used for another action (Rotate).” and capture stays
   active so the player can try another key. Reserved keys (Esc, Tab, Enter,
-  F1–F12) keep their existing “reserved” message.
+  F1–F12) keep their existing “reserved” message. The gamepad capture follows
+  the same rules with buttons: B/Esc cancels, stick motion never binds, and a
+  button owned by another action in an overlapping context or reserved for B,
+  D-pad, L3, or Guide is refused with the owning action named.
 - **Saved conflicts surface.** On open (and after any capture or reset) the
   panel recomputes the catalog. A **Keybind conflicts (N)** row appears when a
   saved file contains a collision; opening it lists “Forward conflicts with
@@ -536,10 +641,11 @@ Behavior:
 
 Headless contract: `scripts/smoke_keybind_conflicts.sh` runs with the isolated
 `--profile keybind_conflicts_smoke` profile and prints
-`KEYBIND_CONFLICTS status=ok checks=638 detect=1 refuse=1 list=1 reset=1
+`KEYBIND_CONFLICTS status=ok checks=666 detect=1 refuse=1 list=1 reset=1
 context=1 pad=1 boot=1`. It asserts catalog completeness including every fixed
-world/photo action (ID, context, group, slot, EN/DE labels that differ), the
-four rebindable time actions and their named conflict checks, a saved duplicate
+world/photo/gamepad action (ID, context, group, slot, EN/DE labels that
+differ), the four rebindable time actions, the nine rebindable `pad_*` rows
+and their default conflict-free mapping, a saved duplicate
 (Build on `Up` under the arrow scheme), the row and its single reset, a refused
 UI assignment that names Rotate, menu/world/editor/photo context separation, pad
 duplicate detection, the allowed pairs, that `base.ui.help.tools` names the new
@@ -547,21 +653,30 @@ chords in EN/DE, and the boot line.
 
 ## 6. What is not shipped yet
 
-- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, two camera preset slots, and the four D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and world/tool/overlay/dashboard/photo/save hotkeys are catalogued as fixed rows so captures can surface and refuse/name collisions; time/zone default key shares remain explicit allowed pairs.
+- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, two camera preset slots, and the four D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Non-movement gamepad buttons (`pad_build`, `pad_rotate`, `pad_delete`, `pad_snap`, `pad_library`, `pad_detail`, `pad_guide`, `pad_time_focus`, `pad_save`) are rebindable from **Rebind gamepad buttons** under `[pad_actions]` in the same file; the world and editor read them live. Menu/modal keys, debug F-keys, reserved B/D-pad/L3, and world/tool/overlay/dashboard/photo/save hotkeys are catalogue rows so captures can surface and refuse/name collisions; time/zone and pad_detail/heatmap_metric default shares remain explicit allowed pairs.
 - The server-mode time cluster is a complete host contract (read-only non-admin, vote affordance, admin `time_control` signals), but the shipped multiplayer debug client is a short-lived deterministic exchange and does not mount the cluster yet. A long-lived multiplayer gameplay client still needs to attach `time_controls.gd` and feed it `snapshot.paused`, the online roster, and `time_vote_status`.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, the quit-to-main-menu confirmation, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`; `QUIT_CONFIRM ... instant=1`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
 - Still open: authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
-- Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE`), but there is no in-game profile picker yet; launch with a flag to switch. Saves, slots, and the crash-report wrapper still use their existing global paths.
+- Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE` or the main-menu **Profile** picker's `user://profile.cfg`). The picker switches only local settings profiles; saves, slots, and the crash-report wrapper still use their existing global paths, and explicit CLI/env overrides lock the picker for that launch.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
   string that grows past the 120-character bound fails the contract instead of
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
 - Right-to-left is groundwork only: `LanguagePacks.direction()` and the menu
   root/overlay mirroring are covered by `RTL_LAYOUT ... dir=1 mirror=1
-  fallback=1 pseudo=1`, but there are no RTL translations and the world/editor
-  HUDs stay LTR (docs/16 §11c).
+  fallback=1 pseudo=1`. World HUD/dashboard mirroring is covered by
+  `RTL_WORLD_HUD status=ok checks=339 hud=1 dashboard=1 chips=1 toast=1
+  panel=1 switch=1 pad=1 layout=1 readonly=1 i18n=1`
+  (`scripts/smoke_rtl_world_hud.sh`): the HUD panel, dashboard, bottom
+  clusters/chips, minimap, save/time controls, toast, world modals, pause
+  overlay, and overlay legends mirror and restore EN through
+  `WorldI18n.locale_changed` and `UiDirection`, with numeric runs intact,
+  Latin fallback, keyboard/pad/click hit-testing, photo hide/restore, and
+  unchanged store/save checksums. The editor, chat, and settlement surfaces
+  stay LTR; there are no RTL translations, reviewed Arabic/Hebrew glyph
+  coverage, or recorded RTL visual pass yet (docs/16 §11c).
 - Pack fonts are optional and accessibility-relevant: a pack may declare
   `font` or `fonts.body` / `fonts.display` plus up to four `fallbacks`
   (docs/16 §11d). The body font reaches the menu, world HUD, and editor through
@@ -573,6 +688,19 @@ chords in EN/DE, and the boot line.
   `PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`
   (`scripts/smoke_pack_fonts.sh`) covers this, including an RTL pack whose
   numeric runs stay LTR and whose Latin glyphs use the fallback chain.
+- Pack number formats are optional and locale-relevant: a pack may declare
+  `number_format` with `group`, `decimal`, and `group_size` (1–4; docs/16
+  §11f) so HUD/dashboard amounts, percentages, and coordinates use the
+  locale's separators without a code change. A malformed declaration warns,
+  reports `number_format_valid: false` with a reason, ignores the whole object
+  (no partial apply), and falls back to the existing EN/DE formatting while
+  the pack's strings still load; removal or change updates formatting on the
+  next refresh/relaunch. Built-in EN/DE output is unchanged.
+  `PACK_NUMBERS status=ok checks=116 default=1 custom=1 negative=1 invalid=1
+  fallback=1 remove=1 i18n=1 readonly=1` plus `PACK_NUMBERS_SMOKE OK`
+  (`scripts/smoke_pack_numbers.sh`) covers defaults, custom formats,
+  negative/zero/large/rounding, invalid fallback, removal, localized
+  templates, RTL/pseudo compatibility, and no pack/save/settings writes.
 
 ## 7. Testing
 
@@ -586,14 +714,18 @@ GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_prefs.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
+GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
+GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
+GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
 GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
@@ -602,22 +734,26 @@ GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_profile_picker.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_time_controls.sh
+GODOT=/path/to/godot ./scripts/smoke_dashboard_index.sh
 GODOT=/path/to/godot ./scripts/smoke_time_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_perf.sh
 GODOT=/path/to/godot ./scripts/smoke_minimap.sh
 GODOT=/path/to/godot ./scripts/smoke_minimap_layers.sh
+GODOT=/path/to/godot ./scripts/smoke_minimap_districts.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```
 
-The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
+The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. `smoke_profile_picker.sh` runs under an isolated `XDG_DATA_HOME` and proves the menu picker end to end (cycle, create/sanitize, persistence across restart, CLI/env override lock, no cross-profile writes, pad/Reduced-motion, EN/DE/pseudo) and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
 
 ## 8. Related
 
