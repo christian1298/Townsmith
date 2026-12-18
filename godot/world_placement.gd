@@ -84,6 +84,7 @@ const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
 const NightLights = preload("res://night_lights.gd")
 const TourismMarkers = preload("res://tourism_markers.gd")
+const SoundCues = preload("res://sound_cues.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -1313,6 +1314,13 @@ var _campaign_guided_selecting := false
 var _free_play_hint_state := -1
 var hud_dirty := false
 var first_click_guard := true
+## Procedural UI/city cue node (docs/100 B-138). One node + one player per
+## world; gating, rate limiting, and synthesis live in `sound_cues.gd`.
+var sound_cues
+## Seeded from the first observed city age so loading a save never plays the
+## age-up cue; a later real change plays the objective progression cue once.
+var _sound_last_age := ""
+var _sound_age_seeded := false
 ## Blueprint stamp (docs/100 B-30). While armed, every successful placement
 ## keeps the same blueprint selected, so each click/tap is another charged copy
 ## with its own construction site. `stamp_count` is presentation only: it counts
@@ -1391,6 +1399,13 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	MenuSettings.ensure_audio_loaded()
+	if get_node_or_null("SoundCues") == null:
+		sound_cues = SoundCues.new()
+		sound_cues.name = "SoundCues"
+		add_child(sound_cues)
+	else:
+		sound_cues = get_node("SoundCues")
 	toast_center.configure(i18n)
 	toast_a11y.configure(
 		MenuSettings.ensure_toast_announcements_loaded(),
@@ -2810,6 +2825,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	elif args.has("--minimap-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
+	elif args.has("--sound-cues-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_sound_cues_smoke")
 	elif args.has("--minimap-layers-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
 	elif args.has("--traffic-overlay-smoke"):
@@ -5034,6 +5051,8 @@ func apply_achievements_state(state: Dictionary) -> int:
 		)
 		achievements_toast_count += 1
 		shown += 1
+	if shown > 0:
+		_play_world_cue("objective")
 	return shown
 
 
@@ -9829,7 +9848,40 @@ func apply_milestones_state(state: Dictionary) -> int:
 			"construction"
 		)
 		shown += 1
+	if shown > 0:
+		_play_world_cue("objective")
 	return shown
+
+
+## Play a world-context cue. Suppressed while the tree is paused, under the
+## D-021 time freeze, or in photo mode; UI cues from menus are separate.
+func _play_world_cue(cue_id: String) -> Dictionary:
+	if sound_cues == null:
+		return {"ok": false, "reason": "no_node"}
+	var suppressed: bool = get_tree().paused or time_paused \
+		or (photo_mode != null and photo_mode.is_active())
+	sound_cues.set_world_suppressed(suppressed)
+	return sound_cues.play_world_cue(cue_id)
+
+
+## Forget the observed city age after a load/New City so the next HUD read
+## seeds quietly instead of replaying an age-up cue.
+func _reset_sound_age_baseline() -> void:
+	_sound_last_age = ""
+	_sound_age_seeded = false
+
+
+func _note_age_change(city_age: String) -> void:
+	if city_age.is_empty():
+		return
+	if not _sound_age_seeded:
+		_sound_age_seeded = true
+		_sound_last_age = city_age
+		return
+	if city_age == _sound_last_age:
+		return
+	_sound_last_age = city_age
+	_play_world_cue("objective")
 
 
 func _show_campaign_toast(
@@ -9839,6 +9891,10 @@ func _show_campaign_toast(
 	category := "system",
 	focus := {}
 ) -> bool:
+	# Bridge and command failures surface here as error toasts; one error cue
+	# per edge (rate-limited/deduped by the node).
+	if str(severity) == "error":
+		_play_world_cue("error")
 	# An error is a system event even if the caller labelled its flavour as
 	# construction/economy: the System/errors category must never lose it.
 	var safe_category := "system" if str(severity) == "error" else MenuSettings.notification_category(category)
@@ -10042,6 +10098,8 @@ func flush_construction_announcements(force := false) -> Dictionary:
 	var shown := _show_campaign_toast(
 		text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus
 	)
+	# One cue per coalesced completion batch, never one per site.
+	_play_world_cue("completion")
 	return {
 		"ok": true,
 		"text": text,
@@ -10680,6 +10738,7 @@ func _refresh_first_hour_guide() -> void:
 
 func _on_first_hour_step_completed(_id: String, title: String) -> void:
 	_first_hour_toast_calls += 1
+	_play_world_cue("objective")
 	_show_campaign_toast(i18n.t("base.ui.first_hour.toast", {"title": title}))
 
 
@@ -10688,6 +10747,7 @@ func _on_first_hour_completed() -> void:
 		return
 	_first_hour_complete_toasted = true
 	_first_hour_toast_calls += 1
+	_play_world_cue("objective")
 	_show_campaign_toast(i18n.t("base.ui.first_hour.toast.done"))
 
 
@@ -12026,6 +12086,7 @@ func _sync_placement_stats_visibility() -> void:
 
 func _refresh_placement_stats(city_age: String) -> void:
 	_placement_stats_city_age = city_age
+	_note_age_change(city_age)
 	if placement_stats == null:
 		return
 	var wanted := _placement_stats_wanted()
@@ -18813,6 +18874,7 @@ func _commit_road_run() -> bool:
 		return false
 	var end := _road_snap_end(road_start, road_drag_hover)
 	if end == road_start:
+		_play_world_cue("placement_invalid")
 		_set_modal(i18n.t("base.ui.modal.road_zero_length"), true)
 		return false
 	var start_cell := road_start
@@ -18837,6 +18899,7 @@ func _commit_road_run() -> bool:
 	road_last_run_cost = float(result.get("cost", road_last_add_cost))
 	var length := absi(end.x - road_start.x) + absi(end.y - road_start.y)
 	_cancel_road_drag_state()
+	_play_world_cue("placement")
 	_set_modal(i18n.t("base.ui.modal.road_run_added", {
 		"length": i18n.format_int(length),
 		"cost": i18n.format_float(road_last_run_cost, 0),
@@ -18893,6 +18956,7 @@ func _add_road(
 		result = core.road_add_tiered(SEED, x1, z1, x2, z2, 8, chosen)
 	if not bool(result.get("ok", false)):
 		road_last_add_cost = 0.0
+		_play_world_cue("error")
 		_set_modal(i18n.t("base.ui.modal.road_run_rejected", {
 			"code": str(result.get("error_code", "unknown")),
 		}), true)
@@ -18982,12 +19046,14 @@ func _place_at_target() -> bool:
 	if _editing_blocked():
 		return false
 	if not preview_valid or blueprint_mesh == null:
+		_play_world_cue("placement_invalid")
 		_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": preview_error}), true)
 		return false
 	var result: Dictionary = core.world_place_blueprint(
 		SEED, blueprint_path, target_x, target_z, rotation_deg
 	)
 	if not bool(result.get("ok", false)):
+		_play_world_cue("error")
 		preview_error = str(result.get("error_code", result.get("error", "place_failed")))
 		_set_modal(i18n.t("base.ui.modal.placement_failed", {"error": preview_error}), true)
 		_update_hud()
@@ -19006,6 +19072,7 @@ func _place_at_target() -> bool:
 	if stamp_mode:
 		stamp_count += 1
 		_refresh_stamp_ui()
+	_play_world_cue("placement")
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
 	_refresh_preview(true)
 	_refresh_first_hour_guide()
@@ -20694,6 +20761,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	_reset_sound_age_baseline()
 	_reset_condition_warnings()
 	_reset_land_value_state()
 	if tourism_markers != null:
@@ -23097,7 +23165,7 @@ func _run_pause_smoke() -> void:
 		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
 			a11y_ok = false
 	var settings_entries: Dictionary = snapshot.get("settings", {}) as Dictionary
-	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label"]:
+	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label", "sound_cues", "sound_cues_label"]:
 		var entry: Dictionary = settings_entries.get(key, {}) as Dictionary
 		var label_name := str(entry.get("name", ""))
 		var label_desc := str(entry.get("description", ""))
@@ -23221,7 +23289,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 5 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 6 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -23337,11 +23405,12 @@ func _run_pause_smoke() -> void:
 	MenuSettings.apply_autosave(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
 	MenuSettings.apply_camera_edge_scroll(false)
 	MenuSettings.apply_camera_zoom_to_cursor(false)
+	MenuSettings.apply_sound_cues(MenuSettings.DEFAULT_SOUND_CUES)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -23407,8 +23476,29 @@ func _run_pause_smoke() -> void:
 		or not bool(persisted_mute.get("muted", false)):
 		settings_status = "settings_mute"
 	settings_checks += 1
-	# Pointer-camera rows follow Mute: keyboard/D-pad toggles apply live and
-	# persist immediately, and the running camera picks up the live flags.
+	# Procedural sound cues row follows Mute (docs/100 B-138): Left/Right
+	# previews/persists per profile and updates the live gate immediately.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "sound_cues":
+		settings_status = "settings_focus_sound_cues"
+	settings_checks += 1
+	if not pause_menu.sound_cues_enabled() or not MenuSettings.sound_cues:
+		settings_status = "settings_sound_cues_default"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_sound_off: Dictionary = MenuSettings.load_from(settings_path)
+	if pause_menu.sound_cues_enabled() or MenuSettings.sound_cues \
+			or bool(persisted_sound_off.get("sound_cues", true)):
+		settings_status = "settings_sound_cues_off"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_LEFT)
+	var persisted_sound_on: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.sound_cues_enabled() or not MenuSettings.sound_cues \
+			or not bool(persisted_sound_on.get("sound_cues", false)):
+		settings_status = "settings_sound_cues_on"
+	settings_checks += 1
+	# Pointer-camera rows follow Sound cues: keyboard/D-pad toggles apply live
+	# and persist immediately, and the running camera picks up the live flags.
 	pause_menu.handle_key(KEY_DOWN)
 	if pause_menu.focused_id() != "edge_scroll":
 		settings_status = "settings_focus_edge"

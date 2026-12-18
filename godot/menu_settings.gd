@@ -10,6 +10,7 @@ extends RefCounted
 ##     [audio]
 ##     master_volume = 100
 ##     muted = false
+##     sound_cues = true
 ##
 ##     [display]
 ##     window_mode = "windowed"
@@ -172,6 +173,13 @@ extends RefCounted
 ## `save_slot_sort` writes only this key so choosing a sort does not disturb
 ## unsaved Settings previews.
 ##
+## `sound_cues` is a bool (default true) in `[audio]`. Off silences the
+## procedural UI/city cue node (`sound_cues.gd`); the Master volume and mute
+## still gate playback immediately, volume 0/mute never queues a stream, and an
+## older file without the key loads as On. It lives in `[audio]` so an
+## audio-only pause save preserves it beside volume/mute, and the main-menu and
+## pause-menu rows preview and persist it through the shared helper.
+##
 ## `crash_reports` is one of `PrivacyConsent.MODES` (`off`, `ask`, `always`)
 ## and lives in `[privacy]`. `ask` is the default: the crash wrapper may write
 ## a local report, and the consent copy is shown in Settings and in the report.
@@ -201,6 +209,7 @@ const PrivacyConsent = preload("res://privacy_consent.gd")
 const VERSION := 1
 const DEFAULT_VOLUME := 100
 const DEFAULT_MUTED := false
+const DEFAULT_SOUND_CUES := true
 const MIN_VOLUME := 0
 const MAX_VOLUME := 100
 ## Display order is the UI order: windowed, fullscreen, borderless.
@@ -253,6 +262,13 @@ const DEFAULT_NOTIFICATION_PREFS := {
 static var look_sensitivity := DEFAULT_SENSITIVITY
 static var look_invert_y := DEFAULT_INVERT_Y
 static var _look_loaded := false
+## Live audio mirror updated by `apply` (and `ensure_audio_loaded`), so the
+## procedural cue node can gate playback immediately without re-reading disk.
+static var live_volume := DEFAULT_VOLUME
+static var live_muted := DEFAULT_MUTED
+static var _audio_loaded := false
+static var sound_cues := DEFAULT_SOUND_CUES
+static var _sound_cues_loaded := false
 ## Live color mode read by the editor and menu. Updated by `apply_color_mode`
 ## and `load_color_mode`; the file path is the only persistence.
 static var color_mode := DEFAULT_COLOR_MODE
@@ -375,6 +391,44 @@ static func sanitize_muted(raw) -> bool:
 	if typeof(raw) == TYPE_BOOL:
 		return raw
 	return DEFAULT_MUTED
+
+
+## Booleans only; old or malformed files keep procedural sound cues On.
+static func sanitize_sound_cues(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_SOUND_CUES
+
+
+## Set the live sound-cue flag and mark it loaded. Returns the applied value.
+static func apply_sound_cues(raw) -> bool:
+	sound_cues = sanitize_sound_cues(raw)
+	_sound_cues_loaded = true
+	return sound_cues
+
+
+## Read `[audio] sound_cues` from `path` into the live value.
+static func load_sound_cues(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_sound_cues(state.get("sound_cues", DEFAULT_SOUND_CUES))
+
+
+## Load the flag once per process; worlds/menus opened without a prior load
+## call this so an older file gets the default On.
+static func ensure_sound_cues_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _sound_cues_loaded:
+		return sound_cues
+	return load_sound_cues(path)
+
+
+## Read the active profile's audio volume/mute into the live statics and push
+## them to the Master bus once per process. Sound cues call this so a world
+## opened directly still gates on the persisted volume/mute.
+static func ensure_audio_loaded(path: String = ACTIVE_PATH) -> void:
+	if _audio_loaded:
+		return
+	var state := load_from(path)
+	apply(state.get("volume", DEFAULT_VOLUME), state.get("muted", DEFAULT_MUTED))
 
 
 ## One of `WINDOW_MODES`; anything unknown or of the wrong type is `windowed`.
@@ -1063,6 +1117,7 @@ static func defaults() -> Dictionary:
 		"version": VERSION,
 		"volume": DEFAULT_VOLUME,
 		"muted": DEFAULT_MUTED,
+		"sound_cues": DEFAULT_SOUND_CUES,
 		"window_mode": DEFAULT_WINDOW_MODE,
 		"vsync": DEFAULT_VSYNC,
 		"fps_cap": DEFAULT_FPS_CAP,
@@ -1113,6 +1168,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 		config.get_value("audio", "master_volume", DEFAULT_VOLUME)
 	)
 	result["muted"] = sanitize_muted(config.get_value("audio", "muted", DEFAULT_MUTED))
+	result["sound_cues"] = sanitize_sound_cues(
+		config.get_value("audio", "sound_cues", DEFAULT_SOUND_CUES)
+	)
 	result["window_mode"] = sanitize_window_mode(
 		config.get_value("display", "window_mode", DEFAULT_WINDOW_MODE)
 	)
@@ -1220,7 +1278,8 @@ static func save_to(
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null,
 	toast_verbosity_value = null,
-	weather_affects_sim_value = null
+	weather_affects_sim_value = null,
+	sound_cues_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1274,6 +1333,9 @@ static func save_to(
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
 	)
+	var sound_cues_enabled = (
+		existing["sound_cues"] if sound_cues_value == null else sound_cues_value
+	)
 	var toast_announcements_mode = (
 		existing["toast_announcements"]
 		if toast_announcements_value == null
@@ -1296,6 +1358,9 @@ static func save_to(
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
 	config.set_value("audio", "muted", sanitize_muted(muted))
+	config.set_value(
+		"audio", "sound_cues", sanitize_sound_cues(sound_cues_enabled)
+	)
 	config.set_value("display", "window_mode", sanitize_window_mode(mode_value))
 	config.set_value("display", "vsync", sanitize_vsync(vsync_value))
 	config.set_value("display", "fps_cap", sanitize_fps_cap(cap_value))
@@ -1361,6 +1426,7 @@ static func save_to(
 		apply_day_night(day_night_enabled)
 		apply_weather_visuals(weather_visuals_enabled)
 		apply_weather_affects_sim(weather_affects_sim_enabled)
+		apply_sound_cues(sound_cues_enabled)
 	return error
 
 
@@ -1368,8 +1434,11 @@ static func save_to(
 ## headless dummy driver still answers these calls, and the guards keep a
 ## stripped bus layout from crashing the menu.
 static func apply(volume: int, muted: bool) -> void:
+	live_volume = sanitize_volume(volume)
+	live_muted = sanitize_muted(muted)
+	_audio_loaded = true
 	if AudioServer.get_bus_count() == 0:
 		return
-	var linear := clampf(float(sanitize_volume(volume)) / 100.0, MIN_LINEAR, 1.0)
+	var linear := clampf(float(live_volume) / 100.0, MIN_LINEAR, 1.0)
 	AudioServer.set_bus_volume_db(0, linear_to_db(linear))
-	AudioServer.set_bus_mute(0, sanitize_muted(muted))
+	AudioServer.set_bus_mute(0, live_muted)

@@ -74,6 +74,7 @@ const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
 const ControlsOverlay = preload("res://controls_overlay.gd")
+const SoundCues = preload("res://sound_cues.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -95,7 +96,7 @@ const A11Y_LIVE_POLITE := 1
 const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
 ## Focus ring order: the action buttons, then volume, autosave, mute, edge
 ## scroll, and zoom to cursor.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "edge_scroll", "zoom_cursor"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -284,6 +285,9 @@ var _volume_slider: HSlider
 var _autosave_label: Label
 var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
+var _sound_cues_label: Label
+var _sound_cues_option: OptionButton
+var _sound_cues_node
 var _edge_scroll_label: Label
 var _edge_scroll_option: OptionButton
 var _zoom_cursor_label: Label
@@ -296,6 +300,7 @@ var _reload_reason_labels: Array[Label] = []
 var _settings_path: String = MenuSettings.active_settings_path()
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
+var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
 ## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
 ## world through the shared signal and persists with the other pause settings.
 var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
@@ -327,6 +332,18 @@ func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 90
+	# Share the world's single sound node when the overlay is owned by a world
+	# scene (one node/player per world); standalone menu smokes create one.
+	var parent_node := get_parent()
+	var shared_sound = parent_node.get_node_or_null("SoundCues") if parent_node != null else null
+	if shared_sound != null:
+		_sound_cues_node = shared_sound
+	elif get_node_or_null("SoundCues") == null:
+		_sound_cues_node = SoundCues.new()
+		_sound_cues_node.name = "SoundCues"
+		add_child(_sound_cues_node)
+	else:
+		_sound_cues_node = get_node("SoundCues")
 	_i18n = WorldI18n.new() if _i18n == null else _i18n
 	if _report_root.is_empty():
 		_report_root = BugBundle.default_root()
@@ -505,6 +522,7 @@ func _build_ui() -> void:
 	_focusables.append(_volume_slider)
 	_focusables.append(_autosave_option)
 	_focusables.append(_mute_toggle)
+	_focusables.append(_sound_cues_option)
 	_focusables.append(_edge_scroll_option)
 	_focusables.append(_zoom_cursor_option)
 	for index in _focusables.size():
@@ -632,6 +650,35 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 2))
 	_settings_panel.add_child(_mute_toggle)
 
+	var sound_cues_row := HBoxContainer.new()
+	sound_cues_row.name = "SoundCuesRow"
+	sound_cues_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(sound_cues_row)
+
+	_sound_cues_label = Label.new()
+	_sound_cues_label.name = "SoundCuesLabel"
+	_sound_cues_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_sound_cues_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_sound_cues_label.add_theme_font_size_override("font_size", 14)
+	sound_cues_row.add_child(_sound_cues_label)
+
+	_sound_cues_option = OptionButton.new()
+	_sound_cues_option.name = "SoundCuesOption"
+	_sound_cues_option.focus_mode = Control.FOCUS_ALL
+	_sound_cues_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sound_cues_option.add_theme_font_size_override("font_size", 14)
+	for enabled in [true, false]:
+		_sound_cues_option.add_item(_t(
+			"base.ui.menu.settings.sound_cues.on"
+			if enabled else "base.ui.menu.settings.sound_cues.off",
+			"On" if enabled else "Off"
+		))
+	_sound_cues_option.item_selected.connect(_on_sound_cues_selected)
+	_sound_cues_option.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 3)
+	)
+	sound_cues_row.add_child(_sound_cues_option)
+
 	var edge_row := HBoxContainer.new()
 	edge_row.name = "EdgeScrollRow"
 	edge_row.add_theme_constant_override("separation", 8)
@@ -657,7 +704,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_edge_scroll_option.item_selected.connect(_on_edge_scroll_selected)
 	_edge_scroll_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 3)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
 	)
 	edge_row.add_child(_edge_scroll_option)
 
@@ -686,7 +733,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		))
 	_zoom_cursor_option.item_selected.connect(_on_zoom_cursor_selected)
 	_zoom_cursor_option.focus_entered.connect(
-		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
+		_on_focus_entered.bind(BUTTON_IDS.size() + 5)
 	)
 	zoom_cursor_row.add_child(_zoom_cursor_option)
 
@@ -1538,6 +1585,11 @@ func _apply_labels() -> void:
 		_t("base.ui.pause.a11y.autosave_label", "Autosave cadence label")
 	)
 	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
+	_sound_cues_label.text = _t("base.ui.pause.sound_cues", "Sound cues")
+	_sound_cues_label.accessibility_name = _sound_cues_label.text
+	_sound_cues_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.sound_cues_label", "Sound cues label")
+	)
 	_edge_scroll_label.text = _t(
 		"base.ui.menu.settings.camera_edge_scroll", "Edge scroll"
 	)
@@ -1556,6 +1608,7 @@ func _apply_labels() -> void:
 	))
 	_update_autosave_option_text()
 	_update_camera_option_text()
+	_update_sound_option_text()
 	_update_settings_labels()
 
 	var settings_name := _t("base.ui.pause.settings_button", "Settings")
@@ -1606,6 +1659,12 @@ func _update_settings_labels() -> void:
 		"base.ui.pause.a11y.mute",
 		"Mute all game audio ({state})",
 		{"state": state}
+	))
+	_sound_cues_option.accessibility_name = _sound_cues_label.text
+	_sound_cues_option.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.sound_cues",
+		"Sound cues: {state}",
+		{"state": _on_off_state_text(_sound_cues)}
 	))
 	_edge_scroll_option.accessibility_name = _edge_scroll_label.text
 	_edge_scroll_option.accessibility_description = _bounded(_t(
@@ -1672,6 +1731,20 @@ func _update_camera_option_text() -> void:
 		1, _t("base.ui.menu.settings.camera_zoom_to_cursor.off", "Off")
 	)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
+	_updating_settings_ui = false
+
+
+func _update_sound_option_text() -> void:
+	if _sound_cues_option == null:
+		return
+	_updating_settings_ui = true
+	_sound_cues_option.set_item_text(
+		0, _t("base.ui.menu.settings.sound_cues.on", "On")
+	)
+	_sound_cues_option.set_item_text(
+		1, _t("base.ui.menu.settings.sound_cues.off", "Off")
+	)
+	_sound_cues_option.select(0 if _sound_cues else 1)
 	_updating_settings_ui = false
 
 
@@ -2392,6 +2465,9 @@ func _load_settings() -> void:
 	var loaded: Dictionary = MenuSettings.load_from(_settings_path)
 	_volume = clampi(int(loaded.get("volume", MenuSettings.DEFAULT_VOLUME)), MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
 	_muted = bool(loaded.get("muted", MenuSettings.DEFAULT_MUTED))
+	_sound_cues = MenuSettings.apply_sound_cues(
+		loaded.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
+	)
 	# The running world owns the live cadence; the file is the persistence
 	# target, not the source, so an unsaved preview is never overwritten here.
 	_autosave_seconds = MenuSettings.sanitize_autosave(MenuSettings.autosave_seconds)
@@ -2414,6 +2490,7 @@ func _sync_settings_ui() -> void:
 	_volume_slider.value = float(_volume)
 	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
 	_mute_toggle.button_pressed = _muted
+	_sound_cues_option.select(0 if _sound_cues else 1)
 	_edge_scroll_option.select(0 if _camera_edge_scroll else 1)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
@@ -2423,12 +2500,9 @@ func _sync_settings_ui() -> void:
 ## The single AudioServer touch point. The bus index is looked up by name so a
 ## stripped bus layout never crashes the overlay.
 func _apply_audio() -> void:
-	var bus := AudioServer.get_bus_index(MASTER_BUS)
-	if bus < 0:
-		return
-	var linear := clampf(float(_volume) / 100.0, MenuSettings.MIN_LINEAR, 1.0)
-	AudioServer.set_bus_volume_db(bus, linear_to_db(linear))
-	AudioServer.set_bus_mute(bus, _muted)
+	# MenuSettings.apply updates the live volume/mute mirror (so procedural
+	# sound cues gate immediately) and pushes the Master bus when available.
+	MenuSettings.apply(_volume, _muted)
 
 
 ## Write the current values at most once per discrete change. A failed write
@@ -2441,7 +2515,7 @@ func _persist_settings() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, null, null, null, null, null, null, null,
 		_autosave_seconds, null, null, null, null, null, null, null, null,
-		_camera_edge_scroll, _camera_zoom_to_cursor
+		_camera_edge_scroll, _camera_zoom_to_cursor, null, null, _sound_cues
 	)
 	if error == OK:
 		_settings_saves += 1
@@ -2553,6 +2627,37 @@ func _cycle_zoom_cursor(step: int) -> void:
 	_on_zoom_cursor_selected(next)
 
 
+## Preview the per-profile sound-cue toggle and persist it immediately, like
+## the other audio rows. Off silences the node; On previews a short confirm.
+func _on_sound_cues_selected(index: int) -> void:
+	if _updating_settings_ui:
+		return
+	if index < 0 or index > 1:
+		return
+	_sound_cues = MenuSettings.apply_sound_cues(index == 0)
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+	if _sound_cues:
+		_play_ui_cue("ui_confirm")
+
+
+func _cycle_sound_cues(step: int) -> void:
+	var current := 0 if _sound_cues else 1
+	var next := wrapi(current + step, 0, 2)
+	if next == current:
+		return
+	_sound_cues_option.select(next)
+	_on_sound_cues_selected(next)
+
+
+## Play a UI cue through the pause overlay's single procedural sound node.
+## UI cues stay audible while the tree is paused; world cues stay suppressed.
+func _play_ui_cue(cue_id: String) -> void:
+	if _sound_cues_node != null:
+		_sound_cues_node.play_ui_cue(cue_id)
+
+
 # --- open/close ------------------------------------------------------------
 
 func is_open() -> bool:
@@ -2620,6 +2725,7 @@ func open() -> bool:
 func resume() -> bool:
 	if not _open:
 		return false
+	_play_ui_cue("ui_cancel")
 	_persist_settings()
 	_open = false
 	remove_from_group("camera_input_modal")
@@ -2682,7 +2788,10 @@ func _on_close_finished() -> void:
 func _set_focus(index: int) -> void:
 	if _focusables.is_empty():
 		return
-	_focus_index = wrapi(index, 0, _focusables.size())
+	var next_index := wrapi(index, 0, _focusables.size())
+	if next_index != _focus_index:
+		_play_ui_cue("ui_focus")
+	_focus_index = next_index
 	_focusables[_focus_index].grab_focus()
 
 
@@ -2691,6 +2800,8 @@ func _move_focus(step: int) -> void:
 
 
 func _on_focus_entered(index: int) -> void:
+	if index != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = index
 
 
@@ -2715,12 +2826,18 @@ func _activate() -> void:
 	var id := focused_id()
 	match id:
 		"mute":
+			_play_ui_cue("ui_confirm")
 			_mute_toggle.button_pressed = not _mute_toggle.button_pressed
 		"autosave":
+			_play_ui_cue("ui_confirm")
 			_cycle_autosave(1)
+		"sound_cues":
+			_cycle_sound_cues(1)
 		"edge_scroll":
+			_play_ui_cue("ui_confirm")
 			_cycle_edge_scroll(1)
 		"zoom_cursor":
+			_play_ui_cue("ui_confirm")
 			_cycle_zoom_cursor(1)
 		"volume":
 			pass
@@ -2729,6 +2846,8 @@ func _activate() -> void:
 
 
 func _on_button_pressed(id: String) -> void:
+	if _open:
+		_play_ui_cue("ui_confirm")
 	match id:
 		"resume":
 			resume()
@@ -3800,6 +3919,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(-1)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -3812,6 +3934,9 @@ func handle_key(code: int, shift: bool = false) -> bool:
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(1)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -3912,6 +4037,9 @@ func handle_joy_button(button: int) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(-1)
+				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(-1)
 				return true
@@ -3924,6 +4052,9 @@ func handle_joy_button(button: int) -> bool:
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "sound_cues":
+				_cycle_sound_cues(1)
 				return true
 			if focused_id() == "edge_scroll":
 				_cycle_edge_scroll(1)
@@ -4021,6 +4152,9 @@ func _input(event: InputEvent) -> void:
 		elif focused_id() == "autosave":
 			_cycle_autosave(-1)
 			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cues":
+			_cycle_sound_cues(-1)
+			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(-1)
 			get_viewport().set_input_as_handled()
@@ -4039,6 +4173,9 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "autosave":
 			_cycle_autosave(1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "sound_cues":
+			_cycle_sound_cues(1)
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "edge_scroll":
 			_cycle_edge_scroll(1)
@@ -4270,6 +4407,10 @@ func muted() -> bool:
 	return _muted
 
 
+func sound_cues_enabled() -> bool:
+	return _sound_cues
+
+
 func camera_edge_scroll() -> bool:
 	return _camera_edge_scroll
 
@@ -4480,16 +4621,19 @@ func accessibility_snapshot() -> Dictionary:
 			"volume": _a11y_entry(_volume_slider),
 			"autosave": _a11y_entry(_autosave_option),
 			"mute": _a11y_entry(_mute_toggle),
+			"sound_cues": _a11y_entry(_sound_cues_option),
 			"edge_scroll": _a11y_entry(_edge_scroll_option),
 			"zoom_cursor": _a11y_entry(_zoom_cursor_option),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
 			"autosave_label": _a11y_entry(_autosave_label),
+			"sound_cues_label": _a11y_entry(_sound_cues_label),
 			"edge_scroll_label": _a11y_entry(_edge_scroll_label),
 			"zoom_cursor_label": _a11y_entry(_zoom_cursor_label),
 			"value": _volume,
 			"autosave_seconds": _autosave_seconds,
 			"muted": _muted,
+			"sound_cues_on": _sound_cues,
 			"camera_edge_scroll": _camera_edge_scroll,
 			"camera_zoom_to_cursor": _camera_zoom_to_cursor,
 			"focus_order": focus_order(),

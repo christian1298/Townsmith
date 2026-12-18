@@ -188,6 +188,7 @@ const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const UiDirection = preload("res://ui_direction.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const SoundCues = preload("res://sound_cues.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 
 const MAIN_SCENE := "res://main.tscn"
@@ -305,6 +306,7 @@ const SETTINGS_WIDTH := 440.0
 const LAYOUT_150_ROWS := [
 	"LanguageRow",
 	"VolumeRow",
+	"SoundCuesRow",
 	"WindowRow",
 	"VsyncRow",
 	"FpsRow",
@@ -358,6 +360,9 @@ var _settings_volume_label: Label
 var _settings_volume_value: Label
 var _settings_slider: HSlider
 var _settings_mute: CheckButton
+var _settings_sound_cues_label: Label
+var _settings_sound_cues: OptionButton
+var _sound_cues_node
 var _settings_window_label: Label
 var _settings_window: OptionButton
 var _settings_vsync_label: Label
@@ -374,6 +379,8 @@ var _clear_thumbs_dialog: ConfirmationDialog
 var _settings_status: Label
 var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
+var _sound_cues := MenuSettings.DEFAULT_SOUND_CUES
+var _open_sound_cues := MenuSettings.DEFAULT_SOUND_CUES
 var _window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _open_window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _vsync := MenuSettings.DEFAULT_VSYNC
@@ -620,6 +627,12 @@ func _ready() -> void:
 		_remove_keybind_conflicts_fixture()
 
 	_i18n = WorldI18n.new()
+	if get_node_or_null("SoundCues") == null:
+		_sound_cues_node = SoundCues.new()
+		_sound_cues_node.name = "SoundCues"
+		add_child(_sound_cues_node)
+	else:
+		_sound_cues_node = get_node("SoundCues")
 	_load_settings()
 	_print_startup_conflicts()
 	_build_ui()
@@ -1686,6 +1699,31 @@ func _build_settings_overlay() -> void:
 	_settings_mute.toggled.connect(_on_muted_toggled)
 	column.add_child(_settings_mute)
 
+	var sound_cues_row := HBoxContainer.new()
+	sound_cues_row.name = "SoundCuesRow"
+	sound_cues_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(sound_cues_row)
+	_settings_sound_cues_label = Label.new()
+	_settings_sound_cues_label.name = "SoundCuesLabel"
+	_settings_sound_cues_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sound_cues_label.add_theme_font_size_override("font_size", 16)
+	_settings_sound_cues_label.add_theme_color_override("font_color", TEXT_COLOR)
+	sound_cues_row.add_child(_settings_sound_cues_label)
+	_settings_sound_cues = OptionButton.new()
+	_settings_sound_cues.name = "SoundCuesOption"
+	_settings_sound_cues.focus_mode = Control.FOCUS_ALL
+	_settings_sound_cues.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_sound_cues.add_item(_i18n.t(
+			"base.ui.menu.settings.sound_cues.on"
+			if enabled else "base.ui.menu.settings.sound_cues.off"
+		))
+	_settings_sound_cues.item_selected.connect(_on_sound_cues_selected)
+	_settings_sound_cues.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_sound_cues)
+	)
+	sound_cues_row.add_child(_settings_sound_cues)
+
 	var window_row := HBoxContainer.new()
 	window_row.name = "WindowRow"
 	window_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2372,8 +2410,10 @@ func _build_settings_overlay() -> void:
 	_settings_slider.focus_neighbor_top = _settings_cancel.get_path()
 	_settings_slider.focus_neighbor_bottom = _settings_mute.get_path()
 	_settings_mute.focus_neighbor_top = _settings_slider.get_path()
-	_settings_mute.focus_neighbor_bottom = _settings_window.get_path()
-	_settings_window.focus_neighbor_top = _settings_mute.get_path()
+	_settings_mute.focus_neighbor_bottom = _settings_sound_cues.get_path()
+	_settings_sound_cues.focus_neighbor_top = _settings_mute.get_path()
+	_settings_sound_cues.focus_neighbor_bottom = _settings_window.get_path()
+	_settings_window.focus_neighbor_top = _settings_sound_cues.get_path()
 	_settings_window.focus_neighbor_bottom = _settings_vsync.get_path()
 	_settings_vsync.focus_neighbor_top = _settings_window.get_path()
 	_settings_vsync.focus_neighbor_bottom = _settings_fps.get_path()
@@ -2490,6 +2530,7 @@ func _build_settings_overlay() -> void:
 	for option in [
 		_settings_language, _settings_window, _settings_vsync, _settings_fps,
 		_settings_ui_scale, _settings_invert, _settings_color_mode,
+		_settings_sound_cues,
 		_settings_edge_scroll, _settings_zoom_cursor,
 		_settings_autosave, _settings_motion, _settings_movement,
 		_settings_announcements,
@@ -2575,6 +2616,17 @@ func _apply_locale(locale: String) -> String:
 	_settings_body.text = _i18n.t("base.ui.menu.settings.body")
 	_settings_volume_label.text = _i18n.t("base.ui.menu.settings.volume")
 	_settings_mute.text = _i18n.t("base.ui.menu.settings.mute")
+	if _settings_sound_cues_label != null:
+		_settings_sound_cues_label.text = _i18n.t(
+			"base.ui.menu.settings.sound_cues"
+		)
+	if _settings_sound_cues != null:
+		_settings_sound_cues.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.sound_cues.on")
+		)
+		_settings_sound_cues.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.sound_cues.off")
+		)
 	if _settings_window_label != null:
 		_settings_window_label.text = _i18n.t("base.ui.menu.settings.window")
 	if _settings_window != null:
@@ -2868,6 +2920,12 @@ func _refresh_accessibility() -> void:
 		_settings_mute.text,
 		_i18n.t("base.ui.menu.a11y.mute_hint")
 	)
+	if _settings_sound_cues != null:
+		_a11y_set(
+			_settings_sound_cues,
+			_settings_sound_cues_label.text,
+			_i18n.t("base.ui.menu.a11y.sound_cues_hint")
+		)
 	_a11y_set(
 		_settings_window,
 		_settings_window_label.text,
@@ -3087,6 +3145,7 @@ func accessibility_snapshot() -> Dictionary:
 			"volume_value": _a11y_entry(_settings_volume_value, "status"),
 			"slider": _a11y_entry(_settings_slider, "slider"),
 			"mute": _a11y_entry(_settings_mute, "checkbox"),
+			"sound_cues": _a11y_entry(_settings_sound_cues, "option"),
 			"window": _a11y_entry(_settings_window, "option"),
 			"vsync": _a11y_entry(_settings_vsync, "option"),
 			"fps_cap": _a11y_entry(_settings_fps, "option"),
@@ -3248,6 +3307,8 @@ func _set_focus(index: int) -> void:
 		target = _next_focusable_index(index, 1)
 	if target < 0:
 		return
+	if target != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = target
 	_ring_target = _buttons[_focus_index]
 	_buttons[_focus_index].grab_focus()
@@ -3271,6 +3332,8 @@ func _next_focusable_index(index: int, direction: int) -> int:
 
 
 func _on_button_focus(index: int) -> void:
+	if index != _focus_index:
+		_play_ui_cue("ui_focus")
 	_focus_index = index
 	_ring_target = _buttons[index]
 	_refresh_hint()
@@ -3278,6 +3341,8 @@ func _on_button_focus(index: int) -> void:
 
 
 func _on_overlay_focus(control: Control) -> void:
+	if control != _ring_target:
+		_play_ui_cue("ui_focus")
 	_ring_target = control
 	var node_name := str(control.name)
 	if node_name.begins_with("Slot") and node_name.substr(4).is_valid_int():
@@ -3366,6 +3431,7 @@ func _restore_backup() -> bool:
 func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
 		return
+	_play_ui_cue("ui_confirm")
 	if item_id == "continue":
 		_activate_continue()
 		return
@@ -4796,6 +4862,9 @@ func _load_settings() -> void:
 	var state := MenuSettings.load_from(_settings_path)
 	_volume = int(state["volume"])
 	_muted = bool(state["muted"])
+	_sound_cues = MenuSettings.apply_sound_cues(
+		state.get("sound_cues", MenuSettings.DEFAULT_SOUND_CUES)
+	)
 	_window_mode = MenuSettings.apply_window_mode(
 		state.get("window_mode", MenuSettings.DEFAULT_WINDOW_MODE)
 	)
@@ -4888,6 +4957,18 @@ func _on_muted_toggled(pressed: bool) -> void:
 	if _applying_settings:
 		return
 	MenuSettings.apply(_volume, _muted)
+
+
+## Index 0 is On, index 1 is Off, matching the option order.
+func _on_sound_cues_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_sound_cues = MenuSettings.apply_sound_cues(index == 0)
+	if _applying_settings:
+		return
+	_refresh_accessibility()
+	if _sound_cues:
+		_play_ui_cue("ui_confirm")
 
 
 func _on_window_mode_selected(index: int) -> void:
@@ -5494,6 +5575,7 @@ func _open_settings() -> void:
 		return
 	_open_volume = _volume
 	_open_muted = _muted
+	_open_sound_cues = _sound_cues
 	_open_window_mode = _window_mode
 	_open_vsync = _vsync
 	_open_fps_cap = _fps_cap
@@ -5522,6 +5604,7 @@ func _open_settings() -> void:
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
+	_settings_sound_cues.select(_on_off_index(_sound_cues))
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -5603,6 +5686,7 @@ func _on_settings_reset() -> void:
 	var defaults := MenuSettings.defaults()
 	_volume = int(defaults["volume"])
 	_muted = bool(defaults["muted"])
+	_sound_cues = MenuSettings.apply_sound_cues(defaults["sound_cues"])
 	_window_mode = str(defaults["window_mode"])
 	_vsync = bool(defaults["vsync"])
 	_fps_cap = int(defaults["fps_cap"])
@@ -5642,6 +5726,7 @@ func _on_settings_reset() -> void:
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
+	_settings_sound_cues.select(_on_off_index(_sound_cues))
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
@@ -5714,7 +5799,7 @@ func _on_settings_save() -> void:
 		_language, _slot_sort, _crash_reports, _toast_announcements,
 		_notification_prefs, _day_night, _weather_visuals,
 		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
-		_weather_affects_sim
+		_weather_affects_sim, _sound_cues
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -5724,6 +5809,7 @@ func _on_settings_save() -> void:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 		_refresh_accessibility()
 		return
+	_play_ui_cue("ui_confirm")
 	_close_settings()
 
 
@@ -5732,6 +5818,7 @@ func _on_settings_save() -> void:
 func _on_settings_cancel() -> void:
 	_volume = _open_volume
 	_muted = _open_muted
+	_sound_cues = MenuSettings.apply_sound_cues(_open_sound_cues)
 	_window_mode = _open_window_mode
 	_vsync = _open_vsync
 	_fps_cap = _open_fps_cap
@@ -5774,7 +5861,15 @@ func _on_settings_cancel() -> void:
 	# A language preview changed the labels through `_apply_locale`; restore the
 	# pre-open locale's strings too, not only the persisted code.
 	_apply_locale(_language)
+	_play_ui_cue("ui_cancel")
 	_close_settings()
+
+
+## Play a UI cue through the menu's single procedural sound node. Gating
+## (setting, mute, volume 0, AudioServer availability) lives in the node.
+func _play_ui_cue(cue_id: String) -> void:
+	if _sound_cues_node != null:
+		_sound_cues_node.play_ui_cue(cue_id)
 
 
 ## Esc / B: cancel the settings overlay, otherwise return focus to the first
@@ -8383,6 +8478,9 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.volume",
 		"base.ui.menu.settings.volume_value",
 		"base.ui.menu.settings.mute",
+		"base.ui.menu.settings.sound_cues",
+		"base.ui.menu.settings.sound_cues.on",
+		"base.ui.menu.settings.sound_cues.off",
 		"base.ui.menu.settings.vsync",
 		"base.ui.menu.settings.vsync.on",
 		"base.ui.menu.settings.vsync.off",
@@ -8419,6 +8517,7 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.volume_hint",
 		"base.ui.menu.a11y.volume_value",
 		"base.ui.menu.a11y.mute_hint",
+		"base.ui.menu.a11y.sound_cues_hint",
 		"base.ui.menu.a11y.save_hint",
 		"base.ui.menu.a11y.cancel_hint",
 		"base.ui.menu.a11y.status",
