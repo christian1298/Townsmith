@@ -1561,6 +1561,9 @@ func _ready() -> void:
 	if user_args.has("--one-way-roads-smoke"):
 		_run_one_way_roads_smoke()
 		return
+	if user_args.has("--one-way-recalc-smoke"):
+		_run_one_way_recalc_smoke()
+		return
 	if user_args.has("--road-drag-smoke"):
 		_run_road_drag_smoke()
 	if user_args.has("--bulldoze-smoke"):
@@ -2814,6 +2817,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
+	elif args.has("--one-way-recalc-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_one_way_recalc_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -23581,6 +23586,245 @@ func _run_one_way_roads_smoke() -> void:
 	)
 	for failure in failures:
 		printerr("ONE_WAY_ROADS_FAIL %s" % failure)
+	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+## One-way route recalculation smoke: a live city with a home/workplace
+## commute and two one-way routes. Reversing the direct road in place must
+## rebuild the derived graph and route-preview cache, block the old forward
+## path while enabling the reverse, reroute the live congestion flow, update
+## the next population tick's cached commute distances, and survive save/load
+## without read-only queries mutating any store checksum.
+func _run_one_way_recalc_smoke() -> void:
+	var checks := 0
+	var failures: Array[String] = []
+	core.road_clear()
+	core.economy_clear()
+	core.world_clear_placements()
+	var route_path := OS.get_user_data_dir().path_join("one_way_recalc_smoke.json")
+	if FileAccess.file_exists(route_path):
+		DirAccess.remove_absolute(route_path)
+
+	# Net: direct A(169,125)->B(200,125), plus a longer one-way detour
+	# A->(160,125)->(160,150)->(200,150)->B. The detour stays on dry cells
+	# (x=150, z=125 is water).
+	var road_specs := [
+		[169, 125, 200, 125],
+		[169, 125, 160, 125],
+		[160, 125, 160, 150],
+		[160, 150, 200, 150],
+		[200, 150, 200, 125],
+	]
+	var direct_id := -1
+	var roads_ok := true
+	for index in range(road_specs.size()):
+		var spec: Array = road_specs[index]
+		var added: Dictionary = core.road_add_one_way(
+			SEED, int(spec[0]), int(spec[1]), int(spec[2]), int(spec[3]), 8
+		)
+		if not bool(added.get("ok", false)):
+			roads_ok = false
+			failures.append("roads_add:%s" % str(added.get("error_code", "unknown")))
+			break
+		if index == 0:
+			direct_id = int(added.get("road", {}).get("id", -1))
+	_rebuild_roads()
+	checks += 1
+	if not roads_ok or direct_id <= 0 or int(core.roads().get("count", 0)) != 5:
+		if roads_ok:
+			failures.append("roads_count")
+		for failure in failures:
+			printerr("ONE_WAY_RECALC_FAIL %s" % failure)
+		print("ONE_WAY_RECALC status=failed checks=%d forward=0 reverse=0 invalidate=0 live=0 persist=0 readonly=0" % checks)
+		get_tree().quit(1)
+		return
+
+	# A completed home by A and workplace by B give the live city a commute.
+	var cottage: Dictionary = core.starter_blueprint(SEED, "base:cottage")
+	var workshop: Dictionary = core.starter_blueprint(SEED, "base:workshop")
+	var home: Dictionary = core.world_place_blueprint(
+		SEED, str(cottage.get("path", "")), 169.0, 135.0, 0.0
+	)
+	var workplace: Dictionary = core.world_place_blueprint(
+		SEED, str(workshop.get("path", "")), 189.0, 135.0, 0.0
+	)
+	core.construction_add_materials(100_000)
+	for _step in range(4):
+		core.construction_tick(3600.0)
+	for _step in range(5):
+		core.population_tick(SEED, 120.0)
+		if int(core.city_summary().get("population", 0)) > 0:
+			break
+	var summary_before: Dictionary = core.city_summary()
+	checks += 1
+	if not bool(home.get("ok", false)) or not bool(workplace.get("ok", false)) \
+			or int(summary_before.get("population", 0)) <= 0 \
+			or int(summary_before.get("employed", 0)) <= 0:
+		failures.append("live")
+
+	# Forward route works; the reverse direction is blocked by the one-way net.
+	var forward_before: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var reverse_before: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	var cached_before: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	checks += 1
+	if not bool(forward_before.get("ok", false)) \
+			or bool(forward_before.get("cached", true)) \
+			or not bool(cached_before.get("cached", false)) \
+			or float(forward_before.get("length_m", 0.0)) <= 0.0 \
+			or bool(reverse_before.get("ok", true)) \
+			or str(reverse_before.get("error_code", "")) != "route_unavailable":
+		failures.append("forward")
+	var forward_before_len := float(forward_before.get("length_m", 0.0))
+	var forward_before_checksum := str(forward_before.get("checksum", ""))
+	var graph_before: String = str(core.traffic_state(SEED).get("checksum", ""))
+
+	# Read-only queries leave every store checksum untouched.
+	var before_road_checksum := str(core.road_checksum())
+	var before_world_checksum := str(core.world_placement_checksum())
+	var before_construction_checksum := str(core.construction_checksum())
+	var before_population_checksum := str(core.population_checksum())
+	var before_economy_checksum := str(core.economy_checksum())
+	var congestion_before: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	var _road_state: Dictionary = core.traffic_state(SEED)
+	var _route_state: Dictionary = core.route_cache_state()
+	var _graph_state: Dictionary = core.road_graph_cache_state()
+	checks += 1
+	if str(core.road_checksum()) != before_road_checksum \
+			or str(core.world_placement_checksum()) != before_world_checksum \
+			or str(core.construction_checksum()) != before_construction_checksum \
+			or str(core.population_checksum()) != before_population_checksum \
+			or str(core.economy_checksum()) != before_economy_checksum \
+			or not bool(congestion_before.get("ok", false)) \
+			or int(congestion_before.get("routed_flows", 0)) <= 0 \
+			or float(congestion_before.get("total_route_length_m", 0.0)) <= 0.0:
+		failures.append("readonly")
+	var congestion_before_checksum := str(congestion_before.get("checksum", ""))
+	var congestion_before_length := float(congestion_before.get("total_route_length_m", 0.0))
+	var congestion_before_edges := int(congestion_before.get("edges", 0))
+	var before_avg_commute := float(summary_before.get("average_commute_m", 0.0))
+	var before_avg_time := float(summary_before.get("average_commute_time_s", 0.0))
+	var before_balance := float(core.economy_state().get("balance", 0.0))
+
+	# Rejections leave the road store and route cache untouched.
+	var bad_reverse: Dictionary = core.road_reverse_one_way(SEED, 999999)
+	checks += 1
+	if bool(bad_reverse.get("ok", true)) \
+			or str(bad_reverse.get("error_code", "")) != "unknown_id" \
+			or str(core.road_checksum()) != before_road_checksum:
+		failures.append("invalidate")
+
+	# Reverse the direct one-way road in place.
+	var reversed: Dictionary = core.road_reverse_one_way(SEED, direct_id)
+	var reversed_road: Dictionary = reversed.get("road", {})
+	checks += 1
+	if not bool(reversed.get("ok", false)) \
+			or not bool(reversed.get("reversed", false)) \
+			or not bool(reversed_road.get("one_way", false)) \
+			or int(reversed_road.get("start", [0, 0])[0]) != 200 \
+			or int(reversed_road.get("end", [0, 0])[0]) != 169 \
+			or int(core.roads().get("count", 0)) != 5 \
+			or str(core.road_checksum()) == before_road_checksum \
+			or absf(float(core.economy_state().get("balance", 0.0)) - before_balance) > 0.001:
+		failures.append("reverse")
+
+	# Direction edits explicitly drop the derived graph and route caches.
+	var route_state_after: Dictionary = core.route_cache_state()
+	var graph_state_after: Dictionary = core.road_graph_cache_state()
+	var graph_after: String = str(core.traffic_state(SEED).get("checksum", ""))
+	checks += 1
+	if bool(route_state_after.get("open", true)) \
+			or int(route_state_after.get("entries", -1)) != 0 \
+			or bool(graph_state_after.get("open", true)) \
+			or graph_after == graph_before:
+		failures.append("invalidate")
+	_rebuild_roads()
+
+	# The forward route now takes the detour; the reverse route is the direct
+	# road. The fresh cache starts at zero and caches the new routes.
+	var forward_after: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var cached_after: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var reverse_after: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	var forward_after_len := float(forward_after.get("length_m", 0.0))
+	var reverse_after_len := float(reverse_after.get("length_m", 0.0))
+	checks += 1
+	if not bool(forward_after.get("ok", false)) \
+			or bool(forward_after.get("cached", true)) \
+			or not bool(cached_after.get("cached", false)) \
+			or int(forward_after.get("cache_misses", -1)) != 1 \
+			or int(forward_after.get("cache_hits", -1)) != 0 \
+			or forward_after_len <= forward_before_len * 1.5 \
+			or str(forward_after.get("checksum", "")) == forward_before_checksum:
+		failures.append("forward")
+	checks += 1
+	if not bool(reverse_after.get("ok", false)) \
+			or reverse_after_len <= 0.0 \
+			or reverse_after_len >= forward_after_len \
+			or absf(reverse_after_len - forward_before_len) > 0.5:
+		failures.append("reverse")
+
+	# Live congestion and the next population tick reroute on the reversed road.
+	var congestion_after: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	core.population_tick(SEED, 1.0)
+	var summary_after: Dictionary = core.city_summary()
+	checks += 1
+	if not bool(congestion_after.get("ok", false)) \
+			or int(congestion_after.get("routed_flows", 0)) <= 0 \
+			or str(congestion_after.get("checksum", "")) == congestion_before_checksum \
+			or float(congestion_after.get("total_route_length_m", 0.0)) <= congestion_before_length \
+			or int(congestion_after.get("edges", 0)) <= congestion_before_edges \
+			or float(summary_after.get("average_commute_m", 0.0)) <= before_avg_commute + 20.0 \
+			or float(summary_after.get("average_commute_time_s", 0.0)) <= before_avg_time \
+			or int(summary_after.get("employed", 0)) <= 0:
+		failures.append("live")
+
+	# Direction persists through save/load and still routes the same way.
+	var saved: Dictionary = core.world_save(route_path)
+	var saved_text := FileAccess.get_file_as_string(route_path)
+	var loaded: Dictionary = core.world_load(route_path, SEED)
+	var loaded_forward: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var loaded_reverse: Dictionary = core.route_preview(SEED, 189.0, 135.0, 169.0, 135.0)
+	checks += 1
+	if not bool(saved.get("ok", false)) \
+			or not bool(loaded.get("ok", false)) \
+			or not saved_text.contains("\"one_way\": true") \
+			or int(core.roads().get("count", 0)) != 5 \
+			or int(core.roads().get("roads", [])[0].get("start", [0, 0])[0]) != 200 \
+			or not bool(loaded_forward.get("ok", false)) \
+			or not bool(loaded_reverse.get("ok", false)) \
+			or absf(float(loaded_forward.get("length_m", 0.0)) - forward_after_len) > 0.5 \
+			or absf(float(loaded_reverse.get("length_m", 0.0)) - reverse_after_len) > 0.5:
+		failures.append("persist")
+
+	# Post-load read-only queries still leave every checksum unchanged.
+	var final_road_checksum := str(core.road_checksum())
+	var final_world_checksum := str(core.world_placement_checksum())
+	var final_construction_checksum := str(core.construction_checksum())
+	var final_population_checksum := str(core.population_checksum())
+	var final_economy_checksum := str(core.economy_checksum())
+	var _final_forward: Dictionary = core.route_preview(SEED, 169.0, 135.0, 189.0, 135.0)
+	var _final_congestion: Dictionary = core.traffic_congestion(SEED, 179.0, 140.0, 400.0, 32)
+	var _final_state: Dictionary = core.traffic_state(SEED)
+	var _final_cache: Dictionary = core.route_cache_state()
+	checks += 1
+	if str(core.road_checksum()) != final_road_checksum \
+			or str(core.world_placement_checksum()) != final_world_checksum \
+			or str(core.construction_checksum()) != final_construction_checksum \
+			or str(core.population_checksum()) != final_population_checksum \
+			or str(core.economy_checksum()) != final_economy_checksum:
+		failures.append("readonly")
+
+	var status := "ok" if failures.is_empty() else "failed"
+	print(
+		"ONE_WAY_RECALC status=%s checks=%d forward=%d reverse=%d invalidate=%d live=%d persist=%d readonly=%d"
+		% [
+			status, checks, int(not failures.has("forward")),
+			int(not failures.has("reverse")), int(not failures.has("invalidate")),
+			int(not failures.has("live")), int(not failures.has("persist")),
+			int(not failures.has("readonly")),
+		]
+	)
+	for failure in failures:
+		printerr("ONE_WAY_RECALC_FAIL %s" % failure)
 	get_tree().quit(0 if failures.is_empty() else 1)
 
 

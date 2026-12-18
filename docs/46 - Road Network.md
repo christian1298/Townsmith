@@ -2,7 +2,7 @@
 title: Road Network
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-2
@@ -49,6 +49,14 @@ The F7 heatmap's **Congestion** metric reads the same graph through `traffic_con
 
 The F7 **Road access** metric uses `road_access_state(seed)` (core `road_access::classify_road_access`) to classify every placed building against the same `RoadStore::frontage_roads(bounds, LOT_ROAD_GAP_M)` corridor/gap rule lots, zone growth, and tourism frontage use, plus structural `RoadGraph` components. `Connected` means at least one frontage road lies on the main component (most nodes, ties to the smallest node); `Isolated road` means frontage only on detached components; `No road` means no corridor within the standard gap. A missing road store is not an error: it honestly reports `open=false`, `has_roads=false`, and every building as `No road`. The overlay draws buildings as green/red/magenta markers through the pooled heatmap MultiMesh and roads as neutral main vs red isolated segments through a second pooled layer under `DistrictHeatmap` (each capped at 1,024 instances). The response carries total/connected/no-road/isolated counts, road counts, sorted row lists, a first-issue location, and a deterministic checksum; no placement, road, construction, economy, population, traffic, or save data changes. Smoke marker: `ROAD_ACCESS status=ok checks=125 connected=1 no_road=1 isolated=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_road_access.sh`; [[100 - Manual Test Checklist]] B-100).
 
+### One-way direction edits and route recalculation
+
+`RoadSegment::one_way` is stored in the segment's `start → end` direction (and omitted from JSON for two-way segments so old saves stay byte-identical). `RoadStore::set_one_way(id, one_way)` toggles the flag while refusing an overlapping opposite one-way run with `direction_conflict`; `RoadStore::reverse_one_way(id)` swaps `start` and `end` in place, preserving the id, width, tier, length, and recorded build charge, and refuses two-way segments with `not_one_way` plus conflicting reversals with `direction_conflict`. Both operations change the road-store checksum and the directed `RoadGraph` checksum.
+
+The bridge exposes `road_set_one_way(seed, id, one_way)` and `road_reverse_one_way(seed, id)`. A successful direction change drops the cached `RoadGraph` and route-preview cache immediately (`road_graph_cache_state()`/`route_cache_state()` report closed), so the next `route_preview`, `traffic_state`, or `traffic_congestion` call rebuilds from the reversed directions instead of serving a stale forward or two-way route. `RouteCache` itself has no graph version, so the bridge's graph-checksum guard or explicit clear owns invalidation. The movement cache keys on the road-store checksum, and `CityRuntime`'s commute `FlowFieldCache` compares graph change versions, so both rebuild lazily on the next movement query / `population_tick`; a live jam's next population tick updates stored `commute_m`/`commute_time_s` from the version-checked fields. Error results leave the store and caches unchanged.
+
+Deterministic coverage: core tests in `road`, `traffic`, `route_cache`, and `population` pin forward/reverse blocking, in-place reversal checksums/conflicts, flow/route cache rebuilds, and cached-vs-uncached commute distances; bridge tests pin graph/route cache invalidation; `scripts/smoke_one_way_recalc.sh` drives a live city and prints `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` ([[100 - Manual Test Checklist]] B-133).
+
 ## 2. Data model
 
 `core_city::road`:
@@ -58,6 +66,7 @@ pub struct RoadRequest {
     pub start: [i32; 2],
     pub end: [i32; 2],
     pub width_m: u8,
+    pub one_way: bool,
 }
 
 pub struct RoadSegment {
@@ -65,6 +74,8 @@ pub struct RoadSegment {
     pub start: [i32; 2],
     pub end: [i32; 2],
     pub width_m: u8,
+    pub one_way: bool, // serde-omitted when false
+    pub tier: RoadTier, // serde-omitted when Dirt
 }
 
 pub struct RoadStore {
@@ -140,13 +151,17 @@ The tool is axis-snapped and straight-only. There is no elbow, curve, or junctio
 | `road_validate(seed, x1, z1, x2, z2, width)` | `Dictionary` | Validate without mutating; `{ok, length_m, width_m, cost, balance, affordable}` or `{ok:false, error_code, error, ...}` |
 | `road_run_preview(seed, x1, z1, x2, z2, width)` | `Dictionary` | Read-only run preview; `{ok, valid, length_m, cells, cost, balance, affordable, error_code, cells_valid, blocked}` |
 | `road_add(...)` | `Dictionary` | Validate, charge, and append atomically; `{ok, seed, count, cost, balance, road}` or `{ok:false, error_code, error}` |
+| `road_add_one_way(...)` / `road_add_tiered(...)` | `Dictionary` | Same add/charge path for a directed run (`start` is upstream) or an explicit Dirt/Paved/Avenue tier |
+| `road_set_one_way(seed, id, one_way)` | `Dictionary` | Set or clear one segment's direction without changing geometry/charge; drops derived graph/route caches on a change |
+| `road_reverse_one_way(seed, id)` | `Dictionary` | Swap one committed one-way segment's `start`/`end` in place; drops derived graph/route caches; refuses `unknown_id` / `not_one_way` / `direction_conflict` |
+| `road_set_tier(seed, id, tier)` | `Dictionary` | Upgrade/downgrade surface tier with exact delta charge or half-difference refund |
 | `roads()` | `Dictionary` | `open`, `seed`, `next_id`, `count`, `checksum`, `roads[]` |
 | `road_count()` | `int` | Segment count |
 | `road_checksum()` | `String` | Stable checksum |
 | `road_clear()` | `bool` | Remove all segments and refund recorded charges; keep the seed |
 | `road_remove(id)` | `bool` | Remove one segment and refund its recorded charge |
 
-A road dictionary contains `id`, `start`, `end`, `width_m`, `length_m`, `center`, and `runs_along_x`.
+A road dictionary contains `id`, `start`, `end`, `width_m`, `length_m`, `center`, `runs_along_x`, `one_way`, and (when not Dirt) `tier`/`tier_name`.
 
 The first successful road opens a placement store for the same seed if none exists, so the world save always has a seed owner, and it opens the seed treasury when none exists. A rejected first road leaves neither store behind. The charge is recorded in bridge-only state keyed by segment id; loading a world clears it, so an undo of a legacy segment cannot mint money.
 
@@ -174,9 +189,10 @@ ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1
 
 ## 8. Tests
 
-- `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear.
+- `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear, one-way persistence/toggles, and in-place reversal checksum/conflict rules.
 - `core_city::economy`: road charge/refund leaves `construction_spent` alone and refuses an unaffordable or bankrupt city.
-- Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`.
+- `core_city::traffic` / `route_cache` / `population`: one-way forward/reverse blocking, direction-flip flow-field rebuild, route-cache clear after reversal, and cached-vs-uncached commute recalculation.
+- Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`; `ONE_WAY_ROADS ...`; new smoke `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).
 
 ## 9. Limits
 

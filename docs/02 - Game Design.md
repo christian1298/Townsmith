@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - design
@@ -54,7 +54,7 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
-- **Roads (two-way or one-way with a direction arrow, and Dirt / Paved / Avenue surface tiers):** draw with `Alt+R` cycling the pending tier, then aim or right-click a committed segment and press `Alt+R` to upgrade or downgrade it in place. Tiers cost ×1/×2/×4, cap traffic at 1/2/4, and move at 1.25/1.0/0.75× travel time; upgrades charge the difference, downgrades refund half. Ribbons are tier-colored (avenue adds a centre line). Intersections, sidewalks, bridges/tunnels later.
+- **Roads (two-way or one-way with a direction arrow, and Dirt / Paved / Avenue surface tiers):** draw with `Alt+R` cycling the pending tier, then aim or right-click a committed segment and press `Alt+R` to upgrade or downgrade it in place. Tiers cost ×1/×2/×4, cap traffic at 1/2/4, and move at 1.25/1.0/0.75× travel time; upgrades charge the difference, downgrades refund half. A committed one-way segment can be reversed in place without changing its id, tier, or charge; the next route preview, congestion query, and population tick rebuild from the new direction instead of keeping stale commute routes. Ribbons are tier-colored (avenue adds a centre line). Intersections, sidewalks, bridges/tunnels later.
 - **Zoning:** residential, commercial, industrial, office; density; paint and erase.
 - **Place blueprint:** choose from the library, preview, rotate, snap, validate.
 - **Bulldoze:** target one building or road segment, review the name and refund, then remove it. A completed building refunds 100% of its material cost within the first 24 simulated hours after completion and 50% after that; an in-progress site refunds only the escrow already charged. Road segments follow the same window against the amount the segment actually charged. A zero refund or a completed building asks for confirmation, and no bulldoze undo exists.
