@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-12
+updated: 2026-12-29
 tags:
   - townsmith
   - modding
@@ -164,3 +164,33 @@ The slot is process configuration: loading or clearing a world does not clear it
 The read surface is shipped on both sides: the authoritative world exposes `content_definition` and uses the live pack id for dependency resolution (#678), and the bridge exposes `load_live_content` / `live_content_json` / `content_definition_json` / `clear_live_content` (#680). The runtime-content benchmark is pinned in [[15 - Benchmarks]] (#679).
 
 Live material prices are consumed by authoritative placement costs (base-only saves stay byte-identical); footprints, production, and simulation are not. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
+
+## Offline save/content identity check (2026-12-29)
+
+`townsmith-content save inspect <save.json> --content-dir <dir>` validates a save's recorded live content identity against an on-disk directory without loading a world or modifying the save. Without `--content-dir`, `save inspect` output is unchanged (text and `--json`).
+
+```bash
+# One pack directory (mod.json / *.mod.json at its root)
+townsmith-content save inspect /srv/townsmith/world.json \
+  --content-dir /srv/townsmith/content/mods/copper-age
+
+# --content-packs-style directory; selects the pack id recorded in the save
+townsmith-content save inspect /srv/townsmith/world.json \
+  --content-dir /srv/townsmith/content/mods --json
+```
+
+The directory may hold one pack (`mod.json` or exactly one `*.mod.json`) or pack subdirectories in the `--content-packs` layout. Manifest parsing, document loading, the `(kind, id)` merge, reference validation, and the canonical `blake3` `documents_checksum` reuse the same `core_city` helpers as the server (`ContentPack`, `merge_content_documents`, `RuntimeContent`). Nothing is downloaded, executed, or written; manifest and document size limits remain in force.
+
+- **`status=ok`**: reason `matched` (saved and resolved pack id, version, and checksum agree) or `base_only` (base-only save and a directory with no packs).
+- **`status=missing`**: reason `content_dir_missing` (`content.directory_missing`), `manifest_missing` (`content.manifest_missing`), or `pack_missing` (`save.content_missing`) when the save requires a pack not present in the directory.
+- **`status=mismatch`**: reasons `version_mismatch` / `id_mismatch` / `checksum_mismatch` (`save.content_mismatch`), `base_only_with_pack` (`save.content_mismatch`), `invalid_saved_identity` (`save.invalid_content_identity`), `ambiguous_pack` (`content.duplicate_id`), `ambiguous_manifest` (`content.ambiguous_manifest`), `invalid_manifest` (`content.invalid_manifest`), `manifest_not_utf8` / `manifest_not_file` / `manifest_too_large`, `content_dir_not_directory` (`content.not_a_directory`), `content_unreadable` (`content.io`), or `invalid_content` with the underlying `docs.*`/`runtime.*`/`content.*` code. A single-pack directory whose id differs is `id_mismatch`; a multi-pack directory with no matching id is `pack_missing`; duplicate ids are `ambiguous_pack`.
+
+Text output appends one deterministic line after the usual `SAVE_INSPECT` report:
+
+```text
+SAVE_CONTENT status=ok reason=matched code=- dir=/srv/townsmith/content/mods saved_pack_id=copper:age saved_version=0.1.0 saved_checksum=blake3:... resolved_pack_id=copper:age resolved_version=0.1.0 resolved_checksum=blake3:... detail=-
+```
+
+`--json` keeps the existing inspection object and adds a `content_check` object with `status`, `reason`, `code`, `content_dir`, `saved`, `resolved` (each `{pack_id, pack_version, documents_checksum}` or `null`), and `detail`. Exit codes: `0` on `ok`, `1` on `missing` or `mismatch` after printing the report (the inspection itself still prints `status=ok`), `2` for option usage errors. The save file and its directory are untouched.
+
+Tests: `crates/content_cli/src/save.rs` unit tests cover matches in both layouts, version/checksum/id drift, missing directory/manifest/pack, base-only vs pack, malformed/ambiguous manifests and packs, invalid documents, malformed saved identities, and unicode paths; `crates/content_cli/tests/save_inspect_content.rs` covers CLI JSON/text output, exit codes, usage errors, unicode paths, unchanged save bytes/entries, read-only behaviour, and backward-compatible output without the flag. Run `cargo test -p townsmith-content`.

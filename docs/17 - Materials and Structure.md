@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-27
+updated: 2026-12-29
 tags:
   - townsmith
   - building
@@ -230,7 +230,7 @@ Material choice affects more than height:
 
 Building condition wears linearly at 2% per simulated year from completion (a 50-year structure reaches zero). Condition is no longer cosmetic: the deterministic efficiency factor is `0.25 + 0.75 × clamp(condition)` on the linear band `0.25..=1.0`, so a pristine structure (`condition = 1.0`) is exactly `1.0` and leaves existing arithmetic, save bytes, and goldens unchanged, while lower condition monotonically reduces completed-building tax income and industry production to the quarter floor. Wages, upkeep, and other expenses do not change with condition.
 
-Repair restores condition and its anchor at `material_cost × 25% × (1 - condition)`. The building detail card shows condition, efficiency, and the monthly tax income the repair recovers; the F1 **Maintenance** batch preview reports total repair cost and total monthly gain. A completed building below 50% condition raises one warning toast per drop episode naming the building and Repair action through the existing notification sink/history; loading a save that is already damaged seeds that warning silently. EN/DE copy and the deterministic contract `CONDITION_EFFECT status=ok checks=<n> decayed=1 factor=1 revenue=1 repair=1 restore=1 pristine=1 toast=1 i18n=1` live in `scripts/smoke_condition_effects.sh`; the policy is recorded as **D-051 (Proposed)** in [[10 - Decisions]].
+Repair restores condition and its anchor at `material_cost × 25% × (1 - condition)`. The building detail card shows condition, efficiency, and the monthly tax income the repair recovers; the F1 **Maintenance** batch preview reports total repair cost and total monthly gain. A completed building below 50% condition raises one warning toast per drop episode naming the building and Repair action through the existing notification sink/history; loading a save that is already damaged seeds that warning silently. Repair and upgrade result notifications (success or refusal) carry the requested building id's centre anchor, and condition/stalled/fire/construction notices reuse the same placement focus path, while the batch Repair all summary stays targetless. EN/DE copy and the deterministic contract `CONDITION_EFFECT status=ok checks=<n> decayed=1 factor=1 revenue=1 repair=1 restore=1 pristine=1 toast=1 i18n=1` live in `scripts/smoke_condition_effects.sh`; the expanded focus contract is `NOTIFICATION_FOCUS status=ok checks=<n> target=1 missing=1 global=1 pad=1 readonly=1 i18n=1` in `scripts/smoke_notification_focus.sh`; the policy is recorded as **D-051 (Proposed)** in [[10 - Decisions]].
 
 ### 9.2 Live-pack placement pricing
 

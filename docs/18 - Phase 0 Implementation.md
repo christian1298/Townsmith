@@ -2,7 +2,7 @@
 title: Phase 0 Implementation
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-29
 tags:
   - townsmith
   - implementation
@@ -68,6 +68,12 @@ The core is engine-agnostic. `core_voxel`, `core_world`, `core_sim`, `core_city`
 - `build_terrain_mesh_lod(seed, chunk_x, chunk_z, step)` samples the terrain mesh at a coarser stride for distant chunks.
 - The preview scene streams a 3 × 3 ring of chunks around the camera, with LOD step 1 in the center and step 2 on the ring. The benchmark scene uses a 5 × 5 ring so LOD 4 is exercised at distance 2.
 - Headless smoke prints the version, demo surface count, and loaded terrain chunks.
+
+### Notification focus anchors
+
+- `_show_campaign_toast` normalizes an optional six-field world anchor (position, 1 m cell, optional radius) once and records the last resolution through `last_notification_focus()` / `notification_focus_state()`; `focus_notification()` refuses photo mode and uses the existing Mayor `ease_to_view` path (instant under Reduced motion, paused overlay resumes through the normal flow).
+- New deterministic anchors come only from authoritative cached/read-only state: event cells, settlement centre for settlement-backed land-value drops, first operational short/empty service site placement, full landfill site, building repair/upgrade id, road segment centre, zone-growth placement, and first-hour Show me placement. Global/non-spatial notices (milestones, achievements, age transitions, city/outside aggregates, hygiene-only waste, batch/repair-all, debt, and reload/photo feedback) stay targetless.
+- Headless contract: `NOTIFICATION_FOCUS status=ok checks=163 target=1 missing=1 global=1 pad=1 readonly=1 i18n=1` (`scripts/smoke_notification_focus.sh`); no new locale keys (world table stays 3361).
 
 ### Worldgen and streaming
 

@@ -8,6 +8,7 @@
 #
 # Success:
 #   DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1
+#   LOAN_PARTIAL status=ok checks=<n> partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +29,7 @@ SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^DEBT_PANEL status=ok checks=[0-9]+ rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1$'
+PARTIAL_CONTRACT='^LOAN_PARTIAL status=ok checks=[0-9]+ partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1$'
 
 run_panel() {
 	local log="$1"
@@ -58,8 +60,18 @@ run_panel() {
 		echo "Debt panel smoke contract mismatch: $marker" >&2
 		exit 1
 	fi
+	local partial_marker
+	partial_marker="$(grep '^LOAN_PARTIAL status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$partial_marker" ]]; then
+		echo "Debt panel smoke failed: no LOAN_PARTIAL status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$partial_marker" =~ $PARTIAL_CONTRACT ]]; then
+		echo "Loan partial smoke contract mismatch: $partial_marker" >&2
+		exit 1
+	fi
 
-	printf '%s\n' "$marker" >"$log"
+	printf '%s\n%s\n' "$marker" "$partial_marker" >"$log"
 }
 
 run_panel "$SMOKE_DIR/first.marker"
@@ -82,4 +94,7 @@ if ! grep -Fq 'status=ok' <<<"$LOCALE_OUTPUT"; then
 	exit 1
 fi
 
-echo "DEBT_PANEL_SMOKE OK ${FIRST_MARKER#DEBT_PANEL }"
+FIRST_DEBT="$(sed -n '1p' <<<"$FIRST_MARKER")"
+FIRST_PARTIAL="$(sed -n '2p' <<<"$FIRST_MARKER")"
+echo "DEBT_PANEL_SMOKE OK ${FIRST_DEBT#DEBT_PANEL }"
+echo "LOAN_PARTIAL_SMOKE OK ${FIRST_PARTIAL#LOAN_PARTIAL }"

@@ -93,6 +93,11 @@ jobs:
           grep -q '^RESTORE_DRILL_SMOKE status=ok$' "$RUNNER_TEMP/restore-drill.txt"
       - name: World stats command
         run: bash scripts/smoke_server_stats.sh
+      - name: Server status smoke
+        run: |
+          set -euo pipefail
+          bash scripts/smoke_server_status.sh | tee "$RUNNER_TEMP/server-status.txt"
+          grep -q '^SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1$' "$RUNNER_TEMP/server-status.txt"
       - name: Server move smoke
         run: bash scripts/smoke_server_move.sh
       - name: Dev TLS certificates

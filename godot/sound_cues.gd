@@ -17,6 +17,12 @@ extends Node
 ## the node's frame-delta clock (`advance(delta)`); there are no wall-clock
 ## reads, sleeps, or random values, so headless smokes stay deterministic.
 ##
+## Playback gain comes from the per-profile `sound_cue_volume` setting (default
+## 80, 0..100). It is applied to the single `AudioStreamPlayer` at play time;
+## 0 plays the accepted cue at zero amplitude (-80 dB floor) instead of
+## changing the deterministic PCM bytes or synth hashes. Master mute / volume 0
+## and `sound_cues` Off still gate before the player.
+##
 ## Playback is logged (bounded) with cue id and context so the smoke can pin
 ## synthetic/UI/world triggers without measuring actual audio output. The
 ## Master bus volume/mute and all cue streams stay presentation-only: nothing
@@ -30,6 +36,7 @@ const MAX_SAMPLES := 9922
 const MIN_GAP_SECONDS := 0.02
 const DEDUPE_SECONDS := 0.06
 const LOG_LIMIT := 32
+const SILENT_VOLUME_DB := -80.0
 
 ## Bounded cue set: UI focus/confirm/cancel, placement, invalid placement,
 ## bridge/general error, construction completion, and objective/progression
@@ -118,11 +125,15 @@ var skipped_count := 0
 var skip_reasons: Dictionary = {}
 var world_suppressed := false
 var auto_tick := true
+var _playback_volume := -1
+var _playback_gain := 0.0
+var _playback_volume_db := 0.0
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_ensure_player()
+	_sync_playback_volume()
 
 
 func _process(delta: float) -> void:
@@ -154,6 +165,36 @@ func playback_log() -> Array:
 
 func skip_count(reason: String) -> int:
 	return int(skip_reasons.get(reason, 0))
+
+
+## Live cue playback volume (`sound_cue_volume`, 0..100).
+func playback_volume() -> int:
+	return MenuSettings.sanitize_sound_cue_volume(
+		MenuSettings.ensure_sound_cue_volume_loaded()
+	)
+
+
+## Linear playback gain (0.0..1.0) for the live cue volume.
+func playback_gain() -> float:
+	return float(playback_volume()) / float(MenuSettings.MAX_VOLUME)
+
+
+## Player gain in dB; 0% maps to the -80 dB silent floor.
+func playback_volume_db() -> float:
+	var gain := playback_gain()
+	if gain <= 0.0:
+		return SILENT_VOLUME_DB
+	return linear_to_db(gain)
+
+
+## Push the live cue volume to the player before playback. The deterministic
+## PCM streams are never scaled or regenerated; only player gain changes.
+func _sync_playback_volume() -> void:
+	_playback_volume = playback_volume()
+	_playback_gain = playback_gain()
+	_playback_volume_db = playback_volume_db()
+	if _player != null and is_instance_valid(_player):
+		_player.volume_db = _playback_volume_db
 
 
 func reset_stats() -> void:
@@ -296,6 +337,7 @@ func play_cue(cue_id: String, world_context: bool = false) -> Dictionary:
 	var stream := stream_for_cue(cue_id)
 	if stream == null:
 		return _skip(cue_id, "synth", world_context)
+	_sync_playback_volume()
 	_player.stream = stream
 	_player.play()
 	_last_play_clock = _clock
@@ -305,6 +347,8 @@ func play_cue(cue_id: String, world_context: bool = false) -> Dictionary:
 		"cue": cue_id,
 		"context": "world" if world_context else "ui",
 		"clock": snappedf(_clock, 0.0001),
+		"volume": _playback_volume,
+		"gain": snappedf(_playback_gain, 0.001),
 	})
 	if _log.size() > LOG_LIMIT:
 		_log = _log.slice(_log.size() - LOG_LIMIT, _log.size())

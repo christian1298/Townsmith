@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 tags:
   - townsmith
   - settings
@@ -81,6 +81,24 @@ wrong-version, or invalid preference file falls back to `default`. If
 profile as locked, disables cycle/create, and refuses in-menu changes without
 overwriting the persisted preference.
 
+The same picker deletes an inactive saved named profile. A focusable **Next
+delete target** cycle selects `default`, any discovered profile, or the active
+id; **Profile to delete: `<id>`** and its note explain why **Delete profile**
+is disabled for `default`, the active profile, or a locked launch override.
+Pressing Delete opens a confirmation modal with **Cancel** focused by default;
+Cancel/`Esc`/pad `B` close it without deleting and restore focus to **Delete
+profile** (D-pad/Tab wrap Cancel ⇄ Delete profile), while Confirm calls
+`Profile.delete_profile(id)`, removes only that profile folder recursively,
+refreshes the list, keeps the active profile and `user://profile.cfg`
+unchanged, resets the target to `default`, and focuses the delete target
+cycle. Switching active away first makes a formerly active named profile
+deletable. `Profile.delete_profile(raw)` normalizes with `normalize_new` and
+refuses `default`, the active profile, invalid/traversal-like ids, and
+non-directories; a missing directory is clean/idempotent (`removed`/`missing`
+statuses), and global saves, slots, crash reports, and the preference are
+never touched. The profile overlay scrolls like Settings at 150% UI scale and
+under long pseudo-localized strings.
+
 ```bash
 # Default profile (legacy paths; unchanged)
 godot --path godot
@@ -102,6 +120,7 @@ version=1
 master_volume=80
 muted=false
 sound_cues=true
+sound_cue_volume=80
 
 [display]
 window_mode="windowed"
@@ -264,6 +283,7 @@ bounds.
 | Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. Volume 0 gates procedural sound cues before any stream is queued or played. |
 | Mute | On / Off | Mutes the Master bus; persists immediately and gates sound cues immediately (zero streams played). |
 | Sound cues | On / Off (default On) | Per-profile `[audio] sound_cues` in `settings.cfg`; older files without the key load On. Exposed in both the main-menu Settings overlay (preview, Cancel restore, Save, Reset defaults On) and the pause menu's audio rows (keyboard/pad reachable, applies and persists immediately). Off silences the single procedural cue node (eight deterministic PCM cues, no audio assets) while leaving volume/mute intact. UI focus/confirm/cancel cues play from the pause overlay even while the tree is paused; world cues are suppressed while paused, under the D-021 time freeze, or in photo mode and never replay on load. Cue requests rate-limit and de-dupe on frame/simulated delta, and construction completions use one cue per coalesced batch. Reduced motion adds no cue animation path; Settings opens instantly as before. Bounded EN/DE labels/descriptions (≤120 pseudo-expanded) and polite pause status hold. |
+| Sound cue volume | 0–100 (default 80) | Per-profile `[audio] sound_cue_volume` in `settings.cfg`; older files without the key load 80, out-of-range numbers clamp to 0–100, and wrong types fall back to 80. A focusable slider sits beside Sound cues in the main-menu Settings overlay (live preview, Cancel restore, Save, Reset defaults 80) and in the pause menu's audio rows (keyboard/pad Left/Right step by 5 and persist immediately). It adjusts only the procedural cue player's gain (`AudioStreamPlayer.volume_db`), never the Master bus or deterministic PCM bytes; 0 plays an accepted cue at zero amplitude (-80 dB floor), while `sound_cues` Off and Master mute/volume 0 still gate before the player. Bounded EN/DE labels/descriptions and polite pause status hold. |
 
 The pause menu exposes the same audio controls, the autosave cadence row, the **Edge scroll** and **Zoom to cursor** rows, a Save to slot action, and a **Save As…** dialog (three slot rows, name field, Save/Cancel, overwrite confirmation). All of its actions write the same settings/save files. Applying a cadence or camera toggle there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio, autosave, and camera rows stay adjustable in place. **Main Menu** asks for confirmation first: Cancel is the safe default, Esc/B cancels, the body names **Unsaved changes will be lost** when the world's dirty flag is set, and confirm calls the main-menu path once without auto-saving.
 
@@ -278,6 +298,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | City age transitions | `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` | Once-only System announcements name the new age, unlock, and locale-formatted threshold through the existing toast/history/live-region sink; baseline no-replay on load, edge-only upward transitions, final-age-only multi-age jump, paused/photo behavior, System Off/Banner/Banner+history semantics, Reduced motion text, EN/DE strings, pseudo ≤120, and unchanged store checksums/save bytes (`scripts/smoke_age_transition.sh`) |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu profile picker | `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` | Active id shown before Settings; existing profiles discovered under `user://profiles/<id>` plus `default` cycle; sanitized bounded create/validation/persistence; Settings retarget and restart pickup; only `user://profile.cfg` changes (settings/saves/blueprints byte-identical); CLI/env override locks and never overwrites; malformed/future preference fallback; D-pad/A/B focus ring and Reduced-motion instant open; EN/DE/pseudo bounded a11y with polite status (`scripts/smoke_profile_picker.sh`) |
+| Main-menu profile delete | `PROFILE_DELETE status=ok checks=38 confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1` | Helper refuses `default`, active, invalid/traversal ids, and non-directories; removes only an inactive named `user://profiles/<id>` recursively; missing dir is idempotent; global saves/slots/blueprints and preference stay unchanged; picker disable/report for active/default/locked targets, Cancel-default confirmation modal with Cancel/`Esc`/pad `B` focus restoration, list refresh after confirm, 150% scroll layout, EN/DE bounded a11y (`scripts/smoke_profile_picker.sh`) |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | Dashboard sections index | `DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1` | F1 **Sections** index below the title lists visible sections in real top-to-bottom order; `Home` focuses it (pad Up from Demand also reaches it; Tab/Shift+Tab reach its rows); Up/Down wrap; Enter/A/Space jumps to the first focusable control of an enabled section; hidden panels are omitted and empty/not-focusable sections stay disabled with localized reasons and refuse; Esc/B/pad B close consistently; photo hides/restores and blocks; Reduced motion is instant; EN/DE labels differ with bounded pseudo a11y names/descriptions; jumps/refusals announce politely; stores, save bytes, and checksums stay unchanged (`scripts/smoke_dashboard_index.sh`; docs/100 B-122, docs/57 §5.15) |
@@ -297,11 +318,13 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Editor objective card | `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | Dismiss and Minimise are focusable; completed-row names update to “Done”; progress stays a polite live region; descriptions stay ≤160 chars |
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
-| Pause menu | `PAUSE_MENU checks=66 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence, and edge-scroll/zoom-to-cursor rows |
+| Pause menu | `PAUSE_MENU checks=70 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence, and edge-scroll/zoom-to-cursor rows |
 | Pause controls reference | `CONTROLS_OVERLAY status=ok checks=192 actions=93 rebind=1 groups=6 pad=1 scroll=1 focus=1` | Every rebindable row (including the four time actions) is generated from the live binding model, fixed world/photo rows resolve from the conflict catalog, simulated Build and Time rebinds change the displayed keys, Camera/Build/Time/UI/World/Photo grouping, pad labels only with a pad and time hints preserved, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
 | Sound cues | `SOUND_CUES status=ok checks=<n> synth=1 ui=1 place=1 error=1 completion=1 mute=1 off=1 persist=1 pause=1 readonly=1 pad=1 i18n=1` | Synthesis determinism/bounds, cue mapping and real UI/world edge triggers, one cue per completion batch, Master mute/volume-0/Off zero-stream gating, On/Off default and persistence/profile isolation, pause/photo/frozen suppression, unchanged world save/checksums, keyboard/pad Settings rows, Reduced-motion instant open, and EN/DE/pseudo bounded copy (`scripts/smoke_sound_cues.sh`) |
+| Sound cue volume | `SOUND_CUE_VOLUME status=ok checks=<n> default=1 clamp=1 persist=1 isolate=1 apply=1 zero=1 off=1 ui=1 pad=1 i18n=1` | Default 80, clamp/sanitize invalid values, legacy default, per-profile persistence/save/reload/reset/Cancel, profile isolation, live player gain applied without changing synth hash/PCM bytes, zero-volume accepted at -80 dB amplitude, Off/Master mute/Master volume-0 gating unchanged, main-menu and pause sliders with keyboard/pad steps, and EN/DE bounded a11y labels (`scripts/smoke_sound_cues.sh`) |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
+| Notification filters | `NOTIFICATION_FILTER status=ok checks=<n> category=1 severity=1 empty=1 pad=1 focus=1 i18n=1` + `NOTIFICATION_FILTER_SMOKE OK` | Additive category storage/restore, category and severity cycling over All + authoritative choices, combined filtering in chronological order, distinct no-match empty state, focus/pad/keyboard ring, EN/DE + ≤120 pseudo a11y, unchanged history and world checksums |
 | Notification actions | `NOTIFICATION_ACTIONS status=ok checks=<n> anchor=1 activate=1 disabled=1 stale=1 pad=1 reduced=1 readonly=1 i18n=1` + `NOTIFICATION_ACTIONS_SMOKE OK` | Anchored rows act from Enter/Space/A/click and close panel+overlay through `resume()`, restore gameplay focus, and ease to the recorded anchor (snap under Reduced motion); rows without a usable anchor stay visible/muted/non-actionable with a localized reason; stale/replaced/out-of-range/missing-or-refused-callback rows stay open and paused without moving the camera; Clear all, Close, Esc/B, D-pad, EN/DE and ≤120-char pseudo a11y hold; no world store checksum, charge, edit, or save write changes |
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | Toast verbosity | `A11Y_VERBOSITY status=ok checks=41 minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1` | Minimal drops warnings and routine lines while keeping errors and focus-critical toasts; Normal keeps the shipped chatter and drops routine; Verbose admits routine confirmations; `filtered_count` proves each drop; Off wins over Verbose and counts nothing; `[accessibility] toast_verbosity` save/load round-trip and Normal default; three-choice reachable Settings row with a live preview; EN/DE labels and the pseudo-locale length budget |
@@ -318,6 +341,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
 | Photo mode | `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`, `PHOTO_FILTERS status=ok checks=12 cycle=1 restore=1 caption=1 i18n=1 instant=1`, `PHOTO_LENS status=ok checks=8 fov=1 tilt=1 clamp=1 restore=1 i18n=1`, `PHOTO_GALLERY status=ok checks=11 capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1`, `PHOTO_TIME status=ok checks=11 day=1 night=1 readonly=1 restore=1 capture=1 i18n=1 pad=1` | Every HUD/overlay/outline hides and the prior mixed visibility restores exactly, the sim clock freezes and resumes at the remembered rate, edits are refused, F12 writes a timestamped never-overwriting PNG with a toast and a `Photos · N` counter, G cycles five filters, brackets/comma/period and the D-pad set lens FOV/tilt, Z/X and pad LB/RB scrub a photo-only time of day through the procedural sky gradient (even with day/night Off) with a static hidden-for-capture EN/DE readout, L/pad Y browses the newest 24 photos with preview, Cancel-default delete, corrupt-skip, and zero/missing-folder states, pad L3 toggles, and the render and simulation checksums are unchanged |
+| Photo gallery cache | `PHOTO_GALLERY_CACHE status=ok checks=<n> grid24=1 reopen=1 bound=1 mtime=1 size=1 delete=1 corrupt=1 missing=1 access=1 hits=<n> decodes=<n> entries=<n> limit=<n> bytes=<n> limit_bytes=<n>` | Bounded in-memory LRU thumbnail cache (24 entries / 8 MiB approximate pixel data) keyed by path + mtime + size + load settings; first open of a 24-photo grid decodes 24, reopen/refresh hits 24 with 0 decodes and the same texture; mtime, size, delete, and vanished-folder invalidation; corrupt files skipped and never cached; no persistence (`scripts/smoke_photo_gallery.sh`) |
 | Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
@@ -403,14 +427,15 @@ works while the tree is paused and never changes the pause state itself.
 |---|---|
 | Order and cap | Newest first; the model keeps the last `MAX_ENTRIES = 50` and drops the oldest on overflow |
 | Severity | `info`, `warning`, or `error`, localized (`Info`, `Warning`, `Error`) |
-| Dedupe | The newest entry absorbs an identical text and severity fired in the same simulated second; the row shows `×<count>` |
+| Dedupe | The newest entry absorbs an identical text, severity, and category fired in the same simulated second; the row shows `×<count>` |
 | Time | Entries store the simulated day and `HH:MM` they fired at. Recent ages read `just now` / `2 min ago`; older ones show `day 4 · 09:12`. Time comes from `world._game_seconds` (60 simulated seconds per day), never the wall clock |
 | Clear all | Empties the model, shows the empty state, and disables itself until a new toast arrives |
 | Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
-| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Enter, Space, or pad A activates the focused row; a row with a world anchor closes the panel and overlay through the normal resume flow, while Clear all and Close do what their labels say. Esc/B closes the panel back to the Notifications row while leaving the pause overlay open and paused |
+| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → category filter → severity filter → Clear all (when enabled) → Close. Enter, Space, or pad A cyclically activates the focused row, filter, or action; Left/Right (keyboard, D-pad, or analog stick) step the focused filter backward/forward. A row with a world anchor closes the panel and overlay through the normal resume flow, while Clear all and Close do what their labels say. Focus stays on the activated filter across refresh. Esc/B closes the panel back to the Notifications row while leaving the pause overlay open and paused |
 | Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators); notification a11y copy is bounded at 120 characters even under pseudo expansion. The status line is a polite live region and names the localized reason for disabled, stale, cleared, or refused rows. The panel, hint, status line, and both actions are labelled |
 | World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/Space/A or a click validates the row snapshot and anchor, closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without a usable anchor stays visible and focusable but muted and non-actionable: it has no Look action, its description and activation status give the localized `No camera location is recorded for this notification.` reason, and activating it keeps the panel open, the tree paused, and the camera still. A stale/replaced/out-of-range row or a missing/refused callback keeps the panel open and paused with the localized stale reason and never guesses a target. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
-| Payload | `to_payload()` / `restore()` round-trip the bounded history (50 entries, 240-character messages, fixed six-field anchors). The world still never writes the history into the save file; the serializer exists so a restored or captured history focuses the same cell |
+| Payload | `to_payload()` / `restore()` round-trip the bounded history (50 entries, 240-character messages, fixed six-field anchors, and the additive category). The world still never writes the history into the save file; the serializer exists so a restored or captured history focuses the same cell. Entries recorded before categories existed restore as `system`, and no save schema or checksum changes |
+| Filters | Two focusable controls below the list cycle **Category** (`All` plus the five authoritative `MenuSettings.NOTIFICATION_CATEGORIES`: Construction, Economy, Citizens, Multiplayer, System) and **Severity** (`All`, Info, Warning, Error). Filtering is deterministic and display-only: it keeps newest-first order, never reorders or mutates stored entries, and combines category AND severity. Errors fold into System regardless of the emitting flavour. With history present but no matching row the list shows the distinct localized empty-filter copy (`No notifications match these filters.` / `Keine Benachrichtigungen passen zu diesen Filtern.`) instead of the no-history `No notifications yet.` state; the polite live status announces the active filter result or no-match copy, and Clear all still clears the whole model |
 | Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately. A notification fly-to uses `UiMotion.camera_duration`, so it applies the final pose in the callback frame with no Tween |
 
 The visible toast line is still one-at-a-time, but every toast also reaches a
@@ -472,6 +497,24 @@ and no camera move, D-pad navigation and Clear all/Close/Esc/B are unchanged,
 Reduced motion snaps, EN/DE/pseudo copy stays bounded at 120 characters, and
 every world store checksum stays fixed through open, refusal, activation, and
 clear.
+
+`NOTIFICATION_FILTER status=ok checks=<n> category=1 severity=1 empty=1 pad=1
+focus=1 i18n=1` + `NOTIFICATION_FILTER_SMOKE OK`
+(`scripts/smoke_notification_filter.sh`) drives the real world toast sink and
+pause overlay. It proves additive category recording/sanitization and legacy
+`system` restore, same-second dedupe separated by category, category and
+severity cycling through All plus every authoritative choice by keyboard,
+Space, D-pad, A, and click with focused-control retention, combined
+category+severity filtering in chronological order (including errors folding
+into System), the distinct localized empty-filter state while the stored
+history and Clear all remain intact, closed-ring Tab/D-pad/Esc/B traversal,
+EN/DE labels/status copy, pseudo-expanded filter labels, descriptions, status
+and empty copy within 120 characters, and unchanged history payload and world
+store checksums with no save write. The filter selection is session-only
+presentation state; the stored history itself is unaffected by cycling,
+closing, or reopening. Existing `PAUSE_MENU status=ok checks=66 a11y=1 focus=1
+pad=1` (`scripts/smoke_pause_menu.sh`), `TOAST_CENTER status=ok checks=67 ...`,
+and `NOTIFICATION_ACTIONS status=ok ...` markers stay green.
 
 ### 4.1 Widget contrast audit
 
@@ -562,7 +605,7 @@ Entry and exit each announce **once** through a 1×1 zero-alpha polite live regi
 | `Esc`, pad **B** | Close the preview, then the gallery; `L` / pad **Y** closes the gallery directly |
 | `P`, pad **L3** | Still leaves photo mode and closes the gallery with it |
 
-`F12`, `G`, `Z`, and `X` (plus pad **LB**/**RB**) are consumed while the gallery is open, so a capture or time scrub can never act behind the overlay. A folder that does not exist and a folder with no photos both read as zero photos with a localized empty line; a corrupt PNG is counted and skipped instead of listed or previewed, so a half-written file never shows a broken thumbnail. Deleting removes exactly that PNG, and a failed removal reports it and leaves the row in place. Browsing and deleting touch no world, save, or simulation store: the placement, construction, and population checksums are unchanged across the whole flow. EN/DE names, hints, empty text, confirmation, and a zero-alpha polite live region are covered by `PHOTO_GALLERY status=ok checks=11 capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1` in the same `scripts/smoke_photo_mode.sh` run. A recorded screen-reader and physical-controller pass remain manual evidence.
+`F12`, `G`, `Z`, and `X` (plus pad **LB**/**RB**) are consumed while the gallery is open, so a capture or time scrub can never act behind the overlay. A folder that does not exist and a folder with no photos both read as zero photos with a localized empty line; a corrupt PNG is counted and skipped instead of listed or previewed, so a half-written file never shows a broken thumbnail. Deleting removes exactly that PNG, and a failed removal reports it and leaves the row in place. Browsing and deleting touch no world, save, or simulation store: the placement, construction, and population checksums are unchanged across the whole flow. EN/DE names, hints, empty text, confirmation, and a zero-alpha polite live region are covered by `PHOTO_GALLERY status=ok checks=11 capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1` in the same `scripts/smoke_photo_mode.sh` run. A recorded screen-reader and physical-controller pass remain manual evidence. Thumbnails come from a bounded in-memory LRU cache keyed by photo path, modification time, file size, and load settings (`v1:png:224x126:bilinear`, decoding full-resolution captures to at most 224×126 for the 112×63 grid), capped at 24 entries and 8 MiB of approximate pixel data with an explicit oldest-use eviction order. Reopening or refreshing a 24-photo grid reuses all 24 cached textures with zero new decodes; a changed mtime, replaced size, rename/deletion, or folder disappearance invalidates only the stale entries, and corrupt files are never cached. Nothing is persisted and no save, world, or simulation store is touched. `PHOTO_GALLERY_CACHE status=ok checks=<n> grid24=1 reopen=1 bound=1 mtime=1 size=1 delete=1 corrupt=1 missing=1 access=1 hits=<n> decodes=<n> entries=<n> limit=<n> bytes=<n> limit_bytes=<n>` (`scripts/smoke_photo_gallery.sh`) covers the whole cache contract alongside the unchanged `PHOTO_GALLERY` marker in `scripts/smoke_photo_mode.sh`.
 
 ## 5. Keybind conflicts
 
@@ -674,9 +717,18 @@ chords in EN/DE, and the boot line.
   overlay, and overlay legends mirror and restore EN through
   `WorldI18n.locale_changed` and `UiDirection`, with numeric runs intact,
   Latin fallback, keyboard/pad/click hit-testing, photo hide/restore, and
-  unchanged store/save checksums. The editor, chat, and settlement surfaces
-  stay LTR; there are no RTL translations, reviewed Arabic/Hebrew glyph
-  coverage, or recorded RTL visual pass yet (docs/16 §11c).
+  unchanged store/save checksums. Standalone settlement and district policy
+  editor mirroring is covered by `RTL_EDITORS status=ok checks=513 policy=1
+  settlement=1 rtl=1 en=1 pad=1 i18n=1` + `RTL_EDITORS_SMOKE OK`
+  (`scripts/smoke_rtl_editors.sh`): both full-rect roots, columns, rows,
+  grids, list/toolbar/action controls, the settlement release dialog, and the
+  policy saved-preset delete confirmation inherit RTL on startup/locale change,
+  numeric/coordinate inputs and bridge data fields stay LTR-readable, EN/DE
+  stay LTR and restore exact EN geometry, and keyboard/pad modal paths leave
+  bridge checksums unchanged. The blueprint editor, connected settlement
+  screen (`settlement_screen.gd`), chat panel, benchmark/report screens, and 3D
+  labels still stay LTR; there are no RTL translations, reviewed Arabic/Hebrew
+  glyph coverage, or recorded RTL visual pass yet (docs/16 §11c).
 - Pack fonts are optional and accessibility-relevant: a pack may declare
   `font` or `fonts.body` / `fonts.display` plus up to four `fallbacks`
   (docs/16 §11d). The body font reaches the menu, world HUD, and editor through
@@ -701,6 +753,23 @@ chords in EN/DE, and the boot line.
   (`scripts/smoke_pack_numbers.sh`) covers defaults, custom formats,
   negative/zero/large/rounding, invalid fallback, removal, localized
   templates, RTL/pseudo compatibility, and no pack/save/settings writes.
+- Pack date/clock formats are optional and locale-relevant: a pack may declare
+  `formats` with validated `date`, `time`, and `datetime` token patterns
+  (`{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`; docs/16
+  §11g) for the simulated HUD day/clock cluster. EN/DE defaults keep the
+  existing ISO date and 24-hour clock output. Save-slot dates and save-status
+  times are left on their existing wall-clock/local-timezone display because
+  they are not deterministic save metadata. A malformed, wrong-type,
+  unknown-token, unclosed-token, or unknown-field declaration warns, reports
+  `formats_valid: false` with a reason, ignores the whole object (no partial
+  apply), and falls back to the locale defaults while the pack's strings still
+  load; discovery, reload, and removal apply/restore formatting. RTL numeric
+  runs and Wave 88 number formatting are unchanged.
+  `PACK_DATES status=ok checks=163 default=1 override=1 reject=1 hud=1 rtl=1 i18n=1`
+  plus `PACK_DATES_SMOKE OK` (`scripts/smoke_pack_dates.sh`) covers defaults,
+  full/partial overrides, invalid warning/fallback, HUD integration, RTL/
+  pseudo numeric runs, startup discovery, reload/removal, and no pack/save/
+  settings writes.
 
 ## 7. Testing
 
@@ -715,6 +784,7 @@ GODOT=/path/to/godot ./scripts/smoke_toast_prefs.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_filter.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh
@@ -724,8 +794,10 @@ GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
+GODOT=/path/to/godot ./scripts/smoke_rtl_editors.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh
+GODOT=/path/to/godot ./scripts/smoke_pack_dates.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
 GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
@@ -743,6 +815,7 @@ GODOT=/path/to/godot ./scripts/smoke_time_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_filter.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_perf.sh
@@ -753,7 +826,7 @@ GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```
 
-The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. `smoke_profile_picker.sh` runs under an isolated `XDG_DATA_HOME` and proves the menu picker end to end (cycle, create/sanitize, persistence across restart, CLI/env override lock, no cross-profile writes, pad/Reduced-motion, EN/DE/pseudo) and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
+The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. `smoke_profile_picker.sh` runs under an isolated `XDG_DATA_HOME` and proves the menu picker end to end (cycle, create/sanitize, persistence across restart, CLI/env override lock, no cross-profile writes, pad/Reduced-motion, EN/DE/pseudo), printing `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` and `PROFILE_DELETE status=ok checks=38 confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
 
 ## 8. Related
 

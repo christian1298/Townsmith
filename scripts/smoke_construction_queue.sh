@@ -4,12 +4,13 @@
 #
 # Builds the debug GDExtension, imports once (with the usual single retry for
 # a clean worktree), runs the real-world queue fixture twice under isolated
-# XDG_DATA_HOME directories, requires the exact marker and identical output,
+# XDG_DATA_HOME directories, requires the exact markers and identical output,
 # and checks the EN/DE world table so the new section keys cannot land in only
 # one locale.
 #
 # Success:
 #   CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1
+#   CONSTRUCTION_ETA status=ok checks=<n> active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1
 #   CONSTRUCTION_QUEUE_SMOKE OK
 set -euo pipefail
 
@@ -32,6 +33,7 @@ SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^CONSTRUCTION_QUEUE status=ok checks=[0-9]+ rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1$'
+ETA_CONTRACT='^CONSTRUCTION_ETA status=ok checks=[0-9]+ active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1$'
 
 run_queue() {
 	local log="$1"
@@ -68,18 +70,30 @@ run_queue() {
 		echo "Construction queue smoke contract mismatch: $marker" >&2
 		exit 1
 	fi
-	printf '%s\n' "$marker" >"$log"
+	local eta_marker
+	eta_marker="$(grep '^CONSTRUCTION_ETA status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$eta_marker" ]]; then
+		echo "Construction queue smoke failed: no CONSTRUCTION_ETA status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$eta_marker" =~ $ETA_CONTRACT ]]; then
+		echo "Construction queue smoke ETA contract mismatch: $eta_marker" >&2
+		exit 1
+	fi
+	printf '%s\n%s\n' "$marker" "$eta_marker" >"$log"
 }
 
 run_queue "$SMOKE_DIR/first.marker"
 run_queue "$SMOKE_DIR/second.marker"
 
-FIRST_MARKER="$(cat "$SMOKE_DIR/first.marker")"
-SECOND_MARKER="$(cat "$SMOKE_DIR/second.marker")"
-if [[ "$FIRST_MARKER" != "$SECOND_MARKER" ]]; then
+FIRST_MARKER="$(head -n 1 "$SMOKE_DIR/first.marker")"
+FIRST_ETA="$(tail -n 1 "$SMOKE_DIR/first.marker")"
+if [[ "$(cat "$SMOKE_DIR/first.marker")" != "$(cat "$SMOKE_DIR/second.marker")" ]]; then
 	echo "Construction queue smoke failed: markers differ between runs" >&2
-	echo "  first:  $FIRST_MARKER" >&2
-	echo "  second: $SECOND_MARKER" >&2
+	echo "  first:" >&2
+	sed 's/^/    /' "$SMOKE_DIR/first.marker" >&2
+	echo "  second:" >&2
+	sed 's/^/    /' "$SMOKE_DIR/second.marker" >&2
 	exit 1
 fi
 
@@ -92,3 +106,4 @@ if ! grep -Fq 'status=ok' <<<"$LOCALE_OUTPUT"; then
 fi
 
 echo "CONSTRUCTION_QUEUE_SMOKE OK ${FIRST_MARKER#CONSTRUCTION_QUEUE }"
+echo "CONSTRUCTION_ETA ${FIRST_ETA#CONSTRUCTION_ETA }"

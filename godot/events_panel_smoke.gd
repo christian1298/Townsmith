@@ -5,21 +5,29 @@ extends Node
 ## Boots the real `world_placement.tscn` with two completed cottages so move-in
 ## gives a population large enough for deterministic festival attendance, then
 ## drives the real events bridge and panel:
-##   - Ctrl+E opens the calendar; empty state and schedule quotes are shown;
-##   - pad navigation moves the focus ring and A schedules a market, charging
-##     exactly its quoted cost;
-##   - DE/EN row, summary, button, and a11y labels differ and never leak keys;
+##   - Ctrl+E opens the calendar; empty state, city-centre default target, and
+##     schedule quotes are shown;
+##   - the focusable Pick location control arms map picking, Esc/B cancels and
+##     restores focus without changing the target, and out-of-range picks are
+##     refused with localized feedback while picking stays armed (no bridge
+##     mutation until scheduling);
+##   - pad navigation moves the focus ring and A schedules a market at the
+##     default city-centre cell, charging exactly its quoted cost;
+##   - DE/EN row, summary, button, location, and a11y labels differ and never
+##     leak keys;
 ##   - pad A on the upcoming Cancel refunds the event and clears the row;
-##   - Enter on the focused Festival button schedules it for day 1;
+##   - Enter on the focused Pick location + a terrain click picks a valid cell,
+##     shows X/Z, and Enter on Festival schedules it at that bridged cell;
 ##   - modal swallowing blocks F1/P; Esc/B close and return focus;
-##   - save/load keeps the scheduled event and its checksum, and the 1 Hz
-##     refresh re-reads the bridge;
+##   - save/load keeps the scheduled event, its cell, and its checksum, and the
+##     1 Hz refresh re-reads the bridge;
 ##   - day ticks show the active event in the HUD, toast start/finish, complete
 ##     the row, and announce the happiness delta through the polite live region;
 ##   - photo mode hides the panel and restores it on exit.
 ##
 ## Run with `--headless`; prints exactly:
 ##   EVENTS_PANEL status=ok checks=<n> schedule=1 cancel=1 active=1 pad=1 persist=1 i18n=1
+##   EVENT_LOCATION status=ok checks=<n> default=1 pick=1 cancel=1 focus=1 invalid=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 
@@ -29,6 +37,8 @@ const DAY_SECONDS := 60.0
 
 var _checks := 0
 var _failures: PackedStringArray = []
+var _location_checks := 0
+var _location_failures: PackedStringArray = []
 var _world
 
 
@@ -37,6 +47,14 @@ func _check(condition: bool, label: String) -> bool:
 	if not condition:
 		_failures.append(label)
 	return condition
+
+
+func _check_location(condition: bool, label: String) -> bool:
+	_location_checks += 1
+	if not _check(condition, label):
+		_location_failures.append(label)
+		return false
+	return true
 
 
 func _ready() -> void:
@@ -70,6 +88,7 @@ func _run() -> void:
 	_check(panel.empty_text() == "No events scheduled.", "open.empty_text")
 	_check(
 		not panel.action_ids().is_empty()
+		and panel.action_ids().has("pick_location")
 		and panel.action_ids().has("schedule:festival")
 		and panel.action_ids().has("schedule:market")
 		and panel.action_ids().has("schedule:fair")
@@ -79,7 +98,15 @@ func _run() -> void:
 	_check(panel.action_text("schedule:festival").contains("Festival"), "open.festival_quote")
 	_check(panel.action_text("schedule:market").contains("800"), "open.market_quote")
 	_check(not panel.action_disabled("schedule:festival"), "open.enabled")
-	_check(panel.focused_action_id() == "schedule:festival", "open.focus_first")
+	_check(panel.focused_action_id() == "pick_location", "open.focus_first")
+	_check_location(panel.action_text("pick_location") == "Pick location", "default.button")
+	_check_location(panel.location_is_city_centre(), "default.centre")
+	_check_location(panel.target_cell().is_equal_approx(Vector2.ZERO), "default.cell")
+	_check_location(
+		panel.location_text() == "Target: City centre · X 0, Z 0",
+		"default.label"
+	)
+	_check_location(panel.last_announcement_kind() == "open", "default.no_mutation")
 	var live: Label = panel.live_region()
 	_check(
 		live != null
@@ -104,9 +131,99 @@ func _run() -> void:
 				or str((action as Dictionary).get("description", "")).length() > 160:
 			a11y_ok = false
 	_check(a11y_ok, "open.a11y_bounds")
+	var pick_a11y: Dictionary = panel.action_accessibility("pick_location")
+	_check_location(
+		not str(pick_a11y.get("name", "")).is_empty()
+		and not str(pick_a11y.get("description", "")).is_empty()
+		and str(pick_a11y.get("description", "")).length() <= 160
+		and int(pick_a11y.get("focus_mode", 0)) == Control.FOCUS_ALL,
+		"default.a11y"
+	)
+
+	# --- location picker: pad arm/cancel, keyboard Esc, invalid refusal ----
+	var events_before_pick := int(_world.events_state_cache.get("event_count", 0))
+	var balance_before_pick := float(_world.core.economy_state().get("balance", 0.0))
+	_pad(_world, JOY_BUTTON_A)
+	_check_location(panel.is_picking_location(), "pad.arm")
+	_check_location(
+		not panel._modal.visible and panel.pick_banner_visible(),
+		"pad.overlay"
+	)
+	_check_location(
+		panel.pick_prompt_text().contains("Pick event location")
+		and panel._pick_prompt.accessibility_name.length() <= 160
+		and panel.mouse_filter == Control.MOUSE_FILTER_IGNORE,
+		"pad.prompt"
+	)
+	_pad(_world, JOY_BUTTON_B)
+	_check_location(not panel.is_picking_location() and panel.is_open(), "pad.cancel")
+	_check_location(
+		panel._modal.visible and not panel.pick_banner_visible()
+		and panel.mouse_filter == Control.MOUSE_FILTER_STOP,
+		"pad.modal_restore"
+	)
+	_check_location(panel.focused_action_id() == "pick_location", "pad.focus_restore")
+	_check_location(
+		panel.last_announcement_kind() == "location_pick_cancel"
+		and panel.status_text() == "Location picking cancelled.",
+		"pad.cancel_announce"
+	)
+	_check_location(
+		panel.location_is_city_centre()
+		and panel.target_cell().is_equal_approx(Vector2.ZERO),
+		"pad.target_unchanged"
+	)
+
+	_smoke_key(KEY_ENTER)
+	_check_location(panel.is_picking_location(), "key.arm")
+	_smoke_key(KEY_ESCAPE)
+	_check_location(
+		not panel.is_picking_location() and panel.is_open(),
+		"key.esc_cancel"
+	)
+	_check_location(panel.focused_action_id() == "pick_location", "key.focus_restore")
+
+	_smoke_key(KEY_ENTER)
+	_check_location(panel.is_picking_location(), "invalid.arm")
+	var saved_target_x: float = _world.target_x
+	_world.target_x = 1000001.0
+	_pad(_world, JOY_BUTTON_A)
+	_world.target_x = saved_target_x
+	_check_location(panel.is_picking_location(), "invalid.stays_armed")
+	_check_location(
+		panel.status_text() == "Location unavailable: outside the world bounds.",
+		"invalid.message"
+	)
+	_check_location(
+		panel.last_announcement_kind() == "location_error"
+		and panel.last_announcement().contains("outside the world bounds"),
+		"invalid.announce"
+	)
+	_check_location(
+		panel.location_is_city_centre()
+		and panel.target_cell().is_equal_approx(Vector2.ZERO),
+		"invalid.unchanged"
+	)
+	_check_location(
+		not panel.pick_location(NAN, 0.0) and panel.is_picking_location(),
+		"invalid.nan"
+	)
+	_smoke_key(KEY_ESCAPE)
+	_check_location(
+		not panel.is_picking_location()
+		and panel.focused_action_id() == "pick_location",
+		"invalid.esc_restore"
+	)
+	_check_location(
+		int(_world.events_state_cache.get("event_count", 0)) == events_before_pick
+		and absf(float(_world.core.economy_state().get("balance", 0.0)) - balance_before_pick) < 0.01,
+		"pick.readonly"
+	)
 
 	# --- pad: D-pad moves to Market and A schedules it (charges 800) --------
 	var balance_before := float(_world.core.economy_state().get("balance", 0.0))
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	_check(panel.focused_action_id() == "schedule:festival", "pad.focus_festival")
 	_pad(_world, JOY_BUTTON_DPAD_DOWN)
 	_check(panel.focused_action_id() == "schedule:market", "pad.focus_market")
 	_pad(_world, JOY_BUTTON_A)
@@ -119,6 +236,13 @@ func _run() -> void:
 	_check(str(market_row.get("status", "")) == "upcoming", "schedule.status")
 	_check(int(market_row.get("start_day", -1)) == 1, "schedule.day")
 	_check(absf(float(market_row.get("cost", 0.0)) - 800.0) < 0.01, "schedule.cost")
+	var market_cached: Array = _world.events_state_cache.get("upcoming", [])
+	var market_event: Dictionary = market_cached[0] if not market_cached.is_empty() else {}
+	_check_location(
+		absf(float(market_event.get("x", 99.0))) < 0.01
+		and absf(float(market_event.get("z", 99.0))) < 0.01,
+		"schedule.default_cell"
+	)
 	var market_text := str(market_row.get("text", ""))
 	_check(
 		market_text.contains("Market")
@@ -140,6 +264,9 @@ func _run() -> void:
 	var en_title: String = panel.title_text()
 	var en_summary: String = panel.summary_text()
 	var en_button: String = panel.action_text("schedule:festival")
+	var en_location: String = panel.location_text()
+	var en_pick: String = panel.action_text("pick_location")
+	var en_prompt: String = panel.pick_prompt_text()
 	_world.i18n.set_locale("de")
 	panel.configure(_world.i18n)
 	panel.refresh(_world._events_panel_state())
@@ -151,6 +278,21 @@ func _run() -> void:
 	_check(panel.summary_text() != en_summary and panel.summary_text().contains("geplant"), "i18n.summary")
 	_check(panel.action_text("schedule:festival") != en_button, "i18n.button")
 	_check(panel.action_text("schedule:festival").contains("planen"), "i18n.button_de")
+	_check_location(
+		panel.action_text("pick_location") != en_pick
+		and panel.action_text("pick_location") == "Ort wählen",
+		"i18n.pick"
+	)
+	_check_location(
+		panel.location_text() != en_location
+		and panel.location_text() == "Ziel: Stadtzentrum · X 0, Z 0",
+		"i18n.location"
+	)
+	_check_location(
+		panel.pick_prompt_text() != en_prompt
+		and panel.pick_prompt_text().contains("Veranstaltungsort"),
+		"i18n.prompt"
+	)
 	var cancel_a11y: Dictionary = panel.action_accessibility("cancel:%d" % market_id)
 	_check(
 		str(cancel_a11y.get("name", "")).contains("Markt")
@@ -164,7 +306,10 @@ func _run() -> void:
 	var restored_row = panel.rows_for("upcoming")[0] if not panel.rows_for("upcoming").is_empty() else {}
 	_check(
 		panel.title_text() == en_title
-		and str((restored_row as Dictionary).get("text", "")) == en_row,
+		and str((restored_row as Dictionary).get("text", "")) == en_row
+		and panel.location_text() == en_location
+		and panel.action_text("pick_location") == en_pick
+		and panel.pick_prompt_text() == en_prompt,
 		"i18n.restore"
 	)
 
@@ -198,9 +343,70 @@ func _run() -> void:
 	var owner: Control = _world.get_viewport().gui_get_focus_owner()
 	_check(owner == _world._build_pad, "pad.focus_return")
 
-	# --- keyboard Enter schedules Festival; modal swallowing; Esc closes ----
+	# --- keyboard Enter picks a valid cell; Festival schedules at that cell --
 	_smoke_key(KEY_E, true)
 	_check(panel.is_open(), "keyboard.open")
+	_check(panel.focused_action_id() == "pick_location", "pick.focus")
+	_smoke_key(KEY_ENTER)
+	_check_location(panel.is_picking_location(), "pick.arm")
+	_check_location(
+		not panel._modal.visible and panel.pick_banner_visible(),
+		"pick.overlay"
+	)
+	var ground_y := float(_world.core.world_height_at(
+		_world.SEED, _world.target_x, _world.target_z
+	))
+	var click_world := Vector3(
+		_world.target_x, ground_y if ground_y >= 0.0 else 41.0, _world.target_z
+	)
+	var click_screen: Vector2 = _world.camera.unproject_position(click_world)
+	var pick_click := InputEventMouseButton.new()
+	pick_click.button_index = MOUSE_BUTTON_LEFT
+	pick_click.pressed = true
+	pick_click.position = click_screen
+	_world._unhandled_input(pick_click)
+	var picked_cell: Vector2 = panel.target_cell()
+	_check_location(not panel.is_picking_location(), "pick.committed")
+	_check_location(
+		panel._modal.visible and not panel.pick_banner_visible()
+		and panel.mouse_filter == Control.MOUSE_FILTER_STOP,
+		"pick.modal_restore"
+	)
+	_check_location(panel.focused_action_id() == "pick_location", "pick.focus_restore")
+	_check_location(not panel.location_is_city_centre(), "pick.custom")
+	_check_location(
+		picked_cell != Vector2.ZERO
+		and absf(picked_cell.x - _world.target_x) <= 6.0
+		and absf(picked_cell.y - _world.target_z) <= 6.0,
+		"pick.cell_valid"
+	)
+	_check_location(
+		panel.location_text() == "Target: X %s, Z %s" % [
+			str(roundi(picked_cell.x)), str(roundi(picked_cell.y)),
+		],
+		"pick.label_xy"
+	)
+	_check_location(
+		panel.last_announcement_kind() == "location_pick"
+		and panel.last_announcement().contains(
+			"X %s, Z %s" % [str(roundi(picked_cell.x)), str(roundi(picked_cell.y))]
+		),
+		"pick.announce"
+	)
+	_smoke_key(KEY_SPACE)
+	_check_location(panel.is_picking_location(), "pick.cancel_arm")
+	_smoke_key(KEY_ESCAPE)
+	_check_location(
+		not panel.is_picking_location()
+		and panel.focused_action_id() == "pick_location",
+		"pick.cancel_focus"
+	)
+	_check_location(
+		panel.target_cell().is_equal_approx(picked_cell)
+		and not panel.location_is_city_centre()
+		and panel.last_announcement_kind() == "location_pick_cancel",
+		"pick.cancel_keeps_target"
+	)
 	var festival_balance := float(_world.core.economy_state().get("balance", 0.0))
 	_check(panel.focus_action("schedule:festival"), "keyboard.focus_festival")
 	_smoke_key(KEY_ENTER)
@@ -213,6 +419,13 @@ func _run() -> void:
 	_check(str(festival_row.get("kind", "")) == "festival", "keyboard.festival_kind")
 	_check(int(festival_row.get("start_day", -1)) == 1, "keyboard.festival_day")
 	_check(absf(float(festival_row.get("cost", 0.0)) - 2500.0) < 0.01, "keyboard.festival_cost")
+	var festival_cached: Array = _world.events_state_cache.get("upcoming", [])
+	var festival_event: Dictionary = festival_cached[0] if not festival_cached.is_empty() else {}
+	_check_location(
+		absf(float(festival_event.get("x", 0.0)) - picked_cell.x) < 0.01
+		and absf(float(festival_event.get("z", 0.0)) - picked_cell.y) < 0.01,
+		"schedule.picked_cell"
+	)
 	var dashboard_before: bool = _world.dashboard_visible
 	var photo_before: bool = _world.photo_mode.is_active()
 	_smoke_key(KEY_F1)
@@ -231,7 +444,12 @@ func _run() -> void:
 	var saved_balance := float(_world.core.economy_state().get("balance", 0.0))
 	_check(_world._save_world(false), "persist.save")
 	var saved_text := FileAccess.get_file_as_string(_world.save_path)
-	_check(saved_text.contains("\"events\"") and saved_text.contains("festival"), "persist.file")
+	_check(
+		saved_text.contains("\"events\"")
+		and saved_text.contains("festival")
+		and not saved_text.contains("event_location"),
+		"persist.file"
+	)
 	_world._on_events_cancel_requested(festival_id)
 	_check(_world.events_state_cache.get("upcoming", []).is_empty(), "persist.preload_cancelled")
 	_check(_world._load_world(), "persist.load")
@@ -243,6 +461,11 @@ func _run() -> void:
 	_check(str(loaded_row.get("kind", "")) == "festival", "persist.kind")
 	_check(int(loaded_row.get("id", -1)) == festival_id, "persist.id")
 	_check(int(loaded_row.get("start_day", -1)) == 1, "persist.day")
+	_check_location(
+		absf(float(loaded_row.get("x", 0.0)) - picked_cell.x) < 0.01
+		and absf(float(loaded_row.get("z", 0.0)) - picked_cell.y) < 0.01,
+		"persist.cell"
+	)
 	_check(str(loaded_state.get("checksum", "")) == saved_checksum, "persist.checksum")
 	_check(absf(float(_world.core.economy_state().get("balance", 0.0)) - saved_balance) < 0.01, "persist.balance")
 	_world.events_state_cache = {}
@@ -378,10 +601,18 @@ func _report() -> void:
 			"EVENTS_PANEL status=ok checks=%d schedule=1 cancel=1 active=1 pad=1 persist=1 i18n=1"
 			% _checks
 		)
+		print(
+			"EVENT_LOCATION status=ok checks=%d default=1 pick=1 cancel=1 focus=1 invalid=1 i18n=1"
+			% _location_checks
+		)
 		get_tree().quit(0)
 		return
 	push_error("Events panel smoke failed: " + ", ".join(_failures))
 	print("EVENTS_PANEL status=error checks=%d failures=%s" % [
 		_checks, ",".join(_failures),
+	])
+	var loc_failures := _location_failures if not _location_failures.is_empty() else _failures
+	print("EVENT_LOCATION status=error checks=%d failures=%s" % [
+		_location_checks, ",".join(loc_failures),
 	])
 	get_tree().quit(1)

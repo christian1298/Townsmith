@@ -44,6 +44,7 @@ extends Control
 const EditorI18n = preload("res://editor_i18n.gd")
 const Profile = preload("res://profile.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const CONFIG_SECTION := "onboarding"
 const OBJECTIVES_SECTION := "objectives"
@@ -87,6 +88,7 @@ func _ready() -> void:
 	_load_persisted()
 	_build_ui()
 	_apply_labels()
+	_apply_direction()
 	visible = false
 
 
@@ -94,6 +96,17 @@ func configure(p_i18n = null) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
 	_apply_labels()
+	_apply_direction()
+
+
+## Mirror/unmirror the full-rect objective card root (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, direction)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
 
 
 # --- state -----------------------------------------------------------------

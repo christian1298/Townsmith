@@ -6,8 +6,11 @@
 # requires the two-settlement fixture contract: the 256 m district summary, the
 # smallest-id containing policy, named owner/member rows from the local player
 # registry, the plain `#id` fallback for an unregistered member, and identical
-# panel checksums/markers. It then runs `--empty` and requires the
-# empty-session marker. No display or human input is required.
+# panel checksums/markers. The per-district zone mix readout is pinned by the
+# DISTRICT_ZONE_MIX contract (mixed districts, zero/empty fallback, rounding and
+# sum, selection/pad switches, EN/DE, read-only checksums). It then runs
+# `--empty` and requires the empty-session marker. No display or human input is
+# required.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +38,7 @@ EMPTY_CONTRACT='^DISTRICT_PANEL\ status=ok\ settlements=0\ selected=none\ popula
 TAX_CONTRACT='^DISTRICT_TAX\ alpha=0%\ beta=0%\ selected=0%$'
 A11Y_CONTRACT='^DISTRICT_PANEL_A11Y\ status=ok\ checks=[0-9]+$'
 GAMEPAD_CONTRACT='^DISTRICT_PANEL_GAMEPAD\ status=ok\ checks=[0-9]+$'
+ZONE_MIX_CONTRACT='^DISTRICT_ZONE_MIX\ status=ok\ checks=[0-9]+\ rows=4\ empty=1\ rounding=1\ sum=1\ multi=1\ select=1\ pad=1\ i18n=1\ readonly=1$'
 
 run_panel() {
 	local mode="$1"
@@ -81,7 +85,7 @@ run_panel() {
 			echo "District panel smoke tax contract mismatch ($mode): $tax_marker" >&2
 			exit 1
 		fi
-		for pair in "DISTRICT_PANEL_A11Y:$A11Y_CONTRACT" "DISTRICT_PANEL_GAMEPAD:$GAMEPAD_CONTRACT"; do
+		for pair in "DISTRICT_PANEL_A11Y:$A11Y_CONTRACT" "DISTRICT_PANEL_GAMEPAD:$GAMEPAD_CONTRACT" "DISTRICT_ZONE_MIX:$ZONE_MIX_CONTRACT"; do
 			local prefix="${pair%%:*}"
 			local contract="${pair#*:}"
 			local line
@@ -135,7 +139,7 @@ run_panel() {
 		fi
 	fi
 
-	grep -E '^DISTRICT_PANEL|^DISTRICT_TAX|^DISTRICT_MEMBERS|^DISTRICT_NAMES' <<<"$output" | grep -v '^DISTRICT_PANEL status=' >"$log" || true
+	grep -E '^DISTRICT_PANEL|^DISTRICT_TAX|^DISTRICT_MEMBERS|^DISTRICT_NAMES|^DISTRICT_ZONE_MIX' <<<"$output" | grep -v '^DISTRICT_PANEL status=' >"$log" || true
 	printf '%s\n' "$marker" >"$marker_file"
 }
 

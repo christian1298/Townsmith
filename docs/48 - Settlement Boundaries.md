@@ -2,7 +2,7 @@
 title: Settlement Boundaries
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 tags:
   - townsmith
   - phase-2
@@ -114,6 +114,8 @@ Every editor block has an `accessibility_name`/bounded description and `accessib
 
 `scripts/smoke_settlement_editor.sh --smoke` runs the scene headless twice and requires identical marker lines and checksums.
 
+For RTL locales, `settlement_editor.gd` applies `UiDirection` to its full-rect root on startup and on `WorldI18n.locale_changed`, so columns, rows, toolbar/action buttons, the release modal, and the form grid mirror while EN/DE remain LTR and restore exact EN geometry. Numeric/coordinate inputs and bridge data fields stay LTR-readable via `UiDirection.apply_ltr_value()`, so settlement ids, names, roles, and values are never reversed; release confirmation opens/closes with pad and Esc without mutating the bridge. Headless evidence: `RTL_EDITORS status=ok checks=513 policy=1 settlement=1 rtl=1 en=1 pad=1 i18n=1` and `RTL_EDITORS_SMOKE OK` (`scripts/smoke_rtl_editors.sh`, also covering the standalone policy editor).
+
 ## 3. API
 
 | Method | Returns | Purpose |
@@ -121,6 +123,7 @@ Every editor block has an `accessibility_name`/bounded description and `accessib
 | `settlement_found(seed, name, owner, x, z, radius)` | `Dictionary` | Found one; opens the world layer if needed |
 | `settlements()` | `Dictionary` | `open`, `seed`, `next_id`, `count`, `checksum`, `settlements[]`; each record carries the read-only D-033 fields below |
 | `settlements_page(after_id, limit)` | `Dictionary` | Read-only page in ascending id order; `after_id` is exclusive, `limit` is clamped to 1–256 and `0` means all remaining. Returns `open`, `seed`, `count`, `matched`, `next_after`, `has_more`, `checksum`, and `settlements[]` in the `settlements()` row shape. Negative arguments return `ok=false`, `error_code="invalid_page"` |
+| `crime_settlements_state(seed)` | `Dictionary` | Read-only per-settlement police coverage and crime/safety breakdown in ascending id order (capped at 1,000), with explicit missing/zero reasons and no save field or checksum change; see [[62 - Civic Services]] §7.2 |
 | `settlement_count()` | `int` | Count |
 | `settlement_checksum()` | `String` | Stable FNV checksum |
 | `settlement_clear()` | `bool` | Clear records; keep seed/next id |

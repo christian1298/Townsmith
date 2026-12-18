@@ -8,6 +8,7 @@
 #
 # Success:
 #   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
+#   ADVISOR_DISMISS status=ok checks=<n> dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,6 +30,7 @@ SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^ADVISOR_ACTIONS status=ok checks=[0-9]+ rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1$'
+DISMISS_CONTRACT='^ADVISOR_DISMISS status=ok checks=[0-9]+ dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1$'
 
 run_smoke() {
 	local log="$1"
@@ -52,7 +54,7 @@ run_smoke() {
 		exit 1
 	fi
 
-	local marker
+	local marker dismiss_marker
 	marker="$(grep '^ADVISOR_ACTIONS status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
 		echo "Advisor actions smoke failed: no ADVISOR_ACTIONS status marker" >&2
@@ -62,7 +64,16 @@ run_smoke() {
 		echo "Advisor actions smoke contract mismatch: $marker" >&2
 		exit 1
 	fi
-	printf '%s\n' "$marker" >"$log"
+	dismiss_marker="$(grep '^ADVISOR_DISMISS status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$dismiss_marker" ]]; then
+		echo "Advisor actions smoke failed: no ADVISOR_DISMISS status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$dismiss_marker" =~ $DISMISS_CONTRACT ]]; then
+		echo "Advisor dismiss smoke contract mismatch: $dismiss_marker" >&2
+		exit 1
+	fi
+	printf '%s\n%s\n' "$marker" "$dismiss_marker" >"$log"
 }
 
 run_smoke "$SMOKE_DIR/first.marker"
@@ -93,4 +104,5 @@ if ! grep -Fq 'PSEUDO_GUARD status=ok' <<<"$PSEUDO_OUTPUT"; then
 	exit 1
 fi
 
-echo "ADVISOR_ACTIONS_SMOKE OK ${FIRST_MARKER#ADVISOR_ACTIONS }"
+echo "ADVISOR_ACTIONS_SMOKE OK"
+printf '%s\n' "$FIRST_MARKER"

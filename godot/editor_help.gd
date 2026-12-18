@@ -29,6 +29,7 @@ extends CanvasLayer
 ## it on close, so no other control is left focused.
 
 const EditorI18n = preload("res://editor_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 signal show_objectives_requested
 signal reset_objectives_requested
@@ -109,6 +110,7 @@ func _ready() -> void:
 	_i18n = EditorI18n.new() if _i18n == null else _i18n
 	_build_ui()
 	_apply_labels()
+	_apply_direction()
 	_root.visible = false
 
 
@@ -117,6 +119,18 @@ func configure(p_i18n = null) -> void:
 		_i18n = p_i18n
 	if _root != null:
 		_apply_labels()
+		_apply_direction()
+
+
+## Mirror/unmirror the full-rect modal root (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
 
 
 # --- ui --------------------------------------------------------------------

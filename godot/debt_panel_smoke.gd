@@ -10,6 +10,11 @@ extends Node3D
 ##   repay    - confirmation calls `economy_repay_loan(seed, index, amount)`
 ##              once and announces through the existing toast/history/live
 ##   partial  - partial repayment reduces principal and keeps the loan active
+##   input    - repay confirmation exposes a focusable numeric amount field
+##              (default full remaining), +/- step controls, exact live quote,
+##              local bounds validation, bridge refusal stays open/unchanged,
+##              Cancel restores the default/focus, and a partial UI repayment
+##              persists through save/load
 ##   payoff   - full payoff removes the loan and the next tick charges no
 ##              loan interest or principal
 ##   confirm  - inline confirmation names exact amount/treasury/principal and
@@ -23,8 +28,9 @@ extends Node3D
 ##   pad      - D-pad focus ring reaches section/confirm; A/Left/Right/B work
 ##   i18n     - EN/DE labels and numbers differ; pseudo a11y names <=120
 ##
-## Prints one stable line:
+## Prints two stable lines:
 ##   DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1
+##   LOAN_PARTIAL status=ok checks=<n> partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -51,11 +57,13 @@ const DEBT_KEYS := [
 	"base.ui.debt.confirm",
 	"base.ui.debt.confirm_treasury",
 	"base.ui.debt.confirm_principal",
+	"base.ui.debt.amount_label",
 	"base.ui.debt.confirm_button",
 	"base.ui.debt.cancel_button",
 	"base.ui.debt.reason.insufficient_funds",
 	"base.ui.debt.reason.no_active_loan",
 	"base.ui.debt.reason.invalid_amount",
+	"base.ui.debt.reason.exceeds_balance",
 	"base.ui.debt.reason.bankrupt",
 	"base.ui.debt.reason.unknown",
 	"base.ui.debt.done",
@@ -66,6 +74,12 @@ const DEBT_KEYS := [
 	"base.ui.debt.a11y.repay_desc",
 	"base.ui.debt.a11y.confirm",
 	"base.ui.debt.a11y.confirm_desc",
+	"base.ui.debt.a11y.amount",
+	"base.ui.debt.a11y.amount_desc",
+	"base.ui.debt.a11y.amount_dec",
+	"base.ui.debt.a11y.amount_dec_desc",
+	"base.ui.debt.a11y.amount_inc",
+	"base.ui.debt.a11y.amount_inc_desc",
 	"base.ui.debt.a11y.cancel",
 	"base.ui.debt.a11y.cancel_desc",
 ]
@@ -279,6 +293,190 @@ func _run() -> void:
 		and _world.dashboard_panel.is_visible_in_tree(), "photo_restores_dashboard")
 	_world._update_dashboard()
 
+	# --- input: partial amount field, bounds, quote, refusal, cancel --------
+	var ui_state_before: Dictionary = _world.core.economy_state()
+	var ui_balance_before := float(ui_state_before.get("balance", 0.0))
+	_check(_near(float(panel.row_data(0).get("balance", 0.0)), 30_000.0),
+		"ui_start_loan_balance")
+	_check(panel.focus_first(), "ui_focus_first")
+	_check(panel.press_repay_at(0), "ui_confirm_default_open")
+	_check(_near(panel.confirm_amount(), 30_000.0), "ui_default_amount_full")
+	_check(panel.amount_input_text() == en.format_float(30_000.0, 2),
+		"ui_default_input_text")
+	_check(panel.amount_label_text() == "Repay amount", "ui_amount_label")
+	_check(panel.focused_control_id() == "cancel", "ui_default_cancel_focus")
+	_check(not panel.confirm_error_visible() and panel.confirm_error_text() == "",
+		"ui_default_no_error")
+	var ui_edit: LineEdit = panel.amount_input_node()
+	_check(ui_edit != null, "ui_input_node")
+	_world._unhandled_input(_key(KEY_UP))
+	_check(panel.focused_control_id() == "amount", "ui_keyboard_up_amount_focus")
+	ui_edit.text = "12000"
+	ui_edit.text_changed.emit(ui_edit.text)
+	_check(_near(panel.confirm_amount(), 12_000.0), "ui_edit_partial_amount")
+	_check(panel.confirm_text() == en.t("base.ui.debt.confirm", {
+		"index": en.format_int(1),
+		"amount": en.format_float(12_000.0, 2),
+	}), "ui_edit_confirm_copy")
+	_check(panel.confirm_treasury_text() == en.t("base.ui.debt.confirm_treasury", {
+		"before": en.format_float(ui_balance_before, 2),
+		"after": en.format_float(ui_balance_before - 12_000.0, 2),
+	}), "ui_edit_treasury_copy")
+	_check(panel.confirm_principal_text() == en.t("base.ui.debt.confirm_principal", {
+		"before": en.format_float(30_000.0, 2),
+		"after": en.format_float(18_000.0, 2),
+	}), "ui_edit_principal_copy")
+	_check(not panel.confirm_error_visible(), "ui_edit_valid_no_error")
+	_check(_world._dispatch_gamepad("ui_left"), "ui_pad_left_dec_focus")
+	_check(panel.focused_control_id() == "amount_dec", "ui_pad_dec_focused")
+	_check(_world._dispatch_gamepad("ui_accept"), "ui_pad_step_down")
+	_check(_near(panel.confirm_amount(), 11_000.0), "ui_step_down_value")
+	_check(panel.amount_input_text() == en.format_float(11_000.0, 2),
+		"ui_step_down_text")
+	_check(_world._dispatch_gamepad("ui_right"), "ui_pad_right_amount_focus")
+	_check(panel.focused_control_id() == "amount", "ui_pad_amount_focused")
+	_check(_world._dispatch_gamepad("ui_right"), "ui_pad_right_inc_focus")
+	_check(panel.focused_control_id() == "amount_inc", "ui_pad_inc_focused")
+	_check(_world._dispatch_gamepad("ui_accept"), "ui_pad_step_up")
+	_check(_near(panel.confirm_amount(), 12_000.0), "ui_step_up_value")
+	_check(_world._dispatch_gamepad("ui_down"), "ui_pad_down_cancel_focus")
+	_check(panel.focused_control_id() == "cancel", "ui_pad_cancel_refocus")
+
+	# Local validation refuses without a bridge call, mutation, or closing.
+	var ui_calls_local: int = _world._loan_repay_calls
+	var ui_economy_local := str(_world.core.economy_checksum())
+	var ui_world_local := str(_world.core.world_placement_checksum())
+	var ui_balance_local := float(_world.core.economy_state().get("balance", 0.0))
+	var ui_bytes_local := _write_save("debt_ui_local.json")
+	_check(not ui_bytes_local.is_empty(), "ui_local_save_bytes")
+	for bad_case in [
+		["0", "invalid_amount", "Invalid repayment amount."],
+		["-100", "invalid_amount", "Invalid repayment amount."],
+		["NaN", "invalid_amount", "Invalid repayment amount."],
+		["Inf", "invalid_amount", "Invalid repayment amount."],
+		["abc", "invalid_amount", "Invalid repayment amount."],
+		["30000.01", "exceeds_balance", "Amount exceeds remaining principal."],
+	]:
+		var bad_text := str(bad_case[0])
+		var bad_code := str(bad_case[1])
+		var bad_message := str(bad_case[2])
+		ui_edit.text = bad_text
+		ui_edit.text_changed.emit(ui_edit.text)
+		_check(panel.confirm_open(), "ui_invalid_%s_open" % bad_code)
+		_check(panel.amount_error_code() == bad_code, "ui_invalid_%s_code" % bad_text)
+		_check(panel.confirm_error_text() == bad_message, "ui_invalid_%s_text" % bad_text)
+		_check(panel.confirm_error_visible(), "ui_invalid_%s_visible" % bad_text)
+	_check(_world._loan_repay_calls == ui_calls_local, "ui_invalid_no_bridge_call")
+	_check(panel.focus_confirm(), "ui_invalid_focus_confirm")
+	_check(_world._dispatch_gamepad("ui_accept"), "ui_invalid_confirm_press")
+	_check(panel.confirm_open(), "ui_invalid_confirm_stays_open")
+	_check(panel.confirm_error_code() == "exceeds_balance", "ui_invalid_confirm_code")
+	_check(_world._loan_repay_calls == ui_calls_local, "ui_invalid_press_no_bridge")
+	ui_edit.text = "abc"
+	ui_edit.text_changed.emit(ui_edit.text)
+	_check(panel.focus_confirm(), "ui_syntax_focus_confirm")
+	_check(_world._dispatch_gamepad("ui_accept"), "ui_syntax_confirm_press")
+	_check(panel.confirm_open() and panel.amount_error_code() == "invalid_amount",
+		"ui_syntax_confirm_stays_open")
+	_check(_world._loan_repay_calls == ui_calls_local, "ui_syntax_press_no_bridge")
+	_check(_near(float(_world.core.economy_state().get("balance", 0.0)), ui_balance_local),
+		"ui_invalid_balance_unchanged")
+	_check(_near(float(_world.core.economy_state().get("debt", 0.0)), 30_000.0),
+		"ui_invalid_debt_unchanged")
+	_check(str(_world.core.economy_checksum()) == ui_economy_local,
+		"ui_invalid_economy_unchanged")
+	_check(str(_world.core.world_placement_checksum()) == ui_world_local,
+		"ui_invalid_world_unchanged")
+	_check(_read_bytes("debt_ui_local.json") == ui_bytes_local,
+		"ui_invalid_save_unchanged")
+
+	# Cancel discards the edited amount, keeps state, and restores focus.
+	ui_edit.text = "12000"
+	ui_edit.text_changed.emit(ui_edit.text)
+	_world._unhandled_input(_key(KEY_ESCAPE))
+	_check(not panel.confirm_open(), "ui_cancel_closes")
+	_check(panel.focused_control_id() == "repay_0", "ui_cancel_refocus")
+	_check(_world._loan_repay_calls == ui_calls_local, "ui_cancel_no_bridge")
+	_check(_near(float(_world.core.economy_state().get("balance", 0.0)), ui_balance_local),
+		"ui_cancel_balance_unchanged")
+	_check(panel.press_repay_at(0), "ui_reopen_after_cancel")
+	_check(_near(panel.confirm_amount(), 30_000.0), "ui_reopen_restores_full")
+	_check(panel.amount_input_text() == en.format_float(30_000.0, 2),
+		"ui_reopen_restores_text")
+	_check(panel.focused_control_id() == "cancel", "ui_reopen_cancel_focus")
+
+	# Successful partial repayment through the world/bridge.
+	ui_edit.text = "12000"
+	ui_edit.text_changed.emit(ui_edit.text)
+	_check(_world._dispatch_gamepad("ui_right"), "ui_partial_focus_confirm")
+	_check(panel.focused_control_id() == "confirm", "ui_partial_confirm_focused")
+	var ui_calls_before_partial: int = _world._loan_repay_calls
+	_check(_world._dispatch_gamepad("ui_accept"), "ui_partial_confirm_press")
+	_check(not panel.confirm_open(), "ui_partial_confirm_closes")
+	_check(_world._loan_repay_calls == ui_calls_before_partial + 1,
+		"ui_partial_bridge_once")
+	_check(panel.focused_control_id() == "repay_0", "ui_partial_refocus")
+	var ui_partial_result: Dictionary = _world.last_loan_repay_result
+	_check(bool(ui_partial_result.get("ok", false)), "ui_partial_ok")
+	_check(_near(float(ui_partial_result.get("charged", 0.0)), 12_000.0),
+		"ui_partial_charged")
+	_check(_near(float(ui_partial_result.get("remaining_principal", -1.0)), 18_000.0),
+		"ui_partial_remaining")
+	_check(not bool(ui_partial_result.get("paid_off", true)), "ui_partial_not_paid_off")
+	_check(int(ui_partial_result.get("loan_count", -1)) == 1, "ui_partial_loan_count")
+	var ui_after_balance := ui_balance_before - 12_000.0
+	_check(_near(float(ui_partial_result.get("balance", 0.0)), ui_after_balance),
+		"ui_partial_treasury")
+	_check(panel.row_count() == 1, "ui_partial_row_count")
+	_check(_near(float(panel.row_data(0).get("balance", 0.0)), 18_000.0),
+		"ui_partial_panel_balance")
+	_check(panel.row_text(0).contains(en.format_float(18_000.0, 2)),
+		"ui_partial_row_text")
+	_check(panel.repay_button_text(0).contains(en.format_float(18_000.0, 2)),
+		"ui_partial_button_text")
+	_check(panel.summary_text() == en.t("base.ui.debt.summary", {
+		"debt": en.format_float(18_000.0, 2),
+		"count": en.format_int(1),
+	}), "ui_partial_summary")
+	_check(panel.refusal_code() == "" and panel.reason_text() == "", "ui_partial_refusal_cleared")
+	var ui_done_text: String = _world.i18n.t("base.ui.debt.done", {
+		"index": _world.i18n.format_int(1),
+		"amount": _world.i18n.format_float(12_000.0, 2),
+		"balance": _world.i18n.format_float(ui_after_balance, 2),
+	})
+	_check(_world.campaign_toast != null and _world.campaign_toast.visible
+		and _world.campaign_toast.text == ui_done_text, "ui_partial_toast")
+	_check(str(_world.toast_center.entries()[0].get("text", "")) == ui_done_text,
+		"ui_partial_history")
+	_world._tick_toast_a11y(0.0)
+	_check(_world.campaign_toast_a11y != null
+		and _world.campaign_toast_a11y.text == ui_done_text
+		and _world.campaign_toast_a11y.accessibility_live != 0,
+		"ui_partial_live_region")
+	_world._tick_toast_a11y(3.0)
+
+	# The partial repayment persists through the existing save/load shape.
+	var partial_bytes := _write_save("debt_partial.json")
+	_check(not partial_bytes.is_empty(), "ui_partial_save_bytes")
+	var partial_raw := FileAccess.get_file_as_string(_smoke_dir().path_join("debt_partial.json"))
+	_check(partial_raw.contains("\"loans\""), "ui_partial_save_loans")
+	_check(not partial_raw.contains("\"remaining_principal\""), "ui_partial_save_no_projection")
+	_check(not partial_raw.contains("\"payoff_day\""), "ui_partial_save_no_payoff")
+	var partial_loaded: Dictionary = _world.core.world_load(
+		_smoke_dir().path_join("debt_partial.json"), SEED)
+	_check(bool(partial_loaded.get("ok", false)), "ui_partial_reload_ok")
+	var partial_reloaded: Dictionary = _world.core.economy_state()
+	_check(int(partial_reloaded.get("loan_count", -1)) == 1, "ui_partial_reload_loan_count")
+	_check(_near(float(partial_reloaded.get("debt", 0.0)), 18_000.0),
+		"ui_partial_reload_debt")
+	_check(_near(float(partial_reloaded.get("balance", 0.0)), ui_after_balance),
+		"ui_partial_reload_balance")
+	_world.i18n.set_locale("en")
+	_world._update_dashboard()
+	_check(panel.row_count() == 1
+		and _near(float(panel.row_data(0).get("balance", 0.0)), 18_000.0),
+		"ui_partial_reload_panel")
+
 	# --- payoff: pad confirm calls the bridge once and removes the loan -----
 	_check(panel.focus_first(), "payoff_focus_first")
 	_check(_world._dispatch_gamepad("ui_accept"), "payoff_confirm_open")
@@ -290,7 +488,7 @@ func _run() -> void:
 	_check(_world._loan_repay_calls == calls_before_payoff + 1, "payoff_bridge_once")
 	var payoff_result: Dictionary = _world.last_loan_repay_result
 	_check(bool(payoff_result.get("ok", false)), "payoff_ok")
-	_check(_near(float(payoff_result.get("charged", 0.0)), 30_000.0), "payoff_charged")
+	_check(_near(float(payoff_result.get("charged", 0.0)), 18_000.0), "payoff_charged")
 	_check(_near(float(payoff_result.get("remaining_principal", -1.0)), 0.0), "payoff_remaining")
 	_check(bool(payoff_result.get("paid_off", false)), "payoff_flag")
 	_check(int(payoff_result.get("loan_count", -1)) == 0, "payoff_loan_count")
@@ -302,7 +500,7 @@ func _run() -> void:
 	_check(int(after_state.get("loan_count", -1)) == 0, "payoff_state_loans")
 	var done_text: String = _world.i18n.t("base.ui.debt.done", {
 		"index": _world.i18n.format_int(1),
-		"amount": _world.i18n.format_float(30_000.0, 2),
+		"amount": _world.i18n.format_float(18_000.0, 2),
 		"balance": _world.i18n.format_float(start_balance, 2),
 	})
 	_check(_world.campaign_toast != null and _world.campaign_toast.visible
@@ -346,6 +544,10 @@ func _run() -> void:
 	_check(not bool(refused.get("ok", true)), "funds_refused")
 	_check(str(refused.get("error_code", "")) == "insufficient_funds", "funds_code")
 	_check(panel.reason_text() == "Not enough funds.", "funds_reason_panel")
+	_check(panel.confirm_open(), "funds_confirm_stays_open")
+	_check(panel.confirm_error_code() == "insufficient_funds", "funds_confirm_error_code")
+	_check(panel.confirm_error_text() == "Not enough funds.", "funds_confirm_error_text")
+	_check(panel.focused_control_id() == "confirm", "funds_confirm_focus_stays")
 	_check(_world.campaign_toast.text == "Repayment failed: Not enough funds.", "funds_toast")
 	_check(str(_world.toast_center.entries()[0].get("text", ""))
 		== "Repayment failed: Not enough funds.", "funds_history")
@@ -359,6 +561,14 @@ func _run() -> void:
 	_check(str(_world.core.construction_sites().get("checksum", "")) == funds_construction,
 		"funds_construction_checksum")
 	_check(_read_bytes("debt_low.json") == funds_bytes, "funds_save_bytes")
+	_check(_world._dispatch_gamepad("ui_cancel"), "funds_cancel_refused_holds")
+	_check(not panel.confirm_open(), "funds_cancel_closes")
+	_check(panel.focused_control_id() == "repay_0", "funds_cancel_refocus")
+	_check(panel.reason_text() == "Not enough funds.", "funds_cancel_keeps_reason")
+	_check(_world._loan_repay_calls == calls_before_funds + 1, "funds_cancel_no_bridge")
+	_check(_near(float(_world.core.economy_state().get("balance", 0.0)), funds_balance),
+		"funds_cancel_balance_unchanged")
+	_check(_read_bytes("debt_low.json") == funds_bytes, "funds_cancel_save_unchanged")
 
 	var i18n_ok := _check_i18n(panel, en)
 	_report("", i18n_ok, true)
@@ -370,10 +580,21 @@ func _check_i18n(panel, en: WorldI18n) -> bool:
 	var en_title: String = panel.title_text()
 	var en_row: String = panel.row_text(0)
 	var en_reason: String = panel.reason_text()
-	var en_confirm: String = panel.confirm_text()
 	ok = _check(en_title == "Loans & debt" and not en_title.contains("!base.ui."),
 		"i18n_en_title") and ok
 	ok = _check(en_reason == "Not enough funds.", "i18n_en_reason") and ok
+	ok = _check(panel.press_repay_at(0), "i18n_en_confirm_opens") and ok
+	var en_confirm: String = panel.confirm_text()
+	var en_amount_label: String = panel.amount_label_text()
+	var en_amount_text: String = panel.amount_input_text()
+	ok = _check(en_confirm == en.t("base.ui.debt.confirm", {
+		"index": en.format_int(1),
+		"amount": en.format_float(50_000.0, 2),
+	}), "i18n_en_confirm") and ok
+	ok = _check(en_amount_label == "Repay amount", "i18n_en_amount_label") and ok
+	ok = _check(en_amount_text == en.format_float(50_000.0, 2),
+		"i18n_en_amount_input") and ok
+	panel.cancel_confirm()
 	# German labels and localized number format on the same loan state.
 	_world.i18n.set_locale("de")
 	_world._update_dashboard()
@@ -387,6 +608,22 @@ func _check_i18n(panel, en: WorldI18n) -> bool:
 	ok = _check(panel.press_repay_at(0), "i18n_de_confirm_opens") and ok
 	ok = _check(panel.confirm_text() != en_confirm
 		and panel.confirm_text().contains(de.format_float(50_000.0, 2)), "i18n_de_confirm") and ok
+	ok = _check(panel.amount_label_text() == "Tilgungsbetrag"
+		and panel.amount_label_text() != en_amount_label, "i18n_de_amount_label") and ok
+	ok = _check(panel.amount_input_text() == de.format_float(50_000.0, 2)
+		and panel.amount_input_text() != en_amount_text, "i18n_de_amount_input") and ok
+	var de_edit: LineEdit = panel.amount_input_node()
+	de_edit.text = "12000,50"
+	de_edit.text_changed.emit(de_edit.text)
+	ok = _check(_near(panel.confirm_amount(), 12_000.5), "i18n_de_partial_parse") and ok
+	ok = _check(panel.confirm_text().contains(de.format_float(12_000.5, 2)),
+		"i18n_de_partial_quote") and ok
+	ok = _check(panel.confirm_error_text() == "", "i18n_de_partial_valid") and ok
+	de_edit.text = "50000,01"
+	de_edit.text_changed.emit(de_edit.text)
+	ok = _check(panel.amount_error_code() == "exceeds_balance", "i18n_de_exceeds_code") and ok
+	ok = _check(panel.confirm_error_text() == "Betrag übersteigt die Restschuld.",
+		"i18n_de_exceeds_text") and ok
 	ok = _check(panel.confirm_button_text() == "Tilgung bestätigen", "i18n_de_confirm_button") and ok
 	ok = _check(panel.cancel_button_text() == "Abbrechen", "i18n_de_cancel_button") and ok
 	panel.cancel_confirm()
@@ -407,15 +644,29 @@ func _check_i18n(panel, en: WorldI18n) -> bool:
 	panel.configure(_world.i18n)
 	_world._update_dashboard()
 	ok = _check(panel.press_repay_at(0), "pseudo_confirm_opens") and ok
+	var pseudo_edit: LineEdit = panel.amount_input_node()
+	ok = _check(pseudo_edit != null, "pseudo_amount_node") and ok
+	pseudo_edit.text = "bad"
+	pseudo_edit.text_changed.emit(pseudo_edit.text)
+	ok = _check(panel.confirm_error_visible(), "pseudo_error_visible") and ok
 	var snapshot: Dictionary = panel.accessibility_snapshot()
 	for part in ["title", "summary", "empty", "confirm"]:
 		if part == "confirm":
 			var confirm_entry: Dictionary = snapshot.get("confirm", {})
-			for sub in ["label", "treasury", "principal", "confirm_button", "cancel_button"]:
+			for sub in [
+				"label", "treasury", "principal", "amount_label", "amount",
+				"amount_dec", "amount_inc", "confirm_button", "cancel_button",
+			]:
 				var entry: Dictionary = confirm_entry.get(sub, {})
 				ok = _check(_bounded_name(entry, true), "pseudo_confirm_%s_name" % sub) and ok
 				if entry.has("description"):
 					ok = _check(_bounded_desc(entry), "pseudo_confirm_%s_desc" % sub) and ok
+			var error_entry: Dictionary = confirm_entry.get("error", {})
+			if bool(error_entry.get("visible", false)):
+				ok = _check(_bounded_name(error_entry, true),
+					"pseudo_confirm_error_name") and ok
+				ok = _check(_bounded_desc(error_entry),
+					"pseudo_confirm_error_desc") and ok
 			continue
 		ok = _check(_bounded_entry(snapshot.get(part, {})), "pseudo_%s_bound" % part) and ok
 	var rows: Array = snapshot.get("rows", [])
@@ -430,7 +681,6 @@ func _check_i18n(panel, en: WorldI18n) -> bool:
 	panel.configure(_world.i18n)
 	_world._update_dashboard()
 	return ok
-
 
 func _bounded_entry(entry: Dictionary) -> bool:
 	var name := str(entry.get("name", ""))
@@ -601,6 +851,10 @@ func _report(reason: String, i18n_ok := true, pad_ok := true) -> void:
 	if reason == "" and _failures.is_empty():
 		print(
 			"DEBT_PANEL status=ok checks=%d rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1"
+			% _checks
+		)
+		print(
+			"LOAN_PARTIAL status=ok checks=%d partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)

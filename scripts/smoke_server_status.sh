@@ -67,17 +67,23 @@ if [[ "$OK_OUT" != *" tick="*" day="*" clients="*" agents="*" cohorts="*" popula
 	echo "fresh status is missing fields: $OK_OUT" >&2
 	exit 1
 fi
+if [[ ! "$OK_OUT" =~ \ pid=[0-9]+\ pid_alive=(true|false|-)\ tps_window_size=[0-9]+\ tps_samples=[0-9]+\ tps_avg=(-|[0-9.]+)\ tps_min=(-|[0-9.]+)\ tps_max=(-|[0-9.]+)$ ]]; then
+	echo "fresh status is missing pid/trend fields: $OK_OUT" >&2
+	exit 1
+fi
 
 JSON_OUT="$("$SERVER" --status --json --status-file "$STATUS")"
-python3 - "$JSON_OUT" <<'PY'
+python3 - "$JSON_OUT" "$PID" <<'PY'
 import json
 import sys
 
 data = json.loads(sys.argv[1])
+server_pid = int(sys.argv[2])
 required = [
     "status", "version", "commit", "tick", "day", "clients", "agents",
     "cohorts", "population", "tps", "save", "uptime", "bytes",
-    "last_save_unix",
+    "last_save_unix", "pid", "pid_alive", "tps_window_size", "tps_samples",
+    "tps_avg", "tps_min", "tps_max",
 ]
 missing = [key for key in required if key not in data]
 if missing:
@@ -91,6 +97,22 @@ if not isinstance(data["tps"], (int, float)):
     raise SystemExit(f"tps is not numeric: {data['tps']!r}")
 if not isinstance(data["save"], str) or not data["save"]:
     raise SystemExit(f"save is not a name: {data['save']!r}")
+if data["pid"] != server_pid:
+    raise SystemExit(f"pid {data['pid']!r} != server pid {server_pid}")
+if data["pid_alive"] is not True:
+    raise SystemExit(f"pid_alive is not true for the live server: {data['pid_alive']!r}")
+if data["tps_window_size"] != 12:
+    raise SystemExit(f"unexpected tps_window_size: {data['tps_window_size']!r}")
+samples = data["tps_samples"]
+if not isinstance(samples, int) or not 0 <= samples <= data["tps_window_size"]:
+    raise SystemExit(f"tps_samples out of bounds: {samples!r}")
+for key in ("tps_avg", "tps_min", "tps_max"):
+    value = data[key]
+    if samples == 0:
+        if value is not None:
+            raise SystemExit(f"{key} must be null while the window is empty: {value!r}")
+    elif not isinstance(value, (int, float)):
+        raise SystemExit(f"{key} is not numeric with samples={samples}: {value!r}")
 PY
 
 MISSING_OUT="$(mktemp)"

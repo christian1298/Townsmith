@@ -9,13 +9,17 @@ extends Node
 ##   active    - day ticks move rows to Active and show countdowns
 ##   order     - active first (soonest end), upcoming next (soonest start)
 ##   countdown - simulated day ticks advance the localized countdowns
+##   effects   - per-event days/cost/attendance/happiness/countdown lines backed
+##               by the read-only bridge payload, with `—` honest fallbacks
 ##   pad       - focus ring, D-pad/keyboard navigation, Enter/Space/A opens the
-##               existing events calendar (focusing the matching cancel row)
+##               existing events calendar (focusing the matching cancel row),
+##               150% layout keeps rows and effect lines wrapped and visible
 ##   readonly  - repeated refresh/view actions leave checksums/save bytes alone
 ##   i18n      - EN/DE labels differ, pseudo templates/a11y names stay <=120
 ##
 ## Prints exactly:
 ##   EVENTS_SUMMARY status=ok checks=<n> active=1 upcoming=1 order=1 empty=1 countdown=1 pad=1 readonly=1 i18n=1
+##   EVENTS_SUMMARY_EFFECTS status=ok checks=<n> attendance=1 revenue=1 happiness=1 days=1 fallback=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -42,6 +46,10 @@ const NEW_I18N_KEYS := [
 	"base.ui.events_summary.countdown_active_one",
 	"base.ui.events_summary.countdown_active",
 	"base.ui.events_summary.effect",
+	"base.ui.events_summary.effects",
+	"base.ui.events_summary.effects.days_active",
+	"base.ui.events_summary.effects.days_upcoming",
+	"base.ui.events_summary.effects.happiness_value",
 	"base.ui.events_summary.a11y.row_hint",
 	"base.ui.events_summary.a11y.empty_row",
 	"base.ui.events_summary.a11y.unavailable_row",
@@ -88,6 +96,11 @@ func _run() -> void:
 	var pad_ok := true
 	var readonly_ok := true
 	var i18n_ok := true
+	var attendance_ok := true
+	var revenue_ok := true
+	var happiness_ok := true
+	var days_ok := true
+	var fallback_ok := true
 
 	_world = WorldScene.instantiate()
 	add_child(_world)
@@ -115,7 +128,9 @@ func _run() -> void:
 			and panel.row_text(0).contains("—")
 			and panel.row_text(0).contains("No scheduled events.")
 			and panel.row_event_id(0) == -1
-			and panel.row_status(0) == "empty",
+			and panel.row_status(0) == "empty"
+			and panel.row_detail_text(0) == ""
+			and not panel.row_detail_visible(0),
 		"empty.row"
 	) and empty_ok
 	var empty_live: Label = panel.live_region()
@@ -159,6 +174,8 @@ func _run() -> void:
 			and bad_panel.row_count() == 1
 			and bad_panel.row_text(0).contains("—")
 			and bad_panel.row_text(0).contains("Events unavailable.")
+			and bad_panel.row_detail_text(0) == ""
+			and not bad_panel.row_detail_visible(0)
 			and bad_panel.focus_first()
 			and bad_panel.handle_pad("ui_accept")
 			and not bad_panel.live_text().contains("!base.ui."),
@@ -225,6 +242,57 @@ func _run() -> void:
 			and panel.row_text(2).contains("+0.12 happiness/day"),
 		"upcoming.rows"
 	) and upcoming_ok
+	upcoming_ok = _check(
+		panel.row_detail_visible(0)
+			and panel.row_detail_visible(1)
+			and panel.row_detail_visible(2)
+			and panel.row_detail_text(0) == "total 2 days · Attendance: — · Cost: 800 · Happiness: +0.08/day · in 1 day"
+			and panel.row_detail_text(1) == "total 3 days · Attendance: — · Cost: 2,500 · Happiness: +0.15/day · in 2 days"
+			and panel.row_detail_text(2) == "total 4 days · Attendance: — · Cost: 1,500 · Happiness: +0.12/day · in 3 days",
+		"upcoming.effects"
+	) and upcoming_ok
+	var bridge_upcoming: Array = _world.events_state_cache.get("upcoming", [])
+	var bridge_row0: Dictionary = bridge_upcoming[0] if not bridge_upcoming.is_empty() else {}
+	revenue_ok = _check(
+		is_equal_approx(float(bridge_row0.get("cost", -1.0)), 800.0)
+			and int(bridge_row0.get("duration_days", -1)) == 2
+			and is_equal_approx(float(bridge_row0.get("happiness_total", -1.0)), 0.16)
+			and str(panel.row_effects(0).get("cost", "")) == "800"
+			and bool(panel.row_effects(0).get("cost_available", false))
+			and is_equal_approx(float(panel.row_effects(0).get("cost_amount", -1.0)), 800.0)
+			and str(panel.row_effects(1).get("cost", "")) == "2,500"
+			and str(panel.row_effects(2).get("cost", "")) == "1,500"
+			and str(panel.row_effects(0).get("countdown", "")) == "in 1 day",
+		"upcoming.cost"
+	) and revenue_ok
+	attendance_ok = _check(
+		str(panel.row_effects(0).get("attendance", "")) == "—"
+			and not bool(panel.row_effects(0).get("attendance_available", true))
+			and int(panel.row_effects(0).get("attendance_recorded", 0)) == -1,
+		"upcoming.attendance_pending"
+	) and attendance_ok
+	fallback_ok = _check(
+		not panel.row_detail_text(0).contains("Attendance: 0"),
+		"upcoming.attendance_not_fabricated"
+	) and fallback_ok
+	happiness_ok = _check(
+		str(panel.row_effects(0).get("happiness", "")) == "+0.08/day"
+			and bool(panel.row_effects(0).get("happiness_available", false))
+			and is_equal_approx(float(panel.row_effects(0).get("happiness_per_day", -1.0)), 0.08)
+			and is_equal_approx(float(panel.row_effects(0).get("happiness_total", -1.0)), 0.16)
+			and str(panel.row_effects(1).get("happiness", "")) == "+0.15/day"
+			and str(panel.row_effects(2).get("happiness", "")) == "+0.12/day",
+		"upcoming.happiness"
+	) and happiness_ok
+	days_ok = _check(
+		str(panel.row_effects(0).get("days", "")) == "total 2 days"
+			and int(panel.row_effects(0).get("total_days", 0)) == 2
+			and int(panel.row_effects(0).get("current_day", -1)) == 0
+			and int(panel.row_effects(0).get("remaining_days", 0)) == 2
+			and str(panel.row_effects(1).get("days", "")) == "total 3 days"
+			and str(panel.row_effects(2).get("days", "")) == "total 4 days",
+		"upcoming.days"
+	) and days_ok
 	order_ok = _check(
 		panel.row_event_id(0) == market_id
 			and panel.row_event_id(1) == festival_id
@@ -288,6 +356,225 @@ func _run() -> void:
 	) and order_ok
 	order_panel.queue_free()
 
+	# --- 3b. Per-event effect summaries: fields and honest fallbacks --------
+	var effects_panel = EventsSummaryPanel.new()
+	effects_panel.name = "EventsSummaryEffectsPanel"
+	add_child(effects_panel)
+	effects_panel.configure(_world.i18n)
+	var effects_state := {
+		"ok": true,
+		"open": true,
+		"day": 4,
+		"active": [
+			{
+				"id": 42, "kind": "fair", "start_day": 1, "end_day": 5,
+				"duration_days": 4, "days_elapsed": 3, "remaining_days": 1,
+				"attendance_total": 7, "cost": 1500,
+				"happiness_per_day": 0.12, "happiness_total": 0.48,
+			},
+			{
+				"id": 40, "kind": "festival", "start_day": 2, "end_day": 5,
+				"duration_days": 3, "days_elapsed": 1, "remaining_days": 2,
+				"attendance_total": 1234, "cost": 2500,
+				"happiness_per_day": 0.15, "happiness_total": 0.45,
+			},
+			{
+				"id": 41, "kind": "market", "start_day": 3, "end_day": 5,
+				"duration_days": 2, "days_elapsed": 1, "remaining_days": 1,
+				"attendance_total": 0, "cost": 800,
+				"happiness_per_day": 0.08, "happiness_total": 0.16,
+			},
+		],
+		"upcoming": [
+			{
+				"id": 50, "kind": "fair", "start_day": 6, "end_day": 10,
+				"duration_days": 4, "days_elapsed": 0, "remaining_days": 4,
+				"attendance_total": 0, "cost": 1500,
+				"happiness_per_day": 0.12, "happiness_total": 0.48,
+			},
+			{
+				"id": 51, "kind": "market", "start_day": 7, "end_day": 9,
+				"duration_days": 2, "days_elapsed": 0, "remaining_days": 2,
+				"cost": 800, "happiness_per_day": 0.08, "happiness_total": 0.16,
+			},
+			{
+				"id": 52, "kind": "market", "start_day": 8, "end_day": 10,
+				"duration_days": 2, "days_elapsed": 0, "remaining_days": 2,
+				"attendance_total": -5, "cost": "bad",
+				"happiness_per_day": "bad",
+			},
+		],
+	}
+	effects_panel.refresh(effects_state)
+	upcoming_ok = _check(
+		effects_panel.row_count() == 6
+			and effects_panel.row_event_id(0) == 42
+			and effects_panel.row_status(0) == "active"
+			and effects_panel.row_event_id(1) == 40
+			and effects_panel.row_event_id(2) == 41
+			and effects_panel.row_event_id(3) == 50
+			and effects_panel.row_event_id(4) == 51
+			and effects_panel.row_event_id(5) == 52
+			and effects_panel.row_detail_text(0) == "Day 4/4 · Attendance: 7 · Cost: 1,500 · Happiness: +0.12/day · 1 day left"
+			and effects_panel.row_detail_text(1) == "Day 2/3 · Attendance: 1,234 · Cost: 2,500 · Happiness: +0.15/day · 1 day left"
+			and effects_panel.row_detail_text(2) == "Day 2/2 · Attendance: 0 · Cost: 800 · Happiness: +0.08/day · 1 day left"
+			and effects_panel.row_detail_text(3) == "total 4 days · Attendance: — · Cost: 1,500 · Happiness: +0.12/day · in 2 days"
+			and effects_panel.row_detail_text(4) == "total 2 days · Attendance: — · Cost: 800 · Happiness: +0.08/day · in 3 days"
+			and effects_panel.row_detail_text(5) == "total 2 days · Attendance: — · Cost: — · Happiness: — · in 4 days"
+			and effects_panel.row_detail_visible(0)
+			and effects_panel.row_detail_visible(5)
+			and not effects_panel.row_detail_text(0).contains("!base.ui."),
+		"effects.fields"
+	) and upcoming_ok
+	var fx0: Dictionary = effects_panel.row_effects(0)
+	var fx1: Dictionary = effects_panel.row_effects(1)
+	var fx3: Dictionary = effects_panel.row_effects(3)
+	var fx5: Dictionary = effects_panel.row_effects(5)
+	attendance_ok = _check(
+		str(fx0.get("attendance", "")) == "7"
+			and bool(fx0.get("attendance_available", false))
+			and int(fx0.get("attendance_recorded", -1)) == 7
+			and str(fx1.get("attendance", "")) == "1,234"
+			and int(fx1.get("attendance_recorded", -1)) == 1234
+			and str(effects_panel.row_effects(2).get("attendance", "")) == "0"
+			and int(effects_panel.row_effects(2).get("attendance_recorded", -1)) == 0
+			and str(fx3.get("attendance", "")) == "—"
+			and not bool(fx3.get("attendance_available", true))
+			and int(fx3.get("attendance_recorded", 0)) == -1,
+		"effects.attendance"
+	) and attendance_ok
+	revenue_ok = _check(
+		str(fx0.get("cost", "")) == "1,500"
+			and bool(fx0.get("cost_available", false))
+			and is_equal_approx(float(fx0.get("cost_amount", -1.0)), 1500.0)
+			and str(fx1.get("cost", "")) == "2,500"
+			and str(effects_panel.row_effects(2).get("cost", "")) == "800"
+			and str(fx3.get("cost", "")) == "1,500"
+			and is_equal_approx(float(fx3.get("cost_amount", -1.0)), 1500.0),
+		"effects.cost"
+	) and revenue_ok
+	happiness_ok = _check(
+		str(fx0.get("happiness", "")) == "+0.12/day"
+			and bool(fx0.get("happiness_available", false))
+			and is_equal_approx(float(fx0.get("happiness_per_day", -1.0)), 0.12)
+			and is_equal_approx(float(fx0.get("happiness_total", -1.0)), 0.48)
+			and str(fx1.get("happiness", "")) == "+0.15/day"
+			and str(effects_panel.row_effects(2).get("happiness", "")) == "+0.08/day"
+			and str(fx3.get("happiness", "")) == "+0.12/day"
+			and is_equal_approx(float(fx3.get("happiness_total", -1.0)), 0.48),
+		"effects.happiness"
+	) and happiness_ok
+	days_ok = _check(
+		str(fx0.get("days", "")) == "Day 4/4"
+			and int(fx0.get("total_days", 0)) == 4
+			and int(fx0.get("current_day", 0)) == 4
+			and int(fx0.get("remaining_days", 0)) == 1
+			and str(fx0.get("countdown", "")) == "1 day left"
+			and str(fx1.get("days", "")) == "Day 2/3"
+			and int(fx1.get("current_day", 0)) == 2
+			and int(fx1.get("total_days", 0)) == 3
+			and str(fx3.get("days", "")) == "total 4 days"
+			and int(fx3.get("total_days", 0)) == 4
+			and int(fx3.get("remaining_days", 0)) == 4
+			and str(fx3.get("countdown", "")) == "in 2 days",
+		"effects.days"
+	) and days_ok
+	fallback_ok = _check(
+		str(fx5.get("attendance", "")) == "—"
+			and not bool(fx5.get("attendance_available", true))
+			and int(fx5.get("attendance_recorded", 0)) == -1
+			and str(fx5.get("cost", "")) == "—"
+			and not bool(fx5.get("cost_available", true))
+			and float(fx5.get("cost_amount", 0.0)) < 0.0
+			and str(fx5.get("happiness", "")) == "—"
+			and not bool(fx5.get("happiness_available", true))
+			and float(fx5.get("happiness_total", 0.0)) < 0.0
+			and int(fx5.get("total_days", 0)) == 2,
+		"effects.invalid_fallback"
+	) and fallback_ok
+	order_ok = _check(
+		effects_panel.row_text(0).contains("+0.12 happiness/day")
+			and effects_panel.row_text(3).contains("in 2 days")
+			and effects_panel.row_text(5).contains("—")
+			and effects_panel.focus_first()
+			and effects_panel.focused_index() == 0
+			and effects_panel.move_focus(1) == 1
+			and effects_panel.focused_index() == 1
+			and effects_panel.rows().size() == 6,
+		"effects.focus_compat"
+	) and order_ok
+	var announce_before: int = effects_panel.announce_count()
+	var changed_effects := effects_state.duplicate(true)
+	changed_effects["active"][0]["attendance_total"] = 8
+	changed_effects["active"][0]["cost"] = 99.5
+	effects_panel.refresh(changed_effects)
+	order_ok = _check(
+		effects_panel.announce_count() == announce_before + 1
+			and effects_panel.row_detail_text(0).contains("Attendance: 8")
+			and effects_panel.row_detail_text(0).contains("Cost: 99.50")
+			and str(effects_panel.row_effects(0).get("cost", "")) == "99.50"
+			and int(effects_panel.row_effects(0).get("attendance_recorded", -1)) == 8
+			and effects_panel.live_text().contains("City events:"),
+		"effects.live_announce"
+	) and order_ok
+	effects_panel.queue_free()
+
+	# Missing fields on an otherwise valid row and malformed payloads stay safe.
+	var missing_panel = EventsSummaryPanel.new()
+	missing_panel.name = "EventsSummaryMissingPanel"
+	add_child(missing_panel)
+	missing_panel.configure(_world.i18n)
+	missing_panel.refresh({
+		"ok": true,
+		"day": 3,
+		"active": [{"id": 60, "kind": "market", "start_day": 1, "end_day": 3}],
+		"upcoming": [],
+	})
+	fallback_ok = _check(
+		missing_panel.row_count() == 1
+			and missing_panel.row_detail_text(0) == "Day 2/2 · Attendance: — · Cost: — · Happiness: — · 1 day left"
+			and str(missing_panel.row_effects(0).get("cost", "")) == "—"
+			and not bool(missing_panel.row_effects(0).get("cost_available", true))
+			and int(missing_panel.row_effects(0).get("total_days", 0)) == 2,
+		"fallback.missing_fields"
+	) and fallback_ok
+	missing_panel.refresh({})
+	fallback_ok = _check(
+		not missing_panel.is_available()
+			and missing_panel.summary_text() == "—"
+			and missing_panel.row_detail_text(0) == ""
+			and not missing_panel.row_detail_visible(0),
+		"fallback.empty_payload"
+	) and fallback_ok
+	missing_panel.refresh({"ok": "yes", "day": 4})
+	fallback_ok = _check(
+		not missing_panel.is_available() and missing_panel.summary_text() == "—",
+		"fallback.non_bool_ok"
+	) and fallback_ok
+	missing_panel.refresh({
+		"ok": true,
+		"day": "bad",
+		"active": "bad",
+		"upcoming": [
+			{"id": "x", "kind": "market", "start_day": 1, "end_day": 2},
+			{"id": -1, "kind": "market", "start_day": 1, "end_day": 2},
+			{"id": 1, "kind": 5, "start_day": 1, "end_day": 2},
+			{"id": 2, "kind": "market", "start_day": 2, "end_day": 2},
+			{"id": 3, "kind": "market", "start_day": "2", "end_day": 4},
+		],
+	})
+	fallback_ok = _check(
+		missing_panel.is_available()
+			and missing_panel.is_empty()
+			and int(missing_panel.state().get("day", -1)) == 0
+			and missing_panel.summary_text() == "No scheduled events."
+			and missing_panel.row_count() == 1
+			and missing_panel.row_detail_text(0) == ""
+			and not missing_panel.row_detail_visible(0),
+		"fallback.malformed_rows"
+	) and fallback_ok
+	missing_panel.queue_free()
+
 	# --- 4. Simulated day ticks: active first, countdowns advance -----------
 	_world._advance_construction(DAY_SECONDS)
 	active_ok = _check(
@@ -299,13 +586,47 @@ func _run() -> void:
 			and panel.row_text(0).contains("Active")
 			and panel.row_text(0).contains("2 days left")
 			and panel.row_text(0).contains("+0.08 happiness/day")
+			and panel.row_detail_text(0) == "Day 1/2 · Attendance: 0 · Cost: 800 · Happiness: +0.08/day · 2 days left"
+			and panel.row_detail_visible(0)
 			and panel.row_status(1) == "upcoming"
 			and panel.row_event_id(1) == fair_id
 			and panel.row_text(1).contains("Fair")
 			and panel.row_text(1).contains("Upcoming")
-			and panel.row_text(1).contains("in 2 days"),
+			and panel.row_text(1).contains("in 2 days")
+			and panel.row_detail_text(1) == "total 4 days · Attendance: — · Cost: 1,500 · Happiness: +0.12/day · in 2 days",
 		"active.day1"
 	) and active_ok
+	attendance_ok = _check(
+		str(panel.row_effects(0).get("attendance", "")) == "0"
+			and bool(panel.row_effects(0).get("attendance_available", false))
+			and int(panel.row_effects(0).get("attendance_recorded", -1)) == 0,
+		"active.attendance"
+	) and attendance_ok
+	revenue_ok = _check(
+		str(panel.row_effects(0).get("cost", "")) == "800"
+			and bool(panel.row_effects(0).get("cost_available", false))
+			and is_equal_approx(float(panel.row_effects(0).get("cost_amount", -1.0)), 800.0),
+		"active.cost"
+	) and revenue_ok
+	happiness_ok = _check(
+		str(panel.row_effects(0).get("happiness", "")) == "+0.08/day"
+			and is_equal_approx(float(panel.row_effects(0).get("happiness_per_day", -1.0)), 0.08)
+			and is_equal_approx(float(panel.row_effects(0).get("happiness_total", -1.0)), 0.16),
+		"active.happiness"
+	) and happiness_ok
+	days_ok = _check(
+		str(panel.row_effects(0).get("days", "")) == "Day 1/2"
+			and int(panel.row_effects(0).get("total_days", 0)) == 2
+			and int(panel.row_effects(0).get("current_day", 0)) == 1
+			and int(panel.row_effects(0).get("remaining_days", 0)) == 2
+			and str(panel.row_effects(1).get("days", "")) == "total 4 days",
+		"active.days"
+	) and days_ok
+	fallback_ok = _check(
+		str(panel.row_effects(1).get("attendance", "")) == "—"
+			and not bool(panel.row_effects(1).get("attendance_available", true)),
+		"active.upcoming_fallback"
+	) and fallback_ok
 	countdown_ok = _check(
 		_world.events_countdown_line().contains("Active event: Market")
 			and _world.status_label.text.contains("Active event: Market"),
@@ -315,9 +636,17 @@ func _run() -> void:
 	countdown_ok = _check(
 		panel.summary_text() == "Day 2 · 1 active · 1 upcoming"
 			and panel.row_text(0).contains("1 day left")
-			and panel.row_text(1).contains("in 1 day"),
+			and panel.row_text(1).contains("in 1 day")
+			and panel.row_detail_text(0) == "Day 2/2 · Attendance: 0 · Cost: 800 · Happiness: +0.08/day · 1 day left"
+			and panel.row_detail_text(1).contains("in 1 day"),
 		"countdown.day2"
 	) and countdown_ok
+	days_ok = _check(
+		str(panel.row_effects(0).get("days", "")) == "Day 2/2"
+			and int(panel.row_effects(0).get("current_day", 0)) == 2
+			and int(panel.row_effects(0).get("remaining_days", 0)) == 1,
+		"countdown.days_progress"
+	) and days_ok
 
 	# --- 5. Photo mode hides and restores the dashboard section -------------
 	var dashboard_was_visible: bool = _world.dashboard_visible
@@ -367,9 +696,17 @@ func _run() -> void:
 			and panel.row_event_id(0) == fair_id
 			and panel.row_status(0) == "active"
 			and panel.row_text(0).contains("Fair")
-			and panel.row_text(0).contains("4 days left"),
+			and panel.row_text(0).contains("4 days left")
+			and panel.row_detail_text(0) == "Day 1/4 · Attendance: 0 · Cost: 1,500 · Happiness: +0.12/day · 4 days left",
 		"active.day3_completed"
 	) and active_ok
+	days_ok = _check(
+		str(panel.row_effects(0).get("days", "")) == "Day 1/4"
+			and int(panel.row_effects(0).get("total_days", 0)) == 4
+			and int(panel.row_effects(0).get("current_day", 0)) == 1
+			and int(panel.row_effects(0).get("remaining_days", 0)) == 4,
+		"active.day3_days"
+	) and days_ok
 
 	# --- 7. Pad/keyboard: focus ring, arrows, Enter/Space/A opens calendar --
 	# Add one upcoming Market so the live fixture has active + upcoming rows.
@@ -386,7 +723,8 @@ func _run() -> void:
 			and panel.row_event_id(1) == market2_id
 			and panel.row_status(1) == "upcoming"
 			and panel.row_text(1).contains("Market")
-			and panel.row_text(1).contains("Upcoming"),
+			and panel.row_text(1).contains("Upcoming")
+			and panel.row_detail_text(1) == "total 2 days · Attendance: — · Cost: 800 · Happiness: +0.08/day · in 10 days",
 		"upcoming.live_second"
 	) and upcoming_ok
 
@@ -506,6 +844,7 @@ func _run() -> void:
 	var en_title: String = panel.title_text()
 	var en_summary: String = panel.summary_text()
 	var en_row0: String = panel.row_text(0)
+	var en_detail0: String = panel.row_detail_text(0)
 	_world.i18n.set_locale("de")
 	_world._update_dashboard()
 	var de_title: String = panel.title_text()
@@ -530,9 +869,14 @@ func _run() -> void:
 			and panel.row_text(1).contains("Markt")
 			and panel.row_text(1).contains("Geplant")
 			and panel.row_text(1).contains("Zufriedenheit/Tag")
+			and panel.row_detail_text(0) == "Tag 1/4 · Teilnahme: 0 · Kosten: 1.500 · Zufriedenheit: +0,12/Tag · noch 4 Tage"
+			and panel.row_detail_text(1) == "insgesamt 2 Tage · Teilnahme: — · Kosten: 800 · Zufriedenheit: +0,08/Tag · in 10 Tagen"
+			and panel.row_detail_text(0) != en_detail0
 			and panel.live_text().length() <= A11Y_NAME_LIMIT
 			and not panel.row_text(0).contains("!base.ui.")
-			and not panel.row_text(1).contains("!base.ui."),
+			and not panel.row_text(1).contains("!base.ui.")
+			and not panel.row_detail_text(0).contains("!base.ui.")
+			and not panel.row_detail_text(1).contains("!base.ui."),
 		"i18n.de_rows"
 	) and i18n_ok
 
@@ -589,9 +933,37 @@ func _run() -> void:
 	i18n_ok = _check(
 		pseudo_ok
 			and panel.title_text() == en_title
-			and panel.summary_text() == en_summary,
+			and panel.summary_text() == en_summary
+			and panel.row_detail_text(0) == en_detail0
+			and panel.row_text(0) == en_row0,
 		"i18n.pseudo_and_restore"
 	) and i18n_ok
+
+	# --- 8b. 150% UI scale layout sanity ------------------------------------
+	var window := get_window()
+	var original_size := window.size
+	var original_scale := float(window.content_scale_factor)
+	window.size = Vector2i(1280, 720)
+	get_tree().root.content_scale_factor = 1.5
+	if not _world.dashboard_visible:
+		_world._toggle_dashboard()
+	_world._update_dashboard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var scale_ok: bool = panel.is_visible_in_tree() \
+		and panel.size.x > 0.0 \
+		and panel.size.x <= panel.get_viewport_rect().size.x + 1.0 \
+		and panel.get_combined_minimum_size().x <= panel.size.x + 1.0
+	for index in panel.row_count():
+		if not panel.row_detail_visible(index):
+			scale_ok = false
+		if panel.row_detail_text(index).contains("!base.ui."):
+			scale_ok = false
+	pad_ok = _check(scale_ok, "pad.scale_150_layout") and pad_ok
+	get_tree().root.content_scale_factor = original_scale
+	window.size = original_size
+	await get_tree().process_frame
+	await get_tree().process_frame
 
 	# --- 9. Read-only checksums and save bytes ------------------------------
 	var before_checks := _checksums(_world.core, _world)
@@ -637,7 +1009,11 @@ func _run() -> void:
 	readonly_ok = _check(bytes_before == bytes_after, "readonly.save_bytes") and readonly_ok
 	DirAccess.remove_absolute(save_path)
 
-	_report(active_ok, upcoming_ok, order_ok, empty_ok, countdown_ok, pad_ok, readonly_ok, i18n_ok)
+	_report(
+		active_ok, upcoming_ok, order_ok, empty_ok, countdown_ok, pad_ok,
+		readonly_ok, i18n_ok, attendance_ok, revenue_ok, happiness_ok,
+		days_ok, fallback_ok
+	)
 
 
 func _find_spot(world, x: float, z: float) -> Vector2:
@@ -735,11 +1111,17 @@ func _report(
 	countdown_ok: bool,
 	pad_ok: bool,
 	readonly_ok: bool,
-	i18n_ok: bool
+	i18n_ok: bool,
+	attendance_ok := true,
+	revenue_ok := true,
+	happiness_ok := true,
+	days_ok := true,
+	fallback_ok := true
 ) -> void:
 	var flags := [
 		active_ok, upcoming_ok, order_ok, empty_ok,
 		countdown_ok, pad_ok, readonly_ok, i18n_ok,
+		attendance_ok, revenue_ok, happiness_ok, days_ok, fallback_ok,
 	]
 	var all_ok := _failures.is_empty() and flags.all(func(value): return value)
 	if all_ok:
@@ -747,6 +1129,12 @@ func _report(
 			(
 				"EVENTS_SUMMARY status=ok checks=%d active=1 upcoming=1 order=1 "
 				+ "empty=1 countdown=1 pad=1 readonly=1 i18n=1"
+			) % _checks
+		)
+		print(
+			(
+				"EVENTS_SUMMARY_EFFECTS status=ok checks=%d attendance=1 revenue=1 "
+				+ "happiness=1 days=1 fallback=1 pad=1 i18n=1"
 			) % _checks
 		)
 		get_tree().quit(0)
@@ -766,6 +1154,21 @@ func _report(
 			1 if countdown_ok else 0,
 			1 if pad_ok else 0,
 			1 if readonly_ok else 0,
+			1 if i18n_ok else 0,
+		]
+	)
+	print(
+		(
+			"EVENTS_SUMMARY_EFFECTS status=failed checks=%d attendance=%d "
+			+ "revenue=%d happiness=%d days=%d fallback=%d pad=%d i18n=%d"
+		) % [
+			_checks,
+			1 if attendance_ok else 0,
+			1 if revenue_ok else 0,
+			1 if happiness_ok else 0,
+			1 if days_ok else 0,
+			1 if fallback_ok else 0,
+			1 if pad_ok else 0,
 			1 if i18n_ok else 0,
 		]
 	)

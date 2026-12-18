@@ -44,7 +44,10 @@ fn stdout(output: &Output) -> String {
 }
 
 fn heartbeat_json() -> String {
-    r#"{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":42,"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"save_path":"/srv/world.json","save_bytes":576,"last_save_unix":150}"#.to_string()
+    format!(
+        r#"{{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":{},"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"tps_window_size":12,"tps_samples":3,"tps_avg":1.667,"tps_min":1.0,"tps_max":2.5,"save_path":"/srv/world.json","save_bytes":576,"last_save_unix":150}}"#,
+        std::process::id()
+    )
 }
 
 fn write_heartbeat(path: &Path) {
@@ -77,7 +80,12 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
     let line = raw.trim_end();
     assert!(line.starts_with("SERVER_STATUS status=partial "), "{line}");
     assert!(line.contains(" tick=- day=- clients=- "), "{line}");
-    assert!(line.ends_with(" tps=- save=-"), "{line}");
+    assert!(
+        line.ends_with(
+            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=-"
+        ),
+        "{line}"
+    );
 
     let json_output = run(&[
         "--status",
@@ -89,7 +97,22 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
     let json: serde_json::Value =
         serde_json::from_str(stdout(&json_output).trim()).expect("valid json");
     assert_eq!(json["status"], "partial");
-    for key in ["tick", "day", "clients", "agents", "cohorts", "population"] {
+    for key in [
+        "tick",
+        "day",
+        "clients",
+        "agents",
+        "cohorts",
+        "population",
+        "tps",
+        "pid",
+        "pid_alive",
+        "tps_window_size",
+        "tps_samples",
+        "tps_avg",
+        "tps_min",
+        "tps_max",
+    ] {
         assert!(json[key].is_null(), "{key} must be null");
     }
 }
@@ -109,7 +132,18 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
         "unexpected line: {line}"
     );
     assert!(line.contains(" tick=23 day=4 clients=3 agents=0 cohorts=0 population=3277 "));
-    assert!(line.ends_with(" tps=2.5 save=world.json"), "{line}");
+    assert!(line.contains(" tps=2.5 save=world.json pid="), "{line}");
+    let alive = if cfg!(target_os = "linux") {
+        "true"
+    } else {
+        "-"
+    };
+    assert!(
+        line.ends_with(&format!(
+            " pid_alive={alive} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500"
+        )),
+        "{line}"
+    );
 
     let json_output = run(&[
         "--status",
@@ -131,16 +165,33 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
         "cohorts",
         "population",
         "tps",
+        "tps_window_size",
+        "tps_samples",
+        "tps_avg",
+        "tps_min",
+        "tps_max",
         "save",
         "uptime",
         "bytes",
         "last_save_unix",
+        "pid",
+        "pid_alive",
     ] {
         assert!(json.get(key).is_some(), "{key} must be present");
     }
     assert_eq!(json["tick"], 23);
     assert_eq!(json["bytes"], 576);
     assert_eq!(json["last_save_unix"], 150);
+    assert_eq!(json["pid"], std::process::id());
+    assert_eq!(json["tps_window_size"], 12);
+    assert_eq!(json["tps_samples"], 3);
+    assert_eq!(json["tps_avg"], 1.667);
+    assert_eq!(json["tps_min"], 1.0);
+    assert_eq!(json["tps_max"], 2.5);
+    #[cfg(target_os = "linux")]
+    assert_eq!(json["pid_alive"], true);
+    #[cfg(not(target_os = "linux"))]
+    assert!(json["pid_alive"].is_null());
 
     set_mtime(&path, now_secs().saturating_sub(60));
     let stale = run(&["--status", "--status-file", path.to_str().unwrap()]);

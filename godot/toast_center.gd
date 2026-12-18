@@ -13,9 +13,12 @@ extends RefCounted
 ## 24-hour day per `SIM_SECONDS_PER_DAY`; the clock text is derived from the
 ## fraction of that day. Entries keep the day and `HH:MM` they fired at.
 ##
-## Duplicates collapse: when the newest entry has the same text and severity
-## and fired in the same simulated second, its `count` increments instead of
-## adding a row. The cap is `MAX_ENTRIES`; pushing past it drops the oldest.
+## Duplicates collapse: when the newest entry has the same text, severity, and
+## category and fired in the same simulated second, its `count` increments
+## instead of adding a row. Each entry also keeps its source category
+## (`construction`, `economy`, `citizens`, `multiplayer`, or `system`) so the
+## pause overlay can filter the history without touching the model. The cap is
+## `MAX_ENTRIES`; pushing past it drops the oldest.
 ##
 ## Age text is mixed: recent entries read `just now` or `2 min ago`, older
 ## ones fall back to the recorded stamp `day 4 · 09:12`. Severity, message,
@@ -35,6 +38,10 @@ const MINUTES_PER_DAY := 1440
 const AGE_NOW_SECONDS := 60.0
 const AGE_STAMP_SECONDS := 3600.0
 const SEVERITIES := ["info", "warning", "error"]
+## Source categories mirror `MenuSettings.NOTIFICATION_CATEGORIES`; unknown or
+## malformed values fold into `system` instead of creating a sixth bucket.
+const CATEGORIES := ["construction", "economy", "citizens", "multiplayer", "system"]
+const DEFAULT_CATEGORY := "system"
 ## A row's message is capped so the bounded history also has a bounded size.
 const MAX_TEXT_LENGTH := 240
 ## Fixed world-anchor schema. Every stored focus has exactly these keys, so a
@@ -58,23 +65,27 @@ func configure(p_i18n) -> void:
 ## collapsed into a duplicate; an empty dictionary when the text is blank).
 ## `focus` is optional: a position dictionary, a cell, or a `Vector3` under
 ## `position`, plus an optional `radius`. A malformed anchor is dropped instead
-## of guessed, and the row stays non-actionable.
+## of guessed, and the row stays non-actionable. `category` is additive and
+## defaults to `system` for callers that predate history filters.
 func record(
 	text: String,
 	severity: String = "info",
 	now_seconds: float = 0.0,
-	focus = {}
+	focus = {},
+	category: String = DEFAULT_CATEGORY
 ) -> Dictionary:
 	var message := _bounded_text(text)
 	if message.is_empty():
 		return {}
 	var safe_severity := severity if SEVERITIES.has(severity) else "info"
+	var safe_category := sanitize_category(category)
 	var at := maxf(0.0, now_seconds) if is_finite(now_seconds) else 0.0
 	var safe_focus := sanitize_focus(focus)
 	if not _entries.is_empty():
 		var newest: Dictionary = _entries[0]
 		if str(newest.get("text", "")) == message \
 				and str(newest.get("severity", "")) == safe_severity \
+				and str(newest.get("category", DEFAULT_CATEGORY)) == safe_category \
 				and floori(float(newest.get("at_seconds", 0.0))) == floori(at) \
 				and same_focus(newest.get("focus", {}), safe_focus):
 			newest["count"] = int(newest.get("count", 1)) + 1
@@ -83,6 +94,7 @@ func record(
 	var entry := {
 		"text": message,
 		"severity": safe_severity,
+		"category": safe_category,
 		"at_seconds": at,
 		"day": int(clock.get("day", 1)),
 		"time": str(clock.get("time", "00:00")),
@@ -341,6 +353,13 @@ func severity_text(severity: String) -> String:
 	return _t(key, fallback)
 
 
+## Known category or `system`. Keeps restored or hand-edited rows inside the
+## five authoritative buckets without coupling the model to menu prefs.
+static func sanitize_category(raw) -> String:
+	var value := str(raw).strip_edges().to_lower() if raw != null else ""
+	return value if CATEGORIES.has(value) else DEFAULT_CATEGORY
+
+
 ## Trimmed, length-capped message. A very long line is truncated rather than
 ## rejected, so a restored history stays bounded.
 static func _bounded_text(text: String) -> String:
@@ -358,6 +377,7 @@ static func _sanitize_entry(row: Dictionary) -> Dictionary:
 	var severity := str(row.get("severity", "info"))
 	if not SEVERITIES.has(severity):
 		severity = "info"
+	var category := sanitize_category(row.get("category", DEFAULT_CATEGORY))
 	var at := float(row.get("at_seconds", 0.0))
 	if not is_finite(at) or at < 0.0:
 		at = 0.0
@@ -366,6 +386,7 @@ static func _sanitize_entry(row: Dictionary) -> Dictionary:
 	var entry := {
 		"text": message,
 		"severity": severity,
+		"category": category,
 		"at_seconds": at,
 		"day": int(clock.get("day", 1)),
 		"time": str(clock.get("time", "00:00")),

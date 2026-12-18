@@ -33,6 +33,7 @@ const SPOT_STEP := 8.0
 const SPOT_RINGS := 12
 
 var _checks := 0
+var _volume_checks := 0
 var _failures: PackedStringArray = []
 var _world
 var _sound_snapshot := {}
@@ -51,12 +52,18 @@ func _check(condition: bool, label: String) -> bool:
 	return condition
 
 
+func _volume_check(condition: bool, label: String) -> bool:
+	_volume_checks += 1
+	return _check(condition, label)
+
+
 func _run() -> void:
 	_remove_file(MenuSettings.active_settings_path())
 	for id in [PROFILE, "sound_cues_other", "sound_cues_a", "sound_cues_b", "sound_cues_template"]:
 		var paths := MenuSettings.profile_paths(id)
 		_remove_tree(str(paths["settings"]).get_base_dir())
 	MenuSettings.apply_sound_cues(MenuSettings.DEFAULT_SOUND_CUES)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(80, false)
 
 	_test_synthesis()
@@ -126,7 +133,46 @@ func _test_synthesis() -> void:
 
 func _test_menu_ui_and_settings() -> void:
 	var active_path := MenuSettings.active_settings_path()
+	var defaults := MenuSettings.defaults()
+	_volume_check(
+		int(defaults.get("sound_cue_volume", -1))
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+		and MenuSettings.DEFAULT_SOUND_CUE_VOLUME == 80,
+		"cue_volume.default"
+	)
+	_volume_check(
+		MenuSettings.sanitize_sound_cue_volume(35) == 35
+		and MenuSettings.sanitize_sound_cue_volume(0) == 0
+		and MenuSettings.sanitize_sound_cue_volume(100.4) == 100
+		and MenuSettings.sanitize_sound_cue_volume(150) == 100
+		and MenuSettings.sanitize_sound_cue_volume(-12) == 0
+		and MenuSettings.sanitize_sound_cue_volume(37.6) == 38,
+		"cue_volume.sanitize_clamp"
+	)
+	_volume_check(
+		MenuSettings.sanitize_sound_cue_volume(null)
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+		and MenuSettings.sanitize_sound_cue_volume("55")
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+		and MenuSettings.sanitize_sound_cue_volume(true)
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+		and MenuSettings.sanitize_sound_cue_volume(NAN)
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME
+		and MenuSettings.sanitize_sound_cue_volume(INF)
+			== MenuSettings.DEFAULT_SOUND_CUE_VOLUME,
+		"cue_volume.sanitize_invalid"
+	)
+	_volume_check(
+		MenuSettings.apply_sound_cue_volume(150) == 100
+		and MenuSettings.sound_cue_volume == 100
+		and MenuSettings.apply_sound_cue_volume(-4) == 0
+		and MenuSettings.sound_cue_volume == 0
+		and MenuSettings.apply_sound_cue_volume("bad") == 80
+		and MenuSettings.sound_cue_volume == 80,
+		"cue_volume.apply_clamp"
+	)
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(80, false)
 	var menu = MainMenuScene.instantiate()
 	add_child(menu)
@@ -177,10 +223,24 @@ func _test_menu_ui_and_settings() -> void:
 		and str(menu._settings_sound_cues_label.text) == "Sound cues",
 		"ui.row"
 	)
+	_volume_check(
+		menu._settings_sound_cue_volume != null
+		and menu._settings_sound_cue_volume is HSlider
+		and menu._settings_sound_cue_volume.focus_mode == Control.FOCUS_ALL
+		and menu._settings_sound_cue_volume.min_value == 0.0
+		and menu._settings_sound_cue_volume.max_value == 100.0
+		and menu._settings_sound_cue_volume.step == 1.0
+		and is_equal_approx(menu._settings_sound_cue_volume.value, 80.0)
+		and str(menu._settings_sound_cue_volume_label.text) == "Sound cue volume"
+		and str(menu._settings_sound_cue_volume_value.text) == "80%",
+		"cue_volume.ui_row"
+	)
 	_check(
 		menu._settings_sound_cues.focus_neighbor_top == menu._settings_mute.get_path()
-		and menu._settings_sound_cues.focus_neighbor_bottom == menu._settings_window.get_path()
-		and menu._settings_window.focus_neighbor_top == menu._settings_sound_cues.get_path(),
+		and menu._settings_sound_cues.focus_neighbor_bottom == menu._settings_sound_cue_volume.get_path()
+		and menu._settings_sound_cue_volume.focus_neighbor_top == menu._settings_sound_cues.get_path()
+		and menu._settings_sound_cue_volume.focus_neighbor_bottom == menu._settings_window.get_path()
+		and menu._settings_window.focus_neighbor_top == menu._settings_sound_cue_volume.get_path(),
 		"ui.focus_chain"
 	)
 	var snap: Dictionary = menu.accessibility_snapshot()
@@ -195,20 +255,40 @@ func _test_menu_ui_and_settings() -> void:
 		and menu._a11y_descriptions_bounded(snap),
 		"ui.a11y"
 	)
+	var volume_entry: Dictionary = snap["settings"].get("sound_cue_volume", {}) as Dictionary
+	var volume_label_entry: Dictionary = snap["settings"].get("sound_cue_volume_label", {}) as Dictionary
+	_volume_check(
+		str(volume_entry.get("role", "")) == "slider"
+		and bool(volume_entry.get("reachable", false))
+		and str(volume_entry.get("name", "")) == "Sound cue volume"
+		and not str(volume_entry.get("description", "")).is_empty()
+		and _pseudo_length(str(volume_entry.get("description", ""))) <= 120
+		and str(volume_label_entry.get("role", "")) == "label"
+		and str(volume_label_entry.get("name", "")) == "Sound cue volume"
+		and str(volume_label_entry.get("description", ""))
+			== str(volume_entry.get("description", "")),
+		"cue_volume.ui_a11y"
+	)
 	menu_sound.reset_stats()
 	menu_sound.advance(1.0)
 	menu._settings_sound_cues.select(1)
 	menu._on_sound_cues_selected(1)
-	_check(
+	menu._settings_sound_cue_volume.value = 35.0
+	_volume_check(
 		not menu._sound_cues
 		and not MenuSettings.sound_cues
-		and menu_sound.playback_count() == 0,
-		"ui.off_preview"
+		and menu_sound.playback_count() == 0
+		and menu._sound_cue_volume == 35
+		and MenuSettings.sound_cue_volume == 35
+		and str(menu._settings_sound_cue_volume_value.text) == "35%",
+		"cue_volume.ui_preview"
 	)
 	menu._on_settings_cancel()
 	await get_tree().process_frame
 	_check(
 		menu._sound_cues and MenuSettings.sound_cues
+		and menu._sound_cue_volume == 80
+		and MenuSettings.sound_cue_volume == 80
 		and not FileAccess.file_exists(active_path),
 		"ui.cancel_restore"
 	)
@@ -216,27 +296,38 @@ func _test_menu_ui_and_settings() -> void:
 	# Save persists Off to the active profile; reload reflects it; Reset
 	# restores On live and on disk.
 	menu._open_settings()
+	_volume_check(
+		is_equal_approx(menu._settings_sound_cue_volume.value, 80.0)
+		and str(menu._settings_sound_cue_volume_value.text) == "80%",
+		"cue_volume.reopen_restored"
+	)
 	menu._settings_sound_cues.select(1)
 	menu._on_sound_cues_selected(1)
+	menu._settings_sound_cue_volume.value = 35.0
 	menu._on_settings_save()
 	await get_tree().process_frame
 	var saved_off: Dictionary = MenuSettings.load_from(active_path)
-	_check(
+	_volume_check(
 		FileAccess.file_exists(active_path)
 		and bool(saved_off.get("sound_cues", true)) == false
+		and int(saved_off.get("sound_cue_volume", -1)) == 35
+		and MenuSettings.load_sound_cue_volume(active_path) == 35
 		and active_path.contains("/profiles/" + PROFILE + "/")
 		and bool(saved_off.get("loaded", false)),
-		"persist.save_off"
+		"cue_volume.persist.save"
 	)
 	menu._load_settings()
 	menu._apply_locale(menu._language)
 	menu._open_settings()
 	await get_tree().process_frame
-	_check(
+	_volume_check(
 		not menu._sound_cues
 		and not MenuSettings.sound_cues
-		and menu._settings_sound_cues.selected == 1,
-		"persist.reload_off"
+		and menu._settings_sound_cues.selected == 1
+		and menu._sound_cue_volume == 35
+		and MenuSettings.sound_cue_volume == 35
+		and is_equal_approx(menu._settings_sound_cue_volume.value, 35.0),
+		"cue_volume.persist.reload"
 	)
 	menu._on_settings_cancel()
 	menu._open_settings()
@@ -247,6 +338,14 @@ func _test_menu_ui_and_settings() -> void:
 		and bool(MenuSettings.load_from(active_path).get("sound_cues", true)) == false,
 		"persist.reset_live"
 	)
+	_volume_check(
+		menu._sound_cue_volume == 80
+		and MenuSettings.sound_cue_volume == 80
+		and is_equal_approx(menu._settings_sound_cue_volume.value, 80.0)
+		and str(menu._settings_sound_cue_volume_value.text) == "80%"
+		and int(MenuSettings.load_from(active_path).get("sound_cue_volume", -1)) == 35,
+		"cue_volume.reset_live"
+	)
 	menu._on_settings_cancel()
 	_check(not MenuSettings.sound_cues, "persist.reset_cancel_restore")
 	menu._open_settings()
@@ -254,6 +353,10 @@ func _test_menu_ui_and_settings() -> void:
 	menu._on_settings_save()
 	await get_tree().process_frame
 	_check(bool(MenuSettings.load_from(active_path).get("sound_cues", false)), "persist.reset_save_on")
+	_volume_check(
+		int(MenuSettings.load_from(active_path).get("sound_cue_volume", -1)) == 80,
+		"cue_volume.reset_save_default"
+	)
 	menu._load_settings()
 	menu._apply_locale(menu._language)
 
@@ -273,6 +376,11 @@ func _test_menu_ui_and_settings() -> void:
 		and MenuSettings.sanitize_sound_cues(null) == true,
 		"persist.legacy_default_on"
 	)
+	_volume_check(
+		int(legacy_state.get("sound_cue_volume", -1)) == 80
+		and MenuSettings.load_sound_cue_volume(legacy_path) == 80,
+		"cue_volume.legacy_default"
+	)
 	_remove_file(legacy_path)
 	var other_path := str(MenuSettings.profile_paths("sound_cues_other")["settings"])
 	var active_before: String = FileAccess.get_file_as_string(active_path)
@@ -284,7 +392,8 @@ func _test_menu_ui_and_settings() -> void:
 		MenuSettings.save_to(
 			temp_path, 80, false,
 			null, null, null, null, null, null, null, null, null, null,
-			null, null, null, null, null, null, null, null, null, null, null, false
+			null, null, null, null, null, null, null, null, null, null, null,
+			false, 25
 		) == OK,
 		"persist.profile_write"
 	)
@@ -295,8 +404,58 @@ func _test_menu_ui_and_settings() -> void:
 		and FileAccess.get_file_as_string(active_path) == active_before,
 		"persist.profile_isolation"
 	)
+	_volume_check(
+		int(MenuSettings.load_from(temp_path).get("sound_cue_volume", -1)) == 25
+		and MenuSettings.load_sound_cue_volume(temp_path) == 25
+		and int(MenuSettings.load_from(other_path).get("sound_cue_volume", -1)) == 80
+		and MenuSettings.load_from(other_path).get("sound_cue_volume", -1) == 80
+		and FileAccess.get_file_as_string(active_path) == active_before,
+		"cue_volume.profile_isolation"
+	)
 	_remove_file(temp_path)
 	MenuSettings.apply_sound_cues(true)
+
+	menu_sound.reset_stats()
+	menu_sound.advance(1.0)
+	var pcm_hash_before := SoundCues.pcm_hash("ui_confirm")
+	MenuSettings.apply_sound_cue_volume(35)
+	var gain_result: Dictionary = menu_sound.play_ui_cue("ui_confirm")
+	var gain_log: Dictionary = menu_sound.playback_log()[-1]
+	_volume_check(
+		bool(gain_result.get("played", false))
+		and menu_sound.playback_count() >= 1
+		and menu_sound.playback_volume() == 35
+		and is_equal_approx(menu_sound.playback_gain(), 0.35)
+		and is_equal_approx(menu_sound.playback_volume_db(), linear_to_db(0.35))
+		and is_equal_approx(
+			float((menu_sound.get_node("CuePlayer") as AudioStreamPlayer).volume_db),
+			linear_to_db(0.35)
+		)
+		and int(gain_log.get("volume", -1)) == 35
+		and absf(float(gain_log.get("gain", -1.0)) - 0.35) < 0.001
+		and SoundCues.pcm_hash("ui_confirm") == pcm_hash_before,
+		"cue_volume.live_gain"
+	)
+	menu_sound.reset_stats()
+	menu_sound.advance(1.0)
+	MenuSettings.apply_sound_cue_volume(0)
+	var silent_result: Dictionary = menu_sound.play_ui_cue("ui_confirm")
+	var silent_log: Dictionary = menu_sound.playback_log()[-1]
+	_volume_check(
+		bool(silent_result.get("played", false))
+		and menu_sound.playback_count() == 1
+		and menu_sound.playback_volume() == 0
+		and is_equal_approx(menu_sound.playback_gain(), 0.0)
+		and is_equal_approx(menu_sound.playback_volume_db(), -80.0)
+		and is_equal_approx(
+			float((menu_sound.get_node("CuePlayer") as AudioStreamPlayer).volume_db),
+			-80.0
+		)
+		and int(silent_log.get("volume", -1)) == 0
+		and absf(float(silent_log.get("gain", -1.0))) < 0.0005,
+		"cue_volume.zero_amplitude"
+	)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 
 	# Master mute and volume 0 gate every cue before the player (0 streams),
 	# and Off does too.
@@ -323,6 +482,7 @@ func _test_menu_ui_and_settings() -> void:
 	)
 	MenuSettings.apply_sound_cues(false)
 	MenuSettings.apply(80, false)
+	MenuSettings.apply_sound_cue_volume(40)
 	menu_sound.advance(1.0)
 	var off_result: Dictionary = menu_sound.play_ui_cue("ui_confirm")
 	_check(
@@ -331,7 +491,14 @@ func _test_menu_ui_and_settings() -> void:
 		and menu_sound.playback_count() == 0,
 		"off.gate"
 	)
+	_volume_check(
+		int(MenuSettings.sound_cue_volume) == 40
+		and menu_sound.playback_count() == 0
+		and str(off_result.get("reason", "")) == "off",
+		"cue_volume.off_silent"
+	)
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	menu_sound.advance(1.0)
 	var on_result: Dictionary = menu_sound.play_ui_cue("ui_confirm")
 	_check(
@@ -368,12 +535,23 @@ func _test_menu_ui_and_settings() -> void:
 	# pseudo bound after the shared generator's expansion.
 	var en_desc := str(entry.get("description", ""))
 	var en_label := str(entry.get("name", ""))
+	var en_volume_entry: Dictionary = snap["settings"].get("sound_cue_volume", {}) as Dictionary
+	var en_volume_desc := str(en_volume_entry.get("description", ""))
+	var en_volume_label := str(en_volume_entry.get("name", ""))
 	_check(
 		_pseudo_length(en_label) <= 120 and _pseudo_length(en_desc) <= 120,
 		"i18n.pseudo_bounds"
 	)
+	_volume_check(
+		_pseudo_length(en_volume_label) <= 120
+		and _pseudo_length(en_volume_desc) <= 120
+		and not en_volume_desc.is_empty(),
+		"cue_volume.i18n_pseudo_bounds"
+	)
 	menu._apply_locale("de")
-	var de_entry: Dictionary = menu.accessibility_snapshot()["settings"]["sound_cues"]
+	var de_settings: Dictionary = menu.accessibility_snapshot()["settings"] as Dictionary
+	var de_entry: Dictionary = de_settings["sound_cues"]
+	var de_volume_entry: Dictionary = de_settings["sound_cue_volume"] as Dictionary
 	_check(
 		str(menu._settings_sound_cues_label.text) == "Klangsignale"
 		and menu._settings_sound_cues.get_item_text(0) == "Ein"
@@ -385,12 +563,27 @@ func _test_menu_ui_and_settings() -> void:
 		and _pseudo_length(str(de_entry.get("description", ""))) <= 160,
 		"i18n.de"
 	)
+	_volume_check(
+		str(menu._settings_sound_cue_volume_label.text) == "Klangsignallautstärke"
+		and str(de_volume_entry.get("name", "")) == "Klangsignallautstärke"
+		and not str(de_volume_entry.get("description", "")).is_empty()
+		and str(de_volume_entry.get("description", "")) != en_volume_desc
+		and _pseudo_length(str(de_volume_entry.get("description", ""))) <= 160,
+		"cue_volume.i18n_de"
+	)
 	menu._apply_locale("en")
 	_check(
 		str(menu._settings_sound_cues_label.text) == "Sound cues"
 		and menu._settings_sound_cues.get_item_text(0) == "On"
 		and menu._settings_sound_cues.get_item_text(1) == "Off",
 		"i18n.en"
+	)
+	_volume_check(
+		str(menu._settings_sound_cue_volume_label.text) == "Sound cue volume"
+		and str(menu._settings_sound_cue_volume_value.text) == "80%"
+		and str((menu.accessibility_snapshot()["settings"] as Dictionary)
+			.get("sound_cue_volume", {}).get("name", "")) == "Sound cue volume",
+		"cue_volume.i18n_en"
 	)
 	menu._on_settings_cancel()
 	MenuSettings.apply_reduced_motion(false)
@@ -399,6 +592,7 @@ func _test_menu_ui_and_settings() -> void:
 	await get_tree().process_frame
 	# Clear dynamic state before the world proof.
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(80, false)
 	_remove_file(active_path)
 	_remove_tree(active_path.get_base_dir())
@@ -415,6 +609,7 @@ func _test_world_and_pause() -> void:
 	_world.sound_cues.set_auto_tick(false)
 	_world.i18n.set_locale("en")
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(80, false)
 	var world_sound = _world.get_node_or_null("SoundCues")
 	_check(world_sound != null and world_sound == _world.sound_cues, "place.node_match")
@@ -676,23 +871,50 @@ func _test_world_and_pause() -> void:
 	_check(pause.open() and get_tree().paused, "pause.open")
 	var pause_snap: Dictionary = pause.accessibility_snapshot()
 	var pause_status: Dictionary = pause_snap.get("status", {}) as Dictionary
-	var pause_entry: Dictionary = (pause_snap.get("settings", {}) as Dictionary).get("sound_cues", {}) as Dictionary
+	var pause_settings: Dictionary = pause_snap.get("settings", {}) as Dictionary
+	var pause_entry: Dictionary = pause_settings.get("sound_cues", {}) as Dictionary
+	var pause_volume_entry: Dictionary = pause_settings.get("sound_cue_volume", {}) as Dictionary
+	var pause_volume_label: Dictionary = pause_settings.get("sound_cue_volume_label", {}) as Dictionary
 	_check(
 		int(pause_status.get("live", 0)) == 1
 		and not str(pause_entry.get("description", "")).is_empty()
 		and _pseudo_length(str(pause_entry.get("description", ""))) <= 120,
 		"pause.polite_status_a11y"
 	)
-	_check(pause.focus_order().has("sound_cues"), "pause.focus_order")
+	_volume_check(
+		str(pause_volume_entry.get("name", "")) == "Sound cue volume"
+		and str(pause_volume_entry.get("description", "")).contains("80")
+		and _pseudo_length(str(pause_volume_entry.get("description", ""))) <= 120
+		and str(pause_volume_label.get("name", "")) == "Sound cue volume"
+		and not str(pause_volume_label.get("description", "")).is_empty()
+		and str(pause._sound_cue_volume_value.text) == "80%"
+		and pause._sound_cue_volume_slider.focus_mode == Control.FOCUS_ALL,
+		"cue_volume.pause_a11y"
+	)
+	_check(
+		pause.focus_order().has("sound_cues")
+		and pause.focus_order().has("sound_cue_volume")
+		and int(pause_settings.get("sound_cue_volume_percent", -1)) == 80,
+		"pause.focus_order"
+	)
 	_world.i18n.set_locale("de")
 	pause.configure(_world.i18n, Callable(), "res://main_menu.tscn", Callable())
 	var pause_snap_de: Dictionary = pause.accessibility_snapshot()
 	var pause_entry_de: Dictionary = (pause_snap_de.get("settings", {}) as Dictionary).get("sound_cues", {}) as Dictionary
+	var pause_volume_de: Dictionary = (pause_snap_de.get("settings", {}) as Dictionary).get("sound_cue_volume", {}) as Dictionary
 	_check(
 		str(pause._sound_cues_label.text) == "Klangsignale"
 		and str(pause_entry_de.get("name", "")) == "Klangsignale"
 		and str(pause_entry_de.get("description", "")) != str(pause_entry.get("description", "")),
 		"pause.i18n_de"
+	)
+	_volume_check(
+		str(pause._sound_cue_volume_label.text) == "Klangsignallautstärke"
+		and str(pause_volume_de.get("name", "")) == "Klangsignallautstärke"
+		and not str(pause_volume_de.get("description", "")).is_empty()
+		and str(pause_volume_de.get("description", ""))
+			!= str(pause_volume_entry.get("description", "")),
+		"cue_volume.pause_i18n_de"
 	)
 	_world.i18n.set_locale("en")
 	pause.configure(_world.i18n, Callable(), "res://main_menu.tscn", Callable())
@@ -723,6 +945,53 @@ func _test_world_and_pause() -> void:
 		and bool(persisted_on.get("sound_cues", false)) == true,
 		"pause.pad_on_persist"
 	)
+	# Sound cue volume row follows Sound cues: keyboard and pad step it,
+	# update the live player gain, and persist immediately.
+	pause.handle_key(KEY_DOWN)
+	_check(pause.focused_id() == "sound_cue_volume", "pause.cue_volume_keyboard_reach")
+	_volume_check(
+		pause.focused_id() == "sound_cue_volume"
+		and pause.sound_cue_volume() == 80
+		and MenuSettings.sound_cue_volume == 80
+		and is_equal_approx(pause._sound_cue_volume_slider.value, 80.0),
+		"cue_volume.pause_default"
+	)
+	pause.handle_key(KEY_LEFT)
+	var persisted_cue_lower: Dictionary = MenuSettings.load_from(pause_path)
+	_volume_check(
+		pause.sound_cue_volume() == 75
+		and MenuSettings.sound_cue_volume == 75
+		and int(persisted_cue_lower.get("sound_cue_volume", -1)) == 75
+		and is_equal_approx(pause._sound_cue_volume_slider.value, 75.0)
+		and str(pause._sound_cue_volume_value.text) == "75%"
+		and str(pause._sound_cue_volume_slider.accessibility_description).contains("75"),
+		"cue_volume.pause_keyboard_left"
+	)
+	pause.handle_key(KEY_RIGHT)
+	var persisted_cue_restore: Dictionary = MenuSettings.load_from(pause_path)
+	_volume_check(
+		pause.sound_cue_volume() == 80
+		and MenuSettings.sound_cue_volume == 80
+		and int(persisted_cue_restore.get("sound_cue_volume", -1)) == 80,
+		"cue_volume.pause_keyboard_right"
+	)
+	pause.handle_joy_button(JOY_BUTTON_DPAD_RIGHT)
+	var persisted_cue_pad: Dictionary = MenuSettings.load_from(pause_path)
+	_volume_check(
+		pause.sound_cue_volume() == 85
+		and MenuSettings.sound_cue_volume == 85
+		and int(persisted_cue_pad.get("sound_cue_volume", -1)) == 85
+		and str(pause._sound_cue_volume_value.text) == "85%",
+		"cue_volume.pause_pad_right"
+	)
+	pause.handle_joy_button(JOY_BUTTON_DPAD_LEFT)
+	var persisted_cue_pad_back: Dictionary = MenuSettings.load_from(pause_path)
+	_volume_check(
+		pause.sound_cue_volume() == 80
+		and MenuSettings.sound_cue_volume == 80
+		and int(persisted_cue_pad_back.get("sound_cue_volume", -1)) == 80,
+		"cue_volume.pause_pad_left"
+	)
 	# While the tree is paused, world cues stay suppressed but pause UI cue
 	# confirms still play.
 	world_sound.reset_stats()
@@ -749,12 +1018,14 @@ func _test_world_and_pause() -> void:
 	pause.queue_free()
 	await get_tree().process_frame
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	_world.queue_free()
 	await get_tree().process_frame
 
 
 func _menu_apply_clean_audio() -> void:
 	MenuSettings.apply_sound_cues(true)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(80, false)
 
 
@@ -842,6 +1113,7 @@ func _cleanup() -> void:
 		_remove_file(str(MenuSettings.profile_paths(id)["settings"]))
 	_remove_tree(str(MenuSettings.profile_paths(PROFILE)["settings"]).get_base_dir())
 	MenuSettings.apply_sound_cues(MenuSettings.DEFAULT_SOUND_CUES)
+	MenuSettings.apply_sound_cue_volume(MenuSettings.DEFAULT_SOUND_CUE_VOLUME)
 	MenuSettings.apply(MenuSettings.DEFAULT_VOLUME, MenuSettings.DEFAULT_MUTED)
 
 
@@ -853,6 +1125,12 @@ func _report() -> void:
 				+ "completion=1 mute=1 off=1 persist=1 pause=1 readonly=1 "
 				+ "pad=1 i18n=1"
 			) % _checks
+		)
+		print(
+			(
+				"SOUND_CUE_VOLUME status=ok checks=%d default=1 clamp=1 "
+				+ "persist=1 isolate=1 apply=1 zero=1 off=1 ui=1 pad=1 i18n=1"
+			) % _volume_checks
 		)
 		print("SOUND_CUES_SMOKE status=ok")
 		get_tree().quit(0)

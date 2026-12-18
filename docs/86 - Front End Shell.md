@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-18
 tags:
   - townsmith
   - ui
@@ -27,7 +27,7 @@ Related: [[00 - Start Here]], [[02 - Game Design]], [[30 - Editor Shell]], [[44 
 | Blueprint Editor | `editor.tscn` | Existing voxel authoring space |
 | Terrain Preview | `main.tscn` | Phase 0 terrain and city benchmark scene |
 | Multiplayer | `mp_world_client.tscn` | Needs `townsmith-server --listen PORT` |
-| Profile | In-menu overlay | Active profile id; cycles `default` + `user://profiles/<id>`, creates sanitized names; persists only `user://profile.cfg` |
+| Profile | In-menu overlay | Active profile id; cycles `default` + `user://profiles/<id>`, creates sanitized names, deletes an inactive named profile after Cancel-default confirmation; persists only `user://profile.cfg` |
 | Settings | In-menu overlay | Master volume, mute, and window mode (windowed/fullscreen/borderless), persisted locally |
 | Quit | — | Exits the process |
 
@@ -40,8 +40,7 @@ The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to 
 - Esc / east face: close the Settings or Profile overlay, or return focus to New City.
 - The Settings overlay edits master volume (0–100), mute, and window mode (windowed/fullscreen/borderless), previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Window mode is a no-op under the headless driver. Missing/corrupt/future-version files fall back to 100/unmuted/windowed.
 
-All strings are keyed through `world_i18n.gd` in English and German. The menu includes the Profile picker keys; the current suite reports `LOCALE_CHECK editor=335 world=3073 content=34 missing_de=0 status=ok` (floor 3073).
-All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **3071** world keys after the input-rebinding and accessibility additions (`LOCALE_CHECK editor=335 world=3071 content=34 missing_de=0 status=ok`).
+All strings are keyed through `world_i18n.gd` in English and German. The menu includes the Profile picker and delete keys; the current suite reports `LOCALE_CHECK editor=335 world=3384 content=34 missing_de=0 status=ok`.
 
 ## 3. Smoke
 
@@ -66,7 +65,7 @@ MAIN_MENU_FORWARD --smoke chunks=9 status=ok
 The forward probe runs the legacy `-- --smoke` path and asserts the terrain streaming marker, proving the menu does not hide the Phase 0 gate.
 
 The profile picker has its own isolated contract:
-`GODOT=/path/to/godot ./scripts/smoke_profile_picker.sh` runs the real main menu under a temporary `XDG_DATA_HOME` and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK` (with restart, CLI-override, and env-override helper markers).
+`GODOT=/path/to/godot ./scripts/smoke_profile_picker.sh` runs the real main menu under a temporary `XDG_DATA_HOME` and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1`, `PROFILE_DELETE status=ok checks=38 confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1`, and `PROFILE_PICKER_SMOKE OK` (with restart, CLI-override, and env-override helper markers).
 
 ## 4. Save state and corrupt-save handling
 
@@ -254,11 +253,11 @@ Enter/Space or `ui_accept` activates the focused button, Esc and `ui_cancel`
 dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1
 persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
 
-## Main-menu profile picker (2026-12-28)
+## Main-menu profile picker (2026-12-18)
 
-The main menu adds a standalone **Profile: `<id>`** row just before **Settings**. It is not in the base `ITEMS` list, so the pinned `buttons=8` and `checksum=2cf1465e` contract stays unchanged, but it joins the vertical focus chain and carries the shared visible ring, a localized hint, and bounded screen-reader name/description. **Enter/A** opens the Profile overlay; **Esc/B** closes it and returns focus to the row. The overlay shows the active profile, the sorted available list (`default` plus valid directories under `user://profiles/<id>`), a **Next profile** cycle button, a `New profile name` bounded field (`max_length=32`), **Create profile**, and **Close**. All controls are reachable by Tab/D-pad, wrap in a closed ring, and open instantly under Reduced motion; the status line is a polite live region.
+The main menu adds a standalone **Profile: `<id>`** row just before **Settings**. It is not in the base `ITEMS` list, so the pinned `buttons=8` and `checksum=2cf1465e` contract stays unchanged, but it joins the vertical focus chain and carries the shared visible ring, a localized hint, and bounded screen-reader name/description. **Enter/A** opens the Profile overlay; **Esc/B** closes it and returns focus to the row. The overlay shows the active profile, the sorted available list (`default` plus valid directories under `user://profiles/<id>`), a **Next profile** cycle button, **Next delete target** / **Delete profile** controls with a target label and disabled-reason note, a `New profile name` bounded field (`max_length=32`), **Create profile**, and **Close**. All controls are reachable by Tab/D-pad, wrap in a closed ring, and open instantly under Reduced motion; the status line is a polite live region. The panel scrolls like Settings at 150% UI scale and long pseudo strings.
 
-Selecting or creating a profile writes only `user://profile.cfg` atomically through `.tmp` → rename, updates main-menu Settings to that profile's paths/values immediately, and is used by later scene launches/restarts. Settings, saves, and blueprints are never copied or rewritten; a newly created profile's directory stays lazy until its first save. Creation trims outer whitespace, lowercases, and applies the same `[a-z0-9_-]{1,32}` rule as `Profile.sanitize`; empty/invalid/over-long names refuse with a localized hint and an existing name selects that profile. A malformed, wrong-type, or future-version preference file falls back to `default`. Explicit `--profile` or non-empty `TOWNSMITH_PROFILE` keeps precedence: the picker shows the profile as locked, disables cycle/name/create, and refuses changes without overwriting the saved preference. EN/DE labels differ and all profile strings stay within the 120-character pseudo bound. Contract: `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` + `PROFILE_PICKER_SMOKE OK` (`scripts/smoke_profile_picker.sh`); docs/102 §1.
+Selecting or creating a profile writes only `user://profile.cfg` atomically through `.tmp` → rename, updates main-menu Settings to that profile's paths/values immediately, and is used by later scene launches/restarts. Settings, saves, and blueprints are never copied or rewritten; a newly created profile's directory stays lazy until its first save. Creation trims outer whitespace, lowercases, and applies the same `[a-z0-9_-]{1,32}` rule as `Profile.sanitize`; empty/invalid/over-long names refuse with a localized hint and an existing name selects that profile. A malformed, wrong-type, or future-version preference file falls back to `default`. Explicit `--profile` or non-empty `TOWNSMITH_PROFILE` keeps precedence: the picker shows the profile as locked, disables cycle/name/create/delete, and refuses changes without overwriting the saved preference. Deleting an inactive named profile opens a confirmation modal with **Cancel** focused by default; Cancel/`Esc`/pad `B` restore focus to **Delete profile** without removing anything, while Confirm removes only `user://profiles/<id>` recursively via `Profile.delete_profile(id)`, refreshes the list, leaves the active profile and `user://profile.cfg` unchanged, resets the delete target to `default`, and focuses the delete target cycle. `default`, the active profile, invalid/traversal-like ids, and non-directories are refused; a missing directory is clean and idempotent; switching active away first makes a named profile deletable. EN/DE labels differ and all profile strings stay within the 120-character pseudo bound. Contracts: `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1`, `PROFILE_DELETE status=ok checks=38 confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1` + `PROFILE_PICKER_SMOKE OK` (`scripts/smoke_profile_picker.sh`); docs/102 §1.
 
 ## Sound cues (2026-12-28)
 

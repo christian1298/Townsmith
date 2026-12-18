@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Current heartbeat document version.
+///
+/// Additive fields (PID liveness is derived by the reader; the TPS trend lives
+/// in the heartbeat) keep version 1: old documents parse with the empty trend
+/// defaults and new documents remain readable by old readers as JSON.
 pub const STATUS_FORMAT_VERSION: u16 = 1;
 
 /// Heartbeat refresh interval used by the listen loop.
@@ -28,6 +32,17 @@ pub const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Age after which a heartbeat is treated as stale.
 pub const STATUS_STALE_AFTER_SECS: u64 = 10;
+
+/// Number of recent measured tick-rate intervals kept for the TPS trend.
+///
+/// The listener refreshes its heartbeat once per [`STATUS_HEARTBEAT_INTERVAL`],
+/// so this fixed ring covers the latest 12 one-second samples and never grows
+/// with uptime. Old heartbeats without the trend fields default to an empty
+/// window of this size.
+pub const TPS_TREND_WINDOW: usize = 12;
+
+/// Scale used to round reported TPS trend values to three decimal places.
+const TPS_REPORT_SCALE: f64 = 1_000.0;
 
 /// Default heartbeat file name when no save path is configured.
 pub const DEFAULT_STATUS_FILE: &str = "townsmith-server.status.json";
@@ -122,6 +137,179 @@ pub fn status_path_for_save(save_path: &Path) -> PathBuf {
     appended(save_path, ".status.json")
 }
 
+/// Round a TPS report value to three decimals deterministically.
+#[must_use]
+fn round_tps(value: f64) -> f64 {
+    (value * TPS_REPORT_SCALE).round() / TPS_REPORT_SCALE
+}
+
+fn default_tps_window_size() -> u32 {
+    TPS_TREND_WINDOW as u32
+}
+
+/// Bounded ring of recent measured tick-rate samples.
+///
+/// Callers ingest explicit tick deltas and elapsed durations
+/// ([`TpsTrend::record_ticks`] / [`TpsTrend::record_interval`]); the type owns
+/// no clock, so tests and callers can drive it deterministically. Memory is a
+/// fixed [`TPS_TREND_WINDOW`] array regardless of how many samples arrive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TpsTrend {
+    samples: [f64; TPS_TREND_WINDOW],
+    next: usize,
+    len: usize,
+}
+
+impl Default for TpsTrend {
+    fn default() -> Self {
+        Self {
+            samples: [0.0; TPS_TREND_WINDOW],
+            next: 0,
+            len: 0,
+        }
+    }
+}
+
+/// Read-only summary of a bounded [`TpsTrend`].
+///
+/// `avg`, `min`, and `max` are `None` while the window is empty: no rate is
+/// fabricated before at least one measured interval exists.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TpsTrendSummary {
+    pub window_size: u32,
+    pub sample_count: u32,
+    pub avg: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+impl TpsTrend {
+    /// Fixed window capacity.
+    pub const WINDOW: usize = TPS_TREND_WINDOW;
+
+    /// Record one already-measured rate. Non-finite and negative values are
+    /// ignored so a bad sample cannot poison the window.
+    pub fn record_rate(&mut self, rate: f64) {
+        if !rate.is_finite() || rate < 0.0 {
+            return;
+        }
+        self.samples[self.next] = rate;
+        self.next = (self.next + 1) % TPS_TREND_WINDOW;
+        self.len = (self.len + 1).min(TPS_TREND_WINDOW);
+    }
+
+    /// Record one measured tick interval. Returns the measured rate, or `None`
+    /// when the elapsed duration is zero (no honest rate can be derived) or
+    /// non-finite.
+    pub fn record_interval(&mut self, tick_delta: u64, elapsed: Duration) -> Option<f64> {
+        let seconds = elapsed.as_secs_f64();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return None;
+        }
+        let rate = tick_delta as f64 / seconds;
+        if !rate.is_finite() {
+            return None;
+        }
+        self.record_rate(rate);
+        Some(rate)
+    }
+
+    /// Record the interval between two authoritative tick counts, saturating a
+    /// backwards or replayed tick to a zero-rate sample instead of underflowing.
+    pub fn record_ticks(
+        &mut self,
+        previous_tick: u64,
+        tick: u64,
+        elapsed: Duration,
+    ) -> Option<f64> {
+        self.record_interval(tick.saturating_sub(previous_tick), elapsed)
+    }
+
+    /// Number of samples currently in the window.
+    #[must_use]
+    pub fn sample_count(&self) -> usize {
+        self.len
+    }
+
+    /// True before any measured interval has been recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Iterate samples oldest to newest.
+    pub fn samples(&self) -> impl Iterator<Item = f64> + '_ {
+        let start = if self.len == TPS_TREND_WINDOW {
+            self.next
+        } else {
+            0
+        };
+        (0..self.len).map(move |offset| self.samples[(start + offset) % TPS_TREND_WINDOW])
+    }
+
+    /// Current bounded summary. Empty windows report no fabricated stats.
+    #[must_use]
+    pub fn summary(&self) -> TpsTrendSummary {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        let mut sum = 0.0;
+        for sample in self.samples() {
+            sum += sample;
+            if sample < min {
+                min = sample;
+            }
+            if sample > max {
+                max = sample;
+            }
+        }
+        let (avg, min, max) = if self.len == 0 {
+            (None, None, None)
+        } else {
+            (
+                Some(round_tps(sum / self.len as f64)),
+                Some(round_tps(min)),
+                Some(round_tps(max)),
+            )
+        };
+        TpsTrendSummary {
+            window_size: TPS_TREND_WINDOW as u32,
+            sample_count: self.len as u32,
+            avg,
+            min,
+            max,
+        }
+    }
+}
+
+/// Check whether a PID currently exists on this host.
+///
+/// Returns `Some(true)` when the process entry exists, `Some(false)` for zero
+/// or a missing process, and `None` when the platform cannot answer safely
+/// (non-Linux hosts, or an unreadable `/proc`). This reports only that a
+/// process exists: it makes no identity or PID-reuse claim.
+#[must_use]
+pub fn pid_alive(pid: u32) -> Option<bool> {
+    if pid == 0 {
+        return Some(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Require a working procfs before interpreting a missing entry as dead.
+        if fs::metadata("/proc/self").is_err() {
+            return None;
+        }
+        match fs::metadata(format!("/proc/{pid}")) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 fn appended(path: &Path, suffix: &str) -> PathBuf {
     let Some(file_name) = path.file_name() else {
         let mut raw = path.as_os_str().to_owned();
@@ -154,6 +342,22 @@ pub struct Heartbeat {
     pub population: u64,
     /// Ticks per second over the last heartbeat window.
     pub tps: f64,
+    /// Capacity of the bounded recent-TPS trend window.
+    #[serde(default = "default_tps_window_size")]
+    pub tps_window_size: u32,
+    /// Measured intervals currently held in the trend window (0..=window).
+    #[serde(default)]
+    pub tps_samples: u32,
+    /// Average of the measured samples, rounded to three decimals; `None`
+    /// while the window is empty.
+    #[serde(default)]
+    pub tps_avg: Option<f64>,
+    /// Minimum of the measured samples, rounded to three decimals.
+    #[serde(default)]
+    pub tps_min: Option<f64>,
+    /// Maximum of the measured samples, rounded to three decimals.
+    #[serde(default)]
+    pub tps_max: Option<f64>,
     pub save_path: Option<String>,
     pub save_bytes: Option<u64>,
     pub last_save_unix: Option<u64>,
@@ -282,6 +486,11 @@ pub struct Snapshot {
     pub cohorts: Option<u64>,
     pub population: Option<u64>,
     pub tps: Option<f64>,
+    pub tps_window_size: Option<u32>,
+    pub tps_samples: Option<u32>,
+    pub tps_avg: Option<f64>,
+    pub tps_min: Option<f64>,
+    pub tps_max: Option<f64>,
     pub save: Option<String>,
     pub save_path: Option<String>,
     pub uptime: Option<u64>,
@@ -289,6 +498,9 @@ pub struct Snapshot {
     pub last_save_unix: Option<u64>,
     pub updated_unix: Option<u64>,
     pub pid: Option<u32>,
+    /// Whether the heartbeat PID still exists, checked at snapshot read time.
+    /// `None` means the platform cannot answer or no heartbeat was read.
+    pub pid_alive: Option<bool>,
     pub stale: bool,
     pub heartbeat_path: PathBuf,
     pub heartbeat_error: Option<String>,
@@ -307,6 +519,11 @@ impl Snapshot {
             cohorts: None,
             population: None,
             tps: None,
+            tps_window_size: None,
+            tps_samples: None,
+            tps_avg: None,
+            tps_min: None,
+            tps_max: None,
             save: None,
             save_path: None,
             uptime: None,
@@ -314,6 +531,7 @@ impl Snapshot {
             last_save_unix: None,
             updated_unix: None,
             pid: None,
+            pid_alive: None,
             stale: false,
             heartbeat_path: path.to_path_buf(),
             heartbeat_error: None,
@@ -330,6 +548,24 @@ impl Snapshot {
         self.cohorts = Some(heartbeat.cohorts);
         self.population = Some(heartbeat.population);
         self.tps = Some(heartbeat.tps);
+        self.tps_window_size = Some(heartbeat.tps_window_size);
+        self.tps_samples = Some(heartbeat.tps_samples);
+        let has_samples = heartbeat.tps_samples > 0;
+        self.tps_avg = if has_samples {
+            heartbeat.tps_avg.map(round_tps)
+        } else {
+            None
+        };
+        self.tps_min = if has_samples {
+            heartbeat.tps_min.map(round_tps)
+        } else {
+            None
+        };
+        self.tps_max = if has_samples {
+            heartbeat.tps_max.map(round_tps)
+        } else {
+            None
+        };
         self.save_path = heartbeat.save_path.clone();
         self.save = heartbeat
             .save_path
@@ -341,19 +577,31 @@ impl Snapshot {
         self.last_save_unix = heartbeat.last_save_unix;
         self.updated_unix = Some(heartbeat.updated_unix);
         self.pid = Some(heartbeat.pid);
+        self.pid_alive = pid_alive(heartbeat.pid);
     }
 
     /// The exact one-line text marker.
+    ///
+    /// Fields added after `save` are additive so consumers that parse existing
+    /// key=value tokens keep working.
     #[must_use]
     pub fn marker(&self) -> String {
         let number =
             |value: Option<u64>| value.map_or_else(|| "-".to_string(), |value| value.to_string());
+        let decimal = |value: Option<f64>| {
+            value.map_or_else(|| "-".to_string(), |value| format!("{value:.3}"))
+        };
         let tps = self
             .tps
             .map_or_else(|| "-".to_string(), |value| format!("{value:.1}"));
         let save = self.save.as_deref().unwrap_or("-");
+        let pid_alive = match self.pid_alive {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "-",
+        };
         format!(
-            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={}",
+            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={} pid={} pid_alive={} tps_window_size={} tps_samples={} tps_avg={} tps_min={} tps_max={}",
             self.status.as_str(),
             self.version,
             self.commit,
@@ -364,7 +612,14 @@ impl Snapshot {
             number(self.cohorts),
             number(self.population),
             tps,
-            save
+            save,
+            number(self.pid.map(u64::from)),
+            pid_alive,
+            number(self.tps_window_size.map(u64::from)),
+            number(self.tps_samples.map(u64::from)),
+            decimal(self.tps_avg),
+            decimal(self.tps_min),
+            decimal(self.tps_max)
         )
     }
 
@@ -382,6 +637,11 @@ impl Snapshot {
             "cohorts": self.cohorts,
             "population": self.population,
             "tps": self.tps,
+            "tps_window_size": self.tps_window_size,
+            "tps_samples": self.tps_samples,
+            "tps_avg": self.tps_avg,
+            "tps_min": self.tps_min,
+            "tps_max": self.tps_max,
             "save": self.save,
             "uptime": self.uptime,
             "bytes": self.bytes,
@@ -389,6 +649,7 @@ impl Snapshot {
             "save_path": self.save_path,
             "updated_unix": self.updated_unix,
             "pid": self.pid,
+            "pid_alive": self.pid_alive,
             "stale": self.stale,
             "heartbeat": self.heartbeat_path.to_string_lossy(),
             "heartbeat_error": self.heartbeat_error,
@@ -481,6 +742,11 @@ mod tests {
             cohorts: 0,
             population: 3277,
             tps: 1.5,
+            tps_window_size: TPS_TREND_WINDOW as u32,
+            tps_samples: 3,
+            tps_avg: Some(1.667),
+            tps_min: Some(1.0),
+            tps_max: Some(2.5),
             save_path: Some("/srv/townsmith/world.json".to_string()),
             save_bytes: Some(576),
             last_save_unix: Some(1_796_000_040),
@@ -542,6 +808,13 @@ mod tests {
             "cohorts",
             "population",
             "tps",
+            "tps_window_size",
+            "tps_samples",
+            "tps_avg",
+            "tps_min",
+            "tps_max",
+            "pid",
+            "pid_alive",
             "save",
             "uptime",
             "bytes",
@@ -553,7 +826,9 @@ mod tests {
         assert_eq!(json["commit"], "abc1234");
         assert_eq!(json["status"], "partial");
         assert!(snapshot.marker().contains(" tick=- day=- clients=- "));
-        assert!(snapshot.marker().ends_with(" tps=- save=-"));
+        assert!(snapshot
+            .marker()
+            .ends_with(" tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=-"));
     }
 
     #[test]
@@ -591,10 +866,17 @@ mod tests {
             "cohorts",
             "population",
             "tps",
+            "tps_window_size",
+            "tps_samples",
+            "tps_avg",
+            "tps_min",
+            "tps_max",
             "save",
             "uptime",
             "bytes",
             "last_save_unix",
+            "pid",
+            "pid_alive",
         ] {
             assert!(json.get(key).is_some(), "{key} must be present");
         }
@@ -604,15 +886,146 @@ mod tests {
         assert_eq!(json["clients"], 2);
         assert_eq!(json["population"], 3277);
         assert_eq!(json["tps"], 1.5);
+        assert_eq!(json["tps_window_size"], TPS_TREND_WINDOW);
+        assert_eq!(json["tps_samples"], 3);
+        assert_eq!(json["tps_avg"], 1.667);
+        assert_eq!(json["tps_min"], 1.0);
+        assert_eq!(json["tps_max"], 2.5);
         assert_eq!(json["save"], "world.json");
         assert_eq!(json["uptime"], 48);
         assert_eq!(json["bytes"], 576);
         assert_eq!(json["last_save_unix"], 1_796_000_040);
+        assert_eq!(json["pid"], std::process::id());
+        #[cfg(target_os = "linux")]
+        assert_eq!(json["pid_alive"], true);
+        #[cfg(not(target_os = "linux"))]
+        assert!(json["pid_alive"].is_null());
 
+        let alive = if cfg!(target_os = "linux") {
+            "true"
+        } else {
+            "-"
+        };
         assert_eq!(
             snapshot.marker(),
-            "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json"
+            format!(
+                "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json pid={} pid_alive={} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500",
+                std::process::id(),
+                alive
+            )
         );
+    }
+
+    #[test]
+    fn legacy_heartbeat_without_trend_fields_parses_with_empty_window() {
+        let dir = TempDir::new("legacy");
+        let path = dir.file("legacy.status.json");
+        let legacy = r#"{"format_version":1,"version":"0.1.0","commit":"abc1234","pid":42,"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"save_path":"/srv/world.json","save_bytes":576,"last_save_unix":150}"#;
+        fs::write(&path, legacy).expect("write legacy heartbeat");
+        let parsed = Heartbeat::read(&path).expect("legacy heartbeat parses");
+        assert_eq!(parsed.tps, 2.5);
+        assert_eq!(parsed.tps_window_size, TPS_TREND_WINDOW as u32);
+        assert_eq!(parsed.tps_samples, 0);
+        assert_eq!(parsed.tps_avg, None);
+        assert_eq!(parsed.tps_min, None);
+        assert_eq!(parsed.tps_max, None);
+    }
+
+    #[test]
+    fn pid_liveness_reports_current_and_rejects_missing_without_panic() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(pid_alive(std::process::id()), Some(true));
+        assert_eq!(pid_alive(0), Some(false));
+        #[cfg(target_os = "linux")]
+        assert_eq!(pid_alive(u32::MAX), Some(false));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(pid_alive(u32::MAX), None);
+    }
+
+    #[test]
+    fn snapshot_reports_absent_pid_as_not_alive_or_unknown() {
+        let dir = TempDir::new("dead-pid");
+        let path = dir.file("world.status.json");
+        let mut hb = heartbeat();
+        hb.pid = u32::MAX;
+        hb.write_atomic(&path).expect("write heartbeat");
+        let snapshot = read_snapshot(&path, &identity(), clock_secs());
+        let json = snapshot.json();
+        assert_eq!(json["pid"], u32::MAX);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(json["pid_alive"], false);
+            assert!(snapshot.marker().contains(" pid_alive=false "));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(json["pid_alive"].is_null());
+            assert!(snapshot.marker().contains(" pid_alive=- "));
+        }
+    }
+
+    #[test]
+    fn tps_trend_is_empty_until_a_measured_interval_exists() {
+        let mut trend = TpsTrend::default();
+        let summary = trend.summary();
+        assert_eq!(summary.window_size, TPS_TREND_WINDOW as u32);
+        assert_eq!(summary.sample_count, 0);
+        assert_eq!(summary.avg, None);
+        assert_eq!(summary.min, None);
+        assert_eq!(summary.max, None);
+        assert!(trend.is_empty());
+
+        assert_eq!(trend.record_interval(10, Duration::ZERO), None);
+        trend.record_rate(f64::NAN);
+        trend.record_rate(-1.0);
+        assert!(trend.is_empty());
+        assert_eq!(trend.summary().avg, None);
+    }
+
+    #[test]
+    fn tps_trend_window_is_bounded_and_wraps_in_ingestion_order() {
+        let mut trend = TpsTrend::default();
+        for rate in 1..=15 {
+            trend.record_rate(rate as f64);
+        }
+        assert_eq!(trend.sample_count(), TPS_TREND_WINDOW);
+        let samples: Vec<f64> = trend.samples().collect();
+        assert_eq!(samples.len(), TPS_TREND_WINDOW);
+        assert_eq!(samples.first(), Some(&4.0), "oldest sample after wrap");
+        assert_eq!(samples.last(), Some(&15.0), "newest sample");
+
+        let summary = trend.summary();
+        assert_eq!(summary.window_size, TPS_TREND_WINDOW as u32);
+        assert_eq!(summary.sample_count, TPS_TREND_WINDOW as u32);
+        assert_eq!(summary.avg, Some(9.5));
+        assert_eq!(summary.min, Some(4.0));
+        assert_eq!(summary.max, Some(15.0));
+    }
+
+    #[test]
+    fn tps_trend_rounds_three_decimals_and_handles_backwards_ticks() {
+        let mut trend = TpsTrend::default();
+        assert_eq!(
+            trend.record_interval(5, Duration::from_secs(3)),
+            Some(5.0 / 3.0)
+        );
+        trend.record_interval(2, Duration::from_secs(1));
+        trend.record_interval(2, Duration::from_secs(1));
+        let summary = trend.summary();
+        assert_eq!(summary.sample_count, 3);
+        assert_eq!(summary.avg, Some(1.889));
+        assert_eq!(summary.min, Some(1.667));
+        assert_eq!(summary.max, Some(2.0));
+
+        // A rolled-back tick cannot underflow; it is an honest zero-rate sample.
+        assert_eq!(
+            trend.record_ticks(100, 90, Duration::from_secs(1)),
+            Some(0.0)
+        );
+        assert_eq!(trend.sample_count(), 4);
+        assert_eq!(trend.summary().min, Some(0.0));
+        assert_eq!(trend.record_ticks(0, 10, Duration::ZERO), None);
+        assert_eq!(trend.sample_count(), 4);
     }
 
     #[test]

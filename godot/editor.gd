@@ -19,6 +19,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --selection-smoke
 ##   godot --headless --path godot res://editor.tscn -- --grid-smoke
 ##   godot --headless --path godot res://editor.tscn -- --palette-smoke
+##   godot --headless --path godot res://editor.tscn -- --recent-materials-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -34,6 +35,7 @@ const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
 const ObjectiveCardScene = preload("res://objective_card.tscn")
 const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const EditorColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
@@ -175,6 +177,16 @@ const PALETTE_CHIP_ACTIVE_BG := Color(0.20, 0.24, 0.30, 0.95)
 const PALETTE_CHIP_IDLE_BG := Color(0.10, 0.12, 0.15, 0.72)
 const PALETTE_CHIP_ACTIVE_BORDER := 3
 
+## Recently used materials row (docs/98 §27). Every material selection through
+## the normal paths moves that id to the front, deduplicated and capped at
+## eight. Only ids present in `MATERIALS` are shown; selecting a chip calls
+## `_select_material` exactly like the number keys and Up/Down. Chips are
+## focusable buttons in their own row so the palette labels stay non-focusable
+## and the numeric shortcuts are never stolen.
+const RECENT_MATERIALS_CAP := 8
+const RECENT_MATERIAL_ROW_WIDTH := 300.0
+const RECENT_CHIP_A11Y_BOUND := PALETTE_CHIP_A11Y_BOUND
+
 ## Deterministic gamepad navigation. Up/Down move the active palette material
 ## in id order (the same selection the number keys and the palette print),
 ## Left/Right walk a linear focus ring across the palette, stats, blueprint
@@ -191,6 +203,7 @@ const GAMEPAD_ACTIONS := [
 	"ui_cancel",
 	"pad_delete",
 	"pad_snap",
+	"pad_recent",
 ]
 const STICK_DEADZONE := 0.5
 ## Linear focus ring in visual order. `palette` owns material selection; the
@@ -280,6 +293,18 @@ var _palette_chips_flow: HFlowContainer
 var _palette_chips: Array[Label] = []
 var _palette_chip_keys: Array[String] = []
 var _palette_chip_numbers: Array[int] = []
+## Recently used material row: session-only state (never saved) plus a fixed
+## pool of `RECENT_MATERIALS_CAP` focusable chip buttons.
+var _recent_row: VBoxContainer
+var _recent_title_label: Label
+var _recent_empty_label: Label
+var _recent_chips_flow: HFlowContainer
+var _recent_chips: Array[Button] = []
+var _recent_materials: Array = []
+var _recent_pad_active := false
+var _recent_focus_index := 0
+var _recent_return_gamepad_focus := "palette"
+var _recent_return_focus_owner: Control
 var _stats_label: Label
 var _status_label: Label
 var _language_label: Label
@@ -569,6 +594,12 @@ func _ready() -> void:
 		call_deferred("_run_palette_smoke")
 		return
 
+	if _is_recent_materials_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_recent_materials_smoke")
+		return
+
 	if _is_stats_smoke():
 		_build_shell()
 		_build_ui()
@@ -786,6 +817,9 @@ func gamepad_snapshot() -> Dictionary:
 		"library_selection": _library_selection,
 		"library_rows": _library_row_count(),
 		"new_open": _new_dialog_open,
+		"recent_active": _recent_pad_active,
+		"recent_index": _recent_focus_index,
+		"recent_focus": _recent_chip_focused_index(),
 	}
 
 
@@ -816,25 +850,30 @@ func _dispatch_gamepad(action: String) -> bool:
 	elif _new_dialog_open:
 		handled = _gamepad_new_dialog(action)
 	else:
-		match action:
-			"pad_delete":
-				_remove_under_crosshair()
-				handled = true
-			"pad_snap":
-				_toggle_snap()
-				handled = true
-			"ui_up":
-				handled = _gamepad_step(-1)
-			"ui_down":
-				handled = _gamepad_step(1)
-			"ui_left":
-				handled = _gamepad_focus_move(-1)
-			"ui_right":
-				handled = _gamepad_focus_move(1)
-			"ui_accept":
-				handled = _gamepad_accept()
-			"ui_cancel":
-				handled = _gamepad_cancel()
+		if _recent_pad_active and _gamepad_recent_action(action):
+			handled = true
+		else:
+			match action:
+				"pad_delete":
+					_remove_under_crosshair()
+					handled = true
+				"pad_snap":
+					_toggle_snap()
+					handled = true
+				"ui_up":
+					handled = _gamepad_step(-1)
+				"ui_down":
+					handled = _gamepad_step(1)
+				"ui_left":
+					handled = _gamepad_focus_move(-1)
+				"ui_right":
+					handled = _gamepad_focus_move(1)
+				"ui_accept":
+					handled = _gamepad_accept()
+				"ui_cancel":
+					handled = _gamepad_cancel()
+				"pad_recent":
+					handled = _gamepad_recent_enter()
 	if not handled:
 		return false
 	_gamepad_active = action != "ui_cancel"
@@ -979,6 +1018,110 @@ func _gamepad_cancel() -> bool:
 	return true
 
 
+## Recently used materials row on the pad: LB (`pad_recent`) enters the row on
+## its most-recent chip when recents exist, D-pad Left/Right (and Up/Down)
+## wrap across the visible chips, Accept selects the focused chip through
+## `_select_material`, and Cancel restores the prior pad ring focus and real
+## focused control. The six-entry main ring is unchanged.
+func _gamepad_recent_enter() -> bool:
+	if _recent_materials.is_empty() or _recent_chips.is_empty():
+		return false
+	_recent_return_gamepad_focus = _gamepad_focus
+	var owner_control: Control = null
+	if is_inside_tree():
+		owner_control = get_viewport().gui_get_focus_owner()
+	_recent_return_focus_owner = null
+	if owner_control != null and is_instance_valid(owner_control) \
+			and not _is_recent_chip_node(owner_control):
+		_recent_return_focus_owner = owner_control
+	_recent_pad_active = true
+	_focus_recent_chip(0)
+	return true
+
+
+func _gamepad_recent_action(action: String) -> bool:
+	match action:
+		"ui_left", "ui_up":
+			_gamepad_recent_move(-1)
+			return true
+		"ui_right", "ui_down":
+			_gamepad_recent_move(1)
+			return true
+		"ui_accept":
+			_gamepad_recent_accept()
+			return true
+		"ui_cancel":
+			_gamepad_recent_cancel()
+			return true
+		"pad_recent":
+			_focus_recent_chip(_recent_focus_index)
+			return true
+	return false
+
+
+func _gamepad_recent_move(step: int) -> void:
+	var count := _recent_materials.size()
+	if count <= 0:
+		_recent_focus_index = 0
+		return
+	_focus_recent_chip(posmod(_recent_focus_index + step, count))
+
+
+func _gamepad_recent_accept() -> void:
+	_activate_recent_chip(_recent_focus_index)
+	var index := _recent_materials.find(_active_material)
+	if index >= 0:
+		_focus_recent_chip(index)
+
+
+func _gamepad_recent_cancel() -> void:
+	_recent_pad_active = false
+	var owner_control := _recent_return_focus_owner
+	_recent_return_focus_owner = null
+	_gamepad_focus = _recent_return_gamepad_focus
+	if owner_control != null and is_instance_valid(owner_control) \
+			and owner_control.is_inside_tree() and owner_control.visible \
+			and owner_control.focus_mode != Control.FOCUS_NONE:
+		owner_control.grab_focus()
+	else:
+		var chip := _recent_chip_at(_recent_focus_index)
+		if chip != null:
+			chip.release_focus()
+
+
+func _recent_chip_at(index: int) -> Button:
+	if index < 0 or index >= _recent_chips.size():
+		return null
+	return _recent_chips[index]
+
+
+func _is_recent_chip_node(node) -> bool:
+	if node == null or not (node is Button):
+		return false
+	for chip in _recent_chips:
+		if chip == node:
+			return true
+	return false
+
+
+func _focus_recent_chip(index: int) -> void:
+	if _recent_materials.is_empty():
+		_recent_focus_index = 0
+		return
+	_recent_focus_index = clampi(index, 0, _recent_materials.size() - 1)
+	var chip := _recent_chip_at(_recent_focus_index)
+	if chip != null and chip.visible:
+		chip.grab_focus()
+
+
+func _recent_chip_focused_index() -> int:
+	for index in _recent_chips.size():
+		var chip: Button = _recent_chips[index]
+		if chip != null and chip.visible and chip.has_focus():
+			return index
+	return -1
+
+
 ## Process one live joypad event. Keys keep their native bindings; this only
 ## consumes pad buttons and the left stick.
 func _gamepad_action_for_event(event: InputEvent) -> String:
@@ -998,6 +1141,10 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 					return "pad_delete"
 				"snap":
 					return "pad_snap"
+		# LB is free unless input bindings assigned it an editor action above;
+		# it enters the recently used materials row when chips exist.
+		if button.button_index == JOY_BUTTON_LEFT_SHOULDER:
+			return "pad_recent"
 		for action in GAMEPAD_ACTIONS:
 			if not InputMap.has_action(str(action)):
 				continue
@@ -4091,6 +4238,7 @@ func _build_ui() -> void:
 	_cell_readout.offset_top = 16.0
 	_cell_readout.offset_bottom = 64.0
 	_cell_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_cell_readout.text_direction = Control.TEXT_DIRECTION_LTR
 	_cell_readout.add_theme_font_size_override("font_size", 13)
 	_cell_readout.visible = false
 
@@ -4117,6 +4265,7 @@ func _build_ui() -> void:
 	ui.add_child(_palette_chips_flow)
 	_build_palette_chips()
 	_build_snap_row(ui)
+	_build_recent_materials_row(ui)
 
 	_stats_label = _add_label(ui, Control.PRESET_TOP_RIGHT)
 	_stats_label.offset_left = -380.0
@@ -4124,6 +4273,7 @@ func _build_ui() -> void:
 	_stats_label.offset_top = 16.0
 	_stats_label.offset_bottom = 120.0
 	_stats_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_stats_label.text_direction = Control.TEXT_DIRECTION_LTR
 
 	_status_label = _add_label(ui, Control.PRESET_CENTER_BOTTOM)
 	_status_label.offset_left = -260.0
@@ -4159,6 +4309,8 @@ func _build_ui() -> void:
 	ui.add_child(blueprint_bar)
 
 	_blueprint_name = LineEdit.new()
+	_blueprint_name.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	_blueprint_name.text_direction = Control.TEXT_DIRECTION_LTR
 	_default_blueprint_name = _i18n.t("base.editor.blueprint.default_name")
 	_blueprint_name.text = _default_blueprint_name
 	_blueprint_name.custom_minimum_size = Vector2(220.0, 0.0)
@@ -4198,6 +4350,8 @@ func _build_ui() -> void:
 	metadata_bar.add_child(_author_label)
 
 	_blueprint_author = LineEdit.new()
+	_blueprint_author.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	_blueprint_author.text_direction = Control.TEXT_DIRECTION_LTR
 	_blueprint_author.custom_minimum_size = Vector2(110.0, 0.0)
 	metadata_bar.add_child(_blueprint_author)
 
@@ -4206,6 +4360,8 @@ func _build_ui() -> void:
 	metadata_bar.add_child(_tags_label)
 
 	_blueprint_tags = LineEdit.new()
+	_blueprint_tags.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	_blueprint_tags.text_direction = Control.TEXT_DIRECTION_LTR
 	_blueprint_tags.custom_minimum_size = Vector2(180.0, 0.0)
 	_blueprint_tags.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	metadata_bar.add_child(_blueprint_tags)
@@ -4261,6 +4417,7 @@ func _build_ui() -> void:
 	add_child(_back_dialog)
 
 	_build_library_popup(ui)
+	_apply_direction()
 
 ## In-editor library browser: a bounded read-only list that loads a package
 ## through the same `_load_blueprint` path as F9. It never inserts or mutates.
@@ -5134,6 +5291,7 @@ func _flat_material(color: Color) -> StandardMaterial3D:
 	return material
 
 func _select_material(id: int) -> void:
+	_record_recent_material(id)
 	_active_material = id
 	_active_prop = -1
 	if _metrics != null:
@@ -5189,6 +5347,7 @@ func _update_palette_label() -> void:
 			_door_hinge_label(), _door_axis_label()]))
 	_palette_label.text = "\n".join(lines)
 	_refresh_palette_chips()
+	_refresh_recent_materials()
 
 ## One chip per palette entry, in the same 1-5 / 6-9 order the number keys and
 ## Up/Down already use. Built once; `_refresh_palette_chips` keeps them current.
@@ -5312,6 +5471,296 @@ func palette_chip_snapshot() -> Array:
 			"size": chip.size,
 		})
 	return rows
+
+## Build the session-only recently used materials row. The fixed chip pool is
+## created once so focus, theme overrides, and neighbor paths stay stable while
+## the visible list order changes.
+func _build_recent_materials_row(parent: Control) -> void:
+	_recent_row = VBoxContainer.new()
+	_recent_row.name = "RecentMaterials"
+	_recent_row.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_recent_row.offset_left = 16.0
+	_recent_row.offset_top = 212.0
+	_recent_row.offset_right = 16.0 + RECENT_MATERIAL_ROW_WIDTH
+	_recent_row.offset_bottom = 344.0
+	_recent_row.add_theme_constant_override("separation", 4)
+	_recent_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(_recent_row)
+
+	_recent_title_label = Label.new()
+	_recent_title_label.name = "RecentMaterialsTitle"
+	_recent_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_recent_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_recent_title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_recent_title_label.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+	_recent_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_recent_title_label.add_theme_constant_override("shadow_offset_x", 1)
+	_recent_title_label.add_theme_constant_override("shadow_offset_y", 1)
+	_recent_row.add_child(_recent_title_label)
+
+	_recent_chips_flow = HFlowContainer.new()
+	_recent_chips_flow.name = "RecentMaterialChips"
+	_recent_chips_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_recent_chips_flow.add_theme_constant_override(
+		"h_separation", int(PALETTE_CHIP_SEPARATION.x))
+	_recent_chips_flow.add_theme_constant_override(
+		"v_separation", int(PALETTE_CHIP_SEPARATION.y))
+	_recent_chips_flow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_recent_row.add_child(_recent_chips_flow)
+
+	for index in RECENT_MATERIALS_CAP:
+		var chip := Button.new()
+		chip.name = "RecentChip%d" % index
+		chip.focus_mode = Control.FOCUS_ALL
+		chip.custom_minimum_size = Vector2(64.0, 24.0)
+		chip.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+		chip.visible = false
+		chip.pressed.connect(_activate_recent_chip.bind(index))
+		_recent_chips_flow.add_child(chip)
+		_recent_chips.append(chip)
+
+	_recent_empty_label = Label.new()
+	_recent_empty_label.name = "RecentMaterialsEmpty"
+	_recent_empty_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_recent_empty_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_recent_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_recent_empty_label.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+	_recent_empty_label.add_theme_color_override("font_color", Color(0.72, 0.77, 0.84))
+	_recent_row.add_child(_recent_empty_label)
+	_refresh_recent_materials()
+
+
+## True only for ids present in the authoritative palette (`MATERIALS`).
+func _is_palette_material(id: int) -> bool:
+	for entry in MATERIALS:
+		if int(entry["id"]) == id:
+			return true
+	return false
+
+
+## Pure most-recent-first insertion: validates against the palette, dedupes,
+## and stops at `cap`. Used for live updates and cheap unit assertions.
+func _push_recent_id(entries: Array, id: int, cap: int = RECENT_MATERIALS_CAP) -> Array:
+	if cap <= 0 or not _is_palette_material(id):
+		return entries.duplicate()
+	var out: Array = [id]
+	for raw in entries:
+		var existing := int(raw)
+		if existing == id or not _is_palette_material(existing) or out.has(existing):
+			continue
+		if out.size() >= cap:
+			break
+		out.append(existing)
+	return out
+
+
+func _sanitize_recent_materials() -> void:
+	var clean: Array = []
+	for raw in _recent_materials:
+		var id := int(raw)
+		if not _is_palette_material(id) or clean.has(id):
+			continue
+		clean.append(id)
+		if clean.size() >= RECENT_MATERIALS_CAP:
+			break
+	_recent_materials = clean
+
+
+## Called by `_select_material` so number keys, Up/Down, pad Accept, and chip
+## activation all feed the same session list. Unknown ids are ignored.
+func _record_recent_material(id: int) -> void:
+	if not _is_palette_material(id):
+		return
+	_recent_materials = _push_recent_id(_recent_materials, id)
+
+
+func _activate_recent_chip(index: int) -> void:
+	var chip := _recent_chip_at(index)
+	if chip == null or not chip.visible:
+		return
+	var id := int(chip.get_meta("material_id", 0))
+	if not _is_palette_material(id):
+		return
+	_select_material(id)
+
+
+func _recent_summary_text() -> String:
+	if _recent_materials.is_empty():
+		return _i18n.t("base.editor.recent.empty")
+	var names := PackedStringArray()
+	for raw in _recent_materials:
+		names.append(_material_name(int(raw)))
+	return "%s: %s" % [_i18n.t("base.editor.recent.title"), ", ".join(names)]
+
+
+## Rebuild the recent row's visible order, localized text, tooltip, focus
+## neighbors, highlight, and screen-reader fields. Never touches volume,
+## history, or `_active_material`.
+func _refresh_recent_materials() -> void:
+	if _recent_row == null or _recent_title_label == null:
+		return
+	var focused_material := 0
+	for chip in _recent_chips:
+		if chip != null and chip.visible and chip.has_focus():
+			focused_material = int(chip.get_meta("material_id", 0))
+			break
+	_sanitize_recent_materials()
+	var count := _recent_materials.size()
+	var title: String = _i18n.t("base.editor.recent.title")
+	_recent_title_label.text = title
+	_recent_empty_label.text = _i18n.t("base.editor.recent.empty")
+	_recent_empty_label.visible = count == 0
+	for index in _recent_chips.size():
+		var chip: Button = _recent_chips[index]
+		if index >= count:
+			chip.visible = false
+			chip.text = ""
+			chip.tooltip_text = ""
+			chip.accessibility_name = ""
+			chip.accessibility_description = ""
+			chip.set_meta("material_id", 0)
+			chip.focus_neighbor_left = NodePath()
+			chip.focus_neighbor_right = NodePath()
+			chip.focus_neighbor_top = NodePath()
+			chip.focus_neighbor_bottom = NodePath()
+			continue
+		var id := int(_recent_materials[index])
+		var material_name: String = _material_name(id)
+		var description: String = _palette_entry_description("material:%d" % id)
+		var chip_name: String = _i18n.t("base.editor.recent.chip_a11y", [material_name])
+		chip.set_meta("material_id", id)
+		chip.text = material_name
+		chip.tooltip_text = description
+		chip.accessibility_name = _bounded_to(chip_name, RECENT_CHIP_A11Y_BOUND)
+		chip.accessibility_description = _bounded_to(
+			description, maxi(1, RECENT_CHIP_A11Y_BOUND - str(chip.accessibility_name).length()))
+		var active := _active_prop < 0 and id == _active_material
+		_apply_recent_chip_style(chip, active)
+		chip.visible = true
+	# Wire wrapping Left/Right and Up/Down focus inside the visible chips only;
+	# Tab order stays the normal scene-tree order.
+	for index in count:
+		var chip: Button = _recent_chips[index]
+		var left_index := posmod(index - 1, count)
+		var right_index := posmod(index + 1, count)
+		chip.focus_neighbor_left = chip.get_path_to(_recent_chips[left_index])
+		chip.focus_neighbor_top = chip.get_path_to(_recent_chips[left_index])
+		chip.focus_neighbor_right = chip.get_path_to(_recent_chips[right_index])
+		chip.focus_neighbor_bottom = chip.get_path_to(_recent_chips[right_index])
+	# Restore focus to the same material after reordering; if it fell off the
+	# cap focus the newest visible chip, or release when the row is empty.
+	if focused_material > 0:
+		var target := _recent_materials.find(focused_material)
+		if target < 0 and count > 0:
+			target = 0
+		if target >= 0:
+			var target_chip := _recent_chip_at(target)
+			if target_chip != null and target_chip.visible:
+				target_chip.grab_focus()
+		else:
+			var old_chip := _recent_chip_at(0)
+			if old_chip != null:
+				old_chip.release_focus()
+	if _recent_pad_active:
+		if count <= 0:
+			_recent_focus_index = 0
+			_recent_pad_active = false
+		else:
+			var pad_target := _recent_materials.find(focused_material) if focused_material > 0 else -1
+			if pad_target < 0:
+				pad_target = clampi(_recent_focus_index, 0, count - 1)
+			_focus_recent_chip(pad_target)
+	_refresh_recent_accessibility(title)
+
+
+func _apply_recent_chip_style(chip: Button, active: bool) -> void:
+	var accent := _palette_active_color()
+	for state in ["normal", "hover", "pressed", "focus"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = PALETTE_CHIP_ACTIVE_BG if active else PALETTE_CHIP_IDLE_BG
+		if state == "hover" and not active:
+			box.bg_color = Color(0.17, 0.20, 0.26, 0.9)
+		elif state == "pressed":
+			box.bg_color = PALETTE_CHIP_ACTIVE_BG
+		box.set_corner_radius_all(4)
+		box.set_content_margin_all(1.0)
+		box.content_margin_left = 6.0
+		box.content_margin_right = 6.0
+		if active:
+			box.border_width_left = PALETTE_CHIP_ACTIVE_BORDER
+			box.border_color = accent
+		elif state == "focus":
+			box.set_border_width_all(2)
+			box.border_color = accent
+		chip.add_theme_stylebox_override(state, box)
+	var text_color := accent if active else Color(0.86, 0.89, 0.93)
+	chip.add_theme_color_override("font_color", text_color)
+	chip.add_theme_color_override("font_focus_color", accent if active else Color(0.96, 0.98, 1.0))
+	chip.add_theme_color_override("font_hover_color", accent if active else Color(0.96, 0.98, 1.0))
+	chip.add_theme_color_override("font_pressed_color", accent)
+
+
+func _refresh_recent_accessibility(title: String = "") -> void:
+	if _recent_row == null:
+		return
+	var heading: String = title if not title.is_empty() else _i18n.t("base.editor.recent.title")
+	var summary := _bounded_to(_recent_summary_text(), RECENT_CHIP_A11Y_BOUND)
+	_recent_row.accessibility_name = _bounded_to(heading, RECENT_CHIP_A11Y_BOUND)
+	_recent_row.accessibility_description = summary
+	_recent_row.accessibility_live = A11Y_LIVE_POLITE
+	if _recent_title_label != null:
+		_recent_title_label.accessibility_name = _bounded_to(heading, RECENT_CHIP_A11Y_BOUND)
+		_recent_title_label.accessibility_description = summary
+	if _recent_empty_label != null:
+		var empty_text: String = _i18n.t("base.editor.recent.empty")
+		_recent_empty_label.accessibility_name = _bounded_to(empty_text, RECENT_CHIP_A11Y_BOUND)
+		_recent_empty_label.accessibility_description = _bounded_to(
+			empty_text, RECENT_CHIP_A11Y_BOUND)
+
+
+## Read-only recent material ids (most-recent-first, validated/deduped/capped).
+func recent_material_ids() -> Array:
+	var ids: Array = []
+	for raw in _recent_materials:
+		var id := int(raw)
+		if _is_palette_material(id) and not ids.has(id):
+			ids.append(id)
+		if ids.size() >= RECENT_MATERIALS_CAP:
+			break
+	return ids
+
+
+## Read-only recent materials snapshot for the headless smoke.
+func recent_materials_snapshot() -> Dictionary:
+	var chips: Array = []
+	for index in _recent_chips.size():
+		var chip: Button = _recent_chips[index]
+		if not chip.visible:
+			continue
+		chips.append({
+			"index": index,
+			"material": int(chip.get_meta("material_id", 0)),
+			"text": chip.text,
+			"tooltip": chip.tooltip_text,
+			"name": chip.accessibility_name,
+			"description": chip.accessibility_description,
+			"focus_mode": chip.focus_mode,
+			"focused": chip.has_focus(),
+			"rect": chip.get_global_rect(),
+		})
+	return {
+		"ids": recent_material_ids(),
+		"cap": RECENT_MATERIALS_CAP,
+		"title": _recent_title_label.text if _recent_title_label != null else "",
+		"empty": bool(_recent_empty_label.visible) if _recent_empty_label != null else true,
+		"empty_text": _recent_empty_label.text if _recent_empty_label != null else "",
+		"chips": chips,
+		"pad_active": _recent_pad_active,
+		"pad_index": _recent_focus_index,
+		"row_rect": _recent_row.get_global_rect() if _recent_row != null else Rect2(),
+		"row_min": _recent_row.get_combined_minimum_size() if _recent_row != null else Vector2.ZERO,
+	}
+
 
 func _refresh_stats_label(build_ms: float = -1.0) -> void:
 	if _stats_label == null:
@@ -5477,9 +5926,11 @@ func accessibility_snapshot() -> Dictionary:
 			unlabelled.append(key)
 		longest = maxi(longest, str(entry["description"]).length())
 		live[key] = entry["live"]
+	var recent := recent_accessibility_snapshot()
 	return {
 		"entries": entries,
 		"chips": chips,
+		"recent": recent,
 		"cell": _a11y_entry(_cell_readout, "text"),
 		"live": live,
 		"counts": {
@@ -5488,6 +5939,22 @@ func accessibility_snapshot() -> Dictionary:
 			"max_description": longest,
 			"bound": MAX_A11Y_DESCRIPTION,
 		},
+	}
+
+
+## Read-only accessibility view of the recent materials row. Kept separate from
+## the 15 core entries and nine palette chips so the existing labelled count
+## stays stable while the new focusable buttons get the same semantic audit.
+func recent_accessibility_snapshot() -> Dictionary:
+	var chips: Array = []
+	for chip in _recent_chips:
+		if chip != null and chip.visible:
+			chips.append(_a11y_entry(chip, "button"))
+	return {
+		"row": _a11y_entry(_recent_row, "group"),
+		"title": _a11y_entry(_recent_title_label, "heading"),
+		"empty": _a11y_entry(_recent_empty_label, "text"),
+		"chips": chips,
 	}
 
 ## Copy the visible text into the semantic layer and set each live mode.
@@ -5577,6 +6044,8 @@ func _refresh_accessibility() -> void:
 		_history_panel.accessibility_name = "Edit history"
 		_history_panel.accessibility_description = _bounded_to(
 			_history_plain, PALETTE_CHIP_A11Y_BOUND)
+	if _recent_row != null:
+		_refresh_recent_accessibility()
 
 ## `value · hint`, or just the hint when the field is empty.
 func _field_description(value: String, hint: String) -> String:
@@ -5599,17 +6068,63 @@ func _bounded_to(text: String, limit: int) -> String:
 ## True when no snapshot name or description leaked a localization placeholder
 ## (`!key!`) or a raw dotted key.
 func _a11y_no_leak(snapshot: Dictionary) -> bool:
-	var entries: Dictionary = snapshot["entries"]
+	var entries: Dictionary = snapshot.get("entries", {})
 	for key in entries:
 		var entry: Dictionary = entries[key]
 		for field in ["name", "description"]:
-			var text := str(entry[field])
-			var open := text.find("!")
-			if open >= 0 and text.find("!", open + 1) > open:
+			if not _a11y_text_no_leak(str(entry[field])):
 				return false
-			if text.contains("base.editor."):
+	return _a11y_value_no_leak(snapshot.get("recent", {}))
+
+
+func _a11y_text_no_leak(text: String) -> bool:
+	var open := text.find("!")
+	if open >= 0 and text.find("!", open + 1) > open:
+		return false
+	return not text.contains("base.editor.")
+
+
+func _a11y_value_no_leak(value) -> bool:
+	if value is Dictionary:
+		for key in value:
+			if (str(key) == "name" or str(key) == "description") and value[key] is String:
+				if not _a11y_text_no_leak(str(value[key])):
+					return false
+			elif not _a11y_value_no_leak(value[key]):
+				return false
+	elif value is Array:
+		for item in value:
+			if not _a11y_value_no_leak(item):
 				return false
 	return true
+
+## Active layout direction ("ltr"/"rtl") for the editor 2D shell. The 3D
+## volume, build grid, camera, and mirror-plane tool state never read it.
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(str(_i18n.direction()))
+
+
+## Mirror/unmirror the editor's 2D shell, modal overlays, and dialog windows
+## from the active locale direction (docs/16 §11c). Anchored shell panels and
+## containers inherit `_ui_root.layout_direction`; the 3D volume/grid/camera
+## and mirror-plane tool semantics are intentionally untouched.
+func _apply_direction() -> void:
+	if _i18n == null:
+		return
+	var direction := ui_direction()
+	UiDirection.apply_root(_ui_root, direction)
+	for modal in [_help, _onboarding, _objectives]:
+		if modal != null and is_instance_valid(modal) and modal.has_method("apply_direction"):
+			modal.apply_direction(direction)
+	UiDirection.apply_windows([
+		_reset_dialog, _save_dialog, _load_dialog, _library_export_dialog,
+		_library_delete_dialog, _new_dialog, _back_dialog,
+	], direction)
+	if _snap_step_option != null:
+		UiDirection.apply_window(_snap_step_option.get_popup(), direction)
+
 
 func _apply_locale(update_status: bool = true) -> void:
 	if _help != null:
@@ -5700,6 +6215,7 @@ func _apply_locale(update_status: bool = true) -> void:
 	elif _room_panel != null and _room_panel.visible:
 		_refresh_room_panel()
 	_refresh_accessibility()
+	_apply_direction()
 	if update_status:
 		_status("base.editor.status.language", [_i18n.locale_name()])
 
@@ -6729,6 +7245,25 @@ func _run_a11y_smoke() -> void:
 		if status == "ok" and str(chip.get("focus_mode", "")) != "none":
 			status = "chip_focus_%d" % index
 
+	# Recent materials row: its own labelled empty group, live=polite, and
+	# bounded title/empty descriptions before any selection.
+	var recent: Dictionary = snap.get("recent", {})
+	for key in ["row", "title", "empty"]:
+		checks += 1
+		var recent_entry: Dictionary = recent.get(key, {})
+		if status == "ok" and (
+				str(recent_entry.get("name", "")).strip_edges().is_empty()
+				or str(recent_entry.get("description", "")).strip_edges().is_empty()):
+			status = "recent_label_" + str(key)
+		checks += 1
+		if status == "ok" and (
+				str(recent_entry.get("name", "")).length()
+				+ str(recent_entry.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+			status = "recent_bound_" + str(key)
+	checks += 1
+	if status == "ok" and str((recent.get("row", {}) as Dictionary).get("live", "")) != "polite":
+		status = "recent_live"
+
 	# Stats and history are bounded live regions; the grid readout is labelled
 	# only while the grid is visible.
 	for key in ["stats", "history"]:
@@ -6855,6 +7390,7 @@ func _run_a11y_smoke() -> void:
 
 	# Descriptions follow the active locale; names stay stable English.
 	var en_chips: Array = (accessibility_snapshot().get("chips", []) as Array).duplicate(true)
+	var en_recent: Dictionary = (accessibility_snapshot().get("recent", {}) as Dictionary).duplicate(true)
 	var en_stats := str(entries["stats"]["description"])
 	var en_history := str(entries["history"]["description"])
 	_i18n.set_locale("de")
@@ -6889,6 +7425,25 @@ func _run_a11y_smoke() -> void:
 	checks += 1
 	if status == "ok" and str(snap["entries"]["history"]["description"]) == en_history:
 		status = "de_history"
+	var de_recent: Dictionary = snap.get("recent", {})
+	checks += 1
+	if status == "ok" and (
+			str((de_recent.get("title", {}) as Dictionary).get("name", ""))
+			== str((en_recent.get("title", {}) as Dictionary).get("name", ""))):
+		status = "de_recent_title"
+	checks += 1
+	if status == "ok" and (
+			str((de_recent.get("empty", {}) as Dictionary).get("name", ""))
+			== str((en_recent.get("empty", {}) as Dictionary).get("name", ""))
+			or str((de_recent.get("empty", {}) as Dictionary).get("name", "")).contains("!base.")):
+		status = "de_recent_empty"
+	checks += 1
+	if status == "ok" and (
+			str((de_recent.get("row", {}) as Dictionary).get("description", "")).length()
+			> PALETTE_CHIP_A11Y_BOUND
+			or str((de_recent.get("row", {}) as Dictionary).get("description", "")) == ""
+			or not _a11y_no_leak(snap)):
+		status = "de_recent_bound"
 	_i18n.set_locale("en")
 	_apply_locale(false)
 	snap = accessibility_snapshot()
@@ -8323,6 +8878,367 @@ func _run_palette_smoke() -> void:
 		status, checks, _palette_chips.size(), active_number])
 	get_tree().quit(0 if status == "ok" else 1)
 
+## Recent materials row contract (docs/98 §27).
+##
+## Starts from a deterministic empty state, proves most-recent-first order,
+## dedupe, the 8-entry cap helper, activation through focusable chip buttons,
+## number-key and pad selection, focus restoration, EN/DE text and a11y bounds,
+## empty/unknown fallback, wrapping at 150% scale and RTL-compatible anchored
+## mirroring, with zero volume/history mutation. Prints
+## `EDITOR_RECENT_MATERIALS status=ok checks=N empty=1 order=1 dedupe=1 cap=1
+## select=1 pad=1 i18n=1`.
+func _run_recent_materials_smoke() -> void:
+	get_window().size = Vector2i(1920, 1080)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	var stats_before: Dictionary = _core.editor_volume_stats()
+
+	# Deterministic empty state before any selection, in EN.
+	var en_empty := recent_materials_snapshot()
+	var en_title := str(en_empty["title"])
+	var en_empty_text := str(en_empty["empty_text"])
+	checks += 1
+	if status == "ok" and (
+			(en_empty["ids"] as Array).size() != 0
+			or not bool(en_empty["empty"])
+			or en_title.strip_edges().is_empty()
+			or en_empty_text.strip_edges().is_empty()
+			or not (en_empty["chips"] as Array).is_empty()
+			or _recent_chips.size() != RECENT_MATERIALS_CAP
+			or RECENT_MATERIALS_CAP != 8):
+		status = "empty"
+	checks += 1
+	if status == "ok":
+		var rec := recent_accessibility_snapshot()
+		for key in ["row", "title", "empty"]:
+			var entry: Dictionary = rec.get(key, {})
+			var name := str(entry.get("name", ""))
+			var desc := str(entry.get("description", ""))
+			if name.strip_edges().is_empty() or desc.strip_edges().is_empty() \
+					or name.length() + desc.length() > RECENT_CHIP_A11Y_BOUND:
+				status = "a11y_" + key
+				break
+		if status == "ok" and str((rec.get("row", {}) as Dictionary).get("live", "")) != "polite":
+			status = "a11y_live"
+
+	# Empty-state EN/DE strings diverge and never leak keys.
+	if status == "ok":
+		_i18n.set_locale("de")
+		_apply_locale(false)
+		await get_tree().process_frame
+		var de_empty := recent_materials_snapshot()
+		checks += 1
+		if (str(de_empty["title"]) == en_title
+				or str(de_empty["empty_text"]) == en_empty_text
+				or str(de_empty["title"]).contains("!base.")
+				or str(de_empty["empty_text"]).contains("!base.")
+				or not _a11y_no_leak(accessibility_snapshot())):
+			status = "i18n_empty"
+		_i18n.set_locale("en")
+		_apply_locale(false)
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (recent_materials_snapshot()["ids"] as Array).size() != 0:
+			status = "i18n_empty_restore"
+
+	# Selecting through the normal path records most-recent-first, deduped.
+	if status == "ok":
+		_select_material(2)
+		var one := recent_materials_snapshot()
+		checks += 1
+		if _recent_materials != [2] or bool(one["empty"]) \
+				or (one["chips"] as Array).size() != 1 \
+				or int((one["chips"] as Array)[0]["material"]) != 2 \
+				or str((one["chips"] as Array)[0]["text"]) != _material_name(2):
+			status = "first_select"
+		_select_material(4)
+		_select_material(2)
+		checks += 1
+		if status == "ok" and _recent_materials != [2, 4]:
+			status = "dedupe_order"
+		for id in [1, 2, 3, 4, 5]:
+			_select_material(id)
+		var ids := recent_material_ids()
+		checks += 1
+		if status == "ok" and (ids != [5, 4, 3, 2, 1] or ids.size() != MATERIALS.size()):
+			status = "all_order"
+		checks += 1
+		if status == "ok" and ids.size() != ids.duplicate().size():
+			status = "dedupe_count"
+		var unique := {}
+		for raw in ids:
+			unique[int(raw)] = true
+		checks += 1
+		if status == "ok" and (unique.size() != ids.size()
+				or ids.size() > RECENT_MATERIALS_CAP):
+			status = "dedupe_unique"
+		checks += 1
+		if status == "ok" and (
+				_push_recent_id([1, 2, 3, 4, 5], 5, 3) != [5, 1, 2]
+				or _push_recent_id([5, 4, 3, 2, 1], 4, 1) != [4]
+				or _push_recent_id([999, 2, 2, 1], 3) != [3, 2, 1]):
+			status = "cap_helper"
+		checks += 1
+		if status == "ok":
+			var full := recent_materials_snapshot()
+			for index in (full["chips"] as Array).size():
+				var chip_row: Dictionary = (full["chips"] as Array)[index]
+				if int(chip_row["focus_mode"]) != Control.FOCUS_ALL \
+						or str(chip_row["name"]).strip_edges().is_empty() \
+						or str(chip_row["description"]).strip_edges().is_empty() \
+						or str(chip_row["name"]).length() + str(chip_row["description"]).length() > RECENT_CHIP_A11Y_BOUND:
+					status = "chip_meta_%d" % index
+					break
+
+	# Chip activation uses the same `_select_material` path and restores focus
+	# to the moved material; number keys still select while a chip is focused.
+	if status == "ok":
+		var chip_one: Button = _recent_chips[1]
+		chip_one.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if not chip_one.has_focus():
+			status = "chip_focus"
+		chip_one.pressed.emit()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_active_material != 4
+				or _recent_materials != [4, 5, 3, 2, 1]
+				or not _recent_chips[0].has_focus()):
+			status = "chip_select"
+		checks += 1
+		if status == "ok" and _recent_chips[0].focus_neighbor_right.is_empty():
+			status = "chip_neighbor"
+		var target_chip: Button = _recent_chips[2]
+		target_chip.grab_focus()
+		await get_tree().process_frame
+		var key_event := InputEventKey.new()
+		key_event.pressed = true
+		key_event.keycode = KEY_1
+		key_event.physical_keycode = KEY_1
+		_unhandled_input(key_event)
+		await get_tree().process_frame
+		var focused_index := _recent_chip_focused_index()
+		checks += 1
+		if status == "ok" and (
+				_active_material != 1
+				or _recent_materials != [1, 4, 5, 3, 2]
+				or focused_index != 3
+				or int(_recent_chips[focused_index].get_meta("material_id", 0)) != 3):
+			status = "number_key"
+		if focused_index >= 0:
+			_recent_chips[focused_index].release_focus()
+		await get_tree().process_frame
+
+	# Pad: LB enters the row, Left/Right wrap chips, Accept selects through the
+	# same path, Cancel restores prior pad ring and real focus; the six-entry
+	# main ring and Up/Down material stepping are unchanged.
+	if status == "ok":
+		var before_pad := recent_material_ids()
+		_blueprint_name.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if not _blueprint_name.has_focus():
+			status = "pad_setup"
+		var pad: Dictionary = gamepad_action("pad_recent")
+		checks += 1
+		if status == "ok" and (
+				not bool(pad["recent_active"])
+				or int(pad["recent_index"]) != 0
+				or int(pad["recent_focus"]) != 0):
+			status = "pad_enter"
+		var pad_target_material := int(before_pad[1]) if before_pad.size() > 1 else 0
+		pad = gamepad_action("ui_right")
+		checks += 1
+		if status == "ok" and (
+				int(pad["recent_index"]) != 1
+				or int(pad["recent_focus"]) != 1):
+			status = "pad_move"
+		pad = gamepad_action("ui_accept")
+		checks += 1
+		if status == "ok" and (
+				_active_material != pad_target_material
+				or recent_material_ids()[0] != pad_target_material
+				or not bool(pad["recent_active"])
+				or int(pad["recent_index"]) != 0):
+			status = "pad_accept"
+		pad = gamepad_action("ui_cancel")
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				bool(pad["recent_active"])
+				or str(pad["focus"]) != "palette"
+				or str(pad["last_action"]) != "ui_cancel"
+				or not _blueprint_name.has_focus()):
+			status = "pad_cancel_restore"
+		_blueprint_name.release_focus()
+		checks += 1
+		if status == "ok" and GAMEPAD_FOCUS_RING.size() != 6:
+			status = "pad_ring"
+		gamepad_action("ui_cancel")
+		pad = gamepad_action("ui_right")
+		checks += 1
+		if status == "ok" and str(pad["focus"]) != "stats":
+			status = "pad_ring_right"
+		gamepad_action("ui_cancel")
+		var material_before := _active_material
+		pad = gamepad_action("ui_down")
+		checks += 1
+		if status == "ok" and (
+				int(pad["material"]) == material_before
+				or recent_material_ids()[0] != int(pad["material"])
+				or str(pad["focus"]) != "palette"):
+			status = "pad_material"
+		gamepad_action("ui_cancel")
+
+	# EN/DE chip text, accessible names/descriptions, and live status follow
+	# the locale without reordering the stored ids.
+	if status == "ok":
+		var en_full := recent_materials_snapshot()
+		_i18n.set_locale("de")
+		_apply_locale(false)
+		await get_tree().process_frame
+		var de_full := recent_materials_snapshot()
+		checks += 1
+		if de_full["ids"] != en_full["ids"] \
+				or str(de_full["title"]) == str(en_full["title"]) \
+				or str(de_full["title"]).contains("!base.") \
+				or _recent_row.accessibility_live != A11Y_LIVE_POLITE \
+				or not _a11y_no_leak(accessibility_snapshot()):
+			status = "i18n_full"
+		for index in (de_full["chips"] as Array).size():
+			if status != "ok":
+				break
+			var de_chip: Dictionary = (de_full["chips"] as Array)[index]
+			var en_chip: Dictionary = (en_full["chips"] as Array)[index]
+			checks += 1
+			if str(de_chip["text"]) == str(en_chip["text"]) \
+					or str(de_chip["name"]) == str(en_chip["name"]) \
+					or str(de_chip["description"]) == str(en_chip["description"]) \
+					or str(de_chip["name"]).length() + str(de_chip["description"]).length() > RECENT_CHIP_A11Y_BOUND:
+				status = "i18n_chip_%d" % index
+		var ids_in_de := recent_material_ids()
+		_i18n.set_locale("en")
+		_apply_locale(false)
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != ids_in_de
+				or str(recent_materials_snapshot()["title"]) != en_title):
+			status = "i18n_restore"
+
+	# Unknown ids are ignored/filtered and a hidden chip is a safe no-op.
+	if status == "ok":
+		var before_fallback := recent_material_ids()
+		var active_before := _active_material
+		_record_recent_material(999)
+		_activate_recent_chip(_recent_chips.size() - 1)
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != before_fallback
+				or _active_material != active_before):
+			status = "unknown_noop"
+		_recent_materials = [999, 2, 2, 1]
+		_refresh_recent_materials()
+		var filtered := recent_materials_snapshot()
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != [2, 1]
+				or (filtered["chips"] as Array).size() != 2):
+			status = "unknown_filter"
+		_recent_materials = before_fallback.duplicate()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and recent_material_ids() != before_fallback:
+			status = "unknown_restore"
+
+	# Layout: row/chips wrap within the anchored column at 100% and 150% scale,
+	# and anchored mirroring under an RTL root restores exact LTR geometry.
+	if status == "ok":
+		await get_tree().process_frame
+		var width := _ui_root.size.x
+		var row_rect := _recent_row.get_global_rect()
+		checks += 1
+		if _recent_row.get_combined_minimum_size().x > _recent_row.size.x + 0.5 \
+				or _recent_chips_flow.get_combined_minimum_size().x > _recent_chips_flow.size.x + 0.5 \
+				or row_rect.position.x < -0.5 or row_rect.end.x > width + 0.5:
+			status = "layout_100"
+		var old_scale := float(get_window().content_scale_factor)
+		EditorMenuSettings.apply_ui_scale(1.5)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var scaled_width := _ui_root.size.x
+		var scaled_row := _recent_row.get_global_rect()
+		var scaled_ok := _recent_row.get_combined_minimum_size().x <= _recent_row.size.x + 0.5 \
+			and _recent_chips_flow.get_combined_minimum_size().x <= _recent_chips_flow.size.x + 0.5 \
+			and scaled_row.position.x >= -0.5 and scaled_row.end.x <= scaled_width + 0.5
+		for chip in _recent_chips:
+			if not chip.visible:
+				continue
+			var rect := chip.get_global_rect()
+			if rect.position.x < scaled_row.position.x - 0.5 \
+					or rect.end.x > scaled_row.end.x + 0.5:
+				scaled_ok = false
+				break
+		checks += 1
+		if not scaled_ok:
+			status = "layout_150"
+		EditorMenuSettings.apply_ui_scale(old_scale)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var ltr_rect := _recent_row.get_global_rect()
+		_ui_root.layout_direction = Control.LAYOUT_DIRECTION_RTL
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var rtl_rect := _recent_row.get_global_rect()
+		var rtl_chips_ok := _recent_row.is_layout_rtl() and _recent_chips_flow.is_layout_rtl()
+		for chip in _recent_chips:
+			if not chip.visible:
+				continue
+			var rect := chip.get_global_rect()
+			if rect.position.x < rtl_rect.position.x - 0.5 \
+					or rect.end.x > rtl_rect.end.x + 0.5:
+				rtl_chips_ok = false
+				break
+		checks += 1
+		if status == "ok" and (
+				not rtl_chips_ok
+				or rtl_rect.position.x <= width * 0.5
+				or absf(rtl_rect.end.x - (width - 16.0)) > 2.0):
+			status = "layout_rtl"
+		_ui_root.layout_direction = Control.LAYOUT_DIRECTION_LTR
+		await get_tree().process_frame
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_recent_row.is_layout_rtl()
+				or absf(_recent_row.get_global_rect().position.x - ltr_rect.position.x) > 0.5
+				or absf(_recent_row.get_global_rect().size.x - ltr_rect.size.x) > 0.5):
+			status = "layout_restore"
+
+	# Selection/row interaction is state-only: no history or volume mutation.
+	if status == "ok":
+		var stats_after: Dictionary = _core.editor_volume_stats()
+		checks += 1
+		if _history.size() != history_before or _redo.size() != redo_before \
+				or int(stats_after.get("solid_voxels", -1)) != int(stats_before.get("solid_voxels", -2)) \
+				or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2)):
+			status = "mutated"
+
+	if status == "ok":
+		print("EDITOR_RECENT_MATERIALS status=ok checks=%d empty=1 order=1 dedupe=1 cap=1 select=1 pad=1 i18n=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Recent materials smoke failed: %s" % status)
+		print("EDITOR_RECENT_MATERIALS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
 ## Headless contract check for the package metadata form.
 ##
 ## Saves through the real UI path, proves the author/tags round-trip and
@@ -8763,6 +9679,9 @@ func _thumbnail_png_count(directory: String) -> int:
 
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
+
+func _is_recent_materials_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--recent-materials-smoke")
 
 func _is_stats_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--stats-smoke")

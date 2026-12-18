@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 tags:
   - townsmith
   - localization
@@ -66,7 +66,7 @@ Server and bridge rejection codes stay raw (`settlement.*`, `player.*`, `content
 ## 2. Non-goals for v1
 
 - Full voiceover in every language.
-- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu/world-HUD mirroring, and smokes are groundwork only (see §11c); RTL translations, reviewed Arabic/Hebrew glyph coverage, editor/chat/settlement mirroring, and a recorded RTL visual pass remain later work. Per-pack fonts are supported (§11d).
+- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu/world-HUD/blueprint-editor-shell and standalone settlement/policy editor mirroring, and smokes are groundwork only (see §11c); RTL translations, reviewed Arabic/Hebrew glyph coverage, connected settlement screen/chat mirroring, and a recorded RTL visual pass remain later work. Per-pack fonts are supported (§11d).
 - Machine-translated launch text. German should be reviewed by a fluent speaker.
 - Translating server logs, console commands, IDs, or player chat.
 
@@ -183,6 +183,9 @@ Content data references keys, not display names:
 
 - Use locale-aware formatting for numbers, decimals, dates, and times.
 - German uses `1.234,56`; English uses `1,234.56`.
+- `WorldI18n.format_int`/`format_float` follow the locale and pack
+  `number_format` (§11f); `format_date`/`format_time`/`format_datetime` follow
+  the validated pack `formats` patterns (§11g).
 - SI units stay the same (liters, m³, meters), but unit labels and spacing follow the locale.
 - Use plural rules for counts: `{count} citizen` / `{count} citizens`; German `{count} Einwohner` (invariant) and other nouns with correct plural forms.
 - Prefer full sentences with placeholders over concatenated fragments.
@@ -194,7 +197,7 @@ Content data references keys, not display names:
 - Use a font fallback chain; do not ship a font that silently drops glyphs.
 - Test UI at 100%, 125%, and 150% text scale.
 - Avoid fixed-width buttons for labels; use wrapping and flexible layouts.
-- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); the 2026-12-28 follow-up adds world HUD/dashboard, world-modal, pause-overlay, and overlay-legend mirroring with `WorldI18n.locale_changed` refresh and EN restore. Per-pack fonts are supported (§11d), while full RTL translation, reviewed Arabic/Hebrew glyph coverage, editor/chat/settlement mirroring, and a recorded RTL visual pass remain open.
+- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); the 2026-12-28 follow-up adds world HUD/dashboard, world-modal, pause-overlay, and overlay-legend mirroring with `WorldI18n.locale_changed` refresh and EN restore; the 2026-12-29 follow-up mirrors the blueprint editor 2D shell, library popup, modal overlays, and dialog windows; the 2026-12-18 follow-up mirrors the standalone settlement and district policy editors through `UiDirection` with LTR numeric/value fields. Per-pack fonts are supported (§11d), while full RTL translation, reviewed Arabic/Hebrew glyph coverage, connected settlement screen/chat mirroring, and a recorded RTL visual pass remain open.
 
 ## 10. Multiplayer
 
@@ -253,8 +256,9 @@ file). `en` and `de` are reserved and always win.
 - Packs are data only: no scripts. Layout direction is one optional
   `direction` field (`ltr` / `rtl`, §11c); per-pack fonts are optional
   `font` / `fonts` / `fallbacks` fields (§11d); number separators and grouping
-  come from an optional `number_format` object (§11f). RTL translations remain
-  open. Date/clock formatting has no shared UI helper yet and stays inline.
+  come from an optional `number_format` object (§11f); date/clock token
+  patterns and the shared formatter come from an optional `formats` object
+  (§11g). RTL translations remain open.
 - `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
@@ -314,6 +318,22 @@ back exactly. Existing bidi-safe text and `format_int`/`format_float` APIs are
 unchanged, so numeric/token runs are never rewritten. No locale, direction, or
 view state is persisted and no save field or checksum moves.
 
+**Blueprint editor shell mirroring (2026-12-29).** `editor_i18n.gd` adds
+`direction()` / `direction_for(locale)` using the shared `LanguagePacks`
+resolver, plus a test-only direction override and pseudo text table.
+`editor.gd` re-applies `UiDirection` through `_apply_direction()` on every
+`_apply_locale()` / `L` toggle to the full-rect 2D shell (`_ui_root`), the
+help/onboarding/objectives modal roots, the library popup, and every dialog
+window (`ConfirmationDialog`, `FileDialog`, `OptionButton` popup) through the
+new `UiDirection.apply_window()`. Anchored panels flip to the opposite edge and
+HBox/Grid rows reverse; the three LineEdit fields and the coordinate/stats
+readouts stay explicitly LTR so input and numeric runs remain readable. The 3D
+volume, build grid, camera, selection/room overlays, and mirror-plane tool
+semantics never read the direction, and no save/checksum/simulation path
+changes. Editor string tables remain EN/DE only (pack discovery is not wired
+into the editor yet); a future RTL editor locale resolves through the shared
+table/override without per-widget code.
+
 **Covered by the smokes.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1
 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) asserts the resolver above,
 the pack override, RTL layout direction on the covered roots, automatic
@@ -328,20 +348,44 @@ strip/time/chips/minimap/save/toast/panels/legends, open events/research/catalog
 land-value/achievements/building/citizen/first-hour/pause-notifications roots,
 representative no-overlap layout, keyboard/pad/focus/click hit-testing, photo
 hide/restore, exact EN restoration, Latin fallback and LTR numeric runs, and
-unchanged store checksums/save bytes.
+unchanged store checksums/save bytes. `RTL_EDITOR status=ok checks=802
+root=1 mirror=1 modals=1 state=1 pad=1 layout=1 switch=1 readonly=1 i18n=1`
+(`scripts/smoke_rtl_editor.sh`) boots the real editor at 1920×1080 with an
+isolated data directory and checks EN/DE parity, exact direction-only
+mirroring of shell panels/buttons/containers/library popup, help/onboarding/
+objectives modals and dialog windows, preserved grid/line/mirror/volume/camera
+state, keyboard/pad focus acceptance, pseudo-RTL bidi text with LTR
+inputs/readouts at 100% and 150% scale, exact EN restoration, DE LTR parity,
+a11y bounds/no-leak, and read-only state.
 
-**Still LTR-only.** The blueprint editor HUD/help/onboarding, settlement
-screen, chat panel, benchmark and report screens, and every 3D label keep
+**Standalone editor mirroring (2026-12-18).** `settlement_editor.gd` and
+`policy_editor.gd` call `UiDirection.apply_root()` on startup and on
+`WorldI18n.locale_changed`, so their full-rect roots, columns, rows, panels,
+buttons, lists, and dialogs inherit RTL while EN/DE stay LTR and restore exact
+EN geometry. Numeric inputs and bridge-data fields (`apply_ltr_value()`) keep
+coordinates, ids, names, roles, allowlists, seeds, rates, and tax values
+readable left-to-right; localized pseudo-RTL text remains bidi-isolated.
+Settlement release confirmation and policy saved-preset delete confirmation
+open/close with the pad and Esc while selection, presets, and bridge checksums
+stay read-only. `RTL_EDITORS status=ok checks=513 policy=1 settlement=1 rtl=1
+en=1 pad=1 i18n=1` + `RTL_EDITORS_SMOKE OK` (`scripts/smoke_rtl_editors.sh`)
+covers EN/DE baseline, an RTL pack plus pseudo-RTL table, explicit LTR pack
+override, mirrored root/panels/rows/buttons, unchanged values/ids/numbers, pad
+modal/confirm paths, EN geometry restoration, and unchanged bridge checksums.
+
+**Still LTR-only.** The connected settlement screen (`settlement_screen.gd`),
+chat panel, benchmark and report screens, and every 3D label keep
 `layout_direction = ltr` in this slice. They still need RTL translation review,
 reviewed Arabic/Hebrew glyph coverage (the pack-font application path exists,
-§11d), and a recorded RTL visual pass before any of them can be called
-mirrored.
+§11d), and a recorded RTL visual pass before any of them can be called mirrored.
+The blueprint editor shell is mirrored as a pseudo-RTL proxy; its EN/DE strings
+and RTL translation/glyph/visual pass remain open.
 
 **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` is the layout proxy:
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=335 world=3044 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3486 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.
@@ -463,8 +507,8 @@ Built-in EN/DE output is unchanged. `WorldI18n.new`, `set_locale`, and
 the active pack updates formatting on the next call/refresh, removal restores
 the EN fallback and drops its strings, and an invalid pack never crashes or
 partially applies. RTL direction and pseudo override tables are unchanged.
-`ContentI18n` has no number formatter, and date/clock formatting has no shared
-helper yet, so both stay out of this contract.
+`ContentI18n` has no number formatter and stays out of this contract;
+date/clock formatting is covered separately in §11g.
 
 `PACK_NUMBERS status=ok checks=116 default=1 custom=1 negative=1 invalid=1
 fallback=1 remove=1 i18n=1 readonly=1` (`scripts/smoke_pack_numbers.sh`) covers
@@ -472,12 +516,76 @@ built-in EN/DE, valid custom grouping/decimal/tokens/sizes, negative/zero/large/
 rounding, invalid reasons plus fallback, reload/removal, localized-template use,
 RTL/pseudo compatibility, and no pack/save/settings writes.
 
+## 11g. Pack-supplied date and clock formats (2026-12-29)
+
+A pack can override the shared date/clock token patterns used by the simulated
+HUD day/clock cluster without changing the built-in EN/DE output. Save-slot
+dates and save-status times are deliberately left on their existing inline
+wall-clock/local-timezone display (filesystem `get_modified_time` and system
+timezone bias are not deterministic save metadata).
+
+**Schema.** Optional top-level `formats` object:
+
+```json
+{
+  "code": "fr",
+  "formats": {
+    "date": "{day}/{month}/{year}",
+    "time": "{hour}h{minute}",
+    "datetime": "{day}.{month}.{year} {hour}:{minute}"
+  },
+  "keys": { "base.ui.menu.title": "Villeforge" }
+}
+```
+
+- `date` accepts `{year}`, `{month}`, `{day}`; `time` accepts `{hour}`,
+  `{minute}`, `{second}`; `datetime` accepts both sets. `year` is zero-padded
+  to four ASCII digits and `month`, `day`, `hour`, `minute`, `second` to two.
+- Fields are optional and omitted fields keep the locale default (`date`
+  `{year}-{month}-{day}`, `time` `{hour}:{minute}`, and `datetime` composed as
+  the resolved `date + " " + time` when omitted). Built-in EN and DE defaults
+  keep the existing ISO date and 24-hour clock output.
+- A pattern must be 1–80 characters with at least one allowed token, no
+  control characters, and no malformed or unknown `{...}` tokens; literal text
+  (including bidi marks) passes through unchanged. Numeric runs stay ASCII/LTR
+  inside RTL templates.
+
+**Validation and fallback.** `LanguagePacks` validates `formats` when the pack
+loads. Any invalid pattern or field rejects the whole object (no partial apply)
+with a warning; the pack's strings still load, and the pack carries
+`formats_valid: false`, `formats_errors`
+(`formats.<field>:invalid_type|empty|too_long|control|unclosed_token|malformed_token|unknown_token|no_tokens|unknown_field`,
+or `formats:invalid_type`), and an empty `formats`. Formatting then falls back
+to the locale defaults. A pack without `formats` is valid
+(`formats_valid: true`).
+
+**Resolution and lifecycle.** `LanguagePacks.formats(locale, packs)` (and
+`WorldI18n.formats()` / `formats_for(locale)`) resolves the active pack by
+exact code, then language, otherwise the built-in default. `WorldI18n.format_date`,
+`format_time`, and `format_datetime` substitute only known tokens; `format_int` /
+`format_float` keep their Wave 88 behavior. `world_placement.gd` formats the
+HUD day/clock cluster from simulated `_game_seconds` via `format_time` (and
+`time_controls.gd` formats the day with `format_int`). `set_locale`,
+reload, startup discovery in `user://languages/`, and removal follow the
+existing pack lifecycle: reloaded formats apply on the next call/refresh,
+removal restores the EN fallback, and no save, settings, checksum, or
+wall-clock simulated clock is added. RTL direction, pseudo override tables,
+and number formatting are unchanged.
+
+`PACK_DATES status=ok checks=163 default=1 override=1 reject=1 hud=1 rtl=1 i18n=1`
+plus `PACK_DATES_SMOKE OK` (`scripts/smoke_pack_dates.sh`) covers built-in
+EN/DE defaults, valid full/partial pack overrides including `{second}`,
+invalid/wrong-type/unknown-token/unclosed/malformed/control/long patterns
+with warnings and fallback, HUD day/clock integration, RTL/pseudo numeric-run
+preservation, startup discovery, locale switches, reload/removal, and no
+pack/save/settings writes.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=335 world=3044 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`).
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=338 world=3486 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`).
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.

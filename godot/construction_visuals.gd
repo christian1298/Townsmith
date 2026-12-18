@@ -28,8 +28,9 @@ extends Node3D
 ##   nearest first; equal distances break ties by placement id ascending. Only
 ##   selected sites build/keep nodes; the rest are counted, never silently
 ##   dropped. `refresh()` and `state()` report `total`, `in_range`, `selected`,
-##   `culled`, and `truncated` so tests and HUD/debug readouts can see the real
-##   counts (`total == selected + culled + truncated`).
+##   `culled`, `truncated`, and `dropped` so tests and HUD/debug readouts can
+##   see the real counts (`total == selected + culled + truncated`,
+##   `dropped == culled + truncated`).
 
 const PHASE_RANK := {
 	"survey": 0,
@@ -122,29 +123,61 @@ func selected_ids() -> Array:
 	ids.sort()
 	return ids
 
+## Read-only alias of `selected_ids()` for callers that describe the overlay
+## as a retained set.
+func retained_ids() -> Array:
+	return selected_ids()
+
+## Number of drawn construction sites (at most `budget()`).
+func visible_count() -> int:
+	return _sites.size()
+
+## Configured maximum number of simultaneously drawn sites.
+func budget() -> int:
+	return site_budget
+
+## Sites present in the bridge but not drawn this refresh (`culled` far sites
+## plus `truncated` in-range sites beyond the budget).
+func dropped_count() -> int:
+	return int(_state.get("culled", 0)) + int(_state.get("truncated", 0))
+
+func _nearest_first(a: Dictionary, b: Dictionary) -> bool:
+	var da := float(a.get("distance_sq", 0.0))
+	var db := float(b.get("distance_sq", 0.0))
+	if da != db:
+		return da < db
+	return int(a.get("id", 0)) < int(b.get("id", 0))
+
+func _by_id(a: Dictionary, b: Dictionary) -> bool:
+	return int(a.get("id", 0)) < int(b.get("id", 0))
+
 ## Recompute the visible sites from bridge state.
 ##
 ## Draws at most `site_budget` active sites within `visible_distance_m` of the
 ## bound camera (or `origin_override` when supplied as a Vector3/Node3D), nearest
-## first with placement id as the tie-break. Returns
+## first with placement id as the tie-break. The placement scan only retains
+## entries for active site ids, so a 250k-placement city does not allocate a
+## full placement map on every refresh. Returns
 ## `{ ok, sites, meshes, signature, total, in_range, selected, culled,
-##    truncated, radius_m, budget }`. A missing bridge or a failed read clears
-## the overlay and reports `ok=false`; it never throws.
+##    truncated, dropped, radius_m, budget }`. A missing bridge or a failed read
+## clears the overlay and reports `ok=false`; it never throws.
 func refresh(origin_override = null) -> Dictionary:
 	if core == null:
 		clear()
 		return _result(false)
 
-	var placements := {}
 	var placement_state = core.world_placements()
-	if typeof(placement_state) == TYPE_DICTIONARY:
-		for placement in placement_state.get("placements", []):
-			placements[int(placement.get("id", -1))] = placement
-
 	var site_state = core.construction_sites()
-	var record_list: Array = []
+	var active_sites := {}
 	if typeof(site_state) == TYPE_DICTIONARY:
-		record_list = site_state.get("sites", [])
+		for site in site_state.get("sites", []):
+			var id := int(site.get("id", -1))
+			var phase := str(site.get("phase", "survey"))
+			var rank := int(PHASE_RANK.get(phase, 0))
+			# Survey has no visible work yet; complete removes the overlay.
+			if id < 0 or rank < 1 or rank > 6:
+				continue
+			active_sites[id] = site
 
 	var origin := _resolve_origin(origin_override)
 	var radius := maxf(0.0, visible_distance_m)
@@ -152,32 +185,29 @@ func refresh(origin_override = null) -> Dictionary:
 	var total := 0
 	var culled := 0
 	var candidates: Array = []
-	for site in record_list:
-		var id := int(site.get("id", -1))
-		var phase := str(site.get("phase", "survey"))
-		var rank := int(PHASE_RANK.get(phase, 0))
-		# Survey has no visible work yet; complete removes the overlay.
-		if id < 0 or rank < 1 or rank > 6:
-			continue
-		var placement: Dictionary = placements.get(id, {})
-		if placement.is_empty():
-			continue
-		total += 1
-		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
-		var center_pos := Vector3.ZERO
-		if center.size() == 3:
-			center_pos = Vector3(center[0], center[1], center[2])
-		var distance_sq := origin.distance_squared_to(center_pos)
-		if not is_finite(distance_sq) or distance_sq > radius_sq:
-			culled += 1
-			continue
-		candidates.append({
-			"id": id,
-			"distance_sq": distance_sq,
-			"site": site,
-			"placement": placement,
-			"phase": phase,
-		})
+	if not active_sites.is_empty() and typeof(placement_state) == TYPE_DICTIONARY:
+		for placement in placement_state.get("placements", []):
+			var id := int(placement.get("id", -1))
+			if not active_sites.has(id):
+				continue
+			var site: Dictionary = active_sites[id]
+			var phase := str(site.get("phase", "survey"))
+			total += 1
+			var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+			var center_pos := Vector3.ZERO
+			if center.size() == 3:
+				center_pos = Vector3(center[0], center[1], center[2])
+			var distance_sq := origin.distance_squared_to(center_pos)
+			if not is_finite(distance_sq) or distance_sq > radius_sq:
+				culled += 1
+				continue
+			candidates.append({
+				"id": id,
+				"distance_sq": distance_sq,
+				"site": site,
+				"placement": placement,
+				"phase": phase,
+			})
 
 	# Deterministic nearest-first ordering: squared distance, then placement id.
 	# Only the in-range candidates are ordered; sites outside the radius were
@@ -229,6 +259,7 @@ func refresh(origin_override = null) -> Dictionary:
 		"selected": drawn,
 		"culled": culled,
 		"truncated": truncated,
+		"dropped": culled + truncated,
 		"radius_m": radius,
 		"budget": site_budget,
 	}
@@ -242,6 +273,7 @@ func _empty_state(ok: bool) -> Dictionary:
 		"selected": 0,
 		"culled": 0,
 		"truncated": 0,
+		"dropped": 0,
 		"radius_m": visible_distance_m,
 		"budget": site_budget,
 	}
@@ -258,6 +290,7 @@ func _result(ok: bool, meshes := 0) -> Dictionary:
 		"selected": drawn,
 		"culled": int(_state.get("culled", 0)),
 		"truncated": int(_state.get("truncated", 0)),
+		"dropped": int(_state.get("dropped", 0)),
 		"radius_m": float(_state.get("radius_m", visible_distance_m)),
 		"budget": int(_state.get("budget", site_budget)),
 	}
@@ -274,16 +307,6 @@ func _resolve_origin(origin_override) -> Vector3:
 			return _camera.global_position
 		_camera = null
 	return Vector3.ZERO
-
-func _nearest_first(a: Dictionary, b: Dictionary) -> bool:
-	var da := float(a.get("distance_sq", 0.0))
-	var db := float(b.get("distance_sq", 0.0))
-	if da != db:
-		return da < db
-	return int(a.get("id", 0)) < int(b.get("id", 0))
-
-func _by_id(a: Dictionary, b: Dictionary) -> bool:
-	return int(a.get("id", 0)) < int(b.get("id", 0))
 
 ## The site pivot for one placement id, or null.
 func node_for(id: int) -> Node3D:

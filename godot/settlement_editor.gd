@@ -59,6 +59,7 @@ extends Control
 ## outside this slice; they are not missing-key leaks.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const SUITE := "settlement_editor"
 const DEFAULT_SEED := 2026
@@ -157,6 +158,10 @@ var _failures := 0
 
 var _title_label: Label
 var _subtitle_label: Label
+var _columns: HBoxContainer
+var _list_panel: Control
+var _detail_panel: Control
+var _form_panel: Control
 var _state_label: Label
 var _roster_label: Label
 var _target_label: Label
@@ -227,8 +232,44 @@ func _ready() -> void:
 	_reset_session(true)
 	_refresh_accessibility()
 	_sync_focus_ring()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	if smoke_mode:
 		_run_smoke()
+
+
+## Active layout direction ("ltr"/"rtl") for editor mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the standalone editor root for `direction`. Containers,
+## rows, grids, the toolbar, and the release dialog inherit `layout_direction`
+## and mirror as a unit. Numeric inputs and bridge data fields stay LTR so
+## coordinates, ids, names, roles, radius, and tax values remain readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_numeric_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
+
+
+func _apply_numeric_direction() -> void:
+	for control in [
+		_name_edit, _role_option, _x_spin, _z_spin, _radius_spin, _player_spin,
+		_tax_spin,
+	]:
+		UiDirection.apply_ltr_value(control as Control)
 
 
 # --- Bridge ----------------------------------------------------------------
@@ -2655,14 +2696,17 @@ func _build_ui() -> void:
 	root.add_child(subtitle)
 	_subtitle_label = subtitle
 
-	root.add_child(_build_list_panel())
+	_list_panel = _build_list_panel()
+	root.add_child(_list_panel)
 
-	var columns := HBoxContainer.new()
-	columns.add_theme_constant_override("separation", 20)
-	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(columns)
-	columns.add_child(_build_detail_panel())
-	columns.add_child(_build_form_panel())
+	_columns = HBoxContainer.new()
+	_columns.add_theme_constant_override("separation", 20)
+	_columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(_columns)
+	_detail_panel = _build_detail_panel()
+	_form_panel = _build_form_panel()
+	_columns.add_child(_detail_panel)
+	_columns.add_child(_form_panel)
 
 	_message_label = Label.new()
 	_message_label.text = _i18n.t("base.ui.settlement_editor.ready")

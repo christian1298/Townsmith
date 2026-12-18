@@ -7,12 +7,15 @@ extends Node
 ## `world_placements()`), real in-progress/stalled/completed/empty sites,
 ## deterministic stalled-first then id-ascending ordering, the 32-row display
 ## cap with aggregated overflow and phase counts, honest `—`/reason fields,
-## row focus/pad/keyboard camera jump through the world fly-to path without
-## changing selection or pause mode, stale and photo-mode refusal, photo
-## hide/restore, EN/DE + pseudo a11y bounds, and unchanged checksums.
+## compact localized per-site ETA (bridge `eta_s` present only when staffed
+## and unstalled; stalled/unknown/no-crew render `ETA —`), row focus/pad/
+## keyboard camera jump through the world fly-to path without changing
+## selection or pause mode, stale and photo-mode refusal, photo hide/restore,
+## EN/DE + pseudo a11y bounds, and unchanged checksums.
 ##
 ## Prints exactly:
 ##   CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1
+##   CONSTRUCTION_ETA status=ok checks=<n> active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -48,6 +51,10 @@ const I18N_KEYS := [
 	"base.ui.construction_queue.materials",
 	"base.ui.construction_queue.materials_short",
 	"base.ui.construction_queue.progress_eta",
+	"base.ui.construction_queue.duration.seconds",
+	"base.ui.construction_queue.duration.minutes_seconds",
+	"base.ui.construction_queue.duration.hours_minutes",
+	"base.ui.construction_queue.duration.days_hours",
 	"base.ui.construction_queue.live.reveal",
 	"base.ui.construction_queue.live.jump",
 	"base.ui.construction_queue.live.jump_unavailable",
@@ -56,6 +63,7 @@ const I18N_KEYS := [
 	"base.ui.construction_queue.missing.progress",
 	"base.ui.construction_queue.missing.crew",
 	"base.ui.construction_queue.missing.materials",
+	"base.ui.construction_queue.missing.eta",
 ]
 const PSEUDO_ACCENTS := {
 	"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý",
@@ -63,6 +71,7 @@ const PSEUDO_ACCENTS := {
 }
 
 var _checks := 0
+var _eta_checks := 0
 var _failures: PackedStringArray = []
 var _world
 var _jump_calls: Array = []
@@ -73,6 +82,11 @@ func _check(condition: bool, label: String) -> bool:
 	if not condition:
 		_failures.append(label)
 	return condition
+
+
+func _eta_check(condition: bool, label: String) -> bool:
+	_eta_checks += 1
+	return _check(condition, "eta." + label)
 
 
 func _ready() -> void:
@@ -104,7 +118,7 @@ func _base_payload() -> Array:
 		},
 		{
 			"id": 7, "phase": "envelope", "phase_progress": 0.1, "progress": 0.1,
-			"complete": false, "stall_reason": "materials",
+			"complete": false, "stall_reason": "materials", "eta_s": 99.0,
 			"materials_required": 200, "materials_delivered": 0,
 			"crew_required": 3, "crew_assigned": 0, "trade": "carpenter",
 		},
@@ -121,7 +135,7 @@ func _base_payload() -> Array:
 		},
 		{
 			"id": 2, "phase": "survey", "phase_progress": 0.5, "progress": 0.5,
-			"complete": false, "eta_s": 12.0,
+			"complete": false, "eta_s": 65.0,
 			"materials_required": 100, "materials_delivered": 100,
 			"crew_required": 1, "crew_assigned": 1, "trade": "laborer",
 		},
@@ -222,6 +236,7 @@ func _run() -> void:
 	var pad_ok := true
 	var readonly_ok := true
 	var i18n_ok := true
+	var eta_ok := true
 
 	# 1. Standalone panel: empty/unavailable states, real-shaped fixtures,
 	# ordering, stalls, missing fields, cap/overflow, node reuse, and i18n.
@@ -290,7 +305,7 @@ func _run() -> void:
 	var row0 := panel.row_text(0)
 	order_ok = _check(
 		row0.contains("#5") and row0.contains("Cottage")
-			and row0.contains("Foundation") and row0.contains("25%")
+			and row0.contains("Foundation") and row0.contains("25% · ETA —")
 			and row0.contains("Mason 2/3") and row0.contains("20/100 L · 80 L short")
 			and row0.contains("Stalled: Funds"),
 		"rows.stalled_payment"
@@ -298,7 +313,7 @@ func _run() -> void:
 	var row1 := panel.row_text(1)
 	stalled_ok = _check(
 		row1.contains("#7") and row1.contains("Workshop")
-			and row1.contains("Envelope") and row1.contains("10%")
+			and row1.contains("Envelope") and row1.contains("10% · ETA —")
 			and row1.contains("Carpenter 0/3")
 			and row1.contains("0/200 L · 200 L short")
 			and row1.contains("Stalled: Materials"),
@@ -307,19 +322,47 @@ func _run() -> void:
 	var row2 := panel.row_text(2)
 	rows_ok = _check(
 		row2.contains("#2") and row2.contains("Survey")
-			and row2.contains("50% · ETA 12 s")
+			and row2.contains("50% · ETA 1m 5s")
 			and row2.contains("Laborer 1/1")
 			and row2.contains("100/100 L")
 			and row2.contains("In progress"),
 		"rows.active_eta"
 	) and rows_ok
+	var row3 := panel.row_text(3)
 	rows_ok = _check(
-		panel.row_text(3).contains("#4") and panel.row_text(3).contains("Structure")
-			and panel.row_text(3).contains("75%")
-			and panel.row_text(3).contains("Carpenter 4/4")
-			and panel.row_text(3).contains("In progress"),
+		row3.contains("#4") and row3.contains("Structure")
+			and row3.contains("75% · ETA —")
+			and row3.contains("Carpenter 4/4")
+			and row3.contains("In progress"),
 		"rows.active_second"
 	) and rows_ok
+	eta_ok = _eta_check(row0.contains("25% · ETA —"), "stalled_payment_dash") and eta_ok
+	eta_ok = _eta_check(
+		row1.contains("10% · ETA —") and not row1.contains("ETA 99")
+			and not row1.contains("eta_s"),
+		"stalled_suppresses_eta"
+	) and eta_ok
+	eta_ok = _eta_check(
+		row2.contains("50% · ETA 1m 5s") and str(panel.row_info(2).get("eta", "")) == "1m 5s",
+		"active_compact_eta"
+	) and eta_ok
+	eta_ok = _eta_check(
+		row3.contains("75% · ETA —")
+			and panel.row_a11y_description(3).contains("ETA unavailable."),
+		"unknown_no_eta"
+	) and eta_ok
+	var en_duration_minutes := panel.format_eta_duration(65.0)
+	eta_ok = _eta_check(panel.format_eta_duration(0.2) == "1 s", "duration_ceil_seconds") and eta_ok
+	eta_ok = _eta_check(panel.format_eta_duration(12.0) == "12 s", "duration_seconds") and eta_ok
+	eta_ok = _eta_check(en_duration_minutes == "1m 5s", "duration_minutes_seconds") and eta_ok
+	eta_ok = _eta_check(panel.format_eta_duration(3725.0) == "1h 2m", "duration_hours_minutes") and eta_ok
+	eta_ok = _eta_check(panel.format_eta_duration(90000.0) == "1d 1h", "duration_days_hours") and eta_ok
+	eta_ok = _eta_check(
+		panel.format_eta_duration(NAN) == "—"
+			and panel.format_eta_duration(INF) == "—"
+			and panel.format_eta_duration(-1.0) == "—",
+		"duration_invalid"
+	) and eta_ok
 	rows_ok = _check(
 		not row0.contains("!base.ui.") and not row1.contains("!base.ui.")
 			and not panel.phases_text().contains("!base.ui."),
@@ -409,10 +452,19 @@ func _run() -> void:
 	var de_row := panel.row_text(0)
 	i18n_ok = _check(
 		de_row.contains("Fundament") and de_row.contains("Maurer 2/3")
+			and de_row.contains("25% · ETA —")
 			and de_row.contains("Stockt: Staatskasse")
 			and not de_row.contains("!base.ui."),
 		"i18n.de_row"
 	) and i18n_ok
+	var de_eta_row := panel.row_text(2)
+	eta_ok = _eta_check(
+		de_eta_row.contains("50% · ETA 1 Min. 5 Sek.")
+			and panel.format_eta_duration(65.0) == "1 Min. 5 Sek."
+			and "1 Min. 5 Sek." != en_duration_minutes
+			and de_eta_row != row2,
+		"i18n_de_compact_eta"
+	) and eta_ok
 	i18n_ok = _check(
 		panel.title_text() != en_title and panel.summary_text() != en_summary
 			and de_row != en_row,
@@ -485,7 +537,12 @@ func _run() -> void:
 	panel.queue_free()
 	await get_tree().process_frame
 
-	# 3. Real world scene: empty city, real in-progress/stalled/completed sites,
+	# 3. Real bridge ETA projection: fresh core fixture verifies eta_s is
+	# derived on the bridge payload, omitted for no-crew/stalled/complete
+	# sites, deterministic across reads, and read-only for checksums.
+	eta_ok = _run_bridge_eta_checks() and eta_ok
+
+	# 4. Real world scene: empty city, real in-progress/stalled/completed sites,
 	# deterministic rows, camera jumps, keyboard/pad, photo hide/restore, and
 	# unchanged checksums.
 	_world = WorldScene.instantiate()
@@ -506,7 +563,7 @@ func _run() -> void:
 		"world.dashboard_wired"
 	) and rows_ok
 	if panel_node == null:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
 		return
 
 	# Empty real world: fresh bridge has no construction site.
@@ -533,7 +590,7 @@ func _run() -> void:
 	var completed_id := _place_starter("base:cottage", 169.0, 125.0)
 	rows_ok = _check(completed_id >= 0, "world.place_completed") and rows_ok
 	if completed_id < 0:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
 		return
 	_world.core.construction_add_materials(1_000_000)
 	rows_ok = _check(_complete_core([completed_id]), "world.complete_fixture") and rows_ok
@@ -548,7 +605,7 @@ func _run() -> void:
 	var active_b := _place_starter("base:workshop", 201.0, 139.0)
 	rows_ok = _check(active_id > 0 and active_b > 0, "world.place_active") and rows_ok
 	if active_id <= 0 or active_b <= 0:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
 		return
 	var sites_now: Array = _world.core.construction_sites().get("sites", [])
 	var active_complete := true
@@ -760,7 +817,114 @@ func _run() -> void:
 	) and readonly_ok
 
 	MenuSettings.apply_reduced_motion(reduced_before)
-	_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok)
+	_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
+
+
+func _run_bridge_eta_checks() -> bool:
+	var ok := true
+	var core = TownsmithCore.new()
+	var starter: Dictionary = core.starter_blueprint(SEED, "base:cottage")
+	var path := str(starter.get("path", "")) if bool(starter.get("ok", false)) else ""
+	ok = _eta_check(path != "", "bridge_blueprint") and ok
+	if path == "":
+		return false
+	ok = _eta_check(bool(core.economy_borrow(SEED, 250000.0).get("ok", false)), "bridge_funds") and ok
+	ok = _eta_check(core.construction_add_materials(1_000_000), "bridge_materials") and ok
+	var spot := _find_spot_for(core, path, 169.0, 125.0)
+	var placed: Dictionary = core.world_place_blueprint(SEED, path, spot.x, spot.y, 0)
+	ok = _eta_check(bool(placed.get("ok", false)), "bridge_place") and ok
+	if not bool(placed.get("ok", false)):
+		return false
+	ok = _eta_check(bool(core.construction_set_trades(SEED).get("ok", false)), "bridge_trades") and ok
+	ok = _eta_check(core.construction_set_crew(4), "bridge_crew") and ok
+	var world_before := str(core.world_placement_checksum())
+
+	var pre_sites: Array = core.construction_sites().get("sites", [])
+	var pre_site: Dictionary = pre_sites[0] if not pre_sites.is_empty() else {}
+	ok = _eta_check(
+		not pre_site.is_empty() and not pre_site.has("eta_s")
+			and int(pre_site.get("crew_assigned", -1)) == 0,
+		"bridge_no_crew_no_eta"
+	) and ok
+
+	var active: Dictionary = {}
+	for _step in 80:
+		core.construction_tick(0.25)
+		var sites: Array = core.construction_sites().get("sites", [])
+		if sites.is_empty():
+			break
+		var site: Dictionary = sites[0]
+		if bool(site.get("complete", false)):
+			break
+		var required := int(site.get("crew_required", 0))
+		if str(site.get("stall_reason", "")) == "" and required > 0 \
+				and int(site.get("crew_assigned", 0)) >= required:
+			active = site
+			break
+	ok = _eta_check(not active.is_empty(), "bridge_active_estimate") and ok
+	var eta_before = _number_or_null(active.get("eta_s", null))
+	ok = _eta_check(
+		eta_before != null and float(eta_before) > 0.0
+			and float(eta_before) <= float(active.get("total_s", 0.0)) + 0.01,
+		"bridge_eta_value"
+	) and ok
+	if eta_before == null:
+		return false
+
+	var checksum_before := str(core.construction_checksum())
+	var repeat_a: Array = core.construction_sites().get("sites", [])
+	var repeat_b: Array = core.construction_sites().get("sites", [])
+	var repeat_eta_a = _number_or_null(
+		(repeat_a[0] as Dictionary).get("eta_s", null) if not repeat_a.is_empty() else null
+	)
+	var repeat_eta_b = _number_or_null(
+		(repeat_b[0] as Dictionary).get("eta_s", null) if not repeat_b.is_empty() else null
+	)
+	ok = _eta_check(
+		repeat_eta_a != null and repeat_eta_b != null
+			and is_equal_approx(float(repeat_eta_a), float(eta_before))
+			and is_equal_approx(float(repeat_eta_b), float(eta_before))
+			and str(core.construction_checksum()) == checksum_before
+			and str(core.world_placement_checksum()) == world_before,
+		"bridge_eta_readonly_repeat"
+	) and ok
+
+	core.construction_tick(0.1)
+	var after_sites: Array = core.construction_sites().get("sites", [])
+	var after_site: Dictionary = after_sites[0] if not after_sites.is_empty() else {}
+	var eta_after = _number_or_null(after_site.get("eta_s", null))
+	ok = _eta_check(
+		eta_after != null and float(eta_after) < float(eta_before),
+		"bridge_eta_decreases"
+	) and ok
+
+	core.construction_set_crew(0)
+	core.construction_tick(0.1)
+	var stalled_sites: Array = core.construction_sites().get("sites", [])
+	var stalled_site: Dictionary = stalled_sites[0] if not stalled_sites.is_empty() else {}
+	ok = _eta_check(
+		not stalled_site.is_empty()
+			and str(stalled_site.get("stall_reason", "")) != ""
+			and not stalled_site.has("eta_s"),
+		"bridge_stalled_no_eta"
+	) and ok
+
+	core.construction_set_crew(4)
+	core.construction_set_trades(SEED)
+	core.construction_add_materials(1_000_000)
+	for _step in 40:
+		var tick_sites: Array = core.construction_sites().get("sites", [])
+		if tick_sites.is_empty() or bool((tick_sites[0] as Dictionary).get("complete", false)):
+			break
+		core.construction_tick(3600.0)
+	var final_sites: Array = core.construction_sites().get("sites", [])
+	var final_site: Dictionary = final_sites[0] if not final_sites.is_empty() else {}
+	ok = _eta_check(
+		not final_site.is_empty() and bool(final_site.get("complete", false))
+			and not final_site.has("eta_s"),
+		"bridge_complete_no_eta"
+	) and ok
+	return ok
 
 
 func _report(
@@ -773,13 +937,19 @@ func _report(
 	photo_ok: bool,
 	pad_ok: bool,
 	readonly_ok: bool,
-	i18n_ok: bool
+	i18n_ok: bool,
+	eta_ok: bool
 ) -> void:
 	if _failures.is_empty() and rows_ok and order_ok and stalled_ok and cap_ok \
-			and jump_ok and empty_ok and photo_ok and pad_ok and readonly_ok and i18n_ok:
+			and jump_ok and empty_ok and photo_ok and pad_ok and readonly_ok \
+			and i18n_ok and eta_ok:
 		print(
 			"CONSTRUCTION_QUEUE status=ok checks=%d rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1"
 			% _checks
+		)
+		print(
+			"CONSTRUCTION_ETA status=ok checks=%d active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1"
+			% _eta_checks
 		)
 		print("CONSTRUCTION_QUEUE_SMOKE OK")
 		get_tree().quit(0)
@@ -787,6 +957,7 @@ func _report(
 	for failure in _failures:
 		printerr("CONSTRUCTION_QUEUE_FAIL %s" % failure)
 	print("CONSTRUCTION_QUEUE status=failed checks=%d failures=%s" % [_checks, ",".join(_failures)])
+	print("CONSTRUCTION_ETA status=failed checks=%d failures=%s" % [_eta_checks, ",".join(_failures)])
 	print("CONSTRUCTION_QUEUE_SMOKE FAILED")
 	get_tree().quit(1)
 
@@ -822,6 +993,35 @@ func _place_starter(kind: String, x: float, z: float) -> int:
 	if not _world._place_at_target():
 		return -1
 	return _newest_id()
+
+
+func _number_or_null(value):
+	if value == null:
+		return null
+	var value_type := typeof(value)
+	if value_type != TYPE_INT and value_type != TYPE_FLOAT:
+		return null
+	var number := float(value)
+	if not is_finite(number):
+		return null
+	return number
+
+
+func _find_spot_for(core, path: String, x: float, z: float) -> Vector2:
+	for ring in range(0, SPOT_RINGS + 1):
+		for dx in range(-ring, ring + 1):
+			for dz in range(-ring, ring + 1):
+				if ring > 0 and absi(dx) != ring and absi(dz) != ring:
+					continue
+				var candidate := Vector2(
+					x + float(dx) * SPOT_STEP, z + float(dz) * SPOT_STEP
+				)
+				var probe: Dictionary = core.world_validate_placement(
+					SEED, path, candidate.x, candidate.y, 0
+				)
+				if bool(probe.get("ok", false)):
+					return candidate
+	return Vector2(x, z)
 
 
 func _find_spot(x: float, z: float) -> Vector2:

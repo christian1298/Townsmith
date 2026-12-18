@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-18
 tags:
   - townsmith
   - phase-3
@@ -135,7 +135,7 @@ The bridge exposes `economy_borrow(seed, amount)` with the default rate and term
 
 The bridge adds `economy_repay_loan(seed, index, amount)` and returns the full `economy_state()` payload plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`. `economy_state()` now also carries an additive `loans` array (empty when closed): each entry has `index`, `principal`, `balance`, `rate_per_day`, `payment_per_day`, `interest_per_day`, `next_payment`, `remaining_days`, `projected_interest`, `total_remaining`, and `payoff_day`. These projections are read-only presentation values, never ledger postings: `remaining_days = balance / payment_per_day`; `n = ceil(remaining_days)`; `projected_interest = rate_per_day × (n × balance − payment_per_day × n × (n − 1) / 2)`; `total_remaining = balance + projected_interest`; `next_payment = balance × rate_per_day + min(payment_per_day, balance)`; and `payoff_day = ceil(days_elapsed + remaining_days)`.
 
-The F1 **Loans & debt** section reads that same payload, lists each active loan or the localized `No active loans.` / unavailable state, and opens a Cancel-default inline confirmation naming the exact charge and resulting treasury/remaining principal before calling `economy_repay_loan` once. Refusals show the named reason and change nothing; the headless contract is `DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_debt_panel.sh`; docs/100 B-100, docs/57 §5.14).
+The F1 **Loans & debt** section reads that same payload, lists each active loan or the localized `No active loans.` / unavailable state, and opens a Cancel-default inline confirmation naming the exact charge and resulting treasury/remaining principal before calling `economy_repay_loan` once. The confirmation also exposes a focusable numeric amount field defaulting to the full remaining principal and localized minus/plus step buttons (`1,000`), with a live quote that updates for partial amounts. Input is validated deterministically (finite, positive, within remaining principal; locale-aware comma/dot parsing) and bridge errors stay authoritative; invalid or refused amounts leave placements, treasury, loans, checksums, and save bytes unchanged, keep the confirmation open with a localized error, and never call the bridge for local validation failures. Cancel discards the edit and restores the full default and Repay focus; a confirmed partial amount passes the chosen value to the bridge, reduces principal while keeping the loan active, and round-trips through the existing save shape. Headless contracts are `DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1` and `LOAN_PARTIAL status=ok checks=<n> partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1` (`scripts/smoke_debt_panel.sh`; docs/100 B-100, docs/57 §5.14).
 
 ## 6. Bankruptcy and recovery
 
