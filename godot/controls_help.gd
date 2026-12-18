@@ -78,6 +78,7 @@ const GROUPS := [
 		"title_key": "base.ui.controls.group.simulation",
 		"rows": [
 			["F1", "base.ui.controls.row.dashboard"],
+			["Home", "base.ui.controls.row.dashboard_index"],
 			["F2", "base.ui.controls.row.citizens"],
 			["Shift+F3 / F6 / F8", "base.ui.controls.row.views"],
 			["F7 / Shift+F7", "base.ui.controls.row.heatmap"],

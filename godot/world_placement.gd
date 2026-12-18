@@ -30,6 +30,7 @@ const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
+const DashboardIndex = preload("res://dashboard_index.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const RadiusPreviewNode = preload("res://radius_preview.gd")
 const ZoneMixPanel = preload("res://zone_mix_panel.gd")
@@ -185,6 +186,10 @@ const BULLDOZE_DRAG_MAX := 64
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Sections quick-jump index owns while focused.
+const DASHBOARD_INDEX_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Happiness breakdown rows own while focused.
@@ -878,6 +883,7 @@ var dashboard_panel: PanelContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
+var dashboard_index
 var demand_panel: VBoxContainer
 ## Read-only spatial demand hints (KEY_F). The overlay only draws markers for
 ## the gaps `city_summary()` already reports; it never mutates the world.
@@ -1109,6 +1115,7 @@ const CONTROLS_HELP_KEYS := [
 	"O / Shift+O",
 	"1 / 2 / 3",
 	"F1",
+	"Home",
 	"F2",
 	"Shift+F3 / F6 / F8",
 	"F7 / Shift+F7",
@@ -2153,6 +2160,33 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
 			return
+		# F1 dashboard Sections quick-jump index (docs/100 B-122): Home
+		# focuses it; while focused Up/Down/Home/Enter/Space stay local and
+		# Esc/B close the dashboard consistently with every other section.
+		if dashboard_visible and dashboard_index != null:
+			if event.physical_keycode == KEY_HOME and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if dashboard_index.focus_first():
+					return
+			if dashboard_index.has_row_focus():
+				match event.physical_keycode:
+					KEY_UP:
+						dashboard_index.handle_pad("ui_up")
+						return
+					KEY_DOWN:
+						dashboard_index.handle_pad("ui_down")
+						return
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+						if not event.shift_pressed:
+							dashboard_index.handle_pad("ui_accept")
+							return
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_B:
+						if not event.shift_pressed and not event.ctrl_pressed:
+							_toggle_dashboard()
+							return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
 		# photo mode is handled above.
@@ -3447,6 +3481,11 @@ func _setup_ui() -> void:
 	dashboard_title.text = i18n.t("base.ui.dashboard.title")
 	dashboard_title.add_theme_font_size_override("font_size", 20)
 	dashboard_box.add_child(dashboard_title)
+	dashboard_index = DashboardIndex.new()
+	dashboard_index.name = "DashboardIndex"
+	dashboard_index.configure(i18n)
+	dashboard_index.jump_requested.connect(_on_dashboard_index_jump_requested)
+	dashboard_box.add_child(dashboard_index)
 	demand_panel = DemandPanel.new()
 	demand_panel.name = "DemandPanel"
 	demand_panel.configure(i18n)
@@ -6506,6 +6545,17 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and dashboard_index != null \
+			and dashboard_index.has_row_focus() \
+			and DASHBOARD_INDEX_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			_toggle_dashboard()
+			handled = true
+		elif action == "ui_up" or action == "ui_down" or action == "ui_accept" \
+				or action == "ui_left" or action == "ui_right":
+			handled = dashboard_index.handle_pad(action)
+		else:
+			handled = false
 	elif dashboard_visible and dashboard_policy_button != null \
 			and dashboard_policy_button.has_focus() \
 			and DASHBOARD_POLICY_ROW_PAD_ACTIONS.has(action):
@@ -6807,6 +6857,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_up" and demand_panel.focused_index() == 0 \
+				and dashboard_index != null and dashboard_index.visible_count() > 0:
+			handled = dashboard_index.focus_first()
 		elif action == "ui_down" \
 				and demand_panel.focused_index() == demand_panel.rows().size() - 1:
 			if production_panel != null:
@@ -14530,6 +14583,8 @@ func _toggle_dashboard() -> bool:
 			production_panel.reveal()
 		if service_staffing_panel != null:
 			service_staffing_panel.reveal()
+		if dashboard_index != null:
+			dashboard_index.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -15103,6 +15158,224 @@ func _update_dashboard() -> void:
 				detail,
 			]
 	dashboard_text.text = text
+	_refresh_dashboard_index()
+
+
+## Rebuild the compact Sections index from the panels' current visibility and
+## focusability. It is read-only and never steals focus from another section.
+func _refresh_dashboard_index() -> void:
+	if dashboard_index == null:
+		return
+	dashboard_index.refresh(_dashboard_index_entries())
+
+
+func _panel_first_row_focusable(panel) -> bool:
+	if panel == null or not is_instance_valid(panel):
+		return false
+	var rows: Array = panel.rows()
+	if rows.is_empty():
+		return false
+	var first = rows[0]
+	if not (first is Control):
+		return false
+	var control := first as Control
+	return control.visible and control.focus_mode != Control.FOCUS_NONE
+
+
+func _dashboard_index_entry(
+	entries: Array,
+	section_id: String,
+	label_key: String,
+	enabled: bool,
+	reason: String = ""
+) -> void:
+	var detail := reason.strip_edges()
+	if not enabled and detail.is_empty():
+		detail = str(i18n.t("base.ui.dashboard.index.unavailable"))
+	entries.append({
+		"id": section_id,
+		"label": str(i18n.t(label_key)),
+		"enabled": enabled,
+		"reason": detail,
+	})
+
+
+## One truthful entry per currently visible dashboard section, in the exact
+## top-to-bottom visual order of the dashboard stack. Empty or not-yet-
+## focusable panels stay listed as disabled with their own localized reason;
+## hidden/absent panels are omitted.
+func _dashboard_index_entries() -> Array:
+	var entries: Array = []
+	if dashboard_index == null:
+		return entries
+	if demand_panel != null and demand_panel.visible:
+		_dashboard_index_entry(
+			entries, "demand", "base.ui.demand.title",
+			_panel_first_row_focusable(demand_panel)
+		)
+	if production_panel != null and production_panel.visible:
+		_dashboard_index_entry(
+			entries, "production", "base.ui.production.title",
+			_panel_first_row_focusable(production_panel)
+		)
+	if zone_mix_panel != null and zone_mix_panel.visible:
+		_dashboard_index_entry(
+			entries, "zone_mix", "base.ui.zone_mix.title",
+			_panel_first_row_focusable(zone_mix_panel)
+		)
+	if district_budget_panel != null and district_budget_panel.visible:
+		var budget_rows_ok: bool = district_budget_panel.row_count() > 0
+		var budget_reason := ""
+		if not budget_rows_ok:
+			budget_reason = str(district_budget_panel.reason_text()).strip_edges()
+			if budget_reason.is_empty():
+				budget_reason = str(district_budget_panel.empty_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "district_budget", "base.ui.district_budget.title",
+			budget_rows_ok, budget_reason
+		)
+	if dashboard_policy_button != null and dashboard_policy_button.visible:
+		var policy_ok: bool = dashboard_policy_button.focus_mode != Control.FOCUS_NONE \
+			and (dashboard_policy_box == null or dashboard_policy_box.visible)
+		_dashboard_index_entry(
+			entries, "policy", "base.ui.district_policy.row_title", policy_ok
+		)
+	if budget_panel != null and budget_panel.visible:
+		_dashboard_index_entry(
+			entries, "budget", "base.ui.budget.title",
+			_panel_first_row_focusable(budget_panel)
+		)
+	if happiness_panel != null and happiness_panel.visible:
+		_dashboard_index_entry(
+			entries, "happiness", "base.ui.happiness.title",
+			_panel_first_row_focusable(happiness_panel)
+		)
+	if zone_growth_panel != null and zone_growth_panel.visible:
+		var growth_ok: bool = zone_growth_panel.grow_button_enabled()
+		var growth_reason := ""
+		if not growth_ok:
+			growth_reason = str(zone_growth_panel.reason_text()).strip_edges()
+			if growth_reason.is_empty():
+				growth_reason = str(zone_growth_panel.reasons_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "zone_growth", "base.ui.zone_growth.title",
+			growth_ok, growth_reason
+		)
+	if maintenance_panel != null and maintenance_panel.visible:
+		var repair_ok: bool = maintenance_panel.repair_button_enabled()
+		var repair_reason := ""
+		if not repair_ok:
+			repair_reason = str(maintenance_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "maintenance", "base.ui.maintenance.title",
+			repair_ok, repair_reason
+		)
+	if advisor_panel != null and advisor_panel.visible:
+		var advice_ok: bool = advisor_panel.count() > 0
+		var advice_reason := ""
+		if not advice_ok:
+			advice_reason = str(i18n.t("base.ui.dashboard.body.no_advice"))
+		_dashboard_index_entry(
+			entries, "advisor", "base.ui.advisor.title",
+			advice_ok, advice_reason
+		)
+	if loans_panel != null and loans_panel.visible:
+		var loans_ok: bool = loans_panel.row_count() > 0
+		var loans_reason := ""
+		if not loans_ok:
+			loans_reason = str(loans_panel.empty_text()).strip_edges()
+			if loans_reason.is_empty():
+				loans_reason = str(loans_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "loans", "base.ui.debt.title", loans_ok, loans_reason
+		)
+	if season_panel != null and season_panel.visible:
+		_dashboard_index_entry(
+			entries, "season", "base.ui.season.title",
+			_panel_first_row_focusable(season_panel)
+		)
+	if service_staffing_panel != null and service_staffing_panel.visible:
+		_dashboard_index_entry(
+			entries, "service_staffing", "base.ui.service_staffing.title",
+			_panel_first_row_focusable(service_staffing_panel)
+		)
+	return entries
+
+
+func _dashboard_index_disabled_reason(section_id: String) -> String:
+	for raw in _dashboard_index_entries():
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		if str(entry.get("id", "")) == section_id:
+			var reason := str(entry.get("reason", "")).strip_edges()
+			if not reason.is_empty():
+				return reason
+	return str(i18n.t("base.ui.dashboard.index.unavailable"))
+
+
+func _on_dashboard_index_jump_requested(section_id: String) -> void:
+	if dashboard_index == null:
+		return
+	if _jump_to_dashboard_section(section_id):
+		dashboard_index.report_jump_success(section_id)
+	else:
+		dashboard_index.report_jump_failure(
+			section_id, _dashboard_index_disabled_reason(section_id)
+		)
+
+
+## Focus the first control of one currently enabled dashboard section. A
+## missing, hidden, empty, or disabled target refuses without moving focus.
+func _jump_to_dashboard_section(section_id: String) -> bool:
+	if not dashboard_visible or dashboard_panel == null \
+			or not dashboard_panel.visible or _editing_blocked():
+		return false
+	var found := false
+	var enabled := false
+	for raw in _dashboard_index_entries():
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		if str(entry.get("id", "")) == section_id:
+			found = true
+			enabled = bool(entry.get("enabled", false))
+			break
+	if not found or not enabled:
+		return false
+	match section_id:
+		"demand":
+			return demand_panel != null and demand_panel.focus_first()
+		"production":
+			return production_panel != null and production_panel.focus_first()
+		"zone_mix":
+			return zone_mix_panel != null and zone_mix_panel.focus_first()
+		"district_budget":
+			return district_budget_panel != null \
+				and district_budget_panel.row_count() > 0 \
+				and district_budget_panel.focus_first()
+		"policy":
+			return _focus_dashboard_policy_row()
+		"budget":
+			return budget_panel != null and budget_panel.focus_first()
+		"happiness":
+			return happiness_panel != null and happiness_panel.focus_first()
+		"zone_growth":
+			return zone_growth_panel != null and zone_growth_panel.focus_first()
+		"maintenance":
+			return maintenance_panel != null and maintenance_panel.focus_first()
+		"advisor":
+			return advisor_panel != null and advisor_panel.count() > 0 \
+				and advisor_panel.focus_first()
+		"loans":
+			return loans_panel != null and loans_panel.row_count() > 0 \
+				and loans_panel.focus_first()
+		"season":
+			return season_panel != null and season_panel.focus_first()
+		"service_staffing":
+			return service_staffing_panel != null and service_staffing_panel.focus_first()
+	return false
+
 
 ## Feed the action rows the advisor report plus the read-only context the
 ## deterministic target resolution needs. Placement and construction-site
