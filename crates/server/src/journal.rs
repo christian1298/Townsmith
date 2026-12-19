@@ -713,11 +713,12 @@ impl JournalRuntime {
             Stop::Corrupt(_) => unreachable!("corruption is handled above"),
         };
 
-        let file = OpenOptions::new().read(true).append(true).open(&path)?;
         if parsed.valid_len < bytes.len() {
-            file.set_len(parsed.valid_len as u64)?;
-            file.sync_all()?;
+            let truncating = OpenOptions::new().write(true).open(&path)?;
+            truncating.set_len(parsed.valid_len as u64)?;
+            truncating.sync_all()?;
         }
+        let file = OpenOptions::new().read(true).append(true).open(&path)?;
 
         let baseline = effective_snapshot
             .as_ref()
