@@ -40,6 +40,7 @@ const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
+const BusLineEditor = preload("res://bus_line_editor.gd")
 const ProductionPanel = preload("res://production_panel.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const HappinessBreakdownPanel = preload("res://happiness_breakdown_panel.gd")
@@ -80,6 +81,7 @@ const ContentHotReload = preload("res://content_hot_reload.gd")
 const VoxelMaterials = preload("res://voxel_materials.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
+const SlotMetadataSmoke = preload("res://slot_metadata_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
@@ -90,6 +92,7 @@ const ConditionVisuals = preload("res://condition_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
+const WetSurface = preload("res://wet_surface.gd")
 const NightLights = preload("res://night_lights.gd")
 const TourismMarkers = preload("res://tourism_markers.gd")
 const SoundCues = preload("res://sound_cues.gd")
@@ -158,6 +161,14 @@ const ROAD_TIER_COLORS := {
 const ROAD_AVENUE_LINE_COLOR := Color(0.92, 0.78, 0.22)
 const ROAD_COST_PER_METRE := 250.0
 const ROAD_TIER_DOWNGRADE_REFUND_SHARE := 0.5
+## Draw-tool width. The core accepts every integer width in 2..=24 m; the
+## shell starts at the historical 8 m default and keeps the selection in
+## session-only tool state (never a save field or checksum input).
+const ROAD_DEFAULT_WIDTH_M := 8
+const ROAD_MIN_WIDTH_M := 2
+const ROAD_MAX_WIDTH_M := 24
+const ROAD_WIDTH_STEP_M := 1
+const ROAD_PREVIEW_CELL_SIZE_M := 0.92
 ## Pending road direction. Q cycles two-way -> forward -> reverse.
 const ROAD_DIRECTION_TWO_WAY := 0
 const ROAD_DIRECTION_FORWARD := 1
@@ -218,14 +229,19 @@ const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_canc
 const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only City events rows own while focused.
 const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
-## Pad actions the dashboard's read-only Construction queue rows own while focused.
-const CONSTRUCTION_QUEUE_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Construction queue rows and status
+## filter own while focused.
+const CONSTRUCTION_QUEUE_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
-## Pad actions the dashboard's advisor action rows own while focused.
-const ADVISOR_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's advisor action rows/history controls own while focused.
+const ADVISOR_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Advisor codes whose target resolution needs the placement list/centres.
 const ADVISOR_PLACEMENT_CODES := [
 	"city.unemployment",
@@ -528,7 +544,9 @@ var core
 var i18n
 ## Bounded in-memory toast history (docs/102). Presentation-only: it never
 ## enters the save file and `reset_notification_history()` clears it when a
-## city loads or a new one starts.
+## city loads or a new one starts. Acknowledgements persist per profile through
+## `NotificationAckStore` (`profiles/<id>/notifications.cfg`), independent of
+## saves and checksums.
 var toast_center = ToastCenter.new()
 ## Screen-reader queue for the same toasts (docs/102). The live region is a
 ## zero-alpha Label: present in the accessibility tree, absent from the frame.
@@ -563,6 +581,10 @@ var day_night_environment: Environment
 ## Visual-only rain/snow particles. Deterministic from the simulated day and
 ## `SEED`, and toggled by `[gameplay] weather_visuals`; never simulation state.
 var weather
+## Presentation-only wetness derived from the visual weather state; darkens
+## the shared road/terrain materials in place and restores exact base values
+## when dry or when `[gameplay] weather_visuals` is Off. Never saved.
+var wet_surface
 ## Presentation-only warm window overlay on completed buildings. Reads the
 ## world/population stores; never writes simulation state, saves, or checksums.
 var night_lights
@@ -597,6 +619,7 @@ var road_preview_mesh: BoxMesh
 var road_preview_ground: Dictionary = {}
 var road_preview_base_ground := 0.0
 var road_preview_length := 0
+var road_preview_width_m := 0
 var road_preview_cost := 0.0
 var road_preview_valid := false
 var road_preview_error := ""
@@ -608,6 +631,14 @@ var road_direction := ROAD_DIRECTION_TWO_WAY
 ## Pending surface tier for the next committed run (`ROAD_TIERS`). Alt+R
 ## cycles it while drawing; an aimed/selected committed road edits in place.
 var road_tier := "dirt"
+## Pending draw width in metres (`ROAD_MIN_WIDTH_M..=ROAD_MAX_WIDTH_M`).
+## Session-only: reset to `ROAD_DEFAULT_WIDTH_M` on New City/load/reload.
+var road_width_m := ROAD_DEFAULT_WIDTH_M
+var road_width_last_refusal := ""
+var road_width_row: HBoxContainer
+var road_width_label: Label
+var road_width_dec_button: Button
+var road_width_inc_button: Button
 ## Shared tier materials plus the avenue centre-line material.
 var road_tier_materials: Dictionary = {}
 var road_avenue_line_material: StandardMaterial3D
@@ -912,6 +943,8 @@ var _placement_stats_city_age := ""
 var _placement_stats_updates := 0
 var _starter_categories: Dictionary = {}
 var _starter_categories_loaded := false
+var _starter_ages: Dictionary = {}
+var _starter_ages_loaded := false
 var status_label: Label
 var modal_label: Label
 var dashboard_panel: PanelContainer
@@ -961,6 +994,9 @@ var bus_markers_refresh_accum := 0.0
 var bus_markers_chip: PanelContainer
 var bus_markers_chip_label: Label
 var bus_markers_button: Button
+var bus_line_editor
+var bus_edit_button: Button
+var _bus_editor_return_focus: Control
 var production_panel: VBoxContainer
 var budget_panel: VBoxContainer
 var happiness_panel: VBoxContainer
@@ -1500,6 +1536,7 @@ func _ready() -> void:
 	if not i18n.locale_changed.is_connected(_on_locale_changed):
 		i18n.locale_changed.connect(_on_locale_changed)
 	toast_center.configure(i18n)
+	toast_center.configure_ack_path(Profile.notifications_path())
 	toast_a11y.configure(
 		MenuSettings.ensure_toast_announcements_loaded(),
 		MenuSettings.ensure_toast_verbosity_loaded()
@@ -1525,18 +1562,21 @@ func _ready() -> void:
 	# A New City hand-off is a fresh history, even if the hand-off reuses an
 	# instance; a loaded city clears it in `_load_world`.
 	if new_city:
-		reset_notification_history()
+		reset_notification_history(true)
 		_reset_construction_announcements()
 		_reset_stalled_sites()
 		_reset_achievement_announcements()
 		_reset_age_transition_state()
+		_reset_advisor_history_for_new_city()
 		_reset_advisor_dismissals()
+		_reset_road_width_state()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
 	_setup_pedestrian_overlay()
 	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
+	_setup_wet_surface()
 	_setup_zoning()
 	_setup_service_coverage()
 	_setup_traffic()
@@ -1596,6 +1636,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--save-as-smoke"):
 		SaveAsSmoke.new().run(self)
+		return
+	if user_args.has("--slot-metadata-smoke"):
+		SlotMetadataSmoke.new().run(self)
 		return
 	if user_args.has("--controls-help-smoke"):
 		_run_controls_help_smoke()
@@ -1696,6 +1739,9 @@ func _ready() -> void:
 	# A pad-only session lands here with no focused Control (the 3D world has
 	# no buttons), so the build strip owns focus until a modal takes it.
 	_ensure_focus_owner()
+	if user_args.has("--terraform-undo-smoke"):
+		_run_terraform_undo_smoke()
+		return
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -1730,9 +1776,9 @@ func _process(delta: float) -> void:
 		_tick_async_save()
 		_tick_save_indicator(delta)
 		# Weather is presentation, not simulation: unlike day/night it keeps
-		# animating in photo mode so a still can show falling rain. The D-021
-		# pause below still freezes it.
-		_update_weather(false)
+		# animating in photo mode so a still can show falling rain. Wet-surface
+		# wetness is frozen with the simulation clock instead of advancing.
+		_update_weather(false, 0.0, true)
 		_tick_construction_visuals(delta)
 		_tick_condition_visuals(delta)
 		return
@@ -1995,8 +2041,9 @@ func _process(delta: float) -> void:
 		day_night.apply(_game_seconds, MenuSettings.ensure_day_night_loaded())
 	# Visual-only weather. The forecast follows the simulated day; D-021 pause
 	# freezes the live particles in place, and the persisted setting is read
-	# fresh so an edit applies without a reload.
-	_update_weather(time_paused)
+	# fresh so an edit applies without a reload. Wetness advances only on
+	# simulated time (sim_delta), so time controls and freezes stay exact.
+	_update_weather(time_paused, sim_delta)
 	# Visual-only night windows. Fade in from dusk to midnight and out toward
 	# dawn from the same simulated clock; off when day_night is disabled.
 	night_lights_refresh_accum += delta
@@ -2098,6 +2145,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	# own keys in `_input`, and this guard keeps a direct call (the smoke)
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
+		return
+	# The bus line editor is modal: it owns keys while open and never lets a
+	# game hotkey, placement, or simulation tick fall through.
+	if bus_line_editor != null and bus_line_editor.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			bus_line_editor.handle_key(
+				event.physical_keycode,
+				event.shift_pressed,
+				event.ctrl_pressed
+			)
 		return
 	# The research tree is modal: Ctrl+R toggles it, Esc/B closes the
 	# confirmation first and then the panel, and every other key is routed to
@@ -2409,11 +2466,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if events_summary_panel.handle_accept():
 					return
-		# The F1 Construction queue rows own keyboard Up/Down and
-		# Enter/A/Space while one has focus, ahead of the time-pause key and
-		# build keys so a camera jump changes neither pause nor placement.
+		# The F1 Construction queue rows and status filter own keyboard
+		# Up/Down, Enter/Space (and Left/Right on the filter) while focused,
+		# ahead of the time-pause key and build keys so a camera jump or
+		# filter change touches neither pause nor placement.
 		if dashboard_visible and mode == "mayor" and construction_queue_panel != null \
-				and construction_queue_panel.has_row_focus():
+				and construction_queue_panel.has_control_focus():
+			if event.physical_keycode == KEY_LEFT \
+					and construction_queue_panel.has_filter_focus():
+				construction_queue_panel.handle_pad("ui_left")
+				return
+			if event.physical_keycode == KEY_RIGHT \
+					and construction_queue_panel.has_filter_focus():
+				construction_queue_panel.handle_pad("ui_right")
+				return
 			if event.physical_keycode == KEY_UP:
 				construction_queue_panel.handle_pad("ui_up")
 				return
@@ -2600,6 +2666,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if maintenance_panel.handle_accept():
 					return
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_history_control_focus() \
+					and (event.physical_keycode == KEY_ENTER \
+						or event.physical_keycode == KEY_KP_ENTER \
+						or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				if advisor_panel.handle_accept():
+					return
+				return
 			# The F1 advisor rows own Enter/Space while one has focus (the pad
 			# path mirrors this in `_dispatch_gamepad`); activation is view-only.
 			if dashboard_visible and advisor_panel != null \
@@ -2609,6 +2684,27 @@ func _unhandled_input(event: InputEvent) -> void:
 						or event.physical_keycode == KEY_SPACE) \
 					and not event.shift_pressed:
 				if advisor_panel.handle_accept():
+					return
+			# Left/Right switch between a warning row and its focusable
+			# per-row Acknowledge control.
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_row_focus() \
+					and (event.physical_keycode == KEY_LEFT \
+						or event.physical_keycode == KEY_RIGHT) \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				advisor_panel.handle_pad(
+					"ui_left" if event.physical_keycode == KEY_LEFT else "ui_right"
+				)
+				return
+			# A / pad X records an explicit persisted acknowledgement for the
+			# focused warning (profile-scoped history; never mutates the city).
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_row_focus() \
+					and event.physical_keycode == KEY_A \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if _acknowledge_focused_advisor():
 					return
 			# X dismisses the focused advisor warning for this session/city
 			# (docs/57 §5.14). Shift+X stays the settlement release chord, and
@@ -2642,9 +2738,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				if event.physical_keycode == KEY_E and not event.ctrl_pressed:
 					_focus_building_detail()
 					return
-			# Ctrl+Z undoes the last zone stroke, then the last committed road
-			# run. Zone undo restores the pre-stroke kind of every touched
-			# cell; both are bridge state, so a loaded world clears them.
+			# Ctrl+Z undoes the last zone stroke, the last committed road run,
+			# and the newest costed footpath/shortcut operation. Zone and path
+			# undo restore exact pre-operation state; all are bridge state, so a
+			# loaded world resets them.
 			if event.ctrl_pressed and event.physical_keycode == KEY_Z:
 				if _undo_terraform():
 					return
@@ -2656,6 +2753,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if _undo_bulldoze_drag():
 					return
+				if _undo_pedestrian():
+					return
+				# Consume an empty undo stack instead of falling through to
+				# plain Z (lower terrain target).
+				return
 			# Ctrl+V opens the land value and rent modal. It is free in the
 			# Mayor match (plain V adds construction materials; the chord is
 			# caught before the single-key switch).
@@ -2853,6 +2955,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_L:
 					if event.shift_pressed:
 						_toggle_bus_mode()
+					elif event.ctrl_pressed:
+						_open_bus_line_editor()
 					else:
 						_borrow()
 				KEY_M:
@@ -2895,6 +2999,14 @@ func _unhandled_input(event: InputEvent) -> void:
 					# this is deliberately a no-op.
 					if road_mode:
 						_cycle_road_direction()
+				KEY_MINUS, KEY_KP_SUBTRACT:
+					# Road-tool width step. Photo mode is handled earlier; the
+					# adjust helper also refuses pause/controls/modal states.
+					if road_mode:
+						_adjust_road_width(-ROAD_WIDTH_STEP_M)
+				KEY_EQUAL, KEY_KP_ADD:
+					if road_mode:
+						_adjust_road_width(ROAD_WIDTH_STEP_M)
 				KEY_H:
 					_toggle_lot_mode()
 				KEY_O:
@@ -3028,6 +3140,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
 	elif args.has("--pedestrian-ui-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("pedestrian_ui_smoke")
+	elif args.has("--pedestrian-undo-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("pedestrian_undo_smoke")
 	elif args.has("--road-drag-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_road_drag_smoke")
 	elif args.has("--bulldoze-smoke"):
@@ -3050,6 +3164,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
 	elif args.has("--save-as-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
+	elif args.has("--slot-metadata-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_slot_metadata_smoke")
 	elif args.has("--first-hour-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
 	elif args.has("--first-hour-service-smoke"):
@@ -3068,6 +3184,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
 	elif args.has("--minimap-districts-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_districts_smoke")
+	elif args.has("--minimap-transit-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_transit_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	elif args.has("--one-way-recalc-smoke"):
@@ -3082,6 +3200,7 @@ func _resolve_paths() -> void:
 			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--pedestrian-ui-smoke") \
+			or args.has("--pedestrian-undo-smoke") \
 			or args.has("--road-drag-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke") \
 			or args.has("--bulldoze-smoke") or args.has("--traffic-overlay-smoke"):
@@ -3094,7 +3213,9 @@ func _resolve_paths() -> void:
 			SLOT_FILE_TEMPLATE % 2,
 			SLOT_FILE_TEMPLATE % 3,
 		]
-		if args.has("--save-as-smoke"):
+		var owns_slot_sidecars := args.has("--save-as-smoke") \
+			or args.has("--slot-metadata-smoke")
+		if owns_slot_sidecars:
 			for slot in range(1, AppState.SLOT_COUNT + 1):
 				stale_names.append(SLOT_META_TEMPLATE % slot)
 				stale_names.append(SLOT_INFO_TEMPLATE % slot)
@@ -3102,7 +3223,7 @@ func _resolve_paths() -> void:
 			for stale in [user_dir.path_join(name), slot_dir.path_join(name)]:
 				if FileAccess.file_exists(stale):
 					DirAccess.remove_absolute(stale)
-		if args.has("--save-as-smoke"):
+		if owns_slot_sidecars:
 			for slot in range(1, AppState.SLOT_COUNT + 1):
 				var thumb := SaveSlots.thumb_path(user_dir, slot)
 				if FileAccess.file_exists(thumb):
@@ -3359,8 +3480,12 @@ func _weather_camera_distance() -> float:
 ## for the current simulated day, and honour the persisted toggle. `frozen`
 ## is the D-021 design freeze, which stops the live particles without changing
 ## the chosen weather. The HUD forecast line reads the same day and toggle, so
-## the two can never disagree.
-func _update_weather(frozen: bool) -> void:
+## the two can never disagree. `sim_delta` is simulated seconds for the
+## deterministic wet-surface ramp/dry rule; `hold_wetness` freezes wetness in
+## photo mode without stopping the live particles.
+func _update_weather(
+	frozen: bool, sim_delta: float = 0.0, hold_wetness := false
+) -> void:
 	if weather == null:
 		return
 	var visuals_enabled := MenuSettings.ensure_weather_visuals_loaded()
@@ -3376,6 +3501,50 @@ func _update_weather(frozen: bool) -> void:
 			Weather.day_for(_game_seconds), SEED, visuals_enabled,
 			weather_effect_text
 		)
+	if wet_surface != null:
+		wet_surface.update(
+			sim_delta,
+			weather.current_type(),
+			weather.current_intensity(),
+			visuals_enabled,
+			frozen or hold_wetness
+		)
+
+
+## Bind the shared committed-road and terrain materials once. They are mutated
+## in place (no duplicate materials), with baseline values captured per target.
+func _setup_wet_surface() -> void:
+	if wet_surface == null:
+		wet_surface = WetSurface.new()
+	wet_surface.clear_targets()
+	if streamer != null and streamer.terrain_material != null:
+		wet_surface.add_target(streamer.terrain_material)
+	for tier in ROAD_TIERS:
+		var material = road_tier_materials.get(tier)
+		if material is StandardMaterial3D:
+			wet_surface.add_target(material)
+	if road_avenue_line_material != null:
+		wet_surface.add_target(road_avenue_line_material)
+	wet_surface.update(
+		0.0,
+		weather.current_type() if weather != null else "clear",
+		weather.current_intensity() if weather != null else 0.0,
+		MenuSettings.ensure_weather_visuals_loaded(),
+		true
+	)
+
+
+## Read-only wet-surface snapshot for smoke/accessors; never saved.
+func wet_surface_state() -> Dictionary:
+	if wet_surface == null:
+		return {}
+	return wet_surface.state()
+
+
+## Restore the dry baseline immediately (world load/reset/exit).
+func _reset_wet_surface() -> void:
+	if wet_surface != null:
+		wet_surface.reset()
 
 
 ## One localized line naming the active weather effect, e.g.
@@ -3505,6 +3674,84 @@ func _setup_world() -> void:
 	event_markers_root.bind(core, SEED)
 	event_markers = event_markers_root
 
+## Focusable road draw-width selector inside the HUD panel. Shown only while
+## the road tool is armed; the keyboard chords and pad actions mirror the two
+## buttons. It edits session-only tool state and never writes a store or save.
+func _setup_road_width_ui(box: VBoxContainer) -> void:
+	road_width_row = HBoxContainer.new()
+	road_width_row.name = "RoadWidthRow"
+	road_width_row.visible = false
+	road_width_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	road_width_row.add_theme_constant_override("separation", 6)
+	box.add_child(road_width_row)
+	road_width_label = Label.new()
+	road_width_label.name = "RoadWidthLabel"
+	road_width_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	road_width_label.add_theme_font_size_override("font_size", 14)
+	road_width_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
+	road_width_row.add_child(road_width_label)
+	road_width_dec_button = Button.new()
+	road_width_dec_button.name = "RoadWidthDec"
+	road_width_dec_button.text = "-"
+	road_width_dec_button.focus_mode = Control.FOCUS_ALL
+	road_width_dec_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	road_width_dec_button.custom_minimum_size = Vector2(32.0, 0.0)
+	road_width_dec_button.pressed.connect(_on_road_width_dec_pressed)
+	road_width_row.add_child(road_width_dec_button)
+	road_width_inc_button = Button.new()
+	road_width_inc_button.name = "RoadWidthInc"
+	road_width_inc_button.text = "+"
+	road_width_inc_button.focus_mode = Control.FOCUS_ALL
+	road_width_inc_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	road_width_inc_button.custom_minimum_size = Vector2(32.0, 0.0)
+	road_width_inc_button.pressed.connect(_on_road_width_inc_pressed)
+	road_width_row.add_child(road_width_inc_button)
+	_refresh_road_width_ui()
+
+
+func _on_road_width_dec_pressed() -> void:
+	_adjust_road_width(-ROAD_WIDTH_STEP_M)
+
+
+func _on_road_width_inc_pressed() -> void:
+	_adjust_road_width(ROAD_WIDTH_STEP_M)
+
+
+func _refresh_road_width_ui() -> void:
+	if road_width_row == null:
+		return
+	var had_width_focus := false
+	if not road_mode and get_viewport() != null:
+		var owner := get_viewport().gui_get_focus_owner()
+		had_width_focus = owner == road_width_dec_button or owner == road_width_inc_button
+	road_width_row.visible = road_mode
+	if had_width_focus:
+		if _build_pad != null and is_instance_valid(_build_pad) \
+				and _build_pad.is_inside_tree() and _build_pad.is_visible_in_tree():
+			_build_pad.grab_focus()
+		else:
+			_ensure_focus_owner()
+	var width_text: String = str(i18n.format_int(road_width_m))
+	if road_width_label != null:
+		road_width_label.text = i18n.t("base.ui.road.width_label", {"width": width_text})
+		road_width_label.accessibility_name = _a11y_clip(_road_width_a11y())
+		road_width_label.accessibility_description = _a11y_clip(str(road_width_label.text))
+	if road_width_dec_button != null:
+		road_width_dec_button.accessibility_name = _a11y_clip(
+			i18n.t("base.ui.road.width_dec_a11y")
+		)
+		road_width_dec_button.accessibility_description = _a11y_clip(
+			i18n.t("base.ui.road.width_dec_desc")
+		)
+	if road_width_inc_button != null:
+		road_width_inc_button.accessibility_name = _a11y_clip(
+			i18n.t("base.ui.road.width_inc_a11y")
+		)
+		road_width_inc_button.accessibility_description = _a11y_clip(
+			i18n.t("base.ui.road.width_inc_desc")
+		)
+
+
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
@@ -3571,6 +3818,7 @@ func _setup_ui() -> void:
 	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
 	modal_label.visible = false
 	box.add_child(modal_label)
+	_setup_road_width_ui(box)
 
 	# Bulldoze readout (docs/02 §demolition). Kept in the existing HUD panel so
 	# the name/refund is always near the status line, and mirrored onto the
@@ -3855,6 +4103,7 @@ func _setup_ui() -> void:
 	_setup_stalled_ui(hud_root)
 	_setup_bus_ui(hud_root)
 	_setup_bus_markers(hud_root)
+	_setup_bus_line_editor(hud_root)
 	_setup_building_move(hud_root)
 	_setup_terraform(hud_root)
 	_setup_pedestrian(hud_root)
@@ -3943,6 +4192,9 @@ func ui_direction() -> String:
 
 
 func _on_locale_changed(_locale: String) -> void:
+	if bus_line_editor != null:
+		bus_line_editor.configure(i18n)
+	_refresh_bus_edit_button()
 	_apply_ui_direction()
 
 
@@ -3961,10 +4213,12 @@ func _apply_ui_direction() -> void:
 	var roots := [
 		hud_panel, placement_stats, weather_forecast, campaign_panel,
 		campaign_toast, bulldoze_button, _save_status_label, modal_label,
-		bulldoze_label, dashboard_panel, dashboard_text, settlement_rename_panel,
+		road_width_row, bulldoze_label,
+		dashboard_panel, dashboard_text, settlement_rename_panel,
 		citizen_panel, _build_pad, stamp_chip, stamp_button, stalled_chip,
 		stalled_action_button, move_chip, terraform_chip, pedestrian_chip,
-		bus_chip, bus_button, bus_markers_chip, bus_markers_button, time_controls,
+		bus_chip, bus_button, bus_markers_chip, bus_markers_button,
+		bus_edit_button, bus_line_editor, time_controls,
 		minimap, first_hour_guide, building_detail, citizen_detail,
 		_library_picker_root, events_panel, achievements_panel, land_value_panel,
 		land_value_overlay_button, land_value_overlay_mode_button,
@@ -5395,12 +5649,14 @@ func _locate_building_state() -> Dictionary:
 				continue
 			var blueprint_id := str(item.get("blueprint_id", ""))
 			var category := _starter_category(blueprint_id)
+			var age := _starter_age(blueprint_id)
 			var settlement_match := _locate_settlement_match(item, settlements)
 			rows.append({
 				"id": id,
 				"name": str(item.get("name", "")),
 				"blueprint_id": blueprint_id,
 				"kind": category if not category.is_empty() else "other",
+				"age": age if not age.is_empty() else "other",
 				"district": _district_name_for(item, policies),
 				"settlement": str(settlement_match.get("name", "")),
 				"settlement_id": int(settlement_match.get("id", -1)),
@@ -5913,6 +6169,8 @@ func _photo_hud_items() -> Array:
 		bus_button,
 		bus_markers_chip,
 		bus_markers_button,
+		bus_edit_button,
+		bus_line_editor,
 		heatmap_a11y,
 	]
 	if radius_preview != null:
@@ -6350,8 +6608,10 @@ func _confirm_terraform() -> bool:
 		streamer.invalidate_all()
 	_refresh_preview(true)
 	var cost := float(result.get("charged", result.get("cost", 0.0)))
+	var undo_text := _terraform_undo_text(terraform_tool.state())
 	_set_modal(i18n.t("base.ui.terraform.done", {
 		"cost": i18n.format_int(roundi(cost)),
+		"undo": undo_text,
 	}), false)
 	_refresh_terraform()
 	_update_hud()
@@ -6371,7 +6631,11 @@ func _undo_terraform() -> bool:
 	if streamer != null:
 		streamer.invalidate_all()
 	_refresh_preview(true)
-	_set_modal(i18n.t("base.ui.terraform.undone"), false)
+	var state: Dictionary = terraform_tool.state()
+	_set_modal(i18n.t("base.ui.terraform.undone", {
+		"refund": i18n.format_float(float(state.get("last_refund", 0.0)), 0),
+		"undo": _terraform_undo_text(state),
+	}), false)
 	_refresh_terraform()
 	_update_hud()
 	return true
@@ -6387,6 +6651,23 @@ func _refresh_terraform_cell() -> void:
 
 
 ## Chip and screen-reader sync. Presentation only; safe before the UI exists.
+func _terraform_undo_text(state: Dictionary) -> String:
+	var depth := int(state.get("undo_depth", 0))
+	var cap := int(state.get("undo_cap", TerraformTool.UNDO_CAP))
+	var status := str(state.get("next_undo_status", "unavailable"))
+	if status == "stale":
+		return str(i18n.t("base.ui.terraform.undo_stale", {
+			"depth": str(depth),
+			"cap": str(cap),
+		}))
+	if depth > 0 and status == "ready":
+		return str(i18n.t("base.ui.terraform.undo_ready", {
+			"depth": str(depth),
+			"cap": str(cap),
+		}))
+	return str(i18n.t("base.ui.terraform.undo_none"))
+
+
 func _refresh_terraform() -> void:
 	if terraform_chip == null or terraform_tool == null:
 		return
@@ -6398,6 +6679,7 @@ func _refresh_terraform() -> void:
 	var mode_text := _terraform_mode_text(str(state.get("mode", "flatten")))
 	var radius_text: String = str(i18n.format_float(float(state.get("radius_m", 0.0)), 0))
 	var target_text: String = str(i18n.format_float(float(state.get("target_height_m", 0.0)), 0))
+	var undo_text := _terraform_undo_text(state)
 	var line := ""
 	if bool(state.get("valid", false)):
 		line = i18n.t("base.ui.terraform.chip_ready", {
@@ -6407,11 +6689,13 @@ func _refresh_terraform() -> void:
 			"cost": i18n.format_float(float(state.get("cost", 0.0)), 0),
 			"cut": i18n.format_float(float(state.get("cut_m3", 0.0)), 0),
 			"fill": i18n.format_float(float(state.get("fill_m3", 0.0)), 0),
+			"undo": undo_text,
 		})
 	else:
 		line = i18n.t("base.ui.terraform.chip_blocked", {
 			"mode": mode_text,
 			"reason": _terraform_reason_text(str(state.get("reason", "unknown"))),
+			"undo": undo_text,
 		})
 	terraform_chip_label.text = line
 	terraform_chip_label.accessibility_name = _a11y_clip(i18n.t(
@@ -6588,6 +6872,46 @@ func _pedestrian_removed_text(result: Dictionary) -> String:
 	}))
 
 
+## Ctrl+Z for the costed footpath/shortcut tool: pop the newest add/remove and
+## restore the exact path store checksum plus full-charge refund or refund
+## debit. Refuses cleanly on an empty stack, in photo mode, or stale history.
+func _undo_pedestrian() -> bool:
+	if pedestrian_tool == null or mode != "mayor" or _editing_blocked():
+		return false
+	if not pedestrian_tool.has_undo():
+		if pedestrian_tool.is_armed() or pedestrian_tool.paths_count() > 0:
+			_set_modal(i18n.t("base.ui.pedestrian.undo_empty"), false)
+			_refresh_pedestrian()
+			return true
+		return false
+	var result: Dictionary = pedestrian_tool.undo()
+	if not bool(result.get("ok", false)):
+		var code := str(result.get("error_code", result.get("reason", "failed")))
+		if code == "stale_undo" or code == "stale":
+			_set_modal(i18n.t("base.ui.pedestrian.undo_stale"), true)
+		else:
+			_set_modal(i18n.t("base.ui.pedestrian.undo_failed", {
+				"reason": _pedestrian_reason_text(code),
+			}), true)
+		_refresh_pedestrian()
+		return true
+	var action := str(result.get("undone", ""))
+	var path = result.get("path", {})
+	var kind := "footpath"
+	if path is Dictionary:
+		kind = str((path as Dictionary).get("kind", kind))
+	var key := "base.ui.pedestrian.undo_added" if action == "add" \
+		else "base.ui.pedestrian.undo_removed"
+	_set_modal(i18n.t(key, {
+		"kind": _pedestrian_kind_text(kind),
+		"amount": i18n.format_float(float(result.get("amount", 0.0)), 0),
+		"depth": i18n.format_int(pedestrian_tool.undo_depth()),
+	}), false)
+	_refresh_pedestrian()
+	_update_hud()
+	return true
+
+
 func _pedestrian_pad_accept() -> bool:
 	if pedestrian_tool == null or not pedestrian_tool.is_armed():
 		return false
@@ -6754,6 +7078,11 @@ func _refresh_pedestrian() -> void:
 		line = str(i18n.t("base.ui.pedestrian.chip_idle", {
 			"paths": i18n.format_int(path_count),
 		}))
+	var undo_depth := int(state.get("undo_depth", 0))
+	var undo_hint := str(i18n.t(
+		"base.ui.pedestrian.chip_undo", {"depth": i18n.format_int(undo_depth)}
+	)) if undo_depth > 0 else str(i18n.t("base.ui.pedestrian.chip_undo_none"))
+	line = "%s · %s" % [line, undo_hint]
 	var network := str(i18n.t("base.ui.pedestrian.overlay_line", {
 		"time": i18n.format_float(float(state.get("walk_time_s", 0.0)), 1),
 		"share": i18n.format_float(float(state.get("shortcut_share", 0.0)) * 100.0, 0),
@@ -6991,6 +7320,15 @@ func _input(event: InputEvent) -> void:
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
 			return
+	if bus_line_editor != null and bus_line_editor.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var bus_editor_action := _gamepad_action_for_event(event)
+			if not bus_editor_action.is_empty():
+				bus_line_editor.handle_pad(bus_editor_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The photo gallery is modal inside photo mode: it takes its keys and pads
 	# here, before GUI focus navigation, so arrows drive the thumbnail grid and
 	# never fall through to the camera or the build dispatcher.
@@ -7198,6 +7536,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		return achievements_panel.handle_pad(action)
 	if district_policy_panel != null and district_policy_panel.is_open():
 		return district_policy_panel.handle_pad(action)
+	if bus_line_editor != null and bus_line_editor.is_open():
+		return bus_line_editor.handle_pad(action)
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
@@ -7498,6 +7838,10 @@ func _dispatch_gamepad(action: String) -> bool:
 		# other panel actions retain their existing navigation/activation (docs/57 §5.14).
 		handled = _dismiss_focused_advisor()
 	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
+			and action == "rotate":
+		# Pad X acknowledges the focused warning persistently for this profile.
+		handled = _acknowledge_focused_advisor()
+	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
 			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
@@ -7511,7 +7855,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" and advisor_panel.focused_index() == advisor_panel.count() - 1:
-			if loans_panel != null and loans_panel.focus_first():
+			if advisor_panel.focus_history_first():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
 				handled = true
@@ -7521,6 +7867,31 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = advisor_panel.handle_pad(action)
 		elif action == "ui_accept":
 			handled = advisor_panel.handle_accept()
+		else:
+			handled = advisor_panel.handle_pad(action)
+	elif dashboard_visible and advisor_panel != null \
+			and advisor_panel.has_history_control_focus() \
+			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_accept":
+			handled = advisor_panel.handle_accept()
+		elif action == "ui_up" and advisor_panel.history_control_position() == 0:
+			if advisor_panel.count() > 0 and advisor_panel.focus_last():
+				handled = true
+			else:
+				handled = true
+		elif action == "ui_down" \
+				and advisor_panel.history_control_position() \
+					== advisor_panel.history_visible_count():
+			if loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
+			else:
+				handled = advisor_panel.handle_pad(action)
 		else:
 			handled = advisor_panel.handle_pad(action)
 	elif dashboard_visible and loans_panel != null \
@@ -7679,8 +8050,10 @@ func _dispatch_gamepad(action: String) -> bool:
 		else:
 			handled = events_summary_panel.handle_pad(action)
 	elif dashboard_visible and construction_queue_panel != null \
-			and construction_queue_panel.has_row_focus() \
-			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action):
+			and construction_queue_panel.has_control_focus() \
+			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or construction_queue_panel.has_filter_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
@@ -7841,14 +8214,18 @@ func _dispatch_gamepad(action: String) -> bool:
 			"time_focus":
 				handled = time_controls != null and time_controls.focus_first()
 			"guide":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if road_mode and mode == "mayor":
+					handled = _pad_adjust_road_width(-ROAD_WIDTH_STEP_M)
+				elif terraform_tool != null and terraform_tool.is_armed():
 					terraform_tool.adjust_target(-TerraformTool.TARGET_STEP_M)
 					_refresh_terraform()
 					handled = true
 				else:
 					handled = _focus_first_hour_guide()
 			"detail":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if road_mode and mode == "mayor":
+					handled = _pad_adjust_road_width(ROAD_WIDTH_STEP_M)
+				elif terraform_tool != null and terraform_tool.is_armed():
 					terraform_tool.adjust_target(TerraformTool.TARGET_STEP_M)
 					_refresh_terraform()
 					handled = true
@@ -9394,9 +9771,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
 ## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
 ## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
-## Home) and data layers (Base, Services, Traffic, Zones, Districts) cycled
-## locally via its Layer button, focused `L`, or focused pad `X`. None of that
-## reaches the world, the save, or a checksum.
+## Home) and data layers (Base, Services, Traffic, Zones, Districts, Transit)
+## cycled locally via its Layer button, focused `L`, or focused pad `X`. None of
+## that reaches the world, the save, or a checksum.
 func _setup_minimap() -> void:
 	if ui_layer == null or core == null:
 		return
@@ -9421,7 +9798,8 @@ func _setup_minimap() -> void:
 		Callable(core, "utilities_state"),
 		Callable(self, "_minimap_traffic_state"),
 		Callable(self, "_minimap_zone_state"),
-		Callable(self, "_minimap_districts_state")
+		Callable(self, "_minimap_districts_state"),
+		Callable(self, "_minimap_transit_state")
 	)
 	minimap.set_open(false)
 
@@ -9471,6 +9849,26 @@ func _minimap_districts_state() -> Dictionary:
 			int(settlement_state.get("count", settlements.size())), settlements.size()
 		),
 	}
+
+
+## Read-only committed bus line geometry + ridership summary for the minimap's
+## Transit layer. Reuses the existing read-only `transit_lines()` and
+## `transit_state()` reads; the minimap invokes this only while Transit is
+## active and at its cached 0.5 s static snapshot cadence. No mutator, tick,
+## save, or checksum change.
+func _minimap_transit_state() -> Dictionary:
+	if core == null:
+		return {}
+	var lines_payload: Dictionary = core.transit_lines()
+	if not bool(lines_payload.get("ok", false)):
+		return lines_payload
+	var state_payload: Dictionary = core.transit_state()
+	var state_open: bool = bool(state_payload.get("ok", false)) \
+		and bool(state_payload.get("open", false))
+	var result: Dictionary = lines_payload.duplicate(true)
+	result["open"] = bool(lines_payload.get("open", false)) and state_open
+	result["riders"] = int(state_payload.get("riders", 0)) if state_open else 0
+	return result
 
 
 ## Mayor camera target and yaw for the minimap marker and cone. Empty while
@@ -9613,6 +10011,118 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
 	hud_root.add_child(bus_button)
+
+
+	bus_edit_button = Button.new()
+	bus_edit_button.name = "BusEditButton"
+	bus_edit_button.text = i18n.t("base.ui.bus.editor.button")
+	bus_edit_button.focus_mode = Control.FOCUS_ALL
+	bus_edit_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	bus_edit_button.anchor_left = 0.5
+	bus_edit_button.anchor_right = 0.5
+	bus_edit_button.anchor_top = 1.0
+	bus_edit_button.anchor_bottom = 1.0
+	bus_edit_button.offset_left = -716.0
+	bus_edit_button.offset_right = -580.0
+	bus_edit_button.offset_top = -96.0
+	bus_edit_button.offset_bottom = -60.0
+	bus_edit_button.add_theme_font_size_override("font_size", 13)
+	bus_edit_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
+	var edit_ring := StyleBoxFlat.new()
+	edit_ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
+	edit_ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
+	edit_ring.set_border_width_all(2)
+	edit_ring.set_corner_radius_all(8)
+	bus_edit_button.add_theme_stylebox_override("focus", edit_ring)
+	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
+	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
+	bus_edit_button.pressed.connect(_open_bus_line_editor)
+	hud_root.add_child(bus_edit_button)
+
+
+## Focusable bus line editor modal. Built once before photo mode captures the
+## HUD hide list; it only reads `transit_lines()` on open and calls
+## `transit_update_line` through `_on_bus_line_editor_apply`.
+func _setup_bus_line_editor(layer: Control) -> void:
+	bus_line_editor = BusLineEditor.new()
+	bus_line_editor.name = "BusLineEditor"
+	layer.add_child(bus_line_editor)
+	bus_line_editor.configure(i18n)
+	bus_line_editor.apply_requested.connect(_on_bus_line_editor_apply)
+	bus_line_editor.closed.connect(_on_bus_line_editor_closed)
+	_refresh_bus_edit_button()
+
+
+func _refresh_bus_edit_button() -> void:
+	if bus_edit_button == null:
+		return
+	bus_edit_button.text = i18n.t("base.ui.bus.editor.button")
+	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
+	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
+
+
+func _open_bus_line_editor() -> bool:
+	if bus_line_editor == null or mode != "mayor" or _editing_blocked():
+		return false
+	if bus_line_editor.is_open():
+		return true
+	bus_line_editor.configure(i18n)
+	var payload: Dictionary = core.transit_lines()
+	bus_lines_cache = payload
+	bus_lines_dirty = false
+	_bus_editor_return_focus = get_viewport().gui_get_focus_owner()
+	if not bus_line_editor.open_panel(payload):
+		return false
+	return true
+
+
+func _on_bus_line_editor_apply(payload: Dictionary) -> void:
+	if bus_line_editor == null or not bus_line_editor.is_open():
+		return
+	if _editing_blocked():
+		bus_line_editor.show_error("photo_mode")
+		return
+	var id := int(payload.get("id", -1))
+	var result: Dictionary = core.transit_update_line(
+		SEED,
+		id,
+		str(payload.get("name", "")),
+		int(payload.get("capacity", 0)),
+		int(payload.get("headway_s", 0)),
+		float(payload.get("fare", 0.0))
+	)
+	if not bool(result.get("ok", false)):
+		var code := str(result.get("error_code", "unknown"))
+		bus_line_editor.show_error(code, i18n.t("base.ui.bus.editor.rejected", {
+			"code": code,
+		}))
+		return
+	var label := str(result.get("label", result.get("name", "")))
+	var announcement: String = i18n.t("base.ui.bus.editor.applied", {
+		"id": i18n.format_int(int(result.get("id", id))),
+		"name": label,
+	})
+	bus_line_editor.note_applied(announcement, result)
+	bus_line_editor.close_panel()
+	bus_lines_dirty = true
+	_refresh_bus_overlay(true)
+	_set_modal(announcement, false)
+	_update_hud()
+
+
+func _on_bus_line_editor_closed() -> void:
+	var target := _bus_editor_return_focus
+	_bus_editor_return_focus = null
+	if target == null or not is_instance_valid(target) \
+			or not target.is_inside_tree() or not target.is_visible_in_tree() \
+			or target.focus_mode == Control.FOCUS_NONE:
+		target = bus_edit_button
+	if (target == null or not is_instance_valid(target) or not target.is_inside_tree()
+			or not target.is_visible_in_tree()) and bus_button != null:
+		target = bus_button
+	if target != null and is_instance_valid(target) and target.is_inside_tree() \
+			and target.is_visible_in_tree() and target.focus_mode != Control.FOCUS_NONE:
+		target.grab_focus()
 
 
 ## Bus overlay node. Built once in `_ready` after the road store exists.
@@ -11255,6 +11765,8 @@ func _show_campaign_toast(
 	# later activation can fly to the exact same point.
 	if record_history:
 		toast_center.record(text, severity, _game_seconds, safe_focus, safe_category)
+		if pause_menu != null:
+			pause_menu.refresh_notification_unread()
 	if not show_banner or campaign_toast == null:
 		return false
 	campaign_toast.text = text
@@ -12359,13 +12871,27 @@ func _simulated_now() -> float:
 
 
 ## The history is presentation-only. Both in-place city load and the new-city
-## bootstrap clear it; a fresh scene starts empty by construction.
-func reset_notification_history() -> void:
+## bootstrap clear it; a fresh scene starts empty by construction. City load
+## keeps the profile's acknowledged keys, while New City/Restart re-arm by
+## clearing both the history and the persisted acknowledgement set.
+func reset_notification_history(clear_acknowledgements := false) -> void:
+	if clear_acknowledgements:
+		toast_center.clear_acknowledgements()
 	toast_center.clear()
 	_last_toast_focus = {}
 	_last_notification_focus = {}
 	_last_notification_focus_refusal = ""
 	_clear_toast_a11y()
+	if pause_menu != null:
+		pause_menu.refresh_notification_unread()
+
+
+## Headless/test hook: point acknowledgement persistence at another profile
+## path (or an isolated fixture) without touching any other profile file.
+func set_notification_ack_path(path: String) -> void:
+	toast_center.configure_ack_path(path)
+	if pause_menu != null:
+		pause_menu.refresh_notification_unread()
 
 
 ## Drop queued announcements when the history resets or the tutorial hides
@@ -13901,6 +14427,8 @@ func _update_hud() -> void:
 	_refresh_stamp_ui()
 	_refresh_stalled_chip()
 	_refresh_bus_chip()
+	_refresh_bus_edit_button()
+	_refresh_road_width_ui()
 	_refresh_heatmap_buttons()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
@@ -14603,6 +15131,8 @@ func _time_control_key_blocked() -> bool:
 		return true
 	if photo_mode != null and photo_mode.is_active():
 		return true
+	if bus_line_editor != null and bus_line_editor.is_open():
+		return true
 	for panel in [
 		build_catalog, locate_panel, achievements_panel, data_table,
 		events_panel, district_policy_panel, land_value_panel,
@@ -14660,6 +15190,20 @@ func _starter_category(id: String) -> String:
 			for item in catalog.get("items", []):
 				_starter_categories[str(item.get("id", ""))] = str(item.get("category", ""))
 	return str(_starter_categories.get(id, ""))
+
+
+## Age (tier) code from the starter catalog for a blueprint id, or "" when the
+## id is not a starter. Cached read-only alongside the category lookup.
+func _starter_age(id: String) -> String:
+	if id == "":
+		return ""
+	if not _starter_ages_loaded:
+		var catalog: Dictionary = core.starter_library(SEED)
+		if bool(catalog.get("ok", false)):
+			_starter_ages_loaded = true
+			for item in catalog.get("items", []):
+				_starter_ages[str(item.get("id", ""))] = str(item.get("age", ""))
+	return str(_starter_ages.get(id, ""))
 
 
 func _show_building_detail() -> bool:
@@ -16021,6 +16565,8 @@ func _enter_photo_mode() -> bool:
 		_close_research_panel()
 	if district_policy_panel != null and district_policy_panel.is_open():
 		district_policy_panel.cancel()
+	if bus_line_editor != null and bus_line_editor.is_open():
+		bus_line_editor.cancel()
 	if loans_panel != null:
 		loans_panel.dismiss_confirm()
 	if bus_mode:
@@ -16035,6 +16581,8 @@ func _enter_photo_mode() -> bool:
 		photo_mode.set_speed(float(time_rate))
 	if not photo_mode.enter():
 		return false
+	if pause_menu != null:
+		pause_menu.set_photo_mode_active(true)
 	# The modal lives in the hidden HUD; clear its text so exiting photo mode
 	# never resurrects a stale message.
 	_set_modal("", false)
@@ -16050,6 +16598,8 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	if pause_menu != null:
+		pause_menu.set_photo_mode_active(false)
 	_reset_zone_auto_grow_cadence()
 	# Photo time scrub is presentation-only: replay the normal simulated clock
 	# and [gameplay] day_night setting so a pinned noon or live cycle is back
@@ -16106,19 +16656,32 @@ func _handle_photo_gallery_event(event: InputEvent) -> bool:
 	return false
 
 
-## Arrows select, Enter previews, Delete asks (Cancel is the default), Esc/B
+## Arrows select (or slide the preview, with Home/End jumping to the clamped
+## ends), Enter previews/closes, Delete asks (Cancel is the default), Esc/B
 ## backs out, L closes the overlay. F12 and G are consumed so a capture can
 ## never photograph the gallery itself.
 func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	match event.physical_keycode:
 		KEY_LEFT:
-			photo_gallery.move_selection(-1)
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(-1)
+			else:
+				photo_gallery.move_selection(-1)
 		KEY_RIGHT:
-			photo_gallery.move_selection(1)
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(1)
+			else:
+				photo_gallery.move_selection(1)
 		KEY_UP:
 			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
 		KEY_DOWN:
 			photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+		KEY_HOME:
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_first()
+		KEY_END:
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_last()
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			photo_gallery.activate()
 		KEY_DELETE, KEY_BACKSPACE:
@@ -16136,16 +16699,23 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	return true
 
 
-## Pad: D-pad selects, A previews/confirms, B backs out, X asks to delete, Y
-## closes the overlay. L3 still leaves photo mode through `_input`.
+## Pad: D-pad selects (or slides the preview), LB/RB slide the preview and are
+## still consumed on the grid, A previews/confirms, B backs out, X asks to
+## delete, Y closes the overlay. L3 still leaves photo mode through `_input`.
 func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 	if not event.pressed:
 		return false
 	match event.button_index:
 		JOY_BUTTON_DPAD_LEFT:
-			photo_gallery.move_selection(-1)
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(-1)
+			else:
+				photo_gallery.move_selection(-1)
 		JOY_BUTTON_DPAD_RIGHT:
-			photo_gallery.move_selection(1)
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(1)
+			else:
+				photo_gallery.move_selection(1)
 		JOY_BUTTON_DPAD_UP:
 			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
 		JOY_BUTTON_DPAD_DOWN:
@@ -16158,8 +16728,12 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 			photo_gallery.request_delete()
 		JOY_BUTTON_Y:
 			photo_gallery.close()
-		JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER:
-			pass
+		JOY_BUTTON_LEFT_SHOULDER:
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(-1)
+		JOY_BUTTON_RIGHT_SHOULDER:
+			if photo_gallery.preview_visible():
+				photo_gallery.preview_step(1)
 		_:
 			return false
 	return true
@@ -17203,7 +17777,7 @@ func _dashboard_index_entries() -> Array:
 			_panel_first_row_focusable(events_summary_panel)
 		)
 	if construction_queue_panel != null and construction_queue_panel.visible:
-		var queue_ok: bool = construction_queue_panel.visible_count() > 0
+		var queue_ok: bool = construction_queue_panel.can_focus_section()
 		var queue_reason := ""
 		if not queue_ok:
 			queue_reason = str(construction_queue_panel.reason_text()).strip_edges()
@@ -17292,7 +17866,7 @@ func _jump_to_dashboard_section(section_id: String) -> bool:
 			return events_summary_panel != null and events_summary_panel.focus_first()
 		"construction_queue":
 			return construction_queue_panel != null \
-				and construction_queue_panel.visible_count() > 0 \
+				and construction_queue_panel.can_focus_section() \
 				and construction_queue_panel.focus_first()
 	return false
 
@@ -17447,8 +18021,41 @@ func _reset_advisor_dismissals() -> void:
 		advisor_panel.reset_dismissals()
 
 
+## New City isolation: drop the profile's persisted acknowledgements/history
+## plus session dismissals without announcing or touching game saves.
+func _reset_advisor_history_for_new_city() -> void:
+	if advisor_panel != null:
+		advisor_panel.reset_history_for_new_city()
+
+
+## Persist an explicit acknowledgement for the focused advisor warning via
+## A or pad X. View-only toward the city: photo mode refuses and no bridge or
+## simulation/checksum state changes; only the profile history file is written.
+func _acknowledge_focused_advisor() -> bool:
+	if _editing_blocked() or advisor_panel == null \
+			or not advisor_panel.has_row_focus():
+		return false
+	if not advisor_panel.handle_acknowledge():
+		return false
+	if advisor_panel.count() <= 0:
+		_focus_after_advisor_dismissal()
+	return true
+
+
+## Clear the active profile's persisted advisor history and session dismissals.
+## Photo mode refuses before touching the file.
+func _clear_advisor_history() -> bool:
+	if _editing_blocked() or advisor_panel == null:
+		return false
+	return advisor_panel.clear_history()
+
+
 func last_advisor_dismissal() -> Dictionary:
 	return advisor_panel.last_dismissal() if advisor_panel != null else {}
+
+
+func last_advisor_acknowledgement() -> Dictionary:
+	return advisor_panel.last_acknowledgement() if advisor_panel != null else {}
 
 
 func _advisor_placement_for_focus(id: int) -> Dictionary:
@@ -20376,6 +20983,7 @@ func _toggle_road_mode() -> void:
 	else:
 		_set_modal("", false)
 	_sync_road_arrow_visibility()
+	_refresh_road_width_ui()
 	_update_hud()
 
 ## Cycle the pending run direction: two-way -> forward -> reverse -> two-way.
@@ -20455,6 +21063,129 @@ func _road_tier_hint() -> String:
 	})
 
 
+func _road_width_hint() -> String:
+	return i18n.t("base.ui.modal.road_width_hint", {
+		"width": i18n.format_int(road_width_m),
+	})
+
+
+func _road_width_a11y() -> String:
+	return i18n.t("base.ui.road.width_a11y", {
+		"width": i18n.format_int(road_width_m),
+		"min": i18n.format_int(ROAD_MIN_WIDTH_M),
+		"max": i18n.format_int(ROAD_MAX_WIDTH_M),
+	})
+
+
+func _road_width_refusal_text(reason: String, value: int = 0) -> String:
+	if reason == "min":
+		return i18n.t("base.ui.modal.road_width_min", {
+			"min": i18n.format_int(ROAD_MIN_WIDTH_M),
+		})
+	if reason == "max":
+		return i18n.t("base.ui.modal.road_width_max", {
+			"max": i18n.format_int(ROAD_MAX_WIDTH_M),
+		})
+	return i18n.t("base.ui.modal.road_width_invalid", {
+		"width": str(value),
+		"min": i18n.format_int(ROAD_MIN_WIDTH_M),
+		"max": i18n.format_int(ROAD_MAX_WIDTH_M),
+	})
+
+
+func _road_width_blocked() -> bool:
+	return not road_mode or mode != "mayor" or _editing_blocked() \
+		or (pause_menu != null and pause_menu.is_open()) \
+		or (controls_help != null and controls_help.is_open())
+
+
+## Apply a validated width to session-only tool state. Rebuilds the live drag
+## preview immediately (geometry, cell validity, and quote) while dragging.
+func _apply_road_width(value: int) -> void:
+	road_width_m = value
+	road_width_last_refusal = ""
+	_refresh_road_width_ui()
+	if road_drag_active:
+		_refresh_road_preview()
+	elif road_mode:
+		_set_road_modal(_road_tool_hint(), false)
+	_update_hud()
+
+
+## Adjust the pending draw width by `delta`. Bounds clamp deterministically and
+## a press past an already-reached bound refuses with a localized message.
+func _adjust_road_width(delta: int) -> int:
+	if _road_width_blocked() or delta == 0:
+		return road_width_m
+	if delta < 0 and road_width_m <= ROAD_MIN_WIDTH_M:
+		road_width_last_refusal = "min"
+		_set_road_modal(_road_width_refusal_text("min"), true)
+		_refresh_road_width_ui()
+		_update_hud()
+		return road_width_m
+	if delta > 0 and road_width_m >= ROAD_MAX_WIDTH_M:
+		road_width_last_refusal = "max"
+		_set_road_modal(_road_width_refusal_text("max"), true)
+		_refresh_road_width_ui()
+		_update_hud()
+		return road_width_m
+	var target := clampi(road_width_m + delta, ROAD_MIN_WIDTH_M, ROAD_MAX_WIDTH_M)
+	if target == road_width_m:
+		return road_width_m
+	_apply_road_width(target)
+	if not road_drag_active and road_mode:
+		_set_road_modal(i18n.t("base.ui.modal.road_width_changed", {
+			"width": i18n.format_int(road_width_m),
+			"min": i18n.format_int(ROAD_MIN_WIDTH_M),
+			"max": i18n.format_int(ROAD_MAX_WIDTH_M),
+		}), false)
+	return road_width_m
+
+
+## Explicit selector path for tests/accessors. Out-of-range values are refused
+## without changing the current width; the bridge also rejects them.
+func _set_road_width(value: int) -> bool:
+	if _road_width_blocked():
+		return false
+	if value < ROAD_MIN_WIDTH_M or value > ROAD_MAX_WIDTH_M:
+		road_width_last_refusal = "invalid"
+		_set_road_modal(_road_width_refusal_text("invalid", value), true)
+		_refresh_road_width_ui()
+		_update_hud()
+		return false
+	_apply_road_width(value)
+	return true
+
+
+func _reset_road_width_state() -> void:
+	road_width_m = ROAD_DEFAULT_WIDTH_M
+	road_width_last_refusal = ""
+	road_preview_width_m = 0
+	_refresh_road_width_ui()
+
+
+func road_width_state() -> Dictionary:
+	return {
+		"width_m": road_width_m,
+		"min_m": ROAD_MIN_WIDTH_M,
+		"max_m": ROAD_MAX_WIDTH_M,
+		"step_m": ROAD_WIDTH_STEP_M,
+		"default_m": ROAD_DEFAULT_WIDTH_M,
+		"preview_width_m": road_preview_width_m,
+		"refusal": road_width_last_refusal,
+		"row_visible": road_width_row != null and road_width_row.visible,
+	}
+
+
+func _pad_adjust_road_width(delta: int) -> bool:
+	if not road_mode or mode != "mayor":
+		return false
+	if _road_width_blocked():
+		return false
+	_adjust_road_width(delta)
+	return true
+
+
 func _road_segment_by_id(id: int) -> Dictionary:
 	if id < 0:
 		return {}
@@ -20498,9 +21229,9 @@ func _road_tier_edit_hint() -> String:
 
 
 func _road_tool_hint() -> String:
-	var hint := "%s · %s · %s" % [
+	var hint := "%s · %s · %s · %s" % [
 		i18n.t("base.ui.modal.road_mode_help"), _road_direction_hint(),
-		_road_tier_hint(),
+		_road_width_hint(), _road_tier_hint(),
 	]
 	var edit_hint := _road_tier_edit_hint()
 	if edit_hint != "":
@@ -20511,10 +21242,13 @@ func _road_tool_hint() -> String:
 func _set_road_modal(message: String, is_error: bool) -> void:
 	_set_modal(message, is_error)
 	if modal_label != null:
-		modal_label.accessibility_name = i18n.t("base.ui.road.tier_a11y", {
-			"tier": _road_tier_name(road_tier),
-			"multiplier": i18n.format_int(roundi(_road_tier_multiplier(road_tier))),
-		})
+		modal_label.accessibility_name = "%s · %s" % [
+			i18n.t("base.ui.road.tier_a11y", {
+				"tier": _road_tier_name(road_tier),
+				"multiplier": i18n.format_int(roundi(_road_tier_multiplier(road_tier))),
+			}),
+			_road_width_a11y(),
+		]
 		modal_label.accessibility_description = _a11y_clip(message)
 
 
@@ -20791,6 +21525,8 @@ func _announce_fire_incident(id: int) -> void:
 	var focus := _placement_toast_focus(placement)
 	if photo_mode != null and photo_mode.is_active():
 		toast_center.record(text, "warning", _game_seconds, focus, "system")
+		if pause_menu != null:
+			pause_menu.refresh_notification_unread()
 		return
 	_show_campaign_toast(
 		text, FIRE_TOAST_SECONDS, "warning", "system", focus, "fire_incident"
@@ -21146,6 +21882,7 @@ func _exit_road_mode() -> bool:
 	_cancel_road_drag_state()
 	_sync_road_arrow_visibility()
 	_set_modal("", false)
+	_refresh_road_width_ui()
 	_update_hud()
 	return true
 
@@ -21185,6 +21922,7 @@ func _hide_road_preview() -> void:
 	if road_preview_bad_multimesh != null:
 		road_preview_bad_multimesh.visible_instance_count = 0
 	road_preview_length = 0
+	road_preview_width_m = 0
 	road_preview_cost = 0.0
 	road_preview_valid = false
 	road_preview_error = ""
@@ -21208,7 +21946,7 @@ func _refresh_road_preview() -> void:
 		return
 	var end := _road_snap_end(road_start, road_drag_hover)
 	var preview: Dictionary = core.road_run_preview(
-		SEED, road_start.x, road_start.y, end.x, end.y, 8
+		SEED, road_start.x, road_start.y, end.x, end.y, road_width_m
 	)
 	if not bool(preview.get("ok", false)):
 		_hide_road_preview()
@@ -21216,7 +21954,11 @@ func _refresh_road_preview() -> void:
 		_set_road_modal(_road_run_status_text(), true)
 		return
 	var length := int(preview.get("length_m", 0))
+	var preview_width := int(preview.get("width_m", road_width_m))
+	if preview_width < ROAD_MIN_WIDTH_M or preview_width > ROAD_MAX_WIDTH_M:
+		preview_width = road_width_m
 	road_preview_length = length
+	road_preview_width_m = preview_width
 	road_preview_cost = float(preview.get("cost", 0.0)) * _road_tier_multiplier(road_tier)
 	road_preview_valid = bool(preview.get("valid", false))
 	road_preview_error = str(preview.get("error_code", ""))
@@ -21229,6 +21971,17 @@ func _refresh_road_preview() -> void:
 	var direction := Vector2i(
 		signi(end.x - road_start.x), signi(end.y - road_start.y)
 	)
+	# The preview pool stays one fixed MultiMesh; only the shared cell box size
+	# changes with the selected width, so a width edit rebuilds every transform
+	# and the width-sensitive validity flags without allocating a new pool.
+	if road_preview_mesh != null:
+		var along_x := direction.x != 0
+		var width_m := float(preview_width)
+		road_preview_mesh.size = Vector3(
+			ROAD_PREVIEW_CELL_SIZE_M if along_x else width_m,
+			0.16,
+			width_m if along_x else ROAD_PREVIEW_CELL_SIZE_M
+		)
 	var cells := mini(length, MAX_ROAD_PREVIEW_CELLS)
 	var has_flags := flags.size() > 0
 	var good_index := 0
@@ -21262,10 +22015,13 @@ func _road_run_status_text() -> String:
 	if not road_drag_active:
 		return _road_tool_hint()
 	if road_preview_length <= 0:
-		return i18n.t("base.ui.modal.road_run_start", {
-			"x": road_start.x,
-			"z": road_start.y,
-		})
+		return "%s · %s" % [
+			i18n.t("base.ui.modal.road_run_start", {
+				"x": road_start.x,
+				"z": road_start.y,
+			}),
+			_road_width_hint(),
+		]
 	var state: String
 	if road_preview_valid:
 		state = i18n.t("base.ui.modal.road_run_valid")
@@ -21273,13 +22029,16 @@ func _road_run_status_text() -> String:
 		state = i18n.t("base.ui.modal.road_run_invalid", {
 			"code": road_preview_error if road_preview_error != "" else "invalid",
 		})
-	return "%s · %s · %s" % [
+	var preview_width := road_preview_width_m if road_preview_width_m > 0 else road_width_m
+	return "%s · %s · %s · %s" % [
 		i18n.t("base.ui.modal.road_run_preview", {
 			"length": i18n.format_int(road_preview_length),
+			"width": i18n.format_int(preview_width),
 			"cost": i18n.format_float(road_preview_cost, 0),
 			"state": state,
 		}),
 		_road_direction_hint(),
+		_road_width_hint(),
 		_road_tier_hint(),
 	]
 
@@ -21316,6 +22075,7 @@ func _commit_road_run() -> bool:
 	_play_world_cue("placement")
 	_set_modal(i18n.t("base.ui.modal.road_run_added", {
 		"length": i18n.format_int(length),
+		"width": i18n.format_int(int(road.get("width_m", road_width_m))),
 		"cost": i18n.format_float(road_last_run_cost, 0),
 	}), false)
 	_update_hud()
@@ -21344,15 +22104,19 @@ func _undo_road_run() -> bool:
 	return removed > 0 and absf(refunded - expected) < 0.01
 
 func _add_road(
-	x1: int, z1: int, x2: int, z2: int, one_way := false, tier := ""
+	x1: int, z1: int, x2: int, z2: int, one_way := false, tier := "",
+	width_m := -1
 ) -> Dictionary:
 	# A one-way run keeps the same validation, cost, and charge path; only the
 	# stored direction differs. `start` is the upstream end. The chosen surface
-	# tier scales the charge and is stored on the segment.
+	# tier scales the charge and is stored on the segment. The selected draw
+	# width is passed through the same bridge validation and stored on the
+	# segment; an explicit out-of-range width is refused by the bridge.
 	var chosen := road_tier if tier == "" else tier
+	var chosen_width := road_width_m if width_m < 0 else width_m
 	var result: Dictionary
 	if one_way:
-		result = core.road_add_one_way(SEED, x1, z1, x2, z2, 8)
+		result = core.road_add_one_way(SEED, x1, z1, x2, z2, chosen_width)
 		if bool(result.get("ok", false)) and chosen != "dirt":
 			var added: Dictionary = result.get("road", {})
 			var added_id := int(added.get("id", -1))
@@ -21367,7 +22131,7 @@ func _add_road(
 				core.road_remove(added_id)
 				result = upgrade
 	else:
-		result = core.road_add_tiered(SEED, x1, z1, x2, z2, 8, chosen)
+		result = core.road_add_tiered(SEED, x1, z1, x2, z2, chosen_width, chosen)
 	if not bool(result.get("ok", false)):
 		road_last_add_cost = 0.0
 		_play_world_cue("error")
@@ -22316,6 +23080,8 @@ func _clear_placements() -> void:
 func _open_pause_menu() -> bool:
 	if pause_menu == null:
 		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
 	if not pause_menu.open():
 		return false
 	_reset_zone_auto_grow_cadence()
@@ -22363,7 +23129,6 @@ func _pause_save_as(slot: int, name: String) -> int:
 		save_path = previous_path
 		return 0
 	SaveSlots.write_meta(world_root, target, name)
-	_touch_slot_info()
 	return target
 
 
@@ -22553,6 +23318,9 @@ func _content_pack_dir_setting() -> String:
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
 func _pause_restart_city() -> bool:
 	_reset_zone_auto_grow_cadence()
+	toast_center.clear_acknowledgements()
+	Profile.clear_notifications()
+	_reset_road_width_state()
 	AppState.new_city_requested = true
 	AppState.resume_requested = false
 	var error := get_tree().change_scene_to_file("res://world_placement.tscn")
@@ -22571,7 +23339,10 @@ func _pause_restart_city() -> bool:
 ## campaign mode, the welcome modal, the first-hour guide, and the intro.
 func _pause_new_city() -> bool:
 	_reset_zone_auto_grow_cadence()
+	_reset_road_width_state()
 	Profile.clear_onboarding()
+	toast_center.clear_acknowledgements()
+	Profile.clear_notifications()
 	FirstHourGuide.clear_stored(AppState.selected_slot)
 	AppState.resume_requested = false
 	AppState.new_city_requested = true
@@ -22598,6 +23369,7 @@ func _save_world(show_success_modal := true, allow_thumbnail_fallback := false) 
 		_last_save_signature = str(core.world_state_signature())
 		_set_save_state("saved")
 		_touch_slot_meta()
+		_touch_slot_info()
 		_capture_slot_thumbnail(allow_thumbnail_fallback)
 		if show_success_modal:
 			_set_modal(i18n.t("base.ui.modal.saved", {
@@ -22722,6 +23494,8 @@ func _exit_tree() -> void:
 		photo_mode.exit()
 	if day_night != null:
 		day_night.restore_override()
+	if wet_surface != null:
+		wet_surface.reset()
 	if MenuSettings.autosave_bus.changed.is_connected(_on_autosave_setting_changed):
 		MenuSettings.autosave_bus.changed.disconnect(_on_autosave_setting_changed)
 	if _async_save_token != 0:
@@ -23187,10 +23961,13 @@ func _touch_slot_meta() -> void:
 	file.close()
 
 
-## Sidecar for the picker: population and simulated age, separate from the
-## player's name so an unnamed slot still gets numbers and rename/delete keep
-## their current semantics. Read-modify-write so the thumbnail pose recorded by
-## the capture path survives a later info refresh. Best effort: a write failure
+## Sidecar for the picker: population, simulated age, city age/tier, and
+## building counts, separate from the player's name so an unnamed slot still
+## gets numbers and rename/delete keep their current semantics. All values come
+## from the authoritative runtime at save time; unavailable or malformed fields
+## are simply omitted so the picker renders `—` instead of a fake zero. Atomic
+## read-modify-write so the thumbnail pose and unknown future keys recorded by
+## the capture path survive a later info refresh. Best effort: a write failure
 ## never fails the save.
 func _touch_slot_info() -> void:
 	if explicit_save:
@@ -23199,10 +23976,42 @@ func _touch_slot_info() -> void:
 	if slot <= 0:
 		return
 	var population := -1
+	var city_age := ""
+	var city_tier := -1
+	var completed_buildings := -1
+	var placement_count := -1
 	if core != null:
 		var summary: Dictionary = core.city_summary()
 		if bool(summary.get("ok", true)):
 			population = maxi(0, int(summary.get("population", 0)))
+			var raw_completed = summary.get("completed_buildings", null)
+			if typeof(raw_completed) == TYPE_INT or typeof(raw_completed) == TYPE_FLOAT:
+				var completed := float(raw_completed)
+				if is_finite(completed) and completed >= 0.0 \
+						and completed <= float(SaveSlots.BUILDING_COUNT_MAX):
+					completed_buildings = int(completed)
+		var progression: Dictionary = core.progression_state(SEED)
+		if bool(progression.get("ok", false)):
+			var raw_age := str(progression.get("age", "")).strip_edges().to_lower()
+			if SaveSlots.CITY_AGE_IDS.has(raw_age):
+				city_age = raw_age
+			var raw_index = progression.get("age_index", null)
+			if typeof(raw_index) == TYPE_INT or typeof(raw_index) == TYPE_FLOAT:
+				var index_value := float(raw_index)
+				if is_finite(index_value) and index_value == floor(index_value):
+					var tier := int(index_value) + 1
+					if tier >= 1 and tier <= SaveSlots.CITY_AGE_IDS.size():
+						city_tier = tier
+			if city_age.is_empty() or city_tier < 1 \
+					or str(SaveSlots.CITY_AGE_IDS[city_tier - 1]) != city_age:
+				city_age = ""
+				city_tier = -1
+		var raw_placement_count = core.world_placement_count()
+		if typeof(raw_placement_count) == TYPE_INT or typeof(raw_placement_count) == TYPE_FLOAT:
+			var count_value := float(raw_placement_count)
+			if is_finite(count_value) and count_value >= 0.0 \
+					and count_value <= float(SaveSlots.BUILDING_COUNT_MAX):
+				placement_count = int(count_value)
 	var age_days := maxi(0, floori(_game_seconds / LIFECYCLE_SECONDS_PER_DAY))
 	var values := {
 		"version": 1,
@@ -23211,6 +24020,13 @@ func _touch_slot_info() -> void:
 	}
 	if population >= 0:
 		values["population"] = population
+	if not city_age.is_empty() and city_tier >= 1:
+		values["city_age"] = city_age
+		values["city_tier"] = city_tier
+	if completed_buildings >= 0:
+		values["completed_buildings"] = completed_buildings
+	if placement_count >= 0:
+		values["placement_count"] = placement_count
 	SaveSlots.merge_info(world_root, slot, values)
 
 
@@ -23220,6 +24036,7 @@ func _load_world(from_menu := false) -> bool:
 	# never backfills missed days: the cadence starts from zero and the loading
 	# guard blocks attempts while the stores rebuild.
 	_reset_zone_auto_grow_cadence()
+	_reset_wet_surface()
 	_zone_auto_grow_loading = true
 	if photo_mode != null and photo_mode.is_active():
 		_exit_photo_mode()
@@ -23252,6 +24069,8 @@ func _load_world(from_menu := false) -> bool:
 	# old completion line.
 	_reset_construction_announcements()
 	_reset_stalled_sites()
+	if bus_line_editor != null and bus_line_editor.is_open():
+		bus_line_editor.close_panel()
 	_reset_bus_markers()
 	_reset_events_state()
 	_refresh_events_state(true)
@@ -23266,6 +24085,7 @@ func _load_world(from_menu := false) -> bool:
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
+	_reset_road_width_state()
 	# A loaded world's zone store replaces the one the last stroke recorded
 	# against, so drop that undo record.
 	if zone_brush != null:
@@ -24889,6 +25709,105 @@ func _run_photo_smoke() -> void:
 	if not gallery_delete_ok and gallery_status == "ok":
 		gallery_status = "delete"
 
+	# --- preview slideshow: key/pad navigation, sync, delete neighbor ---
+	# Create three future-stamped fixtures so the slideshow order is fixed
+	# ahead of the remaining capture and corrupt.png stays unlisted.
+	_write_smoke_photo("gallery-20270101-000001.png", 0.15)
+	_write_smoke_photo("gallery-20270101-000002.png", 0.35)
+	_write_smoke_photo("gallery-20270101-000003.png", 0.55)
+	var slide_newest := "gallery-20270101-000003.png"
+	var slide_middle := "gallery-20270101-000002.png"
+	var slide_older := "gallery-20270101-000001.png"
+	gallery_checks += 1
+	var slide_refreshed: int = photo_gallery.refresh()
+	var slide_preview_opened: bool = photo_gallery.preview()
+	var slide_announce_before: int = photo_gallery.announce_count()
+	_input(_photo_smoke_key(KEY_RIGHT))
+	var slide_key_next_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 1 \
+		and photo_gallery.selected_name() == slide_middle \
+		and photo_gallery.preview_name() == slide_middle \
+		and photo_gallery.focused_index() == 1 \
+		and photo_gallery.focused_button().tooltip_text == slide_middle \
+		and photo_gallery.preview_close_button().has_focus() \
+		and photo_gallery.announce_count() == slide_announce_before + 1 \
+		and photo_gallery.live_region().text == i18n.t(
+			"base.ui.photo.gallery.preview_a11y", {"name": slide_middle}
+		)
+	_input(_photo_smoke_key(KEY_LEFT))
+	var slide_key_prev_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 0 \
+		and photo_gallery.selected_name() == slide_newest \
+		and photo_gallery.preview_name() == slide_newest
+	_input(_photo_smoke_key(KEY_LEFT))
+	var slide_key_wrap_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 3 \
+		and photo_gallery.selected_name() == photo_gallery.preview_name()
+	var slide_oldest_name: String = photo_gallery.selected_name()
+	_input(_photo_smoke_key(KEY_HOME))
+	var slide_key_first_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 0 \
+		and photo_gallery.preview_name() == slide_newest
+	_input(_photo_smoke_key(KEY_END))
+	var slide_key_last_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 3 \
+		and photo_gallery.preview_name() == slide_oldest_name
+	var slide_time_before: float = photo_mode.time_fraction()
+	_input(_photo_smoke_pad(JOY_BUTTON_DPAD_LEFT))
+	var slide_pad_dpad_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 2 \
+		and photo_gallery.preview_name() == slide_older
+	_input(_photo_smoke_pad(JOY_BUTTON_RIGHT_SHOULDER))
+	var slide_pad_rb_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 3 \
+		and photo_gallery.preview_name() == slide_oldest_name
+	_input(_photo_smoke_pad(JOY_BUTTON_RIGHT_SHOULDER))
+	var slide_pad_rb_wrap_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 0 \
+		and photo_gallery.preview_name() == slide_newest
+	_input(_photo_smoke_pad(JOY_BUTTON_LEFT_SHOULDER))
+	var slide_pad_lb_wrap_ok: bool = photo_gallery.preview_visible() \
+		and photo_gallery.preview_index() == 3 \
+		and photo_gallery.preview_name() == slide_oldest_name \
+		and is_equal_approx(photo_mode.time_fraction(), slide_time_before)
+	_input(_photo_smoke_key(KEY_DELETE))
+	var slide_delete_asked: bool = photo_gallery.confirm_visible() \
+		and photo_gallery.preview_visible() \
+		and photo_gallery.confirm_focus() == "cancel" \
+		and photo_gallery.cancel_button().has_focus()
+	_input(_photo_smoke_key(KEY_TAB))
+	var slide_delete_focused: bool = photo_gallery.confirm_visible() \
+		and photo_gallery.confirm_focus() == "delete"
+	_input(_photo_smoke_key(KEY_ENTER))
+	var slide_delete_ok: bool = slide_delete_asked and slide_delete_focused \
+		and photo_gallery.preview_visible() \
+		and photo_gallery.visible_count() == 3 \
+		and photo_gallery.corrupt_count() == 1 \
+		and photo_gallery.preview_index() == 2 \
+		and photo_gallery.preview_name() == slide_older \
+		and photo_gallery.selected_name() == slide_older \
+		and photo_gallery.last_deleted() == slide_oldest_name \
+		and photo_gallery.live_region().text == i18n.t(
+			"base.ui.photo.gallery.deleted", {"name": slide_oldest_name}
+		)
+	_input(_photo_smoke_key(KEY_ESCAPE))
+	var slide_close_ok: bool = photo_gallery.is_open() \
+		and not photo_gallery.preview_visible() \
+		and photo_gallery.focused_index() == 2 \
+		and photo_gallery.focused_button().has_focus() \
+		and photo_gallery.focused_button().tooltip_text == slide_older \
+		and _photo_sim_checksum() == sim_before
+	var slide_key_ok: bool = slide_refreshed == 4 and slide_preview_opened \
+		and slide_key_next_ok and slide_key_prev_ok and slide_key_wrap_ok \
+		and slide_key_first_ok and slide_key_last_ok and slide_delete_ok \
+		and slide_close_ok
+	if not slide_key_ok and gallery_status == "ok":
+		gallery_status = "slideshow"
+	var slide_pad_ok: bool = slide_pad_dpad_ok and slide_pad_rb_ok \
+		and slide_pad_rb_wrap_ok and slide_pad_lb_wrap_ok
+	if not slide_pad_ok and gallery_status == "ok":
+		gallery_status = "slideshow_pad"
+
 	gallery_checks += 1
 	var closed_gallery: bool = photo_gallery.back() == "gallery" \
 		and not photo_gallery.is_open()
@@ -25463,6 +26382,28 @@ func _photo_visibilities(items: Array) -> Array:
 		else:
 			flags.append(bool((item as Node).visible))
 	return flags
+
+
+func _write_smoke_photo(file_name: String, shade: float) -> String:
+	var path: String = PhotoMode.SCREENSHOT_DIR.path_join(file_name)
+	var image := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	image.fill(Color(shade, 0.3, 0.5, 1.0))
+	image.save_png(ProjectSettings.globalize_path(path))
+	return path
+
+
+func _photo_smoke_key(keycode: int) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.physical_keycode = keycode
+	event.pressed = true
+	return event
+
+
+func _photo_smoke_pad(button: int) -> InputEventJoypadButton:
+	var event := InputEventJoypadButton.new()
+	event.button_index = button
+	event.pressed = true
+	return event
 
 
 func _photo_file_size(path: String) -> int:
@@ -26444,6 +27385,213 @@ func _run_one_way_recalc_smoke() -> void:
 	for failure in failures:
 		printerr("ONE_WAY_RECALC_FAIL %s" % failure)
 	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+func _terraform_world_check(
+	counts: Dictionary,
+	failures: PackedStringArray,
+	condition: bool,
+	label: String,
+	detail: String = ""
+) -> void:
+	if condition:
+		counts["checks"] = int(counts["checks"]) + 1
+	else:
+		failures.append(label if detail.is_empty() else "%s(%s)" % [label, detail])
+
+
+## Multi-step terraform undo integration smoke: drives the real world scene
+## keyboard (Shift+T, Enter, Ctrl+Z), pad (A, B, rotate/library/target), HUD
+## chip/a11y/i18n, photo-mode gating, and clear reset paths through the same
+## handlers the player uses.
+func _run_terraform_undo_smoke() -> void:
+	var counts := {"checks": 0}
+	var failures: PackedStringArray = []
+	var center_x := 169.0
+	var center_z := 125.0
+	i18n.set_locale("en")
+	mode = "mayor"
+	if photo_mode != null and photo_mode.is_active():
+		_exit_photo_mode()
+	if pause_menu != null and pause_menu.is_open():
+		pause_menu.resume()
+	if dashboard_visible:
+		_toggle_dashboard()
+	core.terrain_clear_deltas()
+	core.economy_clear()
+	core.world_clear_placements()
+	if streamer != null:
+		streamer.invalidate_all()
+	if terraform_tool != null and terraform_tool.is_armed():
+		_cancel_terraform()
+	if terraform_tool != null:
+		terraform_tool.clear()
+		_refresh_terraform()
+	target_x = center_x
+	target_z = center_z
+	var ground := roundf(float(core.world_height_at(SEED, center_x, center_z)))
+	var base_checksum := str(core.terrain_delta_checksum())
+
+	# Shift+T arms; chip/a11y show the empty undo state.
+	_smoke_press_key(KEY_T, true)
+	_terraform_world_check(counts, failures, terraform_tool != null and terraform_tool.is_armed(), "arm_key")
+	if terraform_tool != null and terraform_tool.is_armed():
+		terraform_tool.set_radius_m(4.0)
+		terraform_tool.set_mode("flatten")
+		terraform_tool.set_target_height_m(ground + 2.0)
+		_refresh_terraform()
+	_terraform_world_check(counts, failures, terraform_chip != null and terraform_chip.visible, "chip_visible")
+	var empty_chip := str(terraform_chip_label.text) if terraform_chip_label != null else ""
+	var empty_a11y := str(terraform_chip_label.accessibility_name) if terraform_chip_label != null else ""
+	_terraform_world_check(counts, failures, empty_chip.contains("no undo") and empty_a11y.contains("no undo"), "chip_empty_undo", empty_chip)
+
+	# Keyboard Enter confirms edit 1; chip/a11y/modal show undo 1/8.
+	_smoke_press_key(bound_key("build"))
+	var applied1: Dictionary = terraform_tool.state()
+	var checksum1 := str(core.terrain_delta_checksum())
+	var balance_after1 := float(core.economy_state().get("balance", 0.0))
+	var charged1 := STARTING_TREASURY - balance_after1
+	_terraform_world_check(counts, failures, int(applied1.get("undo_depth", -1)) == 1 \
+		and checksum1 != base_checksum and charged1 > 0.0, "keyboard_confirm")
+	var chip1 := str(terraform_chip_label.text)
+	var a11y1 := str(terraform_chip_label.accessibility_name)
+	var modal1 := str(modal_label.text) if modal_label != null else ""
+	_terraform_world_check(counts, failures, chip1.contains("undo 1/8") \
+		and a11y1.contains("undo 1/8") and modal1.contains("undo 1/8"), "chip_one", chip1)
+	_terraform_world_check(counts, failures, a11y1.length() <= 240 and not a11y1.begins_with("!"), "a11y_bounded")
+
+	# Pad A confirms edit 2; pad rotate/library/guide/detail keep working and
+	# focus stays owned by the HUD.
+	if terraform_tool != null and terraform_tool.is_armed():
+		terraform_tool.set_target_height_m(ground + 4.0)
+		_refresh_terraform()
+	var pad_accept: bool = _dispatch_gamepad("ui_accept")
+	var checksum2 := str(core.terrain_delta_checksum())
+	var balance_after2 := float(core.economy_state().get("balance", 0.0))
+	var charged2 := balance_after1 - balance_after2
+	var state2: Dictionary = terraform_tool.state()
+	_terraform_world_check(counts, failures, pad_accept and int(state2.get("undo_depth", -1)) == 2 \
+		and checksum2 != checksum1 and charged2 > 0.0, "pad_confirm")
+	var chip2 := str(terraform_chip_label.text)
+	_terraform_world_check(counts, failures, chip2.contains("undo 2/8"), "chip_two", chip2)
+	var mode_before: String = terraform_tool.mode()
+	_dispatch_gamepad("rotate")
+	var mode_toggled: bool = terraform_tool.mode() != mode_before
+	_dispatch_gamepad("rotate")
+	var target_before: float = terraform_tool.target_height_m()
+	_dispatch_gamepad("guide")
+	var target_lowered: bool = terraform_tool.target_height_m() < target_before
+	_dispatch_gamepad("detail")
+	var target_restored: bool = is_equal_approx(terraform_tool.target_height_m(), target_before)
+	_dispatch_gamepad("library")
+	var radius_cycled: bool = not is_equal_approx(terraform_tool.radius_m(), 4.0)
+	if terraform_tool != null:
+		terraform_tool.set_radius_m(4.0)
+		terraform_tool.set_mode("flatten")
+		terraform_tool.set_target_height_m(ground + 4.0)
+		_refresh_terraform()
+	var pad_focus_ok: bool = bool(gamepad_snapshot().get("focus_ok", false))
+	_terraform_world_check(counts, failures, mode_toggled and target_lowered \
+		and target_restored and radius_cycled and pad_focus_ok, "pad_controls",
+		"%s/%s/%s/%s/%s" % [mode_toggled, target_lowered, target_restored, radius_cycled, pad_focus_ok])
+
+	# EN/DE copy carries the undo depth and stays distinct.
+	var chip_en := str(terraform_chip_label.text)
+	i18n.set_locale("de")
+	_refresh_terraform()
+	var chip_de := str(terraform_chip_label.text)
+	var a11y_de := str(terraform_chip_label.accessibility_name)
+	i18n.set_locale("en")
+	_refresh_terraform()
+	_terraform_world_check(counts, failures, chip_de != chip_en \
+		and chip_de.contains("Rückgängig 2/8") and a11y_de.contains("Rückgängig 2/8"), "i18n_chip", chip_de)
+
+	# Ctrl+Z walks the stack back LIFO with exact refunds; a third press with
+	# an empty stack changes nothing.
+	_smoke_press_key(KEY_Z, false, false, true)
+	var state_after_undo1: Dictionary = terraform_tool.state()
+	var modal_undo1 := str(modal_label.text) if modal_label != null else ""
+	_terraform_world_check(counts, failures, int(state_after_undo1.get("undo_depth", -1)) == 1 \
+		and str(core.terrain_delta_checksum()) == checksum1 \
+		and absf(float(core.economy_state().get("balance", 0.0)) - balance_after1) < 0.01 \
+		and is_equal_approx(terraform_tool.last_refund(), charged2) \
+		and bool(state_after_undo1.get("undo_checksum_ok", false)) \
+		and modal_undo1.to_lower().contains("refund"), "keyboard_undo_one", modal_undo1)
+	_terraform_world_check(counts, failures, str(terraform_chip_label.text).contains("undo 1/8"), "chip_after_undo1")
+	_smoke_press_key(KEY_Z, false, false, true)
+	var state_after_undo2: Dictionary = terraform_tool.state()
+	_terraform_world_check(counts, failures, int(state_after_undo2.get("undo_depth", -1)) == 0 \
+		and str(core.terrain_delta_checksum()) == base_checksum \
+		and absf(float(core.economy_state().get("balance", 0.0)) - STARTING_TREASURY) < 0.01 \
+		and is_equal_approx(terraform_tool.last_refund(), charged1) \
+		and not bool(state_after_undo2.get("has_undo", true)), "keyboard_undo_two")
+	_terraform_world_check(counts, failures, str(terraform_chip_label.text).contains("no undo"), "chip_empty_after_undo")
+	_smoke_press_key(KEY_Z, false, false, true)
+	_terraform_world_check(counts, failures, str(core.terrain_delta_checksum()) == base_checksum \
+		and absf(float(core.economy_state().get("balance", 0.0)) - STARTING_TREASURY) < 0.01 \
+		and int(terraform_tool.state().get("undo_depth", -1)) == 0, "keyboard_undo_empty")
+
+	# Pad B cancels the brush without clearing the stack; Ctrl+Z still works
+	# while disarmed and hides the chip.
+	if terraform_tool != null and terraform_tool.is_armed():
+		terraform_tool.set_target_height_m(ground + 2.0)
+		_refresh_terraform()
+	_smoke_press_key(bound_key("build"))
+	_terraform_world_check(counts, failures, int(terraform_tool.state().get("undo_depth", -1)) == 1, "cancel_seed")
+	_dispatch_gamepad("ui_cancel")
+	_terraform_world_check(counts, failures, terraform_tool != null and not terraform_tool.is_armed() \
+		and not (terraform_chip != null and terraform_chip.visible) \
+		and int(terraform_tool.state().get("undo_depth", -1)) == 1, "pad_cancel_keeps_stack")
+	_smoke_press_key(KEY_Z, false, false, true)
+	_terraform_world_check(counts, failures, str(core.terrain_delta_checksum()) == base_checksum \
+		and absf(float(core.economy_state().get("balance", 0.0)) - STARTING_TREASURY) < 0.01 \
+		and int(terraform_tool.state().get("undo_depth", -1)) == 0, "undo_after_cancel")
+
+	# Photo mode refuses arming and Ctrl+Z does not undo; exiting restores it.
+	_smoke_press_key(KEY_T, true)
+	if terraform_tool != null and terraform_tool.is_armed():
+		terraform_tool.set_target_height_m(ground + 2.0)
+		_refresh_terraform()
+	_smoke_press_key(bound_key("build"))
+	var photo_checksum := str(core.terrain_delta_checksum())
+	var photo_balance := float(core.economy_state().get("balance", 0.0))
+	_cancel_terraform()
+	_terraform_world_check(counts, failures, _toggle_photo_mode() and _editing_blocked(), "photo_enter")
+	_terraform_world_check(counts, failures, not _toggle_terraform() \
+		and terraform_tool != null and not terraform_tool.is_armed(), "photo_arm_refused")
+	_smoke_press_key(KEY_Z, false, false, true)
+	_terraform_world_check(counts, failures, str(core.terrain_delta_checksum()) == photo_checksum \
+		and absf(float(core.economy_state().get("balance", 0.0)) - photo_balance) < 0.01 \
+		and int(terraform_tool.state().get("undo_depth", -1)) == 1, "photo_undo_blocked")
+	_terraform_world_check(counts, failures, _toggle_photo_mode() and not _editing_blocked(), "photo_exit")
+	_smoke_press_key(KEY_Z, false, false, true)
+	_terraform_world_check(counts, failures, str(core.terrain_delta_checksum()) == base_checksum \
+		and int(terraform_tool.state().get("undo_depth", -1)) == 0, "photo_exit_undo")
+
+	# Clearing placements clears the bridge stack; the HUD mirror follows.
+	_smoke_press_key(KEY_T, true)
+	if terraform_tool != null and terraform_tool.is_armed():
+		terraform_tool.set_target_height_m(ground + 2.0)
+		_refresh_terraform()
+	_smoke_press_key(bound_key("build"))
+	_terraform_world_check(counts, failures, int(terraform_tool.state().get("undo_depth", -1)) == 1, "reset_seed")
+	_clear_placements()
+	_terraform_world_check(counts, failures, int(terraform_tool.state().get("undo_depth", -1)) == 0 \
+		and not terraform_tool.has_undo(), "reset_clear_placements")
+	if terraform_tool != null and terraform_tool.is_armed():
+		_cancel_terraform()
+	core.terrain_clear_deltas()
+	core.economy_clear()
+	i18n.set_locale("en")
+
+	var checks := int(counts["checks"])
+	if failures.is_empty():
+		print("TERRAFORM_WORLD_UNDO status=ok checks=%d keyboard=1 pad=1 ui=1 a11y=1 photo=1 reset=1 i18n=1" % checks)
+		print("TERRAFORM_WORLD_UNDO_SMOKE status=ok")
+		get_tree().quit(0)
+	else:
+		print("TERRAFORM_WORLD_UNDO status=error checks=%d failed=%s" % [checks, ",".join(failures)])
+		get_tree().quit(1)
 
 
 ## Drag-run smoke: drives the real anchor, preview, commit, cancel, undo, and

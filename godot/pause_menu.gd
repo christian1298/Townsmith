@@ -208,6 +208,14 @@ var _notifications_rows: Array[Button] = []
 var _notifications_row_entries: Array[Dictionary] = []
 var _notifications_clear: Button
 var _notifications_close: Button
+## Unread badge overlaid on the Notifications entry. Display-only and
+## pointer/focus transparent; hidden when the count is 0 or photo mode owns
+## the frame (docs/102).
+var _notifications_badge: Label
+## True while the world's photo mode is active. The pause overlay itself is
+## not reachable in photo mode, and the badge explicitly hides even if a
+## caller queries or opens the menu programmatically.
+var _photo_mode_active := false
 var _notifications_focusables: Array[Control] = []
 var _notifications_tween: Tween = null
 var _notifications_panel_tween: Tween = null
@@ -520,6 +528,34 @@ func _build_ui() -> void:
 		button.focus_entered.connect(_on_focus_entered.bind(index))
 		_buttons_box.add_child(button)
 		_buttons.append(button)
+
+	# Unread badge sits at the right edge of the Notifications entry without
+	# changing the localized button label or its closed focus ring.
+	var notifications_button: Button = _buttons[BUTTON_IDS.find("notifications")]
+	_notifications_badge = Label.new()
+	_notifications_badge.name = "UnreadBadge"
+	_notifications_badge.visible = false
+	_notifications_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_notifications_badge.focus_mode = Control.FOCUS_NONE
+	_notifications_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notifications_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_notifications_badge.anchor_left = 1.0
+	_notifications_badge.anchor_right = 1.0
+	_notifications_badge.anchor_top = 0.5
+	_notifications_badge.anchor_bottom = 0.5
+	_notifications_badge.offset_left = -54.0
+	_notifications_badge.offset_right = -10.0
+	_notifications_badge.offset_top = -12.0
+	_notifications_badge.offset_bottom = 12.0
+	_notifications_badge.add_theme_font_size_override("font_size", 13)
+	_notifications_badge.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
+	var badge_pill := StyleBoxFlat.new()
+	badge_pill.bg_color = Color(0.20, 0.14, 0.06, 0.92)
+	badge_pill.set_corner_radius_all(6)
+	badge_pill.content_margin_left = 6.0
+	badge_pill.content_margin_right = 6.0
+	_notifications_badge.add_theme_stylebox_override("normal", badge_pill)
+	notifications_button.add_child(_notifications_badge)
 
 	# The full Settings overlay lives in the front-end shell. The pause menu
 	# exposes audio only, so this row is deliberately disabled and explains
@@ -1623,6 +1659,7 @@ func _refresh_notifications() -> void:
 		_notifications_focusables.append(_notifications_clear)
 	_notifications_focusables.append(_notifications_close)
 	_wire_closed_ring(_notifications_focusables)
+	_apply_notifications_button_labels()
 
 
 ## True when a history entry passes both session display filters. Unknown or
@@ -2202,6 +2239,75 @@ func _apply_save_as_labels() -> void:
 	_refresh_save_as_rows()
 
 
+## Public hook the world calls after recording a toast, resetting history, or
+## changing photo mode. While the panel is open, newly recorded entries are
+## acknowledged immediately; the badge hides under photo mode.
+func refresh_notification_unread() -> void:
+	if _toast_center != null and _notifications_open \
+			and _toast_center.has_method("mark_all_read"):
+		_toast_center.mark_all_read()
+	_apply_notifications_button_labels()
+
+
+func set_photo_mode_active(active: bool) -> void:
+	_photo_mode_active = active
+	_apply_notifications_button_labels()
+
+
+## Refresh the Notifications row text, badge, and unread a11y copy from the
+## model. The badge displays `N` (history is capped at 50, so the 99+ overflow
+## helper stays bounded for any direct call).
+func _apply_notifications_button_labels() -> void:
+	var index := BUTTON_IDS.find("notifications")
+	if index < 0 or index >= _buttons.size() or _buttons[index] == null:
+		return
+	var button: Button = _buttons[index]
+	var base_label := _t("base.ui.notifications.button", "Notifications")
+	button.text = base_label
+	var unread := 0
+	if _toast_center != null and _toast_center.has_method("unread_count"):
+		unread = maxi(0, int(_toast_center.unread_count()))
+	var show_badge := unread > 0 and not _photo_mode_active
+	if _notifications_badge != null:
+		_notifications_badge.visible = show_badge
+		_notifications_badge.text = _unread_badge_text(unread) if show_badge else ""
+		_notifications_badge.accessibility_name = (
+			_notification_bounded(_t(
+				"base.ui.notifications.a11y.unread_badge",
+				"Unread notifications: {count}",
+				{"count": str(unread)}
+			))
+			if show_badge
+			else ""
+		)
+		_notifications_badge.accessibility_description = _notifications_badge.accessibility_name
+	if unread > 0 and not _photo_mode_active:
+		var count_text := str(unread)
+		button.accessibility_name = _notification_bounded(_t(
+			"base.ui.notifications.a11y.button_unread",
+			"Notifications, {count} unread",
+			{"count": count_text}
+		))
+		button.accessibility_description = _bounded(_t(
+			"base.ui.notifications.a11y.button_unread_desc",
+			"Opens the notification history. {count} unread notifications.",
+			{"count": count_text}
+		))
+	else:
+		button.accessibility_name = base_label
+		button.accessibility_description = _bounded(
+			_t("base.ui.notifications.a11y.button", "Opens the notification history")
+		)
+
+
+static func _unread_badge_text(count: int) -> String:
+	if count <= 0:
+		return ""
+	if count > 99:
+		return "99+"
+	return str(count)
+
+
 ## Panel chrome and the two actions. Entry rows are localized by the model in
 ## `_refresh_notifications`, so a locale change only has to relabel the shell.
 func _apply_notifications_labels() -> void:
@@ -2249,6 +2355,7 @@ func _apply_notifications_labels() -> void:
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
 	_apply_notification_filter_labels()
+	_apply_notifications_button_labels()
 
 
 ## Report-dialog chrome and the live inclusion preview. Privacy copy depends on
@@ -3010,6 +3117,7 @@ func open() -> bool:
 	_reload_reasons_value = []
 	_update_save_slot_label()
 	_load_settings()
+	_apply_notifications_button_labels()
 	get_tree().paused = true
 	_set_focus(0)
 	_open_tween = UiMotion.fade_in(_root, OPEN_SECONDS)
@@ -3063,6 +3171,7 @@ func resume() -> bool:
 		UiMotion.cancel(_panel_tween, _panel, 1.0)
 		_panel_tween = null
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_apply_notifications_button_labels()
 	_close_tween = UiMotion.fade_out(_root, CLOSE_SECONDS)
 	if _close_tween == null:
 		_root.visible = false
@@ -3857,7 +3966,10 @@ func open_notifications() -> bool:
 	if _notifications_root == null:
 		return false
 	_notifications_open = true
+	if _toast_center != null and _toast_center.has_method("mark_all_read"):
+		_toast_center.mark_all_read()
 	_refresh_notifications()
+	_apply_notifications_button_labels()
 	_notifications_status.text = ""
 	_notifications_status.accessibility_description = ""
 	_notifications_root.visible = true
@@ -3887,6 +3999,8 @@ func _clear_notifications() -> void:
 	_notifications_clears += 1
 	if _toast_center != null:
 		_toast_center.clear()
+		if _toast_center.has_method("clear_acknowledgements"):
+			_toast_center.clear_acknowledgements()
 	_notifications_status.text = _t(
 		"base.ui.notifications.cleared", "Notifications cleared."
 	)
@@ -3894,6 +4008,7 @@ func _clear_notifications() -> void:
 		_notifications_status.text
 	)
 	_refresh_notifications()
+	_apply_notifications_button_labels()
 	_set_notifications_focus(0)
 
 
@@ -4600,21 +4715,30 @@ func _input(event: InputEvent) -> void:
 		if handle_joy_button(event.button_index):
 			get_viewport().set_input_as_handled()
 		return
-	# Controls reference is modal: wheel/scroll keys stay inside it and every
-	# other pointer event is swallowed before the world or panel sees it.
+	# Controls reference is modal: wheel stays inside it, pointer clicks reach
+	# its own filter/clear controls (the full-rect overlay still blocks the
+	# pause menu behind), and every scroll/navigation action stays inside it.
 	if _controls != null and _controls.is_open():
-		if event is InputEventMouseButton and event.pressed:
-			_controls.handle_wheel(event.button_index)
-		elif event is InputEventMouseMotion:
-			pass
-		else:
-			for action in [
-				"ui_up", "ui_down", "ui_page_up", "ui_page_down",
-				"ui_accept", "ui_cancel",
-			]:
-				if event.is_action_pressed(action):
-					_controls.handle_action(action)
-					break
+		if event is InputEventMouseButton:
+			var mouse := event as InputEventMouseButton
+			if mouse.pressed and (
+				mouse.button_index == MOUSE_BUTTON_WHEEL_UP
+				or mouse.button_index == MOUSE_BUTTON_WHEEL_DOWN
+			):
+				_controls.handle_wheel(mouse.button_index)
+				get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseMotion:
+			return
+		if event is InputEventKey:
+			return
+		for action in [
+			"ui_up", "ui_down", "ui_page_up", "ui_page_down",
+			"ui_left", "ui_right", "ui_accept", "ui_cancel",
+		]:
+			if event.is_action_pressed(action):
+				_controls.handle_action(action)
+				break
 		get_viewport().set_input_as_handled()
 		return
 	# Analog stick or remapped actions.
@@ -5167,6 +5291,48 @@ func notification_empty_text() -> String:
 	return _notifications_empty.text
 
 
+## Unread badge/count and Notifications button hooks for deterministic smokes.
+func notification_unread_count() -> int:
+	if _toast_center == null or not _toast_center.has_method("unread_count"):
+		return 0
+	return maxi(0, int(_toast_center.unread_count()))
+
+
+func notification_badge_visible() -> bool:
+	return _notifications_badge != null and _notifications_badge.visible
+
+
+func notification_badge_text() -> String:
+	if _notifications_badge == null:
+		return ""
+	return _notifications_badge.text
+
+
+func notification_button_text() -> String:
+	var index := BUTTON_IDS.find("notifications")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].text
+
+
+func notification_button_a11y_name() -> String:
+	var index := BUTTON_IDS.find("notifications")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].accessibility_name
+
+
+func notification_button_a11y_description() -> String:
+	var index := BUTTON_IDS.find("notifications")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].accessibility_description
+
+
+func notification_photo_mode_active() -> bool:
+	return _photo_mode_active
+
+
 ## Headless a11y snapshot for the panel. Bounded like the pause rows so the
 ## smoke can pin labels without reading private controls.
 func notifications_snapshot() -> Dictionary:
@@ -5204,6 +5370,9 @@ func notifications_snapshot() -> Dictionary:
 		"empty_label": _a11y_entry(_notifications_empty),
 		"scroll": notification_panel_has_scroll(),
 		"focus": notification_focus_id(),
+		"unread": notification_unread_count(),
+		"badge_visible": notification_badge_visible(),
+		"badge_text": notification_badge_text(),
 	}
 
 

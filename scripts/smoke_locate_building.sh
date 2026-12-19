@@ -7,14 +7,19 @@
 # XDG_DATA_HOME so no save/profile data touches the developer profile.
 # Requires:
 #   LOCATE_BUILDING status=ok checks=<n> open=1 search=1 filter=1 order=1 jump=1 empty=1 pad=1 readonly=1 i18n=1
+#   LOCATE_FILTER status=ok checks=<n> kind=1 category=1 age=1 combined=1 empty=1 clear=1 focus=1 pad=1 i18n=1
 #   LOCATE_BUILDING_SMOKE OK
+#   LOCATE_FILTER_SMOKE OK
 #
 # Checks cover the synthetic 40-row fixture (duplicate names, all kinds,
-# districts, settlements, rotations, sorted/capped rows, overflow), search by
-# name/blueprint id/kind/district/settlement/id in EN/DE, empty/missing store
-# states, keyboard/pad/mouse navigation and close focus return, real world
-# jump anchors and reduced-motion instant camera focus, photo-mode hide/block,
-# pseudo-locale a11y bounds (<=120 chars), and unchanged store checksums/save.
+# districts, settlements, rotations, deterministic ages including missing and
+# malformed metadata, sorted/capped rows, overflow), search by
+# name/blueprint id/kind/district/settlement/id in EN/DE, kind/category and age
+# filter chips combined with text search, All/Clear filters and honest empty
+# states, empty/missing store states, keyboard/pad/mouse navigation and close
+# focus return, real world jump anchors and reduced-motion instant camera
+# focus, photo-mode hide/block, pseudo-locale a11y bounds (<=120 chars), and
+# unchanged store checksums/save.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,4 +62,11 @@ if [[ ! "$LINE" =~ ^LOCATE_BUILDING\ status=ok\ checks=[0-9]+\ open=1\ search=1\
 	exit 1
 fi
 
+FILTER_LINE="$(grep '^LOCATE_FILTER status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$FILTER_LINE" =~ ^LOCATE_FILTER\ status=ok\ checks=[0-9]+\ kind=1\ category=1\ age=1\ combined=1\ empty=1\ clear=1\ focus=1\ pad=1\ i18n=1$ ]]; then
+	echo "Locate filter smoke contract mismatch: ${FILTER_LINE:-no marker}" >&2
+	exit 1
+fi
+
 echo "LOCATE_BUILDING_SMOKE OK"
+echo "LOCATE_FILTER_SMOKE OK"

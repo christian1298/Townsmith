@@ -888,12 +888,17 @@ pub struct BanListEntry {
     /// Expiry, seconds since the Unix epoch; `None` is permanent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Optional acting admin account id or stable actor marker (`cli`/`admin`).
+    /// Omitted for legacy records; never contains a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// One installed IP ban in a [`ServerMessage::BanListReport`].
 ///
 /// Deliberately carries nothing beyond the stored file fields: the normalized
-/// address, the operator reason, and the two timestamps.
+/// address, the operator reason, the two timestamps, and the optional
+/// `created_by` actor id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpBanListEntry {
     /// Normalized address text (IPv4-mapped IPv6 folded to IPv4).
@@ -905,6 +910,10 @@ pub struct IpBanListEntry {
     /// Expiry, seconds since the Unix epoch; `None` is permanent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Optional acting admin account id or stable actor marker (`cli`/`admin`).
+    /// Omitted for legacy records; never contains a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// Time control actions accepted in v0.
@@ -1678,7 +1687,8 @@ pub enum ServerMessage {
     /// Bounded ban registry snapshot (Admin only, D-041).
     ///
     /// Identity bans first, then IP bans, each in stable order. Older clients
-    /// that only read `bans`/`count` remain valid because both new fields have
+    /// that only read `bans`/`count` remain valid because the additive fields
+    /// (`ip_bans`, `ip_count`, `truncated`, and per-record `created_by`) have
     /// serde defaults.
     BanListReport {
         /// Installed identity bans on this page, ascending by account id.
@@ -3401,6 +3411,93 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ServerMessage>(&json).expect("decode"),
             message
+        );
+    }
+
+    #[test]
+    fn ban_list_created_by_is_optional_and_round_trips() {
+        // Legacy payloads omit `created_by`; an unknown future field is still
+        // tolerated on the additive server message.
+        let legacy = r#"{"type":"ban_list_report","bans":[{"account_id":"local:aaaa1111","reason":"r","created_at":1}],"count":1,"ip_bans":[{"ip":"203.0.113.7","reason":"r","created_at":2}],"ip_count":1,"truncated":false,"future_field":true}"#;
+        let decoded: ServerMessage =
+            serde_json::from_str(legacy).expect("legacy ban list report decodes");
+        match &decoded {
+            ServerMessage::BanListReport { bans, ip_bans, .. } => {
+                assert_eq!(bans[0].created_by, None);
+                assert_eq!(ip_bans[0].created_by, None);
+            }
+            other => panic!("expected ban_list_report, got {other:?}"),
+        }
+
+        let unattributed = ServerMessage::BanListReport {
+            bans: vec![BanListEntry {
+                account_id: "local:aaaa1111".to_string(),
+                reason: "r".to_string(),
+                created_at: 1,
+                expires_at: None,
+                created_by: None,
+            }],
+            count: 1,
+            ip_bans: vec![IpBanListEntry {
+                ip: "203.0.113.7".to_string(),
+                reason: "r".to_string(),
+                created_at: 2,
+                expires_at: None,
+                created_by: None,
+            }],
+            ip_count: 1,
+            truncated: false,
+        };
+        let json = String::from_utf8(encode_json(&unattributed).expect("encode")).expect("utf8");
+        assert!(!json.contains("created_by"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            unattributed
+        );
+
+        let attributed = ServerMessage::BanListReport {
+            bans: vec![BanListEntry {
+                account_id: "local:aaaa1111".to_string(),
+                reason: "r".to_string(),
+                created_at: 1,
+                expires_at: Some(60),
+                created_by: Some("local:admin0001".to_string()),
+            }],
+            count: 1,
+            ip_bans: vec![IpBanListEntry {
+                ip: "203.0.113.7".to_string(),
+                reason: "r".to_string(),
+                created_at: 2,
+                expires_at: Some(70),
+                created_by: Some("cli".to_string()),
+            }],
+            ip_count: 1,
+            truncated: false,
+        };
+        let json = String::from_utf8(encode_json(&attributed).expect("encode")).expect("utf8");
+        assert!(
+            json.contains("\"created_by\":\"local:admin0001\""),
+            "{json}"
+        );
+        assert!(json.contains("\"created_by\":\"cli\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            attributed
+        );
+
+        // A client cannot supply `created_by` on the command: the unknown field
+        // is ignored and the listener attributes the server-known actor.
+        let forged = decode_client_command(
+            br#"{"type":"ban","account_id":"local:aaaa1111","created_by":"forged"}"#,
+        )
+        .expect("forged field is ignored");
+        assert_eq!(
+            forged,
+            ClientCommand::Ban {
+                account_id: "local:aaaa1111".to_string(),
+                reason: None,
+                duration_minutes: None,
+            }
         );
     }
 

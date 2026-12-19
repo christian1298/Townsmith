@@ -152,6 +152,41 @@ impl TerraformUndo {
         }
         Ok(())
     }
+
+    /// Check that restoring this inverse cannot put terrain into an invalid
+    /// state: no cell may restore to water or above the height limit, and a
+    /// completed placement that was added after the brush may not change.
+    ///
+    /// Returns the same stable reason codes used by [`plan_terraform`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`REASON_WATER`], [`REASON_HEIGHT_LIMIT`], or
+    /// [`REASON_PLACEMENT_BLOCKED`] when the previous state is no longer safe.
+    pub fn validate_restore(
+        &self,
+        generator: &WorldGenerator,
+        deltas: &DeltaStore,
+        completed: &[Placement],
+    ) -> Result<(), &'static str> {
+        for cell in &self.cells {
+            let current = deltas.height_at(generator, cell.pos);
+            let previous = match cell.previous {
+                Some(height) => height,
+                None => generator.height_at(cell.pos),
+            };
+            if previous > MAX_HEIGHT_M {
+                return Err(REASON_HEIGHT_LIMIT);
+            }
+            if previous <= WATER_LEVEL_M {
+                return Err(REASON_WATER);
+            }
+            if current != previous && is_blocked(cell.pos, completed) {
+                return Err(REASON_PLACEMENT_BLOCKED);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -802,6 +837,47 @@ mod tests {
         );
         assert_eq!(deltas.delta_at(outside), Some(77));
         assert_eq!(deltas.height_at(&generator, inside_pos), original_height);
+    }
+
+    #[test]
+    fn validate_restore_refuses_water_and_new_completed_placements() {
+        let generator = WorldGenerator::new(2026);
+        let request = valid_request(&generator, TerraformMode::Flatten);
+        let mut deltas = DeltaStore::new();
+        let result = apply_terraform(&request, &generator, &[], &mut deltas).expect("apply");
+        let undo = result.undo.expect("undo record");
+        assert!(
+            undo.validate_restore(&generator, &deltas, &[]).is_ok(),
+            "restoring the pre-apply state stays valid"
+        );
+
+        // A completed placement added after the apply covers a changing cell.
+        let cell = result.plan.cells[0];
+        let center_x = cell[0] as f32 + 0.5;
+        let center_z = cell[1] as f32 + 0.5;
+        let block = completed_placement(center_x, center_z, [2.0, 2.0]);
+        assert_eq!(
+            undo.validate_restore(&generator, &deltas, std::slice::from_ref(&block)),
+            Err(REASON_PLACEMENT_BLOCKED)
+        );
+        // Restoring the same height under a placement (no effective change)
+        // stays safe.
+        let mut unchanged = TerraformUndo {
+            cells: vec![UndoCell {
+                pos: TerrainPos::new(cell[0], cell[1]),
+                previous: Some(deltas.height_at(&generator, TerrainPos::new(cell[0], cell[1]))),
+            }],
+        };
+        assert!(unchanged
+            .validate_restore(&generator, &deltas, std::slice::from_ref(&block))
+            .is_ok());
+
+        // A corrupt inverse that would restore water is refused.
+        unchanged.cells[0].previous = Some(WATER_LEVEL_M);
+        assert_eq!(
+            unchanged.validate_restore(&generator, &deltas, &[]),
+            Err(REASON_WATER)
+        );
     }
 
     #[test]

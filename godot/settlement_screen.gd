@@ -44,9 +44,16 @@ signal close_requested
 ## Release is enabled for an owned record because the server owns the Admin
 ## ceiling: a Mayor session gets `role.forbidden` back and shows the localized
 ## `release requires Admin` reason. Local mode is unchanged.
+##
+## For RTL locales the full-rect root (and the rename/picker/confirm overlays
+## beneath it) mirrors through `UiDirection.apply_root()` on startup and on
+## `WorldI18n.locale_changed`; columns, rows, panels, and buttons flip while
+## the rename field stays LTR so ids, names, numbers, roles, tax values, and
+## bridge messages remain readable. EN/DE stay LTR and restore exact geometry.
 
 const WorldI18n = preload("res://world_i18n.gd")
 const SettlementScreenNet = preload("res://settlement_screen_net.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const SUITE := "settlement_screen"
 const DEFAULT_SEED := 2026
@@ -395,6 +402,9 @@ func _ready() -> void:
 		locale = "en"
 	_i18n = WorldI18n.new(locale)
 	_build_ui()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	if _shared:
 		_core = _shared_core
 		_refresh_player_names()
@@ -413,6 +423,36 @@ func _ready() -> void:
 		_run_unavailable()
 	else:
 		_start_local_session()
+
+
+## Active layout direction ("ltr"/"rtl") for settlement-screen mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the full-rect settlement screen root for `direction`. The
+## header, body columns, list/detail panes, page/action bars, rows, buttons,
+## and rename/picker/confirm overlays inherit `layout_direction` and mirror as
+## a unit. The rename field stays LTR so settlement ids, names, numbers,
+## player names/roles, tax values, and bridge codes remain readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_value_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
+
+
+func _apply_value_direction() -> void:
+	UiDirection.apply_ltr_value(_rename_edit)
 
 
 func _parse_args() -> void:

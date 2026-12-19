@@ -5,8 +5,12 @@ extends Node3D
 ## Mirrors `building_move.gd`: the tool owns a translucent ground disc and
 ## recomputes a bridge plan (`terraform_preview`) only when the centre cell,
 ## radius, target height, or mode changes. Confirming sends one
-## `terraform_apply`, which charges the treasury and returns the undo token;
-## `undo` restores the exact previous delta checksum through that token.
+## `terraform_apply`, which charges the treasury; the bridge keeps a bounded
+## LIFO history (depth 8) of exact delta inverses plus each charged cost.
+## `undo` reverts the latest successful edit, restores the exact previous delta
+## checksum, and refunds exactly that edit's charge. Failed, cancelled, and
+## no-change confirms push nothing. A stale top entry (terrain changed outside
+## the brush) is refused by the bridge with `stale_undo` without mutation.
 ##
 ## The bridge is the single source of truth for water, slope, height, and
 ## placement refusals; the tool never pre-empts them, so the chip can name the
@@ -19,6 +23,8 @@ const TARGET_STEP_M := 1.0
 const MIN_TARGET_M := 1.0
 const MAX_TARGET_M := 255.0
 const MODES := ["flatten", "level"]
+## Mirrors the bridge history cap; read-only state reports the bridge value.
+const UNDO_CAP := 8
 ## Same valid/invalid palette as the placement ghost and move tool.
 const VALID_COLOR := Color(0.25, 0.85, 0.42, 0.34)
 const INVALID_COLOR := Color(0.95, 0.25, 0.2, 0.40)
@@ -42,7 +48,7 @@ var _fill_m3 := 0.0
 var _cell_count := 0
 var _last_error := ""
 var _last_token := 0
-var _checksum_before_apply := ""
+var _last_refund := 0.0
 var _undo_checksum_ok := false
 var _applied := 0
 var _undos := 0
@@ -79,10 +85,32 @@ func is_armed() -> bool:
 
 
 func has_undo() -> bool:
-	return _last_token > 0
+	return undo_depth() > 0
+
+
+func undo_depth() -> int:
+	return int(_bridge_undo_state().get("depth", 0))
+
+
+func undo_cap() -> int:
+	return int(_bridge_undo_state().get("cap", UNDO_CAP))
+
+
+func next_undo_status() -> String:
+	if _world == null or _world.core == null:
+		return "unavailable"
+	return str(_bridge_undo_state().get("next_status", "unavailable"))
+
+
+func last_refund() -> float:
+	if _world != null and _world.core != null:
+		return float(_bridge_undo_state().get("last_refund", _last_refund))
+	return _last_refund
 
 
 func last_token() -> int:
+	if _world != null and _world.core != null:
+		return int(_bridge_undo_state().get("top_token", _last_token))
 	return _last_token
 
 
@@ -163,11 +191,12 @@ func cancel() -> bool:
 	return true
 
 
-## Drop both the armed brush and the undo token (world load/clear).
+## Drop the armed brush and local undo mirrors (world load/clear). The bridge
+## clears its own stack on load/clear; state accessors read it directly.
 func clear() -> void:
 	cancel()
 	_last_token = 0
-	_checksum_before_apply = ""
+	_last_refund = 0.0
 	_undo_checksum_ok = false
 	_last_error = ""
 
@@ -223,8 +252,9 @@ func toggle_mode() -> void:
 	set_mode("level" if _mode == "flatten" else "flatten")
 
 
-## Apply the current preview. Charges the treasury through the bridge and
-## records the returned token for one `undo`.
+## Apply the current preview. Charges the treasury through the bridge; the
+## bridge pushes the edit onto its bounded undo history and returns the token
+## (`0` for a no-change confirmation, which pushes nothing).
 func confirm() -> Dictionary:
 	if not _armed:
 		_last_error = "not_armed"
@@ -232,7 +262,6 @@ func confirm() -> Dictionary:
 	if not _valid:
 		_last_error = _reason if _reason != "" else "blocked"
 		return {"ok": false, "reason": _last_error}
-	var before_checksum := str(_world.core.terrain_delta_checksum())
 	var result: Dictionary = _world.core.terraform_apply(
 		_seed,
 		_center.x,
@@ -247,42 +276,39 @@ func confirm() -> Dictionary:
 		_cost = 0.0
 		_valid = false
 		_refresh_overlay()
+		_sync_undo_mirror()
 		return result
 	_last_error = ""
 	_applied += 1
 	var token := int(result.get("token", 0))
 	if token > 0:
 		_last_token = token
-		_checksum_before_apply = before_checksum
 		_undo_checksum_ok = false
-	else:
-		_last_token = 0
-		_checksum_before_apply = ""
+	_sync_undo_mirror()
 	_recompute()
 	return result
 
 
-## Restore the pre-apply terrain through the bridge token. `undo_checksum_ok`
-## records whether the returned delta checksum matched the pre-apply one.
+## Undo the latest successful edit. Refreshes the bridge history so repeated
+## calls walk back LIFO until the stack is empty; stale/blocked refusals leave
+## the stack intact and report `last_error`.
 func undo() -> bool:
-	if _last_token <= 0 or _world == null:
+	if _world == null or _world.core == null:
 		return false
+	_sync_undo_mirror()
 	var token := _last_token
+	if token <= 0:
+		return false
 	var result: Dictionary = _world.core.terraform_undo(token)
 	if not bool(result.get("ok", false)):
 		_last_error = _result_reason(result)
-		if _last_error == "unknown_token":
-			_last_token = 0
-			_checksum_before_apply = ""
+		_sync_undo_mirror()
 		return false
-	_undo_checksum_ok = (
-		_checksum_before_apply != ""
-		and str(result.get("delta_checksum", "")) == _checksum_before_apply
-	)
-	_last_token = 0
-	_checksum_before_apply = ""
+	_undo_checksum_ok = bool(result.get("checksum_ok", false))
+	_last_refund = float(result.get("refund", 0.0))
 	_last_error = ""
 	_undos += 1
+	_sync_undo_mirror()
 	if _armed:
 		_recompute()
 	return true
@@ -290,6 +316,9 @@ func undo() -> bool:
 
 ## Read-only state for the HUD chip, a11y line, and headless smoke.
 func state() -> Dictionary:
+	var bridge := _bridge_undo_state()
+	var depth := int(bridge.get("depth", 0))
+	var top_token := int(bridge.get("top_token", _last_token))
 	return {
 		"armed": _armed,
 		"center": [_center.x, _center.y],
@@ -304,12 +333,43 @@ func state() -> Dictionary:
 		"cell_count": _cell_count,
 		"applied": _applied,
 		"undos": _undos,
-		"has_undo": _last_token > 0,
-		"last_token": _last_token,
+		"has_undo": depth > 0,
+		"undo_depth": depth,
+		"undo_cap": int(bridge.get("cap", UNDO_CAP)),
+		"next_undo_status": str(bridge.get("next_status", "unavailable")),
+		"last_refund": float(bridge.get("last_refund", _last_refund)),
+		"last_token": top_token,
 		"undo_checksum_ok": _undo_checksum_ok,
 		"last_error": _last_error,
 		"plan": _plan.duplicate(),
 	}
+
+
+func _bridge_undo_state() -> Dictionary:
+	if _world == null or _world.core == null:
+		return {
+			"depth": 1 if _last_token > 0 else 0,
+			"cap": UNDO_CAP,
+			"top_token": _last_token,
+			"next_status": "ready" if _last_token > 0 else "unavailable",
+			"last_refund": _last_refund,
+		}
+	if _world.core.has_method("terraform_undo_state"):
+		var result = _world.core.terraform_undo_state()
+		if result is Dictionary:
+			return result
+	return {
+		"depth": 1 if _last_token > 0 else 0,
+		"cap": UNDO_CAP,
+		"top_token": _last_token,
+		"next_status": "ready" if _last_token > 0 else "unavailable",
+		"last_refund": _last_refund,
+	}
+
+
+func _sync_undo_mirror() -> void:
+	var bridge := _bridge_undo_state()
+	_last_token = int(bridge.get("top_token", 0))
 
 
 func _recompute() -> void:

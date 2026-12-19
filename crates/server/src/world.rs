@@ -1464,6 +1464,15 @@ impl ServerWorld {
         self.hello
     }
 
+    /// Authenticated account id of a connection's session, if it has one.
+    ///
+    /// Listener-side admin moderation uses this authoritative identity for
+    /// `created_by` attribution; a client-supplied display name is never read.
+    pub fn session_account_id(&mut self, connection_id: u64) -> Option<AccountId> {
+        self.activate_session(connection_id);
+        self.account.clone()
+    }
+
     /// Record the peer address of a connection for IP-ban checks.
     ///
     /// The listener calls this immediately after [`Self::open_connection`].
@@ -6855,6 +6864,7 @@ mod tests {
             reason: "test".to_string(),
             created_at: 1_700_000_000,
             expires_at: None,
+            created_by: None,
         })
         .expect("insert ban");
         world.auth_mut().expect("auth").set_bans(bans);
@@ -6879,6 +6889,7 @@ mod tests {
                 reason: "test".to_string(),
                 created_at_unix: now.saturating_sub(1),
                 expires_at_unix,
+                created_by: None,
             },
             now.saturating_sub(1),
         )

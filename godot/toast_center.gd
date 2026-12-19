@@ -6,7 +6,12 @@ extends RefCounted
 ## overlay's **Notifications** panel can replay what the player just missed.
 ## The history is presentation-only: it is never written to the save file, it
 ## survives opening and closing the panel, and the world clears it when a city
-## is loaded or a new one starts.
+## is loaded or a new one starts. Each entry carries an additive bounded `seq`
+## and a deterministic stable `ack_key` (sequence + category/severity + day +
+## simulated tick + anchor/content signature, never wall clock or localized
+## text alone); the acknowledged key set persists per profile through the
+## injected `notification_ack_store.gd`, so unread state can outlive the
+## session without touching saves or checksums.
 ##
 ## Time is simulated time, passed in by the caller (`world._game_seconds`), so
 ## a headless contract never depends on the wall clock. The world runs one
@@ -32,7 +37,13 @@ extends RefCounted
 ## restored history focuses the same cell and its size cannot grow without
 ## bound. Entries without an anchor stay read-only.
 
+const AckStore = preload("res://notification_ack_store.gd")
+
 const MAX_ENTRIES := 50
+## Bounded additive row sequence and simulated tick domain for stable ack keys.
+const MAX_SEQ := 999999999
+const MAX_TICK := 9999999999
+const MAX_DAY := 9999999
 const SIM_SECONDS_PER_DAY := 60.0
 const MINUTES_PER_DAY := 1440
 const AGE_NOW_SECONDS := 60.0
@@ -53,6 +64,11 @@ const FOCUS_SNAP := 0.001
 
 var _entries: Array[Dictionary] = []
 var _i18n = null
+var _next_seq := 1
+var _ack_store = null
+## In-memory fallback used only by standalone model instances without a
+## configured profile store (the world always injects a persisted store).
+var _local_acks := {}
 
 
 ## The pause overlay and the world share one `WorldI18n`; storing the object
@@ -91,14 +107,21 @@ func record(
 			newest["count"] = int(newest.get("count", 1)) + 1
 			return newest
 	var clock := clock_at(at)
+	var seq := _next_seq
+	_next_seq = 1 if seq >= MAX_SEQ else seq + 1
+	var day := int(clock.get("day", 1))
 	var entry := {
 		"text": message,
 		"severity": safe_severity,
 		"category": safe_category,
 		"at_seconds": at,
-		"day": int(clock.get("day", 1)),
+		"day": day,
 		"time": str(clock.get("time", "00:00")),
 		"count": 1,
+		"seq": seq,
+		"ack_key": build_ack_key(
+			seq, safe_category, safe_severity, day, tick_at(at), safe_focus, message
+		),
 	}
 	if not safe_focus.is_empty():
 		entry["focus"] = safe_focus
@@ -134,13 +157,18 @@ func restore(payload) -> bool:
 	else:
 		return false
 	_entries.clear()
+	var max_seq := 0
+	var restored_index := 0
 	for row in rows:
 		if _entries.size() >= MAX_ENTRIES:
 			break
 		if row is Dictionary:
-			var entry := _sanitize_entry(row)
+			var entry := _sanitize_entry(row, restored_index + 1)
 			if not entry.is_empty():
 				_entries.append(entry)
+				restored_index += 1
+				max_seq = maxi(max_seq, int(entry.get("seq", 1)))
+	_next_seq = 1 if max_seq <= 0 or max_seq >= MAX_SEQ else max_seq + 1
 	return true
 
 
@@ -278,6 +306,144 @@ func is_empty() -> bool:
 
 func clear() -> void:
 	_entries.clear()
+	_next_seq = 1
+
+
+## Inject the persisted per-profile acknowledgement store. `null` falls back to
+## an in-memory set for standalone model tests.
+func configure_ack_store(store) -> void:
+	_ack_store = store
+
+
+## Create and load a fresh acknowledgement store at `path`.
+func configure_ack_path(path: String) -> void:
+	var store = AckStore.new()
+	store.configure(path)
+	_ack_store = store
+
+
+func ack_store():
+	return _ack_store
+
+
+## Stable key for one entry. Stored rows already carry `ack_key`; a manually
+## crafted row derives the same deterministic bounded token from its additive
+## sequence and structural fields instead of guessing from a clock.
+func entry_ack_key(entry: Dictionary) -> String:
+	var stored := AckStore.sanitize_key(entry.get("ack_key", ""))
+	if not stored.is_empty():
+		return stored
+	var raw_seq = entry.get("seq", 1)
+	var seq := 1
+	if (typeof(raw_seq) == TYPE_INT or typeof(raw_seq) == TYPE_FLOAT):
+		seq = clampi(int(raw_seq), 1, MAX_SEQ)
+	var at := float(entry.get("at_seconds", 0.0))
+	if not is_finite(at) or at < 0.0:
+		at = 0.0
+	var day := clampi(int(entry.get("day", clock_at(at).get("day", 1))), 0, MAX_DAY)
+	return build_ack_key(
+		seq,
+		str(entry.get("category", DEFAULT_CATEGORY)),
+		str(entry.get("severity", "info")),
+		day,
+		tick_at(at),
+		entry.get("focus", {}),
+		str(entry.get("text", ""))
+	)
+
+
+## Whether the profile has acknowledged this entry.
+func is_acknowledged(entry: Dictionary) -> bool:
+	var key := entry_ack_key(entry)
+	if key.is_empty():
+		return false
+	if _ack_store != null:
+		return _ack_store.has_key(key)
+	return _local_acks.has(key)
+
+
+## Count current history entries whose stable key is not acknowledged. The
+## badge stays 0 after Clear all/New City and rises again for re-armed keys.
+func unread_count() -> int:
+	var unread := 0
+	for entry in _entries:
+		if not is_acknowledged(entry):
+			unread += 1
+	return unread
+
+
+## Mark every current entry acknowledged and persist the bounded key set.
+## Returns how many newly acknowledged keys were added (0 leaves the file
+## untouched).
+func mark_all_read() -> int:
+	var new_keys: Array = []
+	for entry in _entries:
+		var key := entry_ack_key(entry)
+		if key.is_empty():
+			continue
+		if _ack_store != null:
+			if not _ack_store.has_key(key):
+				new_keys.append(key)
+		elif not _local_acks.has(key):
+			new_keys.append(key)
+	if new_keys.is_empty():
+		return 0
+	if _ack_store != null:
+		if _ack_store.add_keys(new_keys):
+			_ack_store.save()
+	else:
+		for key in new_keys:
+			_local_acks[key] = true
+	return new_keys.size()
+
+
+## Forget every acknowledged key (in memory and the profile file), re-arming
+## unread state for fresh campaigns / Clear all.
+func clear_acknowledgements(remove_file := true) -> void:
+	_local_acks.clear()
+	if _ack_store != null:
+		_ack_store.clear(remove_file)
+
+
+## Deterministic stable acknowledgement key: readable bounded sequence/category/
+## severity/day/tick plus a SHA-256 prefix of the structural signature
+## (category, severity, day, tick, normalized anchor, bounded message).
+static func build_ack_key(
+	seq: int,
+	category: String,
+	severity: String,
+	day: int,
+	tick: int,
+	focus,
+	text: String
+) -> String:
+	var safe_seq := clampi(seq, 1, MAX_SEQ)
+	var safe_category := sanitize_category(category)
+	var safe_severity := severity if SEVERITIES.has(severity) else "info"
+	var safe_day := clampi(day, 0, MAX_DAY)
+	var safe_tick := clampi(tick, 0, MAX_TICK)
+	var safe_focus := sanitize_focus(focus)
+	var focus_text := "none"
+	if not safe_focus.is_empty():
+		focus_text = "%.3f,%.3f,%.3f,%.3f" % [
+			float(safe_focus["x"]),
+			float(safe_focus["y"]),
+			float(safe_focus["z"]),
+			float(safe_focus["radius"]),
+		]
+	var signature := "%s|%s|%d|%d|%s|%s" % [
+		safe_category, safe_severity, safe_day, safe_tick, focus_text, text
+	]
+	var digest := signature.sha256_text().substr(0, 12)
+	return "s%d:%s:%s:d%d:t%d:%s" % [
+		safe_seq, safe_category, safe_severity, safe_day, safe_tick, digest
+	]
+
+
+## Simulated tenth-second tick used by the stable ack key.
+static func tick_at(seconds: float) -> int:
+	var safe := maxf(0.0, seconds) if is_finite(seconds) else 0.0
+	return clampi(int(floor(safe * 10.0)), 0, MAX_TICK)
 
 
 ## Simulated clock for a toast that fired at `seconds`: day 1 starts at 0.
@@ -369,8 +535,10 @@ static func _bounded_text(text: String) -> String:
 	return message
 
 
-## One restored row: only known fields survive and the stamp is re-derived.
-static func _sanitize_entry(row: Dictionary) -> Dictionary:
+## One restored row: only known fields survive and the stamp and stable ack
+## identity are re-derived from the stored fields so a hand-edited row stays
+## bounded. `fallback_seq` keeps legacy payload rows deterministic.
+static func _sanitize_entry(row: Dictionary, fallback_seq: int = 1) -> Dictionary:
 	var message := _bounded_text(str(row.get("text", "")))
 	if message.is_empty():
 		return {}
@@ -382,17 +550,28 @@ static func _sanitize_entry(row: Dictionary) -> Dictionary:
 	if not is_finite(at) or at < 0.0:
 		at = 0.0
 	var clock := clock_at(at)
+	var day := int(clock.get("day", 1))
+	var raw_seq = row.get("seq", 0)
+	var seq := clampi(fallback_seq, 1, MAX_SEQ)
+	if (typeof(raw_seq) == TYPE_INT or typeof(raw_seq) == TYPE_FLOAT) \
+			and is_finite(float(raw_seq)):
+		var stored_seq := int(raw_seq)
+		if stored_seq >= 1 and stored_seq <= MAX_SEQ:
+			seq = stored_seq
+	var tick := tick_at(at)
+	var focus := sanitize_focus(row.get("focus", {}))
 	var count := int(row.get("count", 1))
 	var entry := {
 		"text": message,
 		"severity": severity,
 		"category": category,
 		"at_seconds": at,
-		"day": int(clock.get("day", 1)),
+		"day": day,
 		"time": str(clock.get("time", "00:00")),
 		"count": maxi(1, count),
+		"seq": seq,
+		"ack_key": build_ack_key(seq, category, severity, day, tick, focus, message),
 	}
-	var focus := sanitize_focus(row.get("focus", {}))
 	if not focus.is_empty():
 		entry["focus"] = focus
 	return entry

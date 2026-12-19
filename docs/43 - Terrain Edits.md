@@ -2,7 +2,7 @@
 title: Terrain Edits
 project: Townsmith
 status: active
-updated: 2026-11-30
+updated: 2026-12-19
 tags:
   - townsmith
   - phase-2
@@ -22,7 +22,7 @@ The world is still `seed + procedural base + sparse deltas`.
 
 - A delta is one cell: `(chunk_x, chunk_z, local_x, local_z, height_m)`.
 - `local_x`/`local_z` are `u8` inside a 256 × 256 m chunk; `height_m` is `0..=255`.
-- Repeating a cell replaces its value; there is no edit history.
+- Repeating a cell replaces its value; the delta store keeps no per-cell history. The costed Terraform brush keeps a bounded undo stack over the store (§11).
 - Decoding rejects a repeated chunk coordinate (`DuplicateDeltaChunk`) and a repeated `(local_x, local_z)` cell within a chunk (`DuplicateDeltaEdit`). The encoder never produces either, so valid blobs re-encode byte-identically.
 - Edits for a chunk keep their first-recorded order for encoding and maintain a `(local_x, local_z)` `BTreeMap` index, so replacing or sampling a cell is O(log n) instead of a linear scan.
 - Deltas apply to generated chunks before meshing, so all LODs and skirts see the same surface.
@@ -137,7 +137,7 @@ TERRAIN_CHUNK_CELLS status=ok near=2 far=1 cells=256 checksum=<8hex>
 
 - Height only; no biome, material, water, or resource edits.
 - One 1 m cell per edit; brushes and smoothing are later.
-- No undo/redo for terrain yet.
+- No general per-cell terrain undo/redo yet; the costed Terraform brush keeps a bounded LIFO stack (§11).
 - `terrain_clear_deltas()` is a store operation; the shell must call `invalidate_all()` afterward.
 - No delta compaction; each chunk keeps a local `(x, z)` cell index, and the blob is O(edits) and saved as hex.
 - Deltas are local to the client save; server-authoritative replication is a later phase.
@@ -164,4 +164,48 @@ TERRAIN_CHUNK_CELLS status=ok near=2 far=1 cells=256 checksum=<8hex>
 
 1. 2C: Mayor camera, selection, and mode switching at a door ([[44 - Mayor Mode]]).
 2. 2D: construction sites and material delivery.
-3. Later: terrain brushes, undo, delta compaction, server replication, and cut/fill foundations.
+3. Later: general terrain brushes and per-cell undo, delta compaction, server replication, and cut/fill foundations.
+
+## 11. Terraform undo stack
+
+The costed Terraform flatten/level brush (`Shift+T`) keeps a deterministic
+bounded LIFO history in the bridge: `TERRAFORM_UNDO_DEPTH = 8`. Each successful
+confirmed edit that changed at least one cell pushes one entry holding its
+unique token, owning seed, exact cell inverse (`TerraformUndo`), charged cost,
+and the delta checksums before and after the edit. Pushing past depth 8 evicts
+the oldest entry; its token then reports `unknown_token`. No save schema or
+checksum changes are involved: the stack is bridge-only process state, never
+serialized.
+
+- `terraform_apply` charges the treasury, writes deltas, and pushes only on a
+  successful changed plan. A no-change apply returns `token = 0`, pushes
+  nothing, and leaves earlier history intact; refused, invalid, or cancelled
+  applications never push.
+- `terraform_undo(token)` accepts only the top token. It verifies the current
+  delta checksum equals the top entry's post-edit checksum; if terrain changed
+  outside the brush it refuses with `stale_undo` and leaves the stack, deltas,
+  and treasury untouched. Restoring water, an over-limit height, or a cell
+  under a completed placement added after the edit refuses with `water`,
+  `height_limit`, or `placement_blocked` without mutation. On success it
+  restores the exact previous delta records/checksum, refunds exactly that
+  edit's charged cost through `Economy::refund_construction`, pops the entry,
+  and returns `{ ok, restored, edits, delta_checksum, checksum_ok, refund,
+  balance_before, balance_after, depth, next_token }`. Undoing repeatedly walks
+  the stack LIFO until empty. Refusals keep the entry in place.
+- The stack resets on world load, `world_clear_placements`,
+  `terrain_clear_deltas`, `economy_clear`, and a New City/restarted scene.
+  `terraform_undo_state()` is read-only and returns `depth`, `cap`, `top_token`,
+  `last_refund`, `stale`, and `next_status` (`ready`, `stale`, or `unavailable`).
+- `TerraformTool` exposes `undo_depth()`, `undo_cap()`, `next_undo_status()`,
+  and `last_refund()`, and mirrors depth/status in `state()`. The HUD chip and
+  screen-reader line show the remaining depth or `no undo`/stale state; the
+  apply/undo modals name the undo depth and refund. EN/DE keys are
+  `base.ui.terraform.undo_ready`, `undo_none`, `undo_stale`, and
+  `reason.stale_undo`. `Ctrl+Z` walks the stack and is consumed when empty
+  (it never falls through to plain `Z` lowering terrain); photo mode and pause
+  gating are unchanged.
+- Headless coverage (`scripts/smoke_terraform.sh`, `smoke_terraform.tscn`,
+  and `world_placement.tscn -- --terraform-undo-smoke`) prints
+  `TERRAFORM_UNDO_STACK status=ok checks=<n> stack=1 undo=1 refund=1 cap=1 reset=1 stale=1 pad=1 i18n=1`
+  and `TERRAFORM_WORLD_UNDO status=ok checks=<n> keyboard=1 pad=1 ui=1 a11y=1 photo=1 reset=1 i18n=1`
+  alongside the existing `TERRAFORM` marker.

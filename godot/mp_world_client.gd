@@ -18,6 +18,10 @@ extends Node3D
 ##     interest_view with zero roads/buildings, proving the render clears
 ##   optional --place-hash: place_blueprint {blueprint_hash, x, z, rotation} ->
 ##     place_blueprint_result; render the authoritative placement box
+##   optional --move-id/--move-x/--move-z [--move-rotation]: after the placement
+##     (or the zero-view probe when no --place-hash is set), move_building ->
+##     move_building_result or reject; refresh set_interest and re-render the
+##     authoritative placement box, or record the refusal code
 ##   disconnect -> goodbye
 ##
 ## The scene draws a ground plane, a world-aligned grid with world axes, the
@@ -49,6 +53,17 @@ extends Node3D
 ## client ground (bottom at y=0); the server ground placeholder is 40 m, so the
 ## Y value is a render hint, never a server height. Without the flag the flow,
 ## markers, and frame counts are unchanged.
+##
+## Building move is opt-in: only `--move-id <id> --move-x <x> --move-z <z>
+## [--move-rotation <deg>]` sends the additive `move_building` command. It runs
+## after the authoritative `place_blueprint` result when `--place-hash` is also
+## set (or after the zero-view probe against an already populated server), then
+## refreshes `set_interest` and re-renders the placement box from the server's
+## result. The move is never predicted or applied locally: an accepted result
+## prints `MP_WORLD_MOVE status=ok ...` and a server rejection prints
+## `MP_WORLD_MOVE status=refused ... code=<CODE>` before the normal clean
+## disconnect. Without the move flags the flow, markers, frame counts, and
+## checksums are unchanged.
 ##
 ## Placement UI is a second opt-in path: `--place-ui --library <abs dir>
 ## [--place-ui-script "..."]`. It loads the local catalog through
@@ -158,6 +173,9 @@ extends Node3D
 ## across two runs. `scripts/smoke_mp_placement.sh` seeds a client fixture
 ## library, runs the same scene with `--place-hash`, and asserts the
 ## `MP_PLACEMENT` result plus 11/13 frame counts across two runs.
+## `scripts/smoke_mp_move.sh` runs the same fixture with `--move-id` for an
+## accepted move (13 commands/16 responses) and an unknown-id refusal
+## (12 commands/14 responses), and requires identical markers across runs.
 ## `scripts/smoke_mp_placement_ui.sh` seeds separate client and server fixture
 ## libraries, runs `--place-ui` with a scripted place/overlap/cancel sequence,
 ## and asserts identical `MP_PLACE_UI*` markers across two fresh runs. Its
@@ -194,6 +212,9 @@ enum Phase {
 	UI_LOCKS_WAIT,
 	UI_ACTIVE,
 	PLACE_SENT,
+	MOVE_SENT,
+	MOVE_SNAPSHOT_SENT,
+	MOVE_VIEW_WAIT,
 	CHAT_ACTIVE,
 	CHAT_LISTEN,
 	CHAT_RECONNECT_WAIT_SENT,
@@ -517,6 +538,14 @@ var _placement_bounds := Vector3.ZERO
 var _placement_transform := Transform3D.IDENTITY
 var _placement_size := Vector3.ZERO
 var _placement_marker := ""
+# Opt-in authoritative move (`--move-id` family). Inert without the flags.
+var _move_enabled := false
+var _move_id := 0
+var _move_x := 0.0
+var _move_z := 0.0
+var _move_rotation := 0
+var _move_marker := ""
+var _move_result_rotation := 0
 
 # Opt-in placement UI (`--place-ui`). Everything below is inert without the
 # flag, so the legacy markers, frame counts, and checksums stay unchanged.
@@ -666,6 +695,16 @@ func _ready() -> void:
 	_place_x = _float_arg(args, "--place-x", DEFAULT_PLACE_X)
 	_place_z = _float_arg(args, "--place-z", DEFAULT_PLACE_Z)
 	_place_rotation = _int_arg(args, "--place-rotation", DEFAULT_PLACE_ROTATION)
+	var move_id_text := _arg(args, "--move-id", "")
+	var move_x_text := _arg(args, "--move-x", "")
+	var move_z_text := _arg(args, "--move-z", "")
+	var move_rotation_text := _arg(args, "--move-rotation", "")
+	var move_flag_given := (
+		args.has("--move-id")
+		or args.has("--move-x")
+		or args.has("--move-z")
+		or args.has("--move-rotation")
+	)
 
 	_place_ui = args.has("--place-ui")
 	_library_root = _arg(args, "--library", "")
@@ -739,8 +778,38 @@ func _ready() -> void:
 	):
 		_fail("invalid_placement")
 		return
+	if move_flag_given:
+		if (
+			not move_id_text.is_valid_int()
+			or move_id_text.to_int() < 1
+			or not move_x_text.is_valid_float()
+			or not move_z_text.is_valid_float()
+		):
+			_fail("invalid_move")
+			return
+		var rotation_text := move_rotation_text if not move_rotation_text.is_empty() else "0"
+		if not rotation_text.is_valid_int():
+			_fail("invalid_move")
+			return
+		_move_id = move_id_text.to_int()
+		_move_x = move_x_text.to_float()
+		_move_z = move_z_text.to_float()
+		_move_rotation = rotation_text.to_int()
+		if (
+			not is_finite(_move_x)
+			or not is_finite(_move_z)
+			or absf(_move_x) > 1000000.0
+			or absf(_move_z) > 1000000.0
+			or _move_rotation % 90 != 0
+		):
+			_fail("invalid_move")
+			return
+		_move_enabled = true
 	if not _is_valid_view(_center, _radius_m):
 		_fail("invalid_interest")
+		return
+	if _move_enabled and (_place_ui or _settlement_ui or _chat_enabled):
+		_fail("invalid_move")
 		return
 	if _place_ui and not _prepare_place_ui():
 		return
@@ -1465,6 +1534,8 @@ func _handle_message(message: Dictionary) -> void:
 			_on_interest_view(message)
 		"place_blueprint_result":
 			_on_place_blueprint_result(message)
+		"move_building_result":
+			_on_move_building_result(message)
 		"blueprint_lock_list":
 			_on_blueprint_lock_list(message)
 		"blueprint_lock_result":
@@ -1667,6 +1738,20 @@ func _on_snapshot(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 
+	if _phase == Phase.MOVE_SNAPSHOT_SENT:
+		if not _check_view_snapshot(message, tick, checksum, _center, _radius_m):
+			return
+		_visible_roads = int(message.get("visible_roads", -1))
+		if _visible_roads != ROAD_PLAN.size():
+			_fail("move_visible_roads_%d" % _visible_roads)
+			return
+		_store_snapshot(tick, population, balance, checksum, paused)
+		_set_status("Move refresh snapshot received; awaiting the detail view.")
+		_refresh_hud()
+		_phase = Phase.MOVE_VIEW_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+
 	_fail("snapshot_in_%s" % _phase_name())
 
 ## Shared checks for a set_interest snapshot: the viewport is view-only, so the
@@ -1704,6 +1789,7 @@ func _on_interest_view(message: Dictionary) -> void:
 		_phase != Phase.INTEREST_VIEW_WAIT
 		and _phase != Phase.ZERO_VIEW_WAIT
 		and _phase != Phase.UI_VIEW_WAIT
+		and _phase != Phase.MOVE_VIEW_WAIT
 	):
 		_fail("interest_view_in_%s" % _phase_name())
 		return
@@ -1764,6 +1850,22 @@ func _on_interest_view(message: Dictionary) -> void:
 		_set_status("Placement refresh rendered; placement mode active.")
 		_phase = Phase.UI_ACTIVE
 		_ui_next_action()
+		return
+
+	if _phase == Phase.MOVE_VIEW_WAIT:
+		if not _assert_move_view():
+			return
+		if not _render_placement():
+			return
+		if not _assert_moved_placement():
+			return
+		_move_marker = _move_marker_text()
+		print(_move_marker)
+		_set_status("Authoritative move rendered; disconnecting.")
+		if not _send({"type": "disconnect"}):
+			return
+		_phase = Phase.DISCONNECT_SENT
+		_arm_deadline(_timeout_ms)
 		return
 
 	if _phase == Phase.INTEREST_VIEW_WAIT:
@@ -1831,6 +1933,9 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		_phase = Phase.PLACE_SENT
 		_arm_deadline(_timeout_ms)
+		return
+	if _move_enabled:
+		_send_move()
 		return
 	_set_status("Zero viewport rendered; disconnecting.")
 	if not _send({"type": "disconnect"}):
@@ -1903,10 +2008,128 @@ func _on_place_blueprint_result(message: Dictionary) -> void:
 		return
 	_placement_marker = _placement_marker_text()
 	print(_placement_marker)
+	if _move_enabled:
+		_send_move()
+		return
 	_set_status("Authoritative placement rendered; disconnecting.")
 	if not _send({"type": "disconnect"}):
 		return
 	_phase = Phase.DISCONNECT_SENT
+	_arm_deadline(_timeout_ms)
+
+## Send the opt-in additive `move_building` command for `--move-id`.
+func _send_move() -> void:
+	_move_marker = ""
+	_set_status("Sending authoritative move for placement %d." % _move_id)
+	if not _send({
+		"type": "move_building",
+		"placement_id": _move_id,
+		"x": _move_x,
+		"z": _move_z,
+		"rotation": _move_rotation,
+	}):
+		return
+	_phase = Phase.MOVE_SENT
+	_arm_deadline(_timeout_ms)
+
+## Accept the authoritative move result, record the server placement, and
+## refresh the interest view before printing the deterministic move marker.
+## The client never predicts the move or mutates local state before this.
+func _on_move_building_result(message: Dictionary) -> void:
+	if _phase != Phase.MOVE_SENT:
+		_fail("move_result_in_%s" % _phase_name())
+		return
+	var tick := int(message.get("tick", -1))
+	if tick != _last_tick and tick != _last_tick + 1:
+		_fail("move_tick_%d_after_%d" % [tick, _last_tick])
+		return
+	var placement_id := int(message.get("placement_id", 0))
+	if placement_id != _move_id:
+		_fail("move_id_%d" % placement_id)
+		return
+	var blueprint_hash := str(message.get("blueprint_hash", ""))
+	if _canonical_place_hash(blueprint_hash) != blueprint_hash:
+		_fail("move_hash")
+		return
+	if _has_placement and _placement_id == placement_id and blueprint_hash != _placement_hash:
+		_fail("move_hash_mismatch")
+		return
+	var placement_checksum := str(message.get("placement_checksum", ""))
+	var world_checksum := str(message.get("world_checksum", ""))
+	if not _is_hex16(placement_checksum) or not _is_hex16(world_checksum):
+		_fail("move_checksums")
+		return
+	var charge_raw: Variant = message.get("charge", null)
+	if typeof(charge_raw) != TYPE_INT and typeof(charge_raw) != TYPE_FLOAT:
+		_fail("move_charge")
+		return
+	var charge := float(charge_raw)
+	if not is_finite(charge) or absf(charge) > 0.0001:
+		_fail("move_charge")
+		return
+	var view_raw: Variant = message.get("placement", null)
+	if typeof(view_raw) != TYPE_DICTIONARY:
+		_fail("move_view")
+		return
+	var view: Dictionary = view_raw
+	if int(view.get("id", 0)) != placement_id:
+		_fail("move_view_id")
+		return
+	if str(view.get("blueprint_hash", "")) != blueprint_hash:
+		_fail("move_view_hash")
+		return
+	var center := _finite_array(view.get("center", null), 3)
+	var footprint := _finite_array(view.get("footprint_m", null), 2)
+	var bounds := _finite_array(view.get("bounds_m", null), 3)
+	if center.is_empty() or footprint.is_empty() or bounds.is_empty():
+		_fail("move_view_geometry")
+		return
+	if float(footprint[0]) <= 0.0 or float(footprint[1]) <= 0.0 or float(bounds[1]) <= 0.0:
+		_fail("move_view_geometry_size")
+		return
+	var rotation_raw: Variant = view.get("rotation_deg", null)
+	if typeof(rotation_raw) != TYPE_INT and typeof(rotation_raw) != TYPE_FLOAT:
+		_fail("move_view_rotation")
+		return
+	var rotation_value := float(rotation_raw)
+	if not is_finite(rotation_value) or rotation_value != floorf(rotation_value):
+		_fail("move_view_rotation")
+		return
+	var rotation_deg := int(rotation_value)
+	if rotation_deg < 0 or rotation_deg > 270 or rotation_deg % 90 != 0:
+		_fail("move_view_rotation")
+		return
+	var moved_center := Vector2(float(center[0]), float(center[2]))
+	if not moved_center.is_equal_approx(Vector2(_move_x, _move_z)):
+		_fail("move_view_center")
+		return
+	var expected_rotation := ((_move_rotation % 360) + 360) % 360
+	if rotation_deg != expected_rotation:
+		_fail("move_view_rotation_echo")
+		return
+
+	_placement_id = placement_id
+	_placement_hash = blueprint_hash
+	_placement_checksum = placement_checksum
+	_placement_world_checksum = world_checksum
+	_placement_center = moved_center
+	_placement_footprint = Vector2(float(footprint[0]), float(footprint[1]))
+	_placement_bounds = Vector3(float(bounds[0]), float(bounds[1]), float(bounds[2]))
+	_has_placement = true
+	_move_result_rotation = rotation_deg
+	# The result carries the new tick/checksums but no population/balance
+	# snapshot; keep the last authoritative values for the HUD.
+	_store_snapshot(tick, _last_population, _last_balance, world_checksum)
+	_refresh_hud()
+	_set_status("Move accepted; refreshing the authoritative interest view.")
+	if not _send({
+		"type": "set_interest",
+		"center_x": _center.x,
+		"center_z": _center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.MOVE_SNAPSHOT_SENT
 	_arm_deadline(_timeout_ms)
 
 func _on_reject(message: Dictionary) -> void:
@@ -1935,6 +2158,16 @@ func _on_reject(message: Dictionary) -> void:
 		or _phase == Phase.UI_UNLOCK_WAIT
 	):
 		_on_ui_reject(message)
+		return
+	if _phase == Phase.MOVE_SENT:
+		var code := str(message.get("code", "missing"))
+		_move_marker = _move_refused_marker_text(code)
+		print(_move_marker)
+		_set_status("Authoritative move refused: %s." % code)
+		if not _send({"type": "disconnect"}):
+			return
+		_phase = Phase.DISCONNECT_SENT
+		_arm_deadline(_timeout_ms)
 		return
 	_fail("reject_%s_code=%s" % [_phase_name(), str(message.get("code", "missing"))])
 
@@ -5260,6 +5493,82 @@ func _assert_zero_view() -> bool:
 ## Smoke assertions for the authoritative placement. Every check reads the
 ## CPU-side mirror; the `MeshInstance3D` node is verified by identity and mirror,
 ## never by a GPU readback.
+func _assert_moved_placement() -> bool:
+	if not _has_placement:
+		_fail("assert_move_placement_missing")
+		return false
+	if _placement_id != _move_id:
+		_fail("assert_move_id")
+		return false
+	if not _placement_center.is_equal_approx(Vector2(_move_x, _move_z)):
+		_fail("assert_move_center")
+		return false
+	if not _is_hex16(_placement_checksum) or not _is_hex16(_placement_world_checksum):
+		_fail("assert_move_checksums")
+		return false
+	if not (_placement_footprint.x > 0.0 and _placement_footprint.y > 0.0):
+		_fail("assert_move_footprint")
+		return false
+	if not (_placement_bounds.x > 0.0 and _placement_bounds.y > 0.0 and _placement_bounds.z > 0.0):
+		_fail("assert_move_bounds")
+		return false
+	var expected_size := Vector3(
+		_placement_footprint.x, _placement_bounds.y, _placement_footprint.y
+	)
+	if not _placement_size.is_equal_approx(expected_size):
+		_fail("assert_move_size")
+		return false
+	var expected_origin := Vector3(
+		_placement_center.x, expected_size.y * 0.5, _placement_center.y
+	)
+	if not _placement_transform.origin.is_equal_approx(expected_origin):
+		_fail("assert_move_origin")
+		return false
+	if not _placement_transform.basis.get_scale().is_equal_approx(expected_size):
+		_fail("assert_move_scale")
+		return false
+	var node := _container.get_node_or_null("WorldClientPlacement") as MeshInstance3D
+	if node == null:
+		_fail("assert_move_node")
+		return false
+	if not node.transform.is_equal_approx(_placement_transform):
+		_fail("assert_move_node_transform")
+		return false
+	if not _assert_placement_hud():
+		return false
+	return true
+
+## Verify the post-move interest view came from the server with the moved
+## placement record at the result centre and the unchanged road plan.
+func _assert_move_view() -> bool:
+	if not _view_center.is_equal_approx(_center):
+		_fail("assert_move_view_center")
+		return false
+	if absf(_view_radius_m - _radius_m) > 0.001:
+		_fail("assert_move_view_radius")
+		return false
+	if _roads.size() != ROAD_PLAN.size():
+		_fail("assert_move_view_roads_%d" % _roads.size())
+		return false
+	if _building_count() != _buildings.size():
+		_fail("assert_move_view_render_%d" % _building_count())
+		return false
+	var found := false
+	for building in _buildings:
+		if int(building.get("id", -1)) != _placement_id:
+			continue
+		var center: Vector2 = building.get("center", Vector2.ZERO)
+		if not center.is_equal_approx(_placement_center):
+			_fail("assert_move_view_building_center")
+			return false
+		found = true
+	if not found and _placement_center.distance_to(_view_center) <= _view_radius_m + 0.0001:
+		_fail("assert_move_view_building_missing")
+		return false
+	if not _assert_hud_fields():
+		return false
+	return true
+
 func _assert_placement() -> bool:
 	if not _has_placement:
 		_fail("assert_placement_missing")
@@ -5423,6 +5732,36 @@ func _placement_marker_text() -> String:
 		_placement_center.y,
 		_placement_footprint.x,
 		_placement_footprint.y,
+		_last_tick,
+	]
+
+func _move_marker_text() -> String:
+	return (
+		"MP_WORLD_MOVE status=ok id=%d x=%.1f z=%.1f rotation=%d"
+		+ " moved=1 readonly=0 prediction=0 charge=0 code=none"
+		+ " placement_checksum=%s world_checksum=%s tick=%d buildings=%d rendered=%d"
+	) % [
+		_placement_id,
+		_placement_center.x,
+		_placement_center.y,
+		_move_result_rotation,
+		_placement_checksum,
+		_placement_world_checksum,
+		_last_tick,
+		_buildings.size(),
+		_building_count(),
+	]
+
+func _move_refused_marker_text(code: String) -> String:
+	return (
+		"MP_WORLD_MOVE status=refused id=%d x=%.1f z=%.1f rotation=%d"
+		+ " moved=0 readonly=1 prediction=0 code=%s tick=%d"
+	) % [
+		_move_id,
+		_move_x,
+		_move_z,
+		_move_rotation,
+		code,
 		_last_tick,
 	]
 
@@ -5679,6 +6018,12 @@ func _phase_name() -> String:
 			return "ui_active"
 		Phase.PLACE_SENT:
 			return "place_sent"
+		Phase.MOVE_SENT:
+			return "move_sent"
+		Phase.MOVE_SNAPSHOT_SENT:
+			return "move_snapshot_sent"
+		Phase.MOVE_VIEW_WAIT:
+			return "move_view_wait"
 		Phase.CHAT_ACTIVE:
 			return "chat_active"
 		Phase.CHAT_LISTEN:

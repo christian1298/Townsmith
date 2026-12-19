@@ -11,6 +11,8 @@
 # Success:
 #   CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1
 #   CONSTRUCTION_ETA status=ok checks=<n> active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1
+#   CONSTRUCTION_FILTER status=ok checks=<n> all=1 active=1 stalled=1 empty=1 count=1 focus=1 pad=1 i18n=1 readonly=1
+#   CONSTRUCTION_FILTER_SMOKE OK
 #   CONSTRUCTION_QUEUE_SMOKE OK
 set -euo pipefail
 
@@ -34,6 +36,7 @@ trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^CONSTRUCTION_QUEUE status=ok checks=[0-9]+ rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1$'
 ETA_CONTRACT='^CONSTRUCTION_ETA status=ok checks=[0-9]+ active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1$'
+FILTER_CONTRACT='^CONSTRUCTION_FILTER status=ok checks=[0-9]+ all=1 active=1 stalled=1 empty=1 count=1 focus=1 pad=1 i18n=1 readonly=1$'
 
 run_queue() {
 	local log="$1"
@@ -60,6 +63,10 @@ run_queue() {
 		echo "Construction queue smoke failed: missing CONSTRUCTION_QUEUE_SMOKE OK" >&2
 		exit 1
 	fi
+	if ! grep -Fxq 'CONSTRUCTION_FILTER_SMOKE OK' <<<"$output"; then
+		echo "Construction queue smoke failed: missing CONSTRUCTION_FILTER_SMOKE OK" >&2
+		exit 1
+	fi
 	local marker
 	marker="$(grep '^CONSTRUCTION_QUEUE status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
@@ -80,14 +87,25 @@ run_queue() {
 		echo "Construction queue smoke ETA contract mismatch: $eta_marker" >&2
 		exit 1
 	fi
-	printf '%s\n%s\n' "$marker" "$eta_marker" >"$log"
+	local filter_marker
+	filter_marker="$(grep '^CONSTRUCTION_FILTER status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$filter_marker" ]]; then
+		echo "Construction queue smoke failed: no CONSTRUCTION_FILTER status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$filter_marker" =~ $FILTER_CONTRACT ]]; then
+		echo "Construction queue smoke filter contract mismatch: $filter_marker" >&2
+		exit 1
+	fi
+	printf '%s\n%s\n%s\n' "$marker" "$eta_marker" "$filter_marker" >"$log"
 }
 
 run_queue "$SMOKE_DIR/first.marker"
 run_queue "$SMOKE_DIR/second.marker"
 
-FIRST_MARKER="$(head -n 1 "$SMOKE_DIR/first.marker")"
-FIRST_ETA="$(tail -n 1 "$SMOKE_DIR/first.marker")"
+FIRST_MARKER="$(sed -n '1p' "$SMOKE_DIR/first.marker")"
+FIRST_ETA="$(sed -n '2p' "$SMOKE_DIR/first.marker")"
+FIRST_FILTER="$(sed -n '3p' "$SMOKE_DIR/first.marker")"
 if [[ "$(cat "$SMOKE_DIR/first.marker")" != "$(cat "$SMOKE_DIR/second.marker")" ]]; then
 	echo "Construction queue smoke failed: markers differ between runs" >&2
 	echo "  first:" >&2
@@ -107,3 +125,4 @@ fi
 
 echo "CONSTRUCTION_QUEUE_SMOKE OK ${FIRST_MARKER#CONSTRUCTION_QUEUE }"
 echo "CONSTRUCTION_ETA ${FIRST_ETA#CONSTRUCTION_ETA }"
+echo "CONSTRUCTION_FILTER ${FIRST_FILTER#CONSTRUCTION_FILTER }"

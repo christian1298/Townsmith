@@ -96,15 +96,22 @@
 //! [`BanList::page`] returns one bounded page in a stable order: identity bans
 //! first (ascending account id), then IP bans (ascending normalized address
 //! text), capped at a caller-supplied limit. [`BAN_LIST_PAGE_SIZE`] is the
-//! served default. Only the stored fields are exposed; the file format has no
-//! `created_by` and nothing else to leak.
+//! served default. Only the stored fields are exposed, including the optional
+//! operator `created_by` actor id (never a secret); nothing else is leaked.
 //!
-//! # Not implemented here
+//! # Created-by attribution
 //!
-//! `created_by` and network/CIDR entries. This module is the file half only;
-//! it has no sockets and no protocol shapes.
-//! `created_by` and the served IP-ban command. This module is the file half
-//! only; it has no sockets and no protocol shapes.
+//! `created_by` is optional metadata on both identity and IP ban records. A
+//! served Admin command records the session's authenticated account id (or the
+//! stable [`ADMIN_CREATED_BY`] role marker if a harness has no account), and
+//! the offline CLI records [`CLI_CREATED_BY`]. The field is trimmed, bounded
+//! to [`MAX_CREATED_BY_CHARS`] printable ASCII characters, and rejected when
+//! empty or invalid, matching `reason` validation. Files written before the
+//! field existed still load unchanged and re-save without it; new records
+//! always carry an explicit actor.
+//!
+//! This module is the file half only; it has no sockets and no protocol
+//! shapes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -123,6 +130,16 @@ pub const BAN_FILE_FORMAT_VERSION: u16 = 1;
 
 /// Maximum accepted reason length in Unicode scalar values.
 pub const MAX_REASON_CHARS: usize = 200;
+
+/// Maximum accepted `created_by` actor identifier length in ASCII characters.
+pub const MAX_CREATED_BY_CHARS: usize = 128;
+
+/// Explicit actor marker recorded for bans issued through the offline CLI.
+pub const CLI_CREATED_BY: &str = "cli";
+
+/// Stable actor marker for a served Admin command when the session has no
+/// authenticated account id (for example a harness that seeds only a role).
+pub const ADMIN_CREATED_BY: &str = "admin";
 
 /// Default bound on one served `list_bans` page, across both ban kinds.
 ///
@@ -275,6 +292,12 @@ pub struct BanEntry {
     /// bans existed re-saves byte-identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Optional acting admin/account/session identity, or [`CLI_CREATED_BY`].
+    ///
+    /// Additive: absent in legacy files and omitted on serialization when
+    /// `None`, so an untouched pre-attribution file keeps its exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// One IP ban record as stored on disk, keyed by normalized address text.
@@ -287,6 +310,12 @@ pub struct IpBanRecord {
     /// Optional expiry, seconds since the Unix epoch. `None` is permanent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_unix: Option<u64>,
+    /// Optional acting admin/account/session identity, or [`CLI_CREATED_BY`].
+    ///
+    /// Additive: absent in legacy files and omitted on serialization when
+    /// `None`, so an untouched pre-attribution file keeps its exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// The ban file document, ready to serialize.
@@ -322,6 +351,9 @@ struct RawBanEntry {
     /// Additive in ban format v1: an old file without it is permanent.
     #[serde(default)]
     expires_at: Option<u64>,
+    /// Additive in ban format v1: an old file without it has no actor.
+    #[serde(default)]
+    created_by: Option<String>,
 }
 
 /// One decoded IP ban record.
@@ -332,6 +364,9 @@ struct RawIpBanRecord {
     created_at_unix: u64,
     #[serde(default)]
     expires_at_unix: Option<u64>,
+    /// Additive in ban format v1: an old file without it has no actor.
+    #[serde(default)]
+    created_by: Option<String>,
 }
 
 /// Account ids and IP keys removed by one prune.
@@ -406,6 +441,7 @@ impl BanList {
                 reason: raw_entry.reason,
                 created_at: raw_entry.created_at,
                 expires_at: raw_entry.expires_at,
+                created_by: raw_entry.created_by,
             })?;
         }
         for (raw_ip, raw_record) in raw.ip_bans {
@@ -415,6 +451,7 @@ impl BanList {
                 reason: raw_record.reason,
                 created_at_unix: raw_record.created_at_unix,
                 expires_at_unix: raw_record.expires_at_unix,
+                created_by: normalize_created_by(raw_record.created_by)?,
             };
             if list.ip_bans.insert(network, record).is_some() {
                 return Err(AuthError::new(
@@ -507,10 +544,11 @@ impl BanList {
         self.insert_at(entry, 0)
     }
 
-    /// Insert one ban, rejecting duplicates, invalid reasons, and an expiry
-    /// that is not strictly after `now`.
-    pub fn insert_at(&mut self, entry: BanEntry, now: u64) -> Result<(), AuthError> {
+    /// Insert one ban, rejecting duplicates, invalid reasons or `created_by`,
+    /// and an expiry that is not strictly after `now`.
+    pub fn insert_at(&mut self, mut entry: BanEntry, now: u64) -> Result<(), AuthError> {
         validate_reason(&entry.reason)?;
+        entry.created_by = normalize_created_by(entry.created_by)?;
         if entry.expires_at.is_some_and(|expires_at| expires_at <= now) {
             return Err(AuthError::new(
                 codes::ACCOUNT_FILE_INVALID,
@@ -550,19 +588,20 @@ impl BanList {
     }
 
     /// Insert one IP ban (address or CIDR range), normalizing the network and
-    /// rejecting duplicates, invalid reasons, and an expiry that is not
-    /// strictly after `now`.
+    /// rejecting duplicates, invalid reasons or `created_by`, and an expiry
+    /// that is not strictly after `now`.
     ///
     /// Returns the normalized key text (`address` for a host route,
     /// `address/prefix` for a range).
     pub fn insert_ip_at(
         &mut self,
         ip: &str,
-        record: IpBanRecord,
+        mut record: IpBanRecord,
         now: u64,
     ) -> Result<String, AuthError> {
         let network = IpBanNetwork::parse(ip)?;
         validate_reason(&record.reason)?;
+        record.created_by = normalize_created_by(record.created_by)?;
         if record
             .expires_at_unix
             .is_some_and(|expires_at| expires_at <= now)
@@ -929,6 +968,40 @@ fn validate_reason(reason: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
+/// Trim and validate optional `created_by` attribution before it is stored.
+///
+/// `None` stays `None`. A present value is trimmed, must be 1..=
+/// [`MAX_CREATED_BY_CHARS`] printable ASCII characters with no whitespace, and
+/// is rejected with [`codes::ACCOUNT_FILE_INVALID`] otherwise.
+fn normalize_created_by(created_by: Option<String>) -> Result<Option<String>, AuthError> {
+    let Some(raw) = created_by else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AuthError::new(
+            codes::ACCOUNT_FILE_INVALID,
+            "ban created_by must not be empty",
+        ));
+    }
+    if trimmed.chars().count() > MAX_CREATED_BY_CHARS {
+        return Err(AuthError::new(
+            codes::ACCOUNT_FILE_INVALID,
+            format!("ban created_by is longer than {MAX_CREATED_BY_CHARS} characters"),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|character| !character.is_ascii_graphic())
+    {
+        return Err(AuthError::new(
+            codes::ACCOUNT_FILE_INVALID,
+            "ban created_by must contain only printable ASCII characters without whitespace",
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 /// The sibling temporary path used for an atomic save.
 fn sibling_tmp(path: &Path) -> PathBuf {
     let mut name = path
@@ -985,6 +1058,7 @@ mod tests {
             account_id: id(account),
             reason: reason.to_owned(),
             created_at,
+            created_by: None,
         }
     }
 
@@ -1014,10 +1088,13 @@ mod tests {
         let text = r#"{"format_version":1,"bans":[{"account_id":"local:abc","reason":"r","created_at":10}]}"#;
         let list = BanList::parse(text).expect("legacy file");
         assert_eq!(list.len(), 1);
-        assert!(list.iter().next().expect("entry").expires_at.is_none());
-        // `skip_serializing_if` keeps the absent field absent.
+        let entry = list.iter().next().expect("entry");
+        assert!(entry.expires_at.is_none());
+        assert!(entry.created_by.is_none());
+        // `skip_serializing_if` keeps the absent fields absent.
         let rendered = list.to_json().expect("serialize");
         assert!(!rendered.contains("expires_at"), "{rendered}");
+        assert!(!rendered.contains("created_by"), "{rendered}");
         let reparsed = BanList::parse(&rendered).expect("reparse");
         assert_eq!(reparsed.len(), 1);
         assert_eq!(
@@ -1025,6 +1102,204 @@ mod tests {
             10,
             "the legacy fields survive the round-trip"
         );
+    }
+
+    #[test]
+    fn legacy_file_without_created_by_round_trips_without_adding_it() {
+        let legacy = "{\n  \"format_version\": 1,\n  \"bans\": [\n    {\n      \"account_id\": \"local:abc\",\n      \"reason\": \"r\",\n      \"created_at\": 10\n    }\n  ],\n  \"ip_bans\": {\n    \"203.0.113.7\": {\n      \"reason\": \"ip r\",\n      \"created_at_unix\": 11\n    }\n  }\n}";
+        let list = BanList::parse(legacy).expect("legacy file");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.ip_len(), 1);
+        assert!(list.iter().next().expect("entry").created_by.is_none());
+        assert!(list
+            .record_for_ip("203.0.113.7")
+            .expect("ip entry")
+            .created_by
+            .is_none());
+        assert_eq!(
+            list.to_json().expect("serialize"),
+            legacy,
+            "an untouched pre-attribution file stays byte-identical"
+        );
+    }
+
+    #[test]
+    fn created_by_persists_for_identity_and_ip_bans() {
+        let dir = temp_dir("created-by");
+        let path = dir.join("bans.json");
+        let now = 1_000;
+        let mut list = BanList::default();
+        let mut identity = entry("local:aaaa1111", "attributed", 10);
+        identity.created_by = Some("  local:admin0001  ".to_string());
+        list.insert_at(identity, now).expect("insert identity");
+        list.insert_ip_at(
+            "203.0.113.7",
+            IpBanRecord {
+                reason: "attributed ip".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: None,
+                created_by: Some("local:admin0001".to_string()),
+            },
+            now,
+        )
+        .expect("insert ip");
+
+        assert_eq!(
+            list.iter().next().expect("identity").created_by.as_deref(),
+            Some("local:admin0001"),
+            "stored created_by is trimmed"
+        );
+        let json = list.to_json().expect("encode");
+        assert!(
+            json.contains("\"created_by\": \"local:admin0001\""),
+            "{json}"
+        );
+        let parsed = BanList::parse(&json).expect("parse");
+        assert_eq!(
+            parsed
+                .iter()
+                .next()
+                .expect("identity")
+                .created_by
+                .as_deref(),
+            Some("local:admin0001")
+        );
+        assert_eq!(
+            parsed
+                .record_for_ip("203.0.113.7")
+                .expect("ip")
+                .created_by
+                .as_deref(),
+            Some("local:admin0001")
+        );
+
+        list.save(&path).expect("save");
+        let loaded = BanList::load(&path).expect("load");
+        assert_eq!(
+            loaded
+                .iter()
+                .next()
+                .expect("identity")
+                .created_by
+                .as_deref(),
+            Some("local:admin0001")
+        );
+        assert_eq!(
+            loaded
+                .record_for_ip("203.0.113.7")
+                .expect("ip")
+                .created_by
+                .as_deref(),
+            Some("local:admin0001")
+        );
+        assert_eq!(loaded.to_json().expect("re-encode"), json);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn created_by_keeps_expiry_and_removal_semantics() {
+        let now = 1_000;
+        let mut list = BanList::default();
+        let mut identity = entry("local:aaaa1111", "expiring", 10);
+        identity.expires_at = Some(now);
+        identity.created_by = Some("cli".to_string());
+        list.insert_at(identity, now - 1).expect("insert identity");
+        list.insert_ip_at(
+            "198.51.100.9",
+            IpBanRecord {
+                reason: "expiring ip".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: Some(now),
+                created_by: Some("cli".to_string()),
+            },
+            now - 1,
+        )
+        .expect("insert ip");
+        assert!(!list.is_banned(&id("local:aaaa1111"), now));
+        assert!(!list.is_ip_banned("198.51.100.9".parse().expect("ip"), now));
+        let pruned = list.prune_expired(now);
+        assert_eq!(pruned.accounts, vec![id("local:aaaa1111")]);
+        assert_eq!(pruned.ips, vec!["198.51.100.9".to_string()]);
+        assert!(list.is_empty_all());
+
+        let mut identity = entry("local:bbbb2222", "live", 10);
+        identity.created_by = Some("local:admin0001".to_string());
+        list.insert_at(identity, now).expect("insert identity");
+        list.insert_ip_at(
+            "203.0.113.7",
+            IpBanRecord {
+                reason: "live ip".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: None,
+                created_by: Some("local:admin0001".to_string()),
+            },
+            now,
+        )
+        .expect("insert ip");
+        assert!(list.remove(&id("local:bbbb2222")));
+        assert!(list.remove_ip("203.0.113.7"));
+        assert!(list.is_empty_all());
+    }
+
+    #[test]
+    fn rejects_empty_invalid_and_oversized_created_by() {
+        let too_long = "a".repeat(MAX_CREATED_BY_CHARS + 1);
+        for raw in [
+            "",
+            "   ",
+            "admin actor",
+            "bad\nactor",
+            "caf\u{e9}",
+            too_long.as_str(),
+        ] {
+            let mut identity = entry("local:aaaa1111", "r", 1);
+            identity.created_by = Some(raw.to_string());
+            let error = BanList::default()
+                .insert(identity)
+                .expect_err("bad identity created_by");
+            assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID, "{raw:?}");
+
+            let error = BanList::default()
+                .insert_ip_at(
+                    "203.0.113.7",
+                    IpBanRecord {
+                        reason: "r".to_string(),
+                        created_at_unix: 1,
+                        expires_at_unix: None,
+                        created_by: Some(raw.to_string()),
+                    },
+                    1,
+                )
+                .expect_err("bad ip created_by");
+            assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID, "{raw:?}");
+        }
+
+        let mut identity = entry("local:aaaa1111", "r", 1);
+        identity.created_by = Some("a".repeat(MAX_CREATED_BY_CHARS));
+        BanList::default()
+            .insert(identity)
+            .expect("the created_by limit itself is accepted");
+        let parsed = BanList::parse(
+            r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"r","created_at":1,"created_by":"local:admin0001"}]}"#,
+        )
+        .expect("explicit created_by parses");
+        assert_eq!(
+            parsed.iter().next().expect("entry").created_by.as_deref(),
+            Some("local:admin0001")
+        );
+        for fixture in [
+            r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"r","created_at":1,"created_by":1}]}"#,
+            r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"r","created_at":1,"created_by":"bad actor"}]}"#,
+            r#"{"format_version":1,"bans":[],"ip_bans":{"203.0.113.7":{"reason":"r","created_at_unix":1,"created_by":"bad\nactor"}}}"#,
+        ] {
+            assert_eq!(
+                BanList::parse(fixture)
+                    .expect_err("invalid created_by fixture")
+                    .code(),
+                codes::ACCOUNT_FILE_INVALID,
+                "{fixture}"
+            );
+        }
     }
 
     #[test]
@@ -1076,6 +1351,7 @@ mod tests {
                     reason: "connection flood".to_string(),
                     created_at_unix: 10,
                     expires_at_unix: Some(now + 60),
+                    created_by: None,
                 },
                 now,
             )
@@ -1102,6 +1378,7 @@ mod tests {
                     reason: "again".to_string(),
                     created_at_unix: 10,
                     expires_at_unix: None,
+                    created_by: None,
                 },
                 now,
             )
@@ -1116,6 +1393,7 @@ mod tests {
                     reason: "x".to_string(),
                     created_at_unix: 1,
                     expires_at_unix: None,
+                    created_by: None,
                 },
                 now,
             )
@@ -1137,6 +1415,7 @@ mod tests {
                 reason: "expiring".to_string(),
                 created_at_unix: 10,
                 expires_at_unix: Some(now),
+                created_by: None,
             },
             now - 1,
         )
@@ -1164,6 +1443,7 @@ mod tests {
                 reason: "permanent".to_string(),
                 created_at_unix: 10,
                 expires_at_unix: None,
+                created_by: None,
             },
             10,
         )
@@ -1319,7 +1599,7 @@ mod tests {
         let error = BanList::parse(unknown_file_field).expect_err("unknown file field");
         assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);
 
-        let unknown_entry_field = r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"x","created_at":1,"created_by":"admin"}]}"#;
+        let unknown_entry_field = r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"x","created_at":1,"role":"admin"}]}"#;
         let error = BanList::parse(unknown_entry_field).expect_err("unknown entry field");
         assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);
 
@@ -1529,6 +1809,7 @@ mod tests {
                 reason: "expiring range".to_string(),
                 created_at_unix: 10,
                 expires_at_unix: Some(now),
+                created_by: None,
             },
             now - 1,
         )
@@ -1549,6 +1830,7 @@ mod tests {
                 reason: "permanent range".to_string(),
                 created_at_unix: 10,
                 expires_at_unix: None,
+                created_by: None,
             },
             now,
         )
@@ -1567,6 +1849,7 @@ mod tests {
             reason: reason.to_string(),
             created_at_unix: 10,
             expires_at_unix: None,
+            created_by: None,
         };
         let mut list = BanList::default();
         list.insert_ip_at(exact, record("exact"), now)
@@ -1613,6 +1896,7 @@ mod tests {
                         reason: reason.to_string(),
                         created_at_unix: 10,
                         expires_at_unix: None,
+                        created_by: None,
                     },
                     now,
                 )
@@ -1655,6 +1939,7 @@ mod tests {
                     reason: reason.to_string(),
                     created_at_unix: 10,
                     expires_at_unix: None,
+                    created_by: None,
                 },
                 now,
             )
@@ -1694,6 +1979,7 @@ mod tests {
                 reason: "ip nine".to_string(),
                 created_at_unix: 9,
                 expires_at_unix: None,
+                created_by: None,
             },
             now,
         )
@@ -1704,6 +1990,7 @@ mod tests {
                 reason: "ip two".to_string(),
                 created_at_unix: 2,
                 expires_at_unix: Some(now + 60),
+                created_by: None,
             },
             now,
         )

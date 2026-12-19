@@ -223,6 +223,8 @@ const SMOKE_SETTINGS_PROFILE := "menu_settings_smoke"
 ## `--profile keybind_conflicts_smoke` so the global catalog proof reads and
 ## writes only `user://profiles/keybind_conflicts_smoke/`.
 const SMOKE_KEYBIND_CONFLICTS_PROFILE := "keybind_conflicts_smoke"
+## Dedicated profile for `--keybind-import-picker-smoke`.
+const SMOKE_KEYBIND_IMPORT_PICKER_PROFILE := "keybind_import_picker_smoke"
 ## Suffixes written by the atomic world save (`world_save`) and by this menu.
 ## `<path>.bak` is the previous valid primary; `<path>.corrupt` holds the
 ## unreadable bytes a restore replaced.
@@ -495,6 +497,22 @@ var _pad_action_buttons: Dictionary = {}
 var _pad_capture_elapsed := 0.0
 var _settings_export: Button
 var _settings_import: Button
+## Keybind profile import picker (modal inside the Settings overlay). Lists
+## saved profiles deterministically, applies only the chosen row, and restores
+## focus + bindings on Cancel/Esc/B.
+var _import_picker_overlay: Control
+var _import_picker_title: Label
+var _import_picker_body: Label
+var _import_picker_list: VBoxContainer
+var _import_picker_status: Label
+var _import_picker_cancel: Button
+var _import_picker_open := false
+var _import_picker_entries: Array = []
+var _import_picker_buttons: Array[Button] = []
+var _import_picker_total := 0
+var _import_picker_truncated := false
+var _import_picker_status_key := ""
+var _import_picker_status_args: Dictionary = {}
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
 ## with another catalog action (docs/102). The row owns one Reset per conflict.
 var _settings_conflicts: Button
@@ -658,6 +676,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_key_capture_smoke.cfg"
 	if args.has("--action-rebind-ui-smoke"):
 		_settings_path = "user://settings_action_rebind_smoke.cfg"
+	if args.has("--keybind-import-picker-smoke"):
+		_settings_path = "user://settings_keybind_import_picker_smoke.cfg"
 	if args.has("--keybind-conflicts-smoke"):
 		_settings_path = "user://settings_keybind_conflicts_smoke.cfg"
 	if args.has("--color-mode-smoke"):
@@ -733,6 +753,10 @@ func _ready() -> void:
 	if args.has("--action-rebind-ui-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_action_rebind_ui_smoke")
+		return
+	if args.has("--keybind-import-picker-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_keybind_import_picker_smoke")
 		return
 	if args.has("--keybind-conflicts-smoke"):
 		_smoke_mode = true
@@ -1125,6 +1149,10 @@ func _slot_states() -> Array:
 		var info := _read_slot_info(slot)
 		state["population"] = int(info.get("population", -1))
 		state["age_days"] = int(info.get("age_days", -1))
+		state["city_age"] = str(info.get("city_age", ""))
+		state["city_tier"] = int(info.get("city_tier", -1))
+		state["completed_buildings"] = int(info.get("completed_buildings", -1))
+		state["placement_count"] = int(info.get("placement_count", -1))
 		# The rename sidecar is the player's label; a save-header `city_name`
 		# is the fallback. Empty means "unknown", never a fabricated name.
 		var city := str(state["name"])
@@ -3512,6 +3540,101 @@ func _build_settings_overlay() -> void:
 		)
 		notification_option.add_theme_color_override("font_hover_color", TITLE_COLOR)
 		notification_option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_build_import_picker_overlay()
+
+
+## Modal picker layered over the Settings overlay. It lives inside the
+## settings overlay so closing Settings always closes it too.
+func _build_import_picker_overlay() -> void:
+	_import_picker_overlay = Control.new()
+	_import_picker_overlay.name = "KeybindImportPicker"
+	_import_picker_overlay.visible = false
+	_import_picker_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_import_picker_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_settings_overlay.add_child(_import_picker_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_import_picker_overlay.add_child(dim)
+
+	var center := MarginContainer.new()
+	center.name = "PickerCenter"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.add_theme_constant_override("margin_left", 24)
+	center.add_theme_constant_override("margin_top", 24)
+	center.add_theme_constant_override("margin_right", 24)
+	center.add_theme_constant_override("margin_bottom", 24)
+	_import_picker_overlay.add_child(center)
+
+	var scroll := ScrollContainer.new()
+	scroll.name = "KeybindImportPickerScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(scroll)
+
+	var panel := PanelContainer.new()
+	panel.name = "KeybindImportPickerPanel"
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	scroll.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+
+	_import_picker_title = Label.new()
+	_import_picker_title.name = "KeybindImportTitle"
+	_import_picker_title.add_theme_font_size_override("font_size", 24)
+	_import_picker_title.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_import_picker_title)
+
+	_import_picker_body = Label.new()
+	_import_picker_body.name = "KeybindImportBody"
+	_import_picker_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_import_picker_body.add_theme_font_size_override("font_size", 14)
+	_import_picker_body.add_theme_color_override("font_color", MUTED_COLOR)
+	_import_picker_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_import_picker_body)
+
+	_import_picker_list = VBoxContainer.new()
+	_import_picker_list.name = "KeybindImportList"
+	_import_picker_list.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_import_picker_list.add_theme_constant_override("separation", 6)
+	column.add_child(_import_picker_list)
+
+	_import_picker_status = Label.new()
+	_import_picker_status.name = "KeybindImportStatus"
+	_import_picker_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
+	_import_picker_status.add_theme_font_size_override("font_size", 12)
+	_import_picker_status.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_import_picker_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_import_picker_status)
+
+	var buttons_row := HBoxContainer.new()
+	buttons_row.name = "KeybindImportButtons"
+	buttons_row.alignment = BoxContainer.ALIGNMENT_END
+	column.add_child(buttons_row)
+
+	_import_picker_cancel = _settings_button("KeybindImportCancel")
+	_import_picker_cancel.custom_minimum_size = Vector2(140, 40)
+	_import_picker_cancel.pressed.connect(_on_import_picker_cancel_pressed)
+	buttons_row.add_child(_import_picker_cancel)
 
 
 func _settings_button(node_name: String) -> Button:
@@ -3789,6 +3912,7 @@ func _apply_locale(locale: String) -> String:
 	_refresh_profile_locale()
 	_refresh_slots_locale()
 	_refresh_slot_summary()
+	_refresh_import_picker_locale()
 	_refresh_hint()
 	_apply_direction()
 	return resolved
@@ -4220,6 +4344,7 @@ func _refresh_accessibility() -> void:
 		)
 	)
 	_settings_status.accessibility_live = A11Y_LIVE_ASSERTIVE
+	_refresh_import_picker_a11y()
 
 
 ## Assign a bounded name/description pair. Null controls are ignored so the
@@ -4328,6 +4453,13 @@ func accessibility_snapshot() -> Dictionary:
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
 		},
+		"import_picker": {
+			"title": _a11y_entry(_import_picker_title, "heading"),
+			"body": _a11y_entry(_import_picker_body, "group"),
+			"cancel": _a11y_entry(_import_picker_cancel, "button"),
+			"rows": _import_picker_a11y_entries(),
+			"status": _a11y_entry(_import_picker_status, "status"),
+		},
 		"live": {
 			"hint": _a11y_live_name(_hint_label),
 			"settings_status": _a11y_live_name(_settings_status),
@@ -4350,6 +4482,13 @@ func _pad_action_a11y_entries() -> Dictionary:
 	for action in InputBindings.PAD_ACTION_SET:
 		if _pad_action_buttons.has(action):
 			entries[str(action)] = _a11y_entry(_pad_action_buttons[action], "button")
+	return entries
+
+
+func _import_picker_a11y_entries() -> Array:
+	var entries: Array = []
+	for row in _import_picker_buttons:
+		entries.append(_a11y_entry(row as Button, "button"))
 	return entries
 
 
@@ -4597,9 +4736,10 @@ func _on_button_pressed(item_id: String) -> void:
 		_open_recovery_confirm()
 		return
 	if item_id == "new_city":
-		# A new campaign re-arms the editor's first-run objective card. The
-		# editor file is the only state this path owns; world saves are separate.
+		# A new campaign re-arms the editor's first-run objective card and the
+		# profile's notification acknowledgements. World saves are separate.
 		Profile.clear_onboarding()
+		Profile.clear_notifications()
 		var new_city_scene := _target_scene(item_id)
 		AppState.new_city_requested = true
 		var new_city_error := get_tree().change_scene_to_file(new_city_scene)
@@ -4871,6 +5011,12 @@ func _refresh_slot_rows() -> void:
 				"population": population_text,
 				"date": _save_date_label(int(entry["modified_unix"])),
 			})
+		var card_description: String = _i18n.t(
+			"base.ui.menu.slots.a11y.row", {"slot": slot})
+		if readable:
+			card_description += " · " + _i18n.t(
+				"base.ui.menu.slots.a11y.details",
+				_slot_city_meta_args(entry))
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
 			var image := SaveSlots.load_thumbnail(thumb_path)
@@ -4894,9 +5040,7 @@ func _refresh_slot_rows() -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.disabled = not readable
 		button.accessibility_name = card_name
-		button.accessibility_description = _i18n.t(
-			"base.ui.menu.slots.a11y.row", {"slot": slot}
-		)
+		button.accessibility_description = card_description
 		button.focus_entered.connect(_on_overlay_focus.bind(button))
 		button.pressed.connect(_on_slot_row_pressed.bind(slot))
 		row.add_child(button)
@@ -4970,12 +5114,38 @@ func _slot_detail_text(entry: Dictionary) -> String:
 		"population": population_text,
 		"day": day_text,
 	}))
+	parts.append(_i18n.t("base.ui.menu.slots.city_meta", _slot_city_meta_args(entry)))
 	parts.append(_i18n.t("base.ui.menu.slots.saved", {
 		"date": _save_date_label(int(entry.get("modified_unix", 0))),
 	}))
 	parts.append(_save_size_label(int(entry.get("size", 0))))
 	parts.append(_i18n.t("base.ui.menu.slots.occupied"))
 	return " · ".join(parts)
+
+
+## Localized age/tier/building values for a card. Missing, unknown, or
+## wrong-typed sidecar fields render as the localized missing marker, never a
+## fabricated zero; the tier is shown 1-based in age order.
+func _slot_city_meta_args(entry: Dictionary) -> Dictionary:
+	var age_id := str(entry.get("city_age", ""))
+	var age_text := MISSING_FIELD
+	if not age_id.is_empty() and SaveSlots.CITY_AGE_IDS.has(age_id):
+		var key := "base.ui.build_catalog.age.%s" % age_id
+		if _i18n.has_key(key, _i18n.locale()):
+			age_text = _i18n.t(key)
+	var tier := int(entry.get("city_tier", -1))
+	var tier_text: String = (
+		_i18n.format_int(tier) if tier >= 1 else MISSING_FIELD
+	)
+	var buildings := int(entry.get("completed_buildings", -1))
+	var buildings_text: String = (
+		_i18n.format_int(buildings) if buildings >= 0 else MISSING_FIELD
+	)
+	return {
+		"age": age_text,
+		"tier": tier_text,
+		"buildings": buildings_text,
+	}
 
 
 ## Apply the live search to the display-ordered model. A row that is being
@@ -6406,20 +6576,96 @@ func _on_export_profile_pressed() -> void:
 
 
 func _on_import_profile_pressed() -> void:
-	var profiles := KeybindProfiles.list_profiles()
-	var chosen: Dictionary = {}
-	for entry in profiles:
-		if bool(entry.get("valid", false)):
-			chosen = entry
-	if chosen.is_empty():
-		_settings_status.text = _i18n.t("base.ui.menu.settings.profiles.empty")
+	if _settings_overlay == null or not _settings_overlay.visible:
 		return
-	var parsed := KeybindProfiles.read_profile(str(chosen.get("path", "")))
-	var applied := KeybindProfiles.apply(parsed)
+	if _actions_panel != null and _actions_panel.visible:
+		_set_actions_open(false)
+	if _pad_actions_panel != null and _pad_actions_panel.visible:
+		_set_pad_actions_open(false)
+	if _conflicts_open:
+		_set_conflicts_open(false)
+	InputBindings.cancel_capture()
+	InputBindings.cancel_pad_capture()
+	set_process(false)
+	_refresh_capture_row()
+	_open_import_picker()
+
+
+func _open_import_picker() -> void:
+	if _import_picker_overlay == null or _settings_overlay == null \
+			or not _settings_overlay.visible:
+		return
+	var listing := KeybindProfiles.picker_entries()
+	_import_picker_entries = listing.get("entries", [])
+	_import_picker_total = int(listing.get("total", _import_picker_entries.size()))
+	_import_picker_truncated = bool(listing.get("truncated", false))
+	_import_picker_status_key = ""
+	_import_picker_status_args = {}
+	_import_picker_open = true
+	_import_picker_overlay.visible = true
+	_refresh_import_picker_locale()
+	if _import_picker_entries.is_empty():
+		_set_import_picker_status("base.ui.menu.settings.profiles.empty")
+	elif _import_picker_truncated:
+		_set_import_picker_status(
+			"base.ui.menu.settings.profiles.picker.truncated",
+			{"shown": str(_import_picker_entries.size()), "total": str(_import_picker_total)}
+		)
+	_focus_import_picker_default()
+
+
+func _focus_import_picker_default() -> void:
+	if _import_picker_cancel == null:
+		return
+	_ring_target = _import_picker_cancel
+	_import_picker_cancel.grab_focus()
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _on_import_picker_cancel_pressed() -> void:
+	if not _import_picker_open:
+		return
+	_play_ui_cue("ui_cancel")
+	_close_import_picker(true)
+
+
+func _close_import_picker(restore_focus := true) -> void:
+	if _import_picker_overlay == null:
+		return
+	_import_picker_open = false
+	_import_picker_overlay.visible = false
+	_import_picker_status_key = ""
+	_import_picker_status_args = {}
+	_import_picker_entries.clear()
+	_import_picker_total = 0
+	_import_picker_truncated = false
+	if _import_picker_list != null:
+		for child in _import_picker_list.get_children():
+			_import_picker_list.remove_child(child)
+			child.queue_free()
+	_import_picker_buttons.clear()
+	_render_import_picker_status()
+	_refresh_import_picker_a11y()
+	if restore_focus and _settings_overlay != null and _settings_overlay.visible \
+			and _settings_import != null:
+		_ring_target = _settings_import
+		_settings_import.grab_focus()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+
+
+func _on_import_picker_row_pressed(index: int) -> void:
+	if not _import_picker_open or index < 0 \
+			or index >= _import_picker_entries.size():
+		return
+	var entry: Dictionary = _import_picker_entries[index]
+	var applied := KeybindProfiles.import_file(str(entry.get("path", "")))
 	if str(applied.get("status", "error")) != "ok":
-		_settings_status.text = _i18n.t(
-			str(KeybindProfiles.message_key(int(applied.get("code", 0)))),
-			{"version": 1, "expected": ""})
+		_set_import_picker_status(
+			KeybindProfiles.message_key(int(applied.get("code", 0))),
+			KeybindProfiles.message_args(applied)
+		)
 		return
 	_open_bindings = InputBindings.snapshot()
 	_movement_scheme = InputBindings.scheme()
@@ -6434,6 +6680,219 @@ func _on_import_profile_pressed() -> void:
 		_settings_status.text = _i18n.t(
 			"base.ui.menu.settings.profiles.imported",
 			{"name": str(applied.get("name", ""))})
+	_play_ui_cue("ui_confirm")
+	_close_import_picker(true)
+
+
+func _set_import_picker_status(key: String, args: Dictionary = {}) -> void:
+	_import_picker_status_key = key
+	_import_picker_status_args = args.duplicate()
+	_render_import_picker_status()
+
+
+func _render_import_picker_status() -> void:
+	if _import_picker_status == null:
+		return
+	if _import_picker_status_key.is_empty():
+		_import_picker_status.text = ""
+	else:
+		_import_picker_status.text = _i18n.t(
+			_import_picker_status_key, _import_picker_status_args
+		)
+	_a11y_set(
+		_import_picker_status,
+		_i18n.t("base.ui.menu.a11y.status"),
+		(
+			_import_picker_status.text
+			if not _import_picker_status.text.is_empty()
+			else _i18n.t("base.ui.menu.a11y.status_idle")
+		),
+	)
+	_import_picker_status.accessibility_live = A11Y_LIVE_ASSERTIVE
+
+
+func _keybind_profile_result_text(result: Dictionary) -> String:
+	return _i18n.t(
+		KeybindProfiles.message_key(int(result.get("code", KeybindProfiles.CODE_SCHEMA))),
+		KeybindProfiles.message_args(result)
+	)
+
+
+func _refresh_import_picker_locale() -> void:
+	if _import_picker_title == null or _i18n == null:
+		return
+	var was_open := _import_picker_open and _import_picker_overlay != null \
+		and _import_picker_overlay.visible
+	var focused_row := _import_picker_focused_row()
+	var cancel_focused := (
+		_import_picker_cancel != null and _import_picker_cancel.has_focus()
+	)
+	_import_picker_title.text = _i18n.t("base.ui.menu.settings.profiles.picker.title")
+	_import_picker_body.text = _i18n.t("base.ui.menu.settings.profiles.picker.body")
+	_import_picker_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
+	_populate_import_picker_rows()
+	_render_import_picker_status()
+	_refresh_import_picker_a11y()
+	if was_open:
+		if focused_row >= 0 and focused_row < _import_picker_buttons.size():
+			var focused := _import_picker_buttons[focused_row]
+			_ring_target = focused
+			focused.grab_focus()
+		elif cancel_focused:
+			_focus_import_picker_default()
+		_update_focus_ring()
+
+
+func _populate_import_picker_rows() -> void:
+	if _import_picker_list == null:
+		return
+	for child in _import_picker_list.get_children():
+		_import_picker_list.remove_child(child)
+		child.queue_free()
+	_import_picker_buttons.clear()
+	var count := _import_picker_entries.size()
+	for index in count:
+		var entry: Dictionary = _import_picker_entries[index]
+		var row := _settings_button("KeybindImportRow_%d" % index)
+		row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.add_theme_font_size_override("font_size", 15)
+		if bool(entry.get("valid", false)):
+			row.text = _i18n.t("base.ui.menu.settings.profiles.picker.row", {
+				"name": str(entry.get("name", "")),
+				"file": str(entry.get("file", "")),
+			})
+		else:
+			row.text = _i18n.t(
+				"base.ui.menu.settings.profiles.picker.row_invalid",
+				{"file": str(entry.get("file", ""))}
+			)
+		row.pressed.connect(_on_import_picker_row_pressed.bind(index))
+		_import_picker_list.add_child(row)
+		_import_picker_buttons.append(row)
+	_wire_import_picker_focus()
+
+
+func _wire_import_picker_focus() -> void:
+	if _import_picker_cancel == null:
+		return
+	var cancel_path := _import_picker_cancel.get_path()
+	var count := _import_picker_buttons.size()
+	var first_path := (
+		_import_picker_buttons[0].get_path() if count > 0 else cancel_path
+	)
+	var last_path := (
+		_import_picker_buttons[count - 1].get_path() if count > 0 else cancel_path
+	)
+	for index in count:
+		var row := _import_picker_buttons[index]
+		var row_path := row.get_path()
+		row.focus_neighbor_top = (
+			_import_picker_buttons[index - 1].get_path() if index > 0 else cancel_path
+		)
+		row.focus_neighbor_bottom = (
+			_import_picker_buttons[index + 1].get_path()
+			if index + 1 < count else cancel_path
+		)
+		row.focus_neighbor_left = row_path
+		row.focus_neighbor_right = row_path
+		row.focus_next = (
+			_import_picker_buttons[index + 1].get_path()
+			if index + 1 < count else cancel_path
+		)
+		row.focus_previous = (
+			_import_picker_buttons[index - 1].get_path() if index > 0 else cancel_path
+		)
+	_import_picker_cancel.focus_neighbor_top = last_path
+	_import_picker_cancel.focus_neighbor_bottom = first_path
+	_import_picker_cancel.focus_neighbor_left = cancel_path
+	_import_picker_cancel.focus_neighbor_right = cancel_path
+	_import_picker_cancel.focus_next = first_path
+	_import_picker_cancel.focus_previous = last_path
+
+
+func _import_picker_focused_row() -> int:
+	for index in _import_picker_buttons.size():
+		if _import_picker_buttons[index].has_focus():
+			return index
+	return -1
+
+
+func _refresh_import_picker_a11y() -> void:
+	if _import_picker_title == null or _i18n == null:
+		return
+	_a11y_set(
+		_import_picker_title,
+		_import_picker_title.text,
+		_import_picker_body.text
+	)
+	_a11y_set(
+		_import_picker_body,
+		_import_picker_title.text,
+		_import_picker_body.text
+	)
+	if _import_picker_cancel != null:
+		_a11y_set(
+			_import_picker_cancel,
+			_import_picker_cancel.text,
+			_i18n.t("base.ui.menu.settings.profiles.picker.a11y.cancel")
+		)
+	for index in _import_picker_buttons.size():
+		if index >= _import_picker_entries.size():
+			break
+		var entry: Dictionary = _import_picker_entries[index]
+		var button := _import_picker_buttons[index]
+		var description := ""
+		if bool(entry.get("valid", false)):
+			description = _i18n.t(
+				"base.ui.menu.settings.profiles.picker.a11y.row",
+				{
+					"name": str(entry.get("name", "")),
+					"file": str(entry.get("file", "")),
+				}
+			)
+		else:
+			description = _i18n.t(
+				"base.ui.menu.settings.profiles.picker.a11y.invalid",
+				{"reason": _keybind_profile_result_text(entry)}
+			)
+		_a11y_set(button, button.text, description)
+
+
+## Deterministic accessor for the import picker smoke.
+func import_picker_snapshot() -> Dictionary:
+	var rows: Array = []
+	for index in _import_picker_buttons.size():
+		var button := _import_picker_buttons[index]
+		rows.append({
+			"text": button.text,
+			"file": str((_import_picker_entries[index] as Dictionary).get("file", "")) \
+				if index < _import_picker_entries.size() else "",
+			"valid": bool((_import_picker_entries[index] as Dictionary).get("valid", false)) \
+				if index < _import_picker_entries.size() else false,
+			"a11y_name": button.accessibility_name,
+			"a11y_description": button.accessibility_description,
+			"focused": button.has_focus(),
+		})
+	return {
+		"open": _import_picker_open,
+		"visible": _import_picker_overlay != null and _import_picker_overlay.visible,
+		"entries": _import_picker_entries.duplicate(true),
+		"buttons": rows,
+		"total": _import_picker_total,
+		"truncated": _import_picker_truncated,
+		"limit": KeybindProfiles.PICKER_LIMIT,
+		"title": _import_picker_title.text if _import_picker_title != null else "",
+		"body": _import_picker_body.text if _import_picker_body != null else "",
+		"status": _import_picker_status.text if _import_picker_status != null else "",
+		"focus_cancel": _import_picker_cancel != null and _import_picker_cancel.has_focus(),
+		"focus_row": _import_picker_focused_row(),
+		"cancel_a11y_name": _import_picker_cancel.accessibility_name \
+			if _import_picker_cancel != null else "",
+		"cancel_a11y_description": _import_picker_cancel.accessibility_description \
+			if _import_picker_cancel != null else "",
+	}
 
 
 func _on_actions_pressed() -> void:
@@ -6948,6 +7407,7 @@ func _open_settings() -> void:
 	_set_actions_open(false)
 	_set_pad_actions_open(false)
 	_set_conflicts_open(false)
+	_close_import_picker(false)
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
@@ -7004,6 +7464,7 @@ func _close_settings() -> void:
 		_clear_thumbs_dialog.hide()
 	InputBindings.cancel_pad_capture()
 	set_process(false)
+	_close_import_picker(false)
 	_set_actions_open(false)
 	_set_pad_actions_open(false)
 	_settings_overlay.visible = false
@@ -7243,6 +7704,9 @@ func _play_ui_cue(cue_id: String) -> void:
 ## item. The menu is the root of the scene stack, so there is no scene to go
 ## back to.
 func _back() -> void:
+	if _import_picker_open:
+		_on_import_picker_cancel_pressed()
+		return
 	if _profile_overlay != null and _profile_overlay.visible:
 		if not _profile_confirm_pending.is_empty():
 			_cancel_profile_delete_confirm()
@@ -8320,6 +8784,428 @@ func _run_action_rebind_ui_smoke() -> void:
 ## refuses it by name, the row lists it, one reset clears it, contexts and
 ## allowed pairs do not false-positive, pad duplicates are detected, and the
 ## boot line stays deterministic.
+func _run_keybind_import_picker_smoke() -> void:
+	var failures := PackedStringArray()
+	var checks := 0
+	var profile := Profile.active_profile()
+	checks += _smoke_check(
+		profile == SMOKE_KEYBIND_IMPORT_PICKER_PROFILE, "profile", failures
+	)
+	var dir := KeybindProfiles.profiles_dir()
+	_remove_keybind_import_picker_fixture(dir)
+	InputBindings.reset_defaults()
+	_open_settings()
+	checks += _smoke_check(_settings_overlay.visible, "settings_open", failures)
+	var baseline := KeybindProfiles._canonical(InputBindings.snapshot())
+
+	# 1. Empty state: honest localized status, Cancel focused, bindings untouched.
+	_on_import_profile_pressed()
+	var empty := import_picker_snapshot()
+	checks += _smoke_check(
+		_import_picker_open and bool(empty["open"]) and bool(empty["visible"]),
+		"empty_open",
+		failures
+	)
+	checks += _smoke_check(
+		(empty["entries"] as Array).is_empty()
+		and (empty["buttons"] as Array).is_empty(),
+		"empty_rows",
+		failures
+	)
+	checks += _smoke_check(
+		str(empty["status"]) == _i18n.t("base.ui.menu.settings.profiles.empty"),
+		"empty_status",
+		failures
+	)
+	checks += _smoke_check(
+		bool(empty["focus_cancel"]) and _ring_target == _import_picker_cancel,
+		"empty_focus",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(InputBindings.snapshot()) == baseline,
+		"empty_unchanged",
+		failures
+	)
+	_send_import_picker_cancel()
+	checks += _smoke_check(
+		not _import_picker_open and not _import_picker_overlay.visible
+		and _settings_overlay.visible,
+		"empty_esc_close",
+		failures
+	)
+	checks += _smoke_check(
+		_settings_import.has_focus() and _ring_target == _settings_import,
+		"empty_focus_restore",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(InputBindings.snapshot()) == baseline,
+		"empty_cancel_unchanged",
+		failures
+	)
+
+	# 2. Multiple exports + one invalid file; listing order is deterministic
+	# (valid profiles by display name, invalid marked last with its reason).
+	var specs := [
+		{"name": "Zulu layout", "key": KEY_V},
+		{"name": "Alpha layout", "key": KEY_B},
+		{"name": "Mid layout", "key": KEY_C},
+	]
+	for spec in specs:
+		InputBindings.reset_defaults()
+		InputBindings.begin_capture("build")
+		InputBindings.capture_key("build", int(spec["key"]))
+		var exported := KeybindProfiles.export_profile(str(spec["name"]), null, dir)
+		checks += _smoke_check(
+			str(exported.get("status", "")) == "ok"
+			and FileAccess.file_exists(str(exported.get("path", ""))),
+			"export_" + str(spec["name"]),
+			failures
+		)
+	checks += _smoke_check(
+		_write_import_picker_file(
+			dir.path_join("broken.json"),
+			"{\"format\": \"townsmith.keybind-profile\","
+		),
+		"invalid_fixture",
+		failures
+	)
+	InputBindings.reset_defaults()
+	var before_list := KeybindProfiles._canonical(InputBindings.snapshot())
+	_on_import_profile_pressed()
+	var listed := import_picker_snapshot()
+	var listed_rows: Array = listed["buttons"]
+	checks += _smoke_check(
+		_import_picker_open and listed_rows.size() == 4
+		and int(listed["total"]) == 4 and not bool(listed["truncated"]),
+		"list_count",
+		failures
+	)
+	var files: Array = []
+	var valid_flags: Array = []
+	for raw in listed_rows:
+		var row: Dictionary = raw
+		files.append(str(row["file"]))
+		valid_flags.append(bool(row["valid"]))
+	checks += _smoke_check(
+		files == [
+			"alpha-layout.json", "mid-layout.json", "zulu-layout.json", "broken.json"
+		],
+		"list_order",
+		failures
+	)
+	checks += _smoke_check(
+		valid_flags == [true, true, true, false], "list_invalid_marked", failures
+	)
+	checks += _smoke_check(
+		str((listed_rows[0] as Dictionary)["text"]).contains("Alpha layout")
+		and str((listed_rows[2] as Dictionary)["text"]).contains("Zulu layout")
+		and str((listed_rows[3] as Dictionary)["text"]).contains("broken.json"),
+		"list_text",
+		failures
+	)
+	checks += _smoke_check(
+		bool(listed["focus_cancel"]) and _ring_target == _import_picker_cancel,
+		"list_safe_default",
+		failures
+	)
+	checks += _smoke_check(
+		str(listed["title"]) == _i18n.t("base.ui.menu.settings.profiles.picker.title")
+		and str(listed["body"]) == _i18n.t("base.ui.menu.settings.profiles.picker.body"),
+		"list_copy",
+		failures
+	)
+	var a11y := accessibility_snapshot()
+	var picker_a11y: Dictionary = a11y.get("import_picker", {})
+	var a11y_ok := (
+		_a11y_no_leak(a11y) and _a11y_descriptions_bounded(a11y)
+		and not str((picker_a11y.get("title", {}) as Dictionary).get("name", "")).is_empty()
+		and not str((picker_a11y.get("cancel", {}) as Dictionary).get("name", "")).is_empty()
+		and str((picker_a11y.get("status", {}) as Dictionary).get("live", "")) == "assertive"
+	)
+	var picker_rows_a11y: Array = picker_a11y.get("rows", [])
+	a11y_ok = a11y_ok and picker_rows_a11y.size() == 4
+	for raw in picker_rows_a11y:
+		var entry: Dictionary = raw
+		a11y_ok = a11y_ok and not str(entry.get("name", "")).is_empty() \
+			and not str(entry.get("description", "")).is_empty()
+	checks += _smoke_check(a11y_ok, "a11y", failures)
+
+	# 3. Focus ring wraps rows and Cancel for keyboard/pad navigation.
+	var cancel_path := _import_picker_cancel.get_path()
+	var row0: Button = _import_picker_buttons[0]
+	var row1: Button = _import_picker_buttons[1]
+	var row3: Button = _import_picker_buttons[3]
+	checks += _smoke_check(
+		_import_picker_cancel.focus_neighbor_top == row3.get_path()
+		and _import_picker_cancel.focus_neighbor_bottom == row0.get_path()
+		and _import_picker_cancel.focus_next == row0.get_path()
+		and _import_picker_cancel.focus_previous == row3.get_path()
+		and row0.focus_neighbor_top == cancel_path
+		and row0.focus_neighbor_bottom == row1.get_path()
+		and row3.focus_neighbor_bottom == cancel_path
+		and row0.focus_next == row1.get_path()
+		and row0.focus_previous == cancel_path
+		and row0.focus_neighbor_left == row0.get_path()
+		and row0.focus_neighbor_right == row0.get_path(),
+		"pad_ring",
+		failures
+	)
+	row1.grab_focus()
+	checks += _smoke_check(
+		_import_picker_focused_row() == 1 and _ring_target == row1,
+		"pad_focus",
+		failures
+	)
+
+	# 4. Locale switch while open updates title/body/rows/cancel and bounds.
+	var original_locale: String = str(_i18n.locale())
+	var original_language: String = str(_language)
+	var english_title := _import_picker_title.text
+	var english_body := _import_picker_body.text
+	var english_row := row0.text
+	var english_cancel := _import_picker_cancel.text
+	_language = _apply_locale("de")
+	var german := import_picker_snapshot()
+	var german_rows: Array = german["buttons"]
+	var german_a11y := accessibility_snapshot()
+	checks += _smoke_check(
+		str(german["title"]) == _i18n.t("base.ui.menu.settings.profiles.picker.title")
+		and str(german["title"]) != english_title
+		and str(german["body"]) != english_body
+		and german_rows.size() == 4
+		and str((german_rows[0] as Dictionary)["text"]).contains("Profil")
+		and str((german_rows[0] as Dictionary)["text"]) != english_row
+		and str((german_rows[3] as Dictionary)["text"]).contains("ung")
+		and str(german["cancel_a11y_description"]) != ""
+		and _a11y_no_leak(german_a11y)
+		and _a11y_descriptions_bounded(german_a11y),
+		"i18n_de_live",
+		failures
+	)
+	_language = _apply_locale(original_locale)
+	checks += _smoke_check(
+		_import_picker_title.text == english_title
+		and _import_picker_buttons.size() == 4
+		and _import_picker_buttons[0].text == english_row
+		and _import_picker_cancel.text == english_cancel,
+		"i18n_en_restore",
+		failures
+	)
+	_language = original_language
+
+	# 5. Selecting a valid row applies it, refreshes conflicts/status, and
+	# restores focus to Import.
+	_import_picker_buttons[1].grab_focus()
+	_import_picker_buttons[1].pressed.emit()
+	checks += _smoke_check(
+		not _import_picker_open and not _import_picker_overlay.visible
+		and _settings_overlay.visible,
+		"select_close",
+		failures
+	)
+	checks += _smoke_check(
+		InputBindings.key_for_action("build") == KEY_C, "select_applied", failures
+	)
+	var apply_conflicts := KeybindConflicts.conflict_count()
+	var expected_status := ""
+	if apply_conflicts > 0:
+		expected_status = _i18n.t(
+			"base.ui.menu.settings.profiles.imported_conflicts",
+			{"name": "Mid layout", "count": str(apply_conflicts)}
+		)
+	else:
+		expected_status = _i18n.t(
+			"base.ui.menu.settings.profiles.imported",
+			{"name": "Mid layout"}
+		)
+	checks += _smoke_check(
+		_settings_status.text == expected_status, "select_status", failures
+	)
+	checks += _smoke_check(
+		_settings_conflicts.visible == (apply_conflicts > 0)
+		and not str(_settings_conflicts.text).is_empty(),
+		"select_conflicts",
+		failures
+	)
+	checks += _smoke_check(
+		_settings_import.has_focus() and _ring_target == _settings_import,
+		"select_focus",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(_open_bindings)
+			== KeybindProfiles._canonical(InputBindings.snapshot()),
+		"select_open_snapshot",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(InputBindings.snapshot()) != before_list,
+		"select_changed_bindings",
+		failures
+	)
+
+	# 6. Invalid row refuses with its localized code reason, keeps the picker
+	# open, and leaves bindings unchanged; Cancel restores focus.
+	var after_select := KeybindProfiles._canonical(InputBindings.snapshot())
+	_on_import_profile_pressed()
+	checks += _smoke_check(
+		_import_picker_open and _import_picker_buttons.size() == 4,
+		"invalid_reopen",
+		failures
+	)
+	_import_picker_buttons[3].grab_focus()
+	_import_picker_buttons[3].pressed.emit()
+	var refused := import_picker_snapshot()
+	checks += _smoke_check(
+		_import_picker_open and bool(refused["open"])
+		and _settings_overlay.visible,
+		"invalid_stays_open",
+		failures
+	)
+	checks += _smoke_check(
+		str(refused["status"])
+			== _i18n.t(KeybindProfiles.message_key(KeybindProfiles.CODE_SCHEMA)),
+		"invalid_reason",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(InputBindings.snapshot()) == after_select,
+		"invalid_unchanged",
+		failures
+	)
+	checks += _smoke_check(
+		_import_picker_focused_row() == 3, "invalid_focus", failures
+	)
+	_import_picker_cancel.pressed.emit()
+	checks += _smoke_check(
+		not _import_picker_open and _settings_overlay.visible
+		and KeybindProfiles._canonical(InputBindings.snapshot()) == after_select
+		and _settings_import.has_focus() and _ring_target == _settings_import,
+		"invalid_cancel",
+		failures
+	)
+
+	# 7. Cancel/Esc/B leaves bindings unchanged even after focusing another row.
+	_on_import_profile_pressed()
+	_import_picker_buttons[2].grab_focus()
+	_send_import_picker_cancel()
+	checks += _smoke_check(
+		not _import_picker_open and not _import_picker_overlay.visible
+		and KeybindProfiles._canonical(InputBindings.snapshot()) == after_select
+		and _settings_import.has_focus() and _ring_target == _settings_import,
+		"cancel_unchanged",
+		failures
+	)
+
+	# 8. Bounded list reports truncation with an explicit localized status.
+	var extra_ok := true
+	for index in 29:
+		extra_ok = extra_ok and _write_import_picker_file(
+			dir.path_join("extra-%02d.json" % index), "{}"
+		)
+	checks += _smoke_check(extra_ok, "truncated_fixtures", failures)
+	_on_import_profile_pressed()
+	var truncated := import_picker_snapshot()
+	var truncated_rows: Array = truncated["buttons"]
+	checks += _smoke_check(
+		truncated_rows.size() == KeybindProfiles.PICKER_LIMIT
+		and int(truncated["total"]) == KeybindProfiles.PICKER_LIMIT + 1
+		and bool(truncated["truncated"])
+		and int(truncated["limit"]) == KeybindProfiles.PICKER_LIMIT,
+		"truncated_list",
+		failures
+	)
+	checks += _smoke_check(
+		str(truncated["status"]) == _i18n.t(
+			"base.ui.menu.settings.profiles.picker.truncated",
+			{
+				"shown": str(KeybindProfiles.PICKER_LIMIT),
+				"total": str(KeybindProfiles.PICKER_LIMIT + 1),
+			}
+		),
+		"truncated_status",
+		failures
+	)
+	checks += _smoke_check(
+		KeybindProfiles._canonical(InputBindings.snapshot()) == after_select,
+		"truncated_unchanged",
+		failures
+	)
+	_import_picker_cancel.pressed.emit()
+	checks += _smoke_check(
+		not _import_picker_open and _settings_import.has_focus(),
+		"truncated_cancel",
+		failures
+	)
+
+	# 9. Reduced motion safety (no transition owns the picker) and cleanup.
+	var reduced_was := _reduced_motion
+	_reduced_motion = true
+	_on_import_profile_pressed()
+	checks += _smoke_check(
+		_import_picker_overlay.visible and not UiMotion.is_active(_import_picker_overlay)
+		and _import_picker_cancel.has_focus(),
+		"reduced_motion",
+		failures
+	)
+	_import_picker_cancel.pressed.emit()
+	_reduced_motion = reduced_was
+	_on_settings_cancel()
+	InputBindings.reset_defaults()
+	_remove_keybind_import_picker_fixture(dir)
+	checks += _smoke_check(
+		not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)),
+		"cleanup",
+		failures
+	)
+	checks += _smoke_check(
+		not FileAccess.file_exists(_settings_path), "cleanup_settings", failures
+	)
+
+	if failures.is_empty():
+		print((
+			"KEYBIND_IMPORT_PICKER status=ok checks=%d list=1 select=1 cancel=1 "
+			+ "invalid=1 focus=1 pad=1 i18n=1"
+		) % checks)
+		get_tree().quit(0)
+	else:
+		var problem := str(failures[0])
+		push_error("Keybind import picker smoke failed: %s" % problem)
+		print("KEYBIND_IMPORT_PICKER status=error checks=%d problem=%s" % [
+			checks, problem,
+		])
+		get_tree().quit(1)
+
+
+func _remove_keybind_import_picker_fixture(dir: String) -> void:
+	var absolute := ProjectSettings.globalize_path(dir)
+	if DirAccess.dir_exists_absolute(absolute):
+		_remove_dir_tree(absolute)
+	if FileAccess.file_exists(_settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
+
+
+func _write_import_picker_file(path: String, text: String) -> bool:
+	var dir := path.get_base_dir()
+	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)):
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(text)
+	file.close()
+	return true
+
+
+func _send_import_picker_cancel() -> void:
+	var event := InputEventAction.new()
+	event.action = "ui_cancel"
+	event.pressed = true
+	_unhandled_input(event)
+
+
 func _run_keybind_conflicts_smoke() -> void:
 	var status := "ok"
 	var checks := 0

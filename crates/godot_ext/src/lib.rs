@@ -6,7 +6,7 @@
 //! resource creation stays on the main thread.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
@@ -1320,6 +1320,28 @@ struct RepairAllQuote {
     monthly_income_gain: f64,
 }
 
+/// Deterministic bounded terraform undo history depth (LIFO).
+///
+/// Each successful confirmed brush edit pushes one inverse record; the oldest
+/// record is evicted once the stack is full. Bridge-only process state, never
+/// serialized, and cleared by a world load/clear, placement clear, terrain
+/// delta clear, or economy clear.
+const TERRAFORM_UNDO_DEPTH: usize = 8;
+
+/// One applied terraform brush inverse plus the metadata needed to undo it
+/// safely: the exact charged cost to refund, the seed that owns the treasury,
+/// and the delta checksums before/after the edit for stale-state detection.
+#[derive(Clone)]
+struct TerraformUndoEntry {
+    token: u64,
+    seed: u64,
+    undo: TerraformUndo,
+    charged: f64,
+    checksum_before: u64,
+    checksum_after: u64,
+    cell_count: usize,
+}
+
 /// One serialized save waiting for the background durable write.
 struct PreparedSave {
     path: std::path::PathBuf,
@@ -1495,12 +1517,14 @@ struct TownsmithCore {
     movement_cache: Mutex<MovementCacheSlot>,
     terrain_deltas: Arc<RwLock<DeltaStore>>,
     terrain_seed: Mutex<Option<u64>>,
-    /// Last applied terraform brush inverse. Bridge-only process state: never
-    /// serialized and superseded by the next apply or world load/clear.
-    terraform_undo: Mutex<Option<TerraformUndo>>,
-    /// Token that owns [`Self::terraform_undo`], or `None` when absent.
-    terraform_undo_token: Mutex<Option<u64>>,
+    /// Bounded LIFO terraform undo history. Bridge-only process state: never
+    /// serialized and cleared by a world load/clear, placement clear, terrain
+    /// delta clear, or economy clear.
+    terraform_undo_stack: Mutex<VecDeque<TerraformUndoEntry>>,
     next_terraform_token: AtomicU64,
+    /// Refund credited by the most recent successful terraform undo (0 after a
+    /// clear). Bridge-only read-only telemetry for the HUD and smoke.
+    terraform_last_refund: Mutex<f64>,
     /// Serialized saves waiting for an asynchronous durable write.
     prepared_saves: Mutex<BTreeMap<u64, PreparedSave>>,
     /// Worker write results keyed by prepared save token.
@@ -1559,9 +1583,9 @@ impl Default for TownsmithCore {
             movement_cache: Mutex::new(MovementCacheSlot::default()),
             terrain_deltas: Arc::new(RwLock::new(DeltaStore::new())),
             terrain_seed: Mutex::new(None),
-            terraform_undo: Mutex::new(None),
-            terraform_undo_token: Mutex::new(None),
+            terraform_undo_stack: Mutex::new(VecDeque::new()),
             next_terraform_token: AtomicU64::new(0),
+            terraform_last_refund: Mutex::new(0.0),
             prepared_saves: Mutex::new(BTreeMap::new()),
             async_writes: Mutex::new(BTreeMap::new()),
             next_prepared_save: AtomicU64::new(0),
@@ -3636,6 +3660,153 @@ impl TownsmithCore {
         result
     }
 
+    /// Undo one successful `pedestrian_add_path` by removing its path with the
+    /// exact original id/next_id state and refunding the full build charge.
+    ///
+    /// The caller passes the path-store checksum captured before and after the
+    /// add. When the current store checksum differs (the paths changed), the
+    /// call refuses with `stale_undo` and changes neither the store nor the
+    /// treasury. When `before_open` is false the store is closed again so a
+    /// fresh city returns to the neutral closed state and zero checksum.
+    /// Bridge-only process state: no save field or checksum format changes.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn pedestrian_undo_add(
+        &self,
+        seed: i64,
+        id: i64,
+        expected_after_checksum: GString,
+        expected_before_checksum: GString,
+        before_open: bool,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("unknown_id", "path id must be non-negative");
+        };
+        let (path, refund, balance) = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match undo_pedestrian_add_in_stores(
+                seed,
+                id,
+                &expected_after_checksum.to_string(),
+                &expected_before_checksum.to_string(),
+                before_open,
+                &mut pedestrians,
+                &mut economy,
+            ) {
+                Ok(values) => values,
+                Err((code, message)) => return placement_simple_error(code, message),
+            }
+        };
+        let mut result = self.pedestrian_state();
+        result.set("undone", &GString::from("add"));
+        result.set("id", id as i64);
+        result.set("path", &path_to_dictionary(&path).to_variant());
+        result.set("amount", refund);
+        result.set("balance", balance);
+        result
+    }
+
+    /// Undo one successful `pedestrian_remove_path` by restoring the exact
+    /// path record/id order and checksum, debiting the refund the removal
+    /// credited.
+    ///
+    /// Refuses with `stale_undo` when the current store checksum differs from
+    /// the post-remove checksum or the restored store would not match the
+    /// pre-remove checksum. `before_economy_open` mirrors whether the removal
+    /// had an open treasury to credit, so an undo cannot mint or lose money.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn pedestrian_undo_remove(
+        &self,
+        seed: i64,
+        id: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        kind: GString,
+        width: i64,
+        expected_after_checksum: GString,
+        expected_before_checksum: GString,
+        before_economy_open: bool,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("unknown_id", "path id must be non-negative");
+        };
+        let request = match path_request_from_args(x1, z1, x2, z2, &kind.to_string(), width) {
+            Ok(request) => request,
+            Err(_) => {
+                return placement_simple_error(
+                    "stale_undo",
+                    "the recorded path data no longer matches the path store",
+                )
+            }
+        };
+        let segment = PathSegment {
+            id,
+            start: request.start,
+            end: request.end,
+            width_m: request.width_m,
+            kind: request.kind,
+        };
+        let (restored, debit, balance) = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match undo_pedestrian_remove_in_stores(
+                seed,
+                &segment,
+                &expected_after_checksum.to_string(),
+                &expected_before_checksum.to_string(),
+                before_economy_open,
+                &mut pedestrians,
+                &mut economy,
+            ) {
+                Ok(values) => values,
+                Err((code, message)) => return placement_simple_error(code, message),
+            }
+        };
+        let mut result = self.pedestrian_state();
+        result.set("undone", &GString::from("remove"));
+        result.set("id", id as i64);
+        result.set("path", &path_to_dictionary(&restored).to_variant());
+        result.set("amount", debit);
+        result.set("balance", balance);
+        result
+    }
+
     /// Recompute and return the pedestrian summary for `seed`.
     #[func]
     fn pedestrian_tick(&self, seed: i64) -> VarDictionary {
@@ -3839,6 +4010,7 @@ impl TownsmithCore {
         result.set("ok", true);
         result.set("valid", preview.is_valid() && affordable);
         result.set("length_m", length);
+        result.set("width_m", i64::from(request.width_m));
         result.set("cells", length);
         result.set("cost", cost);
         result.set("balance", balance);
@@ -11341,6 +11513,7 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        self.clear_terraform_undo();
         true
     }
 
@@ -13467,9 +13640,11 @@ impl TownsmithCore {
     /// Read-only bus line geometry for the shell overlay.
     ///
     /// Returns `{ ok, open, seed, count, lines, checksum }`. Each line entry is
-    /// `{ id, stops, capacity, headway_s, fare, checksum }` with `stops` as a
-    /// flat `[x, z, ...]` packed array in snapped road-grid cells. A closed
-    /// store reports zero lines and a zero checksum.
+    /// `{ id, name, label, stops, capacity, headway_s, fare, checksum }` with
+    /// `stops` as a flat `[x, z, ...]` packed array in snapped road-grid cells.
+    /// `name` is the trimmed custom name (empty when unset) and `label` is
+    /// `name` or the neutral `Line N` fallback. A closed store reports zero
+    /// lines and a zero checksum.
     #[func]
     fn transit_lines(&self) -> VarDictionary {
         let guard = self
@@ -13491,6 +13666,8 @@ impl TownsmithCore {
         for row in &rows {
             let mut entry = VarDictionary::new();
             entry.set("id", row.id as i64);
+            entry.set("name", &GString::from(row.name.as_str()));
+            entry.set("label", &GString::from(row.label.as_str()));
             let flat: Vec<i32> = row
                 .stops
                 .iter()
@@ -13556,6 +13733,8 @@ impl TownsmithCore {
                 result.set("ok", true);
                 result.set("seed", seed as i64);
                 result.set("id", line.id as i64);
+                result.set("name", &GString::from(line.name.as_str()));
+                result.set("label", &GString::from(transit_line_label(&line).as_str()));
                 result.set("lines", lines as i64);
                 result.set("stops", line.stops.len() as i64);
                 result.set("cost", TRANSIT_LINE_BUILD_COST);
@@ -13609,6 +13788,195 @@ impl TownsmithCore {
             }
             Err((code, message)) => placement_simple_error(&code, message),
         }
+    }
+
+    /// Rename one committed bus line by id without ticking the simulation.
+    ///
+    /// The name is trimmed and validated (no control characters, at most
+    /// [`core_city::MAX_TRANSIT_LINE_NAME_CHARS`] characters); an empty name
+    /// clears the custom label back to the neutral `Line N` display. Returns
+    /// `{ ok, seed, id, name, label, capacity, headway_s, fare, lines, stops,
+    /// checksum }` or a deterministic placement-style error dictionary.
+    #[func]
+    fn transit_rename_line(&self, seed: i64, id: i64, name: GString) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "transit line id must be non-negative");
+        };
+        match self.transit_rename_line_impl(seed, id, &name.to_string()) {
+            Ok(line) => self.transit_line_mutation_payload(seed, &line),
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Update one committed bus line's name and service parameters atomically.
+    ///
+    /// Validates the same capacity, headway, fare, and name bounds as line
+    /// creation; any refusal leaves the stored line, checksum, treasury, and
+    /// simulation unchanged and never ticks. Returns `{ ok, seed, id, name,
+    /// label, capacity, headway_s, fare, lines, stops, checksum }` or a
+    /// deterministic placement-style error dictionary.
+    #[func]
+    fn transit_update_line(
+        &self,
+        seed: i64,
+        id: i64,
+        name: GString,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "transit line id must be non-negative");
+        };
+        match self.transit_update_line_impl(seed, id, &name.to_string(), capacity, headway_s, fare)
+        {
+            Ok(line) => self.transit_line_mutation_payload(seed, &line),
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    fn transit_line_mutation_payload(&self, seed: u64, line: &TransitLine) -> VarDictionary {
+        let (lines, stops, checksum) = {
+            let guard = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            guard
+                .as_ref()
+                .filter(|store| store.seed == seed)
+                .map_or((0, 0, 0), |store| {
+                    let stops = store.lines.iter().map(|entry| entry.stops.len()).sum();
+                    (store.line_count(), stops, store.checksum())
+                })
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("id", line.id as i64);
+        result.set("name", &GString::from(line.name.as_str()));
+        result.set("label", &GString::from(transit_line_label(line).as_str()));
+        result.set("capacity", i64::from(line.vehicle_capacity));
+        result.set("headway_s", i64::from(line.headway_s));
+        result.set("fare", line.fare);
+        result.set("lines", lines as i64);
+        result.set("stops", stops as i64);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result
+    }
+
+    fn transit_rename_line_impl(
+        &self,
+        seed: u64,
+        id: u64,
+        name: &str,
+    ) -> Result<TransitLine, (String, String)> {
+        self.check_transit_edit_seed(seed)?;
+        let mut transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = transit.as_mut() else {
+            return Err((
+                "no_transit".to_string(),
+                "no transit store is open".to_string(),
+            ));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the transit store belongs to a different seed".to_string(),
+            ));
+        }
+        store
+            .rename(id, name)
+            .map_err(|error| (error.code().to_string(), error.to_string()))
+    }
+
+    fn transit_update_line_impl(
+        &self,
+        seed: u64,
+        id: u64,
+        name: &str,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+    ) -> Result<TransitLine, (String, String)> {
+        let capacity = u32::try_from(capacity)
+            .ok()
+            .filter(|value| (1..=core_city::MAX_TRANSIT_VEHICLE_CAPACITY).contains(value))
+            .ok_or_else(|| {
+                (
+                    "invalid_capacity".to_string(),
+                    format!(
+                        "vehicle capacity must be in 1..={}",
+                        core_city::MAX_TRANSIT_VEHICLE_CAPACITY
+                    ),
+                )
+            })?;
+        let headway_s = u32::try_from(headway_s)
+            .ok()
+            .filter(|value| {
+                (core_city::MIN_TRANSIT_HEADWAY_S..=core_city::MAX_TRANSIT_HEADWAY_S)
+                    .contains(value)
+            })
+            .ok_or_else(|| {
+                (
+                    "invalid_headway".to_string(),
+                    format!(
+                        "headway must be in {}..={} s",
+                        core_city::MIN_TRANSIT_HEADWAY_S,
+                        core_city::MAX_TRANSIT_HEADWAY_S
+                    ),
+                )
+            })?;
+        if !fare.is_finite() || !(0.0..=core_city::MAX_TRANSIT_FARE).contains(&fare) {
+            return Err((
+                "invalid_fare".to_string(),
+                format!(
+                    "fare must be finite and within 0..={}",
+                    core_city::MAX_TRANSIT_FARE
+                ),
+            ));
+        }
+        self.check_transit_edit_seed(seed)?;
+        let mut transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = transit.as_mut() else {
+            return Err((
+                "no_transit".to_string(),
+                "no transit store is open".to_string(),
+            ));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the transit store belongs to a different seed".to_string(),
+            ));
+        }
+        store
+            .update_line(id, name, capacity, headway_s, fare)
+            .map_err(|error| (error.code().to_string(), error.to_string()))
+    }
+
+    fn check_transit_edit_seed(&self, seed: u64) -> Result<(), (String, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = world.as_ref() {
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch".to_string(),
+                    "the world belongs to a different seed".to_string(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Advance bus ridership by `days` and credit fare revenue to the treasury.
@@ -17500,11 +17868,13 @@ impl TownsmithCore {
     /// The plan is validated first; a refused plan leaves the treasury and
     /// deltas untouched. A successful apply charges `plan.cost` through
     /// [`charge_seed_treasury`], writes the changed heights through the
-    /// existing [`DeltaStore`], and stores the exact inverse for one
-    /// [`Self::terraform_undo`]. A write failure rolls the charge back and
-    /// leaves no undo token. The result is the plan payload plus `token`
-    /// (`0` when no cell changed), `charged`, `balance_before`,
-    /// `balance_after`, `delta_checksum`, and `edits`.
+    /// existing [`DeltaStore`], and pushes one inverse onto the bounded LIFO
+    /// undo history ([`TERRAFORM_UNDO_DEPTH`]). A write failure rolls the
+    /// charge back and pushes nothing; a no-change apply returns `token = 0`
+    /// and also pushes nothing without discarding earlier history. The result
+    /// is the plan payload plus `token`, `charged`, `balance_before`,
+    /// `balance_after`, `delta_checksum`, `edits`, `undo_depth`, and
+    /// `undo_cap`.
     #[func]
     fn terraform_apply(
         &self,
@@ -17549,15 +17919,16 @@ impl TownsmithCore {
             return placement_simple_error(code, message);
         }
         let generator = WorldGenerator::new(seed);
-        let (written, checksum, edits) = {
+        let (written, checksum_before, checksum, edits) = {
             let mut deltas = self
                 .terrain_deltas
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
+            let before = deltas.checksum();
             let outcome = apply_terraform(&request, &generator, &completed, &mut deltas);
             let checksum = deltas.checksum();
             let edits = deltas.edit_count();
-            (outcome, checksum, edits)
+            (outcome, before, checksum, edits)
         };
         let outcome = match written {
             Ok(outcome) if outcome.plan.ok => outcome,
@@ -17573,30 +17944,44 @@ impl TownsmithCore {
         let balance_after = economy.as_ref().map_or(0.0, |treasury| treasury.balance);
         drop(economy);
 
-        let token = match outcome.undo {
+        let (token, undo_depth) = match outcome.undo {
             Some(undo) => {
                 let token = self.next_terraform_token.fetch_add(1, Ordering::SeqCst) + 1;
-                {
-                    let mut undo_slot = self
-                        .terraform_undo
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    let mut token_slot = self
-                        .terraform_undo_token
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    *undo_slot = Some(undo);
-                    *token_slot = Some(token);
+                let cell_count = undo.cell_count();
+                let entry = TerraformUndoEntry {
+                    token,
+                    seed,
+                    undo,
+                    charged: cost,
+                    checksum_before,
+                    checksum_after: checksum,
+                    cell_count,
+                };
+                let mut stack = self
+                    .terraform_undo_stack
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                while stack.len() >= TERRAFORM_UNDO_DEPTH {
+                    stack.pop_front();
                 }
+                stack.push_back(entry);
+                let depth = stack.len();
+                drop(stack);
                 *self
                     .terrain_seed
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = Some(seed);
-                token
+                (token, depth)
             }
             None => {
-                self.clear_terraform_undo();
-                0
+                // A no-change confirmation never pushes and never discards
+                // earlier edits.
+                let depth = self
+                    .terraform_undo_stack
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .len();
+                (0, depth)
             }
         };
 
@@ -17610,15 +17995,25 @@ impl TownsmithCore {
             &GString::from(&format!("{checksum:016x}")),
         );
         result.set("edits", edits as i64);
+        result.set("undo_depth", undo_depth as i64);
+        result.set("undo_cap", TERRAFORM_UNDO_DEPTH as i64);
         result
     }
 
-    /// Restore the delta store to the state captured by the last apply.
+    /// Undo the most recent terraform edit (bounded LIFO history).
     ///
-    /// `token` must be the token returned by that apply. The undo is
-    /// single-use: a second call or an unknown/superseded token reports
-    /// `unknown_token` and changes nothing. A negative token reports
-    /// `invalid_token`. Returns `{ ok, restored, edits, delta_checksum }`.
+    /// `token` must be the token returned by the top (most recent) apply; older
+    /// or consumed tokens report `unknown_token` and change nothing. A negative
+    /// token reports `invalid_token`. If the current delta checksum differs
+    /// from the checksum recorded after that edit (for example after an
+    /// external terrain edit), the undo refuses with `stale_undo` and leaves
+    /// the history, deltas, and treasury untouched. Restoring water, an
+    /// over-limit height, or over a completed placement added after the edit is
+    /// refused with the matching reason code without mutation. A successful
+    /// undo restores the exact pre-edit delta state, credits exactly the
+    /// charged cost through [`Economy::refund_construction`], pops the entry,
+    /// and returns `{ ok, restored, edits, delta_checksum, checksum_ok,
+    /// refund, balance_before, balance_after, depth, next_token }`.
     #[func]
     fn terraform_undo(&self, token: i64) -> VarDictionary {
         let Ok(token) = u64::try_from(token) else {
@@ -17627,92 +18022,183 @@ impl TownsmithCore {
                 "terraform undo token must be non-negative",
             );
         };
-        let undo = {
-            let mut undo_slot = self
-                .terraform_undo
+        if token == 0 {
+            return placement_simple_error(
+                "unknown_token",
+                "no terraform undo is available for this token",
+            );
+        }
+        let entry = {
+            let mut stack = self
+                .terraform_undo_stack
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let mut token_slot = self
-                .terraform_undo_token
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if token == 0 || *token_slot != Some(token) {
-                return placement_simple_error(
-                    "unknown_token",
-                    "no terraform undo is available for this token",
-                );
-            }
-            let Some(undo) = undo_slot.take() else {
-                *token_slot = None;
+            let Some(top) = stack.back() else {
                 return placement_simple_error(
                     "unknown_token",
                     "no terraform undo is available for this token",
                 );
             };
-            *token_slot = None;
-            undo
+            if top.token != token {
+                return placement_simple_error(
+                    "unknown_token",
+                    "no terraform undo is available for this token",
+                );
+            }
+            stack.pop_back().expect("checked top entry")
         };
-        let restored = undo.cell_count();
-        let (result, checksum, edits, empty) = {
+
+        let outcome: Result<VarDictionary, (&'static str, String)> = (|| {
+            let generator = WorldGenerator::new(entry.seed);
+            let completed = self.terraform_completed_placements(entry.seed)?;
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(treasury) = economy
+                .as_mut()
+                .filter(|treasury| treasury.seed == entry.seed)
+            else {
+                return Err((
+                    "no_treasury",
+                    "no treasury is open for this seed".to_string(),
+                ));
+            };
             let mut deltas = self
                 .terrain_deltas
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
-            match undo.undo(&mut deltas) {
-                Ok(()) => (
-                    Ok(()),
-                    deltas.checksum(),
-                    deltas.edit_count(),
-                    deltas.is_empty(),
-                ),
-                Err(error) => (Err(error), 0, 0, false),
+            if deltas.checksum() != entry.checksum_after {
+                return Err((
+                    "stale_undo",
+                    "terrain deltas changed since this terraform edit".to_string(),
+                ));
             }
-        };
-        match result {
-            Ok(()) => {
-                if empty {
-                    *self
-                        .terrain_seed
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = None;
-                }
-                let mut output = VarDictionary::new();
-                output.set("ok", true);
-                output.set("restored", restored as i64);
-                output.set("edits", edits as i64);
-                output.set(
-                    "delta_checksum",
-                    &GString::from(&format!("{checksum:016x}")),
-                );
-                output
+            if let Err(reason) = entry.undo.validate_restore(&generator, &deltas, &completed) {
+                return Err((reason, format!("terraform undo refused: {reason}")));
             }
-            Err(error) => {
-                let mut undo_slot = self
-                    .terraform_undo
+            let restored = entry.cell_count;
+            let balance_before = treasury.balance;
+            entry
+                .undo
+                .undo(&mut deltas)
+                .map_err(|error| ("edit_failed", error.to_string()))?;
+            let checksum = deltas.checksum();
+            let edits = deltas.edit_count();
+            let empty = deltas.is_empty();
+            let checksum_ok = checksum == entry.checksum_before;
+            let refund = if entry.charged.is_finite() && entry.charged > 0.0 {
+                entry.charged
+            } else {
+                0.0
+            };
+            if refund > 0.0 {
+                treasury.refund_construction(refund);
+            }
+            let balance_after = treasury.balance;
+            drop(deltas);
+            drop(economy);
+            if empty {
+                *self
+                    .terrain_seed
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
+            }
+            let (depth, next_token) = {
+                let stack = self
+                    .terraform_undo_stack
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                let mut token_slot = self
-                    .terraform_undo_token
+                (stack.len(), stack.back().map_or(0, |entry| entry.token))
+            };
+            *self
+                .terraform_last_refund
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = refund;
+            let mut output = VarDictionary::new();
+            output.set("ok", true);
+            output.set("restored", restored as i64);
+            output.set("edits", edits as i64);
+            output.set(
+                "delta_checksum",
+                &GString::from(&format!("{checksum:016x}")),
+            );
+            output.set("checksum_ok", checksum_ok);
+            output.set("refund", refund);
+            output.set("balance_before", balance_before);
+            output.set("balance_after", balance_after);
+            output.set("depth", depth as i64);
+            output.set("next_token", next_token as i64);
+            Ok(output)
+        })();
+        match outcome {
+            Ok(output) => output,
+            Err((code, message)) => {
+                self.terraform_undo_stack
                     .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                *undo_slot = Some(undo);
-                *token_slot = Some(token);
-                placement_simple_error("edit_failed", error.to_string())
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push_back(entry);
+                placement_simple_error(code, message)
             }
         }
     }
 
+    /// Read-only terraform undo history state for the HUD chip and smoke.
+    ///
+    /// Returns `{ ok, depth, cap, top_token, last_refund, stale, next_status }`.
+    /// `next_status` is `unavailable` when the stack is empty, `stale` when the
+    /// current delta checksum differs from the top entry, or `ready` otherwise.
+    #[func]
+    fn terraform_undo_state(&self) -> VarDictionary {
+        let (depth, top_token, top_checksum) = {
+            let stack = self
+                .terraform_undo_stack
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let top = stack.back();
+            (
+                stack.len(),
+                top.map_or(0, |entry| entry.token),
+                top.map(|entry| entry.checksum_after),
+            )
+        };
+        let current = self
+            .terrain_deltas
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .checksum();
+        let stale = top_checksum.is_some_and(|checksum| checksum != current);
+        let last_refund = *self
+            .terraform_last_refund
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let status = if depth == 0 {
+            "unavailable"
+        } else if stale {
+            "stale"
+        } else {
+            "ready"
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("depth", depth as i64);
+        result.set("cap", TERRAFORM_UNDO_DEPTH as i64);
+        result.set("top_token", top_token as i64);
+        result.set("last_refund", last_refund);
+        result.set("stale", stale);
+        result.set("next_status", &GString::from(status));
+        result
+    }
+
     fn clear_terraform_undo(&self) {
-        let mut undo_slot = self
-            .terraform_undo
+        self.terraform_undo_stack
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut token_slot = self
-            .terraform_undo_token
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        *self
+            .terraform_last_refund
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        *undo_slot = None;
-        *token_slot = None;
+            .unwrap_or_else(|error| error.into_inner()) = 0.0;
     }
 
     fn terraform_seed_error(&self, seed: u64) -> Option<VarDictionary> {
@@ -20578,6 +21064,199 @@ fn remove_pedestrian_path_from_stores(
         None => 0.0,
     };
     Ok((refund, balance))
+}
+
+fn normalize_pedestrian_checksum(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+fn pedestrian_checksum_hex(store: &PedestrianStore) -> String {
+    format!("{:016x}", store.checksum())
+}
+
+/// Shared exact-inverse helper for `pedestrian_undo_add`.
+///
+/// Removes the path with the recorded id, rewinds the id counter to the
+/// pre-add value, verifies both path-store checksums, and refunds the full
+/// per-metre charge through the existing treasury (leaving it open, matching
+/// road undo semantics). Refuses without mutation on any checksum mismatch.
+fn undo_pedestrian_add_in_stores(
+    seed: u64,
+    id: u64,
+    expected_after_checksum: &str,
+    expected_before_checksum: &str,
+    before_open: bool,
+    pedestrians: &mut Option<PedestrianStore>,
+    economy: &mut Option<Economy>,
+) -> Result<(PathSegment, f64, f64), (&'static str, String)> {
+    if pedestrians.as_ref().is_some_and(|store| store.seed != seed) {
+        return Err((
+            "seed_mismatch",
+            "the pedestrian store belongs to a different seed".to_string(),
+        ));
+    }
+    if economy
+        .as_ref()
+        .is_some_and(|treasury| treasury.seed != seed)
+    {
+        return Err((
+            "seed_mismatch",
+            "the treasury belongs to a different seed".to_string(),
+        ));
+    }
+    let Some(store) = pedestrians.as_ref() else {
+        return Err((
+            "stale_undo",
+            "no pedestrian store is open for this undo".to_string(),
+        ));
+    };
+    if normalize_pedestrian_checksum(expected_after_checksum)
+        != normalize_pedestrian_checksum(&pedestrian_checksum_hex(store))
+    {
+        return Err((
+            "stale_undo",
+            "the path store changed after this add".to_string(),
+        ));
+    }
+    let Some(index) = store.paths.iter().position(|path| path.id == id) else {
+        return Err(("stale_undo", format!("no path has id {id} for this undo")));
+    };
+    if id == 0 || store.next_id != id.checked_add(1).unwrap_or(0) {
+        return Err((
+            "stale_undo",
+            "the path id counter no longer matches this add".to_string(),
+        ));
+    }
+    let path = store.paths[index].clone();
+    let mut next = store.clone();
+    next.paths.remove(index);
+    next.next_id = id;
+    let mut next_store = Some(next);
+    if !before_open {
+        let Some(empty) = next_store.as_ref() else {
+            unreachable!();
+        };
+        if !empty.paths.is_empty() || empty.next_id != 1 {
+            return Err((
+                "stale_undo",
+                "the path store was not empty before this add".to_string(),
+            ));
+        }
+        next_store = None;
+    }
+    let restored_checksum = next_store
+        .as_ref()
+        .map_or_else(|| "0000000000000000".to_string(), pedestrian_checksum_hex);
+    if normalize_pedestrian_checksum(expected_before_checksum)
+        != normalize_pedestrian_checksum(&restored_checksum)
+    {
+        return Err((
+            "stale_undo",
+            "undoing this add would not restore the recorded path state".to_string(),
+        ));
+    }
+    let refund = pedestrian_cost(path.length_m());
+    let balance = match economy.as_mut().filter(|treasury| treasury.seed == seed) {
+        Some(treasury) => {
+            treasury.refund_road(refund);
+            treasury.balance
+        }
+        None => 0.0,
+    };
+    *pedestrians = next_store;
+    Ok((path, refund, balance))
+}
+
+/// Shared exact-inverse helper for `pedestrian_undo_remove`.
+///
+/// Reinserts the recorded path at its original id position, verifies the
+/// pre-remove checksum, and debits the refund the removal credited when the
+/// treasury was open. Refuses without mutation on any mismatch.
+fn undo_pedestrian_remove_in_stores(
+    seed: u64,
+    segment: &PathSegment,
+    expected_after_checksum: &str,
+    expected_before_checksum: &str,
+    before_economy_open: bool,
+    pedestrians: &mut Option<PedestrianStore>,
+    economy: &mut Option<Economy>,
+) -> Result<(PathSegment, f64, f64), (&'static str, String)> {
+    if pedestrians.as_ref().is_some_and(|store| store.seed != seed) {
+        return Err((
+            "seed_mismatch",
+            "the pedestrian store belongs to a different seed".to_string(),
+        ));
+    }
+    if economy
+        .as_ref()
+        .is_some_and(|treasury| treasury.seed != seed)
+    {
+        return Err((
+            "seed_mismatch",
+            "the treasury belongs to a different seed".to_string(),
+        ));
+    }
+    let Some(store) = pedestrians.as_ref() else {
+        return Err((
+            "stale_undo",
+            "no pedestrian store is open for this undo".to_string(),
+        ));
+    };
+    if normalize_pedestrian_checksum(expected_after_checksum)
+        != normalize_pedestrian_checksum(&pedestrian_checksum_hex(store))
+    {
+        return Err((
+            "stale_undo",
+            "the path store changed after this removal".to_string(),
+        ));
+    }
+    if segment.id == 0 || segment.id >= store.next_id {
+        return Err((
+            "stale_undo",
+            "the recorded path id is outside the current store".to_string(),
+        ));
+    }
+    if store.paths.iter().any(|path| path.id == segment.id) {
+        return Err((
+            "stale_undo",
+            format!("path id {} already exists", segment.id),
+        ));
+    }
+    let mut next = store.clone();
+    let index = next.paths.partition_point(|path| path.id < segment.id);
+    next.paths.insert(index, segment.clone());
+    if next.validate_loaded().is_err() {
+        return Err((
+            "stale_undo",
+            "the recorded path data is invalid for this store".to_string(),
+        ));
+    }
+    if normalize_pedestrian_checksum(expected_before_checksum)
+        != normalize_pedestrian_checksum(&pedestrian_checksum_hex(&next))
+    {
+        return Err((
+            "stale_undo",
+            "undoing this removal would not restore the recorded path state".to_string(),
+        ));
+    }
+    let debit = pedestrian_cost(segment.length_m()) * PEDESTRIAN_REFUND_SHARE;
+    let balance = if before_economy_open {
+        let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) else {
+            return Err((
+                "stale_undo",
+                "the treasury is no longer open for this undo".to_string(),
+            ));
+        };
+        treasury.charge_road(debit);
+        treasury.balance
+    } else {
+        economy
+            .as_ref()
+            .filter(|treasury| treasury.seed == seed)
+            .map_or(0.0, |treasury| treasury.balance)
+    };
+    *pedestrians = Some(next);
+    Ok((segment.clone(), debit, balance))
 }
 
 // Stable D-038 codes mirrored from `townsmith_server::protocol::codes`. The
@@ -24288,11 +24967,21 @@ fn transit_error_code(error: &TransitError) -> &'static str {
 /// Engine-free projection of one bus line for `transit_lines()`.
 struct TransitLineRow {
     id: u64,
+    name: String,
+    label: String,
     stops: Vec<[i32; 2]>,
     capacity: u32,
     headway_s: u32,
     fare: f64,
     checksum: u64,
+}
+
+fn transit_line_label(line: &TransitLine) -> String {
+    if line.name.is_empty() {
+        format!("Line {}", line.id)
+    } else {
+        line.name.clone()
+    }
 }
 
 /// Deterministic FNV-1a checksum over one line's serialized fields.
@@ -24314,6 +25003,8 @@ fn transit_line_rows(store: &TransitStore) -> Vec<TransitLineRow> {
         .iter()
         .map(|line| TransitLineRow {
             id: line.id,
+            name: line.name.clone(),
+            label: transit_line_label(line),
             stops: line.stops.iter().map(|stop| stop.cell).collect(),
             capacity: line.vehicle_capacity,
             headway_s: line.headway_s,
@@ -36701,6 +37392,8 @@ mod tests {
         let rows = transit_line_rows(&store);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, 1);
+        assert!(rows[0].name.is_empty());
+        assert_eq!(rows[0].label, "Line 1");
         assert_eq!(rows[0].stops, vec![[10, 0], [40, 0]]);
         assert_eq!(rows[0].capacity, 40);
         assert_eq!(rows[0].headway_s, 600);
@@ -36708,6 +37401,13 @@ mod tests {
         assert_eq!(rows[0].checksum, transit_line_checksum(&store.lines[0]));
         assert_eq!(transit_line_rows(&store)[0].checksum, rows[0].checksum);
         assert!(transit_line_rows(&TransitStore::new(2026)).is_empty());
+
+        let mut named = store.clone();
+        named.rename(1, "  Riverside  ").expect("rename");
+        let named_rows = transit_line_rows(&named);
+        assert_eq!(named_rows[0].name, "Riverside");
+        assert_eq!(named_rows[0].label, "Riverside");
+        assert_ne!(named_rows[0].checksum, rows[0].checksum);
     }
 
     #[test]
@@ -36855,6 +37555,205 @@ mod tests {
         let invalid = serde_json::to_string(&value).expect("invalid json");
         let (code, _) = transit_from_world_json(&invalid).expect_err("invalid transit");
         assert_eq!(code, "invalid_transit");
+    }
+
+    #[test]
+    fn transit_bridge_edits_validate_persist_and_never_refuse_by_mutating() {
+        let seed = 2026;
+        let core = TownsmithCore::default();
+        let mut roads = RoadStore::new(seed);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [0, 0],
+                    end: [50, 0],
+                    width_m: 8,
+                    one_way: false,
+                },
+                transit_flat,
+            )
+            .expect("road");
+        *core.roads.lock().expect("roads") = Some(roads);
+        let (first, _) = core
+            .transit_add_line_impl(seed, vec![[10.0, 0.0], [40.0, 0.0]], 40, 600, 2.0)
+            .expect("first line");
+        let (second, _) = core
+            .transit_add_line_impl(seed, vec![[12.0, 0.0], [44.0, 0.0]], 40, 600, 2.0)
+            .expect("second line");
+        assert_eq!(first.name, "");
+        assert_eq!(second.id, 2);
+
+        // Refusals leave the store, lines, and checksum untouched.
+        let before = core
+            .transit
+            .lock()
+            .expect("transit")
+            .as_ref()
+            .cloned()
+            .expect("store");
+        let before_checksum = before.checksum();
+        let before_balance = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |treasury| treasury.balance);
+        for (name, capacity, headway_s, fare, expected) in [
+            ("Valid", 0, 600, 2.0, "invalid_capacity"),
+            ("Valid", 1_001, 600, 2.0, "invalid_capacity"),
+            ("Valid", 40, 29, 2.0, "invalid_headway"),
+            ("Valid", 40, 86_401, 2.0, "invalid_headway"),
+            ("Valid", 40, 600, -0.5, "invalid_fare"),
+            ("Valid", 40, 600, f64::NAN, "invalid_fare"),
+            ("bad\nname", 40, 600, 2.0, "invalid_name"),
+            (
+                &"x".repeat(core_city::MAX_TRANSIT_LINE_NAME_CHARS + 1),
+                40,
+                600,
+                2.0,
+                "name_too_long",
+            ),
+        ] {
+            let (code, _) = core
+                .transit_update_line_impl(seed, 1, name, capacity, headway_s, fare)
+                .expect_err("invalid edit");
+            assert_eq!(code, expected);
+            let after = core
+                .transit
+                .lock()
+                .expect("transit")
+                .as_ref()
+                .cloned()
+                .expect("store");
+            assert_eq!(after, before);
+            assert_eq!(after.checksum(), before_checksum);
+        }
+        let (code, _) = core
+            .transit_update_line_impl(seed, 99, "Missing", 40, 600, 2.0)
+            .expect_err("unknown id");
+        assert_eq!(code, "unknown_id");
+        let (code, _) = core
+            .transit_rename_line_impl(seed, 1, "bad\u{7}")
+            .expect_err("control name");
+        assert_eq!(code, "invalid_name");
+        let (code, _) = core
+            .transit_rename_line_impl(seed, 1, &"y".repeat(49))
+            .expect_err("long name");
+        assert_eq!(code, "name_too_long");
+        assert_eq!(
+            core.transit_update_line_impl(seed + 1, 1, "Valid", 40, 600, 2.0)
+                .expect_err("seed mismatch")
+                .0,
+            "seed_mismatch"
+        );
+        assert_eq!(
+            core.transit
+                .lock()
+                .expect("transit")
+                .as_ref()
+                .expect("store")
+                .checksum(),
+            before_checksum
+        );
+        assert_eq!(
+            core.economy
+                .lock()
+                .expect("economy")
+                .as_ref()
+                .map_or(0.0, |treasury| treasury.balance),
+            before_balance
+        );
+
+        // Successful rename/update change only the transit store.
+        let renamed = core
+            .transit_rename_line_impl(seed, 2, "  Harbor Express  ")
+            .expect("rename");
+        assert_eq!(renamed.name, "Harbor Express");
+        let updated = core
+            .transit_update_line_impl(seed, 1, "River Line", 75, 300, 3.5)
+            .expect("update");
+        assert_eq!(updated.name, "River Line");
+        assert_eq!(updated.vehicle_capacity, 75);
+        assert_eq!(updated.headway_s, 300);
+        assert!((updated.fare - 3.5).abs() < 1e-9);
+        let after_update = core
+            .transit
+            .lock()
+            .expect("transit")
+            .as_ref()
+            .cloned()
+            .expect("store");
+        assert_eq!(after_update.line(1).expect("line 1"), &updated);
+        assert_eq!(after_update.line(2).expect("line 2"), &renamed);
+        assert_ne!(after_update.checksum(), before_checksum);
+        assert_eq!(
+            core.economy
+                .lock()
+                .expect("economy")
+                .as_ref()
+                .map_or(0.0, |treasury| treasury.balance),
+            before_balance
+        );
+
+        // Saving attaches the named fields; loading restores them identically.
+        let json = attach_transit_if_needed("{\n  \"format_version\": 1\n}", &after_update)
+            .expect("attach");
+        assert!(json.contains("\"name\": \"River Line\""));
+        assert!(json.contains("\"name\": \"Harbor Express\""));
+        let decoded = transit_from_world_json(&json)
+            .expect("decode")
+            .expect("store");
+        assert_eq!(decoded, after_update);
+        assert_eq!(decoded.checksum(), after_update.checksum());
+        let rows = transit_line_rows(&decoded);
+        assert_eq!(rows[0].name, "River Line");
+        assert_eq!(rows[0].label, "River Line");
+        assert_eq!(rows[1].name, "Harbor Express");
+        assert_eq!(rows[1].capacity, 40);
+
+        // Clearing a custom name restores the legacy label.
+        let cleared = core
+            .transit_rename_line_impl(seed, 2, "   ")
+            .expect("clear name");
+        assert!(cleared.name.is_empty());
+        assert_eq!(transit_line_label(&cleared), "Line 2");
+
+        // A closed store refuses without creating one.
+        core.transit_clear();
+        let (code, _) = core
+            .transit_update_line_impl(seed, 1, "No Store", 40, 600, 2.0)
+            .expect_err("closed");
+        assert_eq!(code, "no_transit");
+        assert!(core.transit.lock().expect("transit").is_none());
+    }
+
+    #[test]
+    fn transit_old_save_without_names_loads_without_rewriting() {
+        let legacy = serde_json::json!({
+            "format_version": 1,
+            "seed": 2026,
+            "next_id": 2,
+            "lines": [{
+                "id": 1,
+                "stops": [{"cell": [10, 0]}, {"cell": [40, 0]}],
+                "vehicle_capacity": 40,
+                "headway_s": 600,
+                "fare": 2.0
+            }]
+        });
+        let legacy_text = serde_json::to_string_pretty(&legacy).expect("legacy");
+        let decoded = transit_from_world_json(&format!(
+            "{{\n  \"format_version\": 1,\n  \"transit\": {legacy_text}\n}}"
+        ))
+        .expect("legacy world")
+        .expect("store");
+        assert!(decoded.lines[0].name.is_empty());
+        let reserialized = serde_json::to_value(&decoded).expect("store value");
+        assert_eq!(reserialized, legacy);
+        assert!(!reserialized.to_string().contains("\"name\""));
+        let rows = transit_line_rows(&decoded);
+        assert_eq!(rows[0].label, "Line 1");
+        assert_eq!(rows[0].checksum, transit_line_checksum(&decoded.lines[0]));
     }
 
     #[test]
@@ -37637,6 +38536,170 @@ mod tests {
         assert_eq!(error.0, "unaffordable");
         assert!(fresh_pedestrians.is_none());
         assert_eq!(broke.as_ref().expect("treasury").balance, 0.0);
+    }
+
+    #[test]
+    fn pedestrian_undo_add_and_remove_restore_exact_checksums() {
+        let seed = 2026;
+        let request = PathRequest {
+            start: [0, 0],
+            end: [10, 0],
+            width_m: 2,
+            kind: PathKind::Footpath,
+        };
+        let mut pedestrians = None;
+        let mut economy = None;
+        let (path, cost, _) = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("add");
+        let after_add = pedestrian_checksum_hex(pedestrians.as_ref().expect("store"));
+        let (undone, refund, balance) = undo_pedestrian_add_in_stores(
+            seed,
+            path.id,
+            &after_add,
+            "0000000000000000",
+            false,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("undo add");
+        assert_eq!(undone, path);
+        assert!((refund - cost).abs() < 1e-9);
+        assert!((balance - STARTING_BALANCE).abs() < 1e-9);
+        assert!(pedestrians.is_none());
+        assert!(economy.is_some(), "undo leaves the opened treasury open");
+
+        // Two paths, remove the first, and restore its exact id/order/checksum.
+        let mut pedestrians = None;
+        let mut economy = None;
+        let (first, first_cost, _) = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("first add");
+        let second_request = PathRequest {
+            start: [0, 10],
+            end: [10, 10],
+            ..request
+        };
+        let (_, _, _) = add_pedestrian_path_to_stores(
+            seed,
+            &second_request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("second add");
+        let before_remove = pedestrian_checksum_hex(pedestrians.as_ref().expect("store"));
+        let before_balance = economy.as_ref().expect("treasury").balance;
+        let (removed_refund, _) =
+            remove_pedestrian_path_from_stores(seed, first.id, &mut pedestrians, &mut economy)
+                .expect("remove");
+        let after_remove = pedestrian_checksum_hex(pedestrians.as_ref().expect("store"));
+        let (restored, debit, balance) = undo_pedestrian_remove_in_stores(
+            seed,
+            &first,
+            &after_remove,
+            &before_remove,
+            true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("undo remove");
+        assert_eq!(restored, first);
+        assert!((debit - removed_refund).abs() < 1e-9);
+        assert!((debit - first_cost * PEDESTRIAN_REFUND_SHARE).abs() < 1e-9);
+        assert!((balance - before_balance).abs() < 1e-9);
+        assert_eq!(
+            pedestrian_checksum_hex(pedestrians.as_ref().expect("store")),
+            before_remove
+        );
+
+        // Stale add/remove records refuse without changing store or treasury.
+        let checksum = pedestrian_checksum_hex(pedestrians.as_ref().expect("store"));
+        let balance = economy.as_ref().expect("treasury").balance;
+        let stale_add = undo_pedestrian_add_in_stores(
+            seed,
+            first.id,
+            &checksum,
+            &before_remove,
+            true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect_err("stale add");
+        assert_eq!(stale_add.0, "stale_undo");
+        let stale_remove = undo_pedestrian_remove_in_stores(
+            seed,
+            &first,
+            "not-the-check",
+            &checksum,
+            true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect_err("stale remove");
+        assert_eq!(stale_remove.0, "stale_undo");
+        assert_eq!(
+            pedestrian_checksum_hex(pedestrians.as_ref().expect("store")),
+            checksum
+        );
+        assert!((economy.as_ref().expect("treasury").balance - balance).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pedestrian_undo_refuses_wrong_restored_checksum() {
+        let seed = 2026;
+        let request = PathRequest {
+            start: [0, 0],
+            end: [5, 0],
+            width_m: 2,
+            kind: PathKind::Footpath,
+        };
+        let mut pedestrians = None;
+        let mut economy = None;
+        let (path, _, _) = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("add");
+        let checksum = pedestrian_checksum_hex(pedestrians.as_ref().expect("store"));
+        let balance = economy.as_ref().expect("treasury").balance;
+        let wrong_path = PathSegment {
+            end: [6, 0],
+            ..path.clone()
+        };
+        let error = undo_pedestrian_remove_in_stores(
+            seed,
+            &wrong_path,
+            &checksum,
+            &checksum,
+            true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect_err("wrong restore");
+        assert_eq!(error.0, "stale_undo");
+        assert_eq!(
+            pedestrian_checksum_hex(pedestrians.as_ref().expect("store")),
+            checksum
+        );
+        assert!((economy.as_ref().expect("treasury").balance - balance).abs() < 1e-9);
     }
 
     #[test]

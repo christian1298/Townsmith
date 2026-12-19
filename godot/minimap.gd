@@ -1,7 +1,9 @@
 extends Control
 
+const BusLines = preload("res://bus_lines.gd")
+
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
-## and five data layers: Base, Services, Traffic, Zones, and Districts.
+## and six data layers: Base, Services, Traffic, Zones, Districts, and Transit.
 ##
 ## A small top-down view of the city. Base shows road segments, placement
 ## footprints coloured by kind, and the Mayor camera's target plus a view cone.
@@ -12,9 +14,11 @@ extends Control
 ## industrial, park). Districts draws named district policy circles with
 ## colour-coded fills and distinguishable outlines plus tinted settlement
 ## boundary rings from the read-only `district_policies_state()` and
-## `settlements()` reads. Every mode is a pure projection of bridge
-## dictionaries, so no new bridge method exists and nothing mutates the world,
-## simulation, save, or a checksum.
+## `settlements()` reads. Transit draws committed bus line ribbons and stop
+## markers from the read-only `transit_lines()` payload (colour-coded by line id
+## through `bus_lines.gd`'s deterministic palette). Every mode is a pure
+## projection of bridge dictionaries, so no new bridge method exists and nothing
+## mutates the world, simulation, save, or a checksum.
 ##
 ## Layer cycling is local to the panel: the focusable on-panel **Layer** button,
 ## `L` while the panel has focus, or pad `X` while it has focus. Nothing here is
@@ -56,6 +60,9 @@ const MAX_ZONE_CELLS := 4096
 const MAX_DISTRICT_POLICIES := 64
 const MAX_SETTLEMENTS := 64
 const DISTRICT_SEGMENTS := 28
+const MAX_TRANSIT_LINES := 64
+const MAX_TRANSIT_STOPS := 512
+const MAX_TRANSIT_SEGMENTS := 512
 ## A11y copy stays inside the shared 120-character pseudo-locale bound.
 const A11Y_MAX := 120
 ## `Control.accessibility_live` polite value (Godot 4.7 exposes the property but
@@ -68,8 +75,10 @@ const LAYER_SERVICES := "services"
 const LAYER_TRAFFIC := "traffic"
 const LAYER_ZONES := "zones"
 const LAYER_DISTRICTS := "districts"
+const LAYER_TRANSIT := "transit"
 const LAYER_ORDER: Array[String] = [
 	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES, LAYER_DISTRICTS,
+	LAYER_TRANSIT,
 ]
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
@@ -157,6 +166,13 @@ const TRAFFIC_STOPS: Array[Color] = [
 ]
 const TRAFFIC_OVER_COLOR := Color(0.95, 0.32, 0.24)
 const HOME_MARKER_PX := 3.0
+const TRANSIT_CASING_COLOR := Color(0.04, 0.06, 0.09, 0.88)
+const TRANSIT_STOP_HALO_COLOR := Color(0.04, 0.06, 0.09, 0.95)
+const TRANSIT_STOP_OUTLINE_COLOR := Color(0.96, 0.98, 1.0, 0.95)
+const TRANSIT_RIBBON_CASING_PX := 5.0
+const TRANSIT_RIBBON_WIDTH_PX := 3.0
+const TRANSIT_STOP_RADIUS_PX := 3.0
+const TRANSIT_STOP_HALO_PX := 1.15
 
 const KIND_HOME := "home"
 const KIND_WORK := "work"
@@ -172,6 +188,7 @@ var _utilities_source := Callable()
 var _traffic_source := Callable()
 var _zones_source := Callable()
 var _districts_source := Callable()
+var _transit_source := Callable()
 var _title: Label
 var _layer_button: Button
 var _live_label: Label
@@ -197,6 +214,9 @@ var _traffic_edges: Array = []
 var _zone_cells: Array = []
 var _district_policies: Array = []
 var _settlement_regions: Array = []
+var _transit_lines: Array = []
+var _transit_stops: Array = []
+var _transit_segments: Array = []
 # Session-only view state: `_zoom` scales the fitted square, `_pan` offsets its
 # centre in metres. Neither is saved anywhere; `_apply_view()` clamps `_pan`.
 var _zoom := 1.0
@@ -338,7 +358,8 @@ func configure(
 	utilities_source: Callable = Callable(),
 	traffic_source: Callable = Callable(),
 	zones_source: Callable = Callable(),
-	districts_source: Callable = Callable()
+	districts_source: Callable = Callable(),
+	transit_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
@@ -350,12 +371,14 @@ func configure(
 	_traffic_source = traffic_source
 	_zones_source = zones_source
 	_districts_source = districts_source
+	_transit_source = transit_source
 	_ensure_ui()
 	_apply_text()
 	queue_redraw()
 
 
-## Active minimap layer (`base`, `services`, `traffic`, `zones`, or `districts`).
+## Active minimap layer (`base`, `services`, `traffic`, `zones`, `districts`,
+## or `transit`).
 func layer() -> String:
 	return _layer
 
@@ -399,8 +422,9 @@ func set_layer(layer_name: String) -> bool:
 	return true
 
 
-## Cycle Base -> Services -> Traffic -> Zones -> Districts -> Base while open.
-## Returns the new layer id, or "" while closed (the selection is retained).
+## Cycle Base -> Services -> Traffic -> Zones -> Districts -> Transit -> Base
+## while open. Returns the new layer id, or "" while closed (the selection is
+## retained).
 func cycle_layer() -> String:
 	if not _open:
 		return ""
@@ -825,6 +849,9 @@ func _refresh_layer(base_truncated: int) -> void:
 	_zone_cells = []
 	_district_policies = []
 	_settlement_regions = []
+	_transit_lines = []
+	_transit_stops = []
+	_transit_segments = []
 	match _layer:
 		LAYER_SERVICES:
 			_refresh_services_layer()
@@ -834,6 +861,8 @@ func _refresh_layer(base_truncated: int) -> void:
 			_refresh_zones_layer()
 		LAYER_DISTRICTS:
 			_refresh_districts_layer()
+		LAYER_TRANSIT:
+			_refresh_transit_layer()
 		_:
 			_refresh_base_layer_state(base_truncated)
 
@@ -1265,6 +1294,151 @@ func _districts_unavailable(reason_key: String) -> void:
 	_layer_state["segments"] = 0
 
 
+## Deterministic per-line colour shared with `bus_lines.gd`: ids 1..N cycle the
+## fixed line palette (`max(id, 1)` mirrors the overlay's line_color).
+func transit_line_color(line_id: int) -> Color:
+	var palette: Array = BusLines.LINE_PALETTE
+	if palette.is_empty():
+		return Color.WHITE
+	return palette[(maxi(line_id, 1) - 1) % palette.size()]
+
+
+func _refresh_transit_layer() -> void:
+	_transit_lines = []
+	_transit_stops = []
+	_transit_segments = []
+	if not _transit_source.is_valid():
+		_transit_unavailable("base.ui.minimap.reason.transit_data")
+		return
+	var raw_state = _transit_source.call()
+	var payload: Dictionary = raw_state if typeof(raw_state) == TYPE_DICTIONARY else {}
+	if not bool(payload.get("ok", false)):
+		_transit_unavailable("base.ui.minimap.reason.transit_data")
+		return
+	var raw_lines_value = payload.get("lines", [])
+	var raw_lines: Array = raw_lines_value if raw_lines_value is Array else []
+	var sorted_rows: Array = []
+	for raw_line in raw_lines:
+		if raw_line is Dictionary:
+			sorted_rows.append(raw_line)
+	sorted_rows.sort_custom(func(a, b) -> bool:
+		var a_id := int(a.get("id", -1))
+		var b_id := int(b.get("id", -1))
+		if a_id != b_id:
+			return a_id < b_id
+		return str(a.get("checksum", "")) < str(b.get("checksum", "")))
+	var lines_total := maxi(
+		int(payload.get("count", sorted_rows.size())), sorted_rows.size()
+	)
+	lines_total = maxi(0, lines_total)
+	var stops_total := 0
+	var segments_total := 0
+	for row in sorted_rows:
+		var line_id := int(row.get("id", -1))
+		if line_id < 0:
+			continue
+		var cells := _parse_transit_stops(row.get("stops", PackedInt32Array()))
+		stops_total += cells.size()
+		segments_total += maxi(0, cells.size() - 1)
+		if cells.size() < 2:
+			continue
+		if _transit_lines.size() >= MAX_TRANSIT_LINES:
+			continue
+		var available_stop_slots := maxi(0, MAX_TRANSIT_STOPS - _transit_stops.size())
+		var take := mini(cells.size(), available_stop_slots)
+		if take < 2:
+			continue
+		var color := transit_line_color(line_id)
+		var line_stop_centers: Array = []
+		for index in take:
+			var center: Vector2 = cells[index]
+			_transit_stops.append({
+				"line_id": line_id,
+				"index": index + 1,
+				"center": center,
+				"color": color,
+			})
+			line_stop_centers.append(center)
+		for index in range(1, line_stop_centers.size()):
+			if _transit_segments.size() >= MAX_TRANSIT_SEGMENTS:
+				break
+			var from_center: Vector2 = line_stop_centers[index - 1]
+			var to_center: Vector2 = line_stop_centers[index]
+			_transit_segments.append({
+				"line_id": line_id,
+				"from_index": index,
+				"to_index": index + 1,
+				"a": from_center,
+				"b": to_center,
+				"color": color,
+			})
+		_transit_lines.append({
+			"id": line_id,
+			"color": color,
+			"stops": line_stop_centers,
+			"capacity": int(row.get("capacity", 0)),
+			"headway_s": int(row.get("headway_s", 0)),
+			"fare": float(row.get("fare", 0.0)),
+			"checksum": str(row.get("checksum", "")),
+		})
+	if _transit_lines.is_empty():
+		_transit_unavailable("base.ui.minimap.reason.no_transit")
+		return
+	var riders := maxi(0, int(payload.get("riders", 0)))
+	var truncated := maxi(0, lines_total - _transit_lines.size()) \
+		+ maxi(0, stops_total - _transit_stops.size()) \
+		+ maxi(0, segments_total - _transit_segments.size())
+	var legend := _tr("base.ui.minimap.layer_transit", {
+		"lines": _format_int(lines_total),
+		"stops": _format_int(stops_total),
+		"riders": _format_int(riders),
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_TRANSIT,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"lines": lines_total,
+		"lines_drawn": _transit_lines.size(),
+		"stops": stops_total,
+		"stops_drawn": _transit_stops.size(),
+		"segments": segments_total,
+		"segments_drawn": _transit_segments.size(),
+		"riders": riders,
+		"legend": legend,
+	}
+
+
+func _transit_unavailable(reason_key: String) -> void:
+	_unavailable_layer_state(LAYER_TRANSIT, reason_key)
+	_layer_state["lines"] = 0
+	_layer_state["lines_drawn"] = 0
+	_layer_state["stops"] = 0
+	_layer_state["stops_drawn"] = 0
+	_layer_state["segments"] = 0
+	_layer_state["segments_drawn"] = 0
+	_layer_state["riders"] = 0
+
+
+## Flat `[x, z, ...]` stop pairs in world metres (the bridge's road-cell coords).
+func _parse_transit_stops(raw) -> Array[Vector2]:
+	var cells: Array[Vector2] = []
+	if not (raw is PackedInt32Array or raw is PackedFloat32Array
+			or raw is PackedFloat64Array or raw is Array):
+		return cells
+	var pair_count := int(raw.size() / 2)
+	for index in pair_count:
+		var x := float(raw[index * 2])
+		var z := float(raw[index * 2 + 1])
+		if not is_finite(x) or not is_finite(z):
+			continue
+		cells.append(Vector2(x, z))
+	return cells
+
+
 func _parse_xz(value) -> Vector2:
 	if value is PackedFloat32Array or value is PackedInt32Array 			or value is PackedFloat64Array or value is Array:
 		if value.size() < 2:
@@ -1342,7 +1516,11 @@ func _refresh_text() -> void:
 		_layer_state["legend"] = text
 	_counts_label.text = text
 	_counts_label.accessibility_name = _bounded(text)
-	_counts_label.accessibility_description = _bounded(text)
+	var description := text
+	if _layer == LAYER_TRANSIT \
+			or str(_layer_state.get("layer", "")) == LAYER_TRANSIT:
+		description = _tr("base.ui.minimap.transit_a11y")
+	_counts_label.accessibility_description = _bounded(description)
 
 
 ## Render the active layer's compact legend from its parsed state in the
@@ -1387,6 +1565,12 @@ func _format_layer_legend() -> String:
 			text = _tr("base.ui.minimap.layer_districts", {
 				"districts": _format_int(int(_layer_state.get("districts", 0))),
 				"settlements": _format_int(int(_layer_state.get("settlements", 0))),
+			})
+		LAYER_TRANSIT:
+			text = _tr("base.ui.minimap.layer_transit", {
+				"lines": _format_int(int(_layer_state.get("lines", 0))),
+				"stops": _format_int(int(_layer_state.get("stops", 0))),
+				"riders": _format_int(int(_layer_state.get("riders", 0))),
 			})
 	if truncated > 0:
 		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
@@ -1494,6 +1678,8 @@ func _draw() -> void:
 			_draw_zones(map, scale)
 		LAYER_DISTRICTS:
 			_draw_districts(map, scale)
+		LAYER_TRANSIT:
+			_draw_transit(map, scale)
 		_:
 			_draw_base(map, scale)
 
@@ -1600,6 +1786,40 @@ func _draw_districts(map: Rect2, scale: float) -> void:
 		)
 	for policy in _district_policies:
 		_draw_district_region(policy, map, scale, DISTRICT_OUTLINE_WIDTH)
+
+
+func _draw_transit(map: Rect2, scale: float) -> void:
+	_draw_roads_context(map, scale, Color(0.55, 0.60, 0.66, 0.38))
+	for segment in _transit_segments:
+		var clipped := _clip_segment(
+			_to_panel(segment["a"]), _to_panel(segment["b"]), map
+		)
+		if clipped.size() != 2:
+			continue
+		draw_line(
+			clipped[0], clipped[1], TRANSIT_CASING_COLOR,
+			TRANSIT_RIBBON_CASING_PX, true
+		)
+		draw_line(
+			clipped[0], clipped[1], segment["color"],
+			TRANSIT_RIBBON_WIDTH_PX, true
+		)
+	for stop in _transit_stops:
+		var center := _to_panel(stop["center"])
+		_draw_clipped_circle(
+			center,
+			TRANSIT_STOP_RADIUS_PX + TRANSIT_STOP_HALO_PX,
+			TRANSIT_STOP_HALO_COLOR,
+			TRANSIT_STOP_HALO_COLOR,
+			map
+		)
+		_draw_clipped_circle(
+			center,
+			TRANSIT_STOP_RADIUS_PX,
+			stop["color"],
+			TRANSIT_STOP_OUTLINE_COLOR,
+			map
+		)
 
 
 func _draw_district_region(

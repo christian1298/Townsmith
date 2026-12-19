@@ -24,7 +24,7 @@ use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
-use townsmith_server::auth::bans::{BanEntry, BanList, IpBanNetwork, IpBanRecord};
+use townsmith_server::auth::bans::{BanEntry, BanList, IpBanNetwork, IpBanRecord, CLI_CREATED_BY};
 use townsmith_server::auth::AuthError;
 use townsmith_server::bans_smoke::run_bans_smoke;
 use townsmith_server::chat_smoke::run_chat_smoke;
@@ -985,6 +985,11 @@ fn ban_expiry_text(expires_at: Option<u64>) -> String {
     expires_at.map_or_else(|| "never".to_string(), |value| value.to_string())
 }
 
+/// Optional ` created_by=<actor>` console suffix, omitted for legacy records.
+fn ban_created_by_text(created_by: Option<&str>) -> String {
+    created_by.map_or_else(String::new, |actor| format!(" created_by={actor}"))
+}
+
 /// `--ban-list [PATH]`: validate the ban file like startup, print one
 /// `BAN ...`, `BAN_IP ...`, or `BAN_CIDR ...` line per record in stable key
 /// order, then a `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary
@@ -1007,10 +1012,12 @@ fn run_ban_list(args: &[String]) -> ! {
     // `BanList` keeps `BTreeMap`s keyed by account id and normalized IP, so
     // iteration is already in the deterministic order the console promises.
     for entry in list.iter() {
+        let created_by = ban_created_by_text(entry.created_by.as_deref());
         println!(
-            "BAN account={} created_at={} reason={} expires={}",
+            "BAN account={} created_at={}{} reason={} expires={}",
             entry.account_id,
             entry.created_at,
+            created_by,
             quote_ban_reason(&entry.reason),
             ban_expiry_text(entry.expires_at)
         );
@@ -1021,9 +1028,11 @@ fn run_ban_list(args: &[String]) -> ! {
         } else {
             format!("BAN_CIDR cidr={network}")
         };
+        let created_by = ban_created_by_text(record.created_by.as_deref());
         println!(
-            "{kind} created_at={} reason={} expires={}",
+            "{kind} created_at={}{} reason={} expires={}",
             record.created_at_unix,
+            created_by,
             quote_ban_reason(&record.reason),
             ban_expiry_text(record.expires_at_unix)
         );
@@ -1187,6 +1196,7 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
             reason,
             created_at: now,
             expires_at,
+            created_by: Some(CLI_CREATED_BY.to_string()),
         },
         now,
     ) {
@@ -1224,6 +1234,7 @@ fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
             reason,
             created_at_unix: now,
             expires_at_unix: expires_at,
+            created_by: Some(CLI_CREATED_BY.to_string()),
         },
         now,
     ) {

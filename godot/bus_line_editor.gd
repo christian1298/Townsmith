@@ -1,0 +1,1201 @@
+extends Control
+
+## Focusable in-game editor for committed bus line names and service settings
+## (docs/02 transit lines, docs/56, docs/101 follow-up).
+##
+## The host opens the modal from the **Edit lines** HUD button or `Ctrl+L`, and
+## connects `apply_requested` to the bridge's `transit_update_line`. This panel
+## never touches a store, treasury, save, or simulation tick: it stages the
+## four fields, validates local numeric parsing and no-op edits, and announces
+## refusals with a polite live region. A successful bridge update closes the
+## modal and returns focus to the control that opened it.
+##
+## Interaction:
+##   - Up/Down/Tab or the D-pad move across line rows, fields, Apply, Cancel.
+##   - Enter/A on a line row selects it; on a numeric field Left/Right step
+##     headway (+60 s), capacity (+5), and fare (+0.5); on Apply/Cancel activates.
+##   - Typed LineEdit values are sent as-is (trimmed for the name) to the
+##     bridge so its stable bounds/error codes drive refusal feedback.
+##   - Esc/B cancels without writing. There is no Tween: Reduced motion and
+##     photo mode are inherently safe.
+
+signal apply_requested(payload: Dictionary)
+signal closed
+
+const A11Y_LIVE_POLITE := 1
+const A11Y_MAX_CHARS := 92
+const MAX_VISIBLE_LINES := 64
+const MAX_NAME_CHARS := 48
+const MIN_HEADWAY_S := 30
+const MAX_HEADWAY_S := 86400
+const HEADWAY_STEP := 60
+const MIN_CAPACITY := 1
+const MAX_CAPACITY := 1000
+const CAPACITY_STEP := 5
+const MIN_FARE := 0.0
+const MAX_FARE := 1000.0
+const FARE_STEP := 0.5
+const FIELD_IDS: Array[String] = ["name", "headway", "capacity", "fare"]
+
+const TEXT_COLOR := Color(0.9, 0.93, 0.97)
+const DETAIL_COLOR := Color(0.72, 0.76, 0.82)
+const GOLD_COLOR := Color(0.98, 0.78, 0.25)
+const OK_COLOR := Color(0.62, 0.86, 0.66)
+const WARN_COLOR := Color(0.98, 0.78, 0.35)
+const ERROR_COLOR := Color(0.96, 0.48, 0.42)
+
+var _i18n
+var _open := false
+var _lines: Array[Dictionary] = []
+var _total_lines := 0
+var _line_buttons: Dictionary = {}
+var _selected_id := -1
+var _status_text := ""
+var _status_kind := "info"
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _last_error_code := ""
+var _last_result: Dictionary = {}
+
+var _modal: Control
+var _panel: PanelContainer
+var _title: Label
+var _subtitle: Label
+var _selected_label: Label
+var _bounds_label: Label
+var _empty_label: Label
+var _overflow_label: Label
+var _scroll: ScrollContainer
+var _lines_box: VBoxContainer
+var _fields_box: VBoxContainer
+var _field_labels: Dictionary = {}
+var _name_input: LineEdit
+var _headway_input: LineEdit
+var _capacity_input: LineEdit
+var _fare_input: LineEdit
+var _apply_button: Button
+var _cancel_button: Button
+var _status_label: Label
+var _hint_label: Label
+var _a11y: Label
+
+
+func _ready() -> void:
+	if _i18n == null:
+		_i18n = preload("res://world_i18n.gd").new()
+	_build_ui()
+	_apply_labels()
+	_refresh_controls(false)
+	_modal.visible = false
+
+
+func configure(p_i18n = null) -> void:
+	if p_i18n != null:
+		_i18n = p_i18n
+	if _title == null:
+		return
+	_apply_labels()
+	_refresh_controls(false)
+
+
+# --- Public contract -------------------------------------------------------
+
+func is_open() -> bool:
+	return _open
+
+
+func panel_node() -> PanelContainer:
+	return _panel
+
+
+func live_region() -> Label:
+	return _a11y
+
+
+func open_instant() -> bool:
+	return true
+
+
+func uses_tween() -> bool:
+	return false
+
+
+func line_count() -> int:
+	return _lines.size()
+
+
+func total_line_count() -> int:
+	return _total_lines
+
+
+func line_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for line in _lines:
+		ids.append(int(line.get("id", -1)))
+	return ids
+
+
+func selected_line_id() -> int:
+	return _selected_id
+
+
+func selected_name() -> String:
+	var line := _line_by_id(_selected_id)
+	return str(line.get("name", ""))
+
+
+func line_button(line_id: int) -> Button:
+	return _line_buttons.get(line_id, null)
+
+
+func field_control(field: String) -> Control:
+	return _control_for(field)
+
+
+func field_text(field: String) -> String:
+	var control := _control_for(field)
+	if control is LineEdit:
+		return (control as LineEdit).text
+	return ""
+
+
+func set_field_text(field: String, value: String) -> bool:
+	var control := _control_for(field)
+	if control is LineEdit:
+		(control as LineEdit).text = value
+		return true
+	return false
+
+
+func select_line(line_id: int, announce := false) -> bool:
+	return _select_line(line_id, announce)
+
+
+func focus_control(id: String) -> bool:
+	return _focus_control(id, false)
+
+
+func focused_id() -> String:
+	return _focused_id()
+
+
+func apply_button() -> Button:
+	return _apply_button
+
+
+func cancel_button() -> Button:
+	return _cancel_button
+
+
+func empty_visible() -> bool:
+	return _empty_label != null and _empty_label.visible
+
+
+func empty_text() -> String:
+	return _empty_label.text if _empty_label != null else ""
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_kind() -> String:
+	return _status_kind
+
+
+func last_error_code() -> String:
+	return _last_error_code
+
+
+func last_result() -> Dictionary:
+	return _last_result.duplicate(true)
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func title_text() -> String:
+	return _title.text if _title != null else ""
+
+
+func subtitle_text() -> String:
+	return _subtitle.text if _subtitle != null else ""
+
+
+func hint_text() -> String:
+	return _hint_label.text if _hint_label != null else ""
+
+
+func bounds_text() -> String:
+	return _bounds_label.text if _bounds_label != null else ""
+
+
+func apply_text() -> String:
+	return _apply_button.text if _apply_button != null else ""
+
+
+func cancel_text() -> String:
+	return _cancel_button.text if _cancel_button != null else ""
+
+
+func line_text(line_id: int) -> String:
+	var button: Button = _line_buttons.get(line_id, null)
+	return button.text if button != null else ""
+
+
+func open_panel(payload: Dictionary) -> bool:
+	if _title == null:
+		return false
+	_load_lines(payload)
+	_open = true
+	_modal.visible = true
+	_status_text = ""
+	_status_kind = "info"
+	_last_error_code = ""
+	_last_result = {}
+	if _lines.is_empty():
+		_selected_id = -1
+		_clear_fields()
+	else:
+		_select_line(int(_lines[0].get("id", -1)), false)
+	_refresh_controls(false)
+	if _lines.is_empty():
+		_cancel_button.grab_focus()
+		_announce(_t("base.ui.bus.editor.a11y_empty"), "open")
+	else:
+		var first: Button = _line_buttons.get(int(_lines[0].get("id", -1)), null)
+		if first != null and first.visible:
+			first.grab_focus()
+		else:
+			_name_input.grab_focus()
+		_announce(_t("base.ui.bus.editor.selected", {
+			"id": _i18n.format_int(_selected_id),
+		}), "open")
+	return true
+
+
+func close_panel() -> void:
+	if not _open:
+		return
+	_open = false
+	_modal.visible = false
+	_release_panel_focus()
+	closed.emit()
+
+
+func cancel() -> void:
+	if not _open:
+		return
+	_last_result = {"ok": false, "cancelled": true}
+	_last_error_code = "cancelled"
+	_announce(_t("base.ui.bus.editor.cancelled"), "cancel")
+	close_panel()
+
+
+func show_error(code: String, message := "") -> void:
+	if not _open:
+		return
+	_last_error_code = code
+	_last_result = {"ok": false, "error_code": code}
+	var text := message
+	if text.is_empty():
+		text = _t("base.ui.bus.editor.rejected", {"code": code})
+	_set_status(text, "error")
+	_announce(text, "error")
+	_refresh_controls(false)
+
+
+func note_applied(announcement: String, result: Dictionary) -> void:
+	_last_error_code = ""
+	_last_result = result.duplicate(true)
+	_last_result["ok"] = true
+	_set_status(announcement, "ok")
+	_announce(announcement, "applied")
+
+
+# --- Input -----------------------------------------------------------------
+
+func handle_key(code: int, shift := false, _ctrl := false) -> bool:
+	if not _open:
+		return false
+	match code:
+		KEY_ESCAPE, KEY_B:
+			cancel()
+			return true
+		KEY_TAB:
+			return _move_focus(-1 if shift else 1)
+		KEY_UP:
+			return _move_focus(-1)
+		KEY_DOWN:
+			return _move_focus(1)
+		KEY_LEFT:
+			return _step_focused(-1)
+		KEY_RIGHT:
+			return _step_focused(1)
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			return _activate_focused()
+	return false
+
+
+func handle_pad(action: String) -> bool:
+	if not _open:
+		return false
+	match action:
+		"ui_up":
+			return _move_focus(-1)
+		"ui_down":
+			return _move_focus(1)
+		"ui_left":
+			return _step_focused(-1)
+		"ui_right":
+			return _step_focused(1)
+		"ui_accept":
+			return _activate_focused()
+		"ui_cancel":
+			cancel()
+			return true
+	return false
+
+
+func _move_focus(step: int) -> bool:
+	var ids := _focusable_ids()
+	if ids.is_empty():
+		return false
+	var current := _focused_id()
+	var index := ids.find(current)
+	if index < 0:
+		index = 0 if step >= 0 else ids.size() - 1
+	else:
+		index = posmod(index + step, ids.size())
+	return _focus_control(str(ids[index]), true)
+
+
+func _focusable_ids() -> Array[String]:
+	var ids: Array[String] = []
+	if not _open:
+		return ids
+	for line in _lines:
+		var id := int(line.get("id", -1))
+		if _line_buttons.has(id):
+			ids.append(_line_control_id(id))
+	if _selected_id >= 0 and not _lines.is_empty():
+		for field in FIELD_IDS:
+			ids.append(field)
+		ids.append("apply")
+	ids.append("cancel")
+	return ids
+
+
+func _line_control_id(id: int) -> String:
+	return "line_%d" % id
+
+
+func _control_for(id: String) -> Control:
+	if id == "name":
+		return _name_input
+	if id == "headway":
+		return _headway_input
+	if id == "capacity":
+		return _capacity_input
+	if id == "fare":
+		return _fare_input
+	if id == "apply":
+		return _apply_button
+	if id == "cancel":
+		return _cancel_button
+	if id.begins_with("line_"):
+		var line_id := int(id.substr(5))
+		return _line_buttons.get(line_id, null)
+	return null
+
+
+func _focused_id() -> String:
+	if not _open:
+		return ""
+	for id in _focusable_ids():
+		var control := _control_for(id)
+		if control != null and control.has_focus():
+			return id
+	return ""
+
+
+func _focus_control(id: String, announce := true) -> bool:
+	if not _open:
+		return false
+	var control := _control_for(id)
+	if control == null or not control.visible \
+			or not control.is_visible_in_tree() \
+			or (control is Button and (control as Button).disabled):
+		return false
+	control.grab_focus()
+	if not control.has_focus():
+		return false
+	if announce:
+		_announce(_control_a11y_description(id), "focus")
+	return true
+
+
+func _activate_focused() -> bool:
+	var id := _focused_id()
+	if id.is_empty():
+		return false
+	if id == "apply":
+		_on_apply_pressed()
+		return true
+	if id == "cancel":
+		cancel()
+		return true
+	if id.begins_with("line_"):
+		return _select_line(int(id.substr(5)), true)
+	if FIELD_IDS.has(id):
+		var control := _control_for(id)
+		if control is LineEdit:
+			control.grab_focus()
+			(control as LineEdit).select_all()
+		_announce(_control_a11y_description(id), "focus")
+		return true
+	return false
+
+
+func _step_focused(delta: int) -> bool:
+	var id := _focused_id()
+	if id == "headway":
+		return _step_numeric("headway", delta)
+	if id == "capacity":
+		return _step_numeric("capacity", delta)
+	if id == "fare":
+		return _step_numeric("fare", delta)
+	if FIELD_IDS.has(id):
+		return false
+	return false
+
+
+func _step_numeric(field: String, delta: int) -> bool:
+	if _selected_id < 0:
+		return false
+	var line := _line_by_id(_selected_id)
+	var control := _control_for(field)
+	if control == null or not (control is LineEdit):
+		return false
+	var input := control as LineEdit
+	var text := input.text.strip_edges()
+	var max_value := MAX_HEADWAY_S
+	var min_value := MIN_HEADWAY_S
+	if field == "headway":
+		var base := int(line.get("headway_s", 600))
+		if text.is_valid_int():
+			base = int(text)
+		var raw := base + delta * HEADWAY_STEP
+		var clamped := clampi(raw, MIN_HEADWAY_S, MAX_HEADWAY_S)
+		input.text = str(clamped)
+		if clamped != raw:
+			_set_status(_clamped_text(field, min_value, max_value), "warning")
+		else:
+			_set_status("", "info")
+		_announce(_control_a11y_description(field), "step")
+		_refresh_controls(false)
+		return true
+	if field == "capacity":
+		var base_cap := int(line.get("capacity", 40))
+		if text.is_valid_int():
+			base_cap = int(text)
+		var raw_cap := base_cap + delta * CAPACITY_STEP
+		var clamped_cap := clampi(raw_cap, MIN_CAPACITY, MAX_CAPACITY)
+		input.text = str(clamped_cap)
+		if clamped_cap != raw_cap:
+			_set_status(_clamped_text(field, MIN_CAPACITY, MAX_CAPACITY), "warning")
+		else:
+			_set_status("", "info")
+		_announce(_control_a11y_description(field), "step")
+		_refresh_controls(false)
+		return true
+	if field == "fare":
+		var base_fare := float(line.get("fare", 2.0))
+		if text.is_valid_float() and is_finite(float(text)):
+			base_fare = float(text)
+		var raw_fare := base_fare + float(delta) * FARE_STEP
+		var clamped_fare := clampf(raw_fare, MIN_FARE, MAX_FARE)
+		input.text = String.num(clamped_fare, 2)
+		if not is_equal_approx(clamped_fare, raw_fare):
+			_set_status(_clamped_text(field, 0, int(MAX_FARE)), "warning")
+		else:
+			_set_status("", "info")
+		_announce(_control_a11y_description(field), "step")
+		_refresh_controls(false)
+		return true
+	return false
+
+
+func _clamped_text(field: String, min_value: int, max_value: int) -> String:
+	return _t("base.ui.bus.editor.clamped", {
+		"field": _field_label(field),
+		"min": _i18n.format_int(min_value),
+		"max": _i18n.format_int(max_value),
+	})
+
+
+func _on_line_pressed(line_id: int) -> void:
+	_focus_control(_line_control_id(line_id), false)
+	_select_line(line_id, true)
+
+
+func _on_field_gui_input(event: InputEvent, field: String) -> void:
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	var key := event as InputEventKey
+	var control := _control_for(field)
+	match key.physical_keycode:
+		KEY_ESCAPE:
+			if control != null:
+				control.accept_event()
+			cancel()
+		KEY_UP:
+			if control != null:
+				control.accept_event()
+			_move_focus(-1)
+		KEY_DOWN:
+			if control != null:
+				control.accept_event()
+			_move_focus(1)
+		KEY_TAB:
+			if control != null:
+				control.accept_event()
+			_move_focus(-1 if key.shift_pressed else 1)
+		KEY_ENTER, KEY_KP_ENTER:
+			if control != null:
+				control.accept_event()
+			_on_apply_pressed()
+
+
+func _on_text_submitted(_text: String) -> void:
+	_on_apply_pressed()
+
+
+func _on_apply_pressed() -> void:
+	if not _open:
+		return
+	if _selected_id < 0 or _lines.is_empty():
+		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
+		return
+	var line := _line_by_id(_selected_id)
+	var name_text := _name_input.text.strip_edges()
+	var headway_text := _headway_input.text.strip_edges()
+	var capacity_text := _capacity_input.text.strip_edges()
+	var fare_text := _fare_input.text.strip_edges()
+	if not headway_text.is_valid_int():
+		show_error("invalid_headway", _t("base.ui.bus.editor.invalid_headway"))
+		return
+	if not capacity_text.is_valid_int():
+		show_error("invalid_capacity", _t("base.ui.bus.editor.invalid_capacity"))
+		return
+	if not fare_text.is_valid_float():
+		show_error("invalid_fare", _t("base.ui.bus.editor.invalid_fare"))
+		return
+	var headway_s := int(headway_text)
+	var capacity := int(capacity_text)
+	var fare := float(fare_text)
+	if not is_finite(fare):
+		show_error("invalid_fare", _t("base.ui.bus.editor.invalid_fare"))
+		return
+	if name_text == str(line.get("name", "")) \
+			and headway_s == int(line.get("headway_s", 0)) \
+			and capacity == int(line.get("capacity", 0)) \
+			and is_equal_approx(fare, float(line.get("fare", 0.0))):
+		_last_error_code = "no_changes"
+		_last_result = {"ok": false, "error_code": "no_changes"}
+		var unchanged := _t("base.ui.bus.editor.no_changes")
+		_set_status(unchanged, "info")
+		_announce(unchanged, "info")
+		_refresh_controls(false)
+		return
+	_last_error_code = ""
+	_last_result = {
+		"ok": false,
+		"pending": true,
+		"id": _selected_id,
+		"name": name_text,
+		"headway_s": headway_s,
+		"capacity": capacity,
+		"fare": fare,
+	}
+	apply_requested.emit({
+		"id": _selected_id,
+		"name": name_text,
+		"headway_s": headway_s,
+		"capacity": capacity,
+		"fare": fare,
+	})
+
+
+func _release_panel_focus() -> void:
+	if not is_inside_tree() or get_viewport() == null:
+		return
+	var owner := get_viewport().gui_get_focus_owner()
+	if owner != null and is_ancestor_of(owner):
+		owner.release_focus()
+
+
+# --- State and refresh -----------------------------------------------------
+
+func _load_lines(payload: Dictionary) -> void:
+	_lines.clear()
+	_line_buttons.clear()
+	_total_lines = 0
+	for child in _lines_box.get_children():
+		_lines_box.remove_child(child)
+		child.queue_free()
+	# A closed store or malformed payload renders the honest empty state.
+	var raw_lines = payload.get("lines", [])
+	if not bool(payload.get("ok", true)) or not bool(payload.get("open", false)):
+		raw_lines = []
+	if not (raw_lines is Array):
+		raw_lines = []
+	var parsed: Array[Dictionary] = []
+	for item in raw_lines:
+		if not (item is Dictionary):
+			continue
+		var entry: Dictionary = item
+		var id := int(entry.get("id", -1))
+		if id < 0:
+			continue
+		var name := str(entry.get("name", "")).strip_edges()
+		var stop_count := int(entry.get("stops_count", _stop_count(entry.get("stops", PackedInt32Array()))))
+		parsed.append({
+			"id": id,
+			"name": name,
+			"label": str(entry.get("label", "")),
+			"stops": stop_count,
+			"capacity": int(entry.get("capacity", 0)),
+			"headway_s": int(entry.get("headway_s", 0)),
+			"fare": float(entry.get("fare", 0.0)),
+			"checksum": str(entry.get("checksum", "")),
+		})
+	parsed.sort_custom(func(a, b) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0)))
+	_total_lines = parsed.size()
+	var shown := mini(parsed.size(), MAX_VISIBLE_LINES)
+	for index in shown:
+		var line: Dictionary = parsed[index]
+		_lines.append(line)
+		var id := int(line.get("id", -1))
+		var button := Button.new()
+		button.name = "BusLineRow_%d" % id
+		button.focus_mode = Control.FOCUS_ALL
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.custom_minimum_size = Vector2(0.0, 32.0)
+		button.add_theme_font_size_override("font_size", 14)
+		button.add_theme_color_override("font_color", TEXT_COLOR)
+		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		button.add_theme_stylebox_override("normal", _row_style(Color(0.09, 0.12, 0.16, 0.94), Color(0.18, 0.22, 0.28)))
+		button.add_theme_stylebox_override("hover", _row_style(Color(0.11, 0.14, 0.19, 0.96), Color(0.32, 0.38, 0.46)))
+		button.add_theme_stylebox_override("pressed", _row_style(Color(0.07, 0.09, 0.12, 0.96), Color(0.98, 0.78, 0.25, 0.7)))
+		button.add_theme_stylebox_override("focus", _focus_ring())
+		button.pressed.connect(_on_line_pressed.bind(id))
+		_lines_box.add_child(button)
+		_line_buttons[id] = button
+	_overflow_label.visible = _total_lines > shown
+	_overflow_label.text = _t("base.ui.bus.editor.overflow", {
+		"shown": _i18n.format_int(shown),
+		"total": _i18n.format_int(_total_lines),
+	}) if _overflow_label.visible else ""
+
+
+func _stop_count(stops_payload) -> int:
+	if stops_payload is PackedInt32Array:
+		return int((stops_payload as PackedInt32Array).size() / 2)
+	if stops_payload is Array:
+		return int((stops_payload as Array).size() / 2)
+	return 0
+
+
+func _select_line(line_id: int, announce := true) -> bool:
+	var line := _line_by_id(line_id)
+	if line.is_empty():
+		return false
+	_selected_id = line_id
+	_name_input.text = str(line.get("name", ""))
+	_headway_input.text = str(int(line.get("headway_s", 0)))
+	_capacity_input.text = str(int(line.get("capacity", 0)))
+	_fare_input.text = String.num(float(line.get("fare", 0.0)), 2)
+	if announce:
+		_announce(_t("base.ui.bus.editor.selected", {
+			"id": _i18n.format_int(line_id),
+		}), "select")
+	_refresh_controls(false)
+	return true
+
+
+func _clear_fields() -> void:
+	_name_input.text = ""
+	_headway_input.text = ""
+	_capacity_input.text = ""
+	_fare_input.text = ""
+
+
+func _line_by_id(line_id: int) -> Dictionary:
+	for line in _lines:
+		if int(line.get("id", -1)) == line_id:
+			return line
+	return {}
+
+
+func _line_display_name(line: Dictionary) -> String:
+	var id := int(line.get("id", -1))
+	var name := str(line.get("name", ""))
+	if not name.is_empty():
+		return name
+	return _t("base.ui.bus.editor.line_default", {"id": _i18n.format_int(id)})
+
+
+func _line_a11y_description(line: Dictionary) -> String:
+	return _clip(_t("base.ui.bus.editor.line_a11y_desc", {
+		"label": _line_display_name(line),
+		"stops": _i18n.format_int(int(line.get("stops", 0))),
+		"capacity": _i18n.format_int(int(line.get("capacity", 0))),
+		"headway": _i18n.format_int(int(line.get("headway_s", 0))),
+		"fare": _i18n.format_float(float(line.get("fare", 0.0)), 2),
+	}))
+
+
+func _refresh_controls(announce_focus := false) -> void:
+	if _title == null:
+		return
+	_apply_labels()
+	var has_lines := not _lines.is_empty()
+	var has_selection := _selected_id >= 0 and has_lines
+	_empty_label.visible = not has_lines
+	_selected_label.visible = has_selection
+	_selected_label.text = _t("base.ui.bus.editor.selected", {
+		"id": _i18n.format_int(_selected_id),
+	}) if has_selection else _t("base.ui.bus.editor.no_selection")
+	_selected_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_selected"))
+	_selected_label.accessibility_description = _clip(_selected_label.text)
+	_scroll.visible = has_lines
+	_fields_box.visible = has_selection
+	if not has_selection:
+		_clear_fields()
+	for line in _lines:
+		var id := int(line.get("id", -1))
+		var button: Button = _line_buttons.get(id, null)
+		if button == null:
+			continue
+		var display_name := _line_display_name(line)
+		button.text = _t("base.ui.bus.editor.line_row", {
+			"id": _i18n.format_int(id),
+			"label": display_name,
+			"stops": _i18n.format_int(int(line.get("stops", 0))),
+		})
+		button.accessibility_name = _clip(_t("base.ui.bus.editor.line_a11y", {
+			"id": _i18n.format_int(id),
+		}))
+		button.accessibility_description = _line_a11y_description(line)
+	for field in FIELD_IDS:
+		var label: Label = _field_labels.get(field, null)
+		if label != null:
+			label.text = _field_label(field)
+			label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_field_label", {
+				"field": _field_label(field),
+			}))
+			label.accessibility_description = label.text
+		var control := _control_for(field)
+		if control == null:
+			continue
+		control.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_%s" % field))
+		control.accessibility_description = _field_description(field)
+	_apply_button.disabled = not has_selection
+	_apply_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_apply_name"))
+	_apply_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	_cancel_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_cancel_name"))
+	_cancel_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
+	_overflow_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_overflow"))
+	_overflow_label.accessibility_description = _clip(_overflow_label.text if _overflow_label.visible else _t("base.ui.bus.editor.a11y_overflow_idle"))
+	_empty_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_empty"))
+	_empty_label.accessibility_description = _clip(_empty_label.text)
+	_hint_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_hint_name"))
+	_hint_label.accessibility_description = _clip(_hint_label.text)
+	_title.accessibility_name = _clip(_t("base.ui.bus.editor.title"))
+	_title.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_description"))
+	_subtitle.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_subtitle"))
+	_subtitle.accessibility_description = _clip(_subtitle.text)
+	_bounds_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_bounds"))
+	_bounds_label.accessibility_description = _clip(_bounds_label.text)
+	_refresh_status_label()
+	_wire_focus_ring()
+	if announce_focus:
+		var id := _focused_id()
+		if not id.is_empty():
+			_announce(_control_a11y_description(id), "focus")
+
+
+func _refresh_status_label() -> void:
+	if _status_label == null:
+		return
+	_status_label.text = _status_text
+	_status_label.visible = not _status_text.is_empty()
+	var color := OK_COLOR
+	if _status_kind == "warning":
+		color = WARN_COLOR
+	elif _status_kind == "error":
+		color = ERROR_COLOR
+	elif _status_kind == "info":
+		color = DETAIL_COLOR
+	_status_label.add_theme_color_override("font_color", color)
+	_status_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_status"))
+	_status_label.accessibility_description = _clip(
+		_status_text if not _status_text.is_empty()
+		else _t("base.ui.bus.editor.a11y_status_idle")
+	)
+
+
+func _apply_labels() -> void:
+	if _title == null:
+		return
+	_title.text = _t("base.ui.bus.editor.title")
+	_subtitle.text = _t("base.ui.bus.editor.subtitle")
+	_hint_label.text = _t("base.ui.bus.editor.hint")
+	_bounds_label.text = _t("base.ui.bus.editor.bounds", {
+		"name": _i18n.format_int(MAX_NAME_CHARS),
+		"hmin": _i18n.format_int(MIN_HEADWAY_S),
+		"hmax": _i18n.format_int(MAX_HEADWAY_S),
+		"cmin": _i18n.format_int(MIN_CAPACITY),
+		"cmax": _i18n.format_int(MAX_CAPACITY),
+		"fmax": _i18n.format_int(int(MAX_FARE)),
+	})
+	_empty_label.text = _t("base.ui.bus.editor.empty")
+	_name_input.placeholder_text = _t("base.ui.bus.editor.placeholder_name")
+	_apply_button.text = _t("base.ui.bus.editor.apply")
+	_cancel_button.text = _t("base.ui.bus.editor.cancel")
+
+
+func _field_label(field: String) -> String:
+	return _t("base.ui.bus.editor.field_%s" % field)
+
+
+func _field_description(field: String) -> String:
+	match field:
+		"name":
+			return _clip(_t("base.ui.bus.editor.a11y_name_desc", {
+				"max": _i18n.format_int(MAX_NAME_CHARS),
+			}))
+		"headway":
+			return _clip(_t("base.ui.bus.editor.a11y_headway_desc", {
+				"min": _i18n.format_int(MIN_HEADWAY_S),
+				"max": _i18n.format_int(MAX_HEADWAY_S),
+			}))
+		"capacity":
+			return _clip(_t("base.ui.bus.editor.a11y_capacity_desc", {
+				"min": _i18n.format_int(MIN_CAPACITY),
+				"max": _i18n.format_int(MAX_CAPACITY),
+			}))
+		"fare":
+			return _clip(_t("base.ui.bus.editor.a11y_fare_desc", {
+				"min": _i18n.format_int(int(MIN_FARE)),
+				"max": _i18n.format_int(int(MAX_FARE)),
+			}))
+	return ""
+
+
+func _control_a11y_description(id: String) -> String:
+	if id == "apply":
+		return _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	if id == "cancel":
+		return _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
+	if id.begins_with("line_"):
+		var line := _line_by_id(int(id.substr(5)))
+		return _line_a11y_description(line) if not line.is_empty() else ""
+	if FIELD_IDS.has(id):
+		return _field_description(id)
+	return ""
+
+
+func _wire_focus_ring() -> void:
+	var ids := _focusable_ids()
+	if ids.is_empty():
+		return
+	for index in ids.size():
+		var control := _control_for(str(ids[index]))
+		if control == null:
+			continue
+		var previous := _control_for(str(ids[(index - 1 + ids.size()) % ids.size()]))
+		var next := _control_for(str(ids[(index + 1) % ids.size()]))
+		if previous != null:
+			control.focus_neighbor_top = previous.get_path()
+			control.focus_neighbor_left = previous.get_path()
+		if next != null:
+			control.focus_neighbor_bottom = next.get_path()
+			control.focus_neighbor_right = next.get_path()
+
+
+func _set_status(text: String, kind: String) -> void:
+	_status_text = text
+	_status_kind = kind
+	_refresh_status_label()
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := str(text).strip_edges()
+	if message.is_empty():
+		return
+	_last_announcement = message
+	_last_announcement_kind = kind
+	if _a11y != null:
+		_a11y.text = _clip(message)
+		_a11y.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_status"))
+		_a11y.accessibility_description = _clip(message)
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+
+
+func _clip(text: String) -> String:
+	return str(text).left(A11Y_MAX_CHARS)
+
+
+func _t(key: String, params = null) -> String:
+	if _i18n == null:
+		return ""
+	if params is Dictionary:
+		return _i18n.t(key, params)
+	return _i18n.t(key)
+
+
+# --- Accessibility snapshot ------------------------------------------------
+
+func accessibility_snapshot() -> Dictionary:
+	var controls := {
+		"title": _title,
+		"subtitle": _subtitle,
+		"selected": _selected_label,
+		"bounds": _bounds_label,
+		"empty": _empty_label,
+		"overflow": _overflow_label,
+		"name": _name_input,
+		"headway": _headway_input,
+		"capacity": _capacity_input,
+		"fare": _fare_input,
+		"apply": _apply_button,
+		"cancel": _cancel_button,
+		"hint": _hint_label,
+		"status": _status_label,
+		"live": _a11y,
+	}
+	for line in _lines:
+		var id := int(line.get("id", -1))
+		controls[_line_control_id(id)] = _line_buttons.get(id, null)
+	var entries := {}
+	for key in controls.keys():
+		var control = controls[key]
+		if control == null or not is_instance_valid(control):
+			entries[key] = {"name": "", "description": "", "visible": false, "focus_mode": 0}
+			continue
+		entries[key] = {
+			"name": str((control as Control).accessibility_name),
+			"description": str((control as Control).accessibility_description),
+			"visible": (control as Control).visible,
+			"focus_mode": int((control as Control).focus_mode),
+		}
+	return {
+		"entries": entries,
+		"live": "polite" if _a11y != null and _a11y.accessibility_live == A11Y_LIVE_POLITE else "off",
+		"open": _open,
+	}
+
+
+# --- UI construction -------------------------------------------------------
+
+func _build_ui() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	visible = true
+
+	_modal = Control.new()
+	_modal.name = "Modal"
+	_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_modal.focus_mode = Control.FOCUS_NONE
+	_modal.visible = false
+	add_child(_modal)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modal.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modal.add_child(center)
+
+	_panel = PanelContainer.new()
+	_panel.name = "Panel"
+	_panel.custom_minimum_size = Vector2(760.0, 0.0)
+	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_panel.focus_mode = Control.FOCUS_NONE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
+	style.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(16)
+	_panel.add_theme_stylebox_override("panel", style)
+	center.add_child(_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 8)
+	_panel.add_child(column)
+
+	_title = Label.new()
+	_title.name = "Title"
+	_title.add_theme_font_size_override("font_size", 20)
+	_title.add_theme_color_override("font_color", GOLD_COLOR)
+	column.add_child(_title)
+
+	_subtitle = Label.new()
+	_subtitle.name = "Subtitle"
+	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_subtitle.add_theme_font_size_override("font_size", 13)
+	_subtitle.add_theme_color_override("font_color", TEXT_COLOR)
+	column.add_child(_subtitle)
+
+	_selected_label = Label.new()
+	_selected_label.name = "Selected"
+	_selected_label.add_theme_font_size_override("font_size", 13)
+	_selected_label.add_theme_color_override("font_color", GOLD_COLOR)
+	column.add_child(_selected_label)
+
+	_empty_label = Label.new()
+	_empty_label.name = "Empty"
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	column.add_child(_empty_label)
+
+	_scroll = ScrollContainer.new()
+	_scroll.name = "LineScroll"
+	_scroll.custom_minimum_size = Vector2(0.0, 140.0)
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	column.add_child(_scroll)
+	_lines_box = VBoxContainer.new()
+	_lines_box.name = "Lines"
+	_lines_box.add_theme_constant_override("separation", 4)
+	_lines_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_lines_box)
+
+	_overflow_label = Label.new()
+	_overflow_label.name = "Overflow"
+	_overflow_label.add_theme_font_size_override("font_size", 12)
+	_overflow_label.add_theme_color_override("font_color", WARN_COLOR)
+	column.add_child(_overflow_label)
+
+	_fields_box = VBoxContainer.new()
+	_fields_box.name = "Fields"
+	_fields_box.add_theme_constant_override("separation", 4)
+	column.add_child(_fields_box)
+	for field in FIELD_IDS:
+		var row := HBoxContainer.new()
+		row.name = "FieldRow_%s" % field
+		row.add_theme_constant_override("separation", 8)
+		_fields_box.add_child(row)
+		var label := Label.new()
+		label.name = "FieldLabel_%s" % field
+		label.custom_minimum_size = Vector2(150.0, 0.0)
+		label.add_theme_font_size_override("font_size", 13)
+		label.add_theme_color_override("font_color", DETAIL_COLOR)
+		row.add_child(label)
+		_field_labels[field] = label
+		var input := LineEdit.new()
+		input.name = "FieldInput_%s" % field
+		input.focus_mode = Control.FOCUS_ALL
+		input.custom_minimum_size = Vector2(440.0, 0.0)
+		input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		input.add_theme_stylebox_override("focus", _focus_ring())
+		input.text_submitted.connect(_on_text_submitted)
+		input.gui_input.connect(_on_field_gui_input.bind(field))
+		row.add_child(input)
+		match field:
+			"name":
+				_name_input = input
+			"headway":
+				_headway_input = input
+			"capacity":
+				_capacity_input = input
+			"fare":
+				_fare_input = input
+
+	_bounds_label = Label.new()
+	_bounds_label.name = "Bounds"
+	_bounds_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bounds_label.add_theme_font_size_override("font_size", 12)
+	_bounds_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	column.add_child(_bounds_label)
+
+	_status_label = Label.new()
+	_status_label.name = "Status"
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.add_theme_color_override("font_color", ERROR_COLOR)
+	column.add_child(_status_label)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "Buttons"
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 8)
+	column.add_child(buttons)
+
+	_apply_button = Button.new()
+	_apply_button.name = "ApplyButton"
+	_apply_button.focus_mode = Control.FOCUS_ALL
+	_apply_button.custom_minimum_size = Vector2(160.0, 34.0)
+	_apply_button.add_theme_stylebox_override("focus", _focus_ring())
+	_apply_button.pressed.connect(_on_apply_pressed)
+	buttons.add_child(_apply_button)
+
+	_cancel_button = Button.new()
+	_cancel_button.name = "CancelButton"
+	_cancel_button.focus_mode = Control.FOCUS_ALL
+	_cancel_button.custom_minimum_size = Vector2(120.0, 34.0)
+	_cancel_button.add_theme_stylebox_override("focus", _focus_ring())
+	_cancel_button.pressed.connect(cancel)
+	buttons.add_child(_cancel_button)
+
+	_hint_label = Label.new()
+	_hint_label.name = "Hint"
+	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint_label.add_theme_font_size_override("font_size", 12)
+	_hint_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	column.add_child(_hint_label)
+
+	_a11y = Label.new()
+	_a11y.name = "BusLineEditorA11y"
+	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_a11y.focus_mode = Control.FOCUS_NONE
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_a11y)
+
+
+func _row_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = bg
+	box.border_color = border
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(5)
+	box.set_content_margin_all(6)
+	return box
+
+
+func _focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.09, 0.12, 0.16, 0.96)
+	ring.border_color = GOLD_COLOR
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	ring.set_content_margin_all(4)
+	return ring

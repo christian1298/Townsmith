@@ -122,6 +122,49 @@ func _init() -> void:
 	var second := KeybindProfiles.export_profile("Combat layout", null, target_dir)
 	_check(str(second.get("file", "")) == "combat-layout-2.json", "export_unique")
 	_check(KeybindProfiles.list_profiles(target_dir).size() == 2, "list_unique")
+	# 4b. Deterministic bounded picker entries: valid first name/file order,
+	# invalid files marked last, limit clamped, missing dir -> empty.
+	var broken := FileAccess.open(
+		target_dir.path_join("broken.json"), FileAccess.WRITE
+	)
+	_check(broken != null, "picker_broken_write")
+	if broken != null:
+		broken.store_string("{ \"format\": \"townsmith.keybind-profile\",")
+		broken.close()
+	var picker_all := KeybindProfiles.picker_entries(target_dir)
+	var picker_entries: Array = picker_all.get("entries", [])
+	_check(int(picker_all.get("total", -1)) == 3, "picker_total")
+	_check(int(picker_all.get("shown", -1)) == 3, "picker_shown")
+	_check(not bool(picker_all.get("truncated", true)), "picker_not_truncated")
+	_check(picker_entries.size() == 3, "picker_entries_size")
+	_check(
+		bool((picker_entries[0] as Dictionary).get("valid", false))
+		and bool((picker_entries[1] as Dictionary).get("valid", false))
+		and not bool((picker_entries[2] as Dictionary).get("valid", true))
+		and str((picker_entries[2] as Dictionary).get("file", "")) == "broken.json",
+		"picker_invalid_last"
+	)
+	var picker_bounded := KeybindProfiles.picker_entries(target_dir, 2)
+	_check(
+		int(picker_bounded.get("total", -1)) == 3
+		and int(picker_bounded.get("shown", -1)) == 2
+		and bool(picker_bounded.get("truncated", false))
+		and (picker_bounded.get("entries", []) as Array).size() == 2,
+		"picker_bounded"
+	)
+	var picker_capped := KeybindProfiles.picker_entries(target_dir, 9999)
+	_check(
+		int(picker_capped.get("limit", 0)) == KeybindProfiles.PICKER_LIMIT
+		and not bool(picker_capped.get("truncated", true)),
+		"picker_limit_cap"
+	)
+	var picker_empty := KeybindProfiles.picker_entries(target_dir.path_join("missing"))
+	_check(
+		int(picker_empty.get("total", -1)) == 0
+		and (picker_empty.get("entries", []) as Array).is_empty()
+		and not bool(picker_empty.get("truncated", true)),
+		"picker_empty"
+	)
 
 	# 5. Round-trip: capture a full custom layout, export, reset, import, and
 	# read every key back. The re-exported action map must be identical.
@@ -235,6 +278,14 @@ func _init() -> void:
 		"base.ui.menu.settings.profiles.a11y.export",
 		"base.ui.menu.settings.profiles.a11y.import",
 		"base.ui.menu.settings.profiles.a11y.hint",
+		"base.ui.menu.settings.profiles.picker.title",
+		"base.ui.menu.settings.profiles.picker.body",
+		"base.ui.menu.settings.profiles.picker.row",
+		"base.ui.menu.settings.profiles.picker.row_invalid",
+		"base.ui.menu.settings.profiles.picker.truncated",
+		"base.ui.menu.settings.profiles.picker.a11y.row",
+		"base.ui.menu.settings.profiles.picker.a11y.invalid",
+		"base.ui.menu.settings.profiles.picker.a11y.cancel",
 		"base.ui.menu.settings.profiles.error.io",
 		"base.ui.menu.settings.profiles.error.schema",
 		"base.ui.menu.settings.profiles.error.format",

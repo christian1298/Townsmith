@@ -2,7 +2,7 @@
 title: Road Network
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-19
 tags:
   - townsmith
   - phase-2
@@ -26,8 +26,9 @@ In:
 - inclusion in the world save beside placements, construction, and deltas;
 - bridge validate/add/list/remove/clear APIs;
 - flat road meshes in `world_placement.tscn`, a two-click draw mode, and a drag run;
+- a session-only draw-width selector for the road tool over every integer width 2–24 m, defaulting to 8 m;
 - per-cell preview validity, live cost, atomic commit, cancel, and undo/refund;
-- a headless road roundtrip in the world-scene smoke plus the road-drag smoke.
+- a headless road roundtrip in the world-scene smoke plus the road-drag and road-width smokes.
 
 Out:
 
@@ -131,16 +132,18 @@ Old saves without `roads` load with the road store closed (`roads()` reports `op
 In Mayor Mode:
 
 - `G` toggles road mode.
+- While road mode is armed, `-`/`=` (keypad subtract/add) or pad `RB`/`R3` move the pending draw width one integer metre down/up over `2..=24` m; a press past a reached bound refuses with a localized message and leaves the width clamped at `2` or `24`. The focusable HUD row **Road width: N m** with `-`/`+` buttons mirrors the same control, and status/preview copy names the current width and cost.
 - Press and hold the left button at cell A, drag to cell B, then release. The end snaps to the dominant X or Z axis, so the run is one straight segment (no elbow yet).
 - The old two-click path still works: a press and release at the same cell arms the start; the next press commits. A click that moves also previews on every cursor move.
-- The preview is one fixed 512-cell MultiMesh. A cursor move only rewrites transforms and colours; it never rebuilds the mesh. Valid cells are green, blocked cells are red, and a run with any blocked cell is grey as a whole.
-- The status line shows the run length, the live cost before commit, and `valid` or `invalid: <code>`. Cost is `core_city::ROAD_COST_PER_METRE` (250 per metre) times the length.
+- The preview is one fixed 512-cell MultiMesh. A cursor move or width change only rewrites transforms, validity flags, the shared cell box width, and colours; it never rebuilds the pool. Valid cells are green, blocked cells are red, and a run with any blocked cell is grey as a whole; width changes re-query the bridge preview for the same snapped start/end so collision/terrain validity rebuilds deterministically.
+- The status line shows the run length, selected width, live cost before commit, and `valid` or `invalid: <code>`. Cost is `core_city::ROAD_COST_PER_METRE` (250 per metre) times the length; the selected width is stored on the committed segment and passed through bridge validation (out-of-range widths refuse `invalid_width`).
 - `Ctrl+Z` undoes the last committed run by id and refunds the exact amount charged.
 - `Esc`, right-click, or pad `B` cancels an armed run without placing. With no run armed they leave road mode.
 - `Backspace` clears every road segment and refunds its recorded charges.
 - Keyboard and pad reuse the existing primary action: `Enter` / pad `A` starts a run at the ghost cell and the next press commits it. No new binding is added.
 - Roads render as flat 0.2 m boxes at the sampled centre height, with a 0.1 m lift. The box is `length + 0.2 × width` (or `width × length + 0.2`).
 - The HUD reports the road count.
+- The draw width is session-only tool state: it defaults to 8 m, resets to 8 m on New City/load/reload, and adds no save field, schema, or checksum input. Photo mode and the modal pause refuse width edits; leaving road mode hides the row and restores focus to the build strip.
 
 The tool is axis-snapped and straight-only. There is no elbow, curve, or junction editor.
 
@@ -149,7 +152,7 @@ The tool is axis-snapped and straight-only. There is no elbow, curve, or junctio
 | Method | Returns | Purpose |
 |---|---|---|
 | `road_validate(seed, x1, z1, x2, z2, width)` | `Dictionary` | Validate without mutating; `{ok, length_m, width_m, cost, balance, affordable}` or `{ok:false, error_code, error, ...}` |
-| `road_run_preview(seed, x1, z1, x2, z2, width)` | `Dictionary` | Read-only run preview; `{ok, valid, length_m, cells, cost, balance, affordable, error_code, cells_valid, blocked}` |
+| `road_run_preview(seed, x1, z1, x2, z2, width)` | `Dictionary` | Read-only run preview; `{ok, valid, length_m, width_m, cells, cost, balance, affordable, error_code, cells_valid, blocked}`; rejects widths outside 2..=24 m with `invalid_width` |
 | `road_add(...)` | `Dictionary` | Validate, charge, and append atomically; `{ok, seed, count, cost, balance, road}` or `{ok:false, error_code, error}` |
 | `road_add_one_way(...)` / `road_add_tiered(...)` | `Dictionary` | Same add/charge path for a directed run (`start` is upstream) or an explicit Dirt/Paved/Avenue tier |
 | `road_set_one_way(seed, id, one_way)` | `Dictionary` | Set or clear one segment's direction without changing geometry/charge; drops derived graph/route caches on a change |
@@ -187,12 +190,19 @@ WORLD_SCENE rooms=4 preview=ok water=ok rotate=ok edits=ok place=ok roads=ok lot
 ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1 pad=1
 ```
 
+`scripts/smoke_road_width.sh` (standalone `res://road_width_smoke.tscn`) pins the width selector: default 8 m, integer steps and clamping at 2/24 via `-`/`=` and keypad, live preview width/cost/geometry and a width-sensitive terrain run that blocks at 24 m and recovers at 2 m, committed width on two-way/tiered and one-way/paved segments with exact undo refund, UI/bridge `invalid_width` refusal without mutation, load/reload/New City reset to 8 m with unchanged save bytes, pad `RB`/`R3` and focused buttons with photo/pause refusal and focus restoration, and EN/DE key parity/bounds. It requires:
+
+```text
+ROAD_WIDTH status=ok checks=<n> default=8 min=2 max=24 adjust=1 preview=1 commit=1 refuse=1 reset=1 pad=1 i18n=1
+ROAD_WIDTH_SMOKE status=ok
+```
+
 ## 8. Tests
 
 - `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear, one-way persistence/toggles, and in-place reversal checksum/conflict rules.
 - `core_city::economy`: road charge/refund leaves `construction_spent` alone and refuses an unaffordable or bankrupt city.
 - `core_city::traffic` / `route_cache` / `population`: one-way forward/reverse blocking, direction-flip flow-field rebuild, route-cache clear after reversal, and cached-vs-uncached commute recalculation.
-- Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`; `ONE_WAY_ROADS ...`; new smoke `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).
+- Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`; `ROAD_WIDTH ... status=ok ... default=8 min=2 max=24 ...`; `ONE_WAY_ROADS ...`; new smoke `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).
 
 ## 9. Limits
 
@@ -200,7 +210,7 @@ ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1
 - No junction/intersection capacity model. A collinear duplicate or overlap is rejected; a shared endpoint (T-junction) and a perpendicular crossing are allowed.
 - No lot frontage or zoning yet.
 - Roads are flat boxes, not terrain-conforming strips; slopes show gaps/overhangs at the ends.
-- The draw tool is fixed at 8 m wide; width/lane selection is later.
+- The draw tool selects an integer width 2–24 m (default 8 m) but has no lane selection within that width.
 - Slope limit is total rise, not grade per metre; long mountain roads will be rejected.
 - No utilities, sidewalks, lanes, lane-level traffic, congestion-aware routing, or simulated vehicles. [[56 - Traffic]] adds a derived graph and decorative cars; the F7 Congestion metric renders its diagnostic edge load/capacity report.
 - The 200,000-segment cap is a save guard, not a measured performance limit.
@@ -209,5 +219,5 @@ ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1
 
 1. Generate lots along frontage and add zoning (2E.3, done).
 2. Settlement boundaries and ownership (2E.4, done — [[48 - Settlement Boundaries]]).
-3. Add road width selection, intersections, and terrain-conforming strips.
+3. Add intersections, lane selection, and terrain-conforming strips.
 4. Replace the fixed rise limit with a grade/curve model.

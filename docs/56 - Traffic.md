@@ -2,7 +2,7 @@
 title: Traffic
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-19
 tags:
   - townsmith
   - phase-3
@@ -145,6 +145,14 @@ building_rows:[{id, x, z, class, road_id}], checksum
 **Classification contract.** A building is classified from `Placement::frontage_bounds` with `RoadStore::frontage_roads(bounds, LOT_ROAD_GAP_M)` — the same 2 m corridor widening (plus half the road width, rounded up for odd widths) used by lot validation, zone-growth readiness, and tourism frontage. The graph is split structurally into undirected components (`RoadGraph::components`); one-way arcs still connect their endpoints, matching `TrafficStats::components`. The main component is the component with the most nodes, with ties resolved by the component with the lexicographically smallest node (components are ordered by their smallest node). A building is **Connected** when any frontage road is on the main component (even if another frontage road is detached), **Isolated road** when frontage exists only on detached components, and **No road** when no road corridor is within the standard gap. Placement validation itself does not require road frontage; this diagnostic adds no stricter placement rule and never rejects or edits a placement.
 
 All placements are classified (construction state does not hide a building's geometry) and every segment is counted; rows are sorted by ascending id and capped at 2,048 road rows / 4,096 building rows with `truncated=true` when exceeded (counts always cover the full store). A missing road store returns `ok=true`, `open=false`, `has_roads=false`, no road rows, and every building as `no_road`. The call is derived state only: it does not create a road/world store or change any save field, placement/road/construction/economy/population/traffic checksum, routing, or job assignment. `first_issue` is the lowest-id non-connected building (`{id, x, z, class, road_id}`), or an empty dictionary when all buildings are connected/absent. Checksum is deterministic FNV-1a over the classification. The F7 **Road access** metric reads this payload whole-city (not radius-limited like the other heatmap metrics), draws building markers through the pooled `DistrictHeatmapPool` and roads through a second pooled `RoadAccessRoadPool` under `DistrictHeatmap` (each capped at `HEATMAP_MAX_CELLS = 1,024`), shows counts/legend/first-issue text with a polite <=120-character live a11y legend, hides in photo mode, and is static under Reduced motion. Smoke marker: `ROAD_ACCESS status=ok checks=127 connected=1 no_road=1 isolated=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_road_access.sh`).
+
+### Bus lines and the line editor
+
+`core_city::transit::TransitLine` gains an optional `name` (`#[serde(default, skip_serializing_if = "String::is_empty")]`), so old saves without labels load unchanged and unnamed lines serialize byte-identically to the legacy format. Format version stays 1 because the field is additive and omitted while empty. `sanitize_line_name` trims whitespace, rejects control characters (`invalid_name`), and bounds names to 48 characters (`name_too_long`). `TransitStore::rename`, `update_line`, and the capacity/headway/fare setters validate a candidate line before committing; an unknown id (`unknown_id`) or any out-of-range field (`invalid_capacity`, `invalid_headway`, `invalid_fare`) leaves the store and checksum unchanged. Ridership, trips/day, capacity, and fare math keep using the same fields.
+
+The bridge's `transit_lines()` entries add `name` (trimmed custom name or empty) and `label` (custom name or neutral `Line N`), while `transit_rename_line` and `transit_update_line` validate seed/id/fields and mutate only the transit store without ticking the simulation or touching the treasury. Refusals return stable `{ ok: false, error_code, error }` payloads; success returns the updated field values plus `lines`, `stops`, and the transit checksum. Persistence uses the existing `transit` world-save member only.
+
+The shell (`godot/bus_line_editor.gd`, opened from the focusable **Edit lines** HUD button or `Ctrl+L`) lists committed lines by ascending id, supports keyboard/pad selection, edits name/headway/capacity/fare with stepping and refusal feedback, applies/cancels, restores focus, announces live EN/DE status text, and stays instant under Reduced motion and hidden during photo mode. Headless contract: `TRANSIT_LINE_EDIT status=ok checks=<n> name=1 headway=1 capacity=1 fare=1 persist=1 refuse=1 pad=1 i18n=1` plus `TRANSIT_LINE_EDIT_SMOKE OK` (`scripts/smoke_bus_line_editor.sh`).
 
 The world scene:
 

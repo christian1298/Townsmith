@@ -47,6 +47,11 @@ const SLOT_NAME_MAX := 24
 const SLOT_META_LIMIT := 4 * 1024
 const POPULATION_MAX := 10_000_000
 const AGE_DAYS_MAX := 100_000
+## City age ids in progression order (`progression_state.age` / `age_index`).
+## Stored in the display-only info sidecar so legacy files without them read
+## as unavailable instead of a fabricated zero.
+const CITY_AGE_IDS := ["wood", "masonry", "industrial", "modern", "information"]
+const BUILDING_COUNT_MAX := 10_000_000
 ## Suffix for the read-only copy kept beside a replaced, unreadable preview.
 const CORRUPT_SUFFIX := ".corrupt"
 const PREVIEW_WIDTH := 128
@@ -260,12 +265,15 @@ static func read_meta(root: String, slot: int) -> Dictionary:
 	return parsed
 
 
-## `{population, age_days, city_name}` or `{}`. Values outside the accepted
+## `{population, age_days, city_name, city_age, city_tier, completed_buildings,
+## placement_count, thumbnail_pose}` or `{}`. Values outside the accepted
 ## range are dropped, so a hand-edited or corrupted sidecar never renders as
 ## `-1`. `day` is accepted as an alias for `age_days` and `city_name`/`name`
 ## carry the city label, so a save-header writer can extend the sidecar
 ## without a new reader. The picker still prefers the rename sidecar for the
-## displayed name.
+## displayed name. New city age/tier/building metadata is additive: missing,
+## wrong-typed, fractional, out-of-range, or age/tier-mismatched fields are
+## omitted so the picker shows the localized `—` marker.
 static func read_info(root: String, slot: int) -> Dictionary:
 	var path := info_path(root, slot)
 	if not FileAccess.file_exists(path):
@@ -280,10 +288,10 @@ static func read_info(root: String, slot: int) -> Dictionary:
 	file.close()
 	if text.is_empty():
 		return {}
-	var parsed = JSON.parse_string(text)
-	if typeof(parsed) != TYPE_DICTIONARY:
+	var parser := JSON.new()
+	if parser.parse(text) != OK or typeof(parser.data) != TYPE_DICTIONARY:
 		return {}
-	var data: Dictionary = parsed
+	var data: Dictionary = parser.data
 	var result := {}
 	var population_value = data.get("population")
 	if typeof(population_value) == TYPE_INT or typeof(population_value) == TYPE_FLOAT:
@@ -301,9 +309,45 @@ static func read_info(root: String, slot: int) -> Dictionary:
 		var city_name := normalize_name(str(data.get(city_key, "")))
 		if not city_name.is_empty():
 			result["city_name"] = city_name
+	# Additive city age/tier/building metadata. Accept only a known age id and
+	# whole-number counts in range; drop a coherent-looking pair that disagrees.
+	var raw_age = data.get("city_age")
+	if typeof(raw_age) == TYPE_STRING:
+		var city_age := str(raw_age).strip_edges().to_lower()
+		if CITY_AGE_IDS.has(city_age):
+			result["city_age"] = city_age
+	var city_tier := _info_whole_number(data.get("city_tier"), 1, CITY_AGE_IDS.size())
+	if result.has("city_age") and city_tier >= 1 \
+			and str(CITY_AGE_IDS[city_tier - 1]) != str(result["city_age"]):
+		result.erase("city_age")
+		city_tier = -1
+	if city_tier >= 1:
+		result["city_tier"] = city_tier
+	var completed_buildings := _info_whole_number(
+		data.get("completed_buildings"), 0, BUILDING_COUNT_MAX)
+	if completed_buildings >= 0:
+		result["completed_buildings"] = completed_buildings
+	var placement_count := _info_whole_number(
+		data.get("placement_count"), 0, BUILDING_COUNT_MAX)
+	if placement_count >= 0:
+		result["placement_count"] = placement_count
 	if data.has("thumbnail_pose") and typeof(data.get("thumbnail_pose")) == TYPE_DICTIONARY:
 		result[THUMB_POSE_KEY] = data.get(THUMB_POSE_KEY)
 	return result
+
+
+## Whole JSON number in `[min_value, max_value]`, or -1 when missing, a wrong
+## type, non-finite, fractional, or out of range. Godot parses JSON numbers as
+## floats, so both int and integral float are accepted.
+static func _info_whole_number(value: Variant, min_value: int, max_value: int) -> int:
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return -1
+	var number := float(value)
+	if not is_finite(number) or number != floor(number):
+		return -1
+	if number < float(min_value) or number > float(max_value):
+		return -1
+	return int(number)
 
 
 ## Persist a name atomically (temp file + rename). `name` is normalized here so

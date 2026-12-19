@@ -29,6 +29,7 @@ extends PanelContainer
 signal command_issued(command: Dictionary)
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 ## Mirrors `crates/server/src/protocol.rs` (`MAX_CHAT_CHARS`).
 const MAX_CHAT_CHARS := 280
@@ -42,6 +43,8 @@ const MAX_IGNORE_NAME := 32
 const MAX_IGNORED := 100
 const IGNORE_COMMANDS := ["ignore", "unignore"]
 const DEFAULT_LOCALE := "en"
+## Built-in `WorldI18n` launch locales. Loaded language-pack codes are resolved
+## by `WorldI18n` too, so their `direction` field drives panel mirroring.
 const SUPPORTED_LOCALES := ["en", "de"]
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
@@ -168,6 +171,9 @@ var _vk_requests := 0
 var _vk_clears := 0
 
 var _box: VBoxContainer
+## Test-only: allow embedding inside another headless smoke scene instead of
+## printing the standalone usage line and exiting 2.
+var embed_mode := false
 var _title: Label
 var _ignore_label: Label
 var _badge: Label
@@ -186,16 +192,66 @@ func _ready() -> void:
 	_parse_args()
 	if _box == null:
 		_build_ui()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	if _smoke_mode:
 		_run_smoke()
 		return
-	if DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless" and not embed_mode:
 		print("Usage: godot --headless --path godot res://chat_panel.tscn -- --smoke")
 		get_tree().quit(2)
 		return
 	_refresh()
 	_set_focus("draft", true)
 	call_deferred("_update_focus_ring")
+
+
+## Active layout direction ("ltr"/"rtl") for panel mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the standalone panel root for `direction`. The vertical
+## box, header overlay, transcript/status rows, draft row, and send button
+## inherit `layout_direction` and mirror as a unit. The draft input, character
+## counter, unread badge, and raw transcript keep explicit LTR text/layout so
+## typed text, numeric counts, badges, names, and message bodies stay readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_value_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
+
+
+func _apply_value_direction() -> void:
+	var rtl := is_layout_rtl()
+	for control in [_draft_edit, _counter_label, _badge]:
+		UiDirection.apply_ltr_value(control as Control)
+	if _transcript != null:
+		_transcript.layout_direction = Control.LAYOUT_DIRECTION_LTR
+		_transcript.text_direction = Control.TEXT_DIRECTION_LTR
+	if _focus_ring != null:
+		_focus_ring.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	if _badge != null:
+		# The badge keeps LTR digits, so mirror its own anchors explicitly to
+		# keep it in the opposite header corner and restore them exactly in LTR.
+		UiDirection.set_anchors_mirrored(_badge, rtl)
+	if _draft_edit != null and _draft_edit.get_parent() is Container:
+		(_draft_edit.get_parent() as Container).queue_sort()
+	if _box != null:
+		_box.queue_sort()
+	if is_inside_tree():
+		call_deferred("_update_focus_ring")
 
 
 ## Set the local identity shown in the default status line. The server owns the
@@ -206,15 +262,18 @@ func set_identity(id: int, display_name: String) -> void:
 	_refresh()
 
 
-## Switch the display locale. `en` / `de` are supported (regional codes such as
-## `de_DE` map to their language); anything else falls back to English. Only
-## visible labels and status/error lines refresh: entries, `last_seq`, and the
-## transcript are untouched. Returns the resolved locale.
+## Switch the display locale. `en` / `de` are built-in (regional codes such as
+## `de_DE` map to their language) and loaded language packs resolve by code,
+## including their layout direction; anything else falls back to English. Only
+## visible labels, status/error lines, and panel direction refresh: entries,
+## `last_seq`, the transcript text, and focus state are untouched. Returns the
+## resolved locale.
 func set_locale(locale: String) -> String:
-	var language := locale.strip_edges().to_lower().replace("-", "_").get_slice("_", 0)
-	if not SUPPORTED_LOCALES.has(language):
-		language = DEFAULT_LOCALE
-	_i18n.set_locale(language)
+	var normalized := locale.strip_edges().to_lower().replace("-", "_")
+	if normalized.is_empty():
+		normalized = DEFAULT_LOCALE
+	_i18n.set_locale(normalized)
+	_apply_direction()
 	_refresh_labels()
 	return _i18n.locale()
 

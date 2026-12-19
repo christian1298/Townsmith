@@ -20,6 +20,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --grid-smoke
 ##   godot --headless --path godot res://editor.tscn -- --palette-smoke
 ##   godot --headless --path godot res://editor.tscn -- --recent-materials-smoke
+##   godot --headless --path godot res://editor.tscn -- --recent-persist-smoke --phase verify
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -177,15 +178,19 @@ const PALETTE_CHIP_ACTIVE_BG := Color(0.20, 0.24, 0.30, 0.95)
 const PALETTE_CHIP_IDLE_BG := Color(0.10, 0.12, 0.15, 0.72)
 const PALETTE_CHIP_ACTIVE_BORDER := 3
 
-## Recently used materials row (docs/98 §27). Every material selection through
+## Recently used materials row (docs/98 §13b). Every material selection through
 ## the normal paths moves that id to the front, deduplicated and capped at
 ## eight. Only ids present in `MATERIALS` are shown; selecting a chip calls
 ## `_select_material` exactly like the number keys and Up/Down. Chips are
 ## focusable buttons in their own row so the palette labels stay non-focusable
-## and the numeric shortcuts are never stolen.
+## and the numeric shortcuts are never stolen. The ordered id list is persisted
+## per active profile in a small versioned ConfigFile.
 const RECENT_MATERIALS_CAP := 8
 const RECENT_MATERIAL_ROW_WIDTH := 300.0
 const RECENT_CHIP_A11Y_BOUND := PALETTE_CHIP_A11Y_BOUND
+const RECENT_MATERIALS_PERSIST_VERSION := 1
+const RECENT_MATERIALS_PERSIST_MAX_BYTES := 4096
+const RECENT_MATERIALS_PERSIST_SECTION := "recent_materials"
 
 ## Deterministic gamepad navigation. Up/Down move the active palette material
 ## in id order (the same selection the number keys and the palette print),
@@ -293,8 +298,11 @@ var _palette_chips_flow: HFlowContainer
 var _palette_chips: Array[Label] = []
 var _palette_chip_keys: Array[String] = []
 var _palette_chip_numbers: Array[int] = []
-## Recently used material row: session-only state (never saved) plus a fixed
-## pool of `RECENT_MATERIALS_CAP` focusable chip buttons.
+## Recently used material row: per-profile persisted state plus a fixed pool of
+## `RECENT_MATERIALS_CAP` focusable chip buttons. The path follows the active
+## profile (`default` keeps `user://editor_recent_materials.cfg`, a named
+## profile uses `user://profiles/<id>/editor_recent_materials.cfg`).
+var _recent_materials_path := EditorMenuSettings.active_editor_recent_materials_path()
 var _recent_row: VBoxContainer
 var _recent_title_label: Label
 var _recent_empty_label: Label
@@ -499,6 +507,7 @@ func _ready() -> void:
 	_i18n = EditorI18n.new()
 	_metrics = EditorMetrics.new()
 	_load_editor_prefs()
+	_load_recent_materials()
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
@@ -598,6 +607,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_recent_materials_smoke")
+		return
+
+	if _is_recent_persist_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_recent_persist_smoke")
 		return
 
 	if _is_stats_smoke():
@@ -5472,7 +5487,7 @@ func palette_chip_snapshot() -> Array:
 		})
 	return rows
 
-## Build the session-only recently used materials row. The fixed chip pool is
+## Build the persisted recently used materials row. The fixed chip pool is
 ## created once so focus, theme overrides, and neighbor paths stay stable while
 ## the visible list order changes.
 func _build_recent_materials_row(parent: Control) -> void:
@@ -5554,24 +5569,125 @@ func _push_recent_id(entries: Array, id: int, cap: int = RECENT_MATERIALS_CAP) -
 	return out
 
 
-func _sanitize_recent_materials() -> void:
+## Deterministic validation for stored ids: only integer palette material ids
+## survive, in first-seen order, deduplicated and capped. Wrong types, unknown
+## ids, removed ids, duplicates, and entries past `cap` are dropped.
+func _sanitize_recent_ids(raw_entries, cap: int = RECENT_MATERIALS_CAP) -> Array:
 	var clean: Array = []
-	for raw in _recent_materials:
+	if cap <= 0 or typeof(raw_entries) != TYPE_ARRAY:
+		return clean
+	for raw in raw_entries:
+		if typeof(raw) != TYPE_INT:
+			continue
 		var id := int(raw)
 		if not _is_palette_material(id) or clean.has(id):
 			continue
 		clean.append(id)
-		if clean.size() >= RECENT_MATERIALS_CAP:
+		if clean.size() >= cap:
 			break
-	_recent_materials = clean
+	return clean
+
+
+func _sanitize_recent_materials() -> void:
+	_recent_materials = _sanitize_recent_ids(_recent_materials)
+
+
+## Read and sanitize one persisted recent-material list. Missing, unreadable,
+## corrupt, oversized, wrong-version, or legacy files fall back to an empty
+## list and never create a file or directory.
+func _read_recent_materials_file(path: String) -> Array:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return []
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return []
+	var length := int(file.get_length())
+	file.close()
+	if length <= 0 or length > RECENT_MATERIALS_PERSIST_MAX_BYTES:
+		return []
+	var config := ConfigFile.new()
+	if config.load(path) != OK:
+		return []
+	if not config.has_section_key(RECENT_MATERIALS_PERSIST_SECTION, "version"):
+		return []
+	var version = config.get_value(RECENT_MATERIALS_PERSIST_SECTION, "version", null)
+	if typeof(version) != TYPE_INT or int(version) != RECENT_MATERIALS_PERSIST_VERSION:
+		return []
+	if not config.has_section_key(RECENT_MATERIALS_PERSIST_SECTION, "ids"):
+		return []
+	var raw = config.get_value(RECENT_MATERIALS_PERSIST_SECTION, "ids", [])
+	return _sanitize_recent_ids(raw)
+
+
+func _load_recent_materials() -> void:
+	_recent_materials = _read_recent_materials_file(_recent_materials_path)
+
+
+func _remove_recent_materials_file(path: String) -> Error:
+	if path.is_empty():
+		return OK
+	if not FileAccess.file_exists(path):
+		return OK
+	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+## Persist the current ordered ids atomically through `<path>.tmp`. An empty
+## list removes the file instead of writing an empty record. Returns the
+## ConfigFile/DirAccess error; callers ignore failures so a broken prefs path
+## never interrupts editing or selection.
+func _save_recent_materials() -> Error:
+	_sanitize_recent_materials()
+	var path := _recent_materials_path
+	if _recent_materials.is_empty():
+		return _remove_recent_materials_file(path)
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var absolute := ProjectSettings.globalize_path(path)
+	var base_dir := absolute.get_base_dir()
+	if not base_dir.is_empty() and not DirAccess.dir_exists_absolute(base_dir):
+		var dir_error := DirAccess.make_dir_recursive_absolute(base_dir)
+		if dir_error != OK:
+			return dir_error
+	var temp := absolute + ".tmp"
+	var config := ConfigFile.new()
+	config.set_value(
+		RECENT_MATERIALS_PERSIST_SECTION, "version",
+		RECENT_MATERIALS_PERSIST_VERSION)
+	config.set_value(
+		RECENT_MATERIALS_PERSIST_SECTION, "ids",
+		_recent_materials.duplicate())
+	var error := config.save(temp)
+	if error != OK:
+		if FileAccess.file_exists(temp):
+			DirAccess.remove_absolute(temp)
+		return error
+	var renamed := DirAccess.rename_absolute(temp, absolute)
+	if renamed != OK:
+		if FileAccess.file_exists(absolute):
+			DirAccess.remove_absolute(absolute)
+		renamed = DirAccess.rename_absolute(temp, absolute)
+	if renamed != OK and FileAccess.file_exists(temp):
+		DirAccess.remove_absolute(temp)
+	return renamed
+
+
+## Clear the live list and remove only the active profile's recent-materials
+## file. Missing files are already clean and return OK.
+func clear_recent_materials() -> Error:
+	_recent_materials = []
+	if _recent_row != null:
+		_refresh_recent_materials()
+	return _remove_recent_materials_file(_recent_materials_path)
 
 
 ## Called by `_select_material` so number keys, Up/Down, pad Accept, and chip
-## activation all feed the same session list. Unknown ids are ignored.
+## activation all feed the same list and trigger an atomic profile save.
+## Unknown ids are ignored and never write.
 func _record_recent_material(id: int) -> void:
 	if not _is_palette_material(id):
 		return
-	_recent_materials = _push_recent_id(_recent_materials, id)
+	_recent_materials = _sanitize_recent_ids(_push_recent_id(_recent_materials, id))
+	_save_recent_materials()
 
 
 func _activate_recent_chip(index: int) -> void:
@@ -8891,6 +9007,14 @@ func _run_recent_materials_smoke() -> void:
 	get_window().size = Vector2i(1920, 1080)
 	await get_tree().process_frame
 	await get_tree().process_frame
+	# Preserve any pre-existing recents file and reset the in-memory row to the
+	# deterministic empty state these session contracts assume.
+	var had_persisted_recents := FileAccess.file_exists(_recent_materials_path)
+	var persisted_recents_backup := ""
+	if had_persisted_recents:
+		persisted_recents_backup = FileAccess.get_file_as_string(_recent_materials_path)
+	_recent_materials = []
+	_refresh_recent_materials()
 	var status := "ok"
 	var checks := 0
 	var history_before := _history.size()
@@ -9230,12 +9354,477 @@ func _run_recent_materials_smoke() -> void:
 				or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2)):
 			status = "mutated"
 
+	# Restore the developer's recents file so a direct invocation stays
+	# side-effect free; the shell wrapper also isolates XDG_DATA_HOME.
+	if had_persisted_recents:
+		var backup_absolute := ProjectSettings.globalize_path(_recent_materials_path)
+		DirAccess.make_dir_recursive_absolute(backup_absolute.get_base_dir())
+		var restore := FileAccess.open(_recent_materials_path, FileAccess.WRITE)
+		if restore != null:
+			restore.store_string(persisted_recents_backup)
+			restore.close()
+	else:
+		_remove_recent_materials_file(_recent_materials_path)
+	if FileAccess.file_exists(_recent_materials_path + ".tmp"):
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(_recent_materials_path + ".tmp"))
+
 	if status == "ok":
 		print("EDITOR_RECENT_MATERIALS status=ok checks=%d empty=1 order=1 dedupe=1 cap=1 select=1 pad=1 i18n=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Recent materials smoke failed: %s" % status)
 		print("EDITOR_RECENT_MATERIALS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+## Per-profile recently-used-materials persistence contract (docs/98 §13b).
+##
+## The shell wrapper runs `--phase seed` once, then `--phase verify` in a fresh
+## process to prove editor startup restores the seeded list. The verify phase
+## then checks MRU order/dedupe/cap writes through number-key, chip, and pad
+## paths, valid-only selection saves, per-profile isolation, deterministic
+## fallback for missing/corrupt/legacy/wrong-version/oversized/invalid files,
+## clear/reset behavior, fail-clean save errors, EN/DE/a11y bounds, and no
+## volume/history mutation. Prints
+## `EDITOR_RECENT_PERSIST status=ok checks=N persist=1 reload=1 isolate=1
+## cap=1 corrupt=1 clear=1 pad=1 i18n=1`.
+func _run_recent_persist_smoke() -> void:
+	await get_tree().process_frame
+	var args := OS.get_cmdline_user_args()
+	var phase := "verify"
+	for index in args.size():
+		var arg := str(args[index])
+		if arg == "--phase" and index + 1 < args.size():
+			phase = str(args[index + 1])
+			break
+		if arg.begins_with("--phase="):
+			phase = arg.substr("--phase=".length())
+			break
+	if phase == "seed":
+		_run_recent_persist_seed()
+		return
+	await _run_recent_persist_verify()
+
+
+func _run_recent_persist_seed() -> void:
+	var status := "ok"
+	clear_recent_materials()
+	_select_material(2)
+	_select_material(4)
+	_select_material(2)
+	var persisted := _read_recent_materials_file(_recent_materials_path)
+	if recent_material_ids() != [2, 4] or persisted != [2, 4] \
+			or not FileAccess.file_exists(_recent_materials_path) \
+			or FileAccess.file_exists(_recent_materials_path + ".tmp"):
+		status = "seed_state"
+	if status == "ok":
+		print("EDITOR_RECENT_PERSIST_SEED status=ok")
+		get_tree().quit(0)
+	else:
+		push_error("Recent persist seed failed: %s" % status)
+		print("EDITOR_RECENT_PERSIST_SEED status=error problem=%s" % status)
+		get_tree().quit(1)
+
+
+func _run_recent_persist_verify() -> void:
+	var status := "ok"
+	var checks := 0
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	var stats_before: Dictionary = _core.editor_volume_stats()
+
+	# A fresh process restored the seeded MRU list through `_ready` and the row
+	# chips mirror it without a leftover temp file.
+	var startup := recent_materials_snapshot()
+	var startup_chips: Array = startup["chips"]
+	checks += 1
+	if (startup["ids"] as Array) != [2, 4] \
+			or bool(startup["empty"]) \
+			or startup_chips.size() != 2 \
+			or int(startup_chips[0]["material"]) != 2 \
+			or int(startup_chips[1]["material"]) != 4 \
+			or _read_recent_materials_file(_recent_materials_path) != [2, 4] \
+			or not FileAccess.file_exists(_recent_materials_path) \
+			or FileAccess.file_exists(_recent_materials_path + ".tmp"):
+		status = "startup_restore"
+	checks += 1
+	if status == "ok" and (
+			_recent_materials_path != Profile.editor_recent_materials_path()
+			or not _recent_materials_path.ends_with("/editor_recent_materials.cfg")
+			or str(Profile.profile_paths("default")["recent_materials"])
+				!= "user://editor_recent_materials.cfg"
+			or str(Profile.profile_paths("work_1")["recent_materials"])
+				!= "user://profiles/work_1/editor_recent_materials.cfg"
+			or str(Profile.profile_paths("../evil")["recent_materials"])
+				!= "user://editor_recent_materials.cfg"):
+		status = "path_schema"
+
+	# Number-key, chip, and direct selections write immediately with MRU order,
+	# dedupe, and the cap.
+	if status == "ok":
+		var key_event := InputEventKey.new()
+		key_event.pressed = true
+		key_event.keycode = KEY_5
+		key_event.physical_keycode = KEY_5
+		_unhandled_input(key_event)
+		await get_tree().process_frame
+		checks += 1
+		if _active_material != 5 or recent_material_ids() != [5, 2, 4] \
+				or _read_recent_materials_file(_recent_materials_path) != [5, 2, 4] \
+				or FileAccess.file_exists(_recent_materials_path + ".tmp"):
+			status = "persist_number"
+		var target_chip: Button = _recent_chips[2]
+		target_chip.pressed.emit()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_active_material != 4
+				or recent_material_ids() != [4, 5, 2]
+				or _read_recent_materials_file(_recent_materials_path) != [4, 5, 2]):
+			status = "persist_chip"
+		_select_material(5)
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != [5, 4, 2]
+				or _read_recent_materials_file(_recent_materials_path) != [5, 4, 2]):
+			status = "persist_dedupe"
+		for id in [1, 2, 3, 4, 5]:
+			_select_material(id)
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != [5, 4, 3, 2, 1]
+				or _read_recent_materials_file(_recent_materials_path) != [5, 4, 3, 2, 1]
+				or recent_material_ids().size() > RECENT_MATERIALS_CAP):
+			status = "persist_order"
+		checks += 1
+		if status == "ok" and (
+				RECENT_MATERIALS_CAP != 8
+				or _push_recent_id([1, 2, 3, 4, 5], 5, 3) != [5, 1, 2]
+				or _push_recent_id([5, 4, 3, 2, 1], 4, 1) != [4]
+				or _sanitize_recent_ids([1, 2, 3, 4, 5], 3) != [1, 2, 3]
+				or _sanitize_recent_ids([999, 2, 2, "1", 1, 0, 5, 2, -1], 2) != [2, 1]):
+			status = "cap_helper"
+		var before_invalid := FileAccess.get_file_as_string(_recent_materials_path)
+		var before_ids := recent_material_ids()
+		_record_recent_material(0)
+		_record_recent_material(999)
+		_record_recent_material(6)
+		_record_recent_material(-1)
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != before_ids
+				or FileAccess.get_file_as_string(_recent_materials_path) != before_invalid):
+			status = "invalid_selection"
+
+	# A second named profile starts empty lazily, writes only its own file, and
+	# leaves the active profile's persisted list untouched.
+	if status == "ok":
+		var active_path := _recent_materials_path
+		var active_before := FileAccess.get_file_as_string(active_path)
+		var other_path := str(Profile.profile_paths("recent_persist_other")["recent_materials"])
+		var other_abs := ProjectSettings.globalize_path(other_path)
+		var other_dir := other_abs.get_base_dir()
+		if FileAccess.file_exists(other_abs):
+			DirAccess.remove_absolute(other_abs)
+		if DirAccess.dir_exists_absolute(other_dir):
+			for name in DirAccess.get_files_at(other_dir):
+				DirAccess.remove_absolute(other_dir.path_join(str(name)))
+			DirAccess.remove_absolute(other_dir)
+		checks += 1
+		if status == "ok" and (
+				other_path == active_path
+				or DirAccess.dir_exists_absolute(other_dir)):
+			status = "isolate_setup"
+		_recent_materials_path = other_path
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids().size() != 0
+				or not bool(recent_materials_snapshot()["empty"])
+				or DirAccess.dir_exists_absolute(other_dir)
+				or FileAccess.file_exists(other_path)):
+			status = "isolate_missing"
+		_select_material(3)
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != [3]
+				or _read_recent_materials_file(other_path) != [3]
+				or FileAccess.get_file_as_string(active_path) != active_before
+				or not FileAccess.file_exists(other_path)):
+			status = "isolate_write"
+		_recent_materials_path = active_path
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != [5, 4, 3, 2, 1]
+				or _read_recent_materials_file(active_path) != [5, 4, 3, 2, 1]):
+			status = "isolate_restore"
+
+	# Missing, corrupt, legacy, wrong-version, oversized, and invalid files
+	# fall back deterministically; loading a missing profile never creates it.
+	if status == "ok":
+		var active_path := _recent_materials_path
+		var fixture_dir := ProjectSettings.globalize_path("user://editor_recent_persist_fixtures")
+		if DirAccess.dir_exists_absolute(fixture_dir):
+			for name in DirAccess.get_files_at(fixture_dir):
+				DirAccess.remove_absolute(fixture_dir.path_join(str(name)))
+			DirAccess.remove_absolute(fixture_dir)
+		var missing_path := "user://editor_recent_persist_fixtures/missing.cfg"
+		_recent_materials_path = missing_path
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids().size() != 0
+				or DirAccess.dir_exists_absolute(fixture_dir)
+				or FileAccess.file_exists(missing_path)):
+			status = "fallback_missing_lazy"
+		var cases := [
+			{
+				"name": "corrupt",
+				"text": "[recent_materials\nversion = 1\nids = [1, 2]\n",
+				"ids": [],
+			},
+			{
+				"name": "legacy",
+				"text": "[editor]\nrecent_materials = [1, 2]\n",
+				"ids": [],
+			},
+			{
+				"name": "no_version",
+				"text": "[recent_materials]\nids = [1, 2]\n",
+				"ids": [],
+			},
+			{
+				"name": "wrong_version",
+				"text": "[recent_materials]\nversion = 2\nids = [1, 2]\n",
+				"ids": [],
+			},
+			{
+				"name": "float_version",
+				"text": "[recent_materials]\nversion = 1.0\nids = [1, 2]\n",
+				"ids": [],
+			},
+			{
+				"name": "oversized",
+				"text": "[recent_materials]\nversion = 1\nids = [1, 2]\n" + ";".repeat(4200),
+				"ids": [],
+			},
+			{
+				"name": "wrong_ids_type",
+				"text": "[recent_materials]\nversion = 1\nids = \"1,2\"\n",
+				"ids": [],
+			},
+			{
+				"name": "empty_ids",
+				"text": "[recent_materials]\nversion = 1\nids = []\n",
+				"ids": [],
+			},
+			{
+				"name": "invalid_mixed",
+				"text": "[recent_materials]\nversion = 1\nids = [999, 2, 2, \"1\", 1, 0, 5, 2, -1, 1.0]\n",
+				"ids": [2, 1, 5],
+			},
+		]
+		for case in cases:
+			if status != "ok":
+				break
+			var fixture_path := "user://editor_recent_persist_fixtures/%s.cfg" % str(case["name"])
+			DirAccess.make_dir_recursive_absolute(fixture_dir)
+			var file := FileAccess.open(
+				ProjectSettings.globalize_path(fixture_path), FileAccess.WRITE)
+			if file == null:
+				status = "fixture_write"
+				break
+			file.store_string(str(case["text"]))
+			file.close()
+			_recent_materials_path = fixture_path
+			_load_recent_materials()
+			_refresh_recent_materials()
+			checks += 1
+			if recent_material_ids() != (case["ids"] as Array):
+				status = "fallback_" + str(case["name"])
+				break
+			if (case["ids"] as Array).is_empty() \
+					and not bool(recent_materials_snapshot()["empty"]):
+				status = "fallback_empty_ui_" + str(case["name"])
+				break
+		if DirAccess.dir_exists_absolute(fixture_dir):
+			for name in DirAccess.get_files_at(fixture_dir):
+				DirAccess.remove_absolute(fixture_dir.path_join(str(name)))
+			DirAccess.remove_absolute(fixture_dir)
+		_recent_materials_path = active_path
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and recent_material_ids() != [5, 4, 3, 2, 1]:
+			status = "fallback_restore"
+
+	# Clear removes only the active profile's file, leaves the empty row, is
+	# idempotent, and saves nothing when empty.
+	if status == "ok":
+		var active_path := _recent_materials_path
+		var other_path := str(Profile.profile_paths("recent_persist_other")["recent_materials"])
+		var other_before := FileAccess.get_file_as_string(other_path)
+		var clear_error := clear_recent_materials()
+		checks += 1
+		var empty_after := recent_materials_snapshot()
+		if clear_error != OK \
+				or recent_material_ids().size() != 0 \
+				or not bool(empty_after["empty"]) \
+				or not (empty_after["chips"] as Array).is_empty() \
+				or FileAccess.file_exists(active_path) \
+				or FileAccess.file_exists(active_path + ".tmp") \
+				or FileAccess.get_file_as_string(other_path) != other_before:
+			status = "clear"
+		checks += 1
+		if status == "ok" and (
+				_save_recent_materials() != OK
+				or FileAccess.file_exists(active_path)
+				or clear_recent_materials() != OK):
+			status = "clear_idempotent"
+		var file := FileAccess.open(
+			ProjectSettings.globalize_path(active_path), FileAccess.WRITE)
+		var wrote := false
+		if file != null:
+			file.store_string("[recent_materials]\nversion = 1\nids = [1]\n")
+			file.close()
+			wrote = true
+		_recent_materials = []
+		checks += 1
+		if status == "ok" and (
+				not wrote
+				or _save_recent_materials() != OK
+				or FileAccess.file_exists(active_path)):
+			status = "clear_empty_save"
+
+	# A failing save path returns an error without breaking selection or UI.
+	if status == "ok":
+		var active_path := _recent_materials_path
+		_recent_materials_path = ""
+		_recent_materials = [2]
+		checks += 1
+		if status == "ok" and _save_recent_materials() != ERR_INVALID_PARAMETER:
+			status = "save_failure_error"
+		_record_recent_material(2)
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and recent_material_ids() != [2]:
+			status = "save_failure_selection"
+		_recent_materials_path = active_path
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and recent_material_ids().size() != 0:
+			status = "save_failure_restore"
+
+	# Pad LB/Right/Accept persists the new MRU order and Cancel restores focus.
+	if status == "ok":
+		_select_material(2)
+		_select_material(5)
+		_blueprint_name.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and not _blueprint_name.has_focus():
+			status = "pad_setup"
+		var pad: Dictionary = gamepad_action("pad_recent")
+		checks += 1
+		if status == "ok" and (
+				not bool(pad["recent_active"])
+				or int(pad["recent_index"]) != 0
+				or int(pad["recent_focus"]) != 0):
+			status = "pad_enter"
+		pad = gamepad_action("ui_right")
+		checks += 1
+		if status == "ok" and (
+				int(pad["recent_index"]) != 1
+				or int(pad["recent_focus"]) != 1):
+			status = "pad_move"
+		pad = gamepad_action("ui_accept")
+		checks += 1
+		if status == "ok" and (
+				_active_material != 2
+				or recent_material_ids() != [2, 5]
+				or _read_recent_materials_file(_recent_materials_path) != [2, 5]
+				or not bool(pad["recent_active"])
+				or int(pad["recent_index"]) != 0):
+			status = "pad_accept"
+		pad = gamepad_action("ui_cancel")
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				bool(pad["recent_active"])
+				or str(pad["focus"]) != "palette"
+				or str(pad["last_action"]) != "ui_cancel"
+				or not _blueprint_name.has_focus()
+				or GAMEPAD_FOCUS_RING.size() != 6):
+			status = "pad_cancel_restore"
+		_blueprint_name.release_focus()
+
+	# Restored chips localize EN/DE, keep ids and a11y bounds, and remain a
+	# polite live region.
+	if status == "ok":
+		_select_material(4)
+		var en_before := recent_materials_snapshot()
+		_i18n.set_locale("de")
+		_apply_locale(false)
+		await get_tree().process_frame
+		var de_snap := recent_materials_snapshot()
+		checks += 1
+		if de_snap["ids"] != en_before["ids"] \
+				or str(de_snap["title"]) == str(en_before["title"]) \
+				or str(de_snap["title"]).contains("!base.") \
+				or _recent_row.accessibility_live != A11Y_LIVE_POLITE \
+				or not _a11y_no_leak(accessibility_snapshot()):
+			status = "i18n_switch"
+		var rec := recent_accessibility_snapshot()
+		for key in ["row", "title", "empty"]:
+			if status != "ok":
+				break
+			var entry: Dictionary = rec.get(key, {})
+			var entry_name := str(entry.get("name", ""))
+			var entry_desc := str(entry.get("description", ""))
+			checks += 1
+			if entry_name.strip_edges().is_empty() or entry_desc.strip_edges().is_empty() \
+					or entry_name.length() + entry_desc.length() > RECENT_CHIP_A11Y_BOUND:
+				status = "i18n_a11y_" + str(key)
+		for index in (de_snap["chips"] as Array).size():
+			if status != "ok":
+				break
+			var de_chip: Dictionary = (de_snap["chips"] as Array)[index]
+			var en_chip: Dictionary = (en_before["chips"] as Array)[index]
+			checks += 1
+			if str(de_chip["text"]) == str(en_chip["text"]) \
+					or str(de_chip["name"]) == str(en_chip["name"]) \
+					or str(de_chip["name"]).length() + str(de_chip["description"]).length() > RECENT_CHIP_A11Y_BOUND:
+				status = "i18n_chip_%d" % index
+		_i18n.set_locale("en")
+		_apply_locale(false)
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				recent_material_ids() != en_before["ids"]
+				or _read_recent_materials_file(_recent_materials_path) != [4, 2, 5]):
+			status = "i18n_restore"
+
+	# Selection persistence never touches volume or undo/redo history.
+	if status == "ok":
+		var stats_after: Dictionary = _core.editor_volume_stats()
+		checks += 1
+		if _history.size() != history_before or _redo.size() != redo_before \
+				or int(stats_after.get("solid_voxels", -1)) != int(stats_before.get("solid_voxels", -2)) \
+				or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2)):
+			status = "mutated"
+
+	if status == "ok":
+		print("EDITOR_RECENT_PERSIST status=ok checks=%d persist=1 reload=1 isolate=1 cap=1 corrupt=1 clear=1 pad=1 i18n=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Recent materials persistence smoke failed: %s" % status)
+		print("EDITOR_RECENT_PERSIST status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
@@ -9682,6 +10271,9 @@ func _is_palette_smoke() -> bool:
 
 func _is_recent_materials_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--recent-materials-smoke")
+
+func _is_recent_persist_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--recent-persist-smoke")
 
 func _is_stats_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--stats-smoke")

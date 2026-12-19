@@ -113,6 +113,7 @@ fn banned_account_is_rejected_at_join() {
         reason: "test ban".to_string(),
         created_at: now,
         expires_at: None,
+        created_by: None,
     })
     .expect("ban");
 
@@ -186,6 +187,7 @@ fn ban_revokes_tokens_and_requires_a_fresh_login() {
         reason: "test ban".to_string(),
         created_at: now,
         expires_at: None,
+        created_by: None,
     })
     .expect("ban");
     world.auth_mut().expect("auth").set_bans(bans);
@@ -256,6 +258,7 @@ fn ban_evicts_a_live_session_on_its_next_command() {
         reason: "test ban".to_string(),
         created_at: now,
         expires_at: None,
+        created_by: None,
     })
     .expect("ban");
     world.auth_mut().expect("auth").set_bans(bans);
@@ -315,6 +318,7 @@ fn expired_ban_no_longer_rejects_a_join() {
         reason: "temporary".to_string(),
         created_at: now.saturating_sub(120),
         expires_at: Some(now.saturating_sub(60)),
+        created_by: None,
     })
     .expect("ban");
 

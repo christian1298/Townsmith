@@ -2,7 +2,7 @@
 title: Settlement Boundaries
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 tags:
   - townsmith
   - phase-2
@@ -115,6 +115,8 @@ Every editor block has an `accessibility_name`/bounded description and `accessib
 `scripts/smoke_settlement_editor.sh --smoke` runs the scene headless twice and requires identical marker lines and checksums.
 
 For RTL locales, `settlement_editor.gd` applies `UiDirection` to its full-rect root on startup and on `WorldI18n.locale_changed`, so columns, rows, toolbar/action buttons, the release modal, and the form grid mirror while EN/DE remain LTR and restore exact EN geometry. Numeric/coordinate inputs and bridge data fields stay LTR-readable via `UiDirection.apply_ltr_value()`, so settlement ids, names, roles, and values are never reversed; release confirmation opens/closes with pad and Esc without mutating the bridge. Headless evidence: `RTL_EDITORS status=ok checks=513 policy=1 settlement=1 rtl=1 en=1 pad=1 i18n=1` and `RTL_EDITORS_SMOKE OK` (`scripts/smoke_rtl_editors.sh`, also covering the standalone policy editor).
+
+The connected-capable settlement screen (`settlement_screen.gd`) applies the same `UiDirection` contract to its full-rect root on startup and on `WorldI18n.locale_changed`: header/body columns, list/detail panes, page/action bars, rows, buttons, and rename/picker/confirm overlays mirror while the rename field and bridge data values stay LTR-readable. EN/DE remain LTR, restore exact geometry/text, and keep pad/keyboard/modal paths read-only with unchanged checksums. Headless evidence: `RTL_SETTLEMENT_SCREEN status=ok checks=1170 rtl=1 en=1 pad=1 values=1 readonly=1 i18n=1` and `RTL_SETTLEMENT_SCREEN_SMOKE OK` (`scripts/smoke_rtl_settlement_screen.sh`).
 
 ## 3. API
 

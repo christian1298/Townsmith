@@ -21,15 +21,19 @@ extends RefCounted
 ##   objectives modal roots, and dialog windows (`apply_window()`) on every
 ##   locale change; the 3D volume, grid, camera, and mirror-plane tools are
 ##   untouched.
-## - The chat panel, settlement screen, and 3D labels remain LTR-only until
-##   their layouts are audited.
+## - The benchmark/report screens and 3D labels remain LTR-only until their
+##   layouts are audited.
 ## - `settlement_editor.gd` and `policy_editor.gd` apply it to their full-rect
 ##   root on startup and on locale change; mirrored columns, rows, panels, and
 ##   buttons inherit RTL while `apply_ltr_value()` keeps numeric/coordinate
 ##   fields and bridge data values LTR-readable.
-## - The blueprint editor, chat, connected settlement screen
-##   (`settlement_screen.gd`), and 3D labels remain LTR-only until their
-##   layouts are audited.
+## - `settlement_screen.gd` applies it to its full-rect root on startup and on
+##   locale change; mirrored columns, rows, panels, buttons, and the
+##   rename/picker/confirm overlays inherit RTL while `apply_ltr_value()` keeps
+##   the rename field LTR-readable.
+## - `chat_panel.gd` applies it to the standalone chat panel root on startup
+##   and on locale change; rows/buttons and the badge anchor mirror while the
+##   draft input, counter, badge, and raw transcript stay LTR-readable.
 ##
 ## `mirror_anchors()` flips a hand-positioned control across the vertical axis.
 ## It is a one-shot flip, not an idempotent "set": calling it twice restores the

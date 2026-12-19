@@ -77,6 +77,10 @@ impl Client {
         write_json_frame(&mut self.stream, command).expect("write command");
     }
 
+    fn send_value(&mut self, value: &serde_json::Value) {
+        write_json_frame(&mut self.stream, value).expect("write raw command");
+    }
+
     fn recv(&mut self) -> ServerMessage {
         read_json_frame::<_, ServerMessage>(&mut self.stream).expect("read frame")
     }
@@ -132,10 +136,10 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
     let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(4)));
 
     let mut admin = Client::connect(address);
-    assert!(matches!(
-        admin.join("alice"),
-        ServerMessage::AuthJoined { .. }
-    ));
+    let admin_id = match admin.join("alice") {
+        ServerMessage::AuthJoined { account_id, .. } => account_id,
+        other => panic!("expected auth_joined, got {other:?}"),
+    };
     let mut mayor = Client::connect(address);
     let mayor_player_id = match mayor.join("bob") {
         ServerMessage::AuthJoined { player_id, .. } => player_id,
@@ -166,6 +170,16 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
     // The file is written before the report, and it round-trips.
     let reloaded = BanList::load(&dir.bans_path()).expect("reload ban file");
     assert_eq!(reloaded.len(), 1);
+    assert_eq!(
+        reloaded
+            .iter()
+            .next()
+            .expect("reloaded entry")
+            .created_by
+            .as_deref(),
+        Some(admin_id.as_str()),
+        "the persisted ban records the acting admin account id"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -343,10 +357,10 @@ fn admin_can_list_bans_and_duration_is_reported() {
     let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(2)));
 
     let mut admin = Client::connect(address);
-    assert!(matches!(
-        admin.join("alice"),
-        ServerMessage::AuthJoined { .. }
-    ));
+    let admin_id = match admin.join("alice") {
+        ServerMessage::AuthJoined { account_id, .. } => account_id,
+        other => panic!("expected auth_joined, got {other:?}"),
+    };
     let mut mayor = Client::connect(address);
     assert!(matches!(
         mayor.join("bob"),
@@ -386,6 +400,7 @@ fn admin_can_list_bans_and_duration_is_reported() {
             assert_eq!(bans[0].account_id, mayor_id);
             assert_eq!(bans[0].reason, "one minute");
             assert_eq!(bans[0].expires_at, Some(expires_at));
+            assert_eq!(bans[0].created_by.as_deref(), Some(admin_id.as_str()));
             assert!(ip_bans.is_empty());
             assert_eq!(ip_count, 0);
             assert!(!truncated);
@@ -401,6 +416,87 @@ fn admin_can_list_bans_and_duration_is_reported() {
 
     drop(admin);
     drop(mayor);
+    server
+        .join()
+        .expect("server thread")
+        .expect("listener result");
+}
+
+#[test]
+fn ban_attribution_ignores_client_field_and_preserves_audit_entries() {
+    let dir = TempDir::new("forged-created-by");
+    let now = now_secs();
+    let (store, mayor_id) = account_store(now);
+    let bans = BanList::load_or_default(&dir.bans_path()).expect("ban file");
+
+    let mut world = ServerWorld::with_role(
+        townsmith_server::protocol::LOOPBACK_SEED,
+        ClientRole::Viewer,
+    );
+    world.enable_auth(store, now);
+    world.auth_mut().expect("auth").set_bans(bans);
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let address = listener.local_addr().expect("local address");
+    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(1)));
+
+    let mut admin = Client::connect(address);
+    let admin_id = match admin.join("alice") {
+        ServerMessage::AuthJoined { account_id, .. } => account_id,
+        other => panic!("expected auth_joined, got {other:?}"),
+    };
+    admin.send_value(&serde_json::json!({
+        "type": "ban",
+        "account_id": mayor_id,
+        "reason": "forged attribution probe",
+        "created_by": "forged local:deadbeef"
+    }));
+    match admin.recv() {
+        ServerMessage::BanReport {
+            banned, changed, ..
+        } => {
+            assert!(banned && changed);
+        }
+        other => panic!("expected ban_report, got {other:?}"),
+    }
+
+    let reloaded = BanList::load(&dir.bans_path()).expect("reload ban file");
+    assert_eq!(
+        reloaded
+            .iter()
+            .next()
+            .expect("reloaded entry")
+            .created_by
+            .as_deref(),
+        Some(admin_id.as_str()),
+        "a client-supplied created_by is ignored"
+    );
+
+    admin.send(&ClientCommand::AuditLog {
+        limit: Some(16),
+        tag: None,
+        accepted: None,
+        role: None,
+    });
+    match admin.recv() {
+        ServerMessage::AuditLog { entries, .. } => {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.tag == "auth_join" && entry.code == "auth.joined"),
+                "the admin join audit entry stays intact: {entries:?}"
+            );
+            assert!(
+                entries
+                    .iter()
+                    .all(|entry| entry.tag != "ban" && entry.tag != "unban"),
+                "ban commands add no new wire audit-ring entry: {entries:?}"
+            );
+        }
+        other => panic!("expected audit_log, got {other:?}"),
+    }
+
+    drop(admin);
     server
         .join()
         .expect("server thread")

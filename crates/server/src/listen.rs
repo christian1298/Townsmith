@@ -1085,6 +1085,10 @@ impl SharedServer {
                 "ban requires the admin role",
             ));
         }
+        let actor = world.session_account_id(connection_id).map_or_else(
+            || crate::auth::bans::ADMIN_CREATED_BY.to_string(),
+            |id| id.to_string(),
+        );
         let Some(auth) = world.auth_mut() else {
             return Ok(reject_step(
                 crate::auth::codes::BAN_FILE_REQUIRED,
@@ -1124,6 +1128,7 @@ impl SharedServer {
                     reason: reason_text,
                     created_at: now,
                     expires_at: duration_minutes.map(|minutes| now + u64::from(minutes) * 60),
+                    created_by: Some(actor.clone()),
                 };
                 if let Err(error) = list.insert_at(entry, now) {
                     return Ok(reject_step(error.code(), error.message()));
@@ -1216,6 +1221,10 @@ impl SharedServer {
                 "ban_ip requires the admin role",
             ));
         }
+        let actor = world.session_account_id(connection_id).map_or_else(
+            || crate::auth::bans::ADMIN_CREATED_BY.to_string(),
+            |id| id.to_string(),
+        );
         let Some(auth) = world.auth_mut() else {
             return Ok(reject_step(
                 crate::auth::codes::BAN_FILE_REQUIRED,
@@ -1277,6 +1286,7 @@ impl SharedServer {
                         reason: reason_text.unwrap_or_else(|| "banned by an operator".to_string()),
                         created_at_unix: now,
                         expires_at_unix: expires_at,
+                        created_by: Some(actor.clone()),
                     },
                     now,
                 ) {
@@ -1361,6 +1371,7 @@ impl SharedServer {
                 reason: entry.reason,
                 created_at: entry.created_at,
                 expires_at: entry.expires_at,
+                created_by: entry.created_by,
             })
             .collect();
         let ip_bans: Vec<crate::protocol::IpBanListEntry> = page
@@ -1371,6 +1382,7 @@ impl SharedServer {
                 reason: record.reason,
                 created_at: record.created_at_unix,
                 expires_at: record.expires_at_unix,
+                created_by: record.created_by,
             })
             .collect();
         let count = bans.len() as u32;

@@ -16,18 +16,24 @@ extends VBoxContainer
 ## execution there. Layout is built once with MAX_ADVISOR_MESSAGES fixed rows
 ## so the dashboard's 0.5 s cadence allocates no nodes.
 ##
-## X or pad Y dismisses the focused warning for this session/city only. The
-## suppression key is the stable advisor code + severity + resolved target
-## identity (`kind` plus placement id / budget row / overlay / panel), never
-## display text or a localized row index. The key is removed as soon as the
-## current report no longer contains it, so a cleared warning can re-trigger
-## and appear again. No suppression is persisted, and New City/load calls
-## `reset_dismissals()`.
+## X or pad Y dismisses the focused warning for this session/city only. A or
+## pad X (and the focusable per-row acknowledge control) records an explicit
+## persisted acknowledgement for the active profile. Both use the same stable
+## suppression key (advisor code + severity + resolved target identity, never
+## display text or a localized row index). Session dismissal is never persisted
+## as suppression; acknowledgements are stored in the bounded per-profile
+## `advisor_history.cfg` and pruned as soon as the warning leaves the report
+## so it re-arms when it re-triggers. New City clears the profile history/acks.
 
 signal action_requested(target: Dictionary)
 signal dismissed(key: String, index: int, remaining: int)
+signal acknowledged(key: String, index: int, remaining: int)
+signal history_changed
 
+const AdvisorHistory = preload("res://advisor_history.gd")
+const Profile = preload("res://profile.gd")
 const MAX_ADVISOR_MESSAGES := 12
+const MAX_HISTORY_ROWS := 4
 const A11Y_NAME_LIMIT := 80
 const A11Y_DESCRIPTION_LIMIT := 160
 const A11Y_LIVE_LIMIT := 80
@@ -52,20 +58,37 @@ const PLACEMENT_CODES := [
 var _i18n
 var _title: Label
 var _hint: Label
+var _row_boxes: Array[HBoxContainer] = []
 var _rows: Array[Button] = []
+var _ack_buttons: Array[Button] = []
 var _infos: Array[Dictionary] = []
 var _visible_count := 0
+var _history_title: Label
+var _history_summary: Label
+var _history_empty: Label
+var _history_buttons: Array[Button] = []
+var _history_infos: Array[Dictionary] = []
+var _history_visible_count := 0
+var _clear_button: Button
 var _live: Label
 var _refresh_serial := 0
 var _scan_cache: Dictionary = {}
 var _dismissed_keys: Dictionary = {}
+var _acknowledged_keys: Dictionary = {}
+var _history_entries: Array = []
+var _history_path := ""
+var _history_load_status := "missing"
+var _history_persist_status := ""
+var _last_persist: Dictionary = {}
 var _last_messages: Array = []
 var _last_context: Dictionary = {}
 var _hidden_count := 0
 var _last_dismissal: Dictionary = {}
+var _last_acknowledgement: Dictionary = {}
 
 
 func _init() -> void:
+	_load_history_state()
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
 	add_theme_constant_override("separation", 3)
@@ -88,6 +111,11 @@ func _init() -> void:
 	add_child(_hint)
 
 	for index in MAX_ADVISOR_MESSAGES:
+		var row_box := HBoxContainer.new()
+		row_box.name = "AdvisorActionRow%d" % (index + 1)
+		row_box.add_theme_constant_override("separation", 4)
+		row_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row_box.focus_mode = Control.FOCUS_NONE
 		var button := Button.new()
 		button.name = "AdvisorAction%d" % (index + 1)
 		button.focus_mode = Control.FOCUS_ALL
@@ -95,6 +123,7 @@ func _init() -> void:
 		button.clip_text = true
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 26.0)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.add_theme_font_size_override("font_size", 12)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
@@ -106,9 +135,99 @@ func _init() -> void:
 		button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
-		add_child(button)
+		var ack := Button.new()
+		ack.name = "AdvisorAck%d" % (index + 1)
+		ack.focus_mode = Control.FOCUS_ALL
+		ack.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		ack.clip_text = true
+		ack.mouse_filter = Control.MOUSE_FILTER_STOP
+		ack.custom_minimum_size = Vector2(92.0, 26.0)
+		ack.add_theme_font_size_override("font_size", 11)
+		ack.add_theme_color_override("font_color", TEXT_COLOR)
+		ack.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		ack.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		ack.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+		ack.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
+		ack.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+		ack.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+		ack.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		ack.visible = false
+		ack.pressed.connect(_on_ack_pressed.bind(index))
+		row_box.add_child(button)
+		row_box.add_child(ack)
+		add_child(row_box)
+		_row_boxes.append(row_box)
 		_rows.append(button)
+		_ack_buttons.append(ack)
 		_infos.append({})
+
+	_history_title = Label.new()
+	_history_title.name = "AdvisorHistoryTitle"
+	_history_title.add_theme_font_size_override("font_size", 13)
+	_history_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_history_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_history_title.focus_mode = Control.FOCUS_NONE
+	add_child(_history_title)
+
+	_history_summary = Label.new()
+	_history_summary.name = "AdvisorHistorySummary"
+	_history_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_history_summary.add_theme_font_size_override("font_size", 11)
+	_history_summary.add_theme_color_override("font_color", DETAIL_COLOR)
+	_history_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_history_summary.focus_mode = Control.FOCUS_NONE
+	add_child(_history_summary)
+
+	for index in MAX_HISTORY_ROWS:
+		var entry_button := Button.new()
+		entry_button.name = "AdvisorHistoryRow%d" % (index + 1)
+		entry_button.focus_mode = Control.FOCUS_ALL
+		entry_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		entry_button.clip_text = true
+		entry_button.mouse_filter = Control.MOUSE_FILTER_STOP
+		entry_button.custom_minimum_size = Vector2(0.0, 24.0)
+		entry_button.add_theme_font_size_override("font_size", 11)
+		entry_button.add_theme_color_override("font_color", DETAIL_COLOR)
+		entry_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		entry_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		entry_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+		entry_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
+		entry_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.5), Color(0.35, 0.42, 0.5, 0.8), 1))
+		entry_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+		entry_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		entry_button.visible = false
+		entry_button.pressed.connect(_on_history_row_pressed.bind(index))
+		add_child(entry_button)
+		_history_buttons.append(entry_button)
+		_history_infos.append({})
+
+	_history_empty = Label.new()
+	_history_empty.name = "AdvisorHistoryEmpty"
+	_history_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_history_empty.add_theme_font_size_override("font_size", 11)
+	_history_empty.add_theme_color_override("font_color", DETAIL_COLOR)
+	_history_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_history_empty.focus_mode = Control.FOCUS_NONE
+	add_child(_history_empty)
+
+	_clear_button = Button.new()
+	_clear_button.name = "AdvisorHistoryClear"
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_clear_button.clip_text = true
+	_clear_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_clear_button.custom_minimum_size = Vector2(0.0, 26.0)
+	_clear_button.add_theme_font_size_override("font_size", 11)
+	_clear_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_clear_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
+	_clear_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+	_clear_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+	_clear_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_clear_button.pressed.connect(_on_clear_pressed)
+	add_child(_clear_button)
 
 	_live = Label.new()
 	_live.name = "AdvisorActionsA11y"
@@ -120,6 +239,7 @@ func _init() -> void:
 	add_child(_live)
 
 	_refresh_labels()
+	_refresh_history_ui()
 
 
 func _ready() -> void:
@@ -129,6 +249,7 @@ func _ready() -> void:
 func configure(i18n) -> void:
 	_i18n = i18n
 	_refresh_labels()
+	_refresh_history_ui()
 	if _visible_count > 0:
 		_refresh_live_region()
 
@@ -140,19 +261,47 @@ func _refresh_labels() -> void:
 	_title.accessibility_description = _clip(
 		_t(
 			"base.ui.advisor.a11y.description",
-			"Context actions for current advice. Arrows move, Enter activates, X dismisses, Esc closes."
+			"Context actions for current advice. Arrows move, Enter acts, A acknowledges, X dismisses, Esc closes."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	var hint: String = _t(
 		"base.ui.advisor.hint",
-		"Up/Down move · Enter/A activates · X/Y dismisses · Esc/B closes"
+		"Up/Down · Enter/A acts · A/pad X acknowledges (saved) · X/Y dismisses (session) · Esc/B"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _clip(hint, A11Y_NAME_LIMIT)
 	_hint.accessibility_description = _clip(hint, A11Y_DESCRIPTION_LIMIT)
 	accessibility_name = _clip(title, A11Y_NAME_LIMIT)
 	accessibility_description = _title.accessibility_description
+	_refresh_history_labels()
+
+
+func _refresh_history_labels() -> void:
+	if _history_title == null:
+		return
+	var history_title: String = _t("base.ui.advisor.history.title", "Acknowledged history")
+	_history_title.text = history_title
+	_history_title.accessibility_name = _clip(history_title, A11Y_NAME_LIMIT)
+	_history_title.accessibility_description = _clip(
+		_t(
+			"base.ui.advisor.history.a11y.description",
+			"Recent saved acknowledgements and session-only dismissals for this profile."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+	_clear_button.text = _t("base.ui.advisor.history.clear", "Clear history")
+	_clear_button.accessibility_name = _clip(_clear_button.text, A11Y_NAME_LIMIT)
+	_clear_button.accessibility_description = _clip(
+		_t(
+			"base.ui.advisor.history.a11y.clear",
+			"Clear saved acknowledgements, history, and session dismissals."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+	_history_empty.text = _t("base.ui.advisor.history.empty", "No advisor history yet.")
+	_history_empty.accessibility_name = _clip(_history_empty.text, A11Y_NAME_LIMIT)
+	_history_empty.accessibility_description = _clip(_history_empty.text, A11Y_DESCRIPTION_LIMIT)
 
 
 ## Rewrite every row from one `city_advisor` message list and the read-only
@@ -197,21 +346,35 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	for stale_key in _dismissed_keys.keys():
 		if not active_keys.has(stale_key):
 			_dismissed_keys.erase(stale_key)
+	var acknowledged_pruned := false
+	for stale_key in _acknowledged_keys.keys():
+		if not active_keys.has(stale_key):
+			_acknowledged_keys.erase(stale_key)
+			acknowledged_pruned = true
+	if acknowledged_pruned:
+		_persist_history()
 	_hidden_count = 0
 	_visible_count = 0
 	var dismiss_label: String = _t("base.ui.advisor.dismiss", "X dismiss")
 	var dismiss_a11y: String = _t(
 		"base.ui.advisor.a11y.dismiss",
-		"Press X or pad Y to dismiss this warning."
+		"Press X or pad Y to dismiss this warning for this session only."
+	)
+	var ack_label: String = _t("base.ui.advisor.ack", "A acknowledge")
+	var ack_a11y: String = _t(
+		"base.ui.advisor.a11y.ack",
+		"Press A or pad X to acknowledge this warning for this profile."
 	)
 	for candidate in candidates:
-		if _dismissed_keys.has(str(candidate.get("key", ""))):
+		var candidate_key := str(candidate.get("key", ""))
+		if _dismissed_keys.has(candidate_key) or _acknowledged_keys.has(candidate_key):
 			_hidden_count += 1
 			continue
 		if _visible_count >= MAX_ADVISOR_MESSAGES:
 			break
 		var index := _visible_count
 		var button: Button = _rows[index]
+		var ack_button: Button = _ack_buttons[index]
 		var code := str(candidate.get("code", ""))
 		var severity := str(candidate.get("severity", "info"))
 		var title := str(candidate.get("title", ""))
@@ -220,7 +383,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		var action_label: String = NOT_AVAILABLE
 		if bool(resolved.get("enabled", false)):
 			action_label = _t(str(resolved.get("action_key", "")), str(resolved.get("action_fallback", "")))
-		var row_text: String = "%s · %s · %s" % [title, action_label, dismiss_label]
+		var row_text: String = "%s · %s · %s · %s" % [title, action_label, ack_label, dismiss_label]
 		button.visible = true
 		button.text = row_text
 		button.add_theme_color_override(
@@ -240,14 +403,25 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		)
 		var action_desc: String = action_label if bool(resolved.get("enabled", false)) else NOT_AVAILABLE
 		var a11y_desc: String = _clip(
-			"%s %s %s" % [detail, action_desc, dismiss_a11y],
+			"%s %s %s %s" % [detail, action_desc, ack_a11y, dismiss_a11y],
 			A11Y_DESCRIPTION_LIMIT
 		)
 		button.accessibility_name = a11y_name
 		button.accessibility_description = a11y_desc
+		ack_button.visible = true
+		ack_button.text = ack_label
+		var ack_name: String = _clip(
+			_t("base.ui.advisor.a11y.ack_row", "{title}: {ack}", {
+				"title": title,
+				"ack": ack_label,
+			}),
+			A11Y_NAME_LIMIT
+		)
+		ack_button.accessibility_name = ack_name
+		ack_button.accessibility_description = _clip(ack_a11y, A11Y_DESCRIPTION_LIMIT)
 		_infos[index] = {
 			"index": index,
-			"key": str(candidate.get("key", "")),
+			"key": candidate_key,
 			"code": code,
 			"severity": severity,
 			"title": title,
@@ -260,17 +434,27 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 			"dismissible": true,
 			"dismiss_label": dismiss_label,
 			"dismiss_a11y": dismiss_a11y,
+			"acknowledgeable": true,
+			"ack_label": ack_label,
+			"ack_a11y": ack_a11y,
+			"ack_a11y_name": ack_name,
 			"a11y_name": a11y_name,
 			"a11y_description": a11y_desc,
 		}
 		_visible_count += 1
 	for index in range(_visible_count, MAX_ADVISOR_MESSAGES):
 		var button: Button = _rows[index]
+		var ack_button: Button = _ack_buttons[index]
 		button.visible = false
 		button.text = ""
 		button.accessibility_name = ""
 		button.accessibility_description = ""
+		ack_button.visible = false
+		ack_button.text = ""
+		ack_button.accessibility_name = ""
+		ack_button.accessibility_description = ""
 		_infos[index] = {}
+	_refresh_history_ui()
 	_refresh_live_region()
 	return state()
 
@@ -284,7 +468,15 @@ func state() -> Dictionary:
 		"hidden_count": _hidden_count,
 		"dismissed_count": _dismissed_keys.size(),
 		"dismissed_keys": dismissed_keys(),
+		"acknowledged_count": _acknowledged_keys.size(),
+		"acknowledged_keys": acknowledged_keys(),
+		"history_count": _history_entries.size(),
+		"history_visible_count": _history_visible_count,
+		"history_path": _history_path,
+		"history_load_status": _history_load_status,
+		"history_persist_status": _history_persist_status,
 		"last_dismissal": _last_dismissal.duplicate(true),
+		"last_acknowledgement": _last_acknowledgement.duplicate(true),
 	}
 
 
@@ -311,6 +503,12 @@ func row_button(index: int) -> Button:
 	if index < 0 or index >= _visible_count:
 		return null
 	return _rows[index]
+
+
+func ack_button(index: int) -> Button:
+	if index < 0 or index >= _visible_count:
+		return null
+	return _ack_buttons[index]
 
 
 func row_info(index: int) -> Dictionary:
@@ -360,6 +558,14 @@ func dismiss_hint() -> String:
 	return _t("base.ui.advisor.dismiss", "X dismiss")
 
 
+func ack_hint() -> String:
+	return _t("base.ui.advisor.ack", "A acknowledge")
+
+
+func ack_label() -> String:
+	return _t("base.ui.advisor.ack", "A acknowledge")
+
+
 func dismissed_count() -> int:
 	return _dismissed_keys.size()
 
@@ -382,6 +588,93 @@ func is_dismissed_key(key: String) -> bool:
 
 func last_dismissal() -> Dictionary:
 	return _last_dismissal.duplicate(true)
+
+
+func acknowledged_count() -> int:
+	return _acknowledged_keys.size()
+
+
+func acknowledged_keys() -> Array[String]:
+	var keys: Array[String] = []
+	for key in _acknowledged_keys.keys():
+		keys.append(str(key))
+	keys.sort()
+	return keys
+
+
+func is_acknowledged_key(key: String) -> bool:
+	return _acknowledged_keys.has(key)
+
+
+func last_acknowledgement() -> Dictionary:
+	return _last_acknowledgement.duplicate(true)
+
+
+func history_path() -> String:
+	return _history_path
+
+
+func history_load_status() -> String:
+	return _history_load_status
+
+
+func history_persist_status() -> String:
+	return _history_persist_status
+
+
+func history_entries() -> Array:
+	return _history_entries.duplicate(true)
+
+
+func history_count() -> int:
+	return _history_entries.size()
+
+
+func history_visible_count() -> int:
+	return _history_visible_count
+
+
+func history_title_text() -> String:
+	return _history_title.text if _history_title != null else ""
+
+
+func history_summary_text() -> String:
+	return _history_summary.text if _history_summary != null else ""
+
+
+func history_empty_text() -> String:
+	return _history_empty.text if _history_empty != null else ""
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func clear_button_text() -> String:
+	return _clear_button.text if _clear_button != null else ""
+
+
+func history_row_button(index: int) -> Button:
+	if index < 0 or index >= _history_visible_count:
+		return null
+	return _history_buttons[index]
+
+
+func history_row_text(index: int) -> String:
+	var button := history_row_button(index)
+	return button.text if button != null else ""
+
+
+func history_row_a11y_name(index: int) -> String:
+	if index < 0 or index >= _history_visible_count:
+		return ""
+	return str((_history_infos[index] as Dictionary).get("a11y_name", ""))
+
+
+func history_row_a11y_description(index: int) -> String:
+	if index < 0 or index >= _history_visible_count:
+		return ""
+	return str((_history_infos[index] as Dictionary).get("a11y_description", ""))
 
 
 func live_text() -> String:
@@ -410,18 +703,86 @@ func focus_index(index: int) -> bool:
 	return _rows[index].has_focus()
 
 
+func focus_ack_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	_ack_buttons[index].grab_focus()
+	return _ack_buttons[index].has_focus()
+
+
 func has_row_focus() -> bool:
 	for index in _visible_count:
-		if _rows[index].has_focus():
+		if _rows[index].has_focus() or _ack_buttons[index].has_focus():
+			return true
+	return false
+
+
+func has_ack_focus() -> bool:
+	for index in _visible_count:
+		if _ack_buttons[index].has_focus():
 			return true
 	return false
 
 
 func focused_index() -> int:
 	for index in _visible_count:
-		if _rows[index].has_focus():
+		if _rows[index].has_focus() or _ack_buttons[index].has_focus():
 			return index
 	return -1
+
+
+func focused_ack_index() -> int:
+	for index in _visible_count:
+		if _ack_buttons[index].has_focus():
+			return index
+	return -1
+
+
+func focus_history_position(position: int) -> bool:
+	if position < 0 or position > _history_visible_count:
+		return false
+	var target: Button = _clear_button if position == _history_visible_count \
+		else _history_buttons[position]
+	if target == null or not target.visible:
+		return false
+	target.grab_focus()
+	return target.has_focus()
+
+
+func focus_history_first() -> bool:
+	return focus_history_position(0)
+
+
+func focus_clear() -> bool:
+	return focus_history_position(_history_visible_count)
+
+
+func has_clear_focus() -> bool:
+	return _clear_button != null and _clear_button.has_focus()
+
+
+func has_history_row_focus() -> bool:
+	for index in _history_visible_count:
+		if _history_buttons[index].has_focus():
+			return true
+	return false
+
+
+func history_control_position() -> int:
+	for index in _history_visible_count:
+		if _history_buttons[index].has_focus():
+			return index
+	if has_clear_focus():
+		return _history_visible_count
+	return -1
+
+
+func has_history_control_focus() -> bool:
+	return history_control_position() >= 0
+
+
+func has_any_control_focus() -> bool:
+	return has_row_focus() or has_history_control_focus()
 
 
 func move_focus(step: int) -> int:
@@ -436,36 +797,99 @@ func move_focus(step: int) -> int:
 	return index
 
 
-## Pad actions the section owns while one of its rows has focus. Cancel falls
-## through so B closes the dashboard like the other dashboard sections.
+func _move_focus_column(step: int, use_ack: bool) -> int:
+	if _visible_count <= 0:
+		return -1
+	var index := focused_index()
+	if index < 0:
+		index = 0 if step >= 0 else _visible_count - 1
+	else:
+		index = posmod(index + step, _visible_count)
+	if use_ack or has_ack_focus():
+		_ack_buttons[index].grab_focus()
+	else:
+		_rows[index].grab_focus()
+	return index
+
+
+func _move_history_focus(step: int) -> int:
+	var count := _history_visible_count + 1
+	var position := history_control_position()
+	if position < 0:
+		position = 0 if step >= 0 else count - 1
+	else:
+		position = posmod(position + step, count)
+	focus_history_position(position)
+	return position
+
+
+## Pad actions the section owns while one of its rows or history/clear controls
+## has focus. Cancel falls through so B closes the dashboard like other panels.
 func handle_pad(action: String) -> bool:
+	if has_history_control_focus():
+		match action:
+			"ui_up":
+				_move_history_focus(-1)
+				return true
+			"ui_down":
+				_move_history_focus(1)
+				return true
+			"ui_accept":
+				return handle_history_accept()
+			"ui_left", "ui_right":
+				return true
+		return false
+	if not has_row_focus():
+		return false
 	match action:
 		"ui_up":
-			move_focus(-1)
+			_move_focus_column(-1, false)
 			return true
 		"ui_down":
-			move_focus(1)
+			_move_focus_column(1, false)
+			return true
+		"ui_left":
+			if has_ack_focus():
+				var index := focused_index()
+				if index >= 0:
+					_rows[index].grab_focus()
+			return true
+		"ui_right":
+			if not has_ack_focus():
+				var index := focused_index()
+				if index >= 0:
+					_ack_buttons[index].grab_focus()
 			return true
 		"ui_accept":
-			if not has_row_focus():
-				return false
-			activate_focused()
-			return true
+			return handle_accept()
 	return false
 
 
 func handle_accept() -> bool:
+	if has_history_control_focus():
+		return handle_history_accept()
+	if has_ack_focus():
+		return acknowledge_focused()
 	if not has_row_focus():
 		return false
 	activate_focused()
 	return true
 
 
-## Activate the focused row. A disabled row is a strict no-op. Returns true
-## only when an enabled action was emitted.
+func handle_history_accept() -> bool:
+	if has_clear_focus():
+		return clear_history()
+	if has_history_row_focus():
+		# Read-only history rows swallow activation without mutating anything.
+		return true
+	return false
+
+
+## Activate the focused main row. A disabled row is a strict no-op. Returns
+## true only when an enabled action was emitted.
 func activate_focused() -> bool:
 	var index := focused_index()
-	if index < 0:
+	if index < 0 or has_ack_focus():
 		return false
 	return _activate_row(index)
 
@@ -504,14 +928,18 @@ func dismiss_index(index: int) -> bool:
 		return false
 	var title := str(info.get("title", ""))
 	var code := str(info.get("code", ""))
-	var had_focus := _rows[index].has_focus()
+	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus()
 	_dismissed_keys[key] = true
+	_record_history("dismiss", key)
+	_persist_history()
 	_last_dismissal = {
 		"ok": true,
 		"key": key,
 		"code": code,
 		"title": title,
 		"index": index,
+		"persisted": false,
+		"session_only": true,
 	}
 	refresh(_last_messages, _last_context)
 	_last_dismissal["remaining"] = _visible_count
@@ -531,8 +959,74 @@ func handle_dismiss() -> bool:
 	return dismiss_focused()
 
 
+func acknowledge_focused() -> bool:
+	if not has_row_focus():
+		return false
+	var index := focused_index()
+	if index < 0:
+		return false
+	return acknowledge_index(index)
+
+
+## Persist the focused warning's stable key for this profile and hide it until
+## the warning leaves the report. Photo-mode refusal lives in the world guard.
+func acknowledge_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	var info: Dictionary = _infos[index]
+	var key := str(info.get("key", ""))
+	if key.is_empty():
+		return false
+	var clean_key := AdvisorHistory.sanitize_key(key)
+	if clean_key.is_empty() or not AdvisorHistory.is_known_key(clean_key):
+		return false
+	var title := str(info.get("title", ""))
+	var code := str(info.get("code", ""))
+	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus()
+	var previous_ack: Dictionary = _acknowledged_keys.duplicate()
+	var previous_history: Array = _history_entries.duplicate(true)
+	_acknowledged_keys[clean_key] = true
+	_record_history("ack", clean_key)
+	_last_acknowledgement = {
+		"ok": true,
+		"persisted": false,
+		"key": clean_key,
+		"code": code,
+		"title": title,
+		"index": index,
+	}
+	if not _persist_history():
+		_acknowledged_keys = previous_ack
+		_history_entries = previous_history
+		_last_acknowledgement = {
+			"ok": false, "persisted": false, "key": clean_key,
+			"code": code, "title": title, "index": index,
+			"error": str(_last_persist.get("status", "")),
+		}
+		return false
+	_last_acknowledgement["persisted"] = true
+	_last_acknowledgement["path"] = _history_path
+	refresh(_last_messages, _last_context)
+	_last_acknowledgement["remaining"] = _visible_count
+	_last_acknowledgement["hidden_count"] = _hidden_count
+	if had_focus:
+		if _visible_count > 0:
+			var next_index := mini(index, _visible_count - 1)
+			_rows[next_index].grab_focus()
+		else:
+			_release_focus()
+	_announce_acknowledgement(title)
+	acknowledged.emit(clean_key, index, _visible_count)
+	history_changed.emit()
+	return true
+
+
+func handle_acknowledge() -> bool:
+	return acknowledge_focused()
+
+
 ## Drop every session suppression and re-show rows from the last report.
-## Called on New City/load; no save, profile, or bridge state is touched.
+## Session-only; persisted acknowledgements and history are untouched.
 func reset_dismissals() -> void:
 	_dismissed_keys.clear()
 	_last_dismissal = {}
@@ -547,10 +1041,234 @@ func reset_dismissals() -> void:
 		_rows[clampi(focus_index, 0, _visible_count - 1)].grab_focus()
 
 
+## Explicit clear path: remove the per-profile file and drop persisted
+## acknowledgements, recent history, and session dismissals, re-showing rows.
+func clear_history() -> bool:
+	var had_clear := has_clear_focus()
+	var had_history := has_history_row_focus()
+	var had_row := has_row_focus()
+	var focus_index := focused_index()
+	_dismissed_keys.clear()
+	_acknowledged_keys.clear()
+	_history_entries.clear()
+	_last_dismissal = {}
+	_last_acknowledgement = {}
+	var cleared := AdvisorHistory.clear(_history_path)
+	_last_persist = cleared.duplicate(true)
+	_history_load_status = "missing"
+	_history_persist_status = "cleared"
+	if not bool(cleared.get("ok", false)):
+		_history_persist_status = "clear_error"
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_refresh_history_ui()
+		_refresh_live_region()
+	else:
+		refresh(_last_messages, _last_context)
+	if had_clear:
+		_clear_button.grab_focus()
+	elif had_history or had_row:
+		if _visible_count > 0:
+			_rows[clampi(maxi(focus_index, 0), 0, _visible_count - 1)].grab_focus()
+		else:
+			_clear_button.grab_focus()
+	_announce_history_cleared()
+	history_changed.emit()
+	return bool(cleared.get("ok", false))
+
+
+## New City isolation: forget session and persisted history for this profile
+## without writing a new file. Session-only name kept separate from clear's UI
+## announcement/focus path.
+func reset_history_for_new_city() -> void:
+	_dismissed_keys.clear()
+	_acknowledged_keys.clear()
+	_history_entries.clear()
+	_last_dismissal = {}
+	_last_acknowledgement = {}
+	_last_persist = AdvisorHistory.clear(_history_path)
+	_history_load_status = "missing"
+	_history_persist_status = "cleared"
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_refresh_history_ui()
+		_refresh_live_region()
+	else:
+		refresh(_last_messages, _last_context)
+
+
+## Reload the active profile's file from disk (new world/panel uses this at
+## construction; exposed for deterministic reload/isolation coverage).
+func reload_history() -> Dictionary:
+	_load_history_state()
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_refresh_history_ui()
+		_refresh_live_region()
+	else:
+		refresh(_last_messages, _last_context)
+	return state()
+
+
+func _load_history_state() -> void:
+	_history_path = Profile.advisor_history_path()
+	var loaded: Dictionary = AdvisorHistory.load_state(_history_path)
+	_history_load_status = str(loaded.get("status", "missing"))
+	_acknowledged_keys.clear()
+	for raw_key in loaded.get("acknowledged", []):
+		var key := str(raw_key)
+		if not key.is_empty():
+			_acknowledged_keys[key] = true
+	_history_entries.clear()
+	for raw_entry in loaded.get("history", []):
+		if raw_entry is Dictionary:
+			_history_entries.append((raw_entry as Dictionary).duplicate(true))
+
+
+func _persist_history() -> bool:
+	var result: Dictionary = AdvisorHistory.save_state(
+		acknowledged_keys(), _history_entries, _history_path
+	)
+	_last_persist = result.duplicate(true)
+	_history_persist_status = str(result.get("status", ""))
+	return bool(result.get("ok", false))
+
+
+func _record_history(action: String, key: String) -> void:
+	var entry: Dictionary = AdvisorHistory.entry_for(action, key)
+	if entry.is_empty():
+		return
+	var next: Array = [entry]
+	for raw in _history_entries:
+		if not (raw is Dictionary):
+			continue
+		var existing: Dictionary = raw
+		if str(existing.get("action", "")) == action \
+				and str(existing.get("key", "")) == key:
+			continue
+		next.append(existing)
+		if next.size() >= AdvisorHistory.MAX_HISTORY:
+			break
+	_history_entries = next
+
+
+func _history_action_label(action: String) -> String:
+	if action == "ack":
+		return _t("base.ui.advisor.history.action.ack", "Acknowledged (saved)")
+	if action == "dismiss":
+		return _t("base.ui.advisor.history.action.dismiss", "Dismissed (session)")
+	return action
+
+
+func _history_title_for_code(code: String) -> String:
+	if _i18n != null:
+		var title: String = str(_i18n.advisor_title(code, ""))
+		if not title.is_empty():
+			return title
+	return code
+
+
+func _severity_label(severity: String) -> String:
+	match severity:
+		"critical":
+			return _t("base.ui.advisor.severity.critical", "Critical")
+		"warning":
+			return _t("base.ui.advisor.severity.warning", "Warning")
+		"info":
+			return _t("base.ui.advisor.severity.info", "Info")
+	return severity
+
+
+func _refresh_history_ui() -> void:
+	if _history_title == null:
+		return
+	var persisted_count := _acknowledged_keys.size()
+	var event_count := _history_entries.size()
+	var summary_text: String = _t(
+		"base.ui.advisor.history.summary",
+		"Saved acknowledgements: {persisted} · History: {events}/{cap}",
+		{
+			"persisted": _i18n.format_int(persisted_count) if _i18n != null else str(persisted_count),
+			"events": _i18n.format_int(event_count) if _i18n != null else str(event_count),
+			"cap": str(AdvisorHistory.MAX_HISTORY),
+		}
+	)
+	_history_summary.text = summary_text
+	_history_summary.accessibility_name = _clip(summary_text, A11Y_NAME_LIMIT)
+	_history_summary.accessibility_description = _clip(summary_text, A11Y_DESCRIPTION_LIMIT)
+	_history_empty.visible = event_count == 0
+	_history_visible_count = mini(event_count, MAX_HISTORY_ROWS)
+	for index in MAX_HISTORY_ROWS:
+		var button: Button = _history_buttons[index]
+		if index < _history_visible_count:
+			var raw_entry = _history_entries[index]
+			if not (raw_entry is Dictionary):
+				button.visible = false
+				_history_infos[index] = {}
+				continue
+			var entry: Dictionary = raw_entry
+			var action := str(entry.get("action", ""))
+			var code := str(entry.get("code", AdvisorHistory.key_code(str(entry.get("key", "")))))
+			var severity := str(entry.get(
+				"severity", AdvisorHistory.key_severity(str(entry.get("key", "")))
+			))
+			var title := _history_title_for_code(code)
+			var action_label := _history_action_label(action)
+			var severity_label := _severity_label(severity)
+			var row_text: String = _t(
+				"base.ui.advisor.history.row",
+				"{action} · {title} · {severity}",
+				{"action": action_label, "title": title, "severity": severity_label}
+			)
+			button.visible = true
+			button.text = row_text
+			var a11y_name: String = _clip(
+				_t("base.ui.advisor.history.a11y.row", "{action}: {title}, {severity}", {
+					"action": action_label,
+					"title": title,
+					"severity": severity_label,
+				}),
+				A11Y_NAME_LIMIT
+			)
+			var a11y_desc: String = _clip(
+				_t(
+					"base.ui.advisor.history.a11y.row_desc",
+					"Read-only history entry for {key}.",
+					{"key": str(entry.get("key", ""))}
+				),
+				A11Y_DESCRIPTION_LIMIT
+			)
+			button.accessibility_name = a11y_name
+			button.accessibility_description = a11y_desc
+			_history_infos[index] = {
+				"action": action,
+				"key": str(entry.get("key", "")),
+				"code": code,
+				"severity": severity,
+				"title": title,
+				"action_label": action_label,
+				"severity_label": severity_label,
+				"a11y_name": a11y_name,
+				"a11y_description": a11y_desc,
+			}
+		else:
+			button.visible = false
+			button.text = ""
+			button.accessibility_name = ""
+			button.accessibility_description = ""
+			_history_infos[index] = {}
+	if _clear_button != null:
+		_clear_button.visible = true
+	_refresh_history_labels()
+
+
 func _release_focus() -> void:
 	for row in _rows:
 		if row.has_focus():
 			row.release_focus()
+	for ack in _ack_buttons:
+		if ack.has_focus():
+			ack.release_focus()
 
 
 func _announce_dismissal(title: String) -> void:
@@ -574,6 +1292,42 @@ func _announce_dismissal(title: String) -> void:
 			"Dismissed {title}. No active advice.",
 			{"title": title}
 		)
+	_set_live_announcement(text)
+
+
+func _announce_acknowledgement(title: String) -> void:
+	if _live == null:
+		return
+	var text := ""
+	if _visible_count > 0:
+		var first: Dictionary = _infos[0]
+		text = _t(
+			"base.ui.advisor.acknowledged",
+			"Acknowledged {title} (saved). {count} active advice · {first}",
+			{
+				"title": title,
+				"count": _i18n.format_int(_visible_count) if _i18n != null else str(_visible_count),
+				"first": str(first.get("title", "")),
+			}
+		)
+	else:
+		text = _t(
+			"base.ui.advisor.acknowledged_empty",
+			"Acknowledged {title} (saved). No active advice.",
+			{"title": title}
+		)
+	_set_live_announcement(text)
+
+
+func _announce_history_cleared() -> void:
+	if _live == null:
+		return
+	_set_live_announcement(_t("base.ui.advisor.history.cleared", "Advisor history cleared."))
+
+
+func _set_live_announcement(text: String) -> void:
+	if _live == null:
+		return
 	_live.text = _clip(text, A11Y_LIVE_LIMIT)
 	_live.accessibility_name = _clip(
 		_t("base.ui.advisor.a11y.title", "Advisor actions"),
@@ -587,6 +1341,24 @@ func _on_row_pressed(index: int) -> void:
 		return
 	_rows[index].grab_focus()
 	_activate_row(index)
+
+
+func _on_ack_pressed(index: int) -> void:
+	if index < 0 or index >= _visible_count:
+		return
+	_ack_buttons[index].grab_focus()
+	acknowledge_index(index)
+
+
+func _on_history_row_pressed(index: int) -> void:
+	if index < 0 or index >= _history_visible_count:
+		return
+	_history_buttons[index].grab_focus()
+
+
+func _on_clear_pressed() -> void:
+	_clear_button.grab_focus()
+	clear_history()
 
 
 func focus_style_present() -> bool:
@@ -618,11 +1390,32 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _live.accessibility_name,
 			"description": _live.accessibility_description,
 		},
+		"history_title": {
+			"name": _history_title.accessibility_name,
+			"description": _history_title.accessibility_description,
+		},
+		"history_summary": {
+			"name": _history_summary.accessibility_name,
+			"description": _history_summary.accessibility_description,
+		},
+		"clear": {
+			"name": _clear_button.accessibility_name,
+			"description": _clear_button.accessibility_description,
+		},
 	}
 	for index in _visible_count:
 		entries["row_%d" % index] = {
 			"name": row_a11y_name(index),
 			"description": row_a11y_description(index),
+		}
+		entries["ack_%d" % index] = {
+			"name": str(_infos[index].get("ack_a11y_name", "")),
+			"description": str(_infos[index].get("ack_a11y", "")),
+		}
+	for index in _history_visible_count:
+		entries["history_row_%d" % index] = {
+			"name": history_row_a11y_name(index),
+			"description": history_row_a11y_description(index),
 		}
 	return {
 		"entries": entries,
@@ -643,12 +1436,7 @@ func _refresh_live_region() -> void:
 			"count": _i18n.format_int(_visible_count) if _i18n != null else str(_visible_count),
 			"first": str(first.get("title", "")),
 		})
-	_live.text = _clip(summary, A11Y_LIVE_LIMIT)
-	_live.accessibility_name = _clip(
-		_t("base.ui.advisor.a11y.title", "Advisor actions"),
-		A11Y_NAME_LIMIT
-	)
-	_live.accessibility_description = _live.text
+	_set_live_announcement(summary)
 
 
 func _severity_color(severity: String) -> Color:
@@ -678,6 +1466,22 @@ func _wire_focus_ring() -> void:
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
+		_rows[index].focus_neighbor_right = _ack_buttons[index].get_path()
+		var ack_previous := _ack_buttons[(index - 1 + _ack_buttons.size()) % _ack_buttons.size()]
+		var ack_next := _ack_buttons[(index + 1) % _ack_buttons.size()]
+		_ack_buttons[index].focus_neighbor_top = ack_previous.get_path()
+		_ack_buttons[index].focus_neighbor_bottom = ack_next.get_path()
+		_ack_buttons[index].focus_neighbor_left = _rows[index].get_path()
+		_ack_buttons[index].focus_neighbor_right = _rows[index].get_path()
+	var history_controls: Array[Button] = []
+	for button in _history_buttons:
+		history_controls.append(button)
+	history_controls.append(_clear_button)
+	for index in history_controls.size():
+		var previous := history_controls[(index - 1 + history_controls.size()) % history_controls.size()]
+		var next := history_controls[(index + 1) % history_controls.size()]
+		history_controls[index].focus_neighbor_top = previous.get_path()
+		history_controls[index].focus_neighbor_bottom = next.get_path()
 
 
 func _t(key: String, fallback: String, params: Dictionary = {}) -> String:

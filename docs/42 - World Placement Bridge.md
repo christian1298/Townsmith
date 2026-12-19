@@ -2,7 +2,7 @@
 title: World Placement Bridge
 project: Townsmith
 status: active
-updated: 2026-12-28
+updated: 2026-12-29
 tags:
   - townsmith
   - phase-2
@@ -258,6 +258,27 @@ MP_PLACEMENT_SMOKE status=ok runs=2 id=1 placement_checksum=b93c2d35e4408a21 wor
 ```
 
 Limits: a single configured hash, no ghost preview, prediction, rollback, package upload/fetch, mod auto-download, server path on the wire, per-settlement permissions, or full placement UI. The server library must be pre-seeded, and the command is authorized by the global Mayor role. The client HUD keeps the last authoritative snapshot balance because `place_blueprint_result` carries no balance.
+
+**Authoritative move (opt-in).** `--move-id <placement_id> --move-x <x> --move-z <z> [--move-rotation <deg>]` sends the additive `move_building` command after the `place_blueprint` result when `--place-hash` is also set (or after the zero-view probe against an already populated server when it is not). The client validates the `move_building_result` tick, placement id, canonical hash, both 16-hex checksums, zero `charge`, and the `PlacementView` id/hash/rotation/centre/footprint/bounds, records the server result, then refreshes `set_interest` and re-renders `WorldClientPlacement` from the authoritative view. It never predicts the move or mutates local state before the server result. An accepted move prints:
+
+```text
+MP_WORLD_MOVE status=ok id=1 x=64.0 z=32.0 rotation=90 moved=1 readonly=0 prediction=0 charge=0 code=none placement_checksum=<16 hex> world_checksum=<16 hex> tick=8 buildings=1 rendered=1
+```
+
+A server rejection (for example `MOVE_UNKNOWN_PLACEMENT`, `PLACEMENT_OVERLAP`, `PLACEMENT_POLICY_DENIED`, `PLACEMENT_INSUFFICIENT_FUNDS`, `blueprint.locked`, or `role.forbidden`) records the returned code without local mutation and still disconnects cleanly:
+
+```text
+MP_WORLD_MOVE status=refused id=999 x=64.0 z=32.0 rotation=0 moved=0 readonly=1 prediction=0 code=MOVE_UNKNOWN_PLACEMENT tick=7
+```
+
+With `--place-hash` and `--move-id`, the run exchanges thirteen commands and sixteen responses (`frames_sent=13 frames_received=16`); a refused move after placement exchanges twelve commands and fourteen responses (`frames_sent=12 frames_received=14`). `scripts/smoke_mp_move.sh` runs the unchanged no-flag baseline (ten commands/twelve responses), two accepted moves, and two unknown-id refusals on fresh servers and requires identical markers and checksums:
+
+```bash
+GODOT=/path/to/godot ./scripts/smoke_mp_move.sh
+# MP_MOVE_SMOKE status=ok baseline_commands=10 success_runs=2 success_commands=13 refusal_runs=2 refusal_commands=12 id=1 placement_checksum=0146b6c17eaf1811 world_checksum=41717d86535f4e3c refusal_code=MOVE_UNKNOWN_PLACEMENT
+```
+
+Without the move flags the existing flow, markers, frame counts, and checksums are unchanged.
 
 The opt-in catalog UI (`--place-ui`) also exposes the advisory package locks from [[05 - Multiplayer]]: `L` sends `blueprint_lock`/`blueprint_unlock` for the selected hash, a foreign holder renders `LOCKED #<player_id>`, and the ghost is never blocked locally because `place_blueprint` enforces the lock on the server. Scripted `lock`/`unlock` actions make the lock round-trip deterministic; see the placement-UI section in [[05 - Multiplayer]] for the markers. The badge also shows the server lease from `expires_tick` as remaining ticks (`LOCKED you · 299t`, `0t` at or after expiry, or `expires=<tick>` when the remaining count cannot be computed); it only displays the server value and grants no authority. The same UI sends `blueprint_locks` on start and after every lock/unlock, then renders a compact `Locks: N` block with up to six `<hash8> #<id> <n>t` rows and `+N more`; the block is hidden at zero. The scripted `locks` action forces a refresh. The server list checksum and tick are printed in `MP_PLACE_UI_LOCKS`, but the HUD is display-only: it never blocks a local place attempt, and the server remains the lock authority.
 
