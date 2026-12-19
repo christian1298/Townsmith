@@ -13,16 +13,33 @@ extends Node
 ##     folder or a folder that disappears clears cached entries cleanly;
 ##   - diagnostics/accessors match the read-only cache snapshot.
 ##
+## Also drives the preview slideshow (docs/102 §4): keyboard/pad step methods
+## wrap previous/next, Home/End clamp to first/last, texture/caption/live text
+## and grid focus stay synced, missing/corrupt neighbors are skipped and
+## pruned, deleting a previewed photo selects its neighbor or closes the
+## preview when empty, cached thumbnails are reused, and EN/DE preview copy
+## stays distinct and within the 120-character pseudo bound.
+##
 ## Prints:
 ##   PHOTO_GALLERY_CACHE status=ok checks=<n> grid24=1 reopen=1 bound=1 mtime=1 size=1 delete=1 corrupt=1 missing=1 access=1 hits=<n> decodes=<n> entries=<n> limit=<n> bytes=<n> limit_bytes=<n>
+##   PHOTO_GALLERY_SLIDESHOW status=ok checks=<n> next=1 prev=1 first=1 last=1 sync=1 a11y=1 pad=1 i18n=1
 
 const PhotoGallery = preload("res://photo_gallery.gd")
+const WorldI18n = preload("res://world_i18n.gd")
 const ROOT_DIR := "user://photo_gallery_cache_smoke"
 const CORRUPT_DIR := "user://photo_gallery_cache_corrupt"
 const MISSING_DIR := "user://photo_gallery_cache_missing"
+const SLIDESHOW_DIR := "user://photo_gallery_slideshow_smoke"
+const SLIDESHOW_I18N_DIR := "user://photo_gallery_slideshow_i18n"
 
 var _checks := 0
 var _failures: PackedStringArray = []
+var _slide_checks := 0
+var _slide_failures: PackedStringArray = []
+var _slide_groups := {
+	"next": true, "prev": true, "first": true, "last": true,
+	"sync": true, "a11y": true, "pad": true, "i18n": true,
+}
 var _gallery
 var _corrupt_gallery
 var _missing_gallery
@@ -42,6 +59,18 @@ func _check(condition: bool, label: String) -> bool:
 	return condition
 
 
+func _scheck(group, condition: bool, label: String) -> bool:
+	_slide_checks += 1
+	if not condition:
+		_slide_failures.append(label)
+		if group is Array:
+			for item in group:
+				_slide_groups[str(item)] = false
+		else:
+			_slide_groups[str(group)] = false
+	return condition
+
+
 func _report() -> void:
 	if not _failures.is_empty():
 		printerr("PHOTO_GALLERY_CACHE_FAIL " + ", ".join(_failures))
@@ -57,6 +86,23 @@ func _report() -> void:
 			_checks, int(snap["hits"]), int(snap["decodes"]),
 			int(snap["entries"]), int(snap["limit_entries"]),
 			int(snap["bytes"]), int(snap["limit_bytes"]),
+		]
+	)
+	if not _slide_failures.is_empty():
+		printerr("PHOTO_GALLERY_SLIDESHOW_FAIL " + ", ".join(_slide_failures))
+		print("PHOTO_GALLERY_SLIDESHOW status=error checks=%d problem=%s" % [
+			_slide_checks, _slide_failures[0],
+		])
+		get_tree().quit(1)
+		return
+	print(
+		"PHOTO_GALLERY_SLIDESHOW status=ok checks=%d next=%d prev=%d first=%d last=%d sync=%d a11y=%d pad=%d i18n=%d"
+		% [
+			_slide_checks,
+			int(_slide_groups["next"]), int(_slide_groups["prev"]),
+			int(_slide_groups["first"]), int(_slide_groups["last"]),
+			int(_slide_groups["sync"]), int(_slide_groups["a11y"]),
+			int(_slide_groups["pad"]), int(_slide_groups["i18n"]),
 		]
 	)
 	get_tree().quit(0)
@@ -344,6 +390,318 @@ func _run() -> void:
 			and delete_ok and corrupt_ok and missing_ok and access_ok):
 		if _failures.is_empty():
 			_failures.append("group_flag")
+	await _run_slideshow()
+
+
+func _slideshow_name(slot: int) -> String:
+	return "city-1-100-20260103-0000%02d.png" % slot
+
+
+func _preview_matches(
+		gallery, locale, index: int, name: String, announce_before: int,
+		group, label: String, old_texture_id: int = -1) -> int:
+	var texture: Texture2D = gallery.preview_texture()
+	var texture_id := texture.get_instance_id() if texture != null else -1
+	var live_expected: String = locale.t(
+		"base.ui.photo.gallery.preview_a11y", {"name": name}
+	)
+	var ok: bool = gallery.preview_visible() \
+		and gallery.preview_index() == index \
+		and gallery.focused_index() == index \
+		and gallery.selected_name() == name \
+		and gallery.preview_name() == name \
+		and gallery.focused_button() != null \
+		and gallery.focused_button().tooltip_text == name \
+		and gallery.preview_close_button().has_focus() \
+		and gallery.announce_count() == announce_before + 1 \
+		and gallery.live_region().text == live_expected
+	if old_texture_id >= 0:
+		ok = ok and texture_id != old_texture_id
+	_scheck(group, ok, label)
+	return texture_id
+
+
+func _run_slideshow() -> void:
+	_remove_dir(SLIDESHOW_DIR)
+	_remove_dir(SLIDESHOW_I18N_DIR)
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SLIDESHOW_DIR))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SLIDESHOW_I18N_DIR))
+	for slot in range(1, 5):
+		_write_fixture(SLIDESHOW_DIR, _slideshow_name(slot), 8, 8, slot)
+	var en = WorldI18n.new("en")
+	var slide = PhotoGallery.new()
+	slide.setup(self, en, SLIDESHOW_DIR)
+	await get_tree().process_frame
+	var names := [
+		_slideshow_name(4), _slideshow_name(3),
+		_slideshow_name(2), _slideshow_name(1),
+	]
+	var s0: Dictionary = slide.cache_snapshot()
+	var opened: bool = slide.open()
+	var s1: Dictionary = slide.cache_snapshot()
+	var initial_icon_id: int = slide.focused_button().icon.get_instance_id()
+	_scheck("sync", opened and slide.visible_count() == 4 \
+		and slide.corrupt_count() == 0 \
+		and slide.selected_name() == names[0] \
+		and slide.focused_index() == 0 \
+		and _delta(s0, s1, "decodes") == 4, "open")
+	var hint_node: Label = slide.preview_hint_node()
+	var hint_en: String = en.t("base.ui.photo.gallery.preview_hint")
+	var hint_a11y_en: String = en.t("base.ui.photo.gallery.preview_hint_a11y")
+	var ann := slide.announce_count()
+	var pv_opened: bool = slide.preview()
+	_scheck("a11y", pv_opened and slide.preview_visible() \
+		and slide.preview_index() == 0 \
+		and slide.preview_name() == names[0] \
+		and slide.preview_texture() != null, "preview.open")
+	_scheck("a11y", slide.announce_count() == ann + 1 \
+		and slide.live_region().text == en.t(
+			"base.ui.photo.gallery.preview_a11y", {"name": names[0]}
+		), "preview.open_announce")
+	_scheck("a11y", slide.live_region().focus_mode == Control.FOCUS_NONE \
+		and slide.live_region().mouse_filter == Control.MOUSE_FILTER_IGNORE \
+		and int(slide.live_region().accessibility_live) == PhotoGallery.A11Y_LIVE_POLITE, "preview.live")
+	_scheck("a11y", hint_node != null and hint_node.is_visible_in_tree() \
+		and hint_node.text == hint_en and not hint_en.is_empty() \
+		and not hint_en.contains("!") \
+		and hint_node.accessibility_name == hint_a11y_en \
+		and hint_node.accessibility_description == hint_en \
+		and hint_node.focus_mode == Control.FOCUS_NONE \
+		and hint_node.mouse_filter == Control.MOUSE_FILTER_IGNORE, "preview.hint")
+	_scheck("sync", slide.focused_index() == 0 \
+		and slide.focused_button().tooltip_text == names[0] \
+		and slide.preview_close_button().has_focus() \
+		and slide.focused_button().icon.get_instance_id() == initial_icon_id, "preview.sync")
+	var s_nav_a: Dictionary = slide.cache_snapshot()
+	var texture_id: int = slide.preview_texture().get_instance_id()
+
+	ann = slide.announce_count()
+	_scheck("next", slide.preview_step(1), "next.call")
+	texture_id = _preview_matches(
+		slide, en, 1, names[1], ann, "next", "next.state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("next", slide.preview_step(1), "next.second")
+	texture_id = _preview_matches(
+		slide, en, 2, names[2], ann, "next", "next.second_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("next", slide.preview_step(1), "next.third")
+	texture_id = _preview_matches(
+		slide, en, 3, names[3], ann, "next", "next.third_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck(["next", "pad"], slide.preview_step(1), "next.wrap_call")
+	texture_id = _preview_matches(
+		slide, en, 0, names[0], ann, ["next", "pad"], "next.wrap_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck(["prev", "pad"], slide.preview_step(-1), "prev.wrap_call")
+	texture_id = _preview_matches(
+		slide, en, 3, names[3], ann, ["prev", "pad"], "prev.wrap_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("first", slide.preview_first(), "first.call")
+	texture_id = _preview_matches(
+		slide, en, 0, names[0], ann, "first", "first.state", texture_id
+	)
+	_scheck("sync", slide.focused_button().icon.get_instance_id() == initial_icon_id, "first.cached_icon")
+	ann = slide.announce_count()
+	_scheck("first", slide.preview_first(), "first.clamp_call")
+	texture_id = _preview_matches(
+		slide, en, 0, names[0], ann, "first", "first.clamp_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("last", slide.preview_last(), "last.call")
+	texture_id = _preview_matches(
+		slide, en, 3, names[3], ann, "last", "last.state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("last", slide.preview_last(), "last.clamp_call")
+	texture_id = _preview_matches(
+		slide, en, 3, names[3], ann, "last", "last.clamp_state", texture_id
+	)
+	ann = slide.announce_count()
+	_scheck("prev", slide.preview_step(-1), "prev.call")
+	texture_id = _preview_matches(
+		slide, en, 2, names[2], ann, "prev", "prev.state", texture_id
+	)
+	var s_nav_b: Dictionary = slide.cache_snapshot()
+	_scheck("sync", _delta(s_nav_a, s_nav_b, "hits") == 0 \
+		and _delta(s_nav_a, s_nav_b, "misses") == 0 \
+		and _delta(s_nav_a, s_nav_b, "decodes") == 0 \
+		and _delta(s_nav_a, s_nav_b, "evictions") == 0 \
+		and _delta(s_nav_a, s_nav_b, "invalidations") == 0 \
+		and int(s_nav_b["entries"]) == int(s_nav_a["entries"]) \
+		and int(s_nav_b["bytes"]) == int(s_nav_a["bytes"]), "cache.navigation_static")
+
+	_scheck("sync", slide.back() == "preview" and slide.is_open() \
+		and not slide.preview_visible() and slide.preview_index() == -1 \
+		and slide.preview_texture() == null, "close.preview")
+	_scheck("sync", slide.focused_index() == 2 \
+		and slide.selected_name() == names[2] \
+		and slide.focused_button().has_focus() \
+		and slide.focused_button().tooltip_text == names[2], "close.grid_sync")
+	_scheck("a11y", not hint_node.is_visible_in_tree(), "close.hint_hidden")
+	ann = slide.announce_count()
+	_scheck("sync", slide.activate() and slide.preview_visible() \
+		and slide.preview_index() == 2 \
+		and slide.preview_name() == names[2] \
+		and slide.announce_count() == ann + 1, "enter.reopen")
+	_scheck("sync", slide.activate() and not slide.preview_visible() \
+		and slide.focused_button().has_focus(), "enter.close")
+	_scheck("sync", slide.back() == "gallery" and not slide.is_open(), "gallery.close")
+
+	var s_reopen_a: Dictionary = slide.cache_snapshot()
+	var reopened: bool = slide.open()
+	var s_reopen_b: Dictionary = slide.cache_snapshot()
+	_scheck("sync", reopened and slide.visible_count() == 4 \
+		and _delta(s_reopen_a, s_reopen_b, "hits") == 4 \
+		and _delta(s_reopen_a, s_reopen_b, "decodes") == 0 \
+		and slide.focused_button().icon.get_instance_id() == initial_icon_id, "cache.reopen_reuse")
+
+	# Corrupt/missing skip: delete the next photo and corrupt the one after it.
+	var s_skip_a: Dictionary = slide.cache_snapshot()
+	var pv_p0: bool = slide.preview()
+	var missing_path: String = SLIDESHOW_DIR.path_join(names[1])
+	var corrupt_path: String = SLIDESHOW_DIR.path_join(names[2])
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(missing_path))
+	_write_text(corrupt_path, "not a png")
+	var p0_texture_id: int = slide.preview_texture().get_instance_id()
+	ann = slide.announce_count()
+	var skipped: bool = slide.preview_step(1)
+	var s_skip_b: Dictionary = slide.cache_snapshot()
+	_scheck("next", pv_p0 and skipped and slide.preview_visible() \
+		and slide.visible_count() == 2 and slide.corrupt_count() == 1, "skip.result")
+	_preview_matches(
+		slide, en, 1, names[3], ann, "next", "skip.state", p0_texture_id
+	)
+	_scheck("sync", _delta(s_skip_a, s_skip_b, "invalidations") == 2 \
+		and _delta(s_skip_a, s_skip_b, "hits") == 2 \
+		and _delta(s_skip_a, s_skip_b, "misses") == 1 \
+		and _delta(s_skip_a, s_skip_b, "decodes") == 0 \
+		and _delta(s_skip_a, s_skip_b, "evictions") == 0 \
+		and int(s_skip_b["entries"]) == 2, "skip.cache")
+	ann = slide.announce_count()
+	_scheck("next", slide.preview_step(1), "skip.wrap_call")
+	_preview_matches(slide, en, 0, names[0], ann, "next", "skip.wrap_state")
+	ann = slide.announce_count()
+	_scheck("prev", slide.preview_step(-1), "skip.prev_call")
+	_preview_matches(slide, en, 1, names[3], ann, "prev", "skip.prev_state")
+
+	# Delete confirmation while previewing: Cancel keeps the photo and preview.
+	_scheck("sync", slide.request_delete() and slide.confirm_visible() \
+		and slide.preview_visible() and slide.confirm_focus() == "cancel" \
+		and slide.cancel_button().has_focus(), "delete_preview.ask")
+	_scheck("sync", slide.cancel_delete() and not slide.confirm_visible() \
+		and slide.preview_visible() and slide.preview_index() == 1 \
+		and slide.preview_close_button().has_focus() \
+		and FileAccess.file_exists(ProjectSettings.globalize_path(
+			SLIDESHOW_DIR.path_join(names[0])
+		)) and FileAccess.file_exists(ProjectSettings.globalize_path(
+			SLIDESHOW_DIR.path_join(names[3])
+		)) and slide.live_region().text == en.t(
+			"base.ui.photo.gallery.cancelled"
+		), "delete_preview.cancel")
+	var s_del_a: Dictionary = slide.cache_snapshot()
+	slide.request_delete()
+	slide.focus_confirm(1)
+	ann = slide.announce_count()
+	var delete_entry: bool = slide.activate()
+	var s_del_b: Dictionary = slide.cache_snapshot()
+	_scheck("sync", delete_entry and slide.last_deleted() == names[3] \
+		and not FileAccess.file_exists(ProjectSettings.globalize_path(
+			SLIDESHOW_DIR.path_join(names[3])
+		)) and slide.visible_count() == 1 and slide.corrupt_count() == 1 \
+		and slide.is_open() and slide.announce_count() == ann + 1 \
+		and slide.live_region().text == en.t(
+			"base.ui.photo.gallery.deleted", {"name": names[3]}
+		), "delete_preview.neighbor")
+	_scheck("sync", slide.preview_visible() and slide.preview_index() == 0 \
+		and slide.focused_index() == 0 and slide.selected_name() == names[0] \
+		and slide.preview_name() == names[0] \
+		and slide.preview_close_button().has_focus(), "delete_preview.neighbor_preview")
+	_scheck("sync", _delta(s_del_a, s_del_b, "invalidations") == 1 \
+		and _delta(s_del_a, s_del_b, "hits") == 1 \
+		and _delta(s_del_a, s_del_b, "misses") == 1 \
+		and _delta(s_del_a, s_del_b, "decodes") == 0 \
+		and int(s_del_b["entries"]) == 1, "delete_preview.cache")
+
+	# Deleting the last previewed photo closes the preview, not the gallery.
+	var s_del2_a: Dictionary = slide.cache_snapshot()
+	slide.request_delete()
+	slide.focus_confirm(1)
+	var delete_last: bool = slide.activate()
+	var s_del2_b: Dictionary = slide.cache_snapshot()
+	_scheck("sync", delete_last and slide.is_open() \
+		and slide.visible_count() == 0 and slide.corrupt_count() == 1 \
+		and not slide.preview_visible() and slide.preview_index() == -1 \
+		and slide.selected_name().is_empty() and slide.focused_index() == -1 \
+		and bool(slide.snapshot().get("empty_visible", false)) \
+		and slide.live_region().text == en.t(
+			"base.ui.photo.gallery.deleted", {"name": names[0]}
+		), "delete_preview.empty")
+	_scheck("sync", _delta(s_del2_a, s_del2_b, "invalidations") == 1 \
+		and _delta(s_del2_a, s_del2_b, "hits") == 0 \
+		and _delta(s_del2_a, s_del2_b, "misses") == 1 \
+		and _delta(s_del2_a, s_del2_b, "decodes") == 0 \
+		and int(s_del2_b["entries"]) == 0 \
+		and int(s_del2_b["bytes"]) == 0, "delete_preview.empty_cache")
+	_scheck("sync", slide.back() == "gallery" and not slide.is_open(), "delete_preview.close")
+	slide.dispose()
+
+	# EN/DE preview hint and live copy differ and respect the 120-char bound.
+	_write_fixture(SLIDESHOW_I18N_DIR, _slideshow_name(4), 8, 8, 4)
+	var german = WorldI18n.new("de")
+	var de_gallery = PhotoGallery.new()
+	de_gallery.setup(self, german, SLIDESHOW_I18N_DIR)
+	await get_tree().process_frame
+	var de_name := _slideshow_name(4)
+	var de_open: bool = de_gallery.open()
+	var de_preview: bool = de_gallery.preview()
+	var de_hint: String = german.t("base.ui.photo.gallery.preview_hint")
+	var de_hint_a11y: String = german.t("base.ui.photo.gallery.preview_hint_a11y")
+	var de_hint_node: Label = de_gallery.preview_hint_node()
+	_scheck("i18n", de_open and de_preview and de_hint != hint_en \
+		and de_hint_a11y != hint_a11y_en and not de_hint.contains("!") \
+		and de_hint_node.text == de_hint \
+		and de_hint_node.accessibility_name == de_hint_a11y \
+		and de_hint_node.accessibility_description == de_hint, "i18n.hint")
+	_scheck("i18n", de_gallery.live_region().text == german.t(
+		"base.ui.photo.gallery.preview_a11y", {"name": de_name}
+	) and de_gallery.live_region().text != en.t(
+		"base.ui.photo.gallery.preview_a11y", {"name": de_name}
+	), "i18n.live")
+	var keys_ok := true
+	for key in [
+		"base.ui.photo.gallery.preview_hint",
+		"base.ui.photo.gallery.preview_hint_a11y",
+		"base.ui.photo.gallery.preview_a11y",
+	]:
+		var template_en: String = en.raw(key, "en")
+		var template_de: String = german.raw(key, "de")
+		var params := {"name": de_name} if template_en.contains("{name}") else {}
+		var text_en: String = en.t(key, params)
+		var text_de: String = german.t(key, params)
+		if template_en.is_empty() or template_de.is_empty() \
+				or text_en.is_empty() or text_de.is_empty() \
+				or text_en.contains("!") or text_de.contains("!") \
+				or text_en == text_de \
+				or template_en.contains("{name}") != template_de.contains("{name}"):
+			keys_ok = false
+		for template in [template_en, template_de]:
+			var pseudo_len := maxi(
+				template.length() + 2,
+				int(ceil(float(template.length()) * 1.3))
+			)
+			if pseudo_len > 120:
+				keys_ok = false
+	_scheck("i18n", keys_ok, "i18n.keys_bounds")
+	_scheck("i18n", de_gallery.back() == "preview" \
+		and de_gallery.back() == "gallery" and not de_gallery.is_open(), "i18n.close")
+	de_gallery.dispose()
+	_remove_dir(SLIDESHOW_DIR)
+	_remove_dir(SLIDESHOW_I18N_DIR)
 
 
 func _delta(before: Dictionary, after: Dictionary, key: String) -> int:

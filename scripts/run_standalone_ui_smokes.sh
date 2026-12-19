@@ -92,6 +92,17 @@ SMOKES=(
   smoke_notification_focus
   smoke_land_value_heatmap
   smoke_editor_recent_materials
+  smoke_rtl_settlement_screen
+  smoke_rtl_chat_panel
+  smoke_minimap_transit
+  smoke_weather_wet_surface
+  smoke_bus_line_editor
+  smoke_controls_filter
+  smoke_editor_recent_persist
+  smoke_road_width
+  smoke_pedestrian_undo
+  smoke_keybind_import_picker
+  smoke_notification_unread
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"

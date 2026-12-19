@@ -21,15 +21,22 @@ extends RefCounted
 ##     user://settings.cfg
 ##     user://input_bindings.cfg
 ##     user://editor_prefs.cfg
+##     user://editor_recent_materials.cfg
 ##     user://onboarding.cfg
+##     user://policy_presets.cfg
+##     user://notifications.cfg
+##     user://advisor_history.cfg
 ##
 ## A named profile maps each file under one directory:
 ##
 ##     user://profiles/<id>/settings.cfg
 ##     user://profiles/<id>/input_bindings.cfg
 ##     user://profiles/<id>/editor_prefs.cfg
+##     user://profiles/<id>/editor_recent_materials.cfg
 ##     user://profiles/<id>/onboarding.cfg
 ##     user://profiles/<id>/policy_presets.cfg
+##     user://profiles/<id>/notifications.cfg
+##     user://profiles/<id>/advisor_history.cfg
 ##
 ## An existing install is never copied or moved: its `user://settings.cfg` is
 ## the `default` profile. A named profile starts from the built-in defaults
@@ -42,8 +49,12 @@ const PROFILE_ROOT := "user://profiles"
 const LEGACY_SETTINGS_PATH := "user://settings.cfg"
 const LEGACY_INPUT_BINDINGS_PATH := "user://input_bindings.cfg"
 const LEGACY_EDITOR_PREFS_PATH := "user://editor_prefs.cfg"
+## Dedicated versioned editor recently-used-material list (docs/98 §13b).
+const LEGACY_EDITOR_RECENT_MATERIALS_PATH := "user://editor_recent_materials.cfg"
 const LEGACY_ONBOARDING_PATH := "user://onboarding.cfg"
 const LEGACY_POLICY_PRESETS_PATH := "user://policy_presets.cfg"
+const LEGACY_NOTIFICATIONS_PATH := "user://notifications.cfg"
+const LEGACY_ADVISOR_HISTORY_PATH := "user://advisor_history.cfg"
 ## User-level preference written by the main-menu profile picker. It is global
 ## (not under the per-profile root) and is ignored while `--profile` or a
 ## non-empty `TOWNSMITH_PROFILE` explicitly fixes the profile.
@@ -251,7 +262,8 @@ static func save_preference(raw, path := PREFERENCE_PATH) -> Error:
 
 ## The persistence paths for `id`. The id is sanitized first, so an invalid id
 ## returns the `default` paths. Keys: `settings`, `input_bindings`,
-## `editor_prefs`, `onboarding`, and `policy_presets`.
+## `editor_prefs`, `recent_materials`, `onboarding`, `policy_presets`,
+## `notifications`, and `advisor_history`.
 static func profile_paths(id) -> Dictionary:
 	var profile := sanitize(id)
 	if profile == DEFAULT_PROFILE:
@@ -259,16 +271,22 @@ static func profile_paths(id) -> Dictionary:
 			"settings": LEGACY_SETTINGS_PATH,
 			"input_bindings": LEGACY_INPUT_BINDINGS_PATH,
 			"editor_prefs": LEGACY_EDITOR_PREFS_PATH,
+			"recent_materials": LEGACY_EDITOR_RECENT_MATERIALS_PATH,
 			"onboarding": LEGACY_ONBOARDING_PATH,
 			"policy_presets": LEGACY_POLICY_PRESETS_PATH,
+			"notifications": LEGACY_NOTIFICATIONS_PATH,
+			"advisor_history": LEGACY_ADVISOR_HISTORY_PATH,
 		}
 	var root := PROFILE_ROOT.path_join(profile)
 	return {
 		"settings": root.path_join("settings.cfg"),
 		"input_bindings": root.path_join("input_bindings.cfg"),
 		"editor_prefs": root.path_join("editor_prefs.cfg"),
+		"recent_materials": root.path_join("editor_recent_materials.cfg"),
 		"onboarding": root.path_join("onboarding.cfg"),
 		"policy_presets": root.path_join("policy_presets.cfg"),
+		"notifications": root.path_join("notifications.cfg"),
+		"advisor_history": root.path_join("advisor_history.cfg"),
 	}
 
 
@@ -289,6 +307,10 @@ static func editor_prefs_path() -> String:
 	return str(active_paths()["editor_prefs"])
 
 
+static func editor_recent_materials_path() -> String:
+	return str(active_paths()["recent_materials"])
+
+
 static func onboarding_path() -> String:
 	return str(active_paths()["onboarding"])
 
@@ -297,11 +319,30 @@ static func policy_presets_path() -> String:
 	return str(active_paths()["policy_presets"])
 
 
+static func notifications_path() -> String:
+	return str(active_paths()["notifications"])
+
+
+static func advisor_history_path() -> String:
+	return str(active_paths()["advisor_history"])
+
+
 ## Remove the live profile's onboarding/objective state file. Returns true when
 ## a file was present and removed; a missing file is already clean. New City
 ## calls this so a fresh campaign re-arms the editor card.
 static func clear_onboarding() -> bool:
 	var path := ProjectSettings.globalize_path(onboarding_path())
+	if not FileAccess.file_exists(path):
+		return false
+	return DirAccess.remove_absolute(path) == OK
+
+
+## Remove the live profile's persisted notification acknowledgements. Returns
+## true when a file was present and removed; a missing file is already clean.
+## New City and Restart City call this so a fresh campaign re-arms unread
+## notifications instead of inheriting acknowledged keys from the old session.
+static func clear_notifications() -> bool:
+	var path := ProjectSettings.globalize_path(notifications_path())
 	if not FileAccess.file_exists(path):
 		return false
 	return DirAccess.remove_absolute(path) == OK

@@ -11,10 +11,15 @@
 #     the affected cached path;
 #   - corrupt PNGs are counted/skipped without caching, and missing/vanished
 #     folders clear cached entries as a normal empty state;
-#   - read-only accessors match the cache snapshot.
+#   - read-only accessors match the cache snapshot;
+#   - the preview slideshow steps/wraps previous/next, clamps Home/End to
+#     first/last, updates caption/texture/live text, keeps grid focus synced,
+#     skips/prunes vanished or corrupt neighbors, reuses cached thumbnails,
+#     and deletes the previewed photo to its neighbor or closes when empty.
 #
 # Prints exactly:
 #   PHOTO_GALLERY_CACHE status=ok checks=<n> grid24=1 reopen=1 bound=1 mtime=1 size=1 delete=1 corrupt=1 missing=1 access=1 hits=<n> decodes=<n> entries=<n> limit=<n> bytes=<n> limit_bytes=<n>
+#   PHOTO_GALLERY_SLIDESHOW status=ok checks=<n> next=1 prev=1 first=1 last=1 sync=1 a11y=1 pad=1 i18n=1
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -51,5 +56,13 @@ if [[ ! "$LINE" =~ $CONTRACT ]]; then
 	echo "Photo gallery cache contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi
+SLIDESHOW_LINE="$(grep '^PHOTO_GALLERY_SLIDESHOW ' <<<"$OUTPUT" | tail -1 || true)"
+SLIDESHOW_CONTRACT='^PHOTO_GALLERY_SLIDESHOW status=ok checks=[0-9]+ next=1 prev=1 first=1 last=1 sync=1 a11y=1 pad=1 i18n=1$'
+if [[ ! "$SLIDESHOW_LINE" =~ $SLIDESHOW_CONTRACT ]]; then
+	echo "Photo gallery slideshow contract mismatch: ${SLIDESHOW_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "$LINE"
+echo "$SLIDESHOW_LINE"
 echo "PHOTO_GALLERY_CACHE_SMOKE status=ok"
+echo "PHOTO_GALLERY_SLIDESHOW_SMOKE status=ok"

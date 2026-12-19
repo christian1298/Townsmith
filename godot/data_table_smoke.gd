@@ -1,29 +1,36 @@
 extends Node
 
 ## Headless contract for the Ctrl+T overlay data table (docs/100 B-52,
-## docs/101, docs/102).
+## docs/101, docs/102, docs/57 §5.16).
 ##
 ## Boots the real `world_placement.tscn`, builds a real fixture city (road,
 ## Cottage, Workshop, water/power/school coverage), and drives the real panel:
-##   - empty state: no rows, localized empty line, Copy disabled, Close focused;
+##   - empty state: no rows, localized empty line, Copy/Export disabled, Close
+##     focused, copy/export refused honestly without touching the filesystem;
 ##   - populated city table: Housing / Jobs / Utilities (plus Fire when open);
 ##   - populated service table: summary rows and coverage sites with served
 ##     counts, opened for the active service overlay via Ctrl+T;
 ##   - header navigation: arrows move rows/columns and announce the column
 ##     header plus row label and value; a11y names/descriptions stay bounded;
 ##   - copy: Tab reaches Copy, Enter copies TSV with header and rows; headless
-##     records the result without claiming a clipboard write;
-##   - pad: D-pad moves cells, reaches Copy, A activates it, B closes and does
-##     not dismiss the active overlay or leak to the world;
-##   - Esc closes the modal without opening pause;
-##   - EN/DE labels/headers differ and never leak a raw key;
+##     reports an unavailable clipboard status without claiming a write;
+##   - export: keyboard/D-pad reaches Export TSV and activates it; writes an
+##     atomic deterministic `data_table_<overlay>.tsv` under the injected
+##     export directory with quoted TSV escaping, visible header, `\n` newlines,
+##     trailing newline, bounded size, empty refusal, and overwrite safety;
+##   - active city/service/traffic/zones tables export matching headers;
+##   - EN/DE labels, headers, status copy, and bounded a11y differ with no raw
+##     keys;
 ##   - 150% UI scale keeps the panel inside the logical viewport;
 ##   - no store checksum or deterministic terrain render checksum changes.
 ##
 ## Run with `--headless`; prints exactly:
 ##   DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1
+##   DATA_TABLE_EXPORT status=ok checks=<n> copy=1 export=1 header=1 escape=1 empty=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
+const PanelScript = preload("res://data_table_panel.gd")
+const EXPORT_SMOKE_DIR := "user://data_table_smoke_exports"
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -54,6 +61,19 @@ func _run() -> void:
 		return _report()
 	if not _check(_world.data_table_state() is Dictionary, "setup.state"):
 		return _report()
+	_remove_dir(EXPORT_SMOKE_DIR)
+	var default_export: String = panel.export_path("service")
+	_check(default_export == "user://exports/data_table_service.tsv", "export.default_path")
+	_check(ProjectSettings.globalize_path(default_export).is_absolute_path(), "export.default_abs")
+	panel.set_export_dir(EXPORT_SMOKE_DIR)
+	var bare_panel = PanelScript.new()
+	var unavailable: Dictionary = bare_panel.export_table()
+	_check(
+		not bool(unavailable.get("ok", true))
+		and str(unavailable.get("status", "")) == "unavailable"
+		and str(unavailable.get("path", "x")).is_empty(),
+		"export.unavailable"
+	)
 
 	# --- empty state -------------------------------------------------------
 	_check(panel.open({}, "city"), "empty.open")
@@ -63,18 +83,35 @@ func _run() -> void:
 	var empty_text: String = panel.empty_text()
 	_check(not empty_text.is_empty() and not empty_text.contains("!base."), "empty.text")
 	_check(panel.copy_button().disabled, "empty.copy_disabled")
+	_check(panel.export_button().disabled, "empty.export_disabled")
 	_check(panel.close_button().has_focus(), "empty.close_focus")
 	var empty_copy: Dictionary = panel.copy_table()
 	_check(not bool(empty_copy.get("ok", true)) and panel.copy_requests() == 1, "empty.copy_refused")
+	_check(str(empty_copy.get("status", "")) == "empty", "empty.copy_status")
 	_check(panel.last_announcement_kind() == "copy", "empty.copy_announce")
-	var live: Label = panel.live_region()
-	_check(live != null, "empty.live")
-	if live != null:
-		_check(live.modulate.a == 0.0, "empty.live_alpha")
-		_check(live.focus_mode == Control.FOCUS_NONE, "empty.live_focus")
-		_check(live.mouse_filter == Control.MOUSE_FILTER_IGNORE, "empty.live_mouse")
-		_check(live.custom_minimum_size == Vector2(1.0, 1.0), "empty.live_size")
-		_check(live.accessibility_live == 1, "empty.live_polite")
+	var empty_export: Dictionary = panel.export_table()
+	_check(
+		not bool(empty_export.get("ok", true))
+		and str(empty_export.get("status", "")) == "empty"
+		and not bool(empty_export.get("written", true))
+		and str(empty_export.get("path", "x")).is_empty(),
+		"empty.export_refused"
+	)
+	_check(panel.export_requests() == 1, "empty.export_requests")
+	_check(not DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(EXPORT_SMOKE_DIR)
+	), "empty.export_no_dir")
+	_check(panel.status_text() == "No rows to export.", "empty.export_status")
+	_check(panel.last_announcement_kind() == "export", "empty.export_announce")
+	var empty_live: Label = panel.live_region()
+	_check(empty_live != null, "empty.live")
+	if empty_live != null:
+		_check(empty_live.modulate.a == 0.0, "empty.live_alpha")
+		_check(empty_live.focus_mode == Control.FOCUS_NONE, "empty.live_focus")
+		_check(empty_live.mouse_filter == Control.MOUSE_FILTER_IGNORE, "empty.live_mouse")
+		_check(empty_live.custom_minimum_size == Vector2(1.0, 1.0), "empty.live_size")
+		_check(empty_live.accessibility_live == 1, "empty.live_polite")
+		_check(empty_live.text == "No rows to export.", "empty.live_text")
 	_check(panel.handle_key(KEY_ESCAPE) and not panel.is_open(), "empty.esc_close")
 
 	# --- fixture city ------------------------------------------------------
@@ -190,13 +227,115 @@ func _run() -> void:
 	_check(panel.copy_requests() == copy_before + 1, "copy.requests")
 	_check(bool(result.get("ok", false)), "copy.ok")
 	_check(not bool(result.get("written", true)), "copy.headless")
+	_check(
+		str(result.get("status", "")) == "unavailable"
+		and str(result.get("reason", "")) == "headless"
+		and not bool(result.get("clipboard", true)),
+		"copy.status_unavailable"
+	)
 	var copied: String = panel.last_copied_text()
+	_check(copied == panel.table_tsv(), "copy.text_match")
 	_check(copied.contains("Site\tKind\tRadius\tServed"), "copy.header_line")
 	_check(copied.contains("Served homes"), "copy.rows")
-	_check(panel.status_text().contains("Copied"), "copy.status")
+	_check(panel.status_text().contains("Clipboard unavailable"), "copy.status")
 	_check(panel.last_announcement_kind() == "copy", "copy.announce")
 	_check(panel.handle_key(KEY_C, false, true), "copy.ctrl_c")
 	_check(panel.copy_requests() == copy_before + 2, "copy.ctrl_c_count")
+	_check(
+		str(panel.last_copy_result().get("status", "")) == "unavailable",
+		"copy.ctrl_c_status"
+	)
+	_check(panel.copy_button().has_focus(), "copy.focus_post")
+	_check(panel.handle_key(KEY_TAB) and panel.export_button().has_focus(), "export.tab_reach")
+	_check(panel.handle_key(KEY_TAB, true) and panel.copy_button().has_focus(), "export.shift_tab")
+
+	# --- export via keyboard focus ring, atomic TSV, header, newline ------
+	var service_rows_before: int = panel.row_count()
+	var service_headers: Array = panel.header_names()
+	var service_cells_before: Array = panel.row_cells(0)
+	var export_before: int = panel.export_requests()
+	_check(panel.copy_button().has_focus(), "export.copy_focus_pre")
+	_check(panel.handle_key(KEY_RIGHT) and panel.export_button().has_focus(), "export.key_right")
+	_check(panel.handle_key(KEY_ENTER), "export.enter")
+	_check(panel.export_requests() == export_before + 1, "export.requests")
+	var exported: Dictionary = panel.last_export_result()
+	_check(bool(exported.get("ok", false)) and str(exported.get("status", "")) == "exported", "export.ok")
+	_check(bool(exported.get("written", false)), "export.written")
+	var export_abs: String = str(exported.get("path", ""))
+	var expected_abs := ProjectSettings.globalize_path(
+		EXPORT_SMOKE_DIR.path_join("data_table_service.tsv")
+	)
+	_check(export_abs == expected_abs and export_abs.is_absolute_path(), "export.path")
+	_check(str(exported.get("overlay", "")) == "service", "export.overlay")
+	_check(int(exported.get("rows", -1)) == service_rows_before, "export.rows")
+	_check(FileAccess.file_exists(export_abs), "export.file_exists")
+	var service_text: String = FileAccess.get_file_as_string(export_abs)
+	_check(service_text == panel.export_text(), "export.text_match")
+	_check(service_text == panel.table_tsv() + "\n", "export.table_match")
+	_check(service_text.begins_with("\t".join(service_headers) + "\n"), "export.header")
+	_check(service_text.ends_with("\n") and not service_text.contains("\r"), "export.newline")
+	_check(service_text.count("\n") == service_rows_before + 1, "export.line_count")
+	_check(service_text == panel.last_exported_text(), "export.accessor_text")
+	_check(export_abs == panel.last_export_path(), "export.accessor_path")
+	_check(
+		int(exported.get("bytes", -1)) == service_text.to_utf8_buffer().size(),
+		"export.bytes"
+	)
+	_check(not FileAccess.file_exists(export_abs + ".tmp"), "export.no_tmp")
+	_check(
+		panel.status_text().contains("Exported")
+		and panel.status_text().contains("data_table_service.tsv"),
+		"export.status"
+	)
+	_check(
+		panel.last_announcement_kind() == "export"
+		and panel.last_announcement().contains("Exported")
+		and panel.live_region().text.length() <= 160
+		and panel.live_region().accessibility_live == 1,
+		"export.announce"
+	)
+	_check(
+		panel.row_count() == service_rows_before
+		and panel.row_cells(0) == service_cells_before
+		and panel.header_names() == service_headers,
+		"export.rows_unchanged"
+	)
+	var snap_export: Dictionary = panel.accessibility_snapshot()
+	_check(
+		not str(snap_export.get("export", "")).is_empty()
+		and not str(snap_export.get("export_desc", "")).is_empty()
+		and str(snap_export.get("export_desc", "")).length() <= 160
+		and not str(snap_export.get("copy_desc", "")).is_empty()
+		and not str(snap_export.get("close_desc", "")).is_empty(),
+		"export.a11y"
+	)
+	_check(panel.handle_key(KEY_RIGHT) and panel.close_button().has_focus(), "export.right_close")
+	_check(panel.handle_key(KEY_RIGHT) and panel.copy_button().has_focus(), "export.wrap_copy")
+	_check(panel.handle_key(KEY_LEFT) and panel.close_button().has_focus(), "export.wrap_close")
+
+	# --- TSV escaping and bounded export helpers --------------------------
+	_check(panel.tsv_escape("plain") == "plain", "escape.plain")
+	_check(panel.tsv_escape("a\tb") == "\"a\tb\"", "escape.tab")
+	_check(panel.tsv_escape("q\"r") == "\"q\"\"r\"", "escape.quote")
+	_check(panel.tsv_escape("line\nbreak") == "\"line\nbreak\"", "escape.newline")
+	_check(panel.tsv_escape("cr\rhere") == "\"cr\rhere\"", "escape.cr")
+	var formatted: String = panel.format_tsv(
+		["H\t1", "H2"],
+		[["a\tb", "q\"r"], ["line\nbreak", ""]]
+	)
+	_check(
+		formatted == "\"H\t1\"\tH2\n\"a\tb\"\t\"q\"\"r\"\n\"line\nbreak\"\t",
+		"escape.format"
+	)
+	var limits: Dictionary = panel.export_limits()
+	_check(int(limits.get("rows", 0)) > 0 and int(limits.get("bytes", 0)) > 0, "export.limits")
+	_check(panel.export_within_bounds(["A"], [["x"]]), "export.bound_ok")
+	var too_many_rows: Array = []
+	for _index in int(limits.get("rows", 0)) + 1:
+		too_many_rows.append(["x"])
+	_check(not panel.export_within_bounds(["A"], too_many_rows), "export.bound_rows")
+	var huge_row: Array = [["x".repeat(int(limits.get("bytes", 0)) + 1)]]
+	_check(not panel.export_within_bounds(["A"], huge_row), "export.bound_bytes")
 
 	# --- Esc closes the modal only ----------------------------------------
 	_check(panel.handle_key(KEY_ESCAPE), "esc.close")
@@ -206,6 +345,25 @@ func _run() -> void:
 	_check(panel.last_announcement_kind() == "close", "esc.announce")
 	_check(panel.handle_key(KEY_ESCAPE) == false, "closed.ignores_key")
 	_check(panel.handle_pad("ui_cancel") == false, "closed.ignores_pad")
+
+	# --- empty export refuses without clobbering an existing file ---------
+	var service_bytes_before := FileAccess.get_file_as_bytes(export_abs)
+	_check(panel.open({}, "service"), "empty_service.open")
+	_check(panel.row_count() == 0, "empty_service.rows")
+	var refused_existing: Dictionary = panel.export_table()
+	_check(
+		not bool(refused_existing.get("ok", true))
+		and str(refused_existing.get("status", "")) == "empty"
+		and panel.status_text() == "No rows to export.",
+		"empty_service.refused"
+	)
+	_check(
+		FileAccess.file_exists(export_abs)
+		and FileAccess.get_file_as_bytes(export_abs) == service_bytes_before
+		and not FileAccess.file_exists(export_abs + ".tmp"),
+		"empty_service.preserve"
+	)
+	panel.close()
 
 	# --- city table via Ctrl+T with no active overlay ---------------------
 	_world._toggle_service_coverage()
@@ -249,6 +407,32 @@ func _run() -> void:
 	pad_a.pressed = true
 	_world._input(pad_a)
 	_check(panel.copy_requests() == pad_copy_before + 1, "pad.copy_activate")
+	var pad_right_action := InputEventJoypadButton.new()
+	pad_right_action.button_index = JOY_BUTTON_DPAD_RIGHT
+	pad_right_action.pressed = true
+	_world._input(pad_right_action)
+	_check(panel.export_button().has_focus(), "pad.export_focus")
+	var pad_export_before: int = panel.export_requests()
+	var pad_a_export := InputEventJoypadButton.new()
+	pad_a_export.button_index = JOY_BUTTON_A
+	pad_a_export.pressed = true
+	_world._input(pad_a_export)
+	_check(panel.export_requests() == pad_export_before + 1, "pad.export_activate")
+	var pad_export_result: Dictionary = panel.last_export_result()
+	var city_export_path := ProjectSettings.globalize_path(
+		EXPORT_SMOKE_DIR.path_join("data_table_city.tsv")
+	)
+	_check(
+		bool(pad_export_result.get("ok", false))
+		and str(pad_export_result.get("overlay", "")) == "city"
+		and str(pad_export_result.get("path", "")) == city_export_path,
+		"pad.export_result"
+	)
+	_check(
+		FileAccess.get_file_as_string(city_export_path).begins_with("Metric\tValue\tDetail\n"),
+		"pad.export_header"
+	)
+	_check(panel.handle_pad("ui_right") and panel.close_button().has_focus(), "pad.close_focus")
 	var pad_b := InputEventJoypadButton.new()
 	pad_b.button_index = JOY_BUTTON_B
 	pad_b.pressed = true
@@ -256,17 +440,144 @@ func _run() -> void:
 	_check(not panel.is_open(), "pad.close")
 	_check(not (_world.pause_menu != null and _world.pause_menu.is_open()), "pad.no_pause")
 
-	# --- EN/DE labels, headers, and bounded a11y --------------------------
+	# --- active overlay modes, deterministic headers, and overwrite -------
+	var city_first_text: String = FileAccess.get_file_as_string(city_export_path)
+	_check(panel.open(_city_state(10), "city"), "export.city_open")
+	_check(panel.header_names() == ["Metric", "Value", "Detail"], "export.city_headers")
+	var city_export_one: Dictionary = panel.export_table()
+	_check(
+		bool(city_export_one.get("ok", false))
+		and str(city_export_one.get("path", "")) == city_export_path,
+		"export.city_path"
+	)
+	var city_text_one: String = FileAccess.get_file_as_string(city_export_path)
+	_check(city_text_one != city_first_text, "export.city_overwrite_real")
+	_check(city_text_one == panel.export_text(), "export.city_content")
+	_check(city_text_one.begins_with("Metric\tValue\tDetail\n"), "export.city_header")
+	_check(
+		city_text_one.contains("Housing") and city_text_one.contains("10 residents"),
+		"export.city_rows"
+	)
+	panel.refresh(_city_state(15), "city")
+	_check(
+		panel.row_cells(0)[0] == "Housing"
+		and str(panel.row_cells(0)[2]).contains("15 residents"),
+		"export.city_update"
+	)
+	var city_export_two: Dictionary = panel.export_table()
+	_check(
+		bool(city_export_two.get("ok", false))
+		and str(city_export_two.get("path", "")) == city_export_path,
+		"export.overwrite_path"
+	)
+	var city_text_two: String = FileAccess.get_file_as_string(city_export_path)
+	_check(
+		city_text_two != city_text_one and city_text_two == panel.export_text(),
+		"export.overwrite_content"
+	)
+	_check(
+		city_text_two.contains("15 residents") and not city_text_two.contains("10 residents"),
+		"export.overwrite_replaced"
+	)
+	_check(not FileAccess.file_exists(city_export_path + ".tmp"), "export.overwrite_no_tmp")
+	panel.close()
+
+	var traffic_state := {
+		"traffic": {
+			"ok": true,
+			"open": true,
+			"roads": 7,
+			"nodes": 8,
+			"edges": 9,
+			"components": 1,
+			"connected": true,
+			"total_length_m": 123.0,
+		},
+	}
+	_check(panel.open(traffic_state, "traffic"), "export.traffic_open")
+	_check(panel.overlay_id() == "traffic", "export.traffic_overlay")
+	_check(panel.header_names() == ["Metric", "Value"], "export.traffic_headers")
+	var traffic_export: Dictionary = panel.export_table()
+	var traffic_path := ProjectSettings.globalize_path(
+		EXPORT_SMOKE_DIR.path_join("data_table_traffic.tsv")
+	)
+	_check(
+		bool(traffic_export.get("ok", false))
+		and str(traffic_export.get("path", "")) == traffic_path,
+		"export.traffic_path"
+	)
+	var traffic_text: String = FileAccess.get_file_as_string(traffic_path)
+	_check(traffic_text.begins_with("Metric\tValue\n"), "export.traffic_header")
+	_check(
+		traffic_text == panel.export_text()
+		and traffic_text.contains("Roads\t7")
+		and traffic_text.contains("Connected\tYes"),
+		"export.traffic_content"
+	)
+	panel.close()
+
+	var zones_state := {
+		"zones": {
+			"ok": true,
+			"counts": {
+				"total": 10,
+				"residential": 6,
+				"commercial": 4,
+			},
+		},
+	}
+	_check(panel.open(zones_state, "zones"), "export.zones_open")
+	_check(panel.overlay_id() == "zones", "export.zones_overlay")
+	_check(panel.header_names() == ["Zone", "Cells", "Share"], "export.zones_headers")
+	var zones_export: Dictionary = panel.export_table()
+	var zones_path := ProjectSettings.globalize_path(
+		EXPORT_SMOKE_DIR.path_join("data_table_zones.tsv")
+	)
+	_check(
+		bool(zones_export.get("ok", false))
+		and str(zones_export.get("path", "")) == zones_path,
+		"export.zones_path"
+	)
+	var zones_text: String = FileAccess.get_file_as_string(zones_path)
+	_check(zones_text.begins_with("Zone\tCells\tShare\n"), "export.zones_header")
+	_check(
+		zones_text == panel.export_text()
+		and zones_text.contains("Residential") and zones_text.contains("Commercial"),
+		"export.zones_content"
+	)
+	panel.close()
+
+	# --- EN/DE labels, headers, statuses, and bounded a11y ---------------
 	var en_title: String = panel.title_text()
 	var en_empty: String = panel.empty_text()
+	var en_export_label: String = panel.export_button().text
+	var en_export_desc: String = str(
+		panel.accessibility_snapshot().get("export_desc", "")
+	)
 	_world.i18n.set_locale("de")
 	panel.configure(_world.i18n)
 	_check(panel.open({}, "city"), "i18n.open")
 	var de_title: String = panel.title_text()
 	var de_empty: String = panel.empty_text()
+	var de_export_label: String = panel.export_button().text
 	_check(de_title != en_title and not de_title.is_empty(), "i18n.title")
 	_check(de_empty != en_empty and not de_empty.is_empty(), "i18n.empty")
+	_check(
+		de_export_label != en_export_label
+		and not de_export_label.is_empty()
+		and not de_export_label.contains("!base."),
+		"i18n.export_label"
+	)
 	_check(not de_title.contains("!base.") and not de_empty.contains("!base."), "i18n.raw")
+	var de_empty_export: Dictionary = panel.export_table()
+	var de_empty_export_status: String = panel.status_text()
+	_check(
+		not bool(de_empty_export.get("ok", true))
+		and str(de_empty_export.get("status", "")) == "empty"
+		and de_empty_export_status != "No rows to export."
+		and not de_empty_export_status.contains("!base."),
+		"i18n.export_empty"
+	)
 	_check(panel.handle_key(KEY_ESCAPE), "i18n.close")
 	panel.open(_world.data_table_state(), "city")
 	var de_headers: Array = panel.header_names()
@@ -276,11 +587,48 @@ func _run() -> void:
 	var de_a11y_ok := true
 	if str(de_snapshot.get("description", "")).length() > 160:
 		de_a11y_ok = false
+	for key in ["copy_desc", "export", "export_desc", "close_desc"]:
+		var value := str(de_snapshot.get(key, ""))
+		if value.is_empty() or value.length() > 160 or value.contains("!base."):
+			de_a11y_ok = false
+	if str(de_snapshot.get("export", "")) == en_export_label \
+			or str(de_snapshot.get("export_desc", "")) == en_export_desc:
+		de_a11y_ok = false
 	for cell in de_snapshot.get("cells", []):
 		if str((cell as Dictionary).get("description", "")).length() > 160 \
 				or str((cell as Dictionary).get("name", "")).contains("!base."):
 			de_a11y_ok = false
 	_check(de_a11y_ok, "i18n.a11y")
+	var de_export: Dictionary = panel.export_table()
+	var de_export_status: String = panel.status_text()
+	_check(
+		bool(de_export.get("ok", false))
+		and str(de_export.get("status", "")) == "exported"
+		and str(de_export.get("path", "")) == city_export_path,
+		"i18n.export_ok"
+	)
+	_check(
+		de_export_status.contains("exportiert") and not de_export_status.contains("!base."),
+		"i18n.export_status"
+	)
+	_check(
+		panel.last_announcement_kind() == "export"
+		and panel.live_region().text.length() <= 160
+		and not panel.live_region().text.contains("!base."),
+		"i18n.export_announce"
+	)
+	var de_copy: Dictionary = panel.copy_table()
+	var de_copy_status: String = panel.status_text()
+	_check(
+		bool(de_copy.get("ok", false))
+		and str(de_copy.get("status", "")) == "unavailable"
+		and str(de_copy.get("reason", "")) == "headless",
+		"i18n.copy_status_value"
+	)
+	_check(
+		de_copy_status.contains("Zwischenablage") and not de_copy_status.contains("!base."),
+		"i18n.copy_status"
+	)
 	panel.close()
 	_world.i18n.set_locale("en")
 	panel.configure(_world.i18n)
@@ -351,10 +699,48 @@ func _find_job_id(world) -> int:
 	return -1
 
 
+func _city_state(population: int) -> Dictionary:
+	return {
+		"city": {
+			"ok": true,
+			"population": population,
+			"housing_capacity": 20,
+			"employed": 5,
+			"jobs": 10,
+			"unemployed": 1,
+		},
+	}
+
+
+func _remove_dir(path: String) -> void:
+	var abs_path := path if path.is_absolute_path() else ProjectSettings.globalize_path(path)
+	if not DirAccess.dir_exists_absolute(abs_path):
+		return
+	var dir := DirAccess.open(abs_path)
+	if dir != null:
+		dir.list_dir_begin()
+		var name := dir.get_next()
+		while not name.is_empty():
+			if name != "." and name != "..":
+				var child := abs_path.path_join(name)
+				if dir.current_is_dir():
+					_remove_dir(child)
+				else:
+					DirAccess.remove_absolute(child)
+			name = dir.get_next()
+		dir.list_dir_end()
+	DirAccess.remove_absolute(abs_path)
+
+
 func _report() -> void:
+	_remove_dir(EXPORT_SMOKE_DIR)
 	if _failures.is_empty():
 		print(
 			"DATA_TABLE status=ok checks=%d empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1"
+			% _checks
+		)
+		print(
+			"DATA_TABLE_EXPORT status=ok checks=%d copy=1 export=1 header=1 escape=1 empty=1 pad=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)

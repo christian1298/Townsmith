@@ -190,9 +190,10 @@ pub fn run_bans_smoke() -> Result<BansSmokeReport, String> {
 
 fn drive_smoke(address: SocketAddr, bans_path: &Path, now: u64) -> Result<BansSmokeReport, String> {
     let mut admin = Client::connect(address)?;
-    if !matches!(admin.join("alice")?, ServerMessage::AuthJoined { .. }) {
-        return Err("admin auth_join was rejected".to_string());
-    }
+    let admin_account_id = match admin.join("alice")? {
+        ServerMessage::AuthJoined { account_id, .. } => account_id,
+        other => return Err(format!("admin auth_join was rejected: {other:?}")),
+    };
     let mut victim = Client::connect(address)?;
     let victim_player_id = match victim.join("bob")? {
         ServerMessage::AuthJoined { player_id, .. } => player_id,
@@ -229,6 +230,10 @@ fn drive_smoke(address: SocketAddr, bans_path: &Path, now: u64) -> Result<BansSm
     let recorded = BanList::load_at(bans_path, now).map_err(|error| error.to_string())?;
     let ip = recorded.ip_len() == 1
         && recorded.contains_ip(SMOKE_MAPPED_IP)
+        && recorded
+            .record_for_ip(SMOKE_IP)
+            .and_then(|record| record.created_by.as_deref())
+            == Some(admin_account_id.as_str())
         && expires_at.is_some_and(|expires| expires > now);
 
     // The live victim is evicted on its next command.
@@ -254,6 +259,7 @@ fn drive_smoke(address: SocketAddr, bans_path: &Path, now: u64) -> Result<BansSm
             if entry.ip == SMOKE_IP
                 && entry.reason == "served ban smoke"
                 && entry.expires_at == expires_at
+                && entry.created_by.as_deref() == Some(admin_account_id.as_str())
             {
                 entry.expires_at
             } else {

@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-18
+updated: 2026-12-29
 tags:
   - townsmith
   - ui
@@ -89,6 +89,7 @@ When more than one readable slot exists, **Load Game** opens a modal picker; Con
 - The newest readable slot is focused first; keyboard/gamepad/mouse select, Esc/B cancels.
 - A focusable **Sort** row above the slots offers **Name** (slot order, default), **Population**, and **Age** (simulated days). Population and Age sort descending, a slot with missing or invalid `info.json` values sorts last, and ties fall back to slot number. The choice persists as `[gameplay] slot_sort`; a hand-edited unknown value falls back to Name. Sorting is display-only: row actions keep their slot numbers, so rename/delete/duplicate still target the same file. `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`.
 - A slot with a preview image (`slots/slot-N.thumb.png`, written best-effort after each save) shows a 64×36 thumbnail at the start of its row; slots without one keep the text-only row. A `slots/slot-N.info.json` sidecar written on every slot save adds `Pop <n> · Day <n>` to the row; it is display-only, separate from the rename sidecar, and a malformed or missing file simply drops the numbers. Thumbnails are deleted with the slot and never block loading.
+- The same info sidecar carries additive city metadata written on every slot save path (manual/quick save, pause Save to slot, async autosave finish, and Save As) from authoritative runtime values: `city_age` (`wood`/`masonry`/`industrial`/`modern`/`information`), `city_tier` (1-based age index), `completed_buildings`, and `placement_count`. Cards show the localized `Age <age> · Tier <tier> · Buildings <count>` segment and the screen-reader description appends the same details; legacy files missing fields and wrong-typed, malformed, out-of-range, or mismatched values render as `—`, never a fake zero. Writes stay atomic through `SaveSlots.merge_info`, preserving `thumbnail_pose` and unknown future keys; sort order still uses `population`/`age_days`. Contract: `SLOT_METADATA status=ok checks=27 age=1 tier=1 buildings=1 legacy=1 fallback=1 a11y=1 pad=1 i18n=1` and `SLOT_METADATA_WRITE status=ok checks=24 manual=1 pause=1 async=1 save_as=1 pose=1 atomic=1 fields=1` via `scripts/smoke_slot_cards.sh` (which also keeps `SLOT_CARDS checks=41` unchanged).
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Continue path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
 - `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y, plus the sort control and rename-after-sort; it prints `MAIN_MENU_SLOTS status=ok checks=63 slots=3 readable=1` and `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.

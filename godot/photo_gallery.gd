@@ -15,6 +15,13 @@ extends RefCounted
 ## - A missing folder, an empty folder, and a corrupt PNG are normal states:
 ##   the folder reads as zero photos, a corrupt file is counted and skipped,
 ##   and neither raises, crashes, or shows a broken thumbnail.
+## - A preview is a slideshow over the same visible list: Left/Right (pad
+##   left/right/LB/RB) step previous/next and wrap at both ends, while
+##   Home/End clamp to the first/last visible photo. Unreadable neighbors are
+##   skipped and dropped on refresh, the grid selection stays synced, and
+##   each move updates the texture, caption, and polite preview announcement.
+##   Delete during a preview removes only that PNG and keeps the preview on
+##   the adjacent neighbor, closing it only when the list becomes empty.
 ## - The overlay lives on its own CanvasLayer above photo mode (88) and below
 ##   the pause overlay (90), and it is hidden unless opened.
 ## - Thumbnail textures come from a bounded in-memory LRU cache keyed by path +
@@ -56,6 +63,7 @@ var _a11y: Label
 var _preview_root: Control
 var _preview_rect: TextureRect
 var _preview_caption: Label
+var _preview_hint: Label
 var _preview_close: Button
 var _confirm_root: Control
 var _confirm_label: Label
@@ -135,6 +143,36 @@ func selected_name() -> String:
 
 func preview_visible() -> bool:
 	return _preview_index >= 0
+
+
+func preview_index() -> int:
+	return _preview_index if _preview_index >= 0 else -1
+
+
+func preview_name() -> String:
+	if _preview_index < 0 or _preview_caption == null:
+		return ""
+	return str(_preview_caption.text)
+
+
+func preview_texture() -> Texture2D:
+	if _preview_index < 0 or _preview_rect == null:
+		return null
+	return _preview_rect.texture
+
+
+func preview_hint_text() -> String:
+	if _preview_hint == null:
+		return ""
+	return str(_preview_hint.text)
+
+
+func preview_hint_node() -> Label:
+	return _preview_hint
+
+
+func preview_close_button() -> Button:
+	return _preview_close
 
 
 func confirm_visible() -> bool:
@@ -306,9 +344,11 @@ func dispose() -> void:
 	_open = false
 
 
-## Move the selection by `step`, wrapping. Left/Right pass 1, Up/Down pass
-## `GRID_COLUMNS`. While the confirmation is open the same arrows move its
-## focus instead, so one handler covers both states.
+## Move the grid selection by `step`, wrapping. Left/Right pass 1, Up/Down
+## pass `GRID_COLUMNS`. While the confirmation is open the same arrows move
+## its focus instead, so one handler covers both states. While a preview is
+## open the slideshow owns Left/Right/Home/End via `preview_step`, so this
+## grid selection call stays a quiet no-op.
 func move_selection(step: int) -> int:
 	if _confirm:
 		focus_confirm(step)
@@ -343,15 +383,113 @@ func preview() -> bool:
 		refresh()
 		_sync_focus()
 		return false
-	_preview_index = _index
+	return _show_preview_entry(_index, image, true)
+
+
+## Move an open preview by `step` through the visible list, wrapping at both
+## ends. Missing or corrupt neighbors are skipped and pruned on refresh.
+func preview_step(step: int) -> bool:
+	if _preview_index < 0 or _entries.is_empty() or step == 0:
+		return false
+	var count := _entries.size()
+	var direction := 1 if step > 0 else -1
+	var first := posmod(_index + step, count)
+	var sequence: Array = []
+	for offset in count:
+		sequence.append(posmod(first + direction * offset, count))
+	return _navigate_preview(sequence)
+
+
+## Jump an open preview to the first visible photo, skipping unreadable ones.
+func preview_first() -> bool:
+	if _preview_index < 0 or _entries.is_empty():
+		return false
+	var sequence: Array = []
+	for index in _entries.size():
+		sequence.append(index)
+	return _navigate_preview(sequence)
+
+
+## Jump an open preview to the last visible photo, skipping unreadable ones.
+func preview_last() -> bool:
+	if _preview_index < 0 or _entries.is_empty():
+		return false
+	var sequence: Array = []
+	for offset in _entries.size():
+		sequence.append(_entries.size() - 1 - offset)
+	return _navigate_preview(sequence)
+
+
+func _navigate_preview(sequence: Array) -> bool:
+	var chosen_index := -1
+	var chosen_image: Image = null
+	var skipped := false
+	for candidate in sequence:
+		var index := int(candidate)
+		if index < 0 or index >= _entries.size():
+			continue
+		var entry: Dictionary = _entries[index]
+		var image := _load_image(str(entry["path"]))
+		if image == null:
+			skipped = true
+			continue
+		chosen_index = index
+		chosen_image = image
+		break
+	if chosen_index < 0:
+		_corrupt += 1
+		refresh()
+		if _entries.is_empty():
+			_close_preview_state()
+			_sync_focus()
+			return false
+		var entry: Dictionary = _entries[0]
+		var image := _load_image(str(entry["path"]))
+		if image == null:
+			_close_preview_state()
+			_sync_focus()
+			return false
+		chosen_index = 0
+		chosen_image = image
+	elif skipped:
+		var chosen_path := str(_entries[chosen_index]["path"])
+		refresh()
+		var new_index := -1
+		for index in _entries.size():
+			if str(_entries[index]["path"]) == chosen_path:
+				new_index = index
+				break
+		if new_index < 0:
+			if _entries.is_empty():
+				_close_preview_state()
+				_sync_focus()
+				return false
+			new_index = clampi(_index, 0, _entries.size() - 1)
+			chosen_image = _load_image(str(_entries[new_index]["path"]))
+			if chosen_image == null:
+				_close_preview_state()
+				_sync_focus()
+				return false
+		chosen_index = new_index
+	return _show_preview_entry(chosen_index, chosen_image, true)
+
+
+func _show_preview_entry(index: int, image: Image, announce: bool) -> bool:
+	if index < 0 or index >= _entries.size() or image == null:
+		return false
+	var entry: Dictionary = _entries[index]
+	_index = index
+	_preview_index = index
 	_preview_rect.texture = ImageTexture.create_from_image(image)
 	_preview_caption.text = str(entry["name"])
+	_preview_caption.accessibility_name = _preview_caption.text
 	_preview_root.visible = true
-	_preview_close.grab_focus()
-	_announce(_t(
-		"base.ui.photo.gallery.preview_a11y", "Preview: {name}",
-		{"name": str(entry["name"])}
-	))
+	_sync_focus()
+	if announce:
+		_announce(_t(
+			"base.ui.photo.gallery.preview_a11y", "Preview: {name}",
+			{"name": str(entry["name"])}
+		))
 	return true
 
 
@@ -364,9 +502,10 @@ func close_preview() -> bool:
 
 
 ## Ask before deleting. The confirmation always opens on Cancel, so a stray
-## Enter/A removes nothing.
+## Enter/A removes nothing. A previewed photo can be deleted too; confirming
+## keeps the preview on the adjacent neighbor or closes it when empty.
 func request_delete() -> bool:
-	if _entries.is_empty() or _confirm or _preview_index >= 0:
+	if _entries.is_empty() or _confirm:
 		return false
 	_confirm = true
 	_confirm_focus = "cancel"
@@ -410,7 +549,11 @@ func confirm_delete() -> bool:
 	var deleted_path := selected_path()
 	var absolute := ProjectSettings.globalize_path(deleted_path)
 	var removed := DirAccess.remove_absolute(absolute) == OK
+	var was_preview := _preview_index >= 0
+	var keep_index := _index
 	_close_confirm_state()
+	if was_preview:
+		_close_preview_state()
 	if removed:
 		_invalidate_cache_path(deleted_path)
 		_last_deleted = name
@@ -423,6 +566,14 @@ func confirm_delete() -> bool:
 			{"name": name}
 		))
 	refresh()
+	if was_preview and not _entries.is_empty():
+		_index = clampi(keep_index, 0, _entries.size() - 1)
+		var entry: Dictionary = _entries[_index]
+		var image := _load_image(str(entry["path"]))
+		if image != null:
+			_show_preview_entry(_index, image, false)
+		else:
+			_close_preview_state()
 	_sync_focus()
 	return removed
 
@@ -461,6 +612,9 @@ func snapshot() -> Dictionary:
 		"selected_name": selected_name(),
 		"selected_path": selected_path(),
 		"preview": preview_visible(),
+		"preview_index": preview_index(),
+		"preview_name": preview_name(),
+		"preview_hint": preview_hint_text(),
 		"confirm": _confirm,
 		"confirm_focus": _confirm_focus,
 		"empty_visible": _empty_label != null and _empty_label.visible,
@@ -591,6 +745,19 @@ func _build_ui() -> void:
 	_preview_caption.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
 	_preview_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_preview_root.add_child(_preview_caption)
+	_preview_hint = Label.new()
+	_preview_hint.name = "PreviewHint"
+	_preview_hint.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_preview_hint.offset_left = 24.0
+	_preview_hint.offset_right = -24.0
+	_preview_hint.offset_top = 10.0
+	_preview_hint.offset_bottom = 34.0
+	_preview_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_preview_hint.add_theme_font_size_override("font_size", 12)
+	_preview_hint.add_theme_color_override("font_color", Color(0.78, 0.84, 0.9))
+	_preview_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_hint.focus_mode = Control.FOCUS_NONE
+	_preview_root.add_child(_preview_hint)
 	_preview_close = Button.new()
 	_preview_close.name = "PreviewClose"
 	_preview_close.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -698,6 +865,15 @@ func _apply_labels() -> void:
 		"base.ui.photo.gallery.a11y_desc",
 		"Photo thumbnails. Arrows select, Enter previews, Delete, Escape closes."
 	)
+	var preview_hint_text := _t(
+		"base.ui.photo.gallery.preview_hint",
+		"Left/Right: previous/next · Home/End: first/last · Enter/Esc: close"
+	)
+	_preview_hint.text = preview_hint_text
+	_preview_hint.accessibility_name = _t(
+		"base.ui.photo.gallery.preview_hint_a11y", "Preview navigation"
+	)
+	_preview_hint.accessibility_description = preview_hint_text
 	_preview_close.text = _t("base.ui.photo.gallery.close", "Close")
 	_preview_close.accessibility_name = _preview_close.text
 	_cancel_button.text = _t("base.ui.photo.gallery.cancel", "Cancel")

@@ -59,8 +59,25 @@ const LOCATE_KEYS := [
 	"base.ui.locate.more",
 	"base.ui.locate.filter.announce",
 	"base.ui.locate.filter.announce_empty",
+	"base.ui.locate.filter.all",
+	"base.ui.locate.filter.kind_label",
+	"base.ui.locate.filter.kind_a11y_group",
+	"base.ui.locate.filter.age_label",
+	"base.ui.locate.filter.age_a11y_group",
+	"base.ui.locate.filter.all_kinds",
+	"base.ui.locate.filter.all_ages",
+	"base.ui.locate.filter.kind_chip",
+	"base.ui.locate.filter.age_chip",
+	"base.ui.locate.filter.chip_desc",
 	"base.ui.locate.empty_city",
 	"base.ui.locate.no_matches",
+	"base.ui.locate.no_matches_filters",
+	"base.ui.locate.age.wood",
+	"base.ui.locate.age.masonry",
+	"base.ui.locate.age.industrial",
+	"base.ui.locate.age.modern",
+	"base.ui.locate.age.information",
+	"base.ui.locate.age.other",
 	"base.ui.locate.store_closed",
 	"base.ui.locate.unavailable",
 	"base.ui.locate.opened",
@@ -437,9 +454,61 @@ func _run() -> void:
 		"click.duplicate_target"
 	)
 
-	# --- refresh while open is read-only and keeps rows ------------------------
+	# --- real-world kind/age filters, combined text, jump, focus restore ------
 	_world.locate_button.pressed.emit()
-	_check(panel.is_open(), "refresh.open")
+	_check(panel.is_open() and panel.focused_kind() == "search", "realfilter.open")
+	_check(panel.kind_filter() == "all" and panel.age_filter() == "all", "realfilter.default_all")
+	var kind_industry: Button = panel.kind_chip_node("industry")
+	_check(kind_industry != null and kind_industry.focus_mode == Control.FOCUS_ALL, "realfilter.kind_chip")
+	if kind_industry != null:
+		kind_industry.pressed.emit()
+	_check(
+		panel.kind_filter() == "industry" and panel.result_ids() == [id_c, id_d]
+		and panel.matched_count() == 2 and panel.hidden_count() == 0
+		and panel.filter_status_text().contains("2 of 2 matches (4 buildings)"),
+		"realfilter.kind_industry"
+	)
+	_check(panel.focused_kind() == "kind_chip" and panel.focused_filter_code() == "industry", "realfilter.chip_focus")
+	# All placed starters in the wood-age fixture report wood; a non-wood age is
+	# an honest empty result, never a fake match.
+	panel.age_chip_node("wood").pressed.emit()
+	_check(panel.age_filter() == "wood" and panel.result_ids() == [id_c, id_d], "realfilter.age_wood")
+	panel.age_chip_node("industrial").pressed.emit()
+	_check(
+		panel.age_filter() == "industrial" and panel.row_count() == 0
+		and panel.empty_visible() and panel.empty_text().contains("Clear the filters")
+		and panel.last_announcement_kind() == "filter",
+		"realfilter.age_empty"
+	)
+	panel.clear_button().pressed.emit()
+	_check(
+		panel.kind_filter() == "all" and panel.age_filter() == "all"
+		and panel.result_ids() == _fixture_ids and panel.search_text() == "",
+		"realfilter.clear"
+	)
+	# Combined text + kind filter, pad acceptance, exact jump and focus return.
+	panel.set_kind_filter("industry", false)
+	_check(panel._focus_search(false), "realfilter.focus_search")
+	panel.set_search_text("workshop", false)
+	_check(panel.result_ids() == [id_c], "realfilter.combined_text")
+	_check(panel.focused_kind() == "search", "realfilter.combined_focus_search")
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	_check(panel.focused_kind() == "row" and panel.focused_id() == id_c, "realfilter.pad_row")
+	_pad(_world, JOY_BUTTON_A)
+	_check(not panel.is_open(), "realfilter.jump_closed")
+	jump = _world.last_locate_jump()
+	_check(
+		bool(jump.get("ok", false)) and int(jump.get("placement_id", -1)) == id_c,
+		"realfilter.jump_id"
+	)
+	_check(_world.get_viewport().gui_get_focus_owner() == _world._build_pad, "realfilter.jump_focus")
+	# Reopen resets filters; refresh while open is read-only and keeps rows ----
+	_world.locate_button.pressed.emit()
+	_check(
+		panel.is_open() and panel.kind_filter() == "all" and panel.age_filter() == "all"
+		and panel.search_text() == "" and panel.row_count() == 4,
+		"realfilter.reopen_resets"
+	)
 	var refreshed: int = panel.refresh(_world.locate_building_state())
 	_check(refreshed == 4 and panel.is_open(), "refresh.rows")
 	_smoke_key(KEY_ESCAPE)
@@ -451,11 +520,23 @@ func _run() -> void:
 	var en_placeholder: String = search.placeholder_text
 	var en_row: String = panel.row_text(id_a)
 	var en_clear: String = panel.clear_button().text
+	var en_kind_label: String = panel.kind_label_text()
+	var en_age_label: String = panel.age_label_text()
+	var en_kind_chip: String = panel.kind_chip_text("residential")
 	_world.i18n.set_locale("de")
 	panel.configure(_world.i18n)
 	_check(panel.title_text() == "Gebäude finden" and panel.title_text() != en_title, "i18n.title_de")
 	_check(search.placeholder_text != en_placeholder and not search.placeholder_text.contains("!base."), "i18n.placeholder_de")
 	_check(panel.clear_button().text != en_clear, "i18n.clear_de")
+	_check(
+		panel.kind_label_text() != en_kind_label and panel.kind_label_text() == "Art"
+		and panel.age_label_text() != en_age_label and panel.age_label_text() == "Zeitalter"
+		and panel.kind_chip_text("residential") != en_kind_chip
+		and panel.kind_chip_text("residential") == "Wohngebäude"
+		and panel.age_chip_text("wood") == "Holz"
+		and panel.age_chip_text("other") == "Unbekannt",
+		"i18n.filter_de"
+	)
 	_check(
 		panel.row_text(id_a).contains("Kate") and panel.row_text(id_a).contains("Wohngebäude")
 		and panel.row_text(id_a) != en_row,
@@ -766,17 +847,197 @@ func _run_synthetic_panel_checks() -> void:
 	panel.configure(i18n)
 	_check(panel.empty_text() == "Noch keine Gebäude platziert.", "empty.city_de")
 	_check(panel.handle_key(KEY_ESCAPE) and not panel.is_open(), "empty.city_esc")
+
+	# --- kind/category/age filters (deterministic with text search) ----------
+	i18n.set_locale("en")
+	panel.configure(i18n)
+	_check(panel.open(state), "filter.open")
+	_check(
+		panel.kind_filter() == "all" and panel.category_filter() == "all"
+		and panel.age_filter() == "all",
+		"filter.default_all"
+	)
+	var wood_ids := [1, 3, 6, 7, 11, 12, 16, 21, 26, 31, 36]
+	var masonry_ids := [2, 17, 20, 22, 27, 32, 37]
+	var industrial_ids := [8, 13, 18, 23, 28, 33, 38]
+	var other_age_ids := [35, 39, 40]
+	_check(
+		panel.kind_chip_text("all") == "All"
+		and panel.kind_chip_text("residential") == "Residential"
+		and panel.kind_chip_text("industry") == "Industry"
+		and panel.kind_chip_text("civic") == "Civic"
+		and panel.kind_chip_text("other") == "Other"
+		and panel.age_chip_text("all") == "All"
+		and panel.age_chip_text("wood") == "Wood"
+		and panel.age_chip_text("masonry") == "Masonry"
+		and panel.age_chip_text("industrial") == "Industrial"
+		and panel.age_chip_text("modern") == "Modern"
+		and panel.age_chip_text("information") == "Information"
+		and panel.age_chip_text("other") == "Unknown"
+		and panel.kind_label_text() == "Kind"
+		and panel.age_label_text() == "Age",
+		"filter.controls_en"
+	)
+	_check(
+		not panel.set_kind_filter("bogus") and not panel.set_age_filter("wooden")
+		and panel.kind_filter() == "all" and panel.age_filter() == "all",
+		"filter.reject_unknown"
+	)
+	# Kind/category filter + fallback for malformed/missing kind.
+	_check(panel.set_kind_filter("industry") and panel.result_ids() == [12], "kind.industry")
+	_check(panel.matched_count() == 1 and panel.filter_status_text().contains("1 of 1 matches (40 buildings)"), "kind.status")
+	_check(panel.set_category_filter("civic") and panel.result_ids() == [20], "category.civic")
+	_check(panel.set_category_filter("other") and panel.result_ids() == [35], "category.malformed_kind_other")
+	_check(panel.kind_chip_node("other").button_pressed, "category.chip_selected")
+	# Age filter + fallback for missing/malformed age (never fake-matches known).
+	panel.clear_filters(false)
+	_check(panel.set_age_filter("wood") and panel.result_ids() == wood_ids, "age.wood")
+	_check(panel.matched_count() == 11 and panel.hidden_count() == 0, "age.wood_count")
+	_check(panel.set_age_filter("masonry") and panel.result_ids() == masonry_ids, "age.masonry")
+	_check(panel.set_age_filter("industrial") and panel.result_ids() == industrial_ids, "age.industrial")
+	_check(not panel.result_ids().has(35) and not panel.result_ids().has(39) and not panel.result_ids().has(40), "age.no_fake_match")
+	_check(panel.set_age_filter("other") and panel.result_ids() == other_age_ids, "age.missing_malformed_other")
+	_check(panel.matched_count() == 3, "age.other_count")
+	# Combined kind+age, filtered ordering/cap, and overflow count.
+	panel.clear_filters(false)
+	_check(panel.set_kind_filter("residential"), "filter.kind_residential")
+	_check(panel.matched_count() == 37 and panel.row_count() == MAX_RESULTS and panel.hidden_count() == 5, "kind.cap_counts")
+	var residential_ids: Array = panel.result_ids()
+	var residential_sorted := true
+	for idx in range(1, residential_ids.size()):
+		if int(residential_ids[idx - 1]) >= int(residential_ids[idx]):
+			residential_sorted = false
+	var expected_residential_head: Array = []
+	for id in range(1, 35):
+		if id != 12 and id != 20:
+			expected_residential_head.append(id)
+	_check(
+		residential_sorted and residential_ids == expected_residential_head.slice(0, MAX_RESULTS),
+		"kind.order_cap"
+	)
+	_check(panel.filter_status_text().contains("32 of 37") and panel.filter_status_text().contains("5 more"), "kind.overflow_status")
+	_check(panel.set_age_filter("wood") and panel.result_ids() == [1, 3, 6, 7, 11, 16, 21, 26, 31, 36], "combined.kind_age_order")
+	_check(panel.matched_count() == 10 and panel.hidden_count() == 0, "combined.kind_age_count")
+	# Combined with text: deterministic AND, honest empty state, Clear filters.
+	panel.set_search_text("cottage")
+	_check(panel.result_ids() == [3, 7], "combined.text_kind_age")
+	panel.set_search_text("workshop")
+	_check(
+		panel.row_count() == 0 and panel.matched_count() == 0 and panel.empty_visible()
+		and panel.empty_text() == "No matches. Clear the filters to show all buildings."
+		and panel.last_announcement_kind() == "filter"
+		and panel.last_announcement().contains("No matches"),
+		"combined.empty_honest"
+	)
+	_check(not panel.clear_button().disabled, "clear.enabled_when_filtered")
+	panel.clear_button().pressed.emit()
+	_check(
+		panel.search_text() == "" and panel.kind_filter() == "all" and panel.age_filter() == "all"
+		and panel.row_count() == MAX_RESULTS and panel.matched_count() == 40
+		and panel.hidden_count() == 8 and not panel.empty_visible(),
+		"clear.reset_all"
+	)
+	_check(panel.clear_button().disabled, "clear.disabled_when_clean")
+	# Zero-match kind+age combination (civic + wood) is honest.
+	panel.clear_filters(false)
+	panel.set_kind_filter("civic")
+	panel.set_age_filter("wood")
+	_check(
+		panel.row_count() == 0 and panel.matched_count() == 0
+		and panel.empty_text() == "No matches. Clear the filters to show all buildings.",
+		"combined.kind_age_empty"
+	)
+	# Focus traversal: Tab/Left/Right across search -> chips -> rows; Enter/A
+	# activates chips; filter changes keep chip focus and refresh preserves it.
+	panel.clear_filters(false)
+	_smoke_synthetic_focus_reset(panel)
+	_check(panel.focused_kind() == "search", "focus.search")
+	_check(panel.handle_key(KEY_TAB) and panel.focused_kind() == "kind_chip", "focus.tab_kind")
+	_check(panel.focused_filter_code() == "all", "focus.first_kind_all")
+	_check(panel.handle_key(KEY_RIGHT) and panel.focused_filter_code() == "residential", "focus.right_kind")
+	_check(panel.handle_key(KEY_ENTER) and panel.kind_filter() == "residential", "focus.enter_kind")
+	_check(panel.focused_kind() == "kind_chip" and panel.focused_filter_code() == "residential", "focus.kind_stays")
+	_check(panel.focus_owner_path() != "", "focus.owner_present")
+	var saw_age := false
+	for _step in range(24):
+		if panel.focused_kind() == "age_chip":
+			saw_age = true
+			break
+		panel.handle_key(KEY_TAB)
+	_check(saw_age and panel.focused_filter_code() == "all", "focus.tab_age_chip")
+	_check(panel.handle_key(KEY_RIGHT) and panel.focused_filter_code() == "wood", "focus.right_age")
+	_check(panel.handle_key(KEY_ENTER) and panel.age_filter() == "wood", "focus.enter_age")
+	_check(panel.result_ids() == [1, 3, 6, 7, 11, 16, 21, 26, 31, 36], "focus.combined_result")
+	# Pad: D-pad right/accept changes chips, refresh restores chip focus.
+	_check(panel.handle_pad("ui_right") and panel.focused_filter_code() == "masonry", "pad.right_age")
+	_check(panel.handle_pad("ui_accept") and panel.age_filter() == "masonry", "pad.accept_age")
+	_check(panel.focused_kind() == "age_chip" and panel.focused_filter_code() == "masonry", "pad.focus_age_stays")
+	_check(panel.refresh(state) == 6 and panel.kind_filter() == "residential" and panel.age_filter() == "masonry", "filter.refresh_preserves")
+	_check(panel.focused_kind() == "age_chip" and panel.focused_filter_code() == "masonry", "filter.refresh_focus")
+	# Mouse chip press selects and keeps focus on chip.
+	panel.age_chip_node("industrial").pressed.emit()
+	_check(panel.age_filter() == "industrial" and panel.focused_filter_code() == "industrial", "click.chip")
+	# Focused row removed by filter falls back to search; refresh row focus holds.
+	panel.clear_filters(false)
+	panel.set_kind_filter("industry")
+	panel.set_age_filter("wood")
+	_check(panel.handle_pad("ui_down") and panel.focused_kind() == "row" and panel.focused_id() == 12, "filter.pad_down_row")
+	_check(panel.refresh(state) == 1 and panel.focused_kind() == "row" and panel.focused_id() == 12, "filter.row_refresh_focus")
+	_check(panel.set_age_filter("masonry") and panel.focused_kind() == "search", "filter.row_removed_focus_search")
+	# Esc/B on chip close and reopen resets filters/search.
+	panel._focus_filter_chip("age", "wood", false)
+	_check(panel.handle_key(KEY_ESCAPE) and not panel.is_open(), "filter.esc_close_chip")
+	_check(panel.open(state) and panel.kind_filter() == "all" and panel.age_filter() == "all" and panel.search_text() == "", "filter.reopen_resets")
+	_check(panel.focused_kind() == "search", "filter.reopen_focus_search")
+	_check(panel._focus_filter_chip("kind", "residential", false), "filter.focus_for_pad_close")
+	_check(panel.handle_pad("ui_cancel") and not panel.is_open(), "filter.pad_b_close_chip")
+	# DE labels + pseudo bounds on filter controls.
+	_check(panel.open(state), "filter.i18n_open")
+	i18n.set_locale("de")
+	panel.configure(i18n)
+	_check(
+		panel.kind_label_text() == "Art" and panel.age_label_text() == "Zeitalter"
+		and panel.kind_chip_text("residential") == "Wohngebäude"
+		and panel.age_chip_text("wood") == "Holz"
+		and panel.age_chip_text("other") == "Unbekannt"
+		and panel.clear_button().text == "Filter zurücksetzen",
+		"filter.i18n_de"
+	)
+	_check(panel.set_age_filter("wood") and panel.result_ids() == wood_ids, "filter.i18n_de_filter")
+	panel.set_age_filter("wood")
+	panel.set_kind_filter("civic")
+	_check(
+		panel.age_filter() == "wood" and panel.kind_filter() == "civic"
+		and panel.empty_visible() and panel.empty_text().contains("Filter zurücksetzen"),
+		"filter.i18n_de_empty"
+	)
+	_check(_a11y_bounded(panel.accessibility_snapshot()), "filter.i18n_de_a11y")
+	i18n.set_override_table(_pseudo_table())
+	panel.configure(i18n)
+	_check(_a11y_bounded(panel.accessibility_snapshot()), "filter.i18n_pseudo_a11y")
+	i18n.set_override_table({})
+	i18n.set_locale("en")
+	panel.configure(i18n)
+	panel.close()
 	panel.queue_free()
+
+
+func _smoke_synthetic_focus_reset(panel) -> void:
+	# Close/reopen to put focus back in the search field with clean filters.
+	panel.close()
+	panel.open(_synthetic_state())
 
 
 func _synthetic_state() -> Dictionary:
 	var placements: Array = []
+	var ages := ["wood", "masonry", "industrial", "modern", "information"]
 	for id in range(40, 0, -1):
 		var item := {
 			"id": id,
 			"name": "Tent",
 			"blueprint_id": "base:tent",
 			"kind": "residential",
+			"age": ages[(id - 1) % ages.size()],
 			"district": "Filler District",
 			"settlement": "Filler Settlement",
 			"settlement_id": 9,
@@ -787,6 +1048,7 @@ func _synthetic_state() -> Dictionary:
 			item["name"] = "Cottage"
 			item["blueprint_id"] = "base:cottage"
 			item["kind"] = "residential"
+			item["age"] = "wood"
 			item["district"] = "Beta District"
 			item["settlement"] = "Beta Settlement"
 			item["settlement_id"] = 2
@@ -795,6 +1057,7 @@ func _synthetic_state() -> Dictionary:
 			item["name"] = "Cottage"
 			item["blueprint_id"] = "base:cottage"
 			item["kind"] = "residential"
+			item["age"] = "wood"
 			item["district"] = "Alpha District"
 			item["settlement"] = "Alpha Settlement"
 			item["settlement_id"] = 1
@@ -803,6 +1066,7 @@ func _synthetic_state() -> Dictionary:
 			item["name"] = "Workshop"
 			item["blueprint_id"] = "base:workshop"
 			item["kind"] = "industry"
+			item["age"] = "wood"
 			item["district"] = ""
 			item["settlement"] = ""
 			item["settlement_id"] = -1
@@ -811,6 +1075,7 @@ func _synthetic_state() -> Dictionary:
 			item["name"] = "Custom Hall"
 			item["blueprint_id"] = "local:custom_hall"
 			item["kind"] = "civic"
+			item["age"] = "masonry"
 			item["district"] = "Alpha District"
 			item["settlement"] = "Alpha Settlement"
 			item["settlement_id"] = 1
@@ -818,12 +1083,18 @@ func _synthetic_state() -> Dictionary:
 		elif id == 35:
 			item["name"] = "Mystery Shed"
 			item["blueprint_id"] = "local:mystery"
-			item["kind"] = "other"
+			item["kind"] = "mystery_kind"
+			item.erase("age")
 			item["district"] = "Alpha District"
 			item["settlement"] = ""
 			item["settlement_id"] = -1
 			item["rotation_deg"] = 0.0
+		elif id == 39:
+			item["age"] = 17
+		elif id == 40:
+			item["age"] = "bogus_age"
 		placements.append(item)
+	placements.append("malformed-row")
 	return {"ok": true, "open": true, "placements": placements}
 
 
@@ -901,6 +1172,7 @@ func _build_real_fixture() -> bool:
 		str(row_a.get("district", "")) == "Alpha District"
 		and str(row_a.get("settlement", "")) == "Alpha Settlement"
 		and str(row_a.get("kind", "")) == "residential"
+		and str(row_a.get("age", "")) == "wood"
 		and absf(float(row_a.get("rotation_deg", -1.0)) - 0.0) < 0.01,
 		"fixture.attr_a"
 	)
@@ -908,6 +1180,7 @@ func _build_real_fixture() -> bool:
 		str(row_b.get("district", "")) == "Beta District"
 		and str(row_b.get("settlement", "")) == "Beta Settlement"
 		and str(row_b.get("kind", "")) == "residential"
+		and str(row_b.get("age", "")) == "wood"
 		and absf(float(row_b.get("rotation_deg", -1.0)) - 90.0) < 0.01,
 		"fixture.attr_b"
 	)
@@ -915,6 +1188,7 @@ func _build_real_fixture() -> bool:
 		str(row_c.get("district", "")) == ""
 		and str(row_c.get("settlement", "")) == ""
 		and str(row_c.get("kind", "")) == "industry"
+		and str(row_c.get("age", "")) == "wood"
 		and absf(float(row_c.get("rotation_deg", -1.0)) - 180.0) < 0.01,
 		"fixture.attr_c"
 	)
@@ -922,6 +1196,7 @@ func _build_real_fixture() -> bool:
 		str(row_d.get("district", "")) == ""
 		and str(row_d.get("settlement", "")) == ""
 		and str(row_d.get("kind", "")) == "industry"
+		and str(row_d.get("age", "")) == "wood"
 		and absf(float(row_d.get("rotation_deg", -1.0)) - 270.0) < 0.01,
 		"fixture.attr_d"
 	)
@@ -970,6 +1245,7 @@ func _a11y_bounded(snapshot: Dictionary) -> bool:
 		"title", "panel", "description", "subtitle", "hint", "empty",
 		"status", "live", "close", "search", "search_placeholder",
 		"search_desc", "clear", "clear_desc", "filter_status",
+		"kind_label", "age_label",
 	]:
 		var value := str(snapshot.get(field, ""))
 		if value.length() > A11Y_LIMIT or value.contains("!base."):
@@ -983,8 +1259,24 @@ func _a11y_bounded(snapshot: Dictionary) -> bool:
 			or str(snapshot.get("search_placeholder", "")).is_empty() \
 			or str(snapshot.get("search_desc", "")).is_empty() \
 			or str(snapshot.get("clear", "")).is_empty() \
-			or str(snapshot.get("clear_desc", "")).is_empty():
+			or str(snapshot.get("clear_desc", "")).is_empty() \
+			or str(snapshot.get("kind_label", "")).is_empty() \
+			or str(snapshot.get("age_label", "")).is_empty():
 		return false
+	for group in ["kind_chips", "age_chips"]:
+		var chips: Array = snapshot.get(group, [])
+		if not (chips is Array) or chips.is_empty():
+			return false
+		for raw_chip in chips:
+			var chip: Dictionary = raw_chip
+			for field in ["text", "name", "description"]:
+				var value := str(chip.get(field, ""))
+				if value.length() > A11Y_LIMIT or value.contains("!base."):
+					return false
+			if str(chip.get("text", "")).is_empty() \
+					or str(chip.get("name", "")).is_empty() \
+					or str(chip.get("description", "")).is_empty():
+				return false
 	for raw in snapshot.get("rows", []):
 		var entry: Dictionary = raw
 		for field in ["name", "description", "text"]:
@@ -1018,6 +1310,10 @@ func _finish() -> void:
 	if _failures.is_empty():
 		print(
 			"LOCATE_BUILDING status=ok checks=%d open=1 search=1 filter=1 order=1 jump=1 empty=1 pad=1 readonly=1 i18n=1"
+			% _checks
+		)
+		print(
+			"LOCATE_FILTER status=ok checks=%d kind=1 category=1 age=1 combined=1 empty=1 clear=1 focus=1 pad=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)

@@ -14,6 +14,9 @@ extends Node3D
 ## The bridge exposes no path preview call, so the preview cost mirrors the
 ## bridge's per-metre constant and the terrain/public checks mirror the core
 ## rules. The commit path never trusts the preview: it always calls the bridge.
+## Successful adds/removals push a bounded deterministic undo entry (exact
+## path data, charge/refund, and before/after checksums); `undo()` reverses it
+## in LIFO order through the bridge and refuses stale history without mutation.
 
 const WIDTH_M := 2
 const COST_PER_METRE := 40.0
@@ -21,6 +24,8 @@ const WATER_LEVEL_M := 24.0
 const MAX_SLOPE_M := 4.0
 const MAX_LENGTH_M := 512
 const KINDS := ["footpath", "shortcut"]
+## Bounded deterministic undo history for successful adds and removals.
+const UNDO_LIMIT := 8
 ## Same green/red palette as the placement ghost and move tool.
 const VALID_COLOR := Color(0.25, 0.85, 0.42, 0.58)
 const INVALID_COLOR := Color(0.95, 0.25, 0.20, 0.66)
@@ -50,6 +55,10 @@ var _last_path_id := -1
 var _last_result: Dictionary = {}
 var _committed := 0
 var _removed := 0
+var _undos := 0
+var _undo_stack: Array = []
+var _last_undo: Dictionary = {}
+var _last_undo_error := ""
 var _remove_mode := false
 var _focused_id := -1
 var _focused_kind := "footpath"
@@ -203,6 +212,37 @@ func last_result() -> Dictionary:
 	return _last_result
 
 
+func has_undo() -> bool:
+	return not _undo_stack.is_empty()
+
+
+func undo_depth() -> int:
+	return _undo_stack.size()
+
+
+func undo_limit() -> int:
+	return UNDO_LIMIT
+
+
+func last_undo() -> Dictionary:
+	return _last_undo.duplicate(true)
+
+
+func last_undo_error() -> String:
+	return _last_undo_error
+
+
+## Read-only copy of the bounded undo history, oldest first. Each entry records
+## action, id, exact path data, charged/refunded amount, and before/after path
+## store checksums for deterministic smoke checks.
+func undo_entries() -> Array:
+	var out: Array = []
+	for entry in _undo_stack:
+		if entry is Dictionary:
+			out.append((entry as Dictionary).duplicate(true))
+	return out
+
+
 func ribbon_count() -> int:
 	var count := 0
 	if _foot_multimesh != null:
@@ -274,6 +314,9 @@ func cancel_run() -> bool:
 func clear() -> void:
 	cancel()
 	_last_error = ""
+	_undo_stack.clear()
+	_last_undo = {}
+	_last_undo_error = ""
 	refresh_network()
 
 
@@ -409,6 +452,8 @@ func confirm() -> Dictionary:
 	if not _valid:
 		_last_error = _reason if _reason != "" else "blocked"
 		return {"ok": false, "reason": _last_error, "error_code": _last_error}
+	var before: Dictionary = _world.core.pedestrian_state()
+	var before_economy: Dictionary = _world.core.economy_state()
 	var result: Dictionary = _world.core.pedestrian_add_path(
 		_seed, _start.x, _start.y, end.x, end.y, _kind, WIDTH_M
 	)
@@ -421,9 +466,23 @@ func confirm() -> Dictionary:
 	var path = result.get("path", {})
 	if path is Dictionary:
 		_last_path_id = int((path as Dictionary).get("id", -1))
-	_last_result = result
-	_last_error = ""
-	_committed += 1
+		_last_result = result
+		_last_error = ""
+		_committed += 1
+		_push_undo({
+			"action": "add",
+			"id": int((path as Dictionary).get("id", -1)),
+			"path": (path as Dictionary).duplicate(true),
+			"amount": float(result.get("cost", 0.0)),
+			"before_checksum": str(before.get("checksum", "")),
+			"after_checksum": str(result.get("checksum", "")),
+			"before_open": bool(before.get("open", false)),
+			"before_economy_open": bool(before_economy.get("open", false)),
+		})
+	else:
+		_last_result = result
+		_last_error = ""
+		_committed += 1
 	_cancel_run_state()
 	_hide_preview()
 	refresh_network()
@@ -441,6 +500,9 @@ func confirm_remove() -> Dictionary:
 	if _focused_id < 0:
 		_last_error = "no_path"
 		return {"ok": false, "reason": "no_path", "error_code": "no_path"}
+	var before: Dictionary = _world.core.pedestrian_state()
+	var before_economy: Dictionary = _world.core.economy_state()
+	var row := _path_row_from_state(before, _focused_id)
 	var result: Dictionary = _world.core.pedestrian_remove_path(_seed, _focused_id)
 	if not bool(result.get("ok", false)):
 		_last_error = str(result.get("error_code", result.get("reason", "failed")))
@@ -448,6 +510,17 @@ func confirm_remove() -> Dictionary:
 	_last_result = result
 	_last_error = ""
 	_removed += 1
+	if not row.is_empty():
+		_push_undo({
+			"action": "remove",
+			"id": _focused_id,
+			"path": row,
+			"amount": float(result.get("refund", 0.0)),
+			"before_checksum": str(before.get("checksum", "")),
+			"after_checksum": str(result.get("checksum", "")),
+			"before_open": bool(before.get("open", false)),
+			"before_economy_open": bool(before_economy.get("open", false)),
+		})
 	refresh_network()
 	_refresh_remove_focus()
 	return result
@@ -457,11 +530,110 @@ func confirm_remove() -> Dictionary:
 func remove_path(id: int) -> Dictionary:
 	if _world == null or _world.core == null:
 		return {"ok": false, "error_code": "unavailable"}
+	var before: Dictionary = _world.core.pedestrian_state()
+	var before_economy: Dictionary = _world.core.economy_state()
+	var row := _path_row_from_state(before, id)
 	var result: Dictionary = _world.core.pedestrian_remove_path(_seed, id)
 	if bool(result.get("ok", false)):
 		_removed += 1
+		_last_result = result
+		_last_error = ""
+		if not row.is_empty():
+			_push_undo({
+				"action": "remove",
+				"id": id,
+				"path": row,
+				"amount": float(result.get("refund", 0.0)),
+				"before_checksum": str(before.get("checksum", "")),
+				"after_checksum": str(result.get("checksum", "")),
+				"before_open": bool(before.get("open", false)),
+				"before_economy_open": bool(before_economy.get("open", false)),
+			})
 		refresh_network()
 	return result
+
+
+## Revert the newest successful add or removal in LIFO order. Records the exact
+## pre/post checksums, path data, and charge/refund; stale history refuses
+## without mutating the path store or treasury. Photo mode blocks undo.
+func undo() -> Dictionary:
+	if _world == null or _world.core == null:
+		_last_undo_error = "unavailable"
+		return {"ok": false, "error_code": "unavailable", "undo_depth": _undo_stack.size()}
+	if _world.mode != "mayor" or _world._editing_blocked():
+		_last_undo_error = "unavailable"
+		return {"ok": false, "error_code": "unavailable", "undo_depth": _undo_stack.size()}
+	if _undo_stack.is_empty():
+		_last_undo_error = "undo_empty"
+		_last_undo = {}
+		return {"ok": false, "error_code": "undo_empty", "undo_depth": 0}
+	var entry: Dictionary = _undo_stack.back()
+	var action := str(entry.get("action", ""))
+	var result: Dictionary
+	if action == "add":
+		result = _world.core.pedestrian_undo_add(
+			_seed,
+			int(entry.get("id", -1)),
+			str(entry.get("after_checksum", "")),
+			str(entry.get("before_checksum", "")),
+			bool(entry.get("before_open", false))
+		)
+	elif action == "remove":
+		var row: Dictionary = entry.get("path", {})
+		var start: PackedInt32Array = row.get("start", PackedInt32Array())
+		var end: PackedInt32Array = row.get("end", PackedInt32Array())
+		if start.size() != 2 or end.size() != 2:
+			_last_undo_error = "stale_undo"
+			_last_undo = {"ok": false, "error_code": "stale_undo", "undo_depth": _undo_stack.size()}
+			return _last_undo
+		result = _world.core.pedestrian_undo_remove(
+			_seed,
+			int(entry.get("id", -1)),
+			start[0], start[1], end[0], end[1],
+			str(row.get("kind", "footpath")),
+			int(row.get("width_m", WIDTH_M)),
+			str(entry.get("after_checksum", "")),
+			str(entry.get("before_checksum", "")),
+			bool(entry.get("before_economy_open", false))
+		)
+	else:
+		_last_undo_error = "stale_undo"
+		_last_undo = {"ok": false, "error_code": "stale_undo", "undo_depth": _undo_stack.size()}
+		return _last_undo
+	if not bool(result.get("ok", false)):
+		_last_undo_error = str(result.get("error_code", result.get("reason", "failed")))
+		_last_error = _last_undo_error
+		_last_undo = result.duplicate(true)
+		_last_undo["undo_depth"] = _undo_stack.size()
+		return _last_undo
+	_undo_stack.pop_back()
+	_undos += 1
+	_last_undo = result.duplicate(true)
+	_last_undo["undo_depth"] = _undo_stack.size()
+	_last_undo_error = ""
+	_last_error = ""
+	_last_result = result
+	_cancel_run_state()
+	_hide_preview()
+	refresh_network()
+	if _remove_mode:
+		_refresh_remove_focus()
+	return _last_undo
+
+
+func _push_undo(entry: Dictionary) -> void:
+	_undo_stack.append(entry)
+	while _undo_stack.size() > UNDO_LIMIT:
+		_undo_stack.pop_front()
+
+
+func _path_row_from_state(state: Dictionary, id: int) -> Dictionary:
+	var rows = state.get("paths", [])
+	if rows is Array:
+		for row in rows:
+			if row is Dictionary and int((row as Dictionary).get("id", -1)) == id:
+				return (row as Dictionary).duplicate(true)
+	return {}
 
 
 ## Read `pedestrian_state()` and rebuild the ribbon pool and network line.
@@ -520,6 +692,11 @@ func state() -> Dictionary:
 		"preview_visible": preview_visible(),
 		"committed": _committed,
 		"removed": _removed,
+		"undos": _undos,
+		"undo_depth": _undo_stack.size(),
+		"undo_limit": UNDO_LIMIT,
+		"can_undo": not _undo_stack.is_empty(),
+		"last_undo_error": _last_undo_error,
 	}
 
 

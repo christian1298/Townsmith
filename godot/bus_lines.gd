@@ -200,6 +200,8 @@ func refresh_committed(payload: Dictionary) -> Dictionary:
 		var color := line_color(id)
 		_lines.append({
 			"id": id,
+			"name": str(line.get("name", "")),
+			"label": str(line.get("label", "")),
 			"stops": cells,
 			"capacity": int(line.get("capacity", 0)),
 			"headway_s": int(line.get("headway_s", 0)),

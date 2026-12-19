@@ -23,14 +23,24 @@ extends Node
 ##     replacement row or next dashboard control, re-arms after the warning
 ##     clears and retriggers, resets on the new-session hook, stays keyed across
 ##     EN/DE locale switches, announces politely, and leaves save/checksums
-##     unchanged.
+##     unchanged;
+##   - explicit persisted acknowledgement (keyboard A / pad X / focusable row
+##     Acknowledge control) writes stable sanitized keys + bounded history to
+##     the active profile's atomic `advisor_history.cfg` (cap 32, deterministic
+##     order), survives a fresh panel reload, isolates profiles, prunes stale/
+##     unknown or missing/corrupt/oversized data safely, re-arms when a warning
+##     leaves the report, supports clear/New City reset, photo refusal, and
+##     EN/DE a11y bounds.
 ##
 ## Prints exactly:
 ##   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
 ##   ADVISOR_DISMISS status=ok checks=<n> dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1
+##   ADVISOR_HISTORY status=ok checks=<n> persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
+const AdvisorHistory = preload("res://advisor_history.gd")
+const Profile = preload("res://profile.gd")
 
 const SEED := 2026
 const SPOT_STEP := 8.0
@@ -312,6 +322,7 @@ func _run() -> void:
 
 	# --- Session-only warning dismissal / re-arm / focus / a11y / i18n ------
 	var dismiss_ok := _check_dismiss(panel)
+	var history_ok := _check_history(panel)
 
 	# --- Readonly: checksums + save bytes unchanged -------------------------
 	_world._update_dashboard()
@@ -340,7 +351,7 @@ func _run() -> void:
 
 	var all_flags := _check(
 		rows_ok and map_ok and act_ok and focus_ok and missing_ok
-		and readonly_ok and pad_ok and i18n_ok and dismiss_ok,
+		and readonly_ok and pad_ok and i18n_ok and dismiss_ok and history_ok,
 		"flags"
 	)
 	if all_flags and _failures.is_empty():
@@ -350,6 +361,10 @@ func _run() -> void:
 		)
 		print(
 			"ADVISOR_DISMISS status=ok checks=%d dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1"
+			% _checks
+		)
+		print(
+			"ADVISOR_HISTORY status=ok checks=%d persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)
@@ -591,6 +606,585 @@ func _check_dismiss(panel) -> bool:
 	if _world.demand_hints != null and _world.demand_hints.is_enabled():
 		_world._toggle_demand_hints()
 	return ok
+
+
+func _write_text(path: String, text: String) -> bool:
+	var absolute := ProjectSettings.globalize_path(path)
+	var base_dir := absolute.get_base_dir()
+	if not base_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(base_dir)
+	var handle := FileAccess.open(path, FileAccess.WRITE)
+	if handle == null:
+		return false
+	handle.store_string(text)
+	handle.close()
+	return true
+
+
+func _check_history(panel) -> bool:
+	var ok := true
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	panel.reset_history_for_new_city()
+	var active_path := str(Profile.advisor_history_path())
+	_remove(active_path)
+	panel.reload_history()
+	var messages := [
+		_msg("city.vacant_homes", "warning"),
+		_msg("city.budget_deficit", "warning"),
+		_msg("city.no_roads", "warning"),
+	]
+	var context := _real_context(messages)
+	ok = _check(
+		str(Profile.profile_paths("default").get("advisor_history", "")) == "user://advisor_history.cfg"
+		and str(Profile.profile_paths("Work_1").get("advisor_history", ""))
+			== "user://profiles/work_1/advisor_history.cfg"
+		and panel.history_path() == active_path
+		and active_path == str(Profile.profile_paths(Profile.active_profile()).get("advisor_history", "")),
+		"history.profile_paths"
+	) and ok
+
+	# --- Missing/corrupt/oversized fallbacks + unknown-key pruning --------
+	var temp_missing := "user://advisor_history_missing_smoke.cfg"
+	var temp_corrupt := "user://advisor_history_corrupt_smoke.cfg"
+	var temp_oversize := "user://advisor_history_oversize_smoke.cfg"
+	var temp_prune := "user://advisor_history_prune_smoke.cfg"
+	var temp_bounds := "user://advisor_history_bounds_smoke.cfg"
+	for path in [temp_missing, temp_corrupt, temp_oversize, temp_prune, temp_bounds]:
+		_remove(path)
+	var missing_load: Dictionary = AdvisorHistory.load_state(temp_missing)
+	ok = _check(
+		not bool(missing_load.get("ok", false))
+		and str(missing_load.get("status", "")) == "missing"
+		and (missing_load.get("acknowledged", []) as Array).is_empty()
+		and (missing_load.get("history", []) as Array).is_empty()
+		and not FileAccess.file_exists(ProjectSettings.globalize_path(temp_missing)),
+		"history.missing_fallback"
+	) and ok
+	_write_text(temp_corrupt, "[[[not a config file")
+	var corrupt_load: Dictionary = AdvisorHistory.load_state(temp_corrupt)
+	ok = _check(
+		not bool(corrupt_load.get("ok", false))
+		and str(corrupt_load.get("status", "")) == "corrupt"
+		and (corrupt_load.get("acknowledged", []) as Array).is_empty()
+		and (corrupt_load.get("history", []) as Array).is_empty(),
+		"history.corrupt_fallback"
+	) and ok
+	_write_text(temp_oversize, "x".repeat(int(AdvisorHistory.MAX_FILE_BYTES) + 64))
+	var oversize_load: Dictionary = AdvisorHistory.load_state(temp_oversize)
+	ok = _check(
+		not bool(oversize_load.get("ok", false))
+		and str(oversize_load.get("status", "")) == "oversized"
+		and (oversize_load.get("acknowledged", []) as Array).is_empty()
+		and (oversize_load.get("history", []) as Array).is_empty(),
+		"history.oversized_fallback"
+	) and ok
+	_remove(temp_corrupt)
+	_remove(temp_oversize)
+
+	panel.refresh(messages, context)
+	var keys: Array[String] = []
+	for index in panel.count():
+		keys.append(panel.row_warning_key(index))
+	ok = _check(
+		panel.count() == 3 and keys.size() == 3
+		and keys[0] != "" and keys[1] != "" and keys[2] != ""
+		and keys[0] != keys[1] and keys[1] != keys[2],
+		"history.fixture_keys"
+	) and ok
+	var prune_config := ConfigFile.new()
+	prune_config.set_value("advisor", "version", 1)
+	prune_config.set_value("advisor", "ack_count", 4)
+	prune_config.set_value("advisor", "ack_0", keys[0])
+	prune_config.set_value("advisor", "ack_1", "city.unknown|warning|overlay:foo")
+	prune_config.set_value("advisor", "ack_2", "city.vacant_homes|bogus|overlay:foo")
+	prune_config.set_value("advisor", "ack_3", keys[0])
+	prune_config.set_value("advisor", "history_count", 5)
+	prune_config.set_value("advisor", "history_action_0", "ack")
+	prune_config.set_value("advisor", "history_key_0", keys[1])
+	prune_config.set_value("advisor", "history_action_1", "bogus")
+	prune_config.set_value("advisor", "history_key_1", keys[0])
+	prune_config.set_value("advisor", "history_action_2", "dismiss")
+	prune_config.set_value("advisor", "history_key_2", "city.unknown|warning|none")
+	prune_config.set_value("advisor", "history_action_3", "dismiss")
+	prune_config.set_value("advisor", "history_key_3", "not a key")
+	prune_config.set_value("advisor", "history_action_4", "ack")
+	prune_config.set_value("advisor", "history_key_4", keys[1])
+	var prune_error := prune_config.save(temp_prune)
+	var pruned: Dictionary = AdvisorHistory.load_state(temp_prune)
+	var pruned_history: Array = pruned.get("history", [])
+	ok = _check(
+		prune_error == OK
+		and bool(pruned.get("ok", false))
+		and (pruned.get("acknowledged", []) as Array) == [keys[0]]
+		and pruned_history.size() == 1
+		and str((pruned_history[0] as Dictionary).get("action", "")) == "ack"
+		and str((pruned_history[0] as Dictionary).get("key", "")) == keys[1],
+		"history.prune_unknown_and_duplicates"
+	) and ok
+	_remove(temp_prune)
+
+	var ack_many: Array = []
+	var hist_many: Array = []
+	for index in 40:
+		var key := "city.vacant_homes|warning|focus_placement:%d" % (index + 1)
+		ack_many.append(key)
+		hist_many.append({
+			"action": "ack" if index % 2 == 0 else "dismiss",
+			"key": key,
+		})
+	var bounds_saved: Dictionary = AdvisorHistory.save_state(ack_many, hist_many, temp_bounds)
+	var bounds_loaded: Dictionary = AdvisorHistory.load_state(temp_bounds)
+	var bounded_ack: Array = bounds_loaded.get("acknowledged", [])
+	var bounded_hist: Array = bounds_loaded.get("history", [])
+	ok = _check(
+		bool(bounds_saved.get("ok", false))
+		and int(bounds_saved.get("acknowledged_count", 0)) == 32
+		and int(bounds_saved.get("history_count", 0)) == 32
+		and bool(bounds_loaded.get("ok", false))
+		and bounded_ack.size() == 32
+		and bounded_hist.size() == 32
+		and str(bounded_ack[0]) == "city.vacant_homes|warning|focus_placement:1"
+		and str(bounded_ack[31]) == "city.vacant_homes|warning|focus_placement:32"
+		and str((bounded_hist[0] as Dictionary).get("action", "")) == "ack"
+		and str((bounded_hist[0] as Dictionary).get("key", "")) == "city.vacant_homes|warning|focus_placement:1"
+		and str((bounded_hist[31] as Dictionary).get("action", "")) == "dismiss"
+		and str((bounded_hist[31] as Dictionary).get("key", "")) == "city.vacant_homes|warning|focus_placement:32",
+		"history.bounded_order"
+	) and ok
+	_remove(temp_bounds)
+
+	# --- Missing active file: panel starts empty and writes nothing on load -
+	ok = _check(
+		panel.acknowledged_count() == 0
+		and panel.history_count() == 0
+		and panel.hidden_count() == 0
+		and panel.history_load_status() == "missing"
+		and panel.ack_hint() != ""
+		and not panel.ack_hint().contains("!base.ui.")
+		and panel.ack_label() == panel.ack_hint()
+		and panel.ack_button(0) != null and panel.ack_button(0).visible
+		and panel.ack_button(0).focus_mode == Control.FOCUS_ALL
+		and panel.row_text(0).contains(panel.ack_hint())
+		and panel.row_text(0).contains(panel.dismiss_hint())
+		and panel.history_title_text() != ""
+		and panel.history_summary_text() != ""
+		and panel.history_empty_text() != ""
+		and panel.clear_button() != null and panel.clear_button().visible
+		and panel.clear_button().focus_mode == Control.FOCUS_ALL
+		and panel.clear_button_text() != ""
+		and panel.history_visible_count() == 0
+		and not FileAccess.file_exists(active_path),
+		"history.labels_controls_missing"
+	) and ok
+
+	# --- Explicit acknowledge persists across reload (keyboard A) ----------
+	if not _check(panel.focus_first() and panel.focused_index() == 0, "history.focus_initial"):
+		return false
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	var before_checksums := _checksums(_world)
+	_key(_world, KEY_A)
+	MenuSettings.apply_reduced_motion(motion_before)
+	var loaded_after: Dictionary = AdvisorHistory.load_state(active_path)
+	var file_text := FileAccess.get_file_as_string(active_path) \
+		if FileAccess.file_exists(active_path) else ""
+	var last_ack: Dictionary = _world.last_advisor_acknowledgement()
+	var entries_after: Array = panel.history_entries()
+	var en_title: String = str(_world.i18n.advisor_title("city.vacant_homes", ""))
+	ok = _check(
+		panel.count() == 2
+		and panel.hidden_count() == 1
+		and panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(keys[0])
+		and panel.dismissed_count() == 0
+		and panel.has_row_focus() and panel.focused_index() == 0
+		and panel.live_text().contains("Acknowledged")
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80
+		and bool(last_ack.get("ok", false))
+		and bool(last_ack.get("persisted", false))
+		and str(last_ack.get("key", "")) == keys[0]
+		and int(last_ack.get("remaining", -1)) == 2
+		and panel.history_count() == 1
+		and entries_after.size() == 1
+		and str((entries_after[0] as Dictionary).get("action", "")) == "ack"
+		and str((entries_after[0] as Dictionary).get("key", "")) == keys[0]
+		and panel.history_visible_count() == 1
+		and panel.history_row_text(0).contains(
+			str(_world.i18n.t("base.ui.advisor.history.action.ack"))
+		)
+		and not panel.history_row_text(0).contains("!base.ui.")
+		and FileAccess.file_exists(active_path)
+		and not FileAccess.file_exists(active_path + ".tmp")
+		and bool(loaded_after.get("ok", false))
+		and (loaded_after.get("acknowledged", []) as Array) == [keys[0]]
+		and (loaded_after.get("history", []) as Array).size() == 1
+		and file_text.contains(keys[0])
+		and file_text.contains("ack")
+		and not en_title.is_empty()
+		and not file_text.contains(en_title)
+		and panel.history_persist_status() == "ok"
+		and _same_checksums(before_checksums, _checksums(_world)),
+		"history.keyboard_persist_file_readonly"
+	) and ok
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 2 and panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(keys[0]),
+		"history.persists_while_active"
+	) and ok
+
+	# --- Fresh panel instance reloads persisted acknowledgement ------------
+	var reloaded = panel.get_script().new()
+	add_child(reloaded)
+	reloaded.configure(_world.i18n)
+	reloaded.refresh(messages, context)
+	ok = _check(
+		reloaded.history_path() == active_path
+		and reloaded.history_load_status() == "ok"
+		and reloaded.acknowledged_count() == 1
+		and reloaded.is_acknowledged_key(keys[0])
+		and reloaded.count() == 2
+		and reloaded.history_count() == 1
+		and reloaded.history_visible_count() == 1
+		and reloaded.history_row_text(0).contains(
+			str(_world.i18n.t("base.ui.advisor.history.action.ack"))
+		)
+		and not reloaded.history_row_text(0).contains("!base.ui.")
+		and reloaded.live_region() != null
+		and reloaded.live_region().accessibility_live == 1,
+		"history.reload_survives"
+	) and ok
+	remove_child(reloaded)
+	reloaded.queue_free()
+
+	# --- Re-arm when the warning leaves the report -------------------------
+	panel.refresh(messages.slice(1), context)
+	var pruned_active: Dictionary = AdvisorHistory.load_state(active_path)
+	ok = _check(
+		panel.acknowledged_count() == 0
+		and not panel.is_acknowledged_key(keys[0])
+		and not (pruned_active.get("acknowledged", []) as Array).has(keys[0])
+		and bool(pruned_active.get("ok", false))
+		and panel.history_count() == 1,
+		"history.pruned_on_clear_rearm"
+	) and ok
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 3
+		and not panel.is_acknowledged_key(keys[0])
+		and str(panel.row_info(0).get("code", "")) == "city.vacant_homes"
+		and panel.row_warning_key(0) == keys[0],
+		"history.rearm_visible"
+	) and ok
+
+	# --- Pad X acknowledges, pad Right/Left reaches focusable Ack/A/Enter --
+	if not _check(panel.focus_index(1) and panel.focused_index() == 1, "history.pad_focus"):
+		return false
+	_pad(_world, JOY_BUTTON_X)
+	ok = _check(
+		panel.count() == 2
+		and panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(keys[1])
+		and panel.has_row_focus() and panel.focused_index() == 1
+		and panel.history_count() == 2
+		and str((panel.history_entries()[0] as Dictionary).get("key", "")) == keys[1]
+		and str((panel.history_entries()[1] as Dictionary).get("key", "")) == keys[0],
+		"history.pad_x_ack_focus_order"
+	) and ok
+	panel.focus_first()
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	ok = _check(
+		panel.has_ack_focus() and panel.focused_ack_index() == 0
+		and panel.focused_index() == 0,
+		"history.pad_right_ack_control"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_LEFT)
+	ok = _check(
+		not panel.has_ack_focus() and panel.has_row_focus()
+		and panel.focused_index() == 0,
+		"history.pad_left_main_row"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		panel.count() == 1
+		and panel.acknowledged_count() == 2
+		and panel.is_acknowledged_key(keys[0])
+		and panel.is_acknowledged_key(keys[1])
+		and panel.has_row_focus()
+		and panel.history_count() == 2
+		and str((panel.history_entries()[0] as Dictionary).get("key", "")) == keys[0]
+		and _world.last_advisor_acknowledgement().get("persisted", false),
+		"history.ack_control_pad_accept"
+	) and ok
+
+	# --- Read-only history rows are focusable and activate as no-ops -------
+	var file_before_history := FileAccess.get_file_as_string(active_path)
+	var ack_before_history: int = int(panel.acknowledged_count())
+	var hist_before_history: int = int(panel.history_count())
+	ok = _check(
+		panel.focus_history_first() and panel.has_history_row_focus()
+		and not panel.has_clear_focus() and panel.focused_index() == -1,
+		"history.readonly_row_focus"
+	) and ok
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		panel.has_history_row_focus()
+		and panel.acknowledged_count() == ack_before_history
+		and panel.history_count() == hist_before_history
+		and FileAccess.get_file_as_string(active_path) == file_before_history
+		and panel.count() == 1,
+		"history.readonly_row_noop"
+	) and ok
+
+	# --- Panel shows a bounded recent slice of a longer history ------------
+	var six_history: Array = []
+	for index in 6:
+		var key := "city.no_roads|warning|overlay:hist%d" % index
+		six_history.append({"action": "dismiss", "key": key})
+	AdvisorHistory.save_state([], six_history, active_path)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.history_count() == 6
+		and panel.history_visible_count() == panel.MAX_HISTORY_ROWS
+		and panel.history_row_button(panel.MAX_HISTORY_ROWS) == null
+		and panel.history_summary_text().contains("6")
+		and panel.acknowledged_count() == 0
+		and panel.count() == 3,
+		"history.bounded_display_slice"
+	) and ok
+
+	# --- Per-profile isolation ---------------------------------------------
+	var original_pref_exists := FileAccess.file_exists(Profile.PREFERENCE_PATH)
+	var original_pref := Profile.load_preference() if original_pref_exists else ""
+	var iso_a := "advisor_history_iso_a"
+	var iso_b := "advisor_history_iso_b"
+	var iso_a_path := str(Profile.profile_paths(iso_a).get("advisor_history", ""))
+	var iso_b_path := str(Profile.profile_paths(iso_b).get("advisor_history", ""))
+	_remove(iso_a_path)
+	_remove(iso_b_path)
+	panel.clear_history()
+	Profile.save_preference(iso_a)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		Profile.active_profile() == iso_a
+		and panel.history_path() == iso_a_path
+		and panel.acknowledged_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3
+		and not FileAccess.file_exists(iso_a_path),
+		"history.isolate_profile_a_start"
+	) and ok
+	panel.focus_first()
+	_key(_world, KEY_A)
+	var iso_a_loaded: Dictionary = AdvisorHistory.load_state(iso_a_path)
+	ok = _check(
+		FileAccess.file_exists(iso_a_path)
+		and bool(iso_a_loaded.get("ok", false))
+		and (iso_a_loaded.get("acknowledged", []) as Array) == [keys[0]]
+		and not FileAccess.file_exists(iso_b_path),
+		"history.isolate_profile_a_writes_only_a"
+	) and ok
+	Profile.save_preference(iso_b)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		Profile.active_profile() == iso_b
+		and panel.history_path() == iso_b_path
+		and panel.acknowledged_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3
+		and not FileAccess.file_exists(iso_b_path),
+		"history.isolate_profile_b_clean"
+	) and ok
+	panel.focus_index(1)
+	_key(_world, KEY_A)
+	var iso_b_loaded: Dictionary = AdvisorHistory.load_state(iso_b_path)
+	ok = _check(
+		FileAccess.file_exists(iso_b_path)
+		and bool(iso_b_loaded.get("ok", false))
+		and (iso_b_loaded.get("acknowledged", []) as Array) == [keys[1]]
+		and (AdvisorHistory.load_state(iso_a_path).get("acknowledged", []) as Array)
+			== [keys[0]],
+		"history.isolate_profile_b_writes_only_b"
+	) and ok
+	Profile.save_preference(iso_a)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.history_path() == iso_a_path
+		and panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(keys[0])
+		and not panel.is_acknowledged_key(keys[1])
+		and panel.count() == 2
+		and (AdvisorHistory.load_state(iso_b_path).get("acknowledged", []) as Array)
+			== [keys[1]],
+		"history.isolate_profile_a_restored"
+	) and ok
+	if original_pref_exists:
+		Profile.save_preference(original_pref)
+	else:
+		_remove(Profile.PREFERENCE_PATH)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	_remove(iso_a_path)
+	_remove(iso_b_path)
+	ok = _check(
+		Profile.active_profile() == Profile.DEFAULT_PROFILE
+		and panel.history_path() == active_path
+		and panel.acknowledged_count() == 0
+		and panel.history_count() == 0,
+		"history.isolate_restore_default"
+	) and ok
+
+	# --- Clear path (pad A on focusable clear) + focus restoration --------
+	panel.reset_dismissals()
+	_remove(active_path)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_A)
+	panel.refresh(messages, context)
+	_key(_world, KEY_X)
+	var before_clear_loaded: Dictionary = AdvisorHistory.load_state(active_path)
+	ok = _check(
+		panel.acknowledged_count() == 1
+		and panel.dismissed_count() == 1
+		and panel.history_count() == 2
+		and bool(before_clear_loaded.get("ok", false))
+		and (before_clear_loaded.get("acknowledged", []) as Array).size() == 1,
+		"history.clear_precondition"
+	) and ok
+	ok = _check(
+		panel.focus_clear() and panel.has_clear_focus(),
+		"history.clear_focus"
+	) and ok
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		not FileAccess.file_exists(active_path)
+		and panel.acknowledged_count() == 0
+		and panel.dismissed_count() == 0
+		and panel.hidden_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3
+		and panel.has_clear_focus()
+		and panel.live_text().contains("cleared")
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80,
+		"history.clear_removes_file_and_focus"
+	) and ok
+
+	# --- Photo mode refuses acknowledge/clear/pad and changes nothing ------
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_A)
+	var photo_ack_before: int = int(panel.acknowledged_count())
+	var photo_hist_before: int = int(panel.history_count())
+	var photo_bytes_before := FileAccess.get_file_as_string(active_path)
+	if not _world.dashboard_visible:
+		_key(_world, KEY_F1)
+		_world._update_dashboard()
+		panel.refresh(messages, context)
+	var entered_photo: bool = _world._enter_photo_mode()
+	var photo_refused := _check(
+		entered_photo
+		and not _world._acknowledge_focused_advisor()
+		and not _world._clear_advisor_history()
+		and not _world._dispatch_gamepad("rotate")
+		and not _world._on_advisor_action_requested({
+			"kind": "overlay", "overlay": "demand_hints", "code": "city.no_roads",
+		})
+		and FileAccess.get_file_as_string(active_path) == photo_bytes_before
+		and panel.acknowledged_count() == photo_ack_before
+		and panel.history_count() == photo_hist_before,
+		"history.photo_refusal"
+	)
+	_world._exit_photo_mode()
+	ok = photo_refused and _check(
+		_world.dashboard_panel.visible and _world.dashboard_visible
+		and _world.advisor_panel.visible,
+		"history.photo_restore"
+	) and ok
+
+	# --- New City isolation clears persisted history/acks ------------------
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_A)
+	_world._reset_advisor_history_for_new_city()
+	ok = _check(
+		not FileAccess.file_exists(active_path)
+		and panel.acknowledged_count() == 0
+		and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3,
+		"history.new_city_isolation"
+	) and ok
+
+	# --- EN/DE labels, a11y bounds, live announcement, history persistence -
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_A)
+	var i18n_ok := _check_i18n_snapshot(panel, "en")
+	var title_en: String = str(panel.history_title_text())
+	var summary_en: String = str(panel.history_summary_text())
+	var clear_en: String = str(panel.clear_button_text())
+	var ack_en: String = str(panel.ack_label())
+	var history_row_en: String = str(panel.history_row_text(0))
+	var live_en: String = str(panel.live_text())
+	ok = _check(
+		history_row_en != "" and not history_row_en.contains("!base.ui.")
+		and live_en.contains("Acknowledged")
+		and panel.history_row_a11y_name(0) != ""
+		and _pseudo_length(panel.history_row_a11y_name(0)) <= A11Y_NAME_LIMIT
+		and panel.history_row_a11y_description(0) != ""
+		and panel.history_row_a11y_description(0).length() <= 160,
+		"history.en_labels"
+	) and ok
+	_world.i18n.set_locale("de")
+	panel.refresh(messages, context)
+	i18n_ok = _check_i18n_snapshot(panel, "de") and i18n_ok
+	panel.focus_first()
+	_key(_world, KEY_A)
+	var live_de: String = str(panel.live_text())
+	ok = _check(
+		panel.history_title_text() != title_en
+		and panel.history_summary_text() != summary_en
+		and panel.clear_button_text() != clear_en
+		and panel.ack_label() != ack_en
+		and panel.history_row_text(0) != history_row_en
+		and not panel.history_row_text(0).contains("!base.ui.")
+		and not panel.history_title_text().contains("!base.ui.")
+		and live_de != live_en
+		and live_de.contains("vorgemerkt")
+		and not live_de.contains("!base.ui.")
+		and live_de.length() <= 80
+		and _pseudo_length(panel.history_row_text(0)) <= 160,
+		"history.de_i18n"
+	) and ok
+	_world.i18n.set_locale("en")
+	panel.clear_history()
+	_world._update_dashboard()
+	ok = _check(
+		panel.history_title_text() == title_en
+		and panel.clear_button_text() == clear_en
+		and panel.ack_label() == ack_en
+		and not FileAccess.file_exists(active_path),
+		"history.restore_en_clean"
+	) and ok
+
+	for path in [
+		temp_missing, temp_corrupt, temp_oversize, temp_prune, temp_bounds,
+		iso_a_path, iso_b_path,
+	]:
+		_remove(path)
+	_remove(active_path)
+	return ok and i18n_ok
 
 
 func _check_real_rows(panel) -> bool:

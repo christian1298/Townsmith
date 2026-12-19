@@ -103,6 +103,11 @@ fn add_list_remove_round_trip_is_idempotent() {
         lines[0]
     );
     assert!(
+        lines[0].contains("created_by=cli"),
+        "CLI-created bans record the explicit CLI actor: {}",
+        lines[0]
+    );
+    assert!(
         lines[0].contains(r#"reason="griefing \"spawn\"""#),
         "{}",
         lines[0]
@@ -123,6 +128,11 @@ fn add_list_remove_round_trip_is_idempotent() {
     assert_eq!(
         stdout(&removed).trim_end(),
         "SERVER_BAN_REMOVE status=ok removed=1 bans=0"
+    );
+    let file_text = std::fs::read_to_string(&path).expect("read ban file");
+    assert!(
+        !file_text.contains("local:aaaa1111"),
+        "the removed CLI ban is gone from the file: {file_text}"
     );
 
     let listed = run(&["--ban-list", "--bans", path_arg]);
@@ -193,6 +203,11 @@ fn ip_bans_add_list_and_remove_with_normalization() {
     assert!(
         lines[0].starts_with("BAN_IP ip=203.0.113.7 created_at="),
         "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("created_by=cli"),
+        "CLI-created IP bans record the explicit CLI actor: {}",
         lines[0]
     );
     assert!(

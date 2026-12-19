@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-30
 tags:
   - townsmith
   - localization
@@ -16,7 +16,7 @@ tags:
 > Every user-facing string is externalized from the first implementation. English is the source language; German ships at launch. Additional languages are added through language packs, including community/mod packs later.
 
 > [!info] Coverage audit
-> [[69 - Localization Audit]] inventories the remaining hard-coded strings (HUD, dashboard shell and body, tutorial, content names, advisor, errors), separates player-facing from developer-only text, proposes key names and interpolation rules, and defines the phased migration and smoke/CI gate. It reflects the inline 111-key editor table and 708-key `godot/world_i18n.gd` table at the time of that audit (current totals: see [[96 - M0 String Audit]] §10); there is no `godot/locale/` at this commit. HUD shell/status/body, dashboard shell/body (including the settlement selector and compact policy editor), role-player modals, advisor titles/details, content names, and EN/DE number formatting are keyed; developer-only debug text remains English; content names resolve through the content table. The static gate (`scripts/check_locale.sh`) parses all three tables with independent floors pinned to the current table sizes (editor 335, world 3,044, content 34) and reports a missing-EN/missing-DE count per table. The standalone developer chat panel uses the `base.ui.chat.*` keys, and the standalone settlement editor uses the `base.ui.settlement_editor.*` keys for its title, form/report labels, action/status/error lines, and empty/help text. The dashboard settlement tax control uses `base.ui.dashboard.settlement_tax.*`. The chat panel exposes `set_locale()` as a test hook that resolves `de_DE` to `de`, falls back to English for unsupported locales, and never touches entries or `last_seq`. Player names and message bodies stay raw. A separate data-only `godot/content_i18n.gd` table holds 34 EN / 34 DE display-name keys for starters, utilities, industries, services, and tutorial steps. The static gate parses it with a 34-key floor and the same parity/placeholder checks; the HUD, citizen panel, starter/industry/service modals, and 3D labels resolve through it; the scene smoke checks `content_ui=ok`. `WorldI18n.format_int`/`format_float` provide EN/DE grouping and decimal separators; HUD and dashboard quantities now use them, while ids, coordinates, seeds, advisor detail parameters, the citizen panel, and the loan modal stay raw. Smoke checks `number_i18n=ok` including a dashboard grouped value. The content schema gate validates **4 schema files / 41 entries** (`CONTENT_SCHEMA files=4 entries=41 status=ok`). There is no `godot/locale/` at this commit.
+> [[69 - Localization Audit]] inventories the remaining hard-coded strings (HUD, dashboard shell and body, tutorial, content names, advisor, errors), separates player-facing from developer-only text, proposes key names and interpolation rules, and defines the phased migration and smoke/CI gate. It reflects the inline 111-key editor table and 708-key `godot/world_i18n.gd` table at the time of that audit (current totals: see [[96 - M0 String Audit]] §10); there is no `godot/locale/` at this commit. HUD shell/status/body, dashboard shell/body (including the settlement selector and compact policy editor), role-player modals, advisor titles/details, content names, and EN/DE number formatting are keyed; developer-only debug text remains English; content names resolve through the content table. The static gate (`scripts/check_locale.sh`) parses all three tables with independent floors pinned to the current table sizes (editor 335, world 3,044, content 34) and reports a missing-EN/missing-DE count per table. The standalone developer chat panel uses the `base.ui.chat.*` keys, and the standalone settlement editor uses the `base.ui.settlement_editor.*` keys for its title, form/report labels, action/status/error lines, and empty/help text. The dashboard settlement tax control uses `base.ui.dashboard.settlement_tax.*`. The chat panel exposes `set_locale()` as a test hook that resolves `de_DE` to `de`, resolves loaded pack codes and their `direction` field, falls back to English for unsupported locales, refreshes labels/direction, and never touches entries or `last_seq`. Player names and message bodies stay raw. A separate data-only `godot/content_i18n.gd` table holds 34 EN / 34 DE display-name keys for starters, utilities, industries, services, and tutorial steps. The static gate parses it with a 34-key floor and the same parity/placeholder checks; the HUD, citizen panel, starter/industry/service modals, and 3D labels resolve through it; the scene smoke checks `content_ui=ok`. `WorldI18n.format_int`/`format_float` provide EN/DE grouping and decimal separators; HUD and dashboard quantities now use them, while ids, coordinates, seeds, advisor detail parameters, the citizen panel, and the loan modal stay raw. Smoke checks `number_i18n=ok` including a dashboard grouped value. The content schema gate validates **4 schema files / 41 entries** (`CONTENT_SCHEMA files=4 entries=41 status=ok`). There is no `godot/locale/` at this commit.
 
 > [!info] German completeness pass (2026-12-12)
 > All **3,413 gated runtime keys** (335 editor + 3,044 world + 34 content) plus the blueprint browser's **98-key** inline EN/DE table now carry a reviewed German value. `scripts/check_locale.sh` prints `LOCALE_CHECK editor=335 world=3044 content=34 missing_de=0 status=ok`; the per-file floors are pinned to those counts, so removing a key without updating the table fails the gate. The pass removed formal `Sie`, English leftovers (`Blueprint`, `Crew`, `Master-Lautstärke`, `Banner`, `LMB/RMB`), and split terminology (Blaupause/Bauplan, Wohnraum/Wohnungen, Stellen/Arbeitsplätze). It covers the first-settlement guide, camera presets, demand panel, notification centre and categories, toast announcements, time controls, bulldoze, road runs, save thumbnails, settings, keybind conflicts, and pack fonts.
@@ -66,7 +66,7 @@ Server and bridge rejection codes stay raw (`settlement.*`, `player.*`, `content
 ## 2. Non-goals for v1
 
 - Full voiceover in every language.
-- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu/world-HUD/blueprint-editor-shell and standalone settlement/policy editor mirroring, and smokes are groundwork only (see §11c); RTL translations, reviewed Arabic/Hebrew glyph coverage, connected settlement screen/chat mirroring, and a recorded RTL visual pass remain later work. Per-pack fonts are supported (§11d).
+- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu/world-HUD/blueprint-editor-shell, connected settlement screen, standalone settlement/policy editors, and standalone chat panel mirroring, and smokes are groundwork only (see §11c); RTL translations, reviewed Arabic/Hebrew glyph coverage, in-game chat wiring, and a recorded RTL visual pass remain later work. Per-pack fonts are supported (§11d).
 - Machine-translated launch text. German should be reviewed by a fluent speaker.
 - Translating server logs, console commands, IDs, or player chat.
 
@@ -197,7 +197,7 @@ Content data references keys, not display names:
 - Use a font fallback chain; do not ship a font that silently drops glyphs.
 - Test UI at 100%, 125%, and 150% text scale.
 - Avoid fixed-width buttons for labels; use wrapping and flexible layouts.
-- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); the 2026-12-28 follow-up adds world HUD/dashboard, world-modal, pause-overlay, and overlay-legend mirroring with `WorldI18n.locale_changed` refresh and EN restore; the 2026-12-29 follow-up mirrors the blueprint editor 2D shell, library popup, modal overlays, and dialog windows; the 2026-12-18 follow-up mirrors the standalone settlement and district policy editors through `UiDirection` with LTR numeric/value fields. Per-pack fonts are supported (§11d), while full RTL translation, reviewed Arabic/Hebrew glyph coverage, connected settlement screen/chat mirroring, and a recorded RTL visual pass remain open.
+- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); the 2026-12-28 follow-up adds world HUD/dashboard, world-modal, pause-overlay, and overlay-legend mirroring with `WorldI18n.locale_changed` refresh and EN restore; the 2026-12-29 follow-up mirrors the blueprint editor 2D shell, library popup, modal overlays, dialog windows, and the standalone chat panel with LTR-readable draft/badge/transcript fields; the 2026-12-18 follow-up mirrors the standalone settlement and district policy editors through `UiDirection` with LTR numeric/value fields; the 2026-12-30 follow-up mirrors the connected-capable settlement screen (`settlement_screen.gd`) with LTR rename/bridge values. Per-pack fonts are supported (§11d), while full RTL translation, reviewed Arabic/Hebrew glyph coverage, in-game chat wiring, and a recorded RTL visual pass remain open.
 
 ## 10. Multiplayer
 
@@ -373,19 +373,54 @@ covers EN/DE baseline, an RTL pack plus pseudo-RTL table, explicit LTR pack
 override, mirrored root/panels/rows/buttons, unchanged values/ids/numbers, pad
 modal/confirm paths, EN geometry restoration, and unchanged bridge checksums.
 
-**Still LTR-only.** The connected settlement screen (`settlement_screen.gd`),
-chat panel, benchmark and report screens, and every 3D label keep
-`layout_direction = ltr` in this slice. They still need RTL translation review,
-reviewed Arabic/Hebrew glyph coverage (the pack-font application path exists,
-§11d), and a recorded RTL visual pass before any of them can be called mirrored.
-The blueprint editor shell is mirrored as a pseudo-RTL proxy; its EN/DE strings
-and RTL translation/glyph/visual pass remain open.
+**Connected settlement screen mirroring (2026-12-30).**
+`settlement_screen.gd` applies `UiDirection.apply_root()` to its full-rect root
+on startup and on `WorldI18n.locale_changed`, so the header, body columns,
+list/detail panes, page/action bars, rows, buttons, and rename/picker/confirm
+overlays mirror while EN/DE stay LTR and restore exact geometry. The rename
+field stays LTR via `UiDirection.apply_ltr_value()`; settlement ids/names,
+numbers, player names/roles, tax/projection values, and bridge codes remain
+readable, and focus/pad/modal paths stay read-only. `RTL_SETTLEMENT_SCREEN
+status=ok checks=1170 rtl=1 en=1 pad=1 values=1 readonly=1 i18n=1` +
+`RTL_SETTLEMENT_SCREEN_SMOKE OK` (`scripts/smoke_rtl_settlement_screen.sh`)
+covers EN/DE baseline/restore, RTL pack exact mirroring, pseudo-RTL bidi
+values, explicit LTR pack override, pad/keyboard/picker/confirm paths, and
+unchanged checksums.
+
+**Standalone chat panel mirroring (2026-12-29).** `chat_panel.gd` resolves the
+active locale and direction through `WorldI18n` (built-in EN/DE, loaded pack
+codes, regional aliases, and a pack `direction` field), applies
+`UiDirection.apply_root()` to the panel root on startup and on
+`WorldI18n.locale_changed`, and restores exact EN/DE geometry. The transcript
+and status rows, draft row, send button, and header overlay inherit RTL so the
+row order and unread-badge anchor mirror. The draft `LineEdit`, character
+counter, and unread badge stay explicitly LTR via `UiDirection.apply_ltr_value()`;
+the raw transcript `RichTextLabel` stays explicitly LTR for layout and text
+direction, and the badge anchor is mirrored/restored with
+`UiDirection.set_anchors_mirrored()`. Player names, message bodies, sequence
+keys, command payloads, error/unread/ignore behavior, and all
+`CHAT_PANEL`/`CHAT_PANEL_FOCUS`/`CHAT_PANEL_GAMEPAD`/`CHAT_PANEL_VK`/
+`CHAT_PANEL_A11Y`/`MP_CHAT_CATCHUP`/`CHAT_MUTE` markers stay unchanged.
+`RTL_CHAT_PANEL status=ok checks=324 rtl=1 en=1 pad=1 input=1 a11y=1 i18n=1`
++ `RTL_CHAT_PANEL_SMOKE OK` (`scripts/smoke_rtl_chat_panel.sh`) covers EN/DE
+baseline and restore, isolated pack direction overrides (`xx` RTL, `he` LTR
+pack over `ar`), pseudo-RTL mirroring and bidi-isolated labels, LTR
+input/badges/transcript, focus/pad/focus-ring, a11y names/roles, draft
+validation/send, and local ignore/error/unread behavior.
+
+**Still LTR-only.** Benchmark and report screens, in-game chat wiring, and every
+3D label keep `layout_direction = ltr` in this slice. They still need RTL
+translation review, reviewed Arabic/Hebrew glyph coverage (the pack-font
+application path exists, §11d), and a recorded RTL visual pass before any of
+them can be called mirrored. The blueprint editor shell, connected settlement
+screen, and standalone chat panel are mirrored as pseudo-RTL proxies; their
+RTL translation/glyph/visual pass remains open.
 
 **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` is the layout proxy:
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3486 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3646 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.
@@ -438,8 +473,8 @@ root theme.
 **RTL.** `LanguagePacks.direction()` still owns direction. An RTL pack keeps
 its font while `UiDirection` mirrors the covered menu and world HUD/dashboard
 roots; numeric runs stay LTR inside the paragraph and Latin glyphs use the
-fallback chain. This does not claim reviewed Arabic/Hebrew shaping, editor/
-chat/settlement layouts, or a recorded visual pass.
+fallback chain. This does not claim reviewed Arabic/Hebrew shaping, chat
+mirroring, or a recorded visual pass.
 
 **Test fixture.** `godot/tests/fonts/pack_test_body.ttf` and
 `pack_test_display.ttf` are synthetic box-glyph fonts generated by
@@ -585,7 +620,7 @@ pack/save/settings writes.
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=338 world=3486 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`).
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=338 world=3646 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.

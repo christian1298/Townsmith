@@ -9,6 +9,7 @@
 # Success:
 #   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
 #   ADVISOR_DISMISS status=ok checks=<n> dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1
+#   ADVISOR_HISTORY status=ok checks=<n> persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +32,7 @@ trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^ADVISOR_ACTIONS status=ok checks=[0-9]+ rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1$'
 DISMISS_CONTRACT='^ADVISOR_DISMISS status=ok checks=[0-9]+ dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1$'
+HISTORY_CONTRACT='^ADVISOR_HISTORY status=ok checks=[0-9]+ persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1$'
 
 run_smoke() {
 	local log="$1"
@@ -39,7 +41,7 @@ run_smoke() {
 	local output
 	local godot_status
 	set +e
-	output="$(XDG_DATA_HOME="$data_dir" timeout 180s \
+	output="$(TOWNSMITH_PROFILE="" XDG_DATA_HOME="$data_dir" timeout 180s \
 		"$GODOT_BIN" --headless --path "$ROOT/godot" res://advisor_actions_smoke.tscn 2>&1)"
 	godot_status=$?
 	set -e
@@ -54,7 +56,7 @@ run_smoke() {
 		exit 1
 	fi
 
-	local marker dismiss_marker
+	local marker dismiss_marker history_marker
 	marker="$(grep '^ADVISOR_ACTIONS status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
 		echo "Advisor actions smoke failed: no ADVISOR_ACTIONS status marker" >&2
@@ -73,7 +75,16 @@ run_smoke() {
 		echo "Advisor dismiss smoke contract mismatch: $dismiss_marker" >&2
 		exit 1
 	fi
-	printf '%s\n%s\n' "$marker" "$dismiss_marker" >"$log"
+	history_marker="$(grep '^ADVISOR_HISTORY status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$history_marker" ]]; then
+		echo "Advisor actions smoke failed: no ADVISOR_HISTORY status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$history_marker" =~ $HISTORY_CONTRACT ]]; then
+		echo "Advisor history smoke contract mismatch: $history_marker" >&2
+		exit 1
+	fi
+	printf '%s\n%s\n%s\n' "$marker" "$dismiss_marker" "$history_marker" >"$log"
 }
 
 run_smoke "$SMOKE_DIR/first.marker"

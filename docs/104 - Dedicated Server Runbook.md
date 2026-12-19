@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-19
 tags:
   - townsmith
   - server
@@ -335,13 +335,13 @@ over the protocol; nothing is accepted from a client-supplied role.
 |---|---|---|
 | `logout` | — | Ends the caller's session and revokes every generation of its token; `resume` then fails with `resume.revoked`. |
 | `kick` | `player_id`, optional `reason` | Disconnects that player, revokes their token family, and answers `kick_report`. |
-| `ban` | `account_id` (`local:<id>`), optional `reason` (1–200 chars) | Writes the ban to the ban file **first**, then installs it. The live session is evicted on its next command and a fresh join is refused with `auth.banned`. Answers `ban_report`. |
+| `ban` | `account_id` (`local:<id>`), optional `reason` (1–200 chars) | Writes the ban to the ban file **first** with `created_by` set to the caller's server-known account id (or stable `admin` fallback), then installs it. A client-supplied `created_by` field is ignored. The live session is evicted on its next command and a fresh join is refused with `auth.banned`. Answers `ban_report`. |
 | `unban` | `account_id` | Removes the entry, persists, and lets the account join again. A revoked token stays revoked until a fresh login. |
-| `ban_ip` | `ip` (IPv4/IPv6 literal), optional `reason` (1–200 chars), optional `duration` (`30m`, `24h`, `7d`, `never`) | Normalizes the address (IPv4-mapped IPv6 collapses, whitespace trimmed), writes the IP ban to the ban file **first**, then installs it. The live session from that address is evicted on its next command and a fresh `auth_join`/`resume` is refused with `auth.banned`. Answers `ip_ban_report`. A malformed address is `ban.ip_invalid` with no state change; a malformed duration is `ban.duration_invalid`. |
+| `ban_ip` | `ip` (IPv4/IPv6 literal), optional `reason` (1–200 chars), optional `duration` (`30m`, `24h`, `7d`, `never`) | Normalizes the address (IPv4-mapped IPv6 collapses, whitespace trimmed), writes the IP ban to the ban file **first** with `created_by` set to the caller's server-known account id (or stable `admin` fallback), then installs it. The live session from that address is evicted on its next command and a fresh `auth_join`/`resume` is refused with `auth.banned`. Answers `ip_ban_report`. A malformed address is `ban.ip_invalid` with no state change; a malformed duration is `ban.duration_invalid`. |
 | `unban_ip` | `ip` | Removes the normalized IP entry, persists, and lets that address join again. Answers `ip_ban_report`. An absent address is a `changed=false` no-op. |
-| `list_bans` | — | Returns one bounded page (50 records) of installed identity **and** IP bans. Identity bans come first (ascending account id), then IP bans (ascending normalized-address text); every record has `reason`, `created_at`, and `expires_at` (absent means permanent). Expired entries are pruned before the reply, and `truncated` says more records exist than fit. Never journaled. |
-| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=… reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=… created_at=… reason="…" expires=<unix\|never>` line per IP ban, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
-| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=… reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=…` line per exact-host IP ban, one `BAN_CIDR cidr=…` line per CIDR range, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
+| `list_bans` | — | Returns one bounded page (50 records) of installed identity **and** IP bans. Identity bans come first (ascending account id), then IP bans (ascending normalized-address text); every record has `reason`, `created_at`, `expires_at` (absent means permanent), and optional `created_by` (the acting admin account id, `cli`, or `admin`; absent for legacy records). Expired entries are pruned before the reply, and `truncated` says more records exist than fit. Never journaled. |
+| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=…[ created_by=…] reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=… created_at=…[ created_by=…] reason="…" expires=<unix\|never>` line per IP ban, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
+| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=…[ created_by=…] reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=…` line per exact-host IP ban, one `BAN_CIDR cidr=…` line per CIDR range, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
 | `--ban-add ACCOUNT_ID` | CLI, no listener | Appends one identity ban to `--bans PATH` (optional `--reason TEXT`; `--ban-reason` remains as the legacy spelling), prints `SERVER_BAN_ADD status=ok account=… bans=N path=…`, and exits 0. |
 | `--ban-remove ACCOUNT_ID` | CLI, no listener | Removes one identity ban from `--bans PATH` and prints `SERVER_BAN_REMOVE status=ok removed=0\|1 bans=N`. Removing an absent ban is a no-op with exit 0 and never rewrites the file. |
 | `--ban-ip ADDR\|CIDR` | CLI, no listener | Appends one exact-host or range IP ban with the same `--reason` and `--for` options, prints `SERVER_BAN_IP status=ok ip=… expires=<unix\|never> ip_bans=N path=…`, and exits 0. Bare addresses are stored as host routes (`/32`/`/128`); `192.0.2.0/24` and `2001:db8::/32` are accepted. IPv4-mapped IPv6 (`::ffff:1.2.3.4`, `::ffff:192.0.2.0/120`) and surrounding whitespace normalize to IPv4; an invalid address exits 2 with `ban.ip_invalid`, and a malformed prefix exits 2 with `ban.cidr_invalid`. |
@@ -351,7 +351,8 @@ Expiry/flag rules:
 
 - `--for` accepts `30m`, `24h`, `7d`, or `never` (case-insensitive `never`, whole units only, non-zero). Without it a ban is permanent. Served `ban_ip` accepts the same string in its `duration` field; the parser is shared with the CLI.
 - `--ban-minutes N` (1–525600) remains as the legacy equivalent; `--for` and `--ban-minutes` are mutually exclusive, as are `--reason` and `--ban-reason`.
-- Expired entries no longer block and are dropped when the file is loaded with the server clock and pruned again on every write. A legacy file with no expiry and no `ip_bans` key re-saves byte-identically.
+- Expired entries no longer block and are dropped when the file is loaded with the server clock and pruned again on every write. A legacy file with no expiry, no `ip_bans` key, and no `created_by` field re-saves byte-identically.
+- `created_by` attribution: served `ban`/`ban_ip` persist the authenticated admin account id (or `admin` fallback); `--ban-add`/`--ban-ip` persist `cli`. A present value is trimmed, must be 1–128 printable ASCII characters without whitespace, and an empty/invalid/oversized value is rejected without rewriting the file. Legacy records without the field stay valid and omit it on rewrite; a manually supplied valid value is preserved.
 
 CIDR range syntax and limits:
 
@@ -382,10 +383,9 @@ Rules and limits:
   Identity bans remain checked only after a password or token verifies.
   `list_bans` reports both kinds; `ban_ip`/`unban_ip` are the served management
   path and use the same file and atomic write as the offline CLI.
-- `created_by` and CIDR/network bans are not implemented. Removing a line from
-  the file by hand works only after a restart; prefer `unban`/`unban_ip`. The
-  served list is one 50-record page, identity first then IP; a busy ban file
-  needs the offline `--ban-list` for the full set.
+- Removing a line from the file by hand works only after a restart; prefer
+  `unban`/`unban_ip`. The served list is one 50-record page, identity first
+  then IP; a busy ban file needs the offline `--ban-list` for the full set.
 
 `./scripts/smoke_served_bans.sh` drives the whole served path over real loopback
 TCP in one process (Admin, victim, refused reconnect, post-unban reconnect) and
@@ -400,9 +400,8 @@ It writes only a temporary ban file and needs no accounts file on disk.
   non-exit command. Identity bans remain checked only after a password or token
   verifies. The served `list_bans` and `ban` commands still cover identity bans
   only; manage IP bans with the offline CLI and restart the process.
-- `created_by` and a served IP-ban command are not implemented. Removing a
-  line from the file by hand works only after a restart; prefer `unban` or the
-  offline CLI.
+- Removing a line from the file by hand works only after a restart; prefer
+  `unban` or the offline CLI.
 
 ### Reconnect stress
 
@@ -425,14 +424,10 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 
 ## 7. Known gaps
 
-- Logout, kick, persisted account bans, expiring bans, single-address IP bans,
-  served `ban_ip`/`unban_ip`/`list_bans`, and the offline CLI are implemented.
-  CIDR/network bans and `created_by` are not; treat the auth path as
-  co-op-friendly rather than hostile-internet hardened.
 - Logout, kick, persisted account bans, expiring bans, exact and CIDR IP bans,
-  and a raw `list_bans` command are implemented. `created_by` and a served
-  IP-ban command are not; treat the auth path as co-op-friendly rather than
-  hostile-internet hardened.
+  served `ban_ip`/`unban_ip`/`list_bans`, `created_by` attribution, and the
+  offline CLI are implemented; treat the auth path as co-op-friendly rather
+  than hostile-internet hardened.
 - The 24-hour four-player run has not been recorded on release hardware.
 - No external crash reporter; logs and the support bundle are the current evidence path.
 - Steam/transport packaging is covered by [[101 - Phase 8 Release Readiness]].

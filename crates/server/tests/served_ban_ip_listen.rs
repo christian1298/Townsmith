@@ -137,10 +137,10 @@ fn admin_ban_ip_persists_evicts_lists_and_unban_restores_join() {
     let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(4)));
 
     let mut admin = Client::connect(address);
-    assert!(matches!(
-        admin.join("alice"),
-        ServerMessage::AuthJoined { .. }
-    ));
+    let admin_id = match admin.join("alice") {
+        ServerMessage::AuthJoined { account_id, .. } => account_id,
+        other => panic!("expected auth_joined, got {other:?}"),
+    };
     let mut victim = Client::connect(address);
     let victim_player_id = match victim.join("bob") {
         ServerMessage::AuthJoined { player_id, .. } => player_id,
@@ -199,6 +199,15 @@ fn admin_ban_ip_persists_evicts_lists_and_unban_restores_join() {
     let reloaded = BanList::load(&dir.bans_path()).expect("reload ban file");
     assert_eq!(reloaded.ip_len(), 1);
     assert!(reloaded.contains_ip("::ffff:127.0.0.1"));
+    assert_eq!(
+        reloaded
+            .record_for_ip("127.0.0.1")
+            .expect("reloaded IP ban")
+            .created_by
+            .as_deref(),
+        Some(admin_id.as_str()),
+        "the persisted IP ban records the acting admin account id"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -244,6 +253,7 @@ fn admin_ban_ip_persists_evicts_lists_and_unban_restores_join() {
             assert_eq!(ip_bans[0].ip, "127.0.0.1");
             assert_eq!(ip_bans[0].reason, "loopback flood");
             assert_eq!(ip_bans[0].expires_at, Some(expires_at));
+            assert_eq!(ip_bans[0].created_by.as_deref(), Some(admin_id.as_str()));
             assert!(!truncated);
         }
         other => panic!("expected ban_list_report, got {other:?}"),

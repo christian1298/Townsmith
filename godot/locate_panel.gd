@@ -46,6 +46,7 @@ const SCROLL_MIN_H := 360.0
 const MAX_RESULTS := 32
 const PAGE_STEP := 8
 const SEARCH_MAX_LENGTH := 64
+const FILTER_ALL := "all"
 
 const KIND_KEYS := {
 	"residential": "base.ui.building_detail.kind.residential",
@@ -64,12 +65,44 @@ const KIND_DE_FALLBACKS := {
 	"civic": "Gemeinwesen",
 	"other": "Sonstige",
 }
+const KIND_FILTER_ORDER: Array[String] = [
+	"residential", "industry", "civic", "other",
+]
+const AGE_FILTER_ORDER: Array[String] = [
+	"wood", "masonry", "industrial", "modern", "information", "other",
+]
+const AGE_KEYS := {
+	"wood": "base.ui.locate.age.wood",
+	"masonry": "base.ui.locate.age.masonry",
+	"industrial": "base.ui.locate.age.industrial",
+	"modern": "base.ui.locate.age.modern",
+	"information": "base.ui.locate.age.information",
+	"other": "base.ui.locate.age.other",
+}
+const AGE_FALLBACKS := {
+	"wood": "Wood",
+	"masonry": "Masonry",
+	"industrial": "Industrial",
+	"modern": "Modern",
+	"information": "Information",
+	"other": "Unknown",
+}
+const AGE_DE_FALLBACKS := {
+	"wood": "Holz",
+	"masonry": "Mauerwerk",
+	"industrial": "Industrie",
+	"modern": "Moderne",
+	"information": "Information",
+	"other": "Unbekannt",
+}
 
 var _i18n
 var _open := false
 var _last_reveal_instant := true
 var _state: Dictionary = {}
 var _search_text := ""
+var _kind_filter := FILTER_ALL
+var _age_filter := FILTER_ALL
 var _filter_updating := false
 var _store_ok := false
 var _store_open := false
@@ -83,6 +116,7 @@ var _row_order: Array = []
 var _row_widgets: Dictionary = {}
 var _focused_kind := ""
 var _focused_id := -1
+var _focused_code := ""
 var _suppress_focus_announce := false
 var _last_announcement := ""
 var _last_announcement_kind := ""
@@ -97,6 +131,12 @@ var _subtitle: Label
 var _filter_bar: VBoxContainer
 var _search_label: Label
 var _search_edit: LineEdit
+var _kind_label: Label
+var _kind_chips_row: HBoxContainer
+var _kind_chip_buttons: Dictionary = {}
+var _age_label: Label
+var _age_chips_row: HBoxContainer
+var _age_chip_buttons: Dictionary = {}
 var _clear_button: Button
 var _filter_status: Label
 var _scroll: ScrollContainer
@@ -206,8 +246,56 @@ func search_text() -> String:
 	return _search_text
 
 
+func kind_filter() -> String:
+	return _kind_filter
+
+
+func category_filter() -> String:
+	return _kind_filter
+
+
+func age_filter() -> String:
+	return _age_filter
+
+
+func kind_label_text() -> String:
+	return _kind_label.text if _kind_label != null else ""
+
+
+func age_label_text() -> String:
+	return _age_label.text if _age_label != null else ""
+
+
 func search_node() -> LineEdit:
 	return _search_edit
+
+
+func kind_chip_node(code: String) -> Button:
+	if not _kind_chip_buttons.has(code):
+		return null
+	var button = _kind_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func age_chip_node(code: String) -> Button:
+	if not _age_chip_buttons.has(code):
+		return null
+	var button = _age_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func kind_chip_text(code: String) -> String:
+	var button := kind_chip_node(code)
+	return button.text if button != null else ""
+
+
+func age_chip_text(code: String) -> String:
+	var button := age_chip_node(code)
+	return button.text if button != null else ""
 
 
 func clear_button() -> Button:
@@ -228,6 +316,10 @@ func focused_kind() -> String:
 
 func focused_id() -> int:
 	return _focused_id if _open else -1
+
+
+func focused_filter_code() -> String:
+	return _focused_code if _open and (_focused_kind == "kind_chip" or _focused_kind == "age_chip") else ""
 
 
 func focus_owner_path() -> String:
@@ -268,6 +360,14 @@ func focus_ring_style_ok() -> bool:
 		return false
 	if _clear_button == null or not _clear_button.has_theme_stylebox_override("focus"):
 		return false
+	for code in [FILTER_ALL] + KIND_FILTER_ORDER:
+		var kind_chip := kind_chip_node(code)
+		if kind_chip == null or not kind_chip.has_theme_stylebox_override("focus"):
+			return false
+	for code in [FILTER_ALL] + AGE_FILTER_ORDER:
+		var age_chip := age_chip_node(code)
+		if age_chip == null or not age_chip.has_theme_stylebox_override("focus"):
+			return false
 	for id in _row_order:
 		var button := _row_button(int(id))
 		if button == null or not button.has_theme_stylebox_override("focus"):
@@ -286,6 +386,26 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _bounded(str(button.accessibility_description)) if button != null else "",
 			"text": _bounded(row_text(id)),
 		})
+	var kind_chips: Array = []
+	for code in [FILTER_ALL] + KIND_FILTER_ORDER:
+		var chip := kind_chip_node(code)
+		kind_chips.append({
+			"code": code,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+		})
+	var age_chips: Array = []
+	for code in [FILTER_ALL] + AGE_FILTER_ORDER:
+		var chip := age_chip_node(code)
+		age_chips.append({
+			"code": code,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+		})
 	return {
 		"title": _bounded(_title.accessibility_name) if _title != null else "",
 		"panel": _bounded(accessibility_name),
@@ -302,6 +422,10 @@ func accessibility_snapshot() -> Dictionary:
 		"clear": _bounded(_clear_button.accessibility_name) if _clear_button != null else "",
 		"clear_desc": _bounded(_clear_button.accessibility_description) if _clear_button != null else "",
 		"filter_status": _bounded(_filter_status.text) if _filter_status != null else "",
+		"kind_label": _bounded(_kind_label.text) if _kind_label != null else "",
+		"age_label": _bounded(_age_label.text) if _age_label != null else "",
+		"kind_chips": kind_chips,
+		"age_chips": age_chips,
 		"rows": rows,
 	}
 
@@ -320,9 +444,12 @@ func open(state: Dictionary = {}) -> bool:
 	_status_is_error = false
 	_focused_kind = ""
 	_focused_id = -1
+	_focused_code = ""
 	_last_announcement = ""
 	_last_announcement_kind = ""
 	_search_text = ""
+	_kind_filter = FILTER_ALL
+	_age_filter = FILTER_ALL
 	_sync_search_field()
 	_rebuild_model()
 	_rebuild_rows()
@@ -379,13 +506,66 @@ func set_search_text(text: String, announce: bool = true) -> void:
 	_apply_filter_change(announce)
 
 
-## Reset the query to empty.
+## Reset the query to empty without changing the kind/age filters.
 func clear_search(announce: bool = true) -> void:
 	if not _open:
 		return
 	_search_text = ""
 	_sync_search_field()
 	_apply_filter_change(announce)
+
+
+## Select the kind/category filter (all or a known kind). Unknown codes are
+## ignored and never fake a match.
+func set_kind_filter(code: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(code).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = FILTER_ALL
+	if normalized != FILTER_ALL and not KIND_FILTER_ORDER.has(normalized):
+		return false
+	_kind_filter = normalized
+	_apply_filter_change(announce)
+	return true
+
+
+## Alias for callers that name the kind dimension "category".
+func set_category_filter(code: String, announce: bool = true) -> bool:
+	return set_kind_filter(code, announce)
+
+
+## Select the age filter (all or a known age). Unknown codes are ignored.
+func set_age_filter(code: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(code).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = FILTER_ALL
+	if normalized != FILTER_ALL and not AGE_FILTER_ORDER.has(normalized):
+		return false
+	_age_filter = normalized
+	_apply_filter_change(announce)
+	return true
+
+
+## Reset the query plus kind and age filters to All.
+func clear_filters(announce: bool = true) -> void:
+	if not _open:
+		return
+	_search_text = ""
+	_kind_filter = FILTER_ALL
+	_age_filter = FILTER_ALL
+	_sync_search_field()
+	_apply_filter_change(announce)
+
+
+func chip_filters_active() -> bool:
+	return _kind_filter != FILTER_ALL or _age_filter != FILTER_ALL
+
+
+func filters_active() -> bool:
+	return not _search_text.strip_edges().is_empty() or chip_filters_active()
 
 
 func report_failure(code: String) -> void:
@@ -583,6 +763,14 @@ func _focus_tokens() -> Array[String]:
 	var ring: Array[String] = []
 	if filter_bar_visible():
 		ring.append("search")
+		for code in [FILTER_ALL] + KIND_FILTER_ORDER:
+			var kind_chip := kind_chip_node(code)
+			if kind_chip != null and not kind_chip.disabled:
+				ring.append("kind:%s" % code)
+		for code in [FILTER_ALL] + AGE_FILTER_ORDER:
+			var age_chip := age_chip_node(code)
+			if age_chip != null and not age_chip.disabled:
+				ring.append("age:%s" % code)
 		if _clear_button != null and not _clear_button.disabled:
 			ring.append("clear")
 	for raw_id in _row_order:
@@ -595,6 +783,10 @@ func _current_focus_token() -> String:
 	match _focused_kind:
 		"search":
 			return "search"
+		"kind_chip":
+			return "kind:%s" % _focused_code
+		"age_chip":
+			return "age:%s" % _focused_code
 		"clear":
 			return "clear"
 		"row":
@@ -614,6 +806,10 @@ func _focus_token(token: String, announce: bool) -> bool:
 		return _focus_clear(announce)
 	if token.begins_with("row:"):
 		return _focus_row(int(token.substr(4)), announce)
+	if token.begins_with("kind:"):
+		return _focus_filter_chip("kind", token.substr(5), announce)
+	if token.begins_with("age:"):
+		return _focus_filter_chip("age", token.substr(4), announce)
 	return false
 
 
@@ -625,8 +821,14 @@ func _activate_focused() -> void:
 		"search":
 			_submit_search()
 			return
+		"kind_chip":
+			set_kind_filter(_focused_code, true)
+			return
+		"age_chip":
+			set_age_filter(_focused_code, true)
+			return
 		"clear":
-			clear_search(true)
+			clear_filters(true)
 			return
 	var id := _focused_id
 	if id < 0 and not _row_order.is_empty():
@@ -655,6 +857,7 @@ func _on_row_focus_entered(id: int) -> void:
 		return
 	_focused_kind = "row"
 	_focused_id = id
+	_focused_code = ""
 	var button := _row_button(id)
 	if button != null:
 		_announce(_bounded(str(button.accessibility_name)), "focus")
@@ -665,6 +868,7 @@ func _on_close_focus_entered() -> void:
 		return
 	_focused_kind = "close"
 	_focused_id = -1
+	_focused_code = ""
 	if _close_button != null:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
 
@@ -674,6 +878,7 @@ func _on_search_focus_entered() -> void:
 		return
 	_focused_kind = "search"
 	_focused_id = -1
+	_focused_code = ""
 	if _search_edit != null:
 		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
 
@@ -683,8 +888,45 @@ func _on_clear_focus_entered() -> void:
 		return
 	_focused_kind = "clear"
 	_focused_id = -1
+	_focused_code = ""
 	if _clear_button != null:
 		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+
+
+func _on_kind_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "kind_chip"
+	_focused_id = -1
+	_focused_code = code
+	var chip := kind_chip_node(code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_age_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "age_chip"
+	_focused_id = -1
+	_focused_code = code
+	var chip := age_chip_node(code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_kind_chip_pressed(code: String) -> void:
+	if not _open:
+		return
+	_focus_filter_chip("kind", code, false)
+	set_kind_filter(code, true)
+
+
+func _on_age_chip_pressed(code: String) -> void:
+	if not _open:
+		return
+	_focus_filter_chip("age", code, false)
+	set_age_filter(code, true)
 
 
 func _on_search_changed(text: String) -> void:
@@ -717,7 +959,7 @@ func _on_search_gui_input(event: InputEvent) -> void:
 func _on_clear_pressed() -> void:
 	if not _open:
 		return
-	clear_search(true)
+	clear_filters(true)
 
 
 # --- focus ----------------------------------------------------------------
@@ -738,6 +980,7 @@ func _focus_search(announce: bool = true) -> bool:
 		return false
 	_focused_kind = "search"
 	_focused_id = -1
+	_focused_code = ""
 	_suppress_focus_announce = true
 	_search_edit.grab_focus()
 	_suppress_focus_announce = false
@@ -752,11 +995,29 @@ func _focus_clear(announce: bool = true) -> bool:
 		return false
 	_focused_kind = "clear"
 	_focused_id = -1
+	_focused_code = ""
 	_suppress_focus_announce = true
 	_clear_button.grab_focus()
 	_suppress_focus_announce = false
 	if announce:
 		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_filter_chip(group: String, code: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var chip: Button = kind_chip_node(code) if group == "kind" else age_chip_node(code)
+	if chip == null or not is_instance_valid(chip) or chip.disabled:
+		return false
+	_focused_kind = "kind_chip" if group == "kind" else "age_chip"
+	_focused_id = -1
+	_focused_code = code
+	_suppress_focus_announce = true
+	chip.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
 	return true
 
 
@@ -770,6 +1031,7 @@ func _focus_row(id: int, announce: bool = true) -> bool:
 		return false
 	_focused_kind = "row"
 	_focused_id = id
+	_focused_code = ""
 	_suppress_focus_announce = true
 	button.grab_focus()
 	_suppress_focus_announce = false
@@ -783,6 +1045,7 @@ func _focus_close(announce: bool = true) -> void:
 		return
 	_focused_kind = "close"
 	_focused_id = -1
+	_focused_code = ""
 	_suppress_focus_announce = true
 	_close_button.grab_focus()
 	_suppress_focus_announce = false
@@ -808,6 +1071,12 @@ func _restore_focus() -> void:
 			return
 		"search":
 			if _focus_search(false):
+				return
+		"kind_chip":
+			if _focus_filter_chip("kind", _focused_code, false):
+				return
+		"age_chip":
+			if _focus_filter_chip("age", _focused_code, false):
 				return
 		"clear":
 			if _focus_clear(false):
@@ -929,13 +1198,41 @@ func _build_ui() -> void:
 	search_row.add_child(_search_edit)
 
 	_clear_button = Button.new()
-	_clear_button.name = "ClearSearch"
+	_clear_button.name = "ClearFilters"
 	_clear_button.custom_minimum_size = Vector2(112.0, 30.0)
 	_clear_button.focus_mode = Control.FOCUS_ALL
 	_style_action_button(_clear_button)
 	_clear_button.pressed.connect(_on_clear_pressed)
 	_clear_button.focus_entered.connect(_on_clear_focus_entered)
 	search_row.add_child(_clear_button)
+
+	_kind_label = _filter_group_label("KindLabel")
+	_filter_bar.add_child(_kind_label)
+	var kind_row := HBoxContainer.new()
+	kind_row.name = "KindChipsRow"
+	kind_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(kind_row)
+	_kind_chips_row = kind_row
+	for code in [FILTER_ALL] + KIND_FILTER_ORDER:
+		var chip := _build_filter_chip("KindChip_%s" % code)
+		chip.pressed.connect(_on_kind_chip_pressed.bind(code))
+		chip.focus_entered.connect(_on_kind_chip_focus_entered.bind(code))
+		_kind_chips_row.add_child(chip)
+		_kind_chip_buttons[code] = chip
+
+	_age_label = _filter_group_label("AgeLabel")
+	_filter_bar.add_child(_age_label)
+	var age_row := HBoxContainer.new()
+	age_row.name = "AgeChipsRow"
+	age_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(age_row)
+	_age_chips_row = age_row
+	for code in [FILTER_ALL] + AGE_FILTER_ORDER:
+		var chip := _build_filter_chip("AgeChip_%s" % code)
+		chip.pressed.connect(_on_age_chip_pressed.bind(code))
+		chip.focus_entered.connect(_on_age_chip_focus_entered.bind(code))
+		_age_chips_row.add_child(chip)
+		_age_chip_buttons[code] = chip
 
 	_filter_status = Label.new()
 	_filter_status.name = "FilterStatus"
@@ -1039,6 +1336,51 @@ func _style_action_button(button: Button) -> void:
 	button.add_theme_stylebox_override("focus", _focus_style())
 
 
+func _filter_group_label(node_name: String) -> Label:
+	var label := Label.new()
+	label.name = node_name
+	label.add_theme_font_size_override("font_size", 12)
+	label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	return label
+
+
+func _build_filter_chip(node_name: String) -> Button:
+	var chip := Button.new()
+	chip.name = node_name
+	chip.toggle_mode = true
+	chip.focus_mode = Control.FOCUS_ALL
+	chip.custom_minimum_size = Vector2(0.0, 28.0)
+	chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_action_button(chip)
+	_style_filter_chip(chip, false)
+	chip.add_theme_font_size_override("font_size", 11)
+	return chip
+
+
+func _style_filter_chip(button: Button, selected: bool) -> void:
+	if button == null:
+		return
+	var normal := StyleBoxFlat.new()
+	if selected:
+		normal.bg_color = Color(0.28, 0.24, 0.10, 0.96)
+		normal.border_color = Color(0.98, 0.78, 0.25, 0.95)
+		button.add_theme_color_override("font_color", Color(1.0, 0.94, 0.72))
+	else:
+		normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+		normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+		button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _focus_style())
+
+
 func _style_row_button(button: Button) -> void:
 	button.add_theme_font_size_override("font_size", 13)
 	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
@@ -1099,11 +1441,8 @@ func _rebuild_model() -> void:
 			continue
 		seen[id] = true
 		var blueprint_id := str(item.get("blueprint_id", "")).strip_edges()
-		var kind := str(item.get("kind", "")).strip_edges()
-		if kind.is_empty():
-			kind = "other"
-		if not KIND_KEYS.has(kind):
-			kind = "other"
+		var kind := _normalize_kind(item.get("kind", ""))
+		var age := _normalize_age(item.get("age", ""))
 		var district := str(item.get("district", "")).strip_edges()
 		var settlement := str(item.get("settlement", "")).strip_edges()
 		var settlement_id := int(item.get("settlement_id", -1))
@@ -1117,6 +1456,7 @@ func _rebuild_model() -> void:
 			"name": str(item.get("name", "")).strip_edges(),
 			"blueprint_id": blueprint_id,
 			"kind": kind,
+			"age": age,
 			"district": district,
 			"settlement": settlement,
 			"settlement_id": settlement_id,
@@ -1145,7 +1485,7 @@ func _rebuild_rows() -> void:
 		return
 	for raw in _items:
 		var info: Dictionary = raw
-		if not _matches_search(info):
+		if not _matches_filters(info):
 			continue
 		_matched += 1
 		if _row_order.size() >= MAX_RESULTS:
@@ -1165,6 +1505,29 @@ func _rebuild_rows() -> void:
 		_row_order.append(id)
 		_row_widgets[id] = {"button": button}
 	_hidden = maxi(0, _matched - _row_order.size())
+
+
+func _normalize_kind(raw) -> String:
+	var kind := str(raw).strip_edges().to_lower()
+	if kind == "residential" or kind == "industry" or kind == "civic":
+		return kind
+	return "other"
+
+
+func _normalize_age(raw) -> String:
+	var age := str(raw).strip_edges().to_lower()
+	for known in AGE_FILTER_ORDER:
+		if known != "other" and age == known:
+			return known
+	return "other"
+
+
+func _matches_filters(info: Dictionary) -> bool:
+	if _kind_filter != FILTER_ALL and str(info.get("kind", "other")) != _kind_filter:
+		return false
+	if _age_filter != FILTER_ALL and str(info.get("age", "other")) != _age_filter:
+		return false
+	return _matches_search(info)
 
 
 func _matches_search(info: Dictionary) -> bool:
@@ -1228,6 +1591,15 @@ func _kind_text(kind: String) -> String:
 			str(KIND_FALLBACKS.get(kind, kind.capitalize()))
 		)
 	return _t("base.ui.locate.kind.other", "Other")
+
+
+func _age_text(age: String) -> String:
+	if AGE_KEYS.has(age):
+		return _t(
+			str(AGE_KEYS[age]),
+			str(AGE_FALLBACKS.get(age, age.capitalize()))
+		)
+	return _t("base.ui.locate.age.other", "Unknown")
 
 
 func _sync_search_field() -> void:
@@ -1304,6 +1676,68 @@ func _apply_labels() -> void:
 
 	if _filter_bar != null:
 		_filter_bar.visible = has_items
+	if _kind_label != null:
+		var kind_label_text := _t("base.ui.locate.filter.kind_label", "Kind")
+		var kind_group_desc := _t(
+			"base.ui.locate.filter.kind_a11y_group",
+			"Filter buildings by kind"
+		)
+		_kind_label.text = kind_label_text
+		_kind_label.accessibility_name = _bounded(kind_label_text)
+		_kind_label.accessibility_description = _bounded(kind_group_desc)
+	if _age_label != null:
+		var age_label_text := _t("base.ui.locate.filter.age_label", "Age")
+		var age_group_desc := _t(
+			"base.ui.locate.filter.age_a11y_group",
+			"Filter buildings by age"
+		)
+		_age_label.text = age_label_text
+		_age_label.accessibility_name = _bounded(age_label_text)
+		_age_label.accessibility_description = _bounded(age_group_desc)
+	var chip_desc := _t(
+		"base.ui.locate.filter.chip_desc",
+		"Press Enter or A to filter by this option."
+	)
+	for code in [FILTER_ALL] + KIND_FILTER_ORDER:
+		var chip := kind_chip_node(code)
+		if chip == null:
+			continue
+		var text := _t("base.ui.locate.filter.all", "All") if code == FILTER_ALL \
+			else _kind_text(code)
+		var a11y_text := _t(
+			"base.ui.locate.filter.all_kinds",
+			"All kinds"
+		) if code == FILTER_ALL else _t(
+			"base.ui.locate.filter.kind_chip",
+			"Kind: {kind}",
+			{"kind": text}
+		)
+		chip.text = text
+		chip.set_pressed_no_signal(code == _kind_filter)
+		chip.disabled = not has_items
+		chip.accessibility_name = _bounded(a11y_text)
+		chip.accessibility_description = _bounded(chip_desc)
+		_style_filter_chip(chip, code == _kind_filter)
+	for code in [FILTER_ALL] + AGE_FILTER_ORDER:
+		var chip := age_chip_node(code)
+		if chip == null:
+			continue
+		var text := _t("base.ui.locate.filter.all", "All") if code == FILTER_ALL \
+			else _age_text(code)
+		var a11y_text := _t(
+			"base.ui.locate.filter.all_ages",
+			"All ages"
+		) if code == FILTER_ALL else _t(
+			"base.ui.locate.filter.age_chip",
+			"Age: {age}",
+			{"age": text}
+		)
+		chip.text = text
+		chip.set_pressed_no_signal(code == _age_filter)
+		chip.disabled = not has_items
+		chip.accessibility_name = _bounded(a11y_text)
+		chip.accessibility_description = _bounded(chip_desc)
+		_style_filter_chip(chip, code == _age_filter)
 	if _search_label != null:
 		var search_name := _t("base.ui.locate.search.a11y_name", "Search buildings")
 		var search_desc := _t(
@@ -1325,14 +1759,14 @@ func _apply_labels() -> void:
 			_search_edit.accessibility_name = _bounded(search_name)
 			_search_edit.accessibility_description = _bounded(search_desc)
 	if _clear_button != null:
-		var clear_text := _t("base.ui.locate.clear", "Clear")
+		var clear_text := _t("base.ui.locate.clear", "Clear filters")
 		_clear_button.text = clear_text
 		_clear_button.accessibility_name = _bounded(clear_text)
 		_clear_button.accessibility_description = _bounded(_t(
 			"base.ui.locate.clear_desc",
-			"Clear the search query and show all buildings."
+			"Clear the search and filters and show all buildings."
 		))
-		_clear_button.disabled = not has_items or _search_text.strip_edges().is_empty()
+		_clear_button.disabled = not has_items or not filters_active()
 	if _filter_status != null:
 		_filter_status.visible = has_items
 		if has_items:
@@ -1389,6 +1823,11 @@ func _apply_labels() -> void:
 			_empty_label.text = _t(
 				"base.ui.locate.empty_city",
 				"No buildings placed yet."
+			)
+		elif chip_filters_active():
+			_empty_label.text = _t(
+				"base.ui.locate.no_matches_filters",
+				"No matches. Clear the filters to show all buildings."
 			)
 		else:
 			_empty_label.text = _t(

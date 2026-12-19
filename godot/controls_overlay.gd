@@ -11,13 +11,29 @@ extends Control
 ##
 ## The pause overlay already owns the paused tree; this panel never touches
 ## the pause state. It is a modal focus surface inside that overlay: it grabs
-## focus on open, consumes every key/button while visible, and emits `closed`
-## so the pause menu can restore focus to its Controls row. The scroll list
-## takes Up/Down, Page Up/Page Down, Home/End, the wheel, the D-pad, and the
-## left stick; it clamps at both ends. Esc/B closes.
+## focus on open, consumes navigation keys/buttons while visible, and emits
+## `closed` so the pause menu can restore focus to its Controls row.
 ##
-## Screen-reader semantics: the title, hint, panel, each group heading, and
-## every row carry a localized name and a bounded (≤160 char) description.
+## Filter: a focusable LineEdit and Clear button above the list filter rows
+## live (case-insensitive, whitespace-trimmed) over the raw action id, the
+## localized label, the displayed keyboard key, the displayed gamepad button
+## (only while the pad column is present), and the localized/id group. The
+## six groups and their actions keep their deterministic order; empty groups
+## hide, a visible result count shows `Showing X of Y actions`, and a
+## localized no-match state replaces the rows. Open resets the filter; Clear
+## restores the full list. Filtering is read-only and never touches bindings,
+## `InputMap`, saves, or the pause state.
+##
+## The scroll list takes Up/Down, Page Up/Page Down, Home/End, the wheel, the
+## D-pad, and the left stick; it clamps at both ends. Esc/B closes. Tab (or
+## D-pad Left/Right) cycles the modal focus ring between the filter field,
+## Clear when enabled, and the overlay root.
+##
+## Screen-reader semantics: the title, hint, panel, filter field/button,
+## result count, empty state, each group heading, and every row carry a
+## localized name and a bounded (≤160 char) description; filter changes
+## announce the result count or no-match state through a zero-alpha polite
+## live region at the root.
 
 signal closed
 
@@ -27,6 +43,8 @@ const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
 const A11Y_DESCRIPTION_MAX := 160
+const A11Y_LIVE_POLITE := 1
+const FILTER_MAX_LENGTH := 64
 ## One wheel notch or one line key scrolls this many pixels.
 const SCROLL_STEP := 48
 ## One Page Up / Page Down press scrolls this many pixels.
@@ -117,9 +135,20 @@ var _open := false
 ## pad column is testable on a headless machine.
 var _pad_override := -1
 var _pad_connected := false
+var _filter_text := ""
+var _filter_updating := false
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
 
 var _panel: PanelContainer
 var _title: Label
+var _filter_bar: HBoxContainer
+var _filter_label: Label
+var _filter_edit: LineEdit
+var _clear_button: Button
+var _filter_status: Label
+var _empty_label: Label
 var _hint: Label
 var _scroll: ScrollContainer
 var _content: VBoxContainer
@@ -127,6 +156,7 @@ var _header: HBoxContainer
 var _header_action: Label
 var _header_keys: Label
 var _header_pad: Label
+var _a11y: Label
 var _group_nodes: Array = []
 var _row_nodes: Array = []
 var _tween: Tween = null
@@ -178,6 +208,8 @@ func _build_ui() -> void:
 	_title.add_theme_color_override("font_color", ContrastAudit.TITLE_COLOR)
 	column.add_child(_title)
 
+	_build_filter_bar(column)
+
 	_scroll = ScrollContainer.new()
 	_scroll.name = "Scroll"
 	_scroll.custom_minimum_size = Vector2(640.0, 360.0)
@@ -203,6 +235,17 @@ func _build_ui() -> void:
 	_header.add_child(_header_keys)
 	_header.add_child(_header_pad)
 
+	_empty_label = Label.new()
+	_empty_label.name = "Empty"
+	_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_label.custom_minimum_size = Vector2(0.0, 120.0)
+	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty_label.add_theme_font_size_override("font_size", 16)
+	_empty_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	_empty_label.visible = false
+	_content.add_child(_empty_label)
+
 	for group in GROUPS:
 		_build_group(group)
 
@@ -213,6 +256,99 @@ func _build_ui() -> void:
 	_hint.add_theme_font_size_override("font_size", 13)
 	_hint.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
 	column.add_child(_hint)
+
+	# Zero-alpha polite live region at the always-visible root so filter count
+	# and no-match announcements reach a screen reader after content hides.
+	_a11y = Label.new()
+	_a11y.name = "ControlsOverlayA11y"
+	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_a11y.focus_mode = Control.FOCUS_NONE
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_a11y)
+
+
+func _build_filter_bar(column: VBoxContainer) -> void:
+	_filter_bar = HBoxContainer.new()
+	_filter_bar.name = "FilterBar"
+	_filter_bar.add_theme_constant_override("separation", 8)
+	column.add_child(_filter_bar)
+
+	_filter_label = Label.new()
+	_filter_label.name = "FilterLabel"
+	_filter_label.add_theme_font_size_override("font_size", 14)
+	_filter_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	_filter_bar.add_child(_filter_label)
+
+	_filter_edit = LineEdit.new()
+	_filter_edit.name = "Filter"
+	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_filter_edit.custom_minimum_size = Vector2(0.0, 32.0)
+	_filter_edit.focus_mode = Control.FOCUS_ALL
+	_filter_edit.max_length = FILTER_MAX_LENGTH
+	_filter_edit.add_theme_font_size_override("font_size", 14)
+	_filter_edit.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+	_filter_edit.add_theme_color_override("font_placeholder_color", ContrastAudit.MUTED_COLOR)
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = ContrastAudit.PANEL_BG
+	edit_normal.border_color = ContrastAudit.PANEL_BORDER
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	_filter_edit.add_theme_stylebox_override("normal", edit_normal)
+	_filter_edit.add_theme_stylebox_override("focus", _focus_style())
+	_filter_edit.text_changed.connect(_on_filter_changed)
+	_filter_bar.add_child(_filter_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "ClearFilter"
+	_clear_button.custom_minimum_size = Vector2(120.0, 32.0)
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.add_theme_font_size_override("font_size", 13)
+	_clear_button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_hover_color", ContrastAudit.TITLE_COLOR)
+	_clear_button.add_theme_color_override("font_pressed_color", ContrastAudit.ACCENT_COLOR)
+	_clear_button.add_theme_color_override("font_focus_color", ContrastAudit.TITLE_COLOR)
+	var button_normal := StyleBoxFlat.new()
+	button_normal.bg_color = ContrastAudit.BUTTON_NORMAL_BG
+	button_normal.border_color = ContrastAudit.BUTTON_BORDER
+	button_normal.set_border_width_all(1)
+	button_normal.set_corner_radius_all(4)
+	button_normal.set_content_margin_all(5)
+	_clear_button.add_theme_stylebox_override("normal", button_normal)
+	var button_hover := button_normal.duplicate() as StyleBoxFlat
+	button_hover.bg_color = ContrastAudit.BUTTON_HOVER_BG
+	button_hover.border_color = ContrastAudit.ACCENT_COLOR
+	_clear_button.add_theme_stylebox_override("hover", button_hover)
+	_clear_button.add_theme_stylebox_override("pressed", button_hover)
+	var button_disabled := button_normal.duplicate() as StyleBoxFlat
+	button_disabled.bg_color = ContrastAudit.PAUSE_PANEL_BG
+	button_disabled.border_color = ContrastAudit.PANEL_BORDER
+	_clear_button.add_theme_stylebox_override("disabled", button_disabled)
+	_clear_button.add_theme_stylebox_override("focus", _focus_style())
+	_clear_button.disabled = true
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_filter_bar.add_child(_clear_button)
+
+	_filter_status = Label.new()
+	_filter_status.name = "FilterStatus"
+	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.add_theme_font_size_override("font_size", 13)
+	_filter_status.add_theme_color_override("font_color", ContrastAudit.ACCENT_COLOR)
+	_filter_status.visible = false
+	column.add_child(_filter_status)
+
+
+func _focus_style() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = ContrastAudit.BUTTON_HOVER_BG
+	ring.border_color = ContrastAudit.ACCENT_COLOR
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(4)
+	ring.set_content_margin_all(4)
+	return ring
 
 
 func _column_label(fallback: String, width: float) -> Label:
@@ -244,13 +380,15 @@ func _build_group(group: Dictionary) -> void:
 	_group_nodes.append({
 		"id": str(group.get("id", "")),
 		"title_key": str(group.get("title_key", "")),
+		"box": box,
 		"heading": heading,
 		"rows": rows,
 	})
 
 
-## Rebuild every row from the live binding model. Called on open and by the
-## smoke after a simulated rebind, so the displayed key is never stale.
+## Rebuild the displayed rows from the live binding model and the trimmed
+## case-insensitive filter query. Called on open, on every filter edit, and by
+## the smoke after a simulated rebind, so the displayed key is never stale.
 func refresh() -> void:
 	if _scroll == null:
 		return
@@ -258,13 +396,20 @@ func refresh() -> void:
 	_header_pad.visible = _pad_connected
 	_header_keys.custom_minimum_size = Vector2(150.0 if _pad_connected else 240.0, 0.0)
 	_row_nodes.clear()
+	var query := _normalized_query()
 	for entry in _group_nodes:
 		var rows: VBoxContainer = entry["rows"]
+		var group_id := str(entry["id"])
 		for child in rows.get_children():
 			rows.remove_child(child)
 			child.queue_free()
-		for action in _actions_for_group(str(entry["id"])):
-			_add_row(rows, action)
+		var matched := 0
+		for action in _actions_for_group(group_id):
+			if query.is_empty() or _action_matches(str(action), group_id, query):
+				_add_row(rows, action)
+				matched += 1
+		var box: VBoxContainer = entry["box"]
+		box.visible = matched > 0
 	_apply_labels()
 
 
@@ -273,6 +418,42 @@ func _actions_for_group(id: String) -> Array:
 		if str(group.get("id", "")) == id:
 			return (group.get("actions", []) as Array).duplicate()
 	return []
+
+
+func _normalized_query() -> String:
+	return _filter_text.strip_edges().to_lower()
+
+
+func _group_label(group_id: String) -> String:
+	for group in GROUPS:
+		if str(group.get("id", "")) == group_id:
+			return _t(str(group.get("title_key", "")), group_id)
+	return group_id
+
+
+## A row matches when the trimmed lower-case query is a substring of any of
+## its live displayed or identifying fields: raw action id, localized label,
+## keyboard key text, pad button text, group id, or localized group title.
+func _action_matches(action: String, group_id: String, query: String) -> bool:
+	var fields := [
+		action,
+		_action_label(action),
+		_key_text(action),
+		_pad_text(action),
+		group_id,
+		_group_label(group_id),
+	]
+	for raw in fields:
+		if str(raw).to_lower().contains(query):
+			return true
+	return false
+
+
+func _total_action_count() -> int:
+	var total := 0
+	for group in GROUPS:
+		total += (group.get("actions", []) as Array).size()
+	return total
 
 
 func _add_row(parent: VBoxContainer, action: String) -> void:
@@ -333,6 +514,63 @@ func _apply_labels() -> void:
 	_panel.accessibility_name = title
 	_panel.accessibility_description = _bounded(panel_desc)
 
+	var filter_name := _t("base.ui.pause.controls.filter.a11y_name", "Filter controls")
+	var filter_desc := _t(
+		"base.ui.pause.controls.filter.a11y_desc",
+		"Type to filter actions by id, label, key, gamepad button, or group."
+	)
+	if _filter_label != null:
+		_filter_label.text = _t("base.ui.pause.controls.filter.label", "Filter")
+		_filter_label.accessibility_name = _bounded(filter_name)
+		_filter_label.accessibility_description = _bounded(filter_desc)
+	if _filter_edit != null:
+		_filter_edit.placeholder_text = _t(
+			"base.ui.pause.controls.filter.placeholder",
+			"Action, key, pad, or group"
+		)
+		_sync_filter_field()
+		_filter_edit.accessibility_name = _bounded(filter_name)
+		_filter_edit.accessibility_description = _bounded(filter_desc)
+	if _clear_button != null:
+		var clear_text := _t("base.ui.pause.controls.filter.clear", "Clear filter")
+		_clear_button.text = clear_text
+		_clear_button.accessibility_name = _bounded(clear_text)
+		_clear_button.accessibility_description = _bounded(_t(
+			"base.ui.pause.controls.filter.clear_desc",
+			"Clear the filter and show every control."
+		))
+		_clear_button.disabled = _filter_text.is_empty()
+
+	var query_active := not _normalized_query().is_empty()
+	var total := _total_action_count()
+	var shown := _row_nodes.size()
+	if _filter_status != null:
+		_filter_status.visible = query_active
+		if query_active:
+			_filter_status.text = _t(
+				"base.ui.pause.controls.filter.showing",
+				"Showing {shown} of {total} actions",
+				{"shown": _fmt_int(shown), "total": _fmt_int(total)}
+			)
+		else:
+			_filter_status.text = ""
+		_filter_status.accessibility_name = _bounded(_filter_status.text)
+		_filter_status.accessibility_description = _bounded(_filter_status.text)
+	if _empty_label != null:
+		var empty := query_active and shown == 0
+		_empty_label.visible = empty
+		if empty:
+			_empty_label.text = _t(
+				"base.ui.pause.controls.filter.empty",
+				"No actions match. Clear the filter to show all controls."
+			)
+		else:
+			_empty_label.text = ""
+		_empty_label.accessibility_name = _bounded(_empty_label.text)
+		_empty_label.accessibility_description = _bounded(_empty_label.text)
+	if _header != null:
+		_header.visible = shown > 0
+
 	_header_action.text = _t("base.ui.pause.controls.column.action", "Action")
 	_header_keys.text = _t("base.ui.pause.controls.column.keyboard", "Keyboard")
 	_header_pad.text = _t("base.ui.pause.controls.column.pad", "Gamepad")
@@ -379,16 +617,116 @@ func _apply_labels() -> void:
 
 	var hint := _t(
 		"base.ui.pause.controls.hint",
-		"Up/Down or Page Up/Down: scroll · Esc/B: close"
+		"Tab: filter · Up/Down or Page Up/Down: scroll · Esc/B: close"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _t("base.ui.pause.controls.a11y.hint", "Controls help")
 	_hint.accessibility_description = _bounded(
 		_t(
 			"base.ui.pause.controls.a11y.hint",
-			"Scroll with the arrow keys, Page Up and Page Down, or the mouse wheel. Escape or B closes it."
+			"Tab focuses the filter. Arrow keys, Page Up/Down, or the wheel scroll. Esc/B closes."
 		)
 	)
+	if _a11y != null:
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+		_a11y.accessibility_description = _bounded(_t(
+			"base.ui.pause.controls.filter.a11y_live",
+			"Controls filter announcements"
+		))
+		if _last_announcement.is_empty():
+			_a11y.accessibility_name = _a11y.accessibility_description
+
+
+func _sync_filter_field() -> void:
+	if _filter_edit == null:
+		return
+	if _filter_edit.text == _filter_text:
+		return
+	_filter_updating = true
+	_filter_edit.text = _filter_text
+	_filter_updating = false
+
+
+func _on_filter_changed(text: String) -> void:
+	if _filter_updating or not _open:
+		return
+	_filter_text = text
+	_apply_filter_change(true)
+
+
+func _on_clear_pressed() -> void:
+	if not _open:
+		return
+	clear_filter(true)
+
+
+func _apply_filter_change(announce: bool) -> void:
+	refresh()
+	if not _open:
+		return
+	if _scroll != null:
+		_scroll.scroll_vertical = 0
+	_restore_focus_after_filter()
+	if announce:
+		_announce_filter_result()
+
+
+func _restore_focus_after_filter() -> void:
+	if _clear_button != null and _clear_button.disabled \
+			and _clear_button.has_focus():
+		if _filter_edit != null and is_instance_valid(_filter_edit):
+			_filter_edit.grab_focus()
+		else:
+			grab_focus()
+		return
+	if _filter_edit != null and is_instance_valid(_filter_edit) \
+			and not _filter_edit.has_focus() and not has_focus() \
+			and not (_clear_button != null and _clear_button.has_focus()):
+		_filter_edit.grab_focus()
+
+
+func _announce_filter_result() -> void:
+	var total := _total_action_count()
+	var shown := _row_nodes.size()
+	if _normalized_query().is_empty():
+		_announce(_t(
+			"base.ui.pause.controls.filter.announce_all",
+			"Showing all {total} actions.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	if shown == 0:
+		_announce(_t(
+			"base.ui.pause.controls.filter.announce_empty",
+			"No actions match. Showing 0 of {total} actions.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	_announce(_t(
+		"base.ui.pause.controls.filter.announce",
+		"Showing {shown} of {total} actions.",
+		{"shown": _fmt_int(shown), "total": _fmt_int(total)}
+	), "filter")
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := text.strip_edges()
+	if message.is_empty():
+		return
+	if _a11y != null:
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+		_a11y.text = message
+		_a11y.accessibility_name = _bounded(message)
+		_a11y.accessibility_description = _bounded(message)
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
 
 
 func _action_label(action: String) -> String:
@@ -537,6 +875,114 @@ func pad_enabled() -> bool:
 	return _pad_connected
 
 
+# --- filter -----------------------------------------------------------------
+
+## Programmatic filter setter (smoke and tests). Uses the same rebuild and
+## announcement path as typing into the field.
+func set_filter_text(text: String, announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = text
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+
+
+## Reset the filter field and restore the full list.
+func clear_filter(announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = ""
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+
+
+func is_filter_active() -> bool:
+	return not _normalized_query().is_empty()
+
+
+func filter_text() -> String:
+	return _filter_text
+
+
+func filter_node() -> LineEdit:
+	return _filter_edit
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func total_action_count() -> int:
+	return _total_action_count()
+
+
+func visible_group_ids() -> Array:
+	var ids: Array = []
+	for entry in _group_nodes:
+		if (entry["box"] as VBoxContainer).visible:
+			ids.append(str(entry["id"]))
+	return ids
+
+
+func group_visible(id: String) -> bool:
+	for entry in _group_nodes:
+		if str(entry["id"]) == id:
+			return (entry["box"] as VBoxContainer).visible
+	return false
+
+
+func filter_status_text() -> String:
+	return _filter_status.text if _filter_status != null else ""
+
+
+func filter_status_visible() -> bool:
+	return _filter_status != null and _filter_status.visible
+
+
+func empty_text() -> String:
+	return _empty_label.text if _empty_label != null else ""
+
+
+func empty_visible() -> bool:
+	return _empty_label != null and _empty_label.visible
+
+
+func filter_placeholder() -> String:
+	return _filter_edit.placeholder_text if _filter_edit != null else ""
+
+
+func filter_has_focus() -> bool:
+	return _filter_edit != null and is_instance_valid(_filter_edit) \
+		and _filter_edit.has_focus()
+
+
+func clear_has_focus() -> bool:
+	return _clear_button != null and is_instance_valid(_clear_button) \
+		and _clear_button.has_focus()
+
+
+func root_has_focus() -> bool:
+	return has_focus()
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func focused_target() -> String:
+	return _current_focus_target()
+
+
 # --- open/close ------------------------------------------------------------
 
 func is_open() -> bool:
@@ -544,7 +990,9 @@ func is_open() -> bool:
 
 
 ## Show the reference. Called only from an already-open pause overlay; the
-## tree pause state belongs to that overlay and is never touched here.
+## tree pause state belongs to that overlay and is never touched here. Each
+## open resets the filter to empty and focuses the filter field so typing
+## filters immediately while scroll keys still work.
 func open(p_i18n = null) -> bool:
 	if _open:
 		return false
@@ -553,9 +1001,16 @@ func open(p_i18n = null) -> bool:
 	_open = true
 	visible = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	_filter_text = ""
+	if _filter_edit != null:
+		_filter_updating = true
+		_filter_edit.text = ""
+		_filter_updating = false
+	_last_announcement = ""
+	_last_announcement_kind = ""
 	refresh()
 	_scroll.scroll_vertical = 0
-	grab_focus()
+	focus_filter_field()
 	_cancel_motion()
 	_tween = UiMotion.fade_in(self, OPEN_SECONDS)
 	_panel_tween = UiMotion.slide_in(_panel, Vector2(0.0, 10.0), OPEN_SECONDS)
@@ -563,6 +1018,7 @@ func open(p_i18n = null) -> bool:
 
 
 ## Hide the reference and tell the pause menu to restore its Controls row.
+## Releases focus from whichever modal control owns it (root, filter, clear).
 func close() -> bool:
 	if not _open:
 		return false
@@ -570,7 +1026,11 @@ func close() -> bool:
 	_cancel_motion()
 	visible = false
 	modulate.a = 1.0
-	release_focus()
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner != null and (owner == self or is_ancestor_of(owner)):
+		owner.release_focus()
+	else:
+		release_focus()
 	closed.emit()
 	return true
 
@@ -581,6 +1041,11 @@ func configure(p_i18n) -> void:
 	_i18n = p_i18n
 	if _open:
 		refresh()
+
+
+func focus_filter_field() -> void:
+	if _filter_edit != null and is_instance_valid(_filter_edit):
+		_filter_edit.grab_focus()
 
 
 func _cancel_motion() -> void:
@@ -594,26 +1059,112 @@ func _cancel_motion() -> void:
 
 # --- input -----------------------------------------------------------------
 
-## Keyboard path for the pause overlay's dispatcher. Every key is consumed
-## while the panel is open, so no menu or gameplay shortcut leaks through.
+## Keyboard path for the pause overlay's dispatcher. Navigation keys and
+## modal close are consumed; while the filter field owns focus, text-entry
+## keys are returned unhandled so the LineEdit receives them and text_changed
+## filters live. B closes when the field is not editing (and Esc always does).
 func handle_key(code: int, shift: bool = false) -> bool:
 	if not _open:
 		return false
 	match code:
-		KEY_UP:
-			_scroll_by(-SCROLL_STEP)
-		KEY_DOWN:
-			_scroll_by(SCROLL_STEP)
-		KEY_PAGEUP:
-			_scroll_by(-SCROLL_PAGE)
-		KEY_PAGEDOWN:
-			_scroll_by(SCROLL_PAGE)
-		KEY_HOME:
-			_scroll.scroll_vertical = 0
-		KEY_END:
-			_scroll.scroll_vertical = scroll_limit()
 		KEY_ESCAPE:
 			close()
+			return true
+		KEY_TAB:
+			_cycle_focus(-1 if shift else 1)
+			return true
+		KEY_UP:
+			_scroll_by(-SCROLL_STEP)
+			return true
+		KEY_DOWN:
+			_scroll_by(SCROLL_STEP)
+			return true
+		KEY_PAGEUP:
+			_scroll_by(-SCROLL_PAGE)
+			return true
+		KEY_PAGEDOWN:
+			_scroll_by(SCROLL_PAGE)
+			return true
+		KEY_HOME:
+			_scroll.scroll_vertical = 0
+			return true
+		KEY_END:
+			_scroll.scroll_vertical = scroll_limit()
+			return true
+	if filter_has_focus():
+		return false
+	if clear_has_focus():
+		match code:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				if _clear_button != null and not _clear_button.disabled:
+					clear_filter(true)
+				return true
+			KEY_B:
+				close()
+				return true
+		return true
+	if code == KEY_B:
+		close()
+		return true
+	return true
+
+
+func _focus_order() -> Array:
+	var order: Array = []
+	if _filter_edit != null:
+		order.append("filter")
+	if _clear_button != null and not _clear_button.disabled:
+		order.append("clear")
+	order.append("root")
+	return order
+
+
+func _current_focus_target() -> String:
+	if filter_has_focus():
+		return "filter"
+	if clear_has_focus():
+		return "clear"
+	if has_focus():
+		return "root"
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner != null and (owner == self or is_ancestor_of(owner)):
+		return "root"
+	return ""
+
+
+func _cycle_focus(step: int) -> void:
+	var order := _focus_order()
+	if order.is_empty():
+		return
+	var current := order.find(_current_focus_target())
+	if current < 0:
+		current = 0 if step > 0 else order.size() - 1
+	var next := wrapi(current + step, 0, order.size())
+	_focus_target(str(order[next]))
+
+
+func _focus_target(target: String) -> void:
+	match target:
+		"filter":
+			if _filter_edit != null and is_instance_valid(_filter_edit):
+				_filter_edit.grab_focus()
+		"clear":
+			if _clear_button != null and is_instance_valid(_clear_button) \
+					and not _clear_button.disabled:
+				_clear_button.grab_focus()
+			else:
+				focus_filter_field()
+		_:
+			grab_focus()
+
+
+func _activate_focus() -> bool:
+	if clear_has_focus():
+		if _clear_button != null and not _clear_button.disabled:
+			clear_filter(true)
+		return true
+	if has_focus():
+		focus_filter_field()
 	return true
 
 
@@ -625,6 +1176,12 @@ func handle_joy_button(button: int) -> bool:
 			_scroll_by(-SCROLL_STEP)
 		JOY_BUTTON_DPAD_DOWN:
 			_scroll_by(SCROLL_STEP)
+		JOY_BUTTON_DPAD_LEFT:
+			_cycle_focus(-1)
+		JOY_BUTTON_DPAD_RIGHT:
+			_cycle_focus(1)
+		JOY_BUTTON_A:
+			_activate_focus()
 		JOY_BUTTON_B:
 			close()
 	return true
@@ -643,6 +1200,12 @@ func handle_action(action: String) -> bool:
 			_scroll_by(-SCROLL_PAGE)
 		"ui_page_down":
 			_scroll_by(SCROLL_PAGE)
+		"ui_left":
+			_cycle_focus(-1)
+		"ui_right":
+			_cycle_focus(1)
+		"ui_accept":
+			_activate_focus()
 		"ui_cancel":
 			close()
 	return true
@@ -761,6 +1324,18 @@ func accessibility_snapshot() -> Dictionary:
 		"panel": accessibility_description,
 		"hint": _hint.text if _hint != null else "",
 		"pad": _pad_connected,
+		"filter_label": _bounded(_filter_label.text) if _filter_label != null else "",
+		"filter_text": _bounded(_filter_edit.text) if _filter_edit != null else "",
+		"filter_placeholder": _bounded(_filter_edit.placeholder_text) if _filter_edit != null else "",
+		"filter_name": _bounded(str(_filter_edit.accessibility_name)) if _filter_edit != null else "",
+		"filter_desc": _bounded(str(_filter_edit.accessibility_description)) if _filter_edit != null else "",
+		"filter_status": _bounded(_filter_status.text) if _filter_status != null else "",
+		"empty": _bounded(_empty_label.text) if _empty_label != null else "",
+		"clear": _bounded(_clear_button.accessibility_name) if _clear_button != null else "",
+		"clear_desc": _bounded(str(_clear_button.accessibility_description)) if _clear_button != null else "",
+		"live": _bounded(str(_a11y.accessibility_name)) if _a11y != null else "",
+		"live_desc": _bounded(str(_a11y.accessibility_description)) if _a11y != null else "",
+		"live_kind": _last_announcement_kind,
 		"groups": groups,
 		"rows": rows,
 	}

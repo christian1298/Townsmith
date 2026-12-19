@@ -22,13 +22,16 @@ extends RefCounted
 ## Interaction:
 ##   - Arrows / D-pad move the cell cursor by row and column; Home/End jump to
 ##     the row edges, Page Up/Down move five rows, Tab / Shift+Tab cycle the
-##     cell grid, Copy, and Close.
-##   - Enter/Space/A activates Copy or Close; Ctrl+C copies the whole table as
-##     TSV; Esc/B closes. The modal owns every key/pad event while open, so
-##     world hotkeys never leak through.
+##     cell grid, Copy, Export TSV, and Close.
+##   - Enter/Space/A activates Copy, Export TSV, or Close; Ctrl+C copies the
+##     whole table as TSV; Esc/B closes. Export writes an atomic deterministic
+##     `data_table_<overlay>.tsv` under `user://exports/` (or an injected
+##     directory for tests) with RFC-style quoted TSV fields, a header matching
+##     the visible table, and a trailing newline. The modal owns every key/pad
+##     event while open, so world hotkeys never leak through.
 ##   - Every focused cell carries its localized row label and column header in
 ##     its accessibility name and announces the same sentence through a
-##     zero-alpha 1x1 polite live region. Open, close, and copy announce
+##     zero-alpha 1x1 polite live region. Open, close, copy, and export announce
 ##     politely too.
 ##
 ## The UI is built once on the host scene and reused; `refresh()` rebuilds
@@ -42,6 +45,9 @@ const A11Y_LIVE_POLITE := 1
 ## Above photo mode (88) and the photo gallery (89), below pause (90).
 const LAYER := 89
 const A11Y_DESCRIPTION_MAX := 160
+const EXPORT_DIR := "user://exports"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 const PANEL_MIN_W := 700.0
 const SCROLL_MIN_H := 180.0
 const CELL_MIN_H := 30.0
@@ -70,6 +76,7 @@ var _empty_label: Label
 var _status: Label
 var _hint: Label
 var _copy_button: Button
+var _export_button: Button
 var _close_button: Button
 var _a11y: Label
 
@@ -86,6 +93,11 @@ var _suppress_focus_announce := false
 var _copy_requests := 0
 var _last_copied_text := ""
 var _last_copy_result: Dictionary = {}
+var _export_dir := ""
+var _export_requests := 0
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
 var _announce_count := 0
 var _last_announcement := ""
 var _last_announcement_kind := ""
@@ -149,6 +161,10 @@ func copy_button() -> Button:
 	return _copy_button
 
 
+func export_button() -> Button:
+	return _export_button
+
+
 func close_button() -> Button:
 	return _close_button
 
@@ -206,12 +222,58 @@ func copy_requests() -> int:
 	return _copy_requests
 
 
+func export_requests() -> int:
+	return _export_requests
+
+
 func last_copied_text() -> String:
 	return _last_copied_text
 
 
 func last_copy_result() -> Dictionary:
 	return _last_copy_result.duplicate(true)
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": MAX_EXPORT_ROWS,
+		"bytes": MAX_EXPORT_BYTES,
+	}
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+func export_filename(overlay: String = "") -> String:
+	var id := overlay if OVERLAYS.has(overlay) else _overlay
+	if not OVERLAYS.has(id):
+		id = "city"
+	return "data_table_%s.tsv" % id
+
+
+func export_path(overlay: String = "") -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename(overlay))
+
+
+func export_text() -> String:
+	if _rows.is_empty() or _columns.is_empty():
+		return ""
+	return table_tsv() + "\n"
 
 
 func status_text() -> String:
@@ -242,18 +304,46 @@ func grid_visible() -> bool:
 	return _grid != null and _grid.visible
 
 
-func table_tsv() -> String:
-	if _columns.is_empty():
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so row/column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
 		return ""
 	var lines: PackedStringArray = PackedStringArray()
-	lines.append("\t".join(_columns))
-	for row in _rows:
-		var cells: Array = row
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = []
+		if row is Array:
+			cells = row
 		var parts: PackedStringArray = PackedStringArray()
-		for column in _columns.size():
-			parts.append(str(cells[column]) if column < cells.size() else "")
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
 		lines.append("\t".join(parts))
 	return "\n".join(lines)
+
+
+func table_tsv() -> String:
+	return format_tsv(_columns, _rows)
+
+
+func export_within_bounds(columns: Array, rows: Array) -> bool:
+	if columns.is_empty() or rows.size() > MAX_EXPORT_ROWS:
+		return false
+	var text := format_tsv(columns, rows)
+	return (text + "\n").to_utf8_buffer().size() <= MAX_EXPORT_BYTES
 
 
 func cell_accessibility_name(r: int, c: int) -> String:
@@ -396,15 +486,18 @@ func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 
 
 ## Copy the whole table as TSV. A headless display server records the value
-## and result without pretending the OS clipboard was written.
+## and reports an unavailable clipboard status without pretending the OS
+## clipboard was written.
 func copy_table() -> Dictionary:
 	_copy_requests += 1
 	var result := {
 		"ok": false,
+		"status": "empty",
 		"text": "",
 		"clipboard": false,
 		"written": false,
 		"rows": _rows.size(),
+		"reason": "",
 	}
 	if _rows.is_empty():
 		_last_copy_result = result
@@ -418,18 +511,145 @@ func copy_table() -> Dictionary:
 	if not headless and has_clipboard:
 		DisplayServer.clipboard_set(text)
 		result["written"] = true
-	result["clipboard"] = has_clipboard and not headless
+		result["clipboard"] = true
+		result["status"] = "copied"
+	else:
+		result["clipboard"] = false
+		result["written"] = false
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
 	result["ok"] = true
 	result["text"] = text
 	_last_copied_text = text
 	_last_copy_result = result
-	var msg := _t(
-		"base.ui.data_table.copied",
-		"Copied {rows} rows.",
-		{"rows": _fmt_int(_rows.size())}
-	)
+	var msg: String
+	if str(result.get("status", "")) == "copied":
+		msg = _t(
+			"base.ui.data_table.copied",
+			"Copied {rows} rows.",
+			{"rows": _fmt_int(_rows.size())}
+		)
+	else:
+		msg = _t(
+			"base.ui.data_table.copy_unavailable",
+			"Clipboard unavailable; {rows} rows recorded.",
+			{"rows": _fmt_int(_rows.size())}
+		)
 	_set_status(msg)
 	_announce(msg, "copy")
+	return result
+
+
+## Export the active read-only table as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name; empty/unavailable/oversized tables are refused before any filesystem
+## write. `path` overrides the default `user://exports/data_table_<overlay>.tsv`.
+func export_table(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"overlay": _overlay,
+		"rows": _rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if _root == null or _columns.is_empty():
+		_last_export_result = result
+		var unavailable_msg := _t(
+			"base.ui.data_table.export_unavailable",
+			"Export unavailable."
+		)
+		_set_status(unavailable_msg)
+		_announce(unavailable_msg, "export")
+		return result
+	if _rows.is_empty():
+		result["status"] = "empty"
+		_last_export_result = result
+		var empty_msg := _t(
+			"base.ui.data_table.export_empty",
+			"No rows to export."
+		)
+		_set_status(empty_msg)
+		_announce(empty_msg, "export")
+		return result
+	if not export_within_bounds(_columns, _rows):
+		result["status"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.data_table.export_too_large",
+			"Table too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var failed_status := "failed"
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = failed_status
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.data_table.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.data_table.exported",
+		"Exported {rows} rows to {file}.",
+		{
+			"rows": _fmt_int(_rows.size()),
+			"file": abs_path.get_file(),
+		}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
 	return result
 
 
@@ -531,8 +751,27 @@ func move_focus(dr: int, dc: int) -> bool:
 	return true
 
 
+func _action_buttons() -> Array:
+	var actions: Array = []
+	if _copy_button != null and not _copy_button.disabled:
+		actions.append(_copy_button)
+	if _export_button != null and not _export_button.disabled:
+		actions.append(_export_button)
+	if _close_button != null:
+		actions.append(_close_button)
+	return actions
+
+
+func _first_action_button() -> Button:
+	var actions := _action_buttons()
+	if actions.is_empty():
+		return null
+	return actions[0]
+
+
 func _is_action_focused() -> bool:
 	return (_copy_button != null and _copy_button.has_focus()) \
+		or (_export_button != null and _export_button.has_focus()) \
 		or (_close_button != null and _close_button.has_focus())
 
 
@@ -541,15 +780,15 @@ func _move_direction(dr: int, dc: int) -> void:
 		_focus_control(_close_button, true)
 		return
 	if _is_action_focused():
-		if dc != 0:
-			var target: Button = _close_button
-			if _copy_button != null and _copy_button.has_focus():
-				if not _copy_button.disabled:
-					target = _close_button
+		var actions := _action_buttons()
+		if dc != 0 and not actions.is_empty():
+			var owner := _root.get_viewport().gui_get_focus_owner() if _root != null else null
+			var index := actions.find(owner)
+			if index < 0:
+				index = 0
 			else:
-				if _copy_button != null and not _copy_button.disabled:
-					target = _copy_button
-			_focus_control(target, true)
+				index = posmod(index + (1 if dc > 0 else -1), actions.size())
+			_focus_control(actions[index], true)
 		elif dr < 0:
 			_focus_cell(_rows.size() - 1, 0, true)
 		elif dr > 0:
@@ -558,10 +797,9 @@ func _move_direction(dr: int, dc: int) -> void:
 	var nr := clampi(_row + dr, 0, maxi(_rows.size() - 1, 0))
 	var nc := clampi(_col + dc, 0, maxi(_columns.size() - 1, 0))
 	if dr > 0 and _row >= _rows.size() - 1:
-		if _copy_button != null and not _copy_button.disabled:
-			_focus_control(_copy_button, true)
-		elif _close_button != null:
-			_focus_control(_close_button, true)
+		var first_action := _first_action_button()
+		if first_action != null:
+			_focus_control(first_action, true)
 		return
 	if dr < 0 and nr == _row:
 		nr = 0
@@ -575,6 +813,9 @@ func _move_direction(dr: int, dc: int) -> void:
 func _activate_focused() -> void:
 	if _copy_button != null and _copy_button.has_focus():
 		copy_table()
+		return
+	if _export_button != null and _export_button.has_focus():
+		export_table()
 		return
 	if _close_button != null and _close_button.has_focus():
 		close()
@@ -591,6 +832,8 @@ func _cycle_focus(step: int) -> void:
 				ring.append(button)
 	if _copy_button != null and not _copy_button.disabled:
 		ring.append(_copy_button)
+	if _export_button != null and not _export_button.disabled:
+		ring.append(_export_button)
 	if _close_button != null:
 		ring.append(_close_button)
 	if ring.is_empty():
@@ -602,7 +845,7 @@ func _cycle_focus(step: int) -> void:
 	else:
 		index = posmod(index + step, ring.size())
 	var target: Button = ring[index]
-	if target == _copy_button or target == _close_button:
+	if target == _copy_button or target == _export_button or target == _close_button:
 		_focus_control(target, true)
 	else:
 		var found := _cell_position(target)
@@ -1278,6 +1521,13 @@ func _build_ui() -> void:
 	_copy_button.pressed.connect(copy_table)
 	actions.add_child(_copy_button)
 
+	_export_button = Button.new()
+	_export_button.name = "Export"
+	_export_button.custom_minimum_size = Vector2(130.0, 36.0)
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.pressed.connect(_on_export_pressed)
+	actions.add_child(_export_button)
+
 	_close_button = Button.new()
 	_close_button.name = "Close"
 	_close_button.custom_minimum_size = Vector2(130.0, 36.0)
@@ -1310,6 +1560,7 @@ func _rebuild_grid() -> void:
 	_grid.visible = not _rows.is_empty()
 	_empty_label.visible = _rows.is_empty()
 	_copy_button.disabled = _rows.is_empty()
+	_export_button.disabled = _rows.is_empty()
 	if _rows.is_empty():
 		return
 	var col_width := CELL_MIN_W_WIDE if _columns.size() >= 4 else CELL_MIN_W_NARROW
@@ -1387,6 +1638,10 @@ func _wire_focus_neighbors() -> void:
 		return
 	var rows := _cells.size()
 	var cols := (_cells[0] as Array).size()
+	var actions := _action_buttons()
+	var first_action: Button = null
+	if not actions.is_empty():
+		first_action = actions[0]
 	for r in rows:
 		for c in cols:
 			var button: Button = _cells[r][c]
@@ -1398,13 +1653,19 @@ func _wire_focus_neighbors() -> void:
 				button.focus_neighbor_top = (_cells[r - 1][c] as Button).get_path()
 			if r + 1 < rows:
 				button.focus_neighbor_bottom = (_cells[r + 1][c] as Button).get_path()
-			elif _copy_button != null and not _copy_button.disabled:
-				button.focus_neighbor_bottom = _copy_button.get_path()
-	if _copy_button != null and _close_button != null:
-		_copy_button.focus_neighbor_right = _close_button.get_path()
-		_close_button.focus_neighbor_left = _copy_button.get_path()
-		_copy_button.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
-		_close_button.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+			elif first_action != null:
+				button.focus_neighbor_bottom = first_action.get_path()
+	for i in actions.size():
+		var action: Button = actions[i]
+		if i > 0:
+			action.focus_neighbor_left = (actions[i - 1] as Button).get_path()
+		if i + 1 < actions.size():
+			action.focus_neighbor_right = (actions[i + 1] as Button).get_path()
+		action.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+
+
+func _on_export_pressed() -> void:
+	export_table()
 
 
 func _apply_labels() -> void:
@@ -1420,12 +1681,12 @@ func _apply_labels() -> void:
 	_root.accessibility_name = title
 	_root.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only table of the active overlay. Arrow keys move between cells; Tab reaches Copy and Close; Escape or B closes."
+		"Read-only overlay table. Arrows move; Tab reaches Copy, Export, Close; Esc or B closes."
 	))
 	_panel.accessibility_name = title
 	_panel.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only table of the active overlay. Arrow keys move between cells; Tab reaches Copy and Close; Escape or B closes."
+		"Read-only overlay table. Arrows move; Tab reaches Copy, Export, Close; Esc or B closes."
 	))
 	var overlay_title := _overlay_title(_overlay)
 	if _rows.is_empty():
@@ -1450,7 +1711,7 @@ func _apply_labels() -> void:
 	_empty_label.accessibility_description = _bounded(_empty_label.text)
 	_hint.text = _t(
 		"base.ui.data_table.hint",
-		"Arrows: move · Tab: Copy/Close · Enter: activate · Ctrl+C: copy · Esc/B: close"
+		"Arrows: move · Tab: Copy/Export/Close · Enter: activate · Ctrl+C: copy · Esc/B: close"
 	)
 	_hint.accessibility_name = _bounded(_t("base.ui.data_table.a11y.hint", "Data table controls"))
 	_hint.accessibility_description = _bounded(_hint.text)
@@ -1459,6 +1720,12 @@ func _apply_labels() -> void:
 	_copy_button.accessibility_description = _bounded(_t(
 		"base.ui.data_table.copy_desc",
 		"Copy the table rows to the clipboard."
+	))
+	_export_button.text = _t("base.ui.data_table.export", "Export TSV")
+	_export_button.accessibility_name = _t("base.ui.data_table.export", "Export TSV")
+	_export_button.accessibility_description = _bounded(_t(
+		"base.ui.data_table.export_desc",
+		"Save the table rows as a TSV file."
 	))
 	_close_button.text = _t("base.ui.data_table.close", "Close")
 	_close_button.accessibility_name = _t("base.ui.data_table.close", "Close")
@@ -1563,7 +1830,11 @@ func accessibility_snapshot() -> Dictionary:
 		"headers": headers,
 		"cells": cells,
 		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
+		"export": _export_button.accessibility_name if _export_button != null else "",
+		"export_desc": _export_button.accessibility_description if _export_button != null else "",
 		"close": _close_button.accessibility_name if _close_button != null else "",
+		"close_desc": _close_button.accessibility_description if _close_button != null else "",
 	}
 
 

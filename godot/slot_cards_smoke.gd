@@ -27,6 +27,7 @@ const ROOT_NAME := "slot_cards_smoke"
 const MISSING_FIELD := "—"
 
 var _checks := 0
+var _meta_checks := 0
 var _failures: PackedStringArray = []
 
 
@@ -47,7 +48,15 @@ func _ready() -> void:
 	_check(
 		_write_text(
 			SaveSlots.info_path(root, 1),
-			JSON.stringify({"version": 1, "population": 1234, "age_days": 12}),
+			JSON.stringify({
+				"version": 1,
+				"population": 1234,
+				"age_days": 12,
+				"city_age": "industrial",
+				"city_tier": 3,
+				"completed_buildings": 42,
+				"placement_count": 45,
+			}),
 		),
 		"info1_write",
 	)
@@ -90,6 +99,112 @@ func _ready() -> void:
 	)
 	var bad := SaveSlots.read_info(bad_root, 1)
 	_check(not bad.has("population") and not bad.has("age_days"), "bad_dropped")
+
+	# --- additive metadata reader: valid, wrong-type, range, mismatch -------
+	var meta_root := root.path_join("meta")
+	DirAccess.make_dir_recursive_absolute(meta_root.path_join(SaveSlots.SLOT_DIR))
+	_write_text(
+		SaveSlots.info_path(meta_root, 1),
+		JSON.stringify({
+			"city_age": "modern",
+			"city_tier": 4,
+			"completed_buildings": 7,
+			"placement_count": 9,
+		}),
+	)
+	var good_meta := SaveSlots.read_info(meta_root, 1)
+	_meta_check(str(good_meta.get("city_age", "")) == "modern", "read_age")
+	_meta_check(int(good_meta.get("city_tier", -1)) == 4, "read_tier")
+	_meta_check(int(good_meta.get("completed_buildings", -1)) == 7, "read_buildings")
+	_meta_check(int(good_meta.get("placement_count", -1)) == 9, "read_placements")
+	_write_text(
+		SaveSlots.info_path(meta_root, 2),
+		JSON.stringify({
+			"city_age": 123,
+			"city_tier": "three",
+			"completed_buildings": "many",
+			"placement_count": true,
+		}),
+	)
+	var wrong_meta := SaveSlots.read_info(meta_root, 2)
+	_meta_check(
+		not wrong_meta.has("city_age")
+		and not wrong_meta.has("city_tier")
+		and not wrong_meta.has("completed_buildings")
+		and not wrong_meta.has("placement_count"),
+		"wrong_types_dropped",
+	)
+	_write_text(
+		SaveSlots.info_path(meta_root, 3),
+		JSON.stringify({
+			"city_age": "lava",
+			"city_tier": 1.5,
+			"completed_buildings": -1,
+			"placement_count": 999999999999,
+		}),
+	)
+	var range_meta := SaveSlots.read_info(meta_root, 3)
+	_meta_check(
+		not range_meta.has("city_age")
+		and not range_meta.has("city_tier")
+		and not range_meta.has("completed_buildings")
+		and not range_meta.has("placement_count"),
+		"range_fraction_dropped",
+	)
+	_write_text(
+		SaveSlots.info_path(meta_root, 1),
+		JSON.stringify({"city_age": "wood", "city_tier": 4}),
+	)
+	var mismatch_meta := SaveSlots.read_info(meta_root, 1)
+	_meta_check(
+		not mismatch_meta.has("city_age") and not mismatch_meta.has("city_tier"),
+		"mismatch_dropped",
+	)
+	_write_text(SaveSlots.info_path(meta_root, 2), "{not json")
+	_meta_check(SaveSlots.read_info(meta_root, 2).is_empty(), "malformed_empty")
+	# Atomic merge preserves thumbnail/camera pose and unknown future keys.
+	var pose := {
+		"mode": "mayor",
+		"position": [1.0, 2.0, 3.0],
+		"rotation": [0.0, 0.5, 0.0],
+		"fov": 60.0,
+	}
+	_write_text(
+		SaveSlots.info_path(meta_root, 1),
+		JSON.stringify({
+			"thumbnail_pose": pose,
+			"future_key": {"kept": true},
+			"population": 10,
+		}),
+	)
+	_meta_check(
+		SaveSlots.merge_info(meta_root, 1, {
+			"city_age": "masonry",
+			"city_tier": 2,
+			"completed_buildings": 5,
+			"placement_count": 6,
+		}),
+		"merge_ok",
+	)
+	var merged_raw := SaveSlots.read_info_raw(meta_root, 1)
+	var merged_info := SaveSlots.read_info(meta_root, 1)
+	_meta_check(
+		str(merged_info.get("city_age", "")) == "masonry"
+		and int(merged_info.get("city_tier", -1)) == 2
+		and int(merged_info.get("completed_buildings", -1)) == 5
+		and int(merged_info.get("population", -1)) == 10,
+		"merge_added_fields",
+	)
+	_meta_check(
+		merged_raw.get("future_key", {}) == {"kept": true}
+		and typeof(merged_raw.get("thumbnail_pose", null)) == TYPE_DICTIONARY
+		and merged_raw["thumbnail_pose"].get("position", []) == pose["position"],
+		"merge_preserves_unknown_pose",
+	)
+	_meta_check(
+		not FileAccess.file_exists(SaveSlots.info_path(meta_root, 1) + ".tmp"),
+		"merge_atomic_clean",
+	)
 
 	var menu = MainMenuScene.instantiate()
 	menu._slot_root = root
@@ -137,6 +252,26 @@ func _ready() -> void:
 	_check(card1.accessibility_name.contains("population 1,234"), "a11y_population")
 	_check(card1.accessibility_name.contains("saved " + date1), "a11y_date")
 
+	# --- additive city age/tier/building metadata on the full card -----------
+	var en_age = menu._i18n.t("base.ui.build_catalog.age.industrial")
+	var city_meta_args := {
+		"age": en_age,
+		"tier": menu._i18n.format_int(3),
+		"buildings": menu._i18n.format_int(42),
+	}
+	var city_meta_expected: String = menu._i18n.t(
+		"base.ui.menu.slots.city_meta", city_meta_args)
+	_meta_check(card1.text.contains(city_meta_expected), "card_age_tier_buildings")
+	_meta_check(card1.text.contains("Industrial") and card1.text.contains("42"), "card_values")
+	var details_expected: String = menu._i18n.t(
+		"base.ui.menu.slots.a11y.details", city_meta_args)
+	_meta_check(
+		card1.accessibility_description.contains(details_expected)
+		and card1.accessibility_description.contains("Age Industrial")
+		and card1.accessibility_description.contains("buildings 42"),
+		"a11y_details_full",
+	)
+
 	# --- thumbnail present/absent ------------------------------------------
 	_check(row1.get_node_or_null("SlotThumb1") != null, "thumb_present")
 	_check(row2.get_node_or_null("SlotThumb2") == null, "thumb_absent")
@@ -161,6 +296,26 @@ func _ready() -> void:
 	_check(card2.accessibility_name == card2_expected, "a11y_missing")
 	_check(card2.accessibility_name.count(MISSING_FIELD) == 2, "a11y_missing_twice")
 
+	# --- legacy info lacking new fields shows `—`, never fake zeros ----------
+	var legacy_args := {
+		"age": MISSING_FIELD,
+		"tier": MISSING_FIELD,
+		"buildings": MISSING_FIELD,
+	}
+	var legacy_meta: String = menu._i18n.t(
+		"base.ui.menu.slots.city_meta", legacy_args)
+	_meta_check(card2.text.contains(legacy_meta), "legacy_card_dashes")
+	_meta_check(card2.text.contains("Age — · Tier — · Buildings —"), "legacy_en_dashes")
+	_meta_check(
+		card2.accessibility_description.contains(
+			menu._i18n.t("base.ui.menu.slots.a11y.details", legacy_args)),
+		"legacy_a11y_dashes",
+	)
+	_meta_check(
+		not card2.text.contains("Buildings 0") and not card2.text.contains("Tier 1"),
+		"legacy_no_fake_zero",
+	)
+
 	# --- occupied vs empty by text -----------------------------------------
 	_check(card1.text.contains(menu._i18n.t("base.ui.menu.slots.occupied")), "occupied_text")
 	_check(card3.text.contains(menu._i18n.t("base.ui.menu.slots.empty")), "empty_text")
@@ -169,6 +324,15 @@ func _ready() -> void:
 		card3.accessibility_name
 		== menu._i18n.t("base.ui.menu.slots.a11y.empty_card", {"slot": 3}),
 		"a11y_empty",
+	)
+	_meta_check(
+		card3.text == menu._i18n.t("base.ui.menu.slots.row", {
+			"slot": 3,
+			"detail": menu._i18n.t("base.ui.menu.slots.empty"),
+		})
+		and card3.accessibility_description
+			== menu._i18n.t("base.ui.menu.slots.a11y.row", {"slot": 3}),
+		"empty_unchanged",
 	)
 
 	# --- keyboard/pad focus order ------------------------------------------
@@ -211,7 +375,8 @@ func _ready() -> void:
 	# --- EN/DE strings -----------------------------------------------------
 	menu._i18n.set_locale("de")
 	menu._refresh_slots_locale()
-	var de_name: String = (menu._slot_buttons[1] as Button).accessibility_name
+	var de_card = menu._slot_buttons[1] as Button
+	var de_name: String = de_card.accessibility_name
 	_check(
 		not de_name.is_empty()
 		and not de_name.contains("!base.ui.")
@@ -219,10 +384,115 @@ func _ready() -> void:
 		and de_name.contains("Tag"),
 		"a11y_de",
 	)
+	var de_age = menu._i18n.t("base.ui.build_catalog.age.industrial")
+	var de_meta_expected: String = menu._i18n.t(
+		"base.ui.menu.slots.city_meta", {
+			"age": de_age,
+			"tier": menu._i18n.format_int(3),
+			"buildings": menu._i18n.format_int(42),
+		})
+	_meta_check(
+		de_meta_expected != city_meta_expected
+		and de_card.text.contains(de_meta_expected)
+		and de_card.text.contains("Stufe")
+		and de_card.text.contains("Gebäude")
+		and not de_card.text.contains("!base.ui."),
+		"i18n_card_de",
+	)
+	_meta_check(
+		de_card.accessibility_description.contains("Zeitalter")
+		and de_card.accessibility_description.contains("Stufe")
+		and de_card.accessibility_description.contains("Gebäude")
+		and not de_card.accessibility_description.contains("!base.ui."),
+		"i18n_a11y_de",
+	)
+	_meta_check(
+		(menu._slot_buttons[2] as Button).text.contains(
+			menu._i18n.t("base.ui.menu.slots.city_meta", legacy_args)),
+		"i18n_legacy_de_dashes",
+	)
 	menu._i18n.set_locale("en")
 	menu._refresh_slots_locale()
 
-	menu.queue_free()
+	remove_child(menu)
+	menu.free()
+
+	# --- sorting stays on age_days/population; new metadata never changes ---
+	var sort_root := root.path_join("sort")
+	DirAccess.make_dir_recursive_absolute(sort_root.path_join(SaveSlots.SLOT_DIR))
+	for slot in [1, 2, 3]:
+		_write_text(
+			SaveSlots.slot_path(sort_root, slot),
+			"{\"format_version\":1,\"fixture\":\"sort%d\"}" % slot,
+		)
+	_write_text(
+		SaveSlots.info_path(sort_root, 1),
+		JSON.stringify({
+			"population": 100,
+			"age_days": 5,
+			"city_age": "information",
+			"city_tier": 5,
+			"completed_buildings": 99,
+			"placement_count": 120,
+		}),
+	)
+	_write_text(
+		SaveSlots.info_path(sort_root, 2),
+		JSON.stringify({
+			"population": 10,
+			"age_days": 25,
+			"city_age": "wood",
+			"city_tier": 1,
+			"completed_buildings": 1,
+			"placement_count": 2,
+		}),
+	)
+	_write_text(
+		SaveSlots.info_path(sort_root, 3),
+		JSON.stringify({
+			"city_age": "modern",
+			"city_tier": 4,
+			"completed_buildings": 7,
+		}),
+	)
+	var sort_menu = MainMenuScene.instantiate()
+	sort_menu._slot_root = sort_root
+	add_child(sort_menu)
+	sort_menu._i18n.set_locale("en")
+	sort_menu._refresh_slots_locale()
+	sort_menu._open_slot_picker()
+	_meta_check(
+		sort_menu._slot_order(
+			sort_menu._slot_sort_entries(sort_menu._slot_states(), "age")
+		) == [2, 1, 3],
+		"sort_age_unchanged",
+	)
+	_meta_check(
+		sort_menu._slot_order(
+			sort_menu._slot_sort_entries(sort_menu._slot_states(), "population")
+		) == [1, 2, 3],
+		"sort_population_unchanged",
+	)
+	_meta_check(
+		sort_menu._slot_order(
+			sort_menu._slot_sort_entries(sort_menu._slot_states(), "name")
+		) == [1, 2, 3],
+		"sort_name_unchanged",
+	)
+	var sort_card3 = sort_menu._slot_buttons[3] as Button
+	_meta_check(
+		sort_card3.text.contains("Age Modern · Tier 4 · Buildings 7")
+		and sort_card3.text.contains(
+			sort_menu._i18n.t("base.ui.menu.slots.meta", {
+				"population": MISSING_FIELD,
+				"day": MISSING_FIELD,
+			}))
+		and sort_card3.focus_mode == Control.FOCUS_ALL,
+		"metadata_only_card",
+	)
+	remove_child(sort_menu)
+	sort_menu.free()
+
 	_remove_tree(root)
 
 	if _failures.is_empty():
@@ -230,16 +500,29 @@ func _ready() -> void:
 			"SLOT_CARDS status=ok checks=%d name=1 day=1 population=1 date=1 thumb=1 empty=1 pad=1"
 			% _checks
 		)
+		print(
+			(
+				"SLOT_METADATA status=ok checks=%d age=1 tier=1 buildings=1 "
+				+ "legacy=1 fallback=1 a11y=1 pad=1 i18n=1"
+			) % _meta_checks
+		)
 		get_tree().quit(0)
 	else:
 		for failure in _failures:
 			printerr("SLOT_CARDS_FAIL %s" % failure)
 		print("SLOT_CARDS status=error checks=%d" % _checks)
+		print("SLOT_METADATA status=error checks=%d" % _meta_checks)
 		get_tree().quit(1)
 
 
 func _check(condition: bool, name: String) -> void:
 	_checks += 1
+	if not condition:
+		_failures.append(name)
+
+
+func _meta_check(condition: bool, name: String) -> void:
+	_meta_checks += 1
 	if not condition:
 		_failures.append(name)
 

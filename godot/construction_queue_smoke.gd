@@ -16,6 +16,7 @@ extends Node
 ## Prints exactly:
 ##   CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1
 ##   CONSTRUCTION_ETA status=ok checks=<n> active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1
+##   CONSTRUCTION_FILTER status=ok checks=<n> all=1 active=1 stalled=1 empty=1 count=1 focus=1 pad=1 i18n=1 readonly=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -34,9 +35,15 @@ const I18N_KEYS := [
 	"base.ui.construction_queue.a11y.live",
 	"base.ui.construction_queue.a11y.row",
 	"base.ui.construction_queue.hint",
+	"base.ui.construction_queue.filter.label",
+	"base.ui.construction_queue.filter.all",
+	"base.ui.construction_queue.filter.active",
+	"base.ui.construction_queue.filter.stalled",
+	"base.ui.construction_queue.filter.a11y",
 	"base.ui.construction_queue.summary",
 	"base.ui.construction_queue.row",
 	"base.ui.construction_queue.empty",
+	"base.ui.construction_queue.no_match",
 	"base.ui.construction_queue.unavailable",
 	"base.ui.construction_queue.unavailable_code",
 	"base.ui.construction_queue.overflow",
@@ -56,6 +63,8 @@ const I18N_KEYS := [
 	"base.ui.construction_queue.duration.hours_minutes",
 	"base.ui.construction_queue.duration.days_hours",
 	"base.ui.construction_queue.live.reveal",
+	"base.ui.construction_queue.live.filter",
+	"base.ui.construction_queue.live.filter_no_match",
 	"base.ui.construction_queue.live.jump",
 	"base.ui.construction_queue.live.jump_unavailable",
 	"base.ui.construction_queue.missing.name",
@@ -72,6 +81,7 @@ const PSEUDO_ACCENTS := {
 
 var _checks := 0
 var _eta_checks := 0
+var _filter_checks := 0
 var _failures: PackedStringArray = []
 var _world
 var _jump_calls: Array = []
@@ -87,6 +97,11 @@ func _check(condition: bool, label: String) -> bool:
 func _eta_check(condition: bool, label: String) -> bool:
 	_eta_checks += 1
 	return _check(condition, "eta." + label)
+
+
+func _filter_check(condition: bool, label: String) -> bool:
+	_filter_checks += 1
+	return _check(condition, "filter." + label)
 
 
 func _ready() -> void:
@@ -167,6 +182,24 @@ func _missing_payload() -> Array:
 	]
 
 
+func _active_only_payload() -> Array:
+	var sites := [
+		{
+			"id": 40, "phase": "survey", "phase_progress": 0.5,
+			"progress": 0.5, "complete": false, "eta_s": 30.0,
+			"materials_required": 100, "materials_delivered": 100,
+			"crew_required": 1, "crew_assigned": 1, "trade": "laborer",
+		},
+	]
+	var placements: Array = [
+		{"id": 40, "blueprint_id": "base:cottage", "name": "Cottage"},
+	]
+	return [
+		{"ok": true, "count": 1, "sites": sites},
+		{"ok": true, "placements": placements},
+	]
+
+
 func _cap_payload(reversed_sites: bool = false) -> Array:
 	var sites: Array = []
 	for id in range(1, 36):
@@ -237,6 +270,15 @@ func _run() -> void:
 	var readonly_ok := true
 	var i18n_ok := true
 	var eta_ok := true
+	var filter_all_ok := true
+	var filter_active_ok := true
+	var filter_stalled_ok := true
+	var filter_empty_ok := true
+	var filter_count_ok := true
+	var filter_focus_ok := true
+	var filter_pad_ok := true
+	var filter_i18n_ok := true
+	var filter_readonly_ok := true
 
 	# 1. Standalone panel: empty/unavailable states, real-shaped fixtures,
 	# ordering, stalls, missing fields, cap/overflow, node reuse, and i18n.
@@ -268,6 +310,25 @@ func _run() -> void:
 		"panel.empty_reveal"
 	) and empty_ok
 
+	filter_empty_ok = _filter_check(
+		panel.filter_mode() == "all"
+			and panel.filter_text().contains("Status: All")
+			and panel.filter_text().contains("(0)")
+			and not panel.focus_first()
+			and panel.focus_filter()
+			and panel.has_filter_focus()
+			and panel.cycle_filter(1)
+			and panel.filter_mode() == "active"
+			and bool(panel.state().get("empty", false))
+			and not bool(panel.state().get("no_match", true))
+			and panel.filter_text().contains("Active")
+			and panel.filter_text().contains("(0)")
+			and panel.reason_text().contains("No active construction sites")
+			and panel.select_filter("all")
+			and panel.filter_mode() == "all",
+		"empty.filter_focus_cycle_restore"
+	) and filter_empty_ok
+
 	var unavailable: Dictionary = panel.refresh({"ok": false, "error_code": "seed_mismatch"})
 	empty_ok = _check(
 		not bool(unavailable.get("ok", true))
@@ -277,6 +338,13 @@ func _run() -> void:
 			and panel.visible_count() == 0,
 		"panel.unavailable"
 	) and empty_ok
+	filter_empty_ok = _filter_check(
+		panel.filter_text() == ""
+			and not panel.focus_filter()
+			and not panel.cycle_filter(1)
+			and panel.filter_mode() == "all",
+		"unavailable.filter_hidden_refused"
+	) and filter_empty_ok
 
 	var base := _base_payload()
 	var state: Dictionary = panel.refresh(base[0], base[1])
@@ -376,6 +444,269 @@ func _run() -> void:
 			"rows.a11y_bound_%d" % index
 		) and rows_ok
 
+	# --- Status filter: All default, Active, Stalled, wrap, focus, click ---
+	var filter_all_text := panel.filter_text()
+	var filter_all_state: Dictionary = panel.state()
+	filter_all_ok = _filter_check(
+		panel.filter_mode() == "all"
+			and filter_all_text.contains("Status: All")
+			and filter_all_text.contains("(4)")
+			and str(filter_all_state.get("filter", "")) == "all"
+			and not bool(filter_all_state.get("no_match", true))
+			and int(filter_all_state.get("total", -1)) == 4
+			and int(filter_all_state.get("matched", -1)) == 4
+			and int(filter_all_state.get("matched_active", -1)) == 2
+			and int(filter_all_state.get("matched_stalled", -1)) == 2
+			and panel.filter_a11y_name() != ""
+			and panel.filter_a11y_name().length() <= A11Y_NAME_LIMIT
+			and panel.filter_a11y_description().contains("Left/Right")
+			and panel.filter_a11y_description().length() <= A11Y_DESCRIPTION_LIMIT
+			and _row_ids(panel) == [5, 7, 2, 4],
+		"all_default_unchanged"
+	) and filter_all_ok
+
+	filter_focus_ok = _filter_check(
+		panel.focus_filter()
+			and panel.has_filter_focus()
+			and not panel.has_row_focus()
+			and panel.focused_index() == -1
+			and panel.has_control_focus()
+			and panel.can_focus_section(),
+		"focus_filter_controls"
+	) and filter_focus_ok
+
+	var filter_live_before: int = panel.announce_count()
+	var right_to_active: bool = panel.handle_pad("ui_right")
+	var active_state: Dictionary = panel.state()
+	filter_active_ok = _filter_check(
+		right_to_active
+			and panel.filter_mode() == "active"
+			and int(active_state.get("active", -1)) == 4
+			and int(active_state.get("stalled", -1)) == 2
+			and int(active_state.get("total", -1)) == 4
+			and int(active_state.get("matched", -1)) == 2
+			and int(active_state.get("matched_active", -1)) == 2
+			and int(active_state.get("matched_stalled", -1)) == 0
+			and int(active_state.get("shown", -1)) == 2
+			and int(active_state.get("overflow", -1)) == 0
+			and not bool(active_state.get("empty", true))
+			and not bool(active_state.get("no_match", true))
+			and _row_ids(panel) == [2, 4]
+			and panel.visible_count() == 2
+			and panel.summary_text().contains("4 active")
+			and panel.summary_text().contains("2 stalled")
+			and panel.phases_text().contains("Survey: 1")
+			and panel.phases_text().contains("Structure: 1")
+			and not panel.phases_text().contains("Foundation")
+			and not panel.phases_text().contains("Envelope")
+			and panel.filter_text().contains("Active")
+			and panel.filter_text().contains("(2)")
+			and panel.row_text(0).contains("#2")
+			and panel.row_text(0).contains("Cottage")
+			and panel.row_text(0).contains("Survey")
+			and panel.row_text(0).contains("50% · ETA 1m 5s")
+			and panel.row_text(0).contains("Laborer 1/1")
+			and panel.row_text(0).contains("100/100 L")
+			and panel.row_text(0).contains("In progress")
+			and panel.row_text(1).contains("#4")
+			and panel.row_text(1).contains("Workshop")
+			and panel.row_text(1).contains("Structure")
+			and panel.row_text(1).contains("75% · ETA —")
+			and panel.row_text(1).contains("Carpenter 4/4")
+			and panel.row_text(1).contains("In progress")
+			and panel.has_filter_focus()
+			and panel.announce_count() == filter_live_before + 1
+			and panel.last_announcement().contains("Active")
+			and panel.last_announcement().contains("2")
+			and panel.last_announcement().length() <= A11Y_NAME_LIMIT
+			and panel.live_region().accessibility_live == 1,
+		"active_only_rows_eta_counts"
+	) and filter_active_ok
+
+	filter_live_before = panel.announce_count()
+	var accept_to_stalled: bool = panel.handle_accept()
+	var stalled_filter_state: Dictionary = panel.state()
+	filter_stalled_ok = _filter_check(
+		accept_to_stalled
+			and panel.filter_mode() == "stalled"
+			and int(stalled_filter_state.get("active", -1)) == 4
+			and int(stalled_filter_state.get("stalled", -1)) == 2
+			and int(stalled_filter_state.get("total", -1)) == 4
+			and int(stalled_filter_state.get("matched", -1)) == 2
+			and int(stalled_filter_state.get("matched_active", -1)) == 0
+			and int(stalled_filter_state.get("matched_stalled", -1)) == 2
+			and int(stalled_filter_state.get("shown", -1)) == 2
+			and int(stalled_filter_state.get("overflow", -1)) == 0
+			and _row_ids(panel) == [5, 7]
+			and panel.phases_text().contains("Foundation: 1")
+			and panel.phases_text().contains("Envelope: 1")
+			and not panel.phases_text().contains("Survey")
+			and not panel.phases_text().contains("Structure")
+			and panel.filter_text().contains("Stalled")
+			and panel.filter_text().contains("(2)")
+			and panel.row_text(0).contains("#5")
+			and panel.row_text(0).contains("Foundation")
+			and panel.row_text(0).contains("25% · ETA —")
+			and panel.row_text(0).contains("Mason 2/3")
+			and panel.row_text(0).contains("20/100 L · 80 L short")
+			and panel.row_text(0).contains("Stalled: Funds")
+			and panel.row_text(1).contains("#7")
+			and panel.row_text(1).contains("Envelope")
+			and panel.row_text(1).contains("10% · ETA —")
+			and panel.row_text(1).contains("Carpenter 0/3")
+			and panel.row_text(1).contains("Stalled: Materials")
+			and panel.has_filter_focus()
+			and panel.announce_count() == filter_live_before + 1
+			and panel.last_announcement().contains("Stalled")
+			and panel.last_announcement().contains("2")
+			and panel.last_announcement().length() <= A11Y_NAME_LIMIT,
+		"stalled_only_rows_no_eta_counts"
+	) and filter_stalled_ok
+
+	var children_during_filter := panel.get_child_count()
+	filter_live_before = panel.announce_count()
+	var accept_wrap_all: bool = panel.handle_pad("ui_accept")
+	filter_all_ok = _filter_check(
+		accept_wrap_all
+			and panel.filter_mode() == "all"
+			and panel.filter_text() == filter_all_text
+			and _row_ids(panel) == [5, 7, 2, 4]
+			and panel.phases_text().contains("Survey: 1")
+			and panel.phases_text().contains("Foundation: 1")
+			and panel.phases_text().contains("Structure: 1")
+			and panel.phases_text().contains("Envelope: 1")
+			and panel.has_filter_focus()
+			and panel.announce_count() == filter_live_before + 1
+			and panel.last_announcement().contains("All")
+			and panel.last_announcement().contains("4")
+			and panel.get_child_count() == children_during_filter,
+		"wrap_all_restores_default_reuse"
+	) and filter_all_ok
+
+	filter_pad_ok = _filter_check(
+		panel.handle_pad("ui_left")
+			and panel.filter_mode() == "stalled"
+			and _row_ids(panel) == [5, 7]
+			and panel.handle_pad("ui_right")
+			and panel.filter_mode() == "all"
+			and _row_ids(panel) == [5, 7, 2, 4]
+			and panel.filter_text() == filter_all_text,
+		"pad_left_wrap_right_restore"
+	) and filter_pad_ok
+
+	filter_pad_ok = _filter_check(
+		panel.handle_pad("ui_down")
+			and panel.focused_index() == 0
+			and panel.has_row_focus()
+			and not panel.has_filter_focus()
+			and panel.handle_pad("ui_up")
+			and panel.has_filter_focus(),
+		"row_filter_focus_ring_wrap"
+	) and filter_pad_ok
+	filter_focus_ok = _filter_check(
+		panel.focus_last()
+			and panel.focused_index() == 3
+			and panel.handle_pad("ui_down")
+			and panel.has_filter_focus()
+			and panel.handle_pad("ui_up")
+			and panel.focused_index() == 3
+			and panel.has_row_focus(),
+		"focus_neighbor_ring_includes_filter"
+	) and filter_focus_ok
+	filter_focus_ok = _filter_check(
+		panel.focus_neighbors_ok(),
+		"focus_neighbors_ok_with_filter"
+	) and filter_focus_ok
+
+	# Button click cycles forward and keeps focus on the filter.
+	panel.focus_filter()
+	var filter_button := panel.get_node("ConstructionQueueFilter") as Button
+	filter_live_before = panel.announce_count()
+	filter_button.pressed.emit()
+	filter_pad_ok = _filter_check(
+		filter_button != null
+			and panel.filter_mode() == "active"
+			and _row_ids(panel) == [2, 4]
+			and panel.has_filter_focus()
+			and panel.announce_count() == filter_live_before + 1,
+		"click_cycles_keeps_focus"
+	) and filter_pad_ok
+	panel.select_filter("all")
+	filter_focus_ok = _filter_check(
+		panel.filter_mode() == "all" and _row_ids(panel) == [5, 7, 2, 4],
+		"select_filter_resets_all"
+	) and filter_focus_ok
+
+	# No-match state: filter focus remains and recovers when cycling back.
+	var only_active := _active_only_payload()
+	panel.refresh(only_active[0], only_active[1])
+	panel.focus_filter()
+	var to_active_only: bool = panel.handle_pad("ui_right")
+	filter_empty_ok = _filter_check(
+		to_active_only
+			and panel.filter_mode() == "active"
+			and panel.visible_count() == 1
+			and _row_ids(panel) == [40]
+			and panel.row_text(0).contains("30 s")
+			and panel.filter_text().contains("Active")
+			and panel.filter_text().contains("(1)"),
+		"no_match_setup_active"
+	) and filter_empty_ok
+	var no_match_live_before: int = panel.announce_count()
+	var to_stalled_only: bool = panel.handle_pad("ui_right")
+	var no_match_state: Dictionary = panel.state()
+	filter_empty_ok = _filter_check(
+		to_stalled_only
+			and panel.filter_mode() == "stalled"
+			and bool(no_match_state.get("ok", false))
+			and not bool(no_match_state.get("empty", true))
+			and bool(no_match_state.get("no_match", false))
+			and int(no_match_state.get("total", -1)) == 1
+			and int(no_match_state.get("active", -1)) == 1
+			and int(no_match_state.get("stalled", -1)) == 0
+			and int(no_match_state.get("matched", -1)) == 0
+			and int(no_match_state.get("matched_active", -1)) == 0
+			and int(no_match_state.get("matched_stalled", -1)) == 0
+			and int(no_match_state.get("shown", -1)) == 0
+			and int(no_match_state.get("overflow", -1)) == 0
+			and panel.visible_count() == 0
+			and panel.rows().is_empty()
+			and panel.reason_text().contains("No construction sites match this filter")
+			and panel.summary_text().contains("1 active")
+			and panel.phases_text() == ""
+			and panel.overflow_text() == ""
+			and panel.filter_text().contains("Stalled")
+			and panel.filter_text().contains("(0)")
+			and panel.has_filter_focus()
+			and panel.has_control_focus()
+			and panel.announce_count() == no_match_live_before + 1
+			and panel.last_announcement().contains("Stalled")
+			and panel.last_announcement().contains("no matching")
+			and panel.last_announcement().length() <= A11Y_NAME_LIMIT
+			and panel.live_region().accessibility_live == 1
+			and panel.focus_first()
+			and panel.has_filter_focus(),
+		"no_match_localized_status_focus_recovery"
+	) and filter_empty_ok
+	var restore_from_no_match: bool = panel.handle_pad("ui_right")
+	filter_empty_ok = _filter_check(
+		restore_from_no_match
+			and panel.filter_mode() == "all"
+			and panel.visible_count() == 1
+			and _row_ids(panel) == [40]
+			and not bool(panel.state().get("no_match", true))
+			and panel.reason_text() == ""
+			and panel.phases_text().contains("Survey: 1")
+			and panel.filter_text().contains("All")
+			and panel.filter_text().contains("(1)")
+			and panel.row_text(0).contains("#40")
+			and panel.row_text(0).contains("Cottage")
+			and panel.row_text(0).contains("Survey")
+			and panel.row_text(0).contains("30 s")
+			and panel.row_text(0).contains("In progress"),
+		"no_match_wrap_back_restores_rows"
+	) and filter_empty_ok
+
 	# Missing fields render — with localized reasons, never fabricated zeros.
 	var missing := _missing_payload()
 	var missing_state: Dictionary = panel.refresh(missing[0], missing[1])
@@ -422,6 +753,94 @@ func _run() -> void:
 	rows_ok = _check(panel.focus_last() and panel.focused_index() == 31, "cap.last_focus") and rows_ok
 	rows_ok = _check(panel.focus_neighbors_ok(), "cap.focus_neighbors") and rows_ok
 
+	# Filter before the cap: filtered counts, phase counts, and overflow are
+	# accurate while preserving order and input-order independence.
+	panel.refresh(cap_data[0], cap_data[1])
+	filter_count_ok = _filter_check(
+		panel.filter_mode() == "all"
+			and panel.filter_text().contains("All")
+			and panel.filter_text().contains("(35)")
+			and int(panel.state().get("matched", -1)) == 35
+			and int(panel.state().get("shown", -1)) == 32
+			and int(panel.state().get("overflow", -1)) == 3
+			and panel.overflow_text() == "+3 more"
+			and panel.phases_text().contains("Survey: 35"),
+		"cap_all_count"
+	) and filter_count_ok
+	panel.focus_filter()
+	var cap_to_active: bool = panel.handle_pad("ui_right")
+	var cap_active_state: Dictionary = panel.state()
+	var cap_active_ids := _row_ids(panel)
+	filter_count_ok = _filter_check(
+		cap_to_active
+			and panel.filter_mode() == "active"
+			and int(cap_active_state.get("active", -1)) == 35
+			and int(cap_active_state.get("stalled", -1)) == 1
+			and int(cap_active_state.get("total", -1)) == 35
+			and int(cap_active_state.get("matched", -1)) == 34
+			and int(cap_active_state.get("matched_active", -1)) == 34
+			and int(cap_active_state.get("matched_stalled", -1)) == 0
+			and int(cap_active_state.get("shown", -1)) == 32
+			and int(cap_active_state.get("overflow", -1)) == 2
+			and panel.visible_count() == 32
+			and cap_active_ids.size() == 32
+			and int(cap_active_ids[0]) == 1
+			and int(cap_active_ids[31]) == 32
+			and not cap_active_ids.has(35)
+			and panel.overflow_text() == "+2 more"
+			and panel.phases_text().contains("Survey: 34")
+			and not panel.phases_text().contains("Survey: 35")
+			and panel.filter_text().contains("Active")
+			and panel.filter_text().contains("(34)")
+			and panel.row_text(0).contains("#1")
+			and panel.row_text(0).contains("Cottage")
+			and panel.row_text(0).contains("In progress"),
+		"cap_active_filter_before_cap_counts"
+	) and filter_count_ok
+	panel.refresh(cap_reversed[0], cap_reversed[1])
+	filter_count_ok = _filter_check(
+		panel.filter_mode() == "active"
+			and _row_ids(panel) == cap_active_ids
+			and panel.overflow_text() == "+2 more"
+			and panel.phases_text().contains("Survey: 34"),
+		"cap_active_order_independent"
+	) and filter_count_ok
+	panel.focus_filter()
+	var cap_to_stalled: bool = panel.handle_accept()
+	var cap_stalled_state: Dictionary = panel.state()
+	filter_count_ok = _filter_check(
+		cap_to_stalled
+			and panel.filter_mode() == "stalled"
+			and int(cap_stalled_state.get("active", -1)) == 35
+			and int(cap_stalled_state.get("stalled", -1)) == 1
+			and int(cap_stalled_state.get("matched", -1)) == 1
+			and int(cap_stalled_state.get("matched_active", -1)) == 0
+			and int(cap_stalled_state.get("matched_stalled", -1)) == 1
+			and int(cap_stalled_state.get("shown", -1)) == 1
+			and int(cap_stalled_state.get("overflow", -1)) == 0
+			and _row_ids(panel) == [35]
+			and panel.visible_count() == 1
+			and panel.overflow_text() == ""
+			and panel.phases_text().contains("Survey: 1")
+			and panel.filter_text().contains("Stalled")
+			and panel.filter_text().contains("(1)")
+			and panel.row_text(0).contains("#35")
+			and panel.row_text(0).contains("Stalled: Trade crew"),
+		"cap_stalled_counts"
+	) and filter_count_ok
+	var cap_wrap_all: bool = panel.handle_pad("ui_right")
+	filter_count_ok = _filter_check(
+		cap_wrap_all
+			and panel.filter_mode() == "all"
+			and _row_ids(panel) == cap_ids
+			and panel.overflow_text() == "+3 more"
+			and panel.phases_text().contains("Survey: 35")
+			and panel.filter_text().contains("All")
+			and panel.filter_text().contains("(35)")
+			and panel.get_child_count() == children_during_filter,
+		"cap_wrap_all_restores"
+	) and filter_count_ok
+
 	# Callback and pad/keyboard activation emit the exact row placement id.
 	panel.refresh(base[0], base[1])
 	_jump_calls.clear()
@@ -441,6 +860,10 @@ func _run() -> void:
 	var en_title := panel.title_text()
 	var en_summary := panel.summary_text()
 	var en_row := panel.row_text(0)
+	var en_filter_all := panel.filter_text()
+	panel.select_filter("active")
+	var en_filter_active := panel.filter_text()
+	panel.select_filter("all")
 	i18n.set_locale("de")
 	panel.configure(i18n)
 	panel.refresh(de_base[0], de_base[1])
@@ -470,6 +893,67 @@ func _run() -> void:
 			and de_row != en_row,
 		"i18n.de_differs"
 	) and i18n_ok
+	var de_filter_all := panel.filter_text()
+	filter_i18n_ok = _filter_check(
+		de_filter_all.contains("Alle")
+			and de_filter_all.contains("(4)")
+			and de_filter_all != en_filter_all
+			and panel.filter_a11y_name() != ""
+			and panel.filter_a11y_name().length() <= A11Y_NAME_LIMIT
+			and panel.filter_a11y_description().contains("Statusfilter")
+			and panel.filter_a11y_description().length() <= A11Y_DESCRIPTION_LIMIT,
+		"i18n_de_all"
+	) and filter_i18n_ok
+	panel.focus_filter()
+	filter_i18n_ok = _filter_check(
+		panel.handle_pad("ui_right")
+			and panel.filter_mode() == "active"
+			and panel.filter_text().contains("Aktiv")
+			and panel.filter_text().contains("(2)")
+			and panel.filter_text() != en_filter_active
+			and _row_ids(panel) == [2, 4]
+			and panel.row_text(0) == de_eta_row
+			and not panel.row_text(0).contains("!base.ui.")
+			and panel.last_announcement().contains("Aktiv")
+			and panel.last_announcement().contains("2"),
+		"i18n_de_active"
+	) and filter_i18n_ok
+	filter_i18n_ok = _filter_check(
+		panel.handle_pad("ui_right")
+			and panel.filter_mode() == "stalled"
+			and panel.filter_text().contains("Stockend")
+			and panel.filter_text().contains("(2)")
+			and _row_ids(panel) == [5, 7]
+			and panel.row_text(0) == de_row
+			and not panel.row_text(0).contains("!base.ui."),
+		"i18n_de_stalled"
+	) and filter_i18n_ok
+	filter_i18n_ok = _filter_check(
+		panel.handle_pad("ui_right")
+			and panel.filter_mode() == "all"
+			and panel.filter_text() == de_filter_all
+			and _row_ids(panel) == [5, 7, 2, 4]
+			and panel.row_text(0) == de_row
+			and panel.row_text(2) == de_eta_row,
+		"i18n_de_wrap_all"
+	) and filter_i18n_ok
+	var de_only_active := _active_only_payload()
+	panel.refresh(de_only_active[0], de_only_active[1])
+	panel.focus_filter()
+	panel.handle_pad("ui_right")
+	panel.handle_pad("ui_right")
+	filter_i18n_ok = _filter_check(
+		panel.filter_mode() == "stalled"
+			and panel.visible_count() == 0
+			and panel.reason_text().contains("Keine Baustellen passen zu diesem Filter")
+			and panel.filter_text().contains("Stockend")
+			and panel.filter_text().contains("(0)")
+			and panel.last_announcement().contains("keine passenden Baustellen")
+			and not panel.last_announcement().contains("!base.ui.")
+			and panel.select_filter("all")
+			and panel.filter_mode() == "all",
+		"i18n_de_no_match"
+	) and filter_i18n_ok
 	var de_keys_ok := true
 	var en_table = WorldI18n.new("en")
 	var de_table = WorldI18n.new("de")
@@ -492,12 +976,17 @@ func _run() -> void:
 	var snapshot: Dictionary = panel.a11y_snapshot()
 	var title_snapshot: Dictionary = snapshot.get("title", {})
 	var summary_snapshot: Dictionary = snapshot.get("summary", {})
+	var filter_snapshot: Dictionary = snapshot.get("filter", {})
 	var live_snapshot: Dictionary = snapshot.get("live", {})
 	i18n_ok = _check(
 		str(title_snapshot.get("name", "")).length() <= A11Y_NAME_LIMIT
 			and str(title_snapshot.get("description", "")).length() <= A11Y_DESCRIPTION_LIMIT
 			and str(summary_snapshot.get("name", "")).length() <= A11Y_NAME_LIMIT
 			and str(summary_snapshot.get("description", "")).length() <= A11Y_DESCRIPTION_LIMIT
+			and not str(filter_snapshot.get("name", "")).is_empty()
+			and str(filter_snapshot.get("name", "")).length() <= A11Y_NAME_LIMIT
+			and str(filter_snapshot.get("description", "")).length() <= A11Y_DESCRIPTION_LIMIT
+			and not str(filter_snapshot.get("name", "")).contains("!base.ui.")
 			and str(live_snapshot.get("name", "")).length() <= A11Y_NAME_LIMIT
 			and str(live_snapshot.get("description", "")).length() <= A11Y_NAME_LIMIT
 			and int(snapshot.get("live_level", 0)) == 1,
@@ -563,7 +1052,7 @@ func _run() -> void:
 		"world.dashboard_wired"
 	) and rows_ok
 	if panel_node == null:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok, filter_all_ok and filter_active_ok and filter_stalled_ok and filter_empty_ok and filter_count_ok and filter_focus_ok and filter_pad_ok and filter_i18n_ok and filter_readonly_ok)
 		return
 
 	# Empty real world: fresh bridge has no construction site.
@@ -580,6 +1069,20 @@ func _run() -> void:
 		panel_node.last_announcement().contains("No active construction sites"),
 		"world.empty_reveal_live"
 	) and empty_ok
+	var empty_filter_button := panel_node.get_node("ConstructionQueueFilter") as Button
+	filter_empty_ok = _filter_check(
+		panel_node.filter_mode() == "all"
+			and panel_node.filter_text().contains("Status: All")
+			and panel_node.filter_text().contains("(0)")
+			and panel_node.focus_filter()
+			and panel_node.has_filter_focus()
+			and not panel_node.focus_first()
+			and panel_node.cycle_filter(1),
+		"world_empty_filter_focusable"
+	) and filter_empty_ok
+	panel_node.select_filter("all")
+	if empty_filter_button != null:
+		empty_filter_button.release_focus()
 	_world._toggle_dashboard()
 	await get_tree().process_frame
 
@@ -590,7 +1093,7 @@ func _run() -> void:
 	var completed_id := _place_starter("base:cottage", 169.0, 125.0)
 	rows_ok = _check(completed_id >= 0, "world.place_completed") and rows_ok
 	if completed_id < 0:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok, filter_all_ok and filter_active_ok and filter_stalled_ok and filter_empty_ok and filter_count_ok and filter_focus_ok and filter_pad_ok and filter_i18n_ok and filter_readonly_ok)
 		return
 	_world.core.construction_add_materials(1_000_000)
 	rows_ok = _check(_complete_core([completed_id]), "world.complete_fixture") and rows_ok
@@ -605,7 +1108,7 @@ func _run() -> void:
 	var active_b := _place_starter("base:workshop", 201.0, 139.0)
 	rows_ok = _check(active_id > 0 and active_b > 0, "world.place_active") and rows_ok
 	if active_id <= 0 or active_b <= 0:
-		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
+		_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok, filter_all_ok and filter_active_ok and filter_stalled_ok and filter_empty_ok and filter_count_ok and filter_focus_ok and filter_pad_ok and filter_i18n_ok and filter_readonly_ok)
 		return
 	var sites_now: Array = _world.core.construction_sites().get("sites", [])
 	var active_complete := true
@@ -692,9 +1195,160 @@ func _run() -> void:
 	) and order_ok
 	rows_ok = _check(_world.dashboard_visible, "world.reopened") and rows_ok
 
+	# Status filter on the real world fixture: All default, keyboard
+	# Left/Right, Enter/Space/A wrap, pad focus chain, live announcements, and
+	# read-only checksums/view state.
+	var world_filter_announce: int = panel_node.announce_count()
+	filter_all_ok = _filter_check(
+		panel_node.filter_mode() == "all"
+			and panel_node.filter_text().contains("Status: All")
+			and panel_node.filter_text().contains("(4)")
+			and panel_node.focus_filter()
+			and panel_node.has_filter_focus(),
+		"world_all_default_focus"
+	) and filter_all_ok
+	_key(_world, KEY_RIGHT)
+	filter_active_ok = _filter_check(
+		panel_node.filter_mode() == "active"
+			and _row_ids(panel_node) == [active_id, active_b]
+			and panel_node.filter_text().contains("Active")
+			and panel_node.filter_text().contains("(2)")
+			and int(panel_node.state().get("matched", -1)) == 2
+			and int(panel_node.state().get("matched_active", -1)) == 2
+			and int(panel_node.state().get("matched_stalled", -1)) == 0
+			and int(panel_node.state().get("active", -1)) == 4
+			and int(panel_node.state().get("stalled", -1)) == 2
+			and panel_node.phases_text().contains("Survey: 2")
+			and not panel_node.phases_text().contains("Survey: 4")
+			and panel_node.visible_count() == 2
+			and panel_node.row_text(0).contains("#%d" % active_id)
+			and panel_node.row_text(0).contains("Cottage")
+			and panel_node.row_text(0).contains("Survey")
+			and panel_node.row_text(0).contains("In progress")
+			and panel_node.row_text(1).contains("#%d" % active_b)
+			and panel_node.row_text(1).contains("Workshop")
+			and panel_node.has_filter_focus()
+			and panel_node.announce_count() == world_filter_announce + 1
+			and panel_node.last_announcement().contains("Active")
+			and panel_node.last_announcement().contains("2")
+			and panel_node.live_region().accessibility_live == 1,
+		"world_active_key_right"
+	) and filter_active_ok
+	world_filter_announce = panel_node.announce_count()
+	_key(_world, KEY_ENTER)
+	filter_stalled_ok = _filter_check(
+		panel_node.filter_mode() == "stalled"
+			and _row_ids(panel_node) == [stalled_a, stalled_b]
+			and panel_node.filter_text().contains("Stalled")
+			and panel_node.filter_text().contains("(2)")
+			and int(panel_node.state().get("matched_stalled", -1)) == 2
+			and int(panel_node.state().get("matched_active", -1)) == 0
+			and panel_node.row_text(0).contains("#%d" % stalled_a)
+			and panel_node.row_text(0).contains("Stalled: Trade crew")
+			and panel_node.row_text(1).contains("#%d" % stalled_b)
+			and panel_node.row_text(1).contains("Stalled: Trade crew")
+			and panel_node.announce_count() == world_filter_announce + 1
+			and panel_node.last_announcement().contains("Stalled")
+			and panel_node.last_announcement().contains("2"),
+		"world_stalled_key_enter"
+	) and filter_stalled_ok
+	world_filter_announce = panel_node.announce_count()
+	_key(_world, KEY_SPACE)
+	filter_all_ok = _filter_check(
+		panel_node.filter_mode() == "all"
+			and _row_ids(panel_node) == expected_order
+			and panel_node.filter_text() == "Status: All (4)"
+			and panel_node.phases_text().contains("Survey: 4")
+			and panel_node.has_filter_focus()
+			and panel_node.announce_count() == world_filter_announce + 1
+			and panel_node.last_announcement().contains("All")
+			and panel_node.last_announcement().contains("4"),
+		"world_space_wrap_all"
+	) and filter_all_ok
+	var jump_before_filter_pad: Dictionary = _world.last_construction_queue_jump()
+	filter_pad_ok = _filter_check(
+		panel_node.focus_filter()
+			and panel_node.has_filter_focus(),
+		"world_pad_filter_focus"
+	) and filter_pad_ok
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "active"
+			and _row_ids(panel_node) == [active_id, active_b]
+			and panel_node.has_filter_focus(),
+		"world_pad_right_active"
+	) and filter_pad_ok
+	_pad(_world, JOY_BUTTON_A)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "stalled"
+			and _row_ids(panel_node) == [stalled_a, stalled_b]
+			and panel_node.has_filter_focus()
+			and _world.last_construction_queue_jump() == jump_before_filter_pad
+			and _world.selected_id == selected_baseline
+			and _world.time_paused == paused_baseline,
+		"world_pad_a_cycles_not_jump"
+	) and filter_pad_ok
+	_pad(_world, JOY_BUTTON_DPAD_LEFT)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "active"
+			and _row_ids(panel_node) == [active_id, active_b]
+			and panel_node.has_filter_focus(),
+		"world_pad_left_active"
+	) and filter_pad_ok
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	filter_focus_ok = _filter_check(
+		panel_node.has_row_focus()
+			and panel_node.focused_index() == 0
+			and not panel_node.has_filter_focus(),
+		"world_pad_down_enters_rows"
+	) and filter_focus_ok
+	panel_node.focus_filter()
+	_pad(_world, JOY_BUTTON_DPAD_UP)
+	filter_focus_ok = _filter_check(
+		panel_node.has_row_focus()
+			and panel_node.focused_index() == 1,
+		"world_pad_up_filter_to_last_row"
+	) and filter_focus_ok
+	panel_node.focus_filter()
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "all"
+			and _row_ids(panel_node) == expected_order
+			and panel_node.filter_text() == "Status: All (4)",
+		"world_pad_wrap_all"
+	) and filter_pad_ok
+	filter_readonly_ok = _filter_check(
+		_checksums(_world.core) == baseline
+			and _world.selected_id == selected_baseline
+			and _world.time_paused == paused_baseline
+			and _world.time_rate == rate_baseline,
+		"world_filter_readonly"
+	) and filter_readonly_ok
+
 	# Reduced-motion keyboard jump: Enter on the active row lands camera exactly
 	# on its anchor; selection, pause, and rate stay untouched.
 	MenuSettings.apply_reduced_motion(true)
+	panel_node.focus_filter()
+	var reduced_camera_before: Vector3 = _world.mayor_camera.target
+	var reduced_filter_live: int = panel_node.announce_count()
+	_key(_world, KEY_RIGHT)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "active"
+			and panel_node.has_filter_focus()
+			and _world.mayor_camera.target.distance_to(reduced_camera_before) <= 0.001
+			and panel_node.announce_count() == reduced_filter_live + 1
+			and panel_node.last_announcement().length() <= A11Y_NAME_LIMIT
+			and _world.selected_id == selected_baseline
+			and _world.time_paused == paused_baseline,
+		"world_reduced_motion_filter_instant"
+	) and filter_pad_ok
+	_key(_world, KEY_RIGHT)
+	_key(_world, KEY_RIGHT)
+	filter_pad_ok = _filter_check(
+		panel_node.filter_mode() == "all" and _row_ids(panel_node) == expected_order,
+		"world_reduced_filter_reset_all"
+	) and filter_pad_ok
 	rows_ok = _check(panel_node.focus_first() and panel_node.focused_index() == 0, "world.focus_row0") and rows_ok
 	_key(_world, KEY_DOWN)
 	rows_ok = _check(panel_node.focused_index() == 1, "world.key_down") and rows_ok
@@ -787,6 +1441,15 @@ func _run() -> void:
 			and not panel_node.is_visible_in_tree(),
 		"photo.hides"
 	) and photo_ok
+	var photo_filter_mode: String = panel_node.filter_mode()
+	photo_ok = _check(
+		photo_filter_mode == "all"
+			and not panel_node.cycle_filter(1)
+			and not panel_node.select_filter("stalled")
+			and not panel_node.focus_filter()
+			and panel_node.filter_mode() == photo_filter_mode,
+		"photo.filter_refused"
+	) and photo_ok
 	photo_ok = _check(
 		not _world._on_construction_queue_jump_requested(active_id)
 			and not bool(_world.last_construction_queue_jump().get("ok", true))
@@ -797,7 +1460,8 @@ func _run() -> void:
 	photo_ok = _check(_world._exit_photo_mode(), "photo.exits") and photo_ok
 	photo_ok = _check(
 		panel_node.is_visible_in_tree() and _world.dashboard_visible
-			and _world.dashboard_panel.is_visible_in_tree(),
+			and _world.dashboard_panel.is_visible_in_tree()
+			and panel_node.filter_mode() == photo_filter_mode,
 		"photo.restores"
 	) and photo_ok
 	_world._toggle_dashboard()
@@ -815,9 +1479,17 @@ func _run() -> void:
 			and _world.time_rate == rate_baseline,
 		"readonly.checksums_and_view_state"
 	) and readonly_ok
+	filter_readonly_ok = _filter_check(
+		_checksums(_world.core) == baseline
+			and _world.selected_id == selected_baseline
+			and _world.time_paused == paused_baseline
+			and _world.time_rate == rate_baseline
+			and panel_node.filter_mode() == "all",
+		"final_readonly_filter_all"
+	) and filter_readonly_ok
 
 	MenuSettings.apply_reduced_motion(reduced_before)
-	_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok)
+	_report(rows_ok, order_ok, stalled_ok, cap_ok, jump_ok, empty_ok, photo_ok, pad_ok, readonly_ok, i18n_ok, eta_ok, filter_all_ok and filter_active_ok and filter_stalled_ok and filter_empty_ok and filter_count_ok and filter_focus_ok and filter_pad_ok and filter_i18n_ok and filter_readonly_ok)
 
 
 func _run_bridge_eta_checks() -> bool:
@@ -938,11 +1610,12 @@ func _report(
 	pad_ok: bool,
 	readonly_ok: bool,
 	i18n_ok: bool,
-	eta_ok: bool
+	eta_ok: bool,
+	filter_ok: bool
 ) -> void:
 	if _failures.is_empty() and rows_ok and order_ok and stalled_ok and cap_ok \
 			and jump_ok and empty_ok and photo_ok and pad_ok and readonly_ok \
-			and i18n_ok and eta_ok:
+			and i18n_ok and eta_ok and filter_ok:
 		print(
 			"CONSTRUCTION_QUEUE status=ok checks=%d rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1"
 			% _checks
@@ -951,6 +1624,11 @@ func _report(
 			"CONSTRUCTION_ETA status=ok checks=%d active=1 stalled=1 unknown=1 duration=1 i18n=1 readonly=1"
 			% _eta_checks
 		)
+		print(
+			"CONSTRUCTION_FILTER status=ok checks=%d all=1 active=1 stalled=1 empty=1 count=1 focus=1 pad=1 i18n=1 readonly=1"
+			% _filter_checks
+		)
+		print("CONSTRUCTION_FILTER_SMOKE OK")
 		print("CONSTRUCTION_QUEUE_SMOKE OK")
 		get_tree().quit(0)
 		return
@@ -958,6 +1636,7 @@ func _report(
 		printerr("CONSTRUCTION_QUEUE_FAIL %s" % failure)
 	print("CONSTRUCTION_QUEUE status=failed checks=%d failures=%s" % [_checks, ",".join(_failures)])
 	print("CONSTRUCTION_ETA status=failed checks=%d failures=%s" % [_eta_checks, ",".join(_failures)])
+	print("CONSTRUCTION_FILTER status=failed checks=%d failures=%s" % [_filter_checks, ",".join(_failures)])
 	print("CONSTRUCTION_QUEUE_SMOKE FAILED")
 	get_tree().quit(1)
 

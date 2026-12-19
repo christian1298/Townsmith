@@ -63,6 +63,10 @@ func _run() -> void:
 	await get_tree().process_frame
 	# No process ticks run between assertions; the bridge is driven explicitly.
 	_world.set_process(false)
+	# Keep the material tier-color assertion deterministic even when the initial
+	# simulated weather is wet: restore the dry wet-surface baseline and stop
+	# further presentation updates.
+	_world._reset_wet_surface()
 	_world.i18n.set_locale("en")
 	_world.reset_notification_history()
 	_world.core.road_clear()

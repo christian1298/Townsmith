@@ -57,6 +57,8 @@ const SUFFIX := ".json"
 const NAME_MAX := 64
 ## Above this size a file is refused rather than parsed.
 const FILE_LIMIT := 128 * 1024
+## The import picker lists at most this many exported profiles at once.
+const PICKER_LIMIT := 32
 ## Timestamps are short ISO-ish strings; the exact format is not validated.
 const CREATED_MAX := 40
 
@@ -613,11 +615,59 @@ static func list_profiles(dir: String = "") -> Array:
 			"created": str(payload.get("created", "")),
 			"valid": parsed.get("status", "error") == "ok",
 			"code": int(parsed.get("code", CODE_SCHEMA)),
+			"action": str(parsed.get("action", "")),
+			"version": int(parsed.get("version", VERSION)),
 		})
 	return result
 
 
+## Deterministic bounded listing for the import picker. Valid profiles come
+## first, sorted case-insensitively by display name then file name; invalid
+## files stay visible (marked and sorted by file name) so selecting one can
+## report its refusal code. Missing directories are an honest empty list.
+static func picker_entries(dir: String = "", limit: int = PICKER_LIMIT) -> Dictionary:
+	var entries := list_profiles(dir)
+	entries.sort_custom(_picker_entry_before)
+	var total := entries.size()
+	var cap := clampi(limit, 1, PICKER_LIMIT)
+	var shown: Array = entries
+	if shown.size() > cap:
+		shown.resize(cap)
+	return {
+		"entries": shown,
+		"total": total,
+		"shown": shown.size(),
+		"truncated": total > shown.size(),
+		"limit": cap,
+	}
+
+
+static func _picker_entry_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_valid := bool(a.get("valid", false))
+	var b_valid := bool(b.get("valid", false))
+	if a_valid != b_valid:
+		return a_valid
+	var a_name := str(a.get("name", a.get("file", ""))).to_lower()
+	var b_name := str(b.get("name", b.get("file", ""))).to_lower()
+	if a_name != b_name:
+		return a_name < b_name
+	return str(a.get("file", "")) < str(b.get("file", ""))
+
+
 # --- helpers ---------------------------------------------------------------
+
+## Formatting arguments for `message_key`. Action names are bounded so an
+## invalid file cannot inject an unbounded string into a status label.
+static func message_args(result: Dictionary) -> Dictionary:
+	var action := str(result.get("action", ""))
+	if action.length() > 64:
+		action = action.substr(0, 64)
+	return {
+		"version": str(result.get("version", VERSION)),
+		"expected": str(VERSION),
+		"action": action,
+	}
+
 
 ## i18n key for a result code, so the UI never carries English copy.
 static func message_key(code: int) -> String:

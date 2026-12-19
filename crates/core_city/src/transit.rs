@@ -35,6 +35,9 @@ pub const MIN_STOPS_PER_LINE: usize = 2;
 /// Largest per-vehicle capacity accepted from a save.
 pub const MAX_TRANSIT_VEHICLE_CAPACITY: u32 = 1_000;
 
+/// Longest custom line name accepted from a request or save, in characters.
+pub const MAX_TRANSIT_LINE_NAME_CHARS: usize = 48;
+
 /// Shortest accepted headway between buses.
 pub const MIN_TRANSIT_HEADWAY_S: u32 = 30;
 
@@ -126,6 +129,10 @@ impl TransitStop {
 pub struct TransitLine {
     /// Stable id within the world.
     pub id: u64,
+    /// Optional custom line name; omitted while empty so unnamed saves stay
+    /// byte-identical to the pre-name schema.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Stops snapped to road-grid cells.
     pub stops: Vec<TransitStop>,
     /// Passenger capacity of one vehicle.
@@ -249,6 +256,13 @@ pub enum TransitError {
     },
     /// Fare is non-finite or outside the allowed range.
     InvalidFare,
+    /// A line name is not stored trimmed or contains a control character.
+    InvalidName,
+    /// A line name is longer than the allowed limit.
+    NameTooLong {
+        /// Maximum accepted characters.
+        limit: usize,
+    },
     /// A stop cell is outside the world range.
     StopOutOfRange,
     /// A requested stop position could not be snapped to a road cell.
@@ -290,6 +304,8 @@ impl TransitError {
             Self::InvalidCapacity { .. } => "invalid_capacity",
             Self::InvalidHeadway { .. } => "invalid_headway",
             Self::InvalidFare => "invalid_fare",
+            Self::InvalidName => "invalid_name",
+            Self::NameTooLong { .. } => "name_too_long",
             Self::StopOutOfRange => "stop_out_of_range",
             Self::StopNotOnRoad { .. } => "stop_not_on_road",
             Self::SeedMismatch { .. } => "seed_mismatch",
@@ -331,6 +347,13 @@ impl fmt::Display for TransitError {
                 formatter,
                 "fare must be finite and within 0..={MAX_TRANSIT_FARE}"
             ),
+            Self::InvalidName => write!(
+                formatter,
+                "line name must be trimmed and contain no control characters"
+            ),
+            Self::NameTooLong { limit } => {
+                write!(formatter, "line name exceeds {limit} characters")
+            }
             Self::StopOutOfRange => write!(formatter, "transit stop cell is out of world range"),
             Self::StopNotOnRoad { index } => {
                 write!(formatter, "stop {index} is not within {STOP_SNAP_RADIUS_M} m of a road")
@@ -440,6 +463,7 @@ impl TransitStore {
         }
         let candidate = TransitLine {
             id: self.next_id,
+            name: String::new(),
             stops,
             vehicle_capacity,
             headway_s,
@@ -469,10 +493,90 @@ impl TransitStore {
         self.lines.len() != before
     }
 
+    /// Rename one line by id. The name is trimmed and bounded; an empty name
+    /// clears the custom label. Unknown ids and invalid names leave the store
+    /// unchanged.
+    pub fn rename(&mut self, id: u64, name: &str) -> Result<TransitLine, TransitError> {
+        let name = sanitize_line_name(name)?;
+        self.modify_line(id, |line| {
+            line.name = name;
+            Ok(())
+        })
+    }
+
+    /// Replace one line's name and service parameters atomically.
+    ///
+    /// Every field is validated before the line is committed; a refusal leaves
+    /// the stored line and checksum unchanged.
+    pub fn update_line(
+        &mut self,
+        id: u64,
+        name: &str,
+        vehicle_capacity: u32,
+        headway_s: u32,
+        fare: f64,
+    ) -> Result<TransitLine, TransitError> {
+        let name = sanitize_line_name(name)?;
+        self.modify_line(id, |line| {
+            line.name = name;
+            line.vehicle_capacity = vehicle_capacity;
+            line.headway_s = headway_s;
+            line.fare = fare;
+            Ok(())
+        })
+    }
+
+    /// Set one line's vehicle capacity, rejecting out-of-range values without
+    /// mutating the store.
+    pub fn set_vehicle_capacity(
+        &mut self,
+        id: u64,
+        vehicle_capacity: u32,
+    ) -> Result<TransitLine, TransitError> {
+        self.modify_line(id, |line| {
+            line.vehicle_capacity = vehicle_capacity;
+            Ok(())
+        })
+    }
+
+    /// Set one line's headway in seconds, rejecting out-of-range values without
+    /// mutating the store.
+    pub fn set_headway_s(&mut self, id: u64, headway_s: u32) -> Result<TransitLine, TransitError> {
+        self.modify_line(id, |line| {
+            line.headway_s = headway_s;
+            Ok(())
+        })
+    }
+
+    /// Set one line's fare per rider, rejecting non-finite or out-of-range
+    /// values without mutating the store.
+    pub fn set_fare(&mut self, id: u64, fare: f64) -> Result<TransitLine, TransitError> {
+        self.modify_line(id, |line| {
+            line.fare = fare;
+            Ok(())
+        })
+    }
+
     /// Remove every line and reset the id counter.
     pub fn clear(&mut self) {
         self.lines.clear();
         self.next_id = 1;
+    }
+
+    fn modify_line<F>(&mut self, id: u64, modify: F) -> Result<TransitLine, TransitError>
+    where
+        F: FnOnce(&mut TransitLine) -> Result<(), TransitError>,
+    {
+        let index = self
+            .lines
+            .iter()
+            .position(|line| line.id == id)
+            .ok_or(TransitError::UnknownId { id })?;
+        let mut candidate = self.lines[index].clone();
+        modify(&mut candidate)?;
+        validate_line(&candidate)?;
+        self.lines[index] = candidate.clone();
+        Ok(candidate)
     }
 
     /// Serialize as pretty JSON.
@@ -672,7 +776,38 @@ fn scale_count(value: u64, days: f64) -> u64 {
     }
 }
 
+/// Trim and validate a requested line name.
+///
+/// Leading/trailing whitespace is removed deterministically; control
+/// characters and names longer than [`MAX_TRANSIT_LINE_NAME_CHARS`] are
+/// rejected. An empty name is valid and means "use the default Line N label".
+pub fn sanitize_line_name(name: &str) -> Result<String, TransitError> {
+    let trimmed = name.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(TransitError::InvalidName);
+    }
+    if trimmed.chars().count() > MAX_TRANSIT_LINE_NAME_CHARS {
+        return Err(TransitError::NameTooLong {
+            limit: MAX_TRANSIT_LINE_NAME_CHARS,
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_line_name(name: &str) -> Result<(), TransitError> {
+    if name != name.trim() || name.chars().any(char::is_control) {
+        return Err(TransitError::InvalidName);
+    }
+    if name.chars().count() > MAX_TRANSIT_LINE_NAME_CHARS {
+        return Err(TransitError::NameTooLong {
+            limit: MAX_TRANSIT_LINE_NAME_CHARS,
+        });
+    }
+    Ok(())
+}
+
 fn validate_line(line: &TransitLine) -> Result<(), TransitError> {
+    validate_line_name(&line.name)?;
     if line.stops.len() < MIN_STOPS_PER_LINE {
         return Err(TransitError::TooFewStops);
     }
@@ -1020,6 +1155,214 @@ mod tests {
         assert!(removal.remove(1));
         assert!(!removal.remove(1));
         assert!(removal.is_empty());
+    }
+
+    #[test]
+    fn unnamed_lines_keep_legacy_json_and_old_saves_load_unchanged() {
+        let store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("\"name\""));
+        assert_eq!(TransitStore::from_json(&json).expect("decode"), store);
+        let legacy = serde_json::json!({
+            "format_version": 1,
+            "seed": SEED,
+            "next_id": 2,
+            "lines": [{
+                "id": 1,
+                "stops": [{"cell": [0, 0]}, {"cell": [100, 0]}],
+                "vehicle_capacity": 40,
+                "headway_s": 600,
+                "fare": 2.0
+            }]
+        });
+        let legacy_text = serde_json::to_string_pretty(&legacy).expect("legacy");
+        let decoded = TransitStore::from_json(&legacy_text).expect("legacy decode");
+        assert_eq!(decoded, store);
+        assert!(decoded.lines[0].name.is_empty());
+        assert_eq!(decoded.to_json_pretty().expect("reencode"), json);
+        assert_eq!(decoded.checksum(), store.checksum());
+        let empty = TransitStore::new(SEED);
+        assert_eq!(
+            empty.to_json_pretty().expect("empty json"),
+            format!("{{\n  \"format_version\": 1,\n  \"seed\": {SEED}\n}}")
+        );
+    }
+
+    #[test]
+    fn rename_trims_bounds_and_rejects_invalid_names_without_mutation() {
+        let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let before = store.clone();
+        let before_json = store.to_json_pretty().expect("json");
+        let before_checksum = store.checksum();
+        let renamed = store.rename(1, "  Riverside Express  ").expect("rename");
+        assert_eq!(renamed.name, "Riverside Express");
+        assert_eq!(store.lines[0].name, "Riverside Express");
+        assert_ne!(store.checksum(), before_checksum);
+        let named_json = store.to_json_pretty().expect("named json");
+        assert!(named_json.contains("\"name\": \"Riverside Express\""));
+        let decoded = TransitStore::from_json(&named_json).expect("named decode");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        // Clearing the name returns to the legacy byte-identical encoding.
+        let cleared = store.rename(1, "   ").expect("clear name");
+        assert!(cleared.name.is_empty());
+        assert_eq!(store.to_json_pretty().expect("cleared json"), before_json);
+        assert_eq!(store.checksum(), before_checksum);
+
+        let checksum = store.checksum();
+        assert_eq!(
+            store.rename(1, "bad\nname").expect_err("control character"),
+            TransitError::InvalidName
+        );
+        assert_eq!(store.checksum(), checksum);
+        let long = "x".repeat(MAX_TRANSIT_LINE_NAME_CHARS + 1);
+        assert_eq!(
+            store.rename(1, &long).expect_err("too long"),
+            TransitError::NameTooLong {
+                limit: MAX_TRANSIT_LINE_NAME_CHARS
+            }
+        );
+        assert_eq!(store.checksum(), checksum);
+        assert_eq!(
+            store.rename(99, "Unknown").expect_err("unknown id"),
+            TransitError::UnknownId { id: 99 }
+        );
+        assert_eq!(store.checksum(), checksum);
+
+        // Loaded saves may not carry untrimmed or over-long names.
+        let mut tampered = before.clone();
+        tampered.lines[0].name = " padded ".to_string();
+        assert_eq!(
+            tampered.validate().expect_err("untrimmed"),
+            TransitError::InvalidName
+        );
+        let mut too_long = before.clone();
+        too_long.lines[0].name = long;
+        assert_eq!(
+            too_long.validate().expect_err("too long"),
+            TransitError::NameTooLong {
+                limit: MAX_TRANSIT_LINE_NAME_CHARS
+            }
+        );
+    }
+
+    #[test]
+    fn update_and_service_setters_validate_atomically() {
+        let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let second = store
+            .add_stops(
+                vec![TransitStop::new([10, 20]), TransitStop::new([110, 20])],
+                55,
+                300,
+                2.5,
+            )
+            .expect("second line");
+        assert!(second.name.is_empty());
+        let baseline = store.clone();
+
+        let updated = store
+            .update_line(1, "  Harbor Loop ", 80, 240, 3.25)
+            .expect("update line");
+        assert_eq!(updated.id, 1);
+        assert_eq!(updated.name, "Harbor Loop");
+        assert_eq!(updated.vehicle_capacity, 80);
+        assert_eq!(updated.headway_s, 240);
+        assert!((updated.fare - 3.25).abs() < 1e-12);
+        // Stops and the other line are untouched.
+        assert_eq!(store.lines[0].stops, baseline.lines[0].stops);
+        assert_eq!(store.lines[1], baseline.lines[1]);
+
+        let after_update = store.clone();
+        let after_checksum = store.checksum();
+        assert_eq!(
+            store
+                .update_line(1, "Valid", 0, 240, 1.0)
+                .expect_err("capacity"),
+            TransitError::InvalidCapacity { capacity: 0 }
+        );
+        assert_eq!(store, after_update);
+        assert_eq!(store.checksum(), after_checksum);
+        assert_eq!(
+            store
+                .update_line(1, "Valid", 80, MIN_TRANSIT_HEADWAY_S - 1, 1.0)
+                .expect_err("headway"),
+            TransitError::InvalidHeadway {
+                headway_s: MIN_TRANSIT_HEADWAY_S - 1
+            }
+        );
+        assert_eq!(store, after_update);
+        assert_eq!(
+            store
+                .update_line(1, "Valid", 80, 240, f64::INFINITY)
+                .expect_err("fare"),
+            TransitError::InvalidFare
+        );
+        assert_eq!(store, after_update);
+        assert_eq!(
+            store
+                .update_line(1, "a\u{7}b", 80, 240, 1.0)
+                .expect_err("name"),
+            TransitError::InvalidName
+        );
+        assert_eq!(store, after_update);
+        assert_eq!(
+            store
+                .update_line(99, "Missing", 80, 240, 1.0)
+                .expect_err("unknown"),
+            TransitError::UnknownId { id: 99 }
+        );
+        assert_eq!(store, after_update);
+
+        // Granular setters use the same bounds and rollback discipline.
+        assert_eq!(
+            store
+                .set_vehicle_capacity(1, MAX_TRANSIT_VEHICLE_CAPACITY + 1)
+                .expect_err("capacity high"),
+            TransitError::InvalidCapacity {
+                capacity: MAX_TRANSIT_VEHICLE_CAPACITY + 1
+            }
+        );
+        assert_eq!(
+            store
+                .set_headway_s(1, MIN_TRANSIT_HEADWAY_S - 1)
+                .expect_err("headway low"),
+            TransitError::InvalidHeadway {
+                headway_s: MIN_TRANSIT_HEADWAY_S - 1
+            }
+        );
+        assert_eq!(
+            store
+                .set_fare(1, MAX_TRANSIT_FARE + 0.5)
+                .expect_err("fare high"),
+            TransitError::InvalidFare
+        );
+        assert_eq!(store, after_update);
+        assert_eq!(
+            store
+                .set_vehicle_capacity(1, MAX_TRANSIT_VEHICLE_CAPACITY)
+                .expect("capacity max")
+                .vehicle_capacity,
+            MAX_TRANSIT_VEHICLE_CAPACITY
+        );
+        assert_eq!(
+            store
+                .set_headway_s(1, MIN_TRANSIT_HEADWAY_S)
+                .expect("headway min")
+                .headway_s,
+            MIN_TRANSIT_HEADWAY_S
+        );
+        assert!(
+            (store.set_fare(1, MAX_TRANSIT_FARE).expect("fare max").fare - MAX_TRANSIT_FARE).abs()
+                < 1e-12
+        );
+
+        // Updated service values drive the existing ridership math.
+        let flows = vec![CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 10_000)];
+        let report = store.advance(1.0, &flows);
+        let line = store.line(1).expect("line 1");
+        assert_eq!(line.trips_per_day(), TRANSIT_SECONDS_PER_DAY / 30);
+        assert!(report.riders <= report.capacity);
+        assert!(report.fare_revenue > 0.0);
     }
 
     #[test]

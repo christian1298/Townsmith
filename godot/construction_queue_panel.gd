@@ -8,17 +8,23 @@ extends VBoxContainer
 ## (stall reason from site state) and then in-progress sites by placement id
 ## ascending, renders at most MAX_ROWS focusable rows with an aggregated
 ## overflow label and phase counts, and never writes a store, save, or
-## checksum. Names use the localized starter display table; missing fields
-## render `—` with a localized reason on the screen-reader description.
-## Progress carries a compact localized ETA when the bridge `eta_s` is present
-## and the site is staffed and unstalled; otherwise the ETA cell reads `—`
-## with its reason (stalled sites never advertise an active ETA).
+## checksum. A focusable status filter cycles All -> Active -> Stalled
+## (session-only, All default) before the 32-row cap while preserving the
+## stalled-first / id-ascending order within each mode, filtered counts,
+## filtered phase counts/overflow, and a localized no-match state. Names use
+## the localized starter display table; missing fields render `—` with a
+## localized reason on the screen-reader description. Progress carries a
+## compact localized ETA when the bridge `eta_s` is present and the site is
+## staffed and unstalled; otherwise the ETA cell reads `—` with its reason
+## (stalled sites never advertise an active ETA).
 ##
 ## Layout is built once in `_init()`; `refresh()` only rewrites text,
 ## visibility, and accessibility properties, so the dashboard's 0.5 s cadence
 ## allocates no nodes. Activating a row emits `jump_requested(placement_id)`
 ## once; the world validates the placement and moves the camera through the
-## shared fly-to path without changing selection or pause state.
+## shared fly-to path without changing selection or pause state. The filter
+## sits after the rows in the section's focus ring and cycles on
+## Enter/Space/A, Left/Right, or click while focused, announcing politely.
 
 signal jump_requested(placement_id: int)
 
@@ -26,6 +32,10 @@ const StalledSites = preload("res://stalled_sites.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 
 const MAX_ROWS := 32
+const FILTER_ALL := "all"
+const FILTER_ACTIVE := "active"
+const FILTER_STALLED := "stalled"
+const FILTER_ORDER := [FILTER_ALL, FILTER_ACTIVE, FILTER_STALLED]
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_POLITE := 1
@@ -62,6 +72,8 @@ const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 var _i18n
 var _title: Label
 var _summary: Label
+var _filter_button: Button
+var _filter_mode := FILTER_ALL
 var _phases: Label
 var _reason: Label
 var _overflow: Label
@@ -100,6 +112,25 @@ func _init() -> void:
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
 	add_child(_summary)
+
+	_filter_button = Button.new()
+	_filter_button.name = "ConstructionQueueFilter"
+	_filter_button.focus_mode = Control.FOCUS_ALL
+	_filter_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_filter_button.clip_text = true
+	_filter_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_filter_button.custom_minimum_size = Vector2(0.0, 24.0)
+	_filter_button.add_theme_font_size_override("font_size", 12)
+	_filter_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_filter_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_filter_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_filter_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_filter_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
+	_filter_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+	_filter_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+	_filter_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_filter_button.pressed.connect(_on_filter_pressed)
+	add_child(_filter_button)
 
 	_phases = Label.new()
 	_phases.name = "ConstructionQueuePhases"
@@ -220,8 +251,7 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 			if raw_placement is Dictionary:
 				placements_by_id[int((raw_placement as Dictionary).get("id", -1))] = raw_placement
 
-	var entries: Array[Dictionary] = []
-	var phase_counts: Dictionary = {}
+	var all_entries: Array[Dictionary] = []
 	if ok:
 		var order_index := 0
 		for raw_site in sites_value:
@@ -234,8 +264,7 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 						raw_reason = "payment"
 					var stalled := not raw_reason.is_empty()
 					var phase_code := str(site.get("phase", "")).strip_edges()
-					phase_counts[phase_code] = int(phase_counts.get(phase_code, 0)) + 1
-					entries.append({
+					all_entries.append({
 						"site": site,
 						"id": id,
 						"stalled": stalled,
@@ -244,28 +273,54 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 						"order": order_index,
 					})
 			order_index += 1
-		entries.sort_custom(_site_entry_less)
+		all_entries.sort_custom(_site_entry_less)
 
-	var active_count := entries.size()
+	var active_count := all_entries.size()
 	var stalled_count := 0
-	for entry in entries:
+	for entry in all_entries:
 		if bool(entry.get("stalled", false)):
 			stalled_count += 1
-	var overflow := maxi(0, active_count - MAX_ROWS)
-	_visible_count = mini(active_count, MAX_ROWS)
+
+	# Filter before the cap while preserving the already-sorted deterministic
+	# order inside each status mode.
+	var entries: Array[Dictionary] = []
+	var phase_counts: Dictionary = {}
+	var matched_active := 0
+	var matched_stalled := 0
+	for entry in all_entries:
+		if not _entry_matches_filter(entry, _filter_mode):
+			continue
+		entries.append(entry)
+		var phase_code := str(entry.get("phase", ""))
+		phase_counts[phase_code] = int(phase_counts.get(phase_code, 0)) + 1
+		if bool(entry.get("stalled", false)):
+			matched_stalled += 1
+		else:
+			matched_active += 1
+
+	var matched_count := entries.size()
+	var overflow := maxi(0, matched_count - MAX_ROWS)
+	_visible_count = mini(matched_count, MAX_ROWS)
 	_rows_data = []
 	for index in _visible_count:
 		var entry: Dictionary = entries[index]
 		_rows_data.append(_build_row(entry, placements_by_id))
 
 	var empty := ok and active_count == 0
+	var no_match := ok and active_count > 0 and matched_count == 0
 	_state = {
 		"ok": ok,
 		"available": ok,
 		"empty": empty,
+		"no_match": no_match,
 		"error_code": error_code,
+		"filter": _filter_mode,
 		"active": active_count,
 		"stalled": stalled_count,
+		"total": active_count,
+		"matched": matched_count,
+		"matched_active": matched_active,
+		"matched_stalled": matched_stalled,
 		"shown": _visible_count,
 		"overflow": overflow,
 		"phase_counts": phase_counts.duplicate(true),
@@ -301,6 +356,28 @@ func overflow_text() -> String:
 
 func hint_text() -> String:
 	return _hint.text
+
+
+func filter_mode() -> String:
+	return _filter_mode
+
+
+func filter_text() -> String:
+	if _filter_button == null or not _filter_button.visible:
+		return ""
+	return _filter_button.text
+
+
+func filter_a11y_name() -> String:
+	if _filter_button == null:
+		return ""
+	return str(_filter_button.accessibility_name)
+
+
+func filter_a11y_description() -> String:
+	if _filter_button == null:
+		return ""
+	return str(_filter_button.accessibility_description)
 
 
 func empty_visible() -> bool:
@@ -349,10 +426,12 @@ func rows() -> Array[Button]:
 
 
 func focus_first() -> bool:
-	if _visible_count <= 0:
-		return false
-	_rows[0].grab_focus()
-	return _rows[0].has_focus()
+	if _visible_count > 0:
+		_rows[0].grab_focus()
+		return _rows[0].has_focus()
+	if bool(_state.get("no_match", false)) and focus_filter():
+		return true
+	return false
 
 
 func focus_last() -> bool:
@@ -369,11 +448,37 @@ func focus_index(index: int) -> bool:
 	return _rows[index].has_focus()
 
 
+func focus_filter() -> bool:
+	if _filter_button == null or not _filter_button.visible \
+			or _filter_button.disabled or not is_visible_in_tree():
+		return false
+	_filter_button.grab_focus()
+	return _filter_button.has_focus()
+
+
 func has_row_focus() -> bool:
 	for index in _visible_count:
 		if is_instance_valid(_rows[index]) and _rows[index].has_focus():
 			return true
 	return false
+
+
+func has_filter_focus() -> bool:
+	return _filter_button != null and _filter_button.visible \
+		and _filter_button.has_focus()
+
+
+func has_control_focus() -> bool:
+	return has_row_focus() or has_filter_focus()
+
+
+func can_focus_section() -> bool:
+	return _visible_count > 0 or (bool(_state.get("no_match", false)) and focus_filter_available())
+
+
+func focus_filter_available() -> bool:
+	return _filter_button != null and _filter_button.visible \
+		and not _filter_button.disabled
 
 
 func focused_index() -> int:
@@ -386,16 +491,41 @@ func focused_index() -> int:
 func move_focus(step: int) -> int:
 	if _visible_count <= 0:
 		return -1
+	if has_filter_focus():
+		var wrap_index := 0 if step >= 0 else _visible_count - 1
+		_rows[wrap_index].grab_focus()
+		return wrap_index
 	var index := focused_index()
 	if index < 0:
 		index = 0 if step >= 0 else _visible_count - 1
-	else:
-		index = posmod(index + step, _visible_count)
-	_rows[index].grab_focus()
-	return index
+		_rows[index].grab_focus()
+		return index
+	var next := index + step
+	if next < 0 or next >= _visible_count:
+		if _filter_button != null and _filter_button.visible:
+			_filter_button.grab_focus()
+			return -1
+		next = posmod(next, _visible_count)
+	_rows[next].grab_focus()
+	return next
 
 
 func handle_pad(action: String) -> bool:
+	if has_filter_focus():
+		match action:
+			"ui_left":
+				return cycle_filter(-1)
+			"ui_right", "ui_accept":
+				return cycle_filter(1)
+			"ui_up":
+				if _visible_count > 0:
+					_rows[_visible_count - 1].grab_focus()
+				return true
+			"ui_down":
+				if _visible_count > 0:
+					_rows[0].grab_focus()
+				return true
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -409,9 +539,51 @@ func handle_pad(action: String) -> bool:
 
 
 func handle_accept() -> bool:
+	if has_filter_focus():
+		return cycle_filter(1)
 	if not has_row_focus():
 		return false
 	return _activate_row(focused_index())
+
+
+## Cycle the status filter (All -> Active -> Stalled) deterministically. The
+## selected mode is session-only, filters before the row cap, keeps focus on
+## the filter, and announces the filtered result politely. Hidden/photo states
+## refuse without changing the mode.
+func cycle_filter(step: int = 1) -> bool:
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)):
+		return false
+	if not focus_filter_available():
+		return false
+	var current := maxi(0, FILTER_ORDER.find(_filter_mode))
+	var next := posmod(current + step, FILTER_ORDER.size())
+	_filter_mode = str(FILTER_ORDER[next])
+	refresh(_last_construction, _last_placements)
+	_announce_filter_result()
+	return true
+
+
+## Select a known status filter mode directly (used by tests and callers that
+## already know the deterministic choice). Visibility rules match cycling.
+func select_filter(mode: String) -> bool:
+	if not FILTER_ORDER.has(mode):
+		return false
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)):
+		return false
+	if not focus_filter_available() or mode == _filter_mode:
+		return false
+	_filter_mode = mode
+	refresh(_last_construction, _last_placements)
+	_announce_filter_result()
+	return true
+
+
+func _on_filter_pressed() -> void:
+	if not is_visible_in_tree() or not focus_filter_available():
+		return
+	if not _filter_button.has_focus():
+		_filter_button.grab_focus()
+	cycle_filter(1)
 
 
 func activate_focused() -> bool:
@@ -478,6 +650,27 @@ func announce_jump(placement_id: int, ok: bool) -> void:
 	))
 
 
+func _announce_filter_result() -> void:
+	if not bool(_state.get("ok", false)):
+		return
+	var value := _filter_value_text(_filter_mode)
+	if bool(_state.get("no_match", false)):
+		_announce(_t(
+			"base.ui.construction_queue.live.filter_no_match",
+			"Status {value}: no matching construction sites",
+			{"value": value}
+		))
+		return
+	_announce(_t(
+		"base.ui.construction_queue.live.filter",
+		"Status {value}: {count} construction sites",
+		{
+			"value": value,
+			"count": _fmt_int(int(_state.get("matched", 0))),
+		}
+	))
+
+
 func _announce(text: String) -> void:
 	var clipped := _clip(text, A11Y_NAME_LIMIT)
 	_last_announcement = clipped
@@ -537,6 +730,10 @@ func a11y_snapshot() -> Dictionary:
 			"name": str(_summary.accessibility_name),
 			"description": str(_summary.accessibility_description),
 		},
+		"filter": {
+			"name": str(_filter_button.accessibility_name),
+			"description": str(_filter_button.accessibility_description),
+		},
 		"rows": row_entries,
 		"live": {
 			"name": str(_live.accessibility_name),
@@ -549,10 +746,14 @@ func a11y_snapshot() -> Dictionary:
 func _render_state() -> void:
 	_refresh_titles()
 	var ok := bool(_state.get("ok", false))
+	if _filter_button != null:
+		_filter_button.visible = ok
 	if not ok:
 		_apply_unavailable(str(_state.get("error_code", "")))
 	elif bool(_state.get("empty", false)):
 		_apply_empty()
+	elif bool(_state.get("no_match", false)):
+		_apply_no_match()
 	else:
 		_apply_populated()
 	_render_rows()
@@ -568,13 +769,13 @@ func _refresh_titles() -> void:
 	_title.accessibility_description = _clip(
 		_t(
 			"base.ui.construction_queue.a11y.desc",
-			"Read-only active construction sites. Up/down moves, Enter or A focuses the camera."
+			"Read-only active construction sites. Up/down moves, Left/Right cycles the status filter, Enter or A activates, Esc or B closes."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	_hint.text = _t(
 		"base.ui.construction_queue.hint",
-		"Up/Down move · Enter/A focuses · Esc/B closes"
+		"Up/Down move · Left/Right filter · Enter/A activates · Esc/B closes"
 	)
 	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
 	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
@@ -583,6 +784,7 @@ func _refresh_titles() -> void:
 		A11Y_NAME_LIMIT
 	)
 	_live.accessibility_live = A11Y_LIVE_POLITE
+	_refresh_filter_label()
 
 
 func _apply_empty() -> void:
@@ -600,6 +802,8 @@ func _apply_empty() -> void:
 
 
 func _apply_unavailable(error_code: String) -> void:
+	if _filter_button != null and _filter_button.has_focus():
+		_filter_button.release_focus()
 	_summary.text = DASH
 	var reason: String = _t("base.ui.construction_queue.unavailable", "Construction queue unavailable.")
 	if not error_code.is_empty():
@@ -618,6 +822,57 @@ func _apply_unavailable(error_code: String) -> void:
 	_overflow.visible = false
 	_overflow.text = ""
 	_set_a11y(_overflow, "", "")
+
+
+func _apply_no_match() -> void:
+	_apply_populated()
+	var text := _t(
+		"base.ui.construction_queue.no_match",
+		"No construction sites match this filter"
+	)
+	_reason.visible = true
+	_reason.text = text
+	_set_a11y(_reason, text, text)
+
+
+func _refresh_filter_label() -> void:
+	if _filter_button == null:
+		return
+	var value := _filter_value_text(_filter_mode)
+	var count := _fmt_int(int(_state.get("matched", 0)))
+	var text := _t(
+		"base.ui.construction_queue.filter.label",
+		"Status: {value} ({count})",
+		{"value": value, "count": count}
+	)
+	_filter_button.text = text
+	_filter_button.accessibility_name = _clip(text, A11Y_NAME_LIMIT)
+	_filter_button.accessibility_description = _clip(
+		_t(
+			"base.ui.construction_queue.filter.a11y",
+			"Status filter: {value}, {count} matching construction sites. Activate or Left/Right to cycle.",
+			{"value": value, "count": count}
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _filter_value_text(mode: String) -> String:
+	match mode:
+		FILTER_ACTIVE:
+			return _t("base.ui.construction_queue.filter.active", "Active")
+		FILTER_STALLED:
+			return _t("base.ui.construction_queue.filter.stalled", "Stalled")
+	return _t("base.ui.construction_queue.filter.all", "All")
+
+
+func _entry_matches_filter(entry: Dictionary, mode: String) -> bool:
+	var stalled := bool(entry.get("stalled", false))
+	if mode == FILTER_ACTIVE:
+		return not stalled
+	if mode == FILTER_STALLED:
+		return stalled
+	return true
 
 
 func _apply_populated() -> void:
@@ -683,20 +938,47 @@ func _render_rows() -> void:
 
 
 func _wire_focus_ring() -> void:
+	var filter_available := _filter_button != null and _filter_button.visible
 	if _visible_count <= 0:
 		for row in _rows:
 			row.focus_neighbor_top = NodePath()
 			row.focus_neighbor_bottom = NodePath()
+		if filter_available:
+			var self_path := _filter_button.get_path()
+			_filter_button.focus_neighbor_top = self_path
+			_filter_button.focus_neighbor_bottom = self_path
+			_filter_button.focus_neighbor_left = self_path
+			_filter_button.focus_neighbor_right = self_path
+		else:
+			_filter_button.focus_neighbor_top = NodePath()
+			_filter_button.focus_neighbor_bottom = NodePath()
+			_filter_button.focus_neighbor_left = NodePath()
+			_filter_button.focus_neighbor_right = NodePath()
 		return
+	var filter_path := _filter_button.get_path() if filter_available else NodePath()
 	for index in _rows.size():
 		if index >= _visible_count:
 			_rows[index].focus_neighbor_top = NodePath()
 			_rows[index].focus_neighbor_bottom = NodePath()
 			continue
-		var previous := _rows[(index - 1 + _visible_count) % _visible_count]
-		var next := _rows[(index + 1) % _visible_count]
-		_rows[index].focus_neighbor_top = previous.get_path()
-		_rows[index].focus_neighbor_bottom = next.get_path()
+		var previous_path := filter_path
+		if index > 0 or not filter_available:
+			previous_path = _rows[(index - 1 + _visible_count) % _visible_count].get_path()
+		var next_path := filter_path
+		if index < _visible_count - 1 or not filter_available:
+			next_path = _rows[(index + 1) % _visible_count].get_path()
+		_rows[index].focus_neighbor_top = previous_path
+		_rows[index].focus_neighbor_bottom = next_path
+	if filter_available:
+		_filter_button.focus_neighbor_top = _rows[_visible_count - 1].get_path()
+		_filter_button.focus_neighbor_bottom = _rows[0].get_path()
+		_filter_button.focus_neighbor_left = filter_path
+		_filter_button.focus_neighbor_right = filter_path
+	else:
+		_filter_button.focus_neighbor_top = NodePath()
+		_filter_button.focus_neighbor_bottom = NodePath()
+		_filter_button.focus_neighbor_left = NodePath()
+		_filter_button.focus_neighbor_right = NodePath()
 
 
 func _site_entry_less(a: Dictionary, b: Dictionary) -> bool:
