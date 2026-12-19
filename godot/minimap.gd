@@ -1,6 +1,8 @@
 extends Control
 
 const BusLines = preload("res://bus_lines.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
+const MinimapLegendControl = preload("res://minimap_legend.gd")
 
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
 ## and six data layers: Base, Services, Traffic, Zones, Districts, and Transit.
@@ -51,6 +53,13 @@ const REFRESH_SECONDS := 0.5
 ## Bounded read budgets. A 250k-placement save must not stall the panel.
 const MAX_ROADS := 512
 const MAX_PLACEMENTS := 4096
+## Deterministic one-way arrow budget on the minimap: one arrow per eligible
+## segment (centre, along `start -> end`), short segments are skipped to avoid
+## clutter, and a dense graph is sampled evenly after a stable id/geometry sort.
+const MAX_ONEWAY_ARROWS := 128
+const MIN_ONEWAY_ARROW_LENGTH_M := 10.0
+const ONE_WAY_ARROW_LEN_PX := 6.0
+const ONE_WAY_ARROW_HALF_WIDTH_PX := 2.6
 ## Layer draw/classification budgets. Counts report the real payload totals;
 ## geometry past a cap is omitted and noted in the state (`truncated`) and the
 ## compact legend (`+N more`) instead of silently disappearing.
@@ -97,6 +106,8 @@ const TITLE_H := 18.0
 const LAYER_H := 18.0
 const FOOTER_H := 16.0
 const HINT_H := 14.0
+const LEGEND_H := 26.0
+const LEGEND_GAP := 2.0
 const ZOOM_LABEL_W := 76.0
 const MARKER_RADIUS := 4.0
 const CAMERA_CONE_PX := 30.0
@@ -108,6 +119,8 @@ const BORDER := Color(0.55, 0.62, 0.70, 0.85)
 const FOCUS_COLOR := Color(0.98, 0.82, 0.36)
 const TEXT_COLOR := Color(0.86, 0.90, 0.94)
 const ROAD_COLOR := Color(0.78, 0.78, 0.72)
+## Shipped one-way arrow amber, matching the world road overlay's arrow color.
+const ONE_WAY_COLOR := Color(1.0, 0.78, 0.20, 0.90)
 const HOME_COLOR := Color(0.45, 0.82, 0.50)
 const WORK_COLOR := Color(0.45, 0.65, 0.95)
 const CIVIC_COLOR := Color(0.95, 0.78, 0.35)
@@ -179,6 +192,8 @@ const KIND_WORK := "work"
 const KIND_CIVIC := "civic"
 
 var _i18n
+var _palette_mode := "off"
+var _palette: Dictionary = {}
 var _roads_source := Callable()
 var _placements_source := Callable()
 var _camera_source := Callable()
@@ -195,10 +210,19 @@ var _live_label: Label
 var _zoom_label: Label
 var _counts_label: Label
 var _hint_label: Label
+var _legend
+var _legend_entries: Array = []
+var _legend_status := "ok"
+var _legend_status_text := ""
 var _open := false
 var _refresh_accum := 0.0
 # Cached draw data, rebuilt only by `refresh()`.
 var _roads: Array = []
+var _one_way_arrows: Array = []
+var _one_way_stats: Dictionary = {
+	"segments": 0, "eligible": 0, "arrows": 0, "short": 0,
+	"malformed": 0, "truncated": 0,
+}
 var _placements: Array = []
 var _camera := {}
 var _fit := Rect2()
@@ -226,13 +250,96 @@ var _left_trigger_held := false
 var _right_trigger_held := false
 
 
+func _init() -> void:
+	_ensure_palette()
+
+
 func _ready() -> void:
+	_ensure_palette()
 	_ensure_ui()
 	_apply_text()
 	set_process(true)
 
 
+func _ensure_palette() -> void:
+	if _palette.is_empty():
+		_palette_mode = OverlayPalette.sanitize_mode(_palette_mode)
+		_palette = OverlayPalette.minimap(_palette_mode)
+
+
+## Active minimap color-mode name (`off`, `high_contrast`, `protanopia`,
+## `deuteranopia`, or `tritanopia`).
+func palette_mode() -> String:
+	return _palette_mode
+
+
+## Recolor cached minimap data for a color mode without re-reading any source,
+## changing the active layer, or touching a save, bridge store, or checksum.
+## `off` restores the exact shipped literals/alphas.
+func set_palette_mode(mode) -> String:
+	var next := OverlayPalette.sanitize_mode(mode)
+	_ensure_palette()
+	if next == _palette_mode:
+		return _palette_mode
+	_palette_mode = next
+	_palette = OverlayPalette.minimap(_palette_mode)
+	_recolor_cached()
+	_apply_focus_style()
+	_refresh_legend()
+	queue_redraw()
+	return _palette_mode
+
+
+func _recolor_cached() -> void:
+	var sites: Dictionary = _palette["sites"]
+	var home_states: Dictionary = _palette["home_states"]
+	var zones: Dictionary = _palette["zones"]
+	var fills: Array = _palette["district_fills"]
+	var outlines: Array = _palette["district_outlines"]
+	for site in _service_sites:
+		site["color"] = sites.get(str(site.get("kind", "")), Color.WHITE)
+	for home in _service_homes:
+		home["color"] = home_states.get(
+			str(home.get("state", "no_coverage")), Color.WHITE
+		)
+	for edge in _traffic_edges:
+		edge["color"] = _traffic_color(float(edge.get("ratio", 0.0)))
+	for cell in _zone_cells:
+		cell["color"] = zones.get(str(cell.get("kind", "")), Color.WHITE)
+	for i in _district_policies.size():
+		var policy: Dictionary = _district_policies[i]
+		if not fills.is_empty():
+			policy["color"] = fills[i % fills.size()]
+			policy["outline"] = outlines[i % outlines.size()]
+	for settlement in _settlement_regions:
+		settlement["color"] = _palette["settlement_fill"]
+		settlement["outline"] = _palette["settlement_outline"]
+	for line in _transit_lines:
+		line["color"] = transit_line_color(int(line.get("id", -1)))
+	for stop in _transit_stops:
+		stop["color"] = transit_line_color(int(stop.get("line_id", -1)))
+	for segment in _transit_segments:
+		segment["color"] = transit_line_color(int(segment.get("line_id", -1)))
+	for arrow in _one_way_arrows:
+		arrow["color"] = _palette["one_way"]
+
+
+func _apply_focus_style() -> void:
+	if _layer_button == null:
+		return
+	var focus: Color = _palette["focus"]
+	_layer_button.add_theme_color_override("font_focus_color", focus)
+	_layer_button.add_theme_color_override("font_pressed_color", focus)
+	_layer_button.add_theme_stylebox_override(
+		"pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), focus)
+	)
+	_layer_button.add_theme_stylebox_override(
+		"focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), focus)
+	)
+
+
 func _ensure_ui() -> void:
+	_ensure_palette()
 	if _title != null:
 		return
 	# PASS: the panel reads the wheel and the middle button, consumes a handled
@@ -297,6 +404,13 @@ func _ensure_ui() -> void:
 	_hint_label.offset_top = -FOOTER_H - HINT_H - 2.0
 	_hint_label.offset_bottom = -FOOTER_H - 2.0
 	add_child(_hint_label)
+	# Dedicated read-only per-layer key row between the map square and hint.
+	# Mouse-transparent and non-focusable, so it adds no focus stop or hotkey
+	# path and never intercepts a map click.
+	_legend = MinimapLegendControl.new()
+	_legend.name = "MinimapLegend"
+	add_child(_legend)
+	_layout_legend()
 	# Focusable on-panel layer control. It sits below the title and outside the
 	# map square, so it never intercepts a recentre click and keeps its own
 	# focus stop in the Tab/D-pad ring (Tab still leaves the panel).
@@ -310,14 +424,12 @@ func _ensure_ui() -> void:
 	_layer_button.offset_top = TITLE_H + 1.0
 	_layer_button.offset_bottom = TITLE_H + LAYER_H + 1.0
 	_layer_button.add_theme_font_size_override("font_size", 11)
+	var focus: Color = _palette["focus"]
 	_layer_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_layer_button.add_theme_color_override("font_focus_color", FOCUS_COLOR)
 	_layer_button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	_layer_button.add_theme_color_override("font_pressed_color", FOCUS_COLOR)
 	_layer_button.add_theme_stylebox_override("normal", _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8)))
 	_layer_button.add_theme_stylebox_override("hover", _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9)))
-	_layer_button.add_theme_stylebox_override("pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), FOCUS_COLOR))
-	_layer_button.add_theme_stylebox_override("focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), FOCUS_COLOR))
+	_apply_focus_style()
 	_layer_button.pressed.connect(_on_layer_button_pressed)
 	_layer_button.gui_input.connect(_on_layer_button_gui_input)
 	add_child(_layer_button)
@@ -333,6 +445,7 @@ func _ensure_ui() -> void:
 	add_child(_live_label)
 	_refresh_zoom_text()
 	_refresh_layer_button()
+	_refresh_legend()
 
 
 func _layer_style(bg: Color, border: Color) -> StyleBoxFlat:
@@ -372,15 +485,50 @@ func configure(
 	_zones_source = zones_source
 	_districts_source = districts_source
 	_transit_source = transit_source
+	if _i18n != null and _i18n.has_signal("locale_changed"):
+		var locale_callback := Callable(self, "_on_locale_changed")
+		if not _i18n.is_connected("locale_changed", locale_callback):
+			_i18n.connect("locale_changed", locale_callback)
 	_ensure_ui()
 	_apply_text()
 	queue_redraw()
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_text()
 
 
 ## Active minimap layer (`base`, `services`, `traffic`, `zones`, `districts`,
 ## or `transit`).
 func layer() -> String:
 	return _layer
+
+
+## Cached one-way arrow records (`id`, world `center`, unit world `direction`
+## from stored `start -> end`, world `length`, palette `color`). Read-only copy.
+func one_way_arrows() -> Array:
+	return _one_way_arrows.duplicate(true)
+
+
+## Parsed one-way statistics for the current road snapshot (counts are real
+## payload facts; malformed/short/truncated segments are reported, not hidden).
+func one_way_stats() -> Dictionary:
+	return _one_way_stats.duplicate(true)
+
+
+## True on layers whose draw pass includes the cached one-way arrows (Base and
+## the Traffic/Zones road underlays).
+func layer_has_one_way_arrows(layer_name: String = "") -> bool:
+	var target := _layer if layer_name.is_empty() else layer_name
+	return target == LAYER_BASE or target == LAYER_TRAFFIC or target == LAYER_ZONES
+
+
+## Clipped, panel-space arrowhead polygon for a cached one-way arrow. Empty for
+## an out-of-range index or an arrow fully clipped by the current zoom/pan view.
+func one_way_arrow_polygon(index: int) -> PackedVector2Array:
+	if index < 0 or index >= _one_way_arrows.size():
+		return PackedVector2Array()
+	return _one_way_arrow_panel_polygon(_one_way_arrows[index], _map_rect())
 
 
 func layer_button() -> Button:
@@ -407,6 +555,103 @@ func layer_legend_text() -> String:
 ## Duplicate of the active layer's parsed state (counts, reasons, truncation).
 func layer_state() -> Dictionary:
 	return _layer_state.duplicate(true)
+
+
+## Dedicated read-only per-layer key control (no focus stop; mouse ignores).
+func legend_control():
+	return _legend
+
+
+func legend_node():
+	return _legend
+
+
+## Panel-space rect of the compact legend row.
+func legend_rect() -> Rect2:
+	return _legend_rect()
+
+
+## Displayed key entries for the active layer and palette (empty when the
+## layer is unavailable/empty and the row carries its honest status text).
+func legend_entries() -> Array:
+	return _legend_entries.duplicate(true)
+
+
+## Semantic key entries for the active layer and palette regardless of state;
+## pure palette/label lookup, never a bridge read.
+func legend_key_entries() -> Array:
+	return _build_legend_entries()
+
+
+## Panel-space swatch records (rect plus exact palette color/outline) for the
+## currently displayed key, or [] for an empty/unavailable status row.
+func legend_swatches() -> Array:
+	var layout := legend_layout()
+	return layout.get("swatches", [])
+
+
+## Panel-space layout snapshot (entries, swatches, text rects, status rect).
+func legend_layout() -> Dictionary:
+	if _legend == null:
+		return {}
+	_layout_legend()
+	var layout: Dictionary = _legend.layout_state()
+	var origin := _legend_rect().position
+	var out := layout.duplicate(false)
+	var status_rect: Rect2 = layout.get("status_rect", Rect2())
+	out["status_rect"] = Rect2(status_rect.position + origin, status_rect.size)
+	var swatches: Array = []
+	for item in layout.get("swatches", []):
+		var copy: Dictionary = (item as Dictionary).duplicate(false)
+		var rect: Rect2 = item["rect"]
+		copy["rect"] = Rect2(rect.position + origin, rect.size)
+		swatches.append(copy)
+	out["swatches"] = swatches
+	var entries: Array = []
+	for item in layout.get("entries", []):
+		var copy: Dictionary = (item as Dictionary).duplicate(false)
+		var rect: Rect2 = item["rect"]
+		copy["rect"] = Rect2(rect.position + origin, rect.size)
+		var text_rect: Rect2 = item["text_rect"]
+		copy["text_rect"] = Rect2(text_rect.position + origin, text_rect.size)
+		var swatch_rects: Array = []
+		for swatch_rect in item.get("swatch_rects", []):
+			swatch_rects.append(Rect2(
+				(swatch_rect as Rect2).position + origin, (swatch_rect as Rect2).size
+			))
+		copy["swatch_rects"] = swatch_rects
+		entries.append(copy)
+	out["entries"] = entries
+	return out
+
+
+## Compact localized legend labels for the active layer/state.
+func legend_text() -> String:
+	if _legend_status != "ok" and not _legend_status_text.is_empty():
+		return _legend_status_text
+	var parts: Array[String] = []
+	for entry in _legend_entries:
+		parts.append(str(entry.get("label", "")))
+	return " · ".join(parts)
+
+
+## Bounded screen-reader sentence for the legend row.
+func legend_a11y_text() -> String:
+	if _legend_status != "ok":
+		return _bounded(legend_text())
+	return _bounded(_tr("base.ui.minimap.legend_a11y", {
+		"layer": _layer_name(_layer),
+		"legend": legend_text(),
+	}))
+
+
+## `"ok"`, `"empty"`, or `"unavailable"` for the current legend row.
+func legend_status() -> String:
+	return _legend_status
+
+
+func legend_status_text() -> String:
+	return _legend_status_text
 
 
 ## Session-only, open-panel-only layer change. Returns true when accepted.
@@ -575,6 +820,7 @@ func set_zoom(value: float) -> float:
 	_zoom = clampf(value, MIN_ZOOM, MAX_ZOOM)
 	_apply_view()
 	_refresh_zoom_text()
+	_layout_legend()
 	queue_redraw()
 	return _zoom
 
@@ -594,6 +840,7 @@ func pan_by_pixels(delta: Vector2) -> Vector2:
 		delta.y * _view.size.y / map.size.y
 	)
 	_apply_view()
+	_layout_legend()
 	queue_redraw()
 	return _pan
 
@@ -606,6 +853,7 @@ func reset_view() -> bool:
 	_pan = Vector2.ZERO
 	_apply_view()
 	_refresh_zoom_text()
+	_layout_legend()
 	queue_redraw()
 	return true
 
@@ -763,7 +1011,13 @@ func _process(delta: float) -> void:
 ## never written, and no bridge mutator exists.
 func refresh() -> Dictionary:
 	_ensure_ui()
+	_ensure_palette()
 	_roads = []
+	_one_way_arrows = []
+	_one_way_stats = {
+		"segments": 0, "eligible": 0, "arrows": 0, "short": 0,
+		"malformed": 0, "truncated": 0,
+	}
 	_placements = []
 	_kind_counts = {KIND_HOME: 0, KIND_WORK: 0, KIND_CIVIC: 0}
 	var min_point := Vector2(INF, INF)
@@ -771,6 +1025,7 @@ func refresh() -> Dictionary:
 
 	var roads_state: Dictionary = _call_source(_roads_source)
 	var road_rows: Array = roads_state.get("roads", [])
+	var one_way_malformed := 0
 	for i in mini(road_rows.size(), MAX_ROADS):
 		var road = road_rows[i]
 		if typeof(road) != TYPE_DICTIONARY:
@@ -781,13 +1036,23 @@ func refresh() -> Dictionary:
 			continue
 		var a := Vector2(float(start[0]), float(start[1]))
 		var b := Vector2(float(end[0]), float(end[1]))
+		var one_way := false
+		if road.has("one_way"):
+			var raw_one_way = road.get("one_way")
+			if typeof(raw_one_way) == TYPE_BOOL:
+				one_way = raw_one_way
+			else:
+				one_way_malformed += 1
 		_roads.append({
+			"id": _parse_road_id(road.get("id", -1)),
 			"a": a,
 			"b": b,
 			"w": maxf(2.0, float(road.get("width_m", 8))),
+			"one_way": one_way,
 		})
 		min_point = min_point.min(a).min(b)
 		max_point = max_point.max(a).max(b)
+	_build_one_way_arrows(one_way_malformed)
 
 	var placement_state: Dictionary = _call_source(_placements_source)
 	var placement_rows: Array = placement_state.get("placements", [])
@@ -838,6 +1103,7 @@ func refresh() -> Dictionary:
 
 	_refresh_text()
 	_refresh_layer_button()
+	_refresh_legend()
 	queue_redraw()
 	return marker_counts()
 
@@ -891,6 +1157,11 @@ func _refresh_base_layer_state(truncated: int) -> void:
 		"truncated": truncated,
 		"roads": _roads.size(),
 		"placements": _placements.size(),
+		"one_way_segments": int(_one_way_stats.get("segments", 0)),
+		"one_way_arrows": int(_one_way_stats.get("arrows", 0)),
+		"one_way_short": int(_one_way_stats.get("short", 0)),
+		"one_way_malformed": int(_one_way_stats.get("malformed", 0)),
+		"one_way_truncated": int(_one_way_stats.get("truncated", 0)),
 		"legend": legend,
 	}
 
@@ -934,11 +1205,12 @@ func _refresh_services_layer() -> void:
 		for site in services.get("sites", []):
 			if site is Dictionary:
 				live.append(site)
+	var site_colors: Dictionary = _palette["sites"]
 	var operational: Array = []
 	for site in live:
 		if float(site.get("build_days_remaining", 0.0)) > 0.0:
 			continue
-		if not SITE_COLORS.has(str(site.get("kind", ""))):
+		if not site_colors.has(str(site.get("kind", ""))):
 			continue
 		operational.append(site)
 	var sites_total := operational.size()
@@ -946,7 +1218,7 @@ func _refresh_services_layer() -> void:
 	for i in sites_drawn:
 		var site: Dictionary = operational[i]
 		var kind := str(site.get("kind", ""))
-		var color: Color = SITE_COLORS[kind]
+		var color: Color = site_colors[kind]
 		_service_sites.append({
 			"center": Vector2(
 				float(site.get("center_x", 0.0)), float(site.get("center_z", 0.0))
@@ -962,6 +1234,7 @@ func _refresh_services_layer() -> void:
 			by_kind[service_kind] = []
 		by_kind[service_kind].append(service_site)
 	var has_network := not by_kind.is_empty()
+	var home_colors: Dictionary = _palette["home_states"]
 	var served := 0
 	var unserved := 0
 	var none := 0
@@ -986,7 +1259,7 @@ func _refresh_services_layer() -> void:
 		_service_homes.append({
 			"center": point,
 			"state": home_state,
-			"color": HOME_STATE_COLORS[home_state],
+			"color": home_colors[home_state],
 		})
 	var homes := _service_homes.size()
 	var truncated := maxi(0, sites_total - sites_drawn)
@@ -1127,6 +1400,7 @@ func _refresh_zones_layer() -> void:
 	if cell_m <= 0.0:
 		cell_m = 4.0
 	var half := cell_m * 0.5
+	var zone_colors: Dictionary = _palette["zones"]
 	var cells: Array = payload.get("cells", [])
 	var tally := {"residential": 0, "commercial": 0, "industrial": 0, "park": 0}
 	for i in mini(cells.size(), MAX_ZONE_CELLS):
@@ -1134,7 +1408,7 @@ func _refresh_zones_layer() -> void:
 		if not (cell is Dictionary):
 			continue
 		var kind := str(cell.get("kind", cell.get("name", "")))
-		if not ZONE_COLORS.has(kind):
+		if not zone_colors.has(kind):
 			continue
 		var x := float(int(cell.get("x", 0))) * cell_m + half
 		var z := float(int(cell.get("z", 0))) * cell_m + half
@@ -1142,7 +1416,7 @@ func _refresh_zones_layer() -> void:
 			"center": Vector2(x, z),
 			"size": cell_m,
 			"kind": kind,
-			"color": ZONE_COLORS[kind],
+			"color": zone_colors[kind],
 		})
 		tally[kind] = int(tally.get(kind, 0)) + 1
 	var raw_total := int(payload.get("count", cells.size()))
@@ -1245,15 +1519,17 @@ func _refresh_districts_layer() -> void:
 			"name": str(settlement_record.get("name", "")),
 			"center": settlement_point,
 			"radius": settlement_radius,
-			"color": SETTLEMENT_FILL,
-			"outline": SETTLEMENT_OUTLINE,
+			"color": _palette["settlement_fill"],
+			"outline": _palette["settlement_outline"],
 		})
 	_district_policies.sort_custom(_region_before)
 	_settlement_regions.sort_custom(_region_before)
+	var fills: Array = _palette["district_fills"]
+	var outlines: Array = _palette["district_outlines"]
 	for i in _district_policies.size():
 		var policy: Dictionary = _district_policies[i]
-		policy["color"] = DISTRICT_FILLS[i % DISTRICT_FILLS.size()]
-		policy["outline"] = DISTRICT_OUTLINES[i % DISTRICT_OUTLINES.size()]
+		policy["color"] = fills[i % fills.size()]
+		policy["outline"] = outlines[i % outlines.size()]
 	if _district_policies.is_empty() and _settlement_regions.is_empty():
 		_unavailable_layer_state(LAYER_DISTRICTS, "base.ui.minimap.reason.no_districts")
 		_layer_state["districts"] = 0
@@ -1297,7 +1573,9 @@ func _districts_unavailable(reason_key: String) -> void:
 ## Deterministic per-line colour shared with `bus_lines.gd`: ids 1..N cycle the
 ## fixed line palette (`max(id, 1)` mirrors the overlay's line_color).
 func transit_line_color(line_id: int) -> Color:
-	var palette: Array = BusLines.LINE_PALETTE
+	var palette: Array = _palette.get("transit_lines", OverlayPalette.transit_lines(_palette_mode))
+	if palette.is_empty():
+		palette = BusLines.LINE_PALETTE
 	if palette.is_empty():
 		return Color.WHITE
 	return palette[(maxi(line_id, 1) - 1) % palette.size()]
@@ -1471,6 +1749,87 @@ func _apply_view() -> void:
 	_view = Rect2(center - Vector2(half, half), Vector2(side, side))
 
 
+func _parse_road_id(value) -> int:
+	if typeof(value) == TYPE_INT:
+		return int(value)
+	if typeof(value) == TYPE_FLOAT:
+		var numeric := float(value)
+		if is_finite(numeric):
+			return int(numeric)
+	return -1
+
+
+## Stable sort: id, then centre, then unit direction. Payload order never
+## decides which dense-graph arrows survive the cap.
+func _one_way_candidate_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return a_id < b_id
+	var a_center: Vector2 = a["center"]
+	var b_center: Vector2 = b["center"]
+	if a_center.x != b_center.x:
+		return a_center.x < b_center.x
+	if a_center.y != b_center.y:
+		return a_center.y < b_center.y
+	var a_length := float(a.get("length", 0.0))
+	var b_length := float(b.get("length", 0.0))
+	if a_length != b_length:
+		return a_length < b_length
+	var a_dir: Vector2 = a["direction"]
+	var b_dir: Vector2 = b["direction"]
+	if a_dir.x != b_dir.x:
+		return a_dir.x < b_dir.x
+	return a_dir.y < b_dir.y
+
+
+## One deterministic arrowhead per eligible one-way segment (stored start ->
+## end), skipping short segments and sampling evenly across the stable sort when
+## the eligible count exceeds `MAX_ONEWAY_ARROWS`. Malformed/unknown `one_way`
+## values are counted and never invent a direction.
+func _build_one_way_arrows(malformed: int) -> void:
+	var candidates: Array = []
+	var segments := 0
+	var short_count := 0
+	for road in _roads:
+		if not bool(road.get("one_way", false)):
+			continue
+		segments += 1
+		var a: Vector2 = road["a"]
+		var b: Vector2 = road["b"]
+		var delta := b - a
+		var length := delta.length()
+		if not is_finite(length) or length < MIN_ONEWAY_ARROW_LENGTH_M:
+			short_count += 1
+			continue
+		candidates.append({
+			"id": int(road.get("id", -1)),
+			"center": (a + b) * 0.5,
+			"direction": delta / length,
+			"length": length,
+			"color": _palette["one_way"],
+		})
+	candidates.sort_custom(_one_way_candidate_before)
+	var eligible := candidates.size()
+	if eligible <= MAX_ONEWAY_ARROWS:
+		_one_way_arrows = candidates
+	else:
+		_one_way_arrows = []
+		for i in MAX_ONEWAY_ARROWS:
+			var index := int(
+				floor(float(i) * float(eligible) / float(MAX_ONEWAY_ARROWS))
+			)
+			_one_way_arrows.append(candidates[mini(index, eligible - 1)])
+	_one_way_stats = {
+		"segments": segments,
+		"eligible": eligible,
+		"arrows": _one_way_arrows.size(),
+		"short": short_count,
+		"malformed": malformed,
+		"truncated": maxi(0, eligible - _one_way_arrows.size()),
+	}
+
+
 func _call_source(source: Callable) -> Dictionary:
 	if not source.is_valid():
 		return {}
@@ -1506,6 +1865,7 @@ func _apply_text() -> void:
 	_refresh_zoom_text()
 	_refresh_layer_button()
 	_refresh_text()
+	_refresh_legend()
 
 
 func _refresh_text() -> void:
@@ -1577,6 +1937,197 @@ func _format_layer_legend() -> String:
 	return text
 
 
+func _legend_entry(
+	id: String,
+	label_key: String,
+	kind: String,
+	colors: Array,
+	outline = null,
+	palette_keys: Array = []
+) -> Dictionary:
+	var normalized: Array = []
+	for color in colors:
+		normalized.append(color as Color)
+	var first: Color = normalized[0] if not normalized.is_empty() else Color.WHITE
+	return {
+		"id": id,
+		"label": _tr(label_key),
+		"kind": kind,
+		"color": first,
+		"colors": normalized,
+		"outline": outline,
+		"palette_keys": palette_keys,
+	}
+
+
+## Pure projection of the active layer + palette into compact key entries.
+## Every color is read directly from `_palette`, so Off/all modes stay exact.
+func _build_legend_entries() -> Array:
+	_ensure_palette()
+	var out: Array = []
+	match _layer:
+		LAYER_BASE:
+			out.append(_legend_entry(
+				"road", "base.ui.minimap.legend.road", "line",
+				[_palette["road"]], null, ["road"]
+			))
+			out.append(_legend_entry(
+				"one_way", "base.ui.minimap.legend.one_way", "arrow",
+				[_palette["one_way"]], null, ["one_way"]
+			))
+			var kinds: Dictionary = _palette["kinds"]
+			for kind in ["home", "work", "civic"]:
+				var key := "base.ui.minimap.legend.%s" % kind
+				out.append(_legend_entry(
+					kind, key, "rect",
+					[kinds.get(kind, Color.WHITE)], null, ["kinds.%s" % kind]
+				))
+		LAYER_SERVICES:
+			var sites: Dictionary = _palette["sites"]
+			for kind in ["water", "power", "school", "clinic", "fire", "police"]:
+				if not sites.has(kind):
+					continue
+				out.append(_legend_entry(
+					kind, "base.ui.minimap.legend.%s" % kind, "rect",
+					[sites[kind]], null, ["sites.%s" % kind]
+				))
+			var home_states: Dictionary = _palette["home_states"]
+			for state in ["served", "unserved", "no_coverage"]:
+				var legend_id: String = "none" if state == "no_coverage" else str(state)
+				out.append(_legend_entry(
+					legend_id, "base.ui.minimap.legend.%s" % legend_id, "rect",
+					[home_states.get(state, Color.WHITE)], null,
+					["home_states.%s" % state]
+				))
+		LAYER_TRAFFIC:
+			out.append(_legend_entry(
+				"network", "base.ui.minimap.legend.network", "line",
+				[_palette["road_context"]], null, ["road_context"]
+			))
+			var stops: Array = _palette["traffic_stops"]
+			var ramp_ids := ["low", "mid", "high"]
+			for index in mini(stops.size(), ramp_ids.size()):
+				var ramp_id: String = ramp_ids[index]
+				out.append(_legend_entry(
+					"traffic_%s" % ramp_id,
+					"base.ui.minimap.legend.%s" % ramp_id,
+					"line",
+					[stops[index]],
+					null,
+					["traffic_stops.%d" % index]
+				))
+			out.append(_legend_entry(
+				"traffic_over", "base.ui.minimap.legend.over", "line",
+				[_palette["traffic_over"]], null, ["traffic_over"]
+			))
+		LAYER_ZONES:
+			var zones: Dictionary = _palette["zones"]
+			for kind in ZONE_ORDER:
+				out.append(_legend_entry(
+					kind, "base.ui.minimap.legend.%s" % kind, "rect",
+					[zones.get(kind, Color.WHITE)], null, ["zones.%s" % kind]
+				))
+		LAYER_DISTRICTS:
+			var fills: Array = _palette["district_fills"]
+			var outlines: Array = _palette["district_outlines"]
+			var fill: Color = fills[0] if not fills.is_empty() else Color.WHITE
+			var outline: Color = outlines[0] if not outlines.is_empty() \
+				else Color.WHITE
+			out.append(_legend_entry(
+				"district", "base.ui.minimap.legend.district", "ring",
+				[fill], outline, ["district_fills.0", "district_outlines.0"]
+			))
+			out.append(_legend_entry(
+				"settlement", "base.ui.minimap.legend.settlement", "ring",
+				[_palette["settlement_fill"]], _palette["settlement_outline"],
+				["settlement_fill", "settlement_outline"]
+			))
+		LAYER_TRANSIT:
+			var lines: Array = _palette["transit_lines"]
+			out.append(_legend_entry(
+				"lines", "base.ui.minimap.legend.lines", "multi",
+				lines, null, ["transit_lines"]
+			))
+			out.append(_legend_entry(
+				"stops", "base.ui.minimap.legend.stops", "stop",
+				[
+					_palette["transit_stop_outline"],
+					_palette["transit_stop_halo"],
+					_palette["transit_casing"],
+				],
+				_palette["transit_casing"],
+				["transit_stop_outline", "transit_stop_halo", "transit_casing"]
+			))
+	return out
+
+
+## Pure legend refresh (locale/palette/layer state only; zero source reads).
+func _refresh_legend() -> void:
+	if _legend == null:
+		return
+	_layout_legend()
+	var key_entries := _build_legend_entries()
+	var status_mode := "ok"
+	var status_text := ""
+	if not _layer_state.is_empty():
+		var layer_name := str(_layer_state.get("layer", _layer))
+		var available := bool(_layer_state.get("available", false))
+		var empty := bool(_layer_state.get("empty", false))
+		if not available:
+			status_mode = "unavailable"
+			status_text = _tr("base.ui.minimap.layer.unavailable", {
+				"name": _layer_name(layer_name),
+				"reason": _tr(str(_layer_state.get(
+					"reason", "base.ui.minimap.reason.no_data"
+				))),
+			})
+		elif empty:
+			status_mode = "empty"
+			if layer_name == LAYER_BASE:
+				status_text = _tr("base.ui.minimap.empty")
+			else:
+				status_text = _tr("base.ui.minimap.layer.unavailable", {
+					"name": _layer_name(layer_name),
+					"reason": _tr(str(_layer_state.get(
+						"reason", "base.ui.minimap.reason.no_data"
+					))),
+				})
+	_legend_status = status_mode
+	_legend_status_text = status_text
+	if status_mode == "ok":
+		_legend_entries = key_entries
+		_legend.set_legend(_legend_entries, status_mode, "")
+	else:
+		_legend_entries = []
+		_legend.set_legend([], status_mode, status_text)
+	_legend.accessibility_name = _bounded(
+		_tr("base.ui.minimap.legend_a11y_name")
+	)
+	_legend.accessibility_description = legend_a11y_text()
+
+
+func _legend_rect() -> Rect2:
+	var width := maxf(4.0, size.x - PADDING * 2.0)
+	var bottom := size.y - FOOTER_H - HINT_H - 2.0 - LEGEND_GAP
+	return Rect2(Vector2(PADDING, bottom - LEGEND_H), Vector2(width, LEGEND_H))
+
+
+func _layout_legend() -> void:
+	if _legend == null:
+		return
+	var rect := _legend_rect()
+	_legend.position = rect.position
+	_legend.size = rect.size
+	_legend.queue_redraw()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED \
+			or what == NOTIFICATION_LAYOUT_DIRECTION_CHANGED:
+		if _legend != null:
+			_layout_legend()
+
+
 func _refresh_layer_button() -> void:
 	if _layer_button == null:
 		return
@@ -1642,7 +2193,10 @@ func _bounded_live(text: String) -> String:
 
 func _map_rect() -> Rect2:
 	var width := maxf(4.0, size.x - PADDING * 2.0)
-	var height := maxf(4.0, size.y - TITLE_H - LAYER_H - FOOTER_H - HINT_H - 12.0)
+	var height := maxf(
+		4.0,
+		size.y - TITLE_H - LAYER_H - FOOTER_H - HINT_H - LEGEND_H - 12.0
+	)
 	return Rect2(Vector2(PADDING, TITLE_H + LAYER_H + 6.0), Vector2(width, height))
 
 
@@ -1688,12 +2242,12 @@ func _draw() -> void:
 		# A zoomed/off-centre view can push the camera out of the window; the
 		# marker and cone are drawn only while the target is inside the map.
 		if map.has_point(marker):
-			draw_colored_polygon(camera_cone(), CONE_COLOR)
-			draw_circle(marker, MARKER_RADIUS, CAMERA_COLOR)
+			draw_colored_polygon(camera_cone(), _palette["cone"])
+			draw_circle(marker, MARKER_RADIUS, _palette["camera"])
 
 	draw_rect(outer, BORDER, false, 2.0)
 	if has_focus():
-		draw_rect(outer, FOCUS_COLOR, false, 1.0)
+		draw_rect(outer, _palette["focus"], false, 1.0)
 
 
 func _draw_base(map: Rect2, scale: float) -> void:
@@ -1702,9 +2256,11 @@ func _draw_base(map: Rect2, scale: float) -> void:
 		if segment.size() != 2:
 			continue
 		draw_line(
-			segment[0], segment[1], ROAD_COLOR,
+			segment[0], segment[1], _palette["road"],
 			clampf(float(road["w"]) * scale, 2.0, 10.0)
 		)
+	if layer_has_one_way_arrows(LAYER_BASE):
+		_draw_one_way_arrows(map)
 	for placement in _placements:
 		_draw_placement(placement, map, scale, 1.0)
 
@@ -1718,7 +2274,7 @@ func _draw_placement(placement: Dictionary, map: Rect2, scale: float, alpha: flo
 	draw_colored_polygon(polygon, color)
 
 
-func _draw_roads_context(map: Rect2, scale: float, color: Color = ROAD_CONTEXT_COLOR) -> void:
+func _draw_roads_context(map: Rect2, scale: float, color: Color) -> void:
 	for road in _roads:
 		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
 		if segment.size() != 2:
@@ -1729,8 +2285,35 @@ func _draw_roads_context(map: Rect2, scale: float, color: Color = ROAD_CONTEXT_C
 		)
 
 
+func _draw_one_way_arrows(map: Rect2) -> void:
+	for arrow in _one_way_arrows:
+		var polygon := _one_way_arrow_panel_polygon(arrow, map)
+		if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
+			continue
+		var color: Color = arrow.get("color", _palette["one_way"])
+		draw_colored_polygon(polygon, color)
+
+
+func _one_way_arrow_panel_polygon(arrow: Dictionary, map: Rect2) -> PackedVector2Array:
+	var center_world: Vector2 = arrow["center"]
+	var direction_world: Vector2 = arrow["direction"]
+	var center := _to_panel(center_world)
+	var ahead := _to_panel(center_world + direction_world) - center
+	if ahead.length_squared() <= 0.000001:
+		return PackedVector2Array()
+	var dir := ahead.normalized()
+	var perp := Vector2(-dir.y, dir.x)
+	var tip := center + dir * (ONE_WAY_ARROW_LEN_PX * 0.5)
+	var back := center - dir * (ONE_WAY_ARROW_LEN_PX * 0.5)
+	var left := back + perp * ONE_WAY_ARROW_HALF_WIDTH_PX
+	var right := back - perp * ONE_WAY_ARROW_HALF_WIDTH_PX
+	return _clip_polygon_to_rect(
+		PackedVector2Array([tip, left, right]), map
+	)
+
+
 func _draw_services(map: Rect2, scale: float) -> void:
-	_draw_roads_context(map, scale)
+	_draw_roads_context(map, scale, _palette["road_context"])
 	for placement in _placements:
 		_draw_placement(placement, map, scale, 0.28)
 	for site in _service_sites:
@@ -1755,7 +2338,7 @@ func _draw_services(map: Rect2, scale: float) -> void:
 
 
 func _draw_traffic(map: Rect2, scale: float) -> void:
-	_draw_roads_context(map, scale)
+	_draw_roads_context(map, scale, _palette["road_context"])
 	for edge in _traffic_edges:
 		var segment := _clip_segment(_to_panel(edge["a"]), _to_panel(edge["b"]), map)
 		if segment.size() != 2:
@@ -1764,6 +2347,8 @@ func _draw_traffic(map: Rect2, scale: float) -> void:
 			segment[0], segment[1], edge["color"],
 			clampf(8.0 * scale, 3.0, 10.0)
 		)
+	if layer_has_one_way_arrows(LAYER_TRAFFIC):
+		_draw_one_way_arrows(map)
 
 
 func _draw_zones(map: Rect2, scale: float) -> void:
@@ -1775,11 +2360,13 @@ func _draw_zones(map: Rect2, scale: float) -> void:
 		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
 			continue
 		draw_rect(visible, cell["color"], true)
-	_draw_roads_context(map, scale, Color(0.78, 0.78, 0.72, 0.85))
+	_draw_roads_context(map, scale, _palette["road_context_zones"])
+	if layer_has_one_way_arrows(LAYER_ZONES):
+		_draw_one_way_arrows(map)
 
 
 func _draw_districts(map: Rect2, scale: float) -> void:
-	_draw_roads_context(map, scale, Color(0.55, 0.60, 0.66, 0.38))
+	_draw_roads_context(map, scale, _palette["road_context_regions"])
 	for settlement in _settlement_regions:
 		_draw_district_region(
 			settlement, map, scale, SETTLEMENT_OUTLINE_WIDTH
@@ -1789,7 +2376,7 @@ func _draw_districts(map: Rect2, scale: float) -> void:
 
 
 func _draw_transit(map: Rect2, scale: float) -> void:
-	_draw_roads_context(map, scale, Color(0.55, 0.60, 0.66, 0.38))
+	_draw_roads_context(map, scale, _palette["road_context_regions"])
 	for segment in _transit_segments:
 		var clipped := _clip_segment(
 			_to_panel(segment["a"]), _to_panel(segment["b"]), map
@@ -1797,27 +2384,29 @@ func _draw_transit(map: Rect2, scale: float) -> void:
 		if clipped.size() != 2:
 			continue
 		draw_line(
-			clipped[0], clipped[1], TRANSIT_CASING_COLOR,
+			clipped[0], clipped[1], _palette["transit_casing"],
 			TRANSIT_RIBBON_CASING_PX, true
 		)
 		draw_line(
 			clipped[0], clipped[1], segment["color"],
 			TRANSIT_RIBBON_WIDTH_PX, true
 		)
+	var halo: Color = _palette["transit_stop_halo"]
+	var outline: Color = _palette["transit_stop_outline"]
 	for stop in _transit_stops:
 		var center := _to_panel(stop["center"])
 		_draw_clipped_circle(
 			center,
 			TRANSIT_STOP_RADIUS_PX + TRANSIT_STOP_HALO_PX,
-			TRANSIT_STOP_HALO_COLOR,
-			TRANSIT_STOP_HALO_COLOR,
+			halo,
+			halo,
 			map
 		)
 		_draw_clipped_circle(
 			center,
 			TRANSIT_STOP_RADIUS_PX,
 			stop["color"],
-			TRANSIT_STOP_OUTLINE_COLOR,
+			outline,
 			map
 		)
 
@@ -1841,13 +2430,18 @@ func _draw_district_region(
 
 func _traffic_color(ratio: float) -> Color:
 	if ratio > 1.0:
-		return TRAFFIC_OVER_COLOR
+		return _palette["traffic_over"]
+	var stops: Array = _palette["traffic_stops"]
+	if stops.is_empty():
+		return Color.WHITE
 	var value := clampf(ratio, 0.0, 1.0)
-	var last := TRAFFIC_STOPS.size() - 1
+	var last := stops.size() - 1
 	var scaled := value * float(last)
-	var index := clampi(floori(scaled), 0, last - 1)
-	return TRAFFIC_STOPS[index].lerp(
-		TRAFFIC_STOPS[index + 1], scaled - float(index)
+	var index := clampi(floori(scaled), 0, maxi(last - 1, 0))
+	if last == 0:
+		return stops[0] as Color
+	return (stops[index] as Color).lerp(
+		stops[index + 1] as Color, scaled - float(index)
 	)
 
 
@@ -2109,10 +2703,7 @@ func _polygon_area(points: PackedVector2Array) -> float:
 
 
 func _kind_color(kind: String) -> Color:
-	match kind:
-		KIND_HOME:
-			return HOME_COLOR
-		KIND_WORK:
-			return WORK_COLOR
-		_:
-			return CIVIC_COLOR
+	var kinds: Dictionary = _palette["kinds"]
+	if kinds.has(kind):
+		return kinds[kind]
+	return kinds.get(KIND_CIVIC, CIVIC_COLOR)

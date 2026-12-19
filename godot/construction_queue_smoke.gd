@@ -40,6 +40,14 @@ const I18N_KEYS := [
 	"base.ui.construction_queue.filter.active",
 	"base.ui.construction_queue.filter.stalled",
 	"base.ui.construction_queue.filter.a11y",
+	"base.ui.construction_queue.sort.label",
+	"base.ui.construction_queue.sort.default",
+	"base.ui.construction_queue.sort.id",
+	"base.ui.construction_queue.sort.eta",
+	"base.ui.construction_queue.sort.phase",
+	"base.ui.construction_queue.sort.a11y",
+	"base.ui.construction_queue.live.sort",
+	"base.ui.construction_queue.live.sort_no_match",
 	"base.ui.construction_queue.summary",
 	"base.ui.construction_queue.row",
 	"base.ui.construction_queue.empty",
@@ -596,9 +604,15 @@ func _run() -> void:
 
 	filter_pad_ok = _filter_check(
 		panel.handle_pad("ui_down")
+			and panel.has_sort_focus()
+			and not panel.has_filter_focus()
+			and not panel.has_row_focus()
+			and panel.handle_pad("ui_down")
 			and panel.focused_index() == 0
 			and panel.has_row_focus()
-			and not panel.has_filter_focus()
+			and not panel.has_sort_focus()
+			and panel.handle_pad("ui_up")
+			and panel.has_sort_focus()
 			and panel.handle_pad("ui_up")
 			and panel.has_filter_focus(),
 		"row_filter_focus_ring_wrap"
@@ -1297,8 +1311,17 @@ func _run() -> void:
 	) and filter_pad_ok
 	_pad(_world, JOY_BUTTON_DPAD_DOWN)
 	filter_focus_ok = _filter_check(
+		panel_node.has_sort_focus()
+			and not panel_node.has_filter_focus()
+			and not panel_node.has_row_focus()
+			and panel_node.focused_index() == -1,
+		"world_pad_down_filter_to_sort"
+	) and filter_focus_ok
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	filter_focus_ok = _filter_check(
 		panel_node.has_row_focus()
 			and panel_node.focused_index() == 0
+			and not panel_node.has_sort_focus()
 			and not panel_node.has_filter_focus(),
 		"world_pad_down_enters_rows"
 	) and filter_focus_ok

@@ -441,6 +441,12 @@ func _run_full() -> void:
 		and _menu._profile_cycle.has_focus()
 	)
 	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	pad_ok2 = pad_ok2 and _menu._profile_rename_cycle.has_focus() \
+		and _menu._ring_target == _menu._profile_rename_cycle
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	pad_ok2 = pad_ok2 and _menu._profile_rename_name.has_focus() \
+		and _menu._ring_target == _menu._profile_rename_name
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
 	pad_ok2 = pad_ok2 and _menu._profile_delete_cycle.has_focus() \
 		and _menu._ring_target == _menu._profile_delete_cycle
 	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
@@ -749,6 +755,9 @@ func _run_profile_delete_checks() -> void:
 	_menu._focus_profile_default()
 	var pref_before_delete := FileAccess.get_file_as_string("user://profile.cfg")
 	var globals_before_delete := _snapshot_global_state()
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
+	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
 	await _tap_pad(JOY_BUTTON_DPAD_DOWN)
 	if not _dcheck(
 		_menu._profile_delete_cycle.has_focus()

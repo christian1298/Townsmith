@@ -136,7 +136,10 @@ func _run() -> void:
 		"count": en.format_int(0),
 	}), "empty_summary")
 	_check(panel.title_text() == "Loans & debt", "panel_title")
-	_check(not panel.focus_first(), "empty_no_focus_stop")
+	_check(panel.borrow_button_visible() and panel.borrow_button_enabled(),
+		"empty_borrow_action")
+	_check(panel.focus_first() and panel.focused_control_id() == "borrow",
+		"empty_borrow_focus")
 
 	# --- readonly: opening/refreshing never mutates stores or save bytes ----
 	var empty_checksum := str(_world.core.world_placement_checksum())

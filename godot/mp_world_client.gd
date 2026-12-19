@@ -195,6 +195,8 @@ const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
 const ChatScene = preload("res://chat_panel.tscn")
 const ResourcePacks = preload("res://resource_packs.gd")
+const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 enum Phase {
 	CONNECTING,
@@ -463,7 +465,15 @@ var _visible_roads := -1
 
 var _container: Node3D
 var _hud_layer: CanvasLayer
+var _hud_root: Control
+var _hud_panel: PanelContainer
 var _hud_label: Label
+## Developer client stays English-only (docs/69); `_i18n` supplies the active
+## layout direction for the placement HUD/lock presentation (docs/16 §11c).
+var _i18n = WorldI18n.new("en")
+## Test-only hook: build the real placement HUD and skip the socket/protocol so
+## the RTL contract can drive this client without a server.
+var _rtl_smoke_mode := false
 # Screen-reader-only proxies. Each transparent, non-focusable Label mirrors one
 # persistent HUD field, so the visible `_hud_label` block keeps its exact text
 # and layout while a screen reader gets per-field names and descriptions.
@@ -706,7 +716,7 @@ func _ready() -> void:
 		or args.has("--move-rotation")
 	)
 
-	_place_ui = args.has("--place-ui")
+	_place_ui = args.has("--place-ui") or _rtl_smoke_mode
 	_library_root = _arg(args, "--library", "")
 	_place_ui_script = _arg(args, "--place-ui-script", "")
 	var resource_packs_path := _arg(args, "--resource-packs", "")
@@ -733,6 +743,15 @@ func _ready() -> void:
 		_ui_root.name = "WorldClientPlacementUI"
 		add_child(_ui_root)
 	_build_hud()
+	if _i18n != null and not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
+	_apply_ui_direction()
+	if _rtl_smoke_mode:
+		_phase = Phase.UI_ACTIVE
+		_finished = true
+		set_process(false)
+		_refresh_hud()
+		return
 
 	if not resource_packs_path.strip_edges().is_empty():
 		if not _prepare_resource_packs(resource_packs_path):
@@ -4031,9 +4050,14 @@ func _read_paused(message: Dictionary) -> Dictionary:
 	return {"ok": true, "value": value}
 
 ## Keep an attached developer time-vote panel on the same authoritative value.
-## No vote command is composed or emitted here.
+## No vote command is composed or emitted here. The host mirrors its direction
+## into the panel without changing the panel's own locale/strings.
 func attach_time_vote_panel(panel) -> void:
 	_time_vote_panel = panel
+	if panel != null and _i18n != null and panel.has_method("set_locale"):
+		panel.set_locale(str(_i18n.locale()))
+	if panel != null and panel.has_method("apply_direction"):
+		panel.apply_direction(ui_direction())
 	_sync_time_vote_paused()
 
 func _sync_time_vote_paused() -> void:
@@ -5765,20 +5789,75 @@ func _move_refused_marker_text(code: String) -> String:
 		_last_tick,
 	]
 
+## Active layout direction ("ltr"/"rtl") for the placement HUD presentation.
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Switch the direction/locale context. Developer strings stay English; loaded
+## packs supply direction (docs/16 §11c), and an attached time-vote panel follows
+## the same locale code without touching the wire protocol or world state.
+func set_locale(code: String) -> String:
+	if _i18n == null:
+		_i18n = WorldI18n.new("en")
+	var resolved: String = _i18n.set_locale(code)
+	if _time_vote_panel != null and is_instance_valid(_time_vote_panel) \
+			and _time_vote_panel.has_method("set_locale"):
+		_time_vote_panel.set_locale(resolved)
+	_apply_ui_direction()
+	return resolved
+
+
+## Mirror/unmirror the placement HUD root/panel for `direction`. The panel moves
+## top-left -> top-right, the chat badge mirrors to the opposite corner, and all
+## coordinates/hashes/player ids stay verbatim in LTR-readable text.
+func apply_direction(direction: String) -> void:
+	var normalized := UiDirection.normalize(direction)
+	UiDirection.apply_root(_hud_root, normalized)
+	UiDirection.apply_root(_hud_panel, normalized)
+	if _hud_label != null:
+		UiDirection.apply_ltr_value(_hud_label)
+	var rtl := UiDirection.is_rtl(normalized)
+	if _chat_unread_label != null:
+		UiDirection.apply_ltr_value(_chat_unread_label)
+		UiDirection.set_anchors_mirrored(_chat_unread_label, rtl)
+	if _time_vote_panel != null and is_instance_valid(_time_vote_panel) \
+			and _time_vote_panel.has_method("apply_direction"):
+		_time_vote_panel.apply_direction(normalized)
+
+
+func _apply_ui_direction() -> void:
+	apply_direction(ui_direction())
+
+
+func _on_locale_changed(_resolved: String) -> void:
+	_apply_ui_direction()
+
+
 func _build_hud() -> void:
 	_hud_layer = CanvasLayer.new()
 	_hud_layer.name = "WorldClientHud"
 	add_child(_hud_layer)
+	_hud_root = Control.new()
+	_hud_root.name = "WorldClientHudRoot"
+	_hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.focus_mode = Control.FOCUS_NONE
+	_hud_layer.add_child(_hud_root)
 
 	var panel := PanelContainer.new()
+	_hud_panel = panel
 	panel.position = Vector2(12.0, 12.0)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.02, 0.03, 0.04, 0.78)
 	style.border_color = Color(0.25, 0.32, 0.40)
 	style.set_border_width_all(1)
 	style.set_content_margin_all(10.0)
 	panel.add_theme_stylebox_override("panel", style)
-	_hud_layer.add_child(panel)
+	_hud_root.add_child(panel)
 
 	_hud_label = Label.new()
 	_hud_label.add_theme_color_override("font_color", Color(0.86, 0.90, 0.95))
@@ -5799,7 +5878,7 @@ func _build_hud() -> void:
 	_chat_unread_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_chat_unread_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
 	_chat_unread_label.add_theme_font_size_override("font_size", 16)
-	_hud_layer.add_child(_chat_unread_label)
+	_hud_root.add_child(_chat_unread_label)
 
 	_build_a11y_proxies()
 	_refresh_chat_unread_hud()
@@ -5833,7 +5912,7 @@ func _make_a11y_proxy(node_name: String) -> Label:
 	label.focus_mode = Control.FOCUS_NONE
 	label.position = Vector2.ZERO
 	label.size = Vector2(1.0, 1.0)
-	_hud_layer.add_child(label)
+	_hud_root.add_child(label)
 	return label
 
 func _refresh_hud() -> void:

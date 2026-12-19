@@ -388,7 +388,12 @@ func _run() -> void:
 	pad_ok = _check(panel.rows().size() == 7, "pad.row_count") and pad_ok
 	for index in range(1, panel.rows().size()):
 		pad_ok = _check(panel.handle_pad("ui_down") and panel.focused_index() == index, "pad.down_%d" % index) and pad_ok
-	pad_ok = _check(panel.handle_pad("ui_down") and panel.focused_index() == 0, "pad.down_wrap") and pad_ok
+	pad_ok = _check(
+		panel.handle_pad("ui_down")
+			and panel.has_search_focus()
+			and panel.focused_index() == -1,
+		"pad.down_wrap_search"
+	) and pad_ok
 	pad_ok = _check(panel.handle_pad("ui_up") and panel.focused_index() == panel.rows().size() - 1, "pad.up_wrap") and pad_ok
 	pad_ok = _check(panel.handle_pad("ui_accept") and panel.site_expanded(2), "pad.accept_site") and pad_ok
 	pad_ok = _check(panel.handle_pad("ui_accept") and not panel.site_expanded(2), "pad.accept_collapse") and pad_ok

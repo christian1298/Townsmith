@@ -67,8 +67,12 @@ if [[ "$OK_OUT" != *" tick="*" day="*" clients="*" agents="*" cohorts="*" popula
 	echo "fresh status is missing fields: $OK_OUT" >&2
 	exit 1
 fi
-if [[ ! "$OK_OUT" =~ \ pid=[0-9]+\ pid_alive=(true|false|-)\ tps_window_size=[0-9]+\ tps_samples=[0-9]+\ tps_avg=(-|[0-9.]+)\ tps_min=(-|[0-9.]+)\ tps_max=(-|[0-9.]+)\ save_footprint=(ok|partial|unset|unavailable)\ save_primary_bytes=(-|[0-9]+)\ save_backup_count=(-|[0-9]+)\ save_backup_bytes=(-|[0-9]+)\ save_total_bytes=(-|[0-9]+)\ save_footprint_reason=(-|[a-z_]+)\ save_footprint_files=[0-9]+$ ]]; then
-	echo "fresh status is missing pid/trend/footprint fields: $OK_OUT" >&2
+if [[ ! "$OK_OUT" =~ \ pid=[0-9]+\ pid_alive=(true|false|-)\ tps_window_size=[0-9]+\ tps_samples=[0-9]+\ tps_avg=(-|[0-9.]+)\ tps_min=(-|[0-9.]+)\ tps_max=(-|[0-9.]+)\ save_footprint=(ok|partial|unset|unavailable)\ save_primary_bytes=(-|[0-9]+)\ save_backup_count=(-|[0-9]+)\ save_backup_bytes=(-|[0-9]+)\ save_total_bytes=(-|[0-9]+)\ save_footprint_reason=(-|[a-z_]+)\ save_footprint_files=[0-9]+\ content=(base|live|-)\ content_pack=([^ ]+)\ content_version=([^ ]+)\ content_checksum=([^ ]+)\ auth=(true|false|-)\ bans_configured=(true|false|-)\ tls_enabled=(true|false|-)$ ]]; then
+	echo "fresh status is missing pid/trend/footprint/identity fields: $OK_OUT" >&2
+	exit 1
+fi
+if [[ "$OK_OUT" != *" content=base content_pack=- content_version=- content_checksum=- auth=false bans_configured=false tls_enabled=false" ]]; then
+	echo "base listener identity fields mismatch: $OK_OUT" >&2
 	exit 1
 fi
 
@@ -83,7 +87,8 @@ required = [
     "status", "version", "commit", "tick", "day", "clients", "agents",
     "cohorts", "population", "tps", "save", "uptime", "bytes",
     "last_save_unix", "pid", "pid_alive", "tps_window_size", "tps_samples",
-    "tps_avg", "tps_min", "tps_max", "save_footprint",
+    "tps_avg", "tps_min", "tps_max", "save_footprint", "content", "auth",
+    "bans_configured", "tls_enabled",
 ]
 missing = [key for key in required if key not in data]
 if missing:
@@ -132,6 +137,17 @@ for row in footprint["files"]:
     for key in ("role", "name", "path", "bytes", "error"):
         if key not in row:
             raise SystemExit(f"save_footprint row missing key: {key}")
+
+content = data["content"]
+if not isinstance(content, dict) or content.get("kind") != "base":
+    raise SystemExit(f"base content identity mismatch: {content!r}")
+for key in ("pack", "version", "checksum"):
+    if key not in content or content[key] is not None:
+        raise SystemExit(f"base content {key} must be null: {content[key]!r}")
+if data["auth"] is not False or data["bans_configured"] is not False or data["tls_enabled"] is not False:
+    raise SystemExit(
+        f"base auth/bans/tls mismatch: {data['auth']!r} {data['bans_configured']!r} {data['tls_enabled']!r}"
+    )
 PY
 
 MISSING_OUT="$(mktemp)"

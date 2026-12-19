@@ -1740,6 +1740,26 @@ pub struct SaveChainFileReport {
     pub error: Option<String>,
 }
 
+/// Maximum characters of failure detail serialized per chain entry.
+///
+/// A corrupt save can contain attacker-controlled field names that the loader
+/// echoes in its error text. The JSON report keeps the actionable prefix and
+/// never grows with the damaged document.
+const MAX_CHAIN_ERROR_CHARS: usize = 512;
+
+/// Bound failure detail for the structured report without splitting a char.
+fn bounded_error_message(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars.by_ref().take(MAX_CHAIN_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
 /// Read-only integrity report over a save and its backup chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SaveChainReport {
@@ -1747,6 +1767,10 @@ pub struct SaveChainReport {
     pub status: SaveChainStatus,
     /// Number of existing files inventoried.
     pub files: usize,
+    /// Files in the chain that verified.
+    pub verified: usize,
+    /// Files in the chain that did not verify.
+    pub unverified: usize,
     /// `ok` when the primary verifies, else `error`.
     pub primary: String,
     /// File name of the newest verified file, or `-` when none verifies.
@@ -1771,7 +1795,12 @@ impl SaveChainReport {
         )
     }
 
-    /// Compact single-line JSON with the same fields plus the per-file chain.
+    /// Compact single-line JSON with the marker fields, counts, and the
+    /// per-file chain in discovery (newest-first) order.
+    ///
+    /// Key order follows the struct declaration, and `chain` follows the
+    /// deterministic inventory order, so repeated runs over one unchanged
+    /// directory serialize byte-identically.
     ///
     /// # Errors
     ///
@@ -1831,7 +1860,7 @@ pub fn verify_save_chain(path: impl AsRef<Path>) -> SaveChainReport {
                         bytes.len() as u64,
                         sha256,
                         error.code().to_string(),
-                        Some(error.to_string()),
+                        Some(bounded_error_message(&error.to_string())),
                     ),
                 }
             }
@@ -1841,7 +1870,7 @@ pub fn verify_save_chain(path: impl AsRef<Path>) -> SaveChainReport {
                     bytes,
                     "-".to_string(),
                     error.code().to_string(),
-                    Some(error.to_string()),
+                    Some(bounded_error_message(&error.to_string())),
                 )
             }
         };
@@ -1867,9 +1896,12 @@ pub fn verify_save_chain(path: impl AsRef<Path>) -> SaveChainReport {
     } else {
         SaveChainStatus::Failed
     };
+    let verified = chain.iter().filter(|entry| entry.verify == "ok").count();
     SaveChainReport {
         status,
         files: chain.len(),
+        verified,
+        unverified: chain.len() - verified,
         primary: if primary_ok { "ok" } else { "error" }.to_string(),
         newest: newest.map_or_else(
             || "-".to_string(),
@@ -3090,9 +3122,20 @@ mod tests {
             serde_json::from_str(&report.to_json().expect("json")).expect("value");
         assert_eq!(value["status"], "degraded");
         assert_eq!(value["files"], 4);
+        assert_eq!(value["verified"], 3);
+        assert_eq!(value["unverified"], 1);
         assert_eq!(value["primary"], "error");
         assert_eq!(value["newest"], "world.json.bak");
         assert_eq!(value["checksum"], report.checksum);
+        let json = report.to_json().expect("json");
+        assert_eq!(json, report.to_json().expect("stable json"));
+        assert!(
+            json.starts_with(&format!(
+                r#"{{"status":"degraded","files":4,"verified":3,"unverified":1,"primary":"error","newest":"world.json.bak","checksum":"{}","chain":["#,
+                report.checksum
+            )),
+            "stable key order: {json}"
+        );
 
         let chain = value["chain"].as_array().expect("chain array");
         assert_eq!(chain.len(), 4);
@@ -3113,5 +3156,48 @@ mod tests {
             "SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak checksum={}",
             report.checksum
         ));
+    }
+
+    #[test]
+    fn chain_json_bounds_failure_detail_without_splitting_chars() {
+        assert_eq!(bounded_error_message("short"), "short");
+        let exact = "é".repeat(MAX_CHAIN_ERROR_CHARS);
+        assert_eq!(bounded_error_message(&exact), exact);
+        let long = "a".repeat(MAX_CHAIN_ERROR_CHARS + 50);
+        let bounded = bounded_error_message(&long);
+        assert_eq!(bounded.chars().count(), MAX_CHAIN_ERROR_CHARS);
+        assert!(bounded.ends_with("..."));
+        let wide = "é".repeat(MAX_CHAIN_ERROR_CHARS + 1);
+        let bounded = bounded_error_message(&wide);
+        assert_eq!(bounded.chars().count(), MAX_CHAIN_ERROR_CHARS);
+        assert!(bounded.ends_with("..."));
+    }
+
+    #[test]
+    fn verify_chain_caps_oversized_primary_and_degrades_to_backup() {
+        let (_dir, path) = rotated_chain("world.json");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .expect("open primary");
+        file.set_len(MAX_SAVE_BYTES + 1).expect("sparse oversized");
+        drop(file);
+
+        let report = verify_save_chain(&path);
+        assert_eq!(report.status, SaveChainStatus::Degraded);
+        assert_eq!(report.files, 4);
+        assert_eq!(report.verified, 3);
+        assert_eq!(report.unverified, 1);
+        assert_eq!(report.primary, "error");
+        assert_eq!(report.chain[0].bytes, MAX_SAVE_BYTES + 1);
+        assert_eq!(report.chain[0].sha256, "-");
+        assert_eq!(report.chain[0].verify, codes::INVALID_JSON);
+        assert!(report.chain[0]
+            .error
+            .as_deref()
+            .expect("error detail")
+            .contains("exceeds"));
+        assert_eq!(report.chain[1].verify, "ok");
     }
 }

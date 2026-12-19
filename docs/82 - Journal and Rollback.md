@@ -2,7 +2,7 @@
 title: Journal and Rollback
 project: Townsmith
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-31
 tags:
   - townsmith
   - multiplayer
@@ -352,6 +352,7 @@ Historical note (2026-11-27): both were **Open** at that snapshot, and the table
 |---|---|---|
 | `--journal-dir DIR` | `--listen` | Opens `DIR/world.journal`, creating the directory and journal when absent. |
 | `--journal-check` | validate-only | Validates `--journal-dir/world.journal` without creating, repairing, or closing it. |
+| `--journal-summary` | read-only summary | Reads `--journal-dir/world.journal [--json]` without creating, repairing, closing, rewriting, or rotating it; fails closed on missing/malformed/truncated/future-version/oversized journals. |
 | `--journal-boundaries N` | `--listen` | Captures a rollback boundary every `N` journal sequences; default 100 with a journal, `0` disables the ring (§5.1, 2026-12-02). |
 
 ### Startup order
@@ -384,6 +385,12 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 - `--listen ... --once` closes the journal once with the clean-shutdown marker before the process exits, and a later `--journal-check` on that directory reports `entries=0 next_seq=1`.
 
 `--journal-check` is dispatched before `--listen`, like `--check-content-registry`, so one argument set can be validated in CI and then reused to serve. `crates/server/tests/journal_cli.rs` pins the eight cases above against the real binary.
+
+### Read-only summary (2026-12-19)
+
+`--journal-summary --journal-dir DIR [--json]` runs before `--listen` and inspects the stored journal without creating, repairing, closing, rewriting, or rotating it; it also validates a present `.snapshot` sidecar read-only. Success exits `0`: the default output is one deterministic line `SERVER_JOURNAL_SUMMARY status=ok path=… bytes=… journal_id=… epoch=… world_seed=… schema_version=… content_identity=… first_tick=… created_at_unix=… payload_mode=… max_entries=… retention_days=… entries=… first_seq=… last_seq=… accepted=… rejected=… last_entry_seq=… last_entry_tick=… last_entry_kind=… last_record_kind=… floor_seq=… next_seq=… dropped=… checksum=<16 hex> recovery=journal.clean|journal.unclosed closed=0|1`; `--json` prints only one compact stable-key JSON object with the same fields (`retention_days` and absent floors/entries are `null`, never fabricated zeros; `checksum` is a 16-hex string; `closed` is a boolean). `last_entry_kind` is `accepted`/`rejected`, `last_record_kind` is the final stored record kind, and `floor_seq` is `null` unless a retention record is stored. `entries` and `accepted`/`rejected` count retained entries; `dropped` counts assigned sequences no longer retained (retention floor or entry cap).
+
+Missing/malformed/truncated/future-version/oversized/invalid reports fail closed on stderr as one `SERVER_JOURNAL_SUMMARY status=error code=<stable> error=…` line and exit `2` (stdout stays empty, including with `--json`), matching `--journal-check` usage/exit conventions: `journal.missing`, `journal.dir_required`, `journal.argument_invalid`, `journal.header_incomplete`, `journal.header_invalid`, `journal.unsupported_version`, `journal.truncated`, `journal.corrupt`, `journal.checksum_mismatch`, `journal.record_length`, `journal.malformed_entry`, `journal.file_too_large`, `journal.invalid_snapshot`, and `journal.snapshot_mismatch`. Unlike `--journal-check`, a truncated tail or snapshot fallback is never accepted as a valid summary. `scripts/smoke_journal_summary.sh` pins the human/JSON output, the failure codes, read-only bytes/mtimes/directory entries, and the unchanged `--journal-check` output.
 
 
 ## Live append (2026-12-01)

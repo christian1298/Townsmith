@@ -166,10 +166,10 @@ func _run() -> void:
 		"tail_sections_truthful"
 	) and open_ok
 	open_ok = _check(
-		not index.is_enabled("loans")
-			and not index.reason_for("loans").is_empty()
-			and index.row_text("loans").contains(index.reason_for("loans")),
-		"disabled_loans_reason"
+		index.is_enabled("loans")
+			and _world.loans_panel.borrow_button_enabled()
+			and index.reason_for("loans").is_empty(),
+		"enabled_loans_borrow_action"
 	) and open_ok
 	open_ok = _check(
 		not index.is_enabled("maintenance")

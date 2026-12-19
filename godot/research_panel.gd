@@ -11,24 +11,34 @@ extends Control
 ## confirmation emits `unlock_requested(id)` for the world to call
 ## `research_unlock(seed, id)` and refresh from the bridge.
 ##
-## Search:
+## Search and status filter:
 ##   - A focusable LineEdit and Clear search button filter visible rows live,
 ##     trimmed and case-insensitively, across localized node name, raw name,
 ##     node id, localized and raw unlock names/ids, localized and raw
 ##     prerequisite names/ids, age id/label, cost text/value, and status
 ##     label/code/key. Empty or whitespace-only queries show every node
-##     exactly as before. Groups with no matches are hidden and headers show
-##     honest visible/total counts; a true empty tree/unavailable state is
-##     distinct from a search with no matches. Search is session-only
-##     presentation state (reset on open) and never mutates the bridge.
+##     exactly as before.
+##   - A focusable status chip row filters by All, Available, Completed, or
+##     Locked (age_locked, prerequisites_missing, and not_enough_points).
+##     Chip counts derive from every unique node in the current research
+##     state (not just visible rows). A row must match BOTH the search query
+##     and the selected status filter. Empty query + All preserves the exact
+##     unfiltered order, groups, counts, copy, and behavior.
+##   - The status filter resets to All when the modal opens and is preserved
+##     across refreshes while open. Groups with no matches are hidden and
+##     headers show honest visible/total counts; a true empty tree/unavailable
+##     state is distinct from a search/status-filter no-match state. Both
+##     filters are session-only presentation state and never mutate the bridge.
 ##
 ## Interaction:
 ##   - Ctrl+R or the focusable Research HUD button toggles the modal; pad
 ##     MISC3 opens/closes it too, and photo mode hides and blocks it.
 ##   - On open focus starts on the first row as before. Up from the first row
-##     (or Ctrl+F / Shift+Tab) focuses Search; Down from Search/clear enters
-##     the rows, Left/Right mirror between Search and an enabled Clear, and
-##     Tab cycles rows and Close with the previous focus ring order.
+##     (or Ctrl+F / Shift+Tab) focuses Search; Down from Search/clear/chip
+##     enters the rows, Left/Right move the horizontal focus ring across
+##     Search, an enabled Clear, and the status chips (RTL-mirrored), and Tab
+##     cycles rows and Close with the previous focus ring order. Enter/Space/A
+##     activates the focused status chip or row.
 ##   - While the search field owns focus, typed characters, Space, Backspace,
 ##     Left/Right, Home/End, and B stay with the LineEdit and never leak to
 ##     world hotkeys; Esc closes the modal, Tab leaves the field, Up/Down enter
@@ -94,6 +104,19 @@ const STATUS_COLORS := {
 	"prerequisites_missing": Color(0.82, 0.74, 0.94),
 	"not_enough_points": Color(0.95, 0.78, 0.55),
 }
+const STATUS_FILTER_ALL := "all"
+const STATUS_FILTER_ORDER: Array[String] = [
+	"all", "available", "completed", "locked",
+]
+const STATUS_FILTER_KEYS := {
+	"all": ["base.ui.research.filter.all", "All"],
+	"available": ["base.ui.research.filter.available", "Available"],
+	"completed": ["base.ui.research.filter.completed", "Completed"],
+	"locked": ["base.ui.research.filter.locked", "Locked"],
+}
+const STATUS_FILTER_LOCKED_CODES: Array[String] = [
+	"age_locked", "prerequisites_missing", "not_enough_points",
+]
 const NODE_FALLBACKS := {
 	"construction.timber_frame": "Timber framing",
 	"industry.farming": "Crop farming",
@@ -134,6 +157,7 @@ var _open := false
 var _last_reveal_instant := true
 var _state: Dictionary = {}
 var _search_text := ""
+var _status_filter := STATUS_FILTER_ALL
 var _filter_updating := false
 var _all_order: Array[String] = []
 var _group_totals: Dictionary = {}
@@ -145,6 +169,7 @@ var _group_nodes: Array = []
 var _row_signature_value := ""
 var _focused_kind := ""
 var _focused_id := ""
+var _focused_chip := ""
 var _confirming_id := ""
 var _confirm_focus := ""
 var _suppress_focus_announce := false
@@ -169,6 +194,9 @@ var _search_label: Label
 var _search_edit: LineEdit
 var _clear_button: Button
 var _search_result: Label
+var _status_filter_label: Label
+var _status_chips_row: HBoxContainer
+var _status_chip_buttons: Dictionary = {}
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -254,6 +282,61 @@ func search_status_text() -> String:
 
 func search_status_visible() -> bool:
 	return _search_result != null and _search_result.visible
+
+
+func status_filter() -> String:
+	return _status_filter
+
+
+func status_filter_active() -> bool:
+	return _status_filter != STATUS_FILTER_ALL
+
+
+func filter_active() -> bool:
+	return search_active() or status_filter_active()
+
+
+func status_filter_label_text() -> String:
+	return _status_filter_label.text if _status_filter_label != null else ""
+
+
+func status_chip_ids() -> Array:
+	return STATUS_FILTER_ORDER.duplicate()
+
+
+func status_chip_node(code: String) -> Button:
+	if not _status_chip_buttons.has(code):
+		return null
+	var button = _status_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func status_chip_text(code: String) -> String:
+	var button := status_chip_node(code)
+	return button.text if button != null else ""
+
+
+func status_chip_selected(code: String) -> bool:
+	var button := status_chip_node(code)
+	return button.button_pressed if button != null else false
+
+
+func status_chip_counts() -> Dictionary:
+	return _status_counts()
+
+
+func focused_chip() -> String:
+	return _focused_chip if _open and _focused_kind == "status_chip" else ""
+
+
+func filter_status_text() -> String:
+	return search_status_text()
+
+
+func filter_status_visible() -> bool:
+	return search_status_visible()
 
 
 func is_no_match() -> bool:
@@ -444,6 +527,10 @@ func focus_ring_style_ok() -> bool:
 			return false
 	if _search_edit == null or not _search_edit.has_theme_stylebox_override("focus"):
 		return false
+	for code in STATUS_FILTER_ORDER:
+		var chip := status_chip_node(str(code))
+		if chip == null or not chip.has_theme_stylebox_override("focus"):
+			return false
 	for id in _row_order:
 		var row_button := _row_button(str(id))
 		if row_button == null or not row_button.has_theme_stylebox_override("focus"):
@@ -483,6 +570,19 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _bounded((heading as Label).accessibility_name),
 			"description": _bounded((heading as Label).accessibility_description),
 		})
+	var counts := _status_counts()
+	var status_chips: Array = []
+	for code in STATUS_FILTER_ORDER:
+		var chip := status_chip_node(str(code))
+		status_chips.append({
+			"id": str(code),
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) \
+				if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+			"count": int(counts.get(str(code), 0)),
+		})
 	var rows: Array = []
 	for id in _row_order:
 		var button := _row_button(str(id))
@@ -517,7 +617,15 @@ func accessibility_snapshot() -> Dictionary:
 		"clear_desc": _bounded(_clear_button.accessibility_description) \
 			if _clear_button != null else "",
 		"search_status": _bounded(_search_result.text) if _search_result != null else "",
-		"filtered": search_active(),
+		"status_filter": _status_filter,
+		"status_filter_label": _bounded(_status_filter_label.text) \
+			if _status_filter_label != null else "",
+		"status_filter_label_desc": _bounded(
+			_status_filter_label.accessibility_description
+		) if _status_filter_label != null else "",
+		"status_chips": status_chips,
+		"status_counts": counts.duplicate(true),
+		"filtered": filter_active(),
 		"no_match": _no_match,
 		"shown": _row_order.size(),
 		"total": _all_order.size(),
@@ -553,6 +661,7 @@ func open(state: Dictionary = {}) -> bool:
 	_status_is_error = false
 	_focused_kind = ""
 	_focused_id = ""
+	_focused_chip = ""
 	_confirming_id = ""
 	_confirm_focus = ""
 	_last_requested_id = ""
@@ -560,6 +669,7 @@ func open(state: Dictionary = {}) -> bool:
 	_last_announcement = ""
 	_last_announcement_kind = ""
 	_search_text = ""
+	_status_filter = STATUS_FILTER_ALL
 	_filter_updating = false
 	_no_match = false
 	_sync_search_field()
@@ -589,6 +699,7 @@ func close() -> bool:
 			owner.release_focus()
 	_status_text = ""
 	_status_is_error = false
+	_focused_chip = ""
 	if _status != null:
 		_status.text = ""
 		_status.visible = false
@@ -675,7 +786,7 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			KEY_RIGHT, KEY_DOWN:
 				_move_confirm_focus(1)
 				return true
-			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 				_activate_confirm()
 				return true
 		return false
@@ -722,7 +833,7 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 				_cycle_focus(-1 if shift else 1)
 				return true
 			KEY_LEFT, KEY_RIGHT:
-				_move_search_controls(-1 if code == KEY_LEFT else 1)
+				_move_filter_controls(-1 if code == KEY_LEFT else 1)
 				return true
 			KEY_UP:
 				_move_rows(-1)
@@ -736,8 +847,43 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			KEY_PAGEDOWN:
 				_scroll_by(SCROLL_PAGE)
 				return true
-			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 				_activate_clear()
+				return true
+		return false
+	if _focused_kind == "status_chip":
+		match code:
+			KEY_ESCAPE, KEY_B:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_LEFT, KEY_RIGHT:
+				_move_filter_controls(-1 if code == KEY_LEFT else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_PAGEUP:
+				_scroll_by(-SCROLL_PAGE)
+				return true
+			KEY_PAGEDOWN:
+				_scroll_by(SCROLL_PAGE)
+				return true
+			KEY_HOME:
+				_focus_status_chip(STATUS_FILTER_ORDER[0], true)
+				return true
+			KEY_END:
+				_focus_status_chip(
+					STATUS_FILTER_ORDER[STATUS_FILTER_ORDER.size() - 1], true
+				)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
+				_activate_status_chip()
 				return true
 		return false
 	match code:
@@ -765,7 +911,7 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 		KEY_END:
 			_focus_edge(false)
 			return true
-		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			_activate_focused()
 			return true
 	return false
@@ -789,7 +935,8 @@ func handle_pad(action: String) -> bool:
 				_move_confirm_focus(1)
 				return true
 		return false
-	if _focused_kind == "search" or _focused_kind == "clear":
+	if _focused_kind == "search" or _focused_kind == "clear" \
+			or _focused_kind == "status_chip":
 		match action:
 			"ui_cancel":
 				close()
@@ -801,14 +948,16 @@ func handle_pad(action: String) -> bool:
 				_move_rows(1)
 				return true
 			"ui_left":
-				_move_search_controls(-1)
+				_move_filter_controls(-1)
 				return true
 			"ui_right":
-				_move_search_controls(1)
+				_move_filter_controls(1)
 				return true
 			"ui_accept":
 				if _focused_kind == "clear":
 					_activate_clear()
+				elif _focused_kind == "status_chip":
+					_activate_status_chip()
 				elif not _row_order.is_empty():
 					_focus_row(_row_order[0], true)
 				return true
@@ -887,11 +1036,31 @@ func _move_rows(step: int) -> void:
 
 
 func _cycle_focus(step: int) -> void:
+	if _focused_kind == "status_chip":
+		var chip_index := STATUS_FILTER_ORDER.find(_focused_chip)
+		if chip_index < 0:
+			chip_index = 0
+		if step > 0:
+			if chip_index < STATUS_FILTER_ORDER.size() - 1:
+				_focus_status_chip(STATUS_FILTER_ORDER[chip_index + 1], true)
+			else:
+				_cycle_rows_ring(step)
+		else:
+			if chip_index > 0:
+				_focus_status_chip(STATUS_FILTER_ORDER[chip_index - 1], true)
+			elif _clear_enabled():
+				_focus_clear(true)
+			else:
+				_focus_search(true)
+		return
 	if _focused_kind == "search":
 		if step > 0:
 			if _clear_enabled():
 				_focus_clear(true)
 				return
+			for code in STATUS_FILTER_ORDER:
+				if _focus_status_chip(str(code), true):
+					return
 			_cycle_rows_ring(step)
 		else:
 			_focus_close(true)
@@ -936,18 +1105,37 @@ func _cycle_rows_ring(step: int) -> void:
 		_focus_row(str(ring[index]), true)
 
 
-func _move_search_controls(step: int) -> bool:
+func _move_filter_controls(step: int) -> bool:
 	if not _open or not filter_bar_visible():
 		return false
 	var effective := -step if is_layout_rtl() else step
-	if _focused_kind == "search":
-		if effective > 0 and _clear_enabled():
-			return _focus_clear(true)
-		return false
-	if _focused_kind == "clear":
-		if effective < 0:
-			return _focus_search(true)
-		return false
+	var ring: Array[String] = ["search"]
+	if _clear_enabled():
+		ring.append("clear")
+	for code in STATUS_FILTER_ORDER:
+		var chip := status_chip_node(str(code))
+		if chip != null and not chip.disabled:
+			ring.append("chip:%s" % str(code))
+	var current := ""
+	match _focused_kind:
+		"search":
+			current = "search"
+		"clear":
+			current = "clear"
+		"status_chip":
+			current = "chip:%s" % _focused_chip
+		_:
+			return false
+	var index := ring.find(current)
+	if index < 0:
+		index = 0
+	var token := str(ring[posmod(index + effective, ring.size())])
+	if token == "search":
+		return _focus_search(true)
+	if token == "clear":
+		return _focus_clear(true)
+	if token.begins_with("chip:"):
+		return _focus_status_chip(token.substr(5), true)
 	return false
 
 
@@ -972,6 +1160,9 @@ func _activate_focused() -> void:
 	if _focused_kind == "clear":
 		_activate_clear()
 		return
+	if _focused_kind == "status_chip":
+		_activate_status_chip()
+		return
 	var id := _focused_id
 	if id == "" and not _row_order.is_empty():
 		id = _row_order[0]
@@ -982,7 +1173,7 @@ func _activate_focused() -> void:
 
 
 func _activate_row(id: String) -> void:
-	if not _rows_by_id.has(id):
+	if not _rows_by_id.has(id) or not _row_order.has(id):
 		return
 	var info: Dictionary = _rows_by_id[id]
 	if not bool(info.get("available", false)):
@@ -992,7 +1183,7 @@ func _activate_row(id: String) -> void:
 
 
 func _on_row_pressed(id: String) -> void:
-	if not _open or _confirming_id != "":
+	if not _open or _confirming_id != "" or not _row_order.has(id):
 		return
 	_focus_row(id, false)
 	_activate_row(id)
@@ -1003,6 +1194,7 @@ func _on_row_focus_entered(id: String) -> void:
 		return
 	_focused_kind = "row"
 	_focused_id = id
+	_focused_chip = ""
 	_apply_hint()
 	var button := _row_button(id)
 	if button != null:
@@ -1014,6 +1206,7 @@ func _on_close_focus_entered() -> void:
 		return
 	_focused_kind = "close"
 	_focused_id = ""
+	_focused_chip = ""
 	_apply_hint()
 	if _close_button != null:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
@@ -1024,6 +1217,7 @@ func _on_search_focus_entered() -> void:
 		return
 	_focused_kind = "search"
 	_focused_id = ""
+	_focused_chip = ""
 	_apply_hint()
 	if _search_edit != null:
 		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
@@ -1034,9 +1228,22 @@ func _on_clear_focus_entered() -> void:
 		return
 	_focused_kind = "clear"
 	_focused_id = ""
+	_focused_chip = ""
 	_apply_hint()
 	if _clear_button != null:
 		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+
+
+func _on_status_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "status_chip"
+	_focused_id = ""
+	_focused_chip = code
+	_apply_hint()
+	var chip := status_chip_node(code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
 
 
 func _on_cancel_focus_entered() -> void:
@@ -1139,9 +1346,11 @@ func _confirm_unlock() -> bool:
 		return false
 	var id := _confirming_id
 	var info: Dictionary = _rows_by_id.get(id, {})
-	if info.is_empty():
+	if info.is_empty() or not _row_order.has(id):
 		_close_confirm_visual()
 		_apply_labels()
+		if _open:
+			_restore_focus()
 		return false
 	if not bool(info.get("available", false)):
 		_close_confirm_visual()
@@ -1182,7 +1391,7 @@ func _row_button(id: String) -> Button:
 
 
 func _focus_row(id: String, announce: bool = true) -> bool:
-	if not _open or _confirming_id != "":
+	if not _open or _confirming_id != "" or not _row_order.has(id):
 		return false
 	var button := _row_button(id)
 	if button == null or not is_instance_valid(button) or button.disabled:
@@ -1191,6 +1400,7 @@ func _focus_row(id: String, announce: bool = true) -> bool:
 		return false
 	_focused_kind = "row"
 	_focused_id = id
+	_focused_chip = ""
 	_suppress_focus_announce = true
 	button.grab_focus()
 	if _scroll != null:
@@ -1207,6 +1417,7 @@ func _focus_close(announce: bool = true) -> void:
 		return
 	_focused_kind = "close"
 	_focused_id = ""
+	_focused_chip = ""
 	_suppress_focus_announce = true
 	_close_button.grab_focus()
 	_suppress_focus_announce = false
@@ -1226,6 +1437,7 @@ func _focus_search(announce: bool = true) -> bool:
 		return false
 	_focused_kind = "search"
 	_focused_id = ""
+	_focused_chip = ""
 	_suppress_focus_announce = true
 	_search_edit.grab_focus()
 	_suppress_focus_announce = false
@@ -1242,12 +1454,31 @@ func _focus_clear(announce: bool = true) -> bool:
 		return false
 	_focused_kind = "clear"
 	_focused_id = ""
+	_focused_chip = ""
 	_suppress_focus_announce = true
 	_clear_button.grab_focus()
 	_suppress_focus_announce = false
 	_apply_hint()
 	if announce:
 		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_status_chip(code: String, announce: bool = true) -> bool:
+	if not _open or _confirming_id != "" or not filter_bar_visible():
+		return false
+	var chip := status_chip_node(code)
+	if chip == null or not is_instance_valid(chip) or chip.disabled:
+		return false
+	_focused_kind = "status_chip"
+	_focused_id = ""
+	_focused_chip = code
+	_suppress_focus_announce = true
+	chip.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
 	return true
 
 
@@ -1282,6 +1513,11 @@ func _restore_focus() -> void:
 		if _focus_clear(false):
 			return
 		if _focus_search(false):
+			return
+	elif _focused_kind == "status_chip":
+		if _focused_chip != "" and _focus_status_chip(_focused_chip, false):
+			return
+		if filter_bar_visible() and _focus_search(false):
 			return
 	elif _focused_kind == "close":
 		_focus_close(false)
@@ -1411,6 +1647,31 @@ func _build_ui() -> void:
 	_clear_button.pressed.connect(_on_clear_pressed)
 	_clear_button.focus_entered.connect(_on_clear_focus_entered)
 	search_row.add_child(_clear_button)
+
+	_status_filter_label = Label.new()
+	_status_filter_label.name = "StatusFilterLabel"
+	_status_filter_label.add_theme_font_size_override("font_size", 13)
+	_status_filter_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.90))
+	_filter_bar.add_child(_status_filter_label)
+
+	_status_chips_row = HBoxContainer.new()
+	_status_chips_row.name = "StatusChipsRow"
+	_status_chips_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(_status_chips_row)
+	for code in STATUS_FILTER_ORDER:
+		var chip := Button.new()
+		chip.name = "StatusChip_%s" % code
+		chip.toggle_mode = true
+		chip.focus_mode = Control.FOCUS_ALL
+		chip.custom_minimum_size = Vector2(0.0, 28.0)
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chip.add_theme_font_size_override("font_size", 11)
+		_style_action_button(chip)
+		_style_status_chip(chip, code == STATUS_FILTER_ALL)
+		chip.pressed.connect(_on_status_chip_pressed.bind(code))
+		chip.focus_entered.connect(_on_status_chip_focus_entered.bind(code))
+		_status_chips_row.add_child(chip)
+		_status_chip_buttons[code] = chip
 
 	_search_result = Label.new()
 	_search_result.name = "SearchResult"
@@ -1554,6 +1815,34 @@ func _style_action_button(button: Button) -> void:
 	button.add_theme_stylebox_override("focus", _focus_style())
 
 
+func _style_status_chip(button: Button, selected: bool) -> void:
+	if button == null:
+		return
+	button.add_theme_color_override(
+		"font_color",
+		Color(0.99, 0.90, 0.55) if selected else Color(0.90, 0.93, 0.97)
+	)
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.15, 0.13, 0.07, 0.96) if selected \
+		else Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.98, 0.78, 0.25, 0.85) if selected \
+		else Color(0.28, 0.34, 0.42, 0.65)
+	normal.set_border_width_all(2 if selected else 1)
+	normal.set_corner_radius_all(5)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.18, 0.16, 0.09, 0.98) if selected \
+		else Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _focus_style())
+
+
 func _style_row_button(button: Button, status_code: String) -> void:
 	button.add_theme_font_size_override("font_size", 13)
 	button.add_theme_color_override(
@@ -1606,6 +1895,70 @@ func _on_confirm_pressed() -> void:
 	if not _open or _confirming_id == "":
 		return
 	_confirm_unlock()
+
+
+# --- status filter ---------------------------------------------------------
+
+## Programmatic status filter setter (same live rebuild/announce path as chip
+## activation). Unknown codes are ignored. Never mutates the bridge.
+func set_status_filter(code: String, announce: bool = true) -> void:
+	if not _open:
+		return
+	var normalized := str(code)
+	if not STATUS_FILTER_ORDER.has(normalized):
+		return
+	_status_filter = normalized
+	_apply_search_change(announce, "filter")
+
+
+func _on_status_chip_pressed(code: String) -> void:
+	if not _open or _confirming_id != "":
+		return
+	if not _focus_status_chip(code, false):
+		return
+	set_status_filter(code, true)
+
+
+func _activate_status_chip() -> void:
+	if _focused_kind != "status_chip" or _focused_chip.is_empty():
+		return
+	set_status_filter(_focused_chip, true)
+
+
+func _status_filter_label_for(code: String) -> String:
+	var spec: Array = STATUS_FILTER_KEYS.get(code, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return code
+
+
+func _row_matches_status(info: Dictionary) -> bool:
+	if _status_filter == STATUS_FILTER_ALL:
+		return true
+	var code := _status_code(info)
+	if _status_filter == "available":
+		return code == "available"
+	if _status_filter == "completed":
+		return code == "completed"
+	if _status_filter == "locked":
+		return STATUS_FILTER_LOCKED_CODES.has(code)
+	return true
+
+
+func _status_counts() -> Dictionary:
+	var counts := {"all": _all_order.size(), "available": 0, "completed": 0, "locked": 0}
+	for raw_id in _all_order:
+		var id := str(raw_id)
+		if not _rows_by_id.has(id):
+			continue
+		match _status_code(_rows_by_id[id]):
+			"available":
+				counts["available"] = int(counts["available"]) + 1
+			"completed":
+				counts["completed"] = int(counts["completed"]) + 1
+			"age_locked", "prerequisites_missing", "not_enough_points":
+				counts["locked"] = int(counts["locked"]) + 1
+	return counts
 
 
 # --- search ----------------------------------------------------------------
@@ -1693,7 +2046,7 @@ func _activate_clear() -> void:
 	_clear_search()
 
 
-func _apply_search_change(announce: bool) -> void:
+func _apply_search_change(announce: bool, kind: String = "search") -> void:
 	_rebuild_rows()
 	_apply_labels()
 	if not _open:
@@ -1709,21 +2062,21 @@ func _apply_search_change(announce: bool) -> void:
 	else:
 		_restore_focus()
 	if announce:
-		_announce_search_result()
+		_announce_search_result(kind)
 
 
-func _announce_search_result() -> void:
+func _announce_search_result(kind: String = "search") -> void:
 	if _all_order.is_empty():
 		var reason := _empty_label.text if _empty_label != null else ""
 		if not reason.is_empty():
-			_announce(reason, "search")
+			_announce(reason, kind)
 		return
 	if _row_order.is_empty():
 		_announce(_t(
 			"base.ui.research.search.announce_empty",
 			"No matches. Showing 0 of {total} technologies.",
 			{"total": _fmt_int(_all_order.size())}
-		), "search")
+		), kind)
 		return
 	_announce(_t(
 		"base.ui.research.search.announce",
@@ -1732,7 +2085,7 @@ func _announce_search_result() -> void:
 			"shown": _fmt_int(_row_order.size()),
 			"total": _fmt_int(_all_order.size()),
 		}
-	), "search")
+	), kind)
 
 
 func _node_before(left: Dictionary, right: Dictionary) -> bool:
@@ -1894,6 +2247,8 @@ func _rebuild_rows() -> void:
 	for info in normalized:
 		var entry: Dictionary = info
 		var id := str(entry.get("id", ""))
+		if not _row_matches_status(entry):
+			continue
 		if not needle.is_empty() and not _row_matches_search(entry, needle):
 			continue
 		var age := str(entry.get("age", ""))
@@ -1958,6 +2313,9 @@ func _apply_hint() -> void:
 	elif _focused_kind == "search" or _focused_kind == "clear":
 		hint_key = "base.ui.research.hint_search"
 		hint_fallback = "Type to filter · Up/Down leave field · Esc/B close"
+	elif _focused_kind == "status_chip":
+		hint_key = "base.ui.research.hint_filter"
+		hint_fallback = "Left/Right choose filter · Enter/A apply · Esc/B close"
 	var hint := _t(hint_key, hint_fallback)
 	_hint.text = _bounded(hint)
 	_hint.accessibility_name = _bounded(hint)
@@ -2047,7 +2405,7 @@ func _apply_labels() -> void:
 		))
 		_clear_button.disabled = not has_tree or _search_text.is_empty()
 	if _search_result != null:
-		_search_result.visible = has_tree and search_active()
+		_search_result.visible = has_tree and filter_active()
 		if _search_result.visible:
 			_search_result.text = _bounded(_t(
 				"base.ui.research.search.result",
@@ -2062,12 +2420,51 @@ func _apply_labels() -> void:
 		_search_result.accessibility_name = _bounded(_search_result.text)
 		_search_result.accessibility_description = _bounded(_search_result.text)
 
+	if _status_filter_label != null:
+		_status_filter_label.text = _bounded(_t(
+			"base.ui.research.filter.label",
+			"Status"
+		))
+		_status_filter_label.accessibility_name = _bounded(_t(
+			"base.ui.research.filter.a11y_name",
+			"Filter technologies by status"
+		))
+		_status_filter_label.accessibility_description = _bounded(_t(
+			"base.ui.research.filter.a11y_desc",
+			"Counts include every technology in the research tree. Search and status filters combine."
+		))
+	var counts := _status_counts()
+	for code in STATUS_FILTER_ORDER:
+		var chip := status_chip_node(str(code))
+		if chip == null:
+			continue
+		var label := _status_filter_label_for(str(code))
+		var count_text := _fmt_int(int(counts.get(str(code), 0)))
+		chip.text = _bounded(_t(
+			"base.ui.research.filter.chip",
+			"{label} ({count})",
+			{"label": label, "count": count_text}
+		))
+		chip.accessibility_name = _bounded(_t(
+			"base.ui.research.filter.chip_a11y",
+			"{label}: {count} technologies",
+			{"label": label, "count": count_text}
+		))
+		chip.accessibility_description = _bounded(_t(
+			"base.ui.research.filter.chip_desc",
+			"Show only {label} technologies. Counts include all research nodes.",
+			{"label": label}
+		))
+		chip.set_pressed_no_signal(str(code) == _status_filter)
+		_style_status_chip(chip, str(code) == _status_filter)
+		chip.disabled = not has_tree
+
 	for entry in _group_nodes:
 		var heading: Label = (entry as Dictionary).get("heading", null)
 		if heading == null:
 			continue
 		var age_id := str((entry as Dictionary).get("id", ""))
-		if search_active():
+		if filter_active():
 			heading.text = _bounded(_t(
 				"base.ui.research.group_count_filtered",
 				"{age} ({shown} of {total})",
@@ -2148,6 +2545,11 @@ func _apply_labels() -> void:
 			_empty_label.text = _bounded(_t(
 				"base.ui.research.empty",
 				"No technologies in the research tree."
+			))
+		elif not search_active() and status_filter_active():
+			_empty_label.text = _bounded(_t(
+				"base.ui.research.filter_no_match",
+				"No technologies match this status filter."
 			))
 		else:
 			_empty_label.text = _bounded(_t(

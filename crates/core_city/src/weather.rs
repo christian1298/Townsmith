@@ -28,6 +28,12 @@ pub const SEASONS: u64 = 4;
 /// Seed the visual layer uses when a world has none.
 pub const DEFAULT_WEATHER_SEED: u64 = 2026;
 
+/// Maximum deterministic horizontal wind speed in m/s, matching `weather.gd`.
+pub const WIND_MAX_SPEED_MPS: f64 = 5.0;
+
+/// Minimum strength fraction before the season bias, matching `weather.gd`.
+pub const WIND_MIN_FRACTION: f64 = 0.25;
+
 /// Build-speed multiplier on a clear day.
 pub const CLEAR_BUILD_SPEED: f64 = 1.0;
 
@@ -236,6 +242,27 @@ pub fn season_for(day: u64) -> Season {
     }
 }
 
+/// Deterministic horizontal wind vector in m/s, matching `weather.gd`.
+///
+/// Positive `x` is east and positive `z` is south in Godot's world axes, so
+/// north is `-z`. The vector is presentation-only: the simulation multipliers
+/// never read it, and it is never saved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindVector {
+    /// East-west component in m/s.
+    pub x: f64,
+    /// North-south component in m/s.
+    pub z: f64,
+}
+
+impl WindVector {
+    /// Horizontal speed in m/s.
+    #[must_use]
+    pub fn speed(self) -> f64 {
+        self.x.hypot(self.z)
+    }
+}
+
 /// Deterministic forecast for a day and seed.
 ///
 /// The arithmetic is a line-for-line port of `weather.gd::forecast_for`, so the
@@ -277,6 +304,38 @@ pub fn forecast_for(day: u64, seed: u64) -> WeatherForecast {
         },
         intensity,
     }
+}
+
+/// Deterministic horizontal wind vector (m/s) for a day, season, and seed.
+///
+/// The arithmetic is a line-for-line port of `weather.gd::wind_vector`, so the
+/// season panel and the visual particle wind can never disagree.
+#[must_use]
+pub fn wind_vector(day: u64, season: Season, seed: u64) -> WindVector {
+    let hash = mix32(
+        day.wrapping_mul(2_654_435_761)
+            ^ seed.wrapping_mul(2_246_822_519)
+            ^ (season.index() * 3_266_489_917),
+    );
+    let angle = std::f64::consts::TAU * f64::from(hash & 0xFFFF) / 65536.0;
+    let raw = f64::from((hash >> 16) & 0xFFFF) / 65535.0;
+    let mut strength = WIND_MIN_FRACTION + (1.0 - WIND_MIN_FRACTION) * raw;
+    if season == Season::Winter {
+        strength = (strength * 1.15).min(1.0);
+    } else if season == Season::Summer {
+        strength *= 0.75;
+    }
+    let speed = strength.clamp(0.0, 1.0) * WIND_MAX_SPEED_MPS;
+    WindVector {
+        x: angle.cos() * speed,
+        z: angle.sin() * speed,
+    }
+}
+
+/// Convenience wrapper reading the season from the day, matching `wind_for`.
+#[must_use]
+pub fn wind_for(day: u64, seed: u64) -> WindVector {
+    wind_vector(day, season_for(day), seed)
 }
 
 /// Modifiers for one day and seed.
@@ -329,6 +388,59 @@ mod tests {
                 intensities[day]
             );
         }
+    }
+
+    /// `weather.gd::wind_for(day, 2026)` for days `0..=120`, `x,z` in m/s
+    /// formatted as `%.9f`. Generated from the Godot contract and pinned so a
+    /// change to either side fails loudly.
+    const WIND_FIXTURE: &str = "2.913436174,0.140048131;-3.347956419,1.477906466;-4.179883003,-1.561921358;-0.149794891,3.322042227;1.004451632,-1.473722577;1.460119247,1.547812223;-1.137679696,0.983463764;-2.761488438,-3.450370789;-1.628600240,1.954085231;-0.774669826,4.464532375;-2.116024494,0.250077724;3.243595123,-0.987330735;-2.342432499,-0.821705699;-4.181692600,2.279167891;2.782176018,0.152192071;-1.321542501,0.632345736;1.768107533,-1.920618534;4.847432613,0.506541371;-1.224455237,-0.919082701;-2.762922049,0.430709481;-2.853454828,1.008347750;-1.465088964,3.220643044;-0.921255767,-1.119267225;1.367851019,0.008261988;-1.443372607,0.403609514;-1.425737977,0.901690006;0.923747480,1.376193166;-1.955028296,-0.478370309;-0.171582550,-1.296892881;2.270629644,-1.296090722;1.485413671,-1.686382771;0.957808495,-2.947639227;2.209245920,-1.515401363;-0.721717060,0.731890738;0.912869573,0.505978823;1.555351853,1.573047996;-1.474414587,2.791826010;2.883084774,2.302479982;1.815567970,-2.448991299;-2.508912802,2.068691015;1.296337485,-0.874659896;1.744157791,0.456132174;1.613958836,0.294895530;-1.348428130,-0.042805694;-1.166154265,-0.860726774;-1.095263004,0.935479283;-1.318307042,-3.439168453;0.197593227,2.002261639;3.244885206,-0.958224177;1.286261678,0.430264384;-1.175152302,0.297595263;1.394147515,0.054160420;-1.427727699,1.553267837;-2.564172983,-2.511132956;-1.748551130,2.531416178;2.249132395,-0.744448245;-1.089531898,1.032353401;0.659429908,1.393901587;-0.405463129,0.955216885;-3.110579729,-0.814116120;-1.588601470,4.613409996;-3.128596067,-2.111351013;-1.404115081,0.933145404;-3.981591463,2.662071228;-0.542369485,-1.742741942;-2.515213490,-1.736290932;2.819951534,0.100887090;-0.947807729,2.237678528;-1.975243807,0.024430508;0.936352193,-0.968311489;-3.571582317,-1.230237007;0.782448232,-1.048901677;2.056407928,-1.717557788;-2.040153265,0.821096838;0.963018060,-0.804804504;-3.448364019,0.535530746;-0.634722531,-2.850829840;-2.598691702,-1.643509865;-3.451997519,-3.012519598;2.913704634,0.801220357;-0.266771644,1.631051421;1.277527452,-0.394633561;-0.203946486,-2.482423782;1.299790859,-4.355391026;-2.401021242,0.888818383;-2.376783609,2.182583332;-1.759326339,-0.886416256;-2.028483629,2.133448124;0.943910480,0.825655043;4.051846981,0.457994789;0.102268152,4.086102962;-0.843753755,3.047797441;2.936659575,1.246198416;-1.694494724,-1.526357651;4.542610645,0.865610480;4.250349998,-0.698526680;-0.259934306,-1.706102014;2.034708500,-0.490430146;2.295807123,3.946978092;-2.524707079,-3.244081497;3.798113346,-1.068349004;-2.089231014,0.488971025;0.620783925,-2.244899511;-0.807539701,-4.934357166;1.660506248,4.716218948;1.874270797,1.671445012;-1.876503825,-0.137695715;-1.584272385,4.382653236;1.169277668,-4.861356735;-4.122132778,2.829844713;-1.403236628,0.605025351;0.182211995,4.511895180;2.023413897,-3.792535305;2.294958353,1.844352126;-3.839427710,2.889383316;0.610267222,3.660658121;0.819387257,2.841814756;-3.900803804,-0.338177800;-1.629362106,0.977026761;-0.385601431,2.396508217;-2.668544769,-1.665919065";
+
+    #[test]
+    fn wind_matches_the_godot_fixture_for_days_0_to_120() {
+        let samples: Vec<&str> = WIND_FIXTURE.split(';').collect();
+        assert_eq!(samples.len(), 121);
+        for (day, sample) in samples.iter().enumerate() {
+            let (x, z) = sample.split_once(',').expect("wind fixture pair");
+            let x: f64 = x.parse().expect("wind x");
+            let z: f64 = z.parse().expect("wind z");
+            let wind = wind_for(day as u64, DEFAULT_WEATHER_SEED);
+            assert!((wind.x - x).abs() < 1e-6, "wind x on day {day}");
+            assert!((wind.z - z).abs() < 1e-6, "wind z on day {day}");
+        }
+        let seed_7 = wind_for(7, 7);
+        assert!((seed_7.x - 1.651_424_050).abs() < 1e-6);
+        assert!((seed_7.z - -1.873_404_622).abs() < 1e-6);
+        let seed_8 = wind_for(7, 8);
+        assert!((seed_8.x - 2.347_737_074).abs() < 1e-6);
+        assert!((seed_8.z - -1.551_833_630).abs() < 1e-6);
+        let day_45_seed_7 = wind_for(45, 7);
+        assert!((day_45_seed_7.x - 1.472_331_166).abs() < 1e-6);
+        assert!((day_45_seed_7.z - 2.077_829_123).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wind_is_deterministic_bounded_and_season_day_seed_sensitive() {
+        let first: Vec<WindVector> = (0..120).map(|day| wind_for(day, 7)).collect();
+        let second: Vec<WindVector> = (0..120).map(|day| wind_for(day, 7)).collect();
+        assert_eq!(first, second);
+        for day in 0..120 {
+            let wind = wind_for(day, DEFAULT_WEATHER_SEED);
+            assert!(wind.speed() >= WIND_MIN_FRACTION * WIND_MAX_SPEED_MPS * 0.75 - 1e-9);
+            assert!(wind.speed() <= WIND_MAX_SPEED_MPS + 1e-9);
+        }
+        let spring = wind_vector(7, Season::Spring, DEFAULT_WEATHER_SEED);
+        let summer = wind_vector(7, Season::Summer, DEFAULT_WEATHER_SEED);
+        let winter = wind_vector(7, Season::Winter, DEFAULT_WEATHER_SEED);
+        assert!((spring.x - summer.x).abs() > 1e-6);
+        assert!((spring.z - winter.z).abs() > 1e-6);
+        assert!(
+            (spring.x - wind_for(8, DEFAULT_WEATHER_SEED).x).abs() > 1e-6
+                || (spring.z - wind_for(8, DEFAULT_WEATHER_SEED).z).abs() > 1e-6
+        );
+        assert!(
+            (spring.x - wind_for(7, DEFAULT_WEATHER_SEED + 1).x).abs() > 1e-6
+                || (spring.z - wind_for(7, DEFAULT_WEATHER_SEED + 1).z).abs() > 1e-6
+        );
     }
 
     #[test]

@@ -12,7 +12,10 @@ extends RefCounted
 ## The main-menu profile picker writes only `user://profile.cfg`; explicit CLI
 ## or environment overrides still win and the picker shows them as locked.
 ## Selecting or creating a profile never copies or rewrites settings, saves,
-## or blueprints. Ids sanitize to `[a-z0-9_-]{1,32}` and are lowercased;
+## or blueprints. Deleting removes only that named profile folder, and renaming
+## atomically moves only that folder (never default legacy files, saves,
+## blueprints, slots, or other profiles). Ids sanitize to `[a-z0-9_-]{1,32}`
+## and are lowercased;
 ## anything else falls back to `default`. `Work_1` becomes `work_1`, while
 ## `../evil`, an empty string, or a 33-character id becomes `default`.
 ##
@@ -195,6 +198,7 @@ static func list_profiles(include := "") -> PackedStringArray:
 				if (
 					not entry.begins_with(".")
 					and dir.current_is_dir()
+					and not dir.is_link(root_abs.path_join(entry))
 					and entry != DEFAULT_PROFILE
 					and normalize_new(entry) == entry
 					and not seen.has(entry)
@@ -213,6 +217,21 @@ static func list_profiles(include := "") -> PackedStringArray:
 	for name in tail:
 		ordered.append(str(name))
 	return ordered
+
+
+## Whether `absolute` itself is a symbolic link (never follows it). Used to
+## keep profile discovery, deletion, and rename inside `user://profiles/<id>`.
+static func _is_symlink_path(absolute: String) -> bool:
+	if absolute.is_empty():
+		return false
+	var clean := absolute.simplify_path()
+	var parent := clean.get_base_dir()
+	if parent.is_empty():
+		return false
+	var dir := DirAccess.open(parent)
+	if dir == null:
+		return false
+	return dir.is_link(clean)
 
 
 ## Read the persisted menu preference. A missing, unreadable, malformed,
@@ -327,6 +346,147 @@ static func advisor_history_path() -> String:
 	return str(active_paths()["advisor_history"])
 
 
+## Explicit rename validation (no mutation). `raw_from` is the existing local
+## profile id, `raw_new` the new name; both use `normalize_new`. Refusal errors:
+## locked (CLI/env override or options.locked), invalid_id, default_profile,
+## active_profile, unsafe_symlink, missing_source, not_directory,
+## existing_target. `options.active_id` overrides the active id for callers and
+## isolated tests; `user://profile.cfg` is only updated by `rename_profile`.
+static func validate_rename(raw_from, raw_new, options := {}) -> Dictionary:
+	var from_id := normalize_new(raw_from)
+	var to_id := normalize_new(raw_new)
+	var locked := has_override(
+		OS.get_cmdline_user_args(), OS.get_environment("TOWNSMITH_PROFILE")
+	)
+	if typeof(options) == TYPE_DICTIONARY and bool(options.get("locked", false)):
+		locked = true
+	if locked:
+		return {"ok": false, "error": "locked", "from": from_id, "to": to_id}
+	if from_id.is_empty() or to_id.is_empty():
+		return {
+			"ok": false, "error": "invalid_id", "from": from_id, "to": to_id,
+		}
+	if from_id == DEFAULT_PROFILE or to_id == DEFAULT_PROFILE:
+		return {
+			"ok": false, "error": "default_profile",
+			"from": from_id, "to": to_id,
+		}
+	var active_id := active_profile()
+	if typeof(options) == TYPE_DICTIONARY:
+		var override_active := normalize_new(options.get("active_id", ""))
+		if not override_active.is_empty():
+			active_id = override_active
+	if from_id == active_id:
+		return {
+			"ok": false, "error": "active_profile",
+			"from": from_id, "to": to_id,
+		}
+	var root_abs := ProjectSettings.globalize_path(PROFILE_ROOT).simplify_path()
+	var source_abs := root_abs.path_join(from_id).simplify_path()
+	var target_abs := root_abs.path_join(to_id).simplify_path()
+	if (
+		not root_abs.is_absolute_path()
+		or source_abs.get_base_dir() != root_abs
+		or target_abs.get_base_dir() != root_abs
+		or not source_abs.begins_with(root_abs + "/")
+		or not target_abs.begins_with(root_abs + "/")
+	):
+		return {
+			"ok": false, "error": "invalid_id", "from": from_id, "to": to_id,
+		}
+	if (
+		_is_symlink_path(root_abs)
+		or _is_symlink_path(source_abs)
+		or _is_symlink_path(target_abs)
+	):
+		return {
+			"ok": false, "error": "unsafe_symlink",
+			"from": from_id, "to": to_id,
+		}
+	if not DirAccess.dir_exists_absolute(source_abs):
+		if FileAccess.file_exists(source_abs):
+			return {
+				"ok": false, "error": "not_directory",
+				"from": from_id, "to": to_id,
+			}
+		return {
+			"ok": false, "error": "missing_source",
+			"from": from_id, "to": to_id,
+		}
+	if (
+		from_id == to_id
+		or DirAccess.dir_exists_absolute(target_abs)
+		or FileAccess.file_exists(target_abs)
+	):
+		return {
+			"ok": false, "error": "existing_target",
+			"from": from_id, "to": to_id,
+		}
+	return {"ok": true, "error": "", "from": from_id, "to": to_id}
+
+
+## Atomically rename one saved named profile directory under
+## `user://profiles/<old>` to `user://profiles/<new>` after `validate_rename`.
+## Only that directory moves: no file is copied, synthesized, or removed, and
+## the default legacy paths, saves, blueprints, slots, workspace state, and
+## other profiles stay byte-identical. If `user://profile.cfg` currently points
+## at `from` (an inactive profile while unlocked), it is rewritten to `to` only
+## after the directory move succeeds; a preference write failure rolls the
+## directory back. Returns `{ok, status, error, from, to, preference_updated}`
+## with status `"renamed" | "refused" | "error"`.
+static func rename_profile(raw_from, raw_new, options := {}) -> Dictionary:
+	var checked := validate_rename(raw_from, raw_new, options)
+	var from_id := str(checked.get("from", ""))
+	var to_id := str(checked.get("to", ""))
+	if not bool(checked.get("ok", false)):
+		return {
+			"ok": false, "status": "refused",
+			"error": str(checked.get("error", "invalid_id")),
+			"from": from_id, "to": to_id, "preference_updated": false,
+		}
+	var root_abs := ProjectSettings.globalize_path(PROFILE_ROOT).simplify_path()
+	var source_abs := root_abs.path_join(from_id).simplify_path()
+	var target_abs := root_abs.path_join(to_id).simplify_path()
+	if _is_symlink_path(source_abs) or _is_symlink_path(target_abs):
+		return {
+			"ok": false, "status": "refused", "error": "unsafe_symlink",
+			"from": from_id, "to": to_id, "preference_updated": false,
+		}
+	var rename_error := DirAccess.rename_absolute(source_abs, target_abs)
+	if (
+		rename_error != OK
+		or DirAccess.dir_exists_absolute(source_abs)
+		or not DirAccess.dir_exists_absolute(target_abs)
+	):
+		return {
+			"ok": false, "status": "error", "error": "rename_failed",
+			"from": from_id, "to": to_id, "preference_updated": false,
+		}
+	var preference_updated := false
+	var locked := has_override(
+		OS.get_cmdline_user_args(), OS.get_environment("TOWNSMITH_PROFILE")
+	)
+	if typeof(options) == TYPE_DICTIONARY and bool(options.get("locked", false)):
+		locked = true
+	if not locked and load_preference() == from_id:
+		var save_error := save_preference(to_id)
+		if save_error != OK:
+			var rolled_back := (
+				DirAccess.rename_absolute(target_abs, source_abs) == OK
+			)
+			return {
+				"ok": false, "status": "error", "error": "preference_failed",
+				"from": from_id, "to": to_id,
+				"preference_updated": false, "rolled_back": rolled_back,
+			}
+		preference_updated = true
+	return {
+		"ok": true, "status": "renamed", "error": "",
+		"from": from_id, "to": to_id,
+		"preference_updated": preference_updated,
+	}
+
+
 ## Remove the live profile's onboarding/objective state file. Returns true when
 ## a file was present and removed; a missing file is already clean. New City
 ## calls this so a fresh campaign re-arms the editor card.
@@ -374,7 +534,13 @@ static func delete_profile(raw) -> Dictionary:
 			"ok": false, "status": "refused", "error": "active_profile",
 			"id": target,
 		}
-	var absolute := ProjectSettings.globalize_path(PROFILE_ROOT.path_join(target))
+	var root_abs := ProjectSettings.globalize_path(PROFILE_ROOT).simplify_path()
+	var absolute := root_abs.path_join(target).simplify_path()
+	if _is_symlink_path(root_abs) or _is_symlink_path(absolute):
+		return {
+			"ok": false, "status": "refused", "error": "unsafe_symlink",
+			"id": target,
+		}
 	if not DirAccess.dir_exists_absolute(absolute):
 		if FileAccess.file_exists(absolute):
 			return {

@@ -406,10 +406,11 @@ pub use waste::{
 };
 pub use weather::{
     construction_speed_for, day_for_seconds, forecast_for, heating_demand_for, modifiers_for,
-    season_for, Season, WeatherCondition, WeatherForecast, WeatherModifiers, CLEAR_BUILD_SPEED,
-    DAYS_PER_SEASON, DEFAULT_WEATHER_SEED, MAX_BUILD_SPEED, MIN_BUILD_SPEED,
-    NEUTRAL_HEATING_FACTOR, RAIN_BUILD_SPEED, SEASONS as WEATHER_SEASONS,
-    SECONDS_PER_DAY as WEATHER_SECONDS_PER_DAY, SNOW_BUILD_SPEED, WINTER_HEATING_FACTOR,
+    season_for, wind_for, wind_vector, Season, WeatherCondition, WeatherForecast, WeatherModifiers,
+    WindVector, CLEAR_BUILD_SPEED, DAYS_PER_SEASON, DEFAULT_WEATHER_SEED, MAX_BUILD_SPEED,
+    MIN_BUILD_SPEED, NEUTRAL_HEATING_FACTOR, RAIN_BUILD_SPEED, SEASONS as WEATHER_SEASONS,
+    SECONDS_PER_DAY as WEATHER_SECONDS_PER_DAY, SNOW_BUILD_SPEED, WIND_MAX_SPEED_MPS,
+    WIND_MIN_FRACTION, WINTER_HEATING_FACTOR,
 };
 pub use zone::{
     cell_at_world, cell_center_world, zone_mix_by_settlement, zone_tax_multipliers,

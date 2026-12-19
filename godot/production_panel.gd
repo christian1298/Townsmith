@@ -14,6 +14,19 @@ extends VBoxContainer
 ## build strip's gold focus ring; Enter/pad A expands one row at a time and
 ## announces the change through a polite live region. Ordinary 0.5 s refreshes
 ## rewrite text only and add no nodes.
+##
+## A focusable search LineEdit and Clear action sit before the rows in the
+## focus ring. The trimmed case-insensitive query filters only the exposed
+## industry site rows (never the global stockpile summary rows) across raw
+## payload keys/values and finalized localized row/detail fields; matching
+## preserves deterministic order and happens before the 12-row cap. Site
+## expansion is tracked by source identity so matching expanded rows keep
+## their detail and a filtered-out focused row falls back to the search field.
+## The payload's aggregate `overflow_sites` count is never searched or folded
+## into filtered counts; active-filter copy states both the capped listed
+## matches and the unlisted aggregate honestly. Empty/closed/unavailable states
+## stay distinct from a localized no-match state, and filtering never touches a
+## bridge store, save, or checksum.
 
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -49,6 +62,10 @@ var _title: Label
 var _summary: Label
 var _supplies: Label
 var _waste: Label
+var _filter_bar: HBoxContainer
+var _search_edit: LineEdit
+var _clear_button: Button
+var _filter_status: Label
 var _stock_header: Label
 var _site_header: Label
 var _reason: Label
@@ -60,8 +77,11 @@ var _site_blocks: Array[Dictionary] = []
 var _rows: Array[Button] = []
 var _stock_data: Dictionary = {}
 var _site_data: Array = []
+var _site_data_orig: Array[int] = []
 var _stock_expanded: Dictionary = {}
 var _site_expanded: Dictionary = {}
+var _filter_text := ""
+var _syncing_filter := false
 var _state: Dictionary = {}
 var _data: Dictionary = {}
 var _visible_site_count := 0
@@ -119,6 +139,54 @@ func _init() -> void:
 	_waste.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_waste.focus_mode = Control.FOCUS_NONE
 	add_child(_waste)
+
+	_filter_bar = HBoxContainer.new()
+	_filter_bar.name = "ProductionFilterBar"
+	_filter_bar.add_theme_constant_override("separation", 6)
+	_filter_bar.visible = false
+	add_child(_filter_bar)
+
+	_search_edit = LineEdit.new()
+	_search_edit.name = "ProductionSiteFilter"
+	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_edit.custom_minimum_size = Vector2(0.0, 28.0)
+	_search_edit.max_length = 64
+	_search_edit.focus_mode = Control.FOCUS_ALL
+	_search_edit.add_theme_font_size_override("font_size", 12)
+	_search_edit.add_theme_color_override("font_color", TEXT_COLOR)
+	_search_edit.add_theme_color_override("font_placeholder_color", DETAIL_COLOR)
+	_search_edit.add_theme_stylebox_override("normal", _make_field_box(false))
+	_search_edit.add_theme_stylebox_override("focus", _make_field_box(true))
+	_search_edit.text_changed.connect(_on_search_text_changed)
+	_search_edit.text_submitted.connect(_on_search_submitted)
+	_filter_bar.add_child(_search_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "ProductionSiteFilterClear"
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_clear_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_clear_button.add_theme_font_size_override("font_size", 12)
+	_clear_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_clear_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_clear_button.add_theme_stylebox_override("normal", _make_button_box(false))
+	_clear_button.add_theme_stylebox_override("hover", _make_button_box(false))
+	_clear_button.add_theme_stylebox_override("pressed", _make_button_box(false))
+	_clear_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_filter_bar.add_child(_clear_button)
+
+	_filter_status = Label.new()
+	_filter_status.name = "ProductionFilterStatus"
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.add_theme_font_size_override("font_size", 11)
+	_filter_status.add_theme_color_override("font_color", HEADER_COLOR)
+	_filter_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_filter_status.focus_mode = Control.FOCUS_NONE
+	_filter_status.visible = false
+	add_child(_filter_status)
 
 	_stock_header = Label.new()
 	_stock_header.name = "ProductionStockHeader"
@@ -245,17 +313,42 @@ func refresh(data: Dictionary) -> Dictionary:
 				_stock_data[key] = row
 
 	_site_data = []
+	_site_data_orig = []
+	var sites_array: Array = []
 	var sites_value = source.get("sites", [])
-	var sites_array: Array = sites_value if sites_value is Array else []
-	for site in sites_array:
-		if site is Dictionary and _site_data.size() < MAX_SITE_ROWS:
-			_site_data.append(site)
+	if sites_value is Array:
+		for site in (sites_value as Array):
+			if site is Dictionary:
+				sites_array.append(site)
 
-	var site_count := int(source.get("site_count", _site_data.size())) if ok else 0
-	var overflow := int(source.get("overflow_sites", maxi(0, sites_array.size() - _site_data.size())))
+	var site_count := int(source.get("site_count", mini(sites_array.size(), MAX_SITE_ROWS))) if ok else 0
+	var overflow := int(source.get("overflow_sites", maxi(0, sites_array.size() - MAX_SITE_ROWS)))
 	if not ok or not open:
 		overflow = 0
+	else:
+		overflow = maxi(0, overflow)
+	var populated := ok and open and site_count > 0
+	var query := _normalized_filter_text()
+	var filter_active := not query.is_empty()
+	var matched_pairs: Array = []
+	if ok and open:
+		for orig_index in sites_array.size():
+			var site: Dictionary = sites_array[orig_index]
+			if not filter_active or _site_matches(site, query):
+				matched_pairs.append({"site": site, "orig": orig_index})
+	var visible_orig: Dictionary = {}
+	for pair in matched_pairs:
+		if _site_data.size() >= MAX_SITE_ROWS:
+			break
+		var pair_dict: Dictionary = pair
+		_site_data.append(pair_dict["site"])
+		var orig := int(pair_dict["orig"])
+		_site_data_orig.append(orig)
+		visible_orig[orig] = true
+	var matched_count := matched_pairs.size()
 	var shown := _site_data.size() if open else 0
+	var no_match := populated and filter_active and matched_count == 0
+	var filtered_overflow := maxi(0, matched_count - _site_data.size()) if filter_active and populated else 0
 	var working := int(source.get("working_sites", 0)) if open else 0
 	var stalled := int(source.get("stalled_sites", 0)) if open else 0
 	var total_workers := int(source.get("total_workers", 0)) if open else 0
@@ -277,14 +370,21 @@ func refresh(data: Dictionary) -> Dictionary:
 		"total_slots": total_slots,
 		"stock_rows": _stock_data.size(),
 		"site_rows": _site_data.size(),
+		"listed_sites": sites_array.size(),
+		"matched_sites": matched_count,
+		"filtered_overflow_sites": filtered_overflow,
+		"filter_visible": populated,
+		"filter_active": filter_active,
+		"filter_query": query,
+		"no_match": no_match,
 	}
 	# Drop an expanded key that no longer has a visible row.
 	for key in _stock_expanded.keys():
 		if not _stock_data.has(key):
 			_stock_expanded[key] = false
-	for index in _site_expanded.keys():
-		if int(index) >= _visible_site_count:
-			_site_expanded[index] = false
+	for key in _site_expanded.keys():
+		if not visible_orig.has(int(key)):
+			_site_expanded.erase(key)
 	_render_state()
 	return _state.duplicate(true)
 
@@ -318,7 +418,8 @@ func overflow_text() -> String:
 
 
 func empty_visible() -> bool:
-	return _reason.visible or bool(_state.get("empty", false))
+	return (_reason.visible and not bool(_state.get("no_match", false))) \
+		or bool(_state.get("empty", false))
 
 
 func stock_row_text(key: String) -> String:
@@ -360,7 +461,76 @@ func stock_expanded(key: String) -> bool:
 
 
 func site_expanded(index: int) -> bool:
-	return bool(_site_expanded.get(index, false))
+	if index < 0 or index >= _visible_site_count or index >= _site_data_orig.size():
+		return false
+	return bool(_site_expanded.get(_site_data_orig[index], false))
+
+
+func search_edit() -> LineEdit:
+	return _search_edit
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func search_text() -> String:
+	return _filter_text
+
+
+func filter_query() -> String:
+	return _normalized_filter_text()
+
+
+func filter_active() -> bool:
+	return not _normalized_filter_text().is_empty()
+
+
+func filter_visible() -> bool:
+	return _filter_bar != null and _filter_bar.visible
+
+
+func filter_status_text() -> String:
+	return str(_filter_status.text) if _filter_status != null and _filter_status.visible else ""
+
+
+func no_match_visible() -> bool:
+	return _reason.visible and bool(_state.get("no_match", false))
+
+
+func search_a11y_name() -> String:
+	return str(_search_edit.accessibility_name) if _search_edit != null else ""
+
+
+func search_a11y_description() -> String:
+	return str(_search_edit.accessibility_description) if _search_edit != null else ""
+
+
+func clear_a11y_name() -> String:
+	return str(_clear_button.accessibility_name) if _clear_button != null else ""
+
+
+func clear_a11y_description() -> String:
+	return str(_clear_button.accessibility_description) if _clear_button != null else ""
+
+
+func set_filter(text: String) -> bool:
+	var next := text.substr(0, 64)
+	if next == _filter_text:
+		return false
+	_filter_text = next
+	_sync_filter_edit()
+	_apply_filter_change(true)
+	return true
+
+
+func clear_filter(announce := true) -> bool:
+	if _filter_text.is_empty():
+		return false
+	_filter_text = ""
+	_sync_filter_edit()
+	_apply_filter_change(announce)
+	return true
 
 
 func toggle_stock(key: String) -> bool:
@@ -383,10 +553,11 @@ func toggle_stock(key: String) -> bool:
 func toggle_site(index: int) -> bool:
 	if index < 0 or index >= _visible_site_count or index >= _site_blocks.size():
 		return false
-	var expanding := not bool(_site_expanded.get(index, false))
+	var orig := _site_orig(index)
+	var expanding := not bool(_site_expanded.get(orig, false))
 	_collapse_all()
 	if expanding:
-		_site_expanded[index] = true
+		_site_expanded[orig] = true
 	_refresh_row_states()
 	var site_name := _site_display_name(index)
 	_announce(_t(
@@ -402,10 +573,12 @@ func rows() -> Array[Button]:
 
 
 func focus_first() -> bool:
-	if _rows.is_empty():
-		return false
-	_rows[0].grab_focus()
-	return has_row_focus()
+	if not _rows.is_empty():
+		_rows[0].grab_focus()
+		return has_row_focus()
+	if _filter_bar != null and _filter_bar.visible and focus_search():
+		return true
+	return false
 
 
 func focus_last() -> bool:
@@ -413,6 +586,38 @@ func focus_last() -> bool:
 		return false
 	_rows[_rows.size() - 1].grab_focus()
 	return has_row_focus()
+
+
+func focus_search() -> bool:
+	if _search_edit == null or _search_edit.focus_mode == Control.FOCUS_NONE \
+			or not _search_edit.is_visible_in_tree() or not is_visible_in_tree():
+		return false
+	_search_edit.grab_focus()
+	return _search_edit.has_focus()
+
+
+func focus_clear() -> bool:
+	if _clear_button == null or _clear_button.disabled \
+			or not _clear_button.is_visible_in_tree() or not is_visible_in_tree():
+		return false
+	_clear_button.grab_focus()
+	return _clear_button.has_focus()
+
+
+func has_search_focus() -> bool:
+	return _search_edit != null and _search_edit.has_focus()
+
+
+func has_clear_focus() -> bool:
+	return _clear_button != null and _clear_button.has_focus()
+
+
+func has_filter_focus() -> bool:
+	return has_search_focus() or has_clear_focus()
+
+
+func has_control_focus() -> bool:
+	return has_row_focus() or has_filter_focus()
 
 
 func has_row_focus() -> bool:
@@ -430,39 +635,94 @@ func focused_index() -> int:
 
 
 func move_focus(step: int) -> int:
-	if _rows.is_empty():
+	var ring := _focus_ring()
+	if ring.is_empty():
 		return -1
-	var index := focused_index()
-	if index < 0:
-		index = 0 if step >= 0 else _rows.size() - 1
-	else:
-		index = posmod(index + step, _rows.size())
-	_rows[index].grab_focus()
-	return index
+	var current := -1
+	for index in ring.size():
+		if ring[index].has_focus():
+			current = index
+			break
+	var next_index := 0 if step >= 0 else ring.size() - 1
+	if current >= 0:
+		next_index = posmod(current + step, ring.size())
+	var target: Control = ring[next_index]
+	target.grab_focus()
+	if target == _search_edit or target == _clear_button:
+		return -1
+	return focused_index()
 
 
 ## Handle the pad actions the section owns. Accept toggles the focused row's
-## details; the host closes the dashboard on cancel.
+## details or clears the filter from Clear; the host closes the dashboard on
+## cancel. Up from the first row crosses to Search, Down from Search crosses to
+## the first row, and Search/Clear toggle horizontally.
 func handle_pad(action: String) -> bool:
-	match action:
-		"ui_up":
-			move_focus(-1)
-			return true
-		"ui_down":
-			move_focus(1)
-			return true
-		"ui_accept":
-			var index := focused_index()
-			if index < 0:
-				return false
-			var row := _rows[index]
-			var meta := str(row.get_meta("production_key", ""))
-			if meta.begins_with("stock:"):
-				toggle_stock(meta.trim_prefix("stock:"))
-			elif meta.begins_with("site:"):
-				toggle_site(int(meta.trim_prefix("site:")))
-			return true
+	if has_search_focus():
+		match action:
+			"ui_left", "ui_right":
+				return focus_clear()
+			"ui_up":
+				if not _rows.is_empty():
+					_rows[_rows.size() - 1].grab_focus()
+					return has_row_focus()
+				return focus_clear()
+			"ui_down":
+				if not _rows.is_empty():
+					_rows[0].grab_focus()
+					return has_row_focus()
+				return focus_clear()
+			"ui_accept":
+				if not _rows.is_empty():
+					_rows[0].grab_focus()
+					return has_row_focus()
+				return focus_clear()
+		return false
+	if has_clear_focus():
+		match action:
+			"ui_left", "ui_right", "ui_up":
+				return focus_search()
+			"ui_down":
+				if not _rows.is_empty():
+					_rows[0].grab_focus()
+					return has_row_focus()
+				return focus_search()
+			"ui_accept":
+				clear_filter(true)
+				return true
+		return false
+	if has_row_focus():
+		var index := focused_index()
+		match action:
+			"ui_up":
+				if index == 0:
+					if filter_visible() and focus_search():
+						return true
+					_rows[_rows.size() - 1].grab_focus()
+					return has_row_focus()
+				_rows[index - 1].grab_focus()
+				return has_row_focus()
+			"ui_down":
+				if index == _rows.size() - 1:
+					if filter_visible() and focus_search():
+						return true
+					_rows[0].grab_focus()
+					return has_row_focus()
+				_rows[index + 1].grab_focus()
+				return has_row_focus()
+			"ui_accept":
+				var row := _rows[index]
+				var meta := str(row.get_meta("production_key", ""))
+				if meta.begins_with("stock:"):
+					toggle_stock(meta.trim_prefix("stock:"))
+				elif meta.begins_with("site:"):
+					toggle_site(int(meta.trim_prefix("site:")))
+				return true
 	return false
+
+
+func handle_accept() -> bool:
+	return handle_pad("ui_accept")
 
 
 func focus_style_present() -> bool:
@@ -516,6 +776,15 @@ func a11y_snapshot() -> Dictionary:
 		"title": str(_title.accessibility_name),
 		"title_description": str(_title.accessibility_description),
 		"rows": names,
+		"search": {
+			"name": search_a11y_name(),
+			"description": search_a11y_description(),
+		},
+		"clear": {
+			"name": clear_a11y_name(),
+			"description": clear_a11y_description(),
+		},
+		"filter_status": str(_filter_status.accessibility_name) if _filter_status != null else "",
 		"live_level": int(_a11y.accessibility_live),
 	}
 
@@ -534,6 +803,7 @@ func _render_state() -> void:
 	else:
 		_apply_populated()
 	_render_context(_data, open)
+	_render_filter_state(ok, open)
 	_render_stock_rows(ok, open)
 	_render_site_rows(ok, open)
 	_refresh_row_states()
@@ -556,6 +826,32 @@ func _refresh_titles() -> void:
 	_stock_header.text = _t("base.ui.production.stock.header", "Stockpiles")
 	_site_header.text = _t("base.ui.production.sites.header", "Industry sites")
 	_hint.text = _t("base.ui.production.hint", "Enter: details")
+	if _search_edit != null:
+		_search_edit.placeholder_text = _t("base.ui.production.filter.placeholder", "Filter sites…")
+		_search_edit.accessibility_name = _clip(
+			_t("base.ui.production.filter.a11y_name", "Filter industry sites"),
+			A11Y_NAME_LIMIT
+		)
+		_search_edit.accessibility_description = _clip(
+			_t(
+				"base.ui.production.filter.a11y_desc",
+				"Filter sites by name, id, kind, recipe, output, storage, workers, or status."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _clear_button != null:
+		_clear_button.text = _t("base.ui.production.filter.clear", "Clear")
+		_clear_button.accessibility_name = _clip(
+			_t("base.ui.production.filter.clear_a11y_name", "Clear site filter"),
+			A11Y_NAME_LIMIT
+		)
+		_clear_button.accessibility_description = _clip(
+			_t(
+				"base.ui.production.filter.clear_a11y_desc",
+				"Clear the industry site filter and show every listed site."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
 	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
 	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
 	_a11y.accessibility_name = _clip(
@@ -584,6 +880,17 @@ func _apply_empty(reason: String) -> void:
 	_overflow.text = ""
 	_overflow.accessibility_name = ""
 	_overflow.accessibility_description = ""
+	if _filter_bar != null:
+		_filter_bar.visible = false
+	if _filter_status != null:
+		_filter_status.visible = false
+		_filter_status.text = ""
+		_filter_status.accessibility_name = ""
+		_filter_status.accessibility_description = ""
+	if _search_edit != null and _search_edit.has_focus():
+		_search_edit.release_focus()
+	if _clear_button != null and _clear_button.has_focus():
+		_clear_button.release_focus()
 
 
 func _apply_populated() -> void:
@@ -631,6 +938,214 @@ func _apply_populated() -> void:
 		_overflow.text = ""
 		_overflow.accessibility_name = ""
 		_overflow.accessibility_description = ""
+
+
+func _render_filter_state(ok: bool, open: bool) -> void:
+	var filter_visible := bool(_state.get("filter_visible", false)) and ok and open
+	if _filter_bar == null:
+		return
+	_filter_bar.visible = filter_visible
+	if _filter_status != null:
+		_filter_status.visible = false
+		_filter_status.text = ""
+		_filter_status.accessibility_name = ""
+		_filter_status.accessibility_description = ""
+	if not filter_visible:
+		if _search_edit != null and _search_edit.has_focus():
+			_search_edit.release_focus()
+		if _clear_button != null and _clear_button.has_focus():
+			_clear_button.release_focus()
+		return
+	if _search_edit != null and _search_edit.text != _filter_text:
+		_sync_filter_edit()
+	if not bool(_state.get("filter_active", false)):
+		return
+	var no_match := bool(_state.get("no_match", false))
+	if no_match:
+		var no_match_text := _t(
+			"base.ui.production.filter.no_match",
+			"No industry sites match this filter."
+		)
+		_reason.visible = true
+		_reason.text = no_match_text
+		_reason.accessibility_name = _clip(no_match_text, A11Y_NAME_LIMIT)
+		_reason.accessibility_description = _clip(no_match_text, A11Y_DESCRIPTION_LIMIT)
+	else:
+		var status_text := _t(
+			"base.ui.production.filter.status",
+			"Showing {shown} of {matched} matching listed sites",
+			{
+				"shown": _fmt_int(int(_state.get("shown_sites", 0))),
+				"matched": _fmt_int(int(_state.get("matched_sites", 0))),
+			}
+		)
+		_filter_status.visible = true
+		_filter_status.text = status_text
+		_filter_status.accessibility_name = _clip(status_text, A11Y_NAME_LIMIT)
+		_filter_status.accessibility_description = _clip(status_text, A11Y_DESCRIPTION_LIMIT)
+	var overflow := int(_state.get("overflow_sites", 0))
+	var filtered_overflow := int(_state.get("filtered_overflow_sites", 0))
+	var parts: PackedStringArray = []
+	if filtered_overflow > 0:
+		parts.append(_t(
+			"base.ui.production.filter.overflow_listed",
+			"{count} matching listed sites over the 12-row cap",
+			{"count": _fmt_int(filtered_overflow)}
+		))
+	if overflow > 0:
+		parts.append(_t(
+			"base.ui.production.filter.overflow_unlisted",
+			"{count} more sites not listed; filter matches listed sites only",
+			{"count": _fmt_int(overflow)}
+		))
+	if parts.is_empty():
+		_overflow.visible = false
+		_overflow.text = ""
+		_overflow.accessibility_name = ""
+		_overflow.accessibility_description = ""
+	else:
+		_overflow.visible = true
+		_overflow.text = " · ".join(parts)
+		_overflow.accessibility_name = _clip(_overflow.text, A11Y_NAME_LIMIT)
+		_overflow.accessibility_description = _clip(_overflow.text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _normalized_filter_text() -> String:
+	return _filter_text.strip_edges().to_lower()
+
+
+func _sync_filter_edit() -> void:
+	if _search_edit == null or _search_edit.text == _filter_text:
+		return
+	_syncing_filter = true
+	_search_edit.text = _filter_text
+	_syncing_filter = false
+
+
+func _on_search_text_changed(new_text: String) -> void:
+	if _syncing_filter:
+		return
+	_filter_text = new_text.substr(0, 64)
+	_apply_filter_change(true)
+
+
+func _on_search_submitted(_text: String) -> void:
+	if not _rows.is_empty():
+		_rows[0].grab_focus()
+
+
+func _on_clear_pressed() -> void:
+	if _clear_button != null and _clear_button.visible and is_visible_in_tree():
+		_clear_button.grab_focus()
+	clear_filter(true)
+
+
+func _apply_filter_change(announce_filter: bool) -> void:
+	var was_search := has_search_focus()
+	var was_clear := has_clear_focus()
+	var row_index := focused_index()
+	var focused_stock := row_index >= 0 and row_index < STOCK_KEYS.size()
+	var focused_orig := -1
+	if row_index >= STOCK_KEYS.size():
+		var site_index := row_index - STOCK_KEYS.size()
+		if site_index >= 0 and site_index < _site_data_orig.size():
+			focused_orig = int(_site_data_orig[site_index])
+	refresh(_data if _data is Dictionary else {})
+	if was_search:
+		focus_search()
+	elif was_clear:
+		focus_clear()
+	elif row_index >= 0 and not focused_stock:
+		var new_site := _site_data_orig.find(focused_orig) if focused_orig >= 0 else -1
+		if new_site >= 0 and new_site < _site_blocks.size():
+			var button: Button = _site_blocks[new_site]["button"]
+			if button.visible:
+				button.grab_focus()
+			else:
+				focus_search()
+		else:
+			focus_search()
+	if announce_filter:
+		_announce_filter_result()
+
+
+func _announce_filter_result() -> void:
+	if not bool(_state.get("ok", false)) or not bool(_state.get("open", false)):
+		return
+	if bool(_state.get("no_match", false)):
+		_announce(_t(
+			"base.ui.production.filter.live.no_match",
+			"Site filter: no matching listed sites."
+		))
+		return
+	if not bool(_state.get("filter_active", false)):
+		_announce(_t(
+			"base.ui.production.filter.live.cleared",
+			"Site filter cleared: {count} listed sites shown.",
+			{"count": _fmt_int(int(_state.get("shown_sites", 0)))}
+		))
+		return
+	_announce(_t(
+		"base.ui.production.filter.live.result",
+		"Site filter: {shown} of {matched} matching listed sites.",
+		{
+			"shown": _fmt_int(int(_state.get("shown_sites", 0))),
+			"matched": _fmt_int(int(_state.get("matched_sites", 0))),
+		}
+	))
+
+
+func _site_matches(site: Dictionary, query: String) -> bool:
+	if query.is_empty():
+		return true
+	var parts: Array = []
+	var keys: Dictionary = {}
+	_collect_site_fields(site, parts, keys, 0)
+	var view := _site_view(site)
+	for field in [
+		"row_text", "detail_text", "display_name", "kind_label",
+		"status_label", "output_text", "reason_code",
+	]:
+		var field_text := str(view.get(field, ""))
+		if not field_text.is_empty():
+			parts.append(field_text)
+	for key in keys.keys():
+		var key_text := str(key)
+		if RESOURCE_KEYS.has(key_text) or key_text == "materials":
+			parts.append(_resource_name(key_text))
+	var haystack := ""
+	for part in parts:
+		haystack += str(part).to_lower() + "\n"
+	return haystack.contains(query)
+
+
+func _collect_site_fields(value, parts: Array, keys: Dictionary, depth: int) -> void:
+	if depth > 8 or parts.size() > 240:
+		return
+	if value is Dictionary:
+		var dictionary: Dictionary = value
+		for key in dictionary.keys():
+			var key_text := str(key)
+			if depth > 0:
+				keys[key_text] = true
+				parts.append(key_text)
+			_collect_site_fields(dictionary[key], parts, keys, depth + 1)
+			if parts.size() > 240:
+				return
+	elif value is Array:
+		var array: Array = value
+		for item in array:
+			_collect_site_fields(item, parts, keys, depth + 1)
+			if parts.size() > 240:
+				return
+	elif value is String or value is StringName:
+		var text := str(value)
+		if not text.is_empty():
+			parts.append(text)
+	elif value is bool:
+		parts.append("true" if bool(value) else "false")
+	elif value is int or value is float:
+		parts.append(str(value))
 
 
 func _render_context(source: Dictionary, open: bool) -> void:
@@ -802,7 +1317,8 @@ func _render_site_rows(ok: bool, open: bool) -> void:
 		var block: VBoxContainer = entry["block"]
 		var button: Button = entry["button"]
 		var detail: Label = entry["detail"]
-		var visible_row := ok and open and index < _visible_site_count and index < _site_data.size()
+		var visible_row := ok and open and index < _visible_site_count \
+			and index < _site_data.size() and not bool(_state.get("no_match", false))
 		block.visible = visible_row
 		if not visible_row:
 			button.text = ""
@@ -810,75 +1326,15 @@ func _render_site_rows(ok: bool, open: bool) -> void:
 			button.accessibility_description = ""
 			detail.text = ""
 			detail.visible = false
-			_site_expanded[index] = false
 			continue
 		var site: Dictionary = _site_data[index]
-		var placement_id := int(site.get("placement_id", 0))
-		var display_name := str(site.get("name", ""))
-		if display_name.is_empty():
-			display_name = "#%d" % placement_id
-		var kind_code := str(site.get("kind", ""))
-		var kind_label := _t(
-			"base.ui.production.kind.%s" % kind_code,
-			kind_code.capitalize()
-		)
-		var workers := _fmt_int(int(site.get("workers", 0)))
-		var slots_value = _number_or_null(site.get("slots", null))
-		var slots := _fmt_rate(float(slots_value)) if slots_value != null else DASH
-		var produced_value = _number_or_null(site.get("produced_per_day", null))
-		var produced := _fmt_rate(float(produced_value)) if produced_value != null else DASH
-		var status_code := str(site.get("status", "missing"))
-		var status_fallback: String = str({
-			"working": "Working",
-			"stalled": "Stalled",
-			"no_workers": "No workers",
-			"no_power": "No power",
-			"missing": "Missing",
-		}.get(status_code, status_code.capitalize()))
-		var status_label := _t(
-			"base.ui.production.status.%s" % status_code,
-			str(status_fallback)
-		)
-		var row_text := _t(
-			"base.ui.production.site.row",
-			"#{id} {name} · {kind} · {workers}/{slots} workers · {produced}/d · {status}",
-			{
-				"id": _fmt_int(placement_id),
-				"name": display_name,
-				"kind": kind_label,
-				"workers": workers,
-				"slots": slots,
-				"produced": produced,
-				"status": status_label,
-			}
-		)
-		var output_text := _format_site_output(site)
-		var condition_value = _number_or_null(site.get("condition", null))
-		var condition := DASH
-		if condition_value != null:
-			condition = _fmt_float(clampf(float(condition_value), 0.0, 1.0) * 100.0, 0) + "%"
-		var lifetime_value = _number_or_null(site.get("lifetime_produced", null))
-		var lifetime := _fmt_rate(float(lifetime_value)) if lifetime_value != null else DASH
-		var stock_value = _number_or_null(site.get("stock", null))
-		var stock := _fmt_rate(float(stock_value)) if stock_value != null else DASH
-		var detail_text := _t(
-			"base.ui.production.site.detail",
-			"Output {output} · condition {condition} · lifetime {lifetime} · stock {stock}",
-			{
-				"output": output_text,
-				"condition": condition,
-				"lifetime": lifetime,
-				"stock": stock,
-			}
-		)
-		var reason_code := str(site.get("reason", ""))
-		if not reason_code.is_empty():
-			detail_text += "\n" + _t(
-				"base.ui.production.site.reason",
-				"Reason: {reason}",
-				{"reason": _reason_label(reason_code)}
-			)
-		var expanded := bool(_site_expanded.get(index, false))
+		var view := _site_view(site)
+		var placement_id := int(view.get("placement_id", 0))
+		var display_name := str(view.get("display_name", ""))
+		var status_code := str(view.get("status_code", "missing"))
+		var row_text := str(view.get("row_text", ""))
+		var detail_text := str(view.get("detail_text", ""))
+		var expanded := bool(_site_expanded.get(_site_orig(index), false))
 		button.text = "%s %s" % ["▾" if expanded else "▸", row_text]
 		button.add_theme_color_override(
 			"font_color",
@@ -898,6 +1354,92 @@ func _render_site_rows(ok: bool, open: bool) -> void:
 		entry["row_text"] = row_text
 		entry["detail_text"] = detail_text
 		entry["display_name"] = display_name
+
+
+func _site_view(site: Dictionary) -> Dictionary:
+	var placement_id := int(site.get("placement_id", 0))
+	var display_name := str(site.get("name", ""))
+	if display_name.is_empty():
+		display_name = "#%d" % placement_id
+	var kind_code := str(site.get("kind", ""))
+	var kind_label := _t(
+		"base.ui.production.kind.%s" % kind_code,
+		kind_code.capitalize()
+	)
+	var workers := _fmt_int(int(site.get("workers", 0)))
+	var slots_value = _number_or_null(site.get("slots", null))
+	var slots := _fmt_rate(float(slots_value)) if slots_value != null else DASH
+	var produced_value = _number_or_null(site.get("produced_per_day", null))
+	var produced := _fmt_rate(float(produced_value)) if produced_value != null else DASH
+	var status_code := str(site.get("status", "missing"))
+	var status_fallback: String = str({
+		"working": "Working",
+		"stalled": "Stalled",
+		"no_workers": "No workers",
+		"no_power": "No power",
+		"missing": "Missing",
+	}.get(status_code, status_code.capitalize()))
+	var status_label := _t(
+		"base.ui.production.status.%s" % status_code,
+		str(status_fallback)
+	)
+	var row_text := _t(
+		"base.ui.production.site.row",
+		"#{id} {name} · {kind} · {workers}/{slots} workers · {produced}/d · {status}",
+		{
+			"id": _fmt_int(placement_id),
+			"name": display_name,
+			"kind": kind_label,
+			"workers": workers,
+			"slots": slots,
+			"produced": produced,
+			"status": status_label,
+		}
+	)
+	var output_text := _format_site_output(site)
+	var condition_value = _number_or_null(site.get("condition", null))
+	var condition := DASH
+	if condition_value != null:
+		condition = _fmt_float(clampf(float(condition_value), 0.0, 1.0) * 100.0, 0) + "%"
+	var lifetime_value = _number_or_null(site.get("lifetime_produced", null))
+	var lifetime := _fmt_rate(float(lifetime_value)) if lifetime_value != null else DASH
+	var stock_value = _number_or_null(site.get("stock", null))
+	var stock := _fmt_rate(float(stock_value)) if stock_value != null else DASH
+	var detail_text := _t(
+		"base.ui.production.site.detail",
+		"Output {output} · condition {condition} · lifetime {lifetime} · stock {stock}",
+		{
+			"output": output_text,
+			"condition": condition,
+			"lifetime": lifetime,
+			"stock": stock,
+		}
+	)
+	var reason_code := str(site.get("reason", ""))
+	if not reason_code.is_empty():
+		detail_text += "\n" + _t(
+			"base.ui.production.site.reason",
+			"Reason: {reason}",
+			{"reason": _reason_label(reason_code)}
+		)
+	return {
+		"placement_id": placement_id,
+		"display_name": display_name,
+		"kind_code": kind_code,
+		"kind_label": kind_label,
+		"workers": workers,
+		"slots": slots,
+		"produced": produced,
+		"status_code": status_code,
+		"status_label": status_label,
+		"row_text": row_text,
+		"output_text": output_text,
+		"condition": condition,
+		"lifetime": lifetime,
+		"stock": stock,
+		"detail_text": detail_text,
+		"reason_code": reason_code,
+	}
 
 
 func _format_site_output(site: Dictionary) -> String:
@@ -946,7 +1488,7 @@ func _refresh_row_states() -> void:
 		var block: VBoxContainer = entry["block"]
 		if not block.visible:
 			continue
-		var expanded := bool(_site_expanded.get(index, false))
+		var expanded := bool(_site_expanded.get(_site_orig(index), false))
 		var button: Button = entry["button"]
 		var detail: Label = entry["detail"]
 		var row_text := str(entry.get("row_text", ""))
@@ -972,21 +1514,69 @@ func _rebuild_rows() -> void:
 			_rows.append(entry["button"] as Button)
 
 
+func _focus_ring() -> Array[Control]:
+	var ring: Array[Control] = []
+	if filter_visible():
+		if _search_edit != null and _search_edit.focus_mode != Control.FOCUS_NONE \
+				and _search_edit.visible:
+			ring.append(_search_edit)
+		if _clear_button != null and not _clear_button.disabled and _clear_button.visible:
+			ring.append(_clear_button)
+	for row in _rows:
+		if is_instance_valid(row) and row.visible:
+			ring.append(row)
+	return ring
+
+
 func _wire_focus_ring() -> void:
 	if _rows.is_empty() or not is_inside_tree():
 		return
+	var filter_on := filter_visible() and _search_edit != null and _clear_button != null
+	if filter_on:
+		var last_row := _rows[_rows.size() - 1]
+		var first_row := _rows[0]
+		_search_edit.focus_neighbor_top = last_row.get_path()
+		_search_edit.focus_neighbor_bottom = first_row.get_path()
+		_search_edit.focus_neighbor_left = _clear_button.get_path()
+		_search_edit.focus_neighbor_right = _clear_button.get_path()
+		_clear_button.focus_neighbor_top = _search_edit.get_path()
+		_clear_button.focus_neighbor_bottom = first_row.get_path()
+		_clear_button.focus_neighbor_left = _search_edit.get_path()
+		_clear_button.focus_neighbor_right = _search_edit.get_path()
+	else:
+		for control in [_search_edit, _clear_button]:
+			if control == null:
+				continue
+			control.focus_neighbor_top = NodePath()
+			control.focus_neighbor_bottom = NodePath()
+			control.focus_neighbor_left = NodePath()
+			control.focus_neighbor_right = NodePath()
 	for index in _rows.size():
-		var previous := _rows[(index - 1 + _rows.size()) % _rows.size()]
-		var next := _rows[(index + 1) % _rows.size()]
-		_rows[index].focus_neighbor_top = previous.get_path()
-		_rows[index].focus_neighbor_bottom = next.get_path()
+		var row := _rows[index]
+		row.focus_neighbor_left = NodePath()
+		row.focus_neighbor_right = NodePath()
+		if filter_on:
+			row.focus_neighbor_top = _search_edit.get_path() if index == 0 \
+				else _rows[index - 1].get_path()
+			row.focus_neighbor_bottom = _search_edit.get_path() \
+				if index == _rows.size() - 1 \
+				else _rows[index + 1].get_path()
+		else:
+			row.focus_neighbor_top = _rows[(index - 1 + _rows.size()) % _rows.size()].get_path()
+			row.focus_neighbor_bottom = _rows[(index + 1) % _rows.size()].get_path()
+
+
+func _site_orig(index: int) -> int:
+	if index < 0 or index >= _site_data_orig.size():
+		return index
+	return _site_data_orig[index]
 
 
 func _collapse_all() -> void:
 	for key in _stock_expanded.keys():
 		_stock_expanded[key] = false
-	for index in _site_expanded.keys():
-		_site_expanded[index] = false
+	for key in _site_expanded.keys():
+		_site_expanded[key] = false
 
 
 func _site_display_name(index: int) -> String:
@@ -1095,6 +1685,26 @@ func _make_focus_ring() -> StyleBoxFlat:
 	ring.set_border_width_all(2)
 	ring.set_corner_radius_all(5)
 	return ring
+
+
+func _make_field_box(focus: bool) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = FOCUS_FILL if focus else Color(0.1, 0.13, 0.17, 0.78)
+	box.border_color = FOCUS_BORDER if focus else Color(0.34, 0.41, 0.5, 0.9)
+	box.set_border_width_all(2 if focus else 1)
+	box.set_corner_radius_all(4)
+	box.set_content_margin_all(4)
+	return box
+
+
+func _make_button_box(focus: bool) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = FOCUS_FILL if focus else Color(0.12, 0.15, 0.19, 0.72)
+	box.border_color = FOCUS_BORDER if focus else Color(0.34, 0.41, 0.5, 0.9)
+	box.set_border_width_all(2 if focus else 1)
+	box.set_corner_radius_all(4)
+	box.set_content_margin_all(5)
+	return box
 
 
 func _number_or_null(value) -> Variant:

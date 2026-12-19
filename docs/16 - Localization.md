@@ -430,6 +430,17 @@ selection=1 mismatch=1 restore=1 i18n=1` + `RTL_MOD_MANAGER_SMOKE OK`
 (`scripts/smoke_rtl_mod_manager.sh`) covers EN/DE/LTR and RTL packs, focus/pad,
 Save/Reset/Reload, mismatch refusal and exact EN restore.
 
+**Multiplayer time-vote and placement panels (2026-12-31).**
+`time_vote_panel.gd`, `placement_stats.gd` and the placement HUD root in
+`mp_world_client.gd` resolve direction through `WorldI18n`/`UiDirection` on
+startup and `locale_changed`; vote rows/buttons and placement HUD columns/cards
+mirror while vote ids, ticks, counts, names, coordinates, hashes, costs and
+checksums remain LTR-readable. EN/DE geometry restores exactly and
+keyboard/pad/wire/refusal/a11y behavior is unchanged. `RTL_MP_PANELS status=ok
+checks=2252 rtl=1 en=1 pad=1 layout=1 data=1 i18n=1` +
+`RTL_MP_PANELS_SMOKE OK` (`scripts/smoke_rtl_mp_panels.sh`) covers RTL/LTR pack
+overrides, pseudo-RTL bidi labels, both panels and their interaction paths.
+
 **Still LTR-only.** In-game chat wiring and every 3D label keep
 `layout_direction = ltr` in this slice. They still need RTL translation review,
 reviewed Arabic/Hebrew glyph coverage (the pack-font application path exists,
@@ -443,7 +454,7 @@ remains open.
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3943 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=4317 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.

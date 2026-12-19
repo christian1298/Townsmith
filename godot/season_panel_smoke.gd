@@ -12,7 +12,7 @@ extends Node
 ##   off      - Weather affects simulation off renders neutral and names toggle
 ##   empty    - missing/closed/empty payloads show `—` with a reason
 ##   readonly - checksums and save bytes are unchanged by refresh/open/expand
-##   pad      - seven focusable rows, shared focus ring, pad navigation/accept
+##   pad      - eight focusable rows, shared focus ring, pad navigation/accept
 ##   i18n     - EN/DE labels differ, pseudo templates/a11y names stay <=120
 ##
 ## Prints exactly:
@@ -28,7 +28,7 @@ const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const ROW_KEYS := [
 	"season", "weather", "build", "heating",
-	"forecast_1", "forecast_2", "forecast_3",
+	"forecast_1", "forecast_2", "forecast_3", "wind",
 ]
 const FORECAST_KEYS := ["forecast_1", "forecast_2", "forecast_3"]
 const I18N_KEYS := [
@@ -63,6 +63,22 @@ const I18N_KEYS := [
 	"base.ui.season.reason.closed",
 	"base.ui.season.reason.invalid",
 	"base.ui.season.reason.unknown",
+	"base.ui.season.label.wind",
+	"base.ui.season.wind_row",
+	"base.ui.season.wind_normal",
+	"base.ui.season.wind_calm_detail",
+	"base.ui.season.wind_visuals_off",
+	"base.ui.season.wind_effects_off",
+	"base.ui.season.wind_both_off",
+	"base.ui.weather.compass.calm",
+	"base.ui.weather.compass.n",
+	"base.ui.weather.compass.ne",
+	"base.ui.weather.compass.e",
+	"base.ui.weather.compass.se",
+	"base.ui.weather.compass.s",
+	"base.ui.weather.compass.sw",
+	"base.ui.weather.compass.w",
+	"base.ui.weather.compass.nw",
 ]
 const PSEUDO_ACCENTS := {
 	"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý",
@@ -337,14 +353,14 @@ func _run() -> void:
 	for index in range(1, panel.rows().size()):
 		down_ok = panel.handle_pad("ui_down") and panel.focused_index() == index and down_ok
 	pad_ok = _check(
-		down_ok and panel.rows().size() == 7, "pad.down_all_rows"
+		down_ok and panel.rows().size() == 8, "pad.down_all_rows"
 	) and pad_ok
 	pad_ok = _check(
 		panel.handle_pad("ui_down") and panel.focused_index() == 0,
 		"pad.down_wrap"
 	) and pad_ok
 	pad_ok = _check(
-		panel.handle_pad("ui_up") and panel.focused_index() == 6,
+		panel.handle_pad("ui_up") and panel.focused_index() == 7,
 		"pad.up_wrap"
 	) and pad_ok
 	pad_ok = _check(panel.focus_style_present(), "pad.focus_style") and pad_ok

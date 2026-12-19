@@ -127,6 +127,45 @@ fn exit_bad_save_rotate(message: &str) -> ! {
 /// Stable CLI code for an unusable `--verify-all` argument list.
 const VERIFY_ALL_USAGE: &str = "verify_all.usage";
 
+/// Maximum characters of a `--verify-all --json` error detail.
+const VERIFY_ALL_JSON_ERROR_CHARS: usize = 512;
+
+/// Deterministic JSON error object for `--verify-all --json` usage failures.
+///
+/// Mirrors the existing load-smoke error convention: the human marker still
+/// goes to stderr, and stdout carries one parseable object with stable keys.
+#[derive(serde::Serialize)]
+struct VerifyAllErrorJson<'a> {
+    status: &'static str,
+    code: &'a str,
+    error: &'a str,
+}
+
+fn bounded_verify_all_error(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars.by_ref().take(VERIFY_ALL_JSON_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+fn print_verify_all_json_error(message: &str) {
+    let bounded = bounded_verify_all_error(message);
+    let payload = VerifyAllErrorJson {
+        status: "error",
+        code: VERIFY_ALL_USAGE,
+        error: &bounded,
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&payload).expect("verify-all error JSON is serializable")
+    );
+}
+
 /// Parsed `--verify-all` invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VerifyAllOptions {
@@ -172,10 +211,14 @@ fn verify_all_options(args: &[String]) -> Result<VerifyAllOptions, String> {
 
 /// Run `--verify-all` and exit 0 (ok), 1 (degraded), 2 (failed), or 3 (usage).
 fn run_verify_all(args: &[String]) -> ! {
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
     let options = match verify_all_options(args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={message}");
+            if json_requested {
+                print_verify_all_json_error(&message);
+            }
             std::process::exit(3);
         }
     };
@@ -185,6 +228,7 @@ fn run_verify_all(args: &[String]) -> ! {
             Ok(json) => println!("{json}"),
             Err(error) => {
                 eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={error}");
+                print_verify_all_json_error(&error.to_string());
                 std::process::exit(3);
             }
         }
@@ -1442,6 +1486,40 @@ fn run_journal_check(args: &[String]) -> ! {
     }
 }
 
+/// `--journal-summary --journal-dir DIR [--json]`: read-only stored summary.
+///
+/// Never creates, repairs, closes, rewrites, or rotates the journal. Success
+/// prints the one-line marker (or one stable-key JSON object with `--json`)
+/// and exits 0; every usage or validation failure prints the error marker to
+/// stderr and exits 2.
+fn run_journal_summary(args: &[String]) -> ! {
+    let json = args.iter().skip(1).any(|argument| argument == "--json");
+    let dir = match key_value_arg(args, "--journal-dir") {
+        Ok(Some(dir)) => PathBuf::from(dir),
+        Ok(None) => journal_summary_error(
+            journal_cli::cli_codes::DIR_REQUIRED,
+            "--journal-summary requires --journal-dir DIR",
+        ),
+        Err(message) => journal_summary_error(journal_cli::cli_codes::ARGUMENT_INVALID, &message),
+    };
+    match journal_cli::summarize(&dir) {
+        Ok(summary) => {
+            if json {
+                println!("{}", summary.json());
+            } else {
+                println!("{}", summary.marker());
+            }
+            std::process::exit(0);
+        }
+        Err(error) => journal_summary_error(error.code(), &error.to_string()),
+    }
+}
+
+fn journal_summary_error(code: &str, message: &str) -> ! {
+    eprintln!("{}", journal_cli::summary_error_marker(code, message));
+    std::process::exit(2)
+}
+
 /// Open the opt-in journal for a served world, or exit 2.
 ///
 /// This is process configuration applied after the world, content registry,
@@ -1661,6 +1739,15 @@ fn print_usage() {
             "                             then exit 0. Never binds or loads a world.\n",
             "                             A missing or corrupt journal exits 2 with\n",
             "                             SERVER_JOURNAL status=error code=…\n",
+            "  --journal-summary          Read-only bounded summary of\n",
+            "                             --journal-dir/world.journal; never creates,\n",
+            "                             repairs, closes, rewrites, or rotates it.\n",
+            "                             Prints SERVER_JOURNAL_SUMMARY status=ok … on\n",
+            "                             one line, or one stable-key JSON object with\n",
+            "                             --json, then exits 0. Missing, malformed,\n",
+            "                             truncated, future-version, oversized, or\n",
+            "                             invalid journals exit 2 with\n",
+            "                             SERVER_JOURNAL_SUMMARY status=error code=…\n",
             "\n",
             "Account file (D-041; validated before the listener binds):\n",
             "  --accounts PATH            Operator account JSON, 0600 on Unix\n",
@@ -2111,6 +2198,12 @@ fn main() {
     // --listen PORT`) validates instead of serving.
     if has_flag("--journal-check") {
         run_journal_check(&args);
+    }
+
+    // `--journal-summary` is a read-only summary mode, dispatched before
+    // `--listen` so one argument set never serves while inspecting.
+    if has_flag("--journal-summary") {
+        run_journal_summary(&args);
     }
 
     // `--verify-all` is a read-only operator mode: it dispatches before

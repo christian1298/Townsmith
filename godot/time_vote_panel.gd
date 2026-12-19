@@ -13,10 +13,16 @@ extends PanelContainer
 ##
 ## See docs/05 - Multiplayer.md §Time-vote client panel (developer).
 ##
-## Labels are English by default. A small EN/DE table is included for this
-## developer panel only (`set_locale`); the surrounding `mp_client.gd` remains
+## Labels resolve through `WorldI18n` (`base.ui.time_vote.*`) EN/DE tables and
+## loaded language packs (`set_locale`); the surrounding `mp_client.gd` remains
 ## raw English. Error lines are keyed by the stable protocol code rather than the
 ## server message, so the same code always renders the same line.
+##
+## RTL (docs/16 §11c): the root mirrors through `UiDirection.apply_root()` on
+## startup and `WorldI18n.locale_changed`, so rows, buttons, status/error/help
+## controls mirror while numeric/data labels (vote ids, ticks, counts, target,
+## initiator, clock, codes) keep explicit LTR text flow. EN/DE/neutral restore
+## exact LTR geometry.
 ##
 ## Screen-reader semantics: every label and button carries an
 ## `accessibility_name`/`accessibility_description`; the state and tally lines
@@ -47,121 +53,12 @@ const ERROR_CODES := [
 	"role.forbidden",
 ]
 
-const TEXT := {
-	"en": {
-		"title": "Time vote",
-		"state_waiting": "Waiting for server status",
-		"state_idle": "No vote yet",
-		"state_open": "Vote open",
-		"state_passed": "Vote passed",
-		"state_failed": "Vote failed",
-		"state_cancelled": "Vote cancelled",
-		"state_unknown": "Unknown state (%s)",
-		"label_state": "State: %s",
-		"label_target": "Target: %s",
-		"label_initiator": "Started by: %s",
-		"label_tally": "Yes %d / No %d / Online %d",
-		"label_window_open": "Ends in %d s (tick %d)",
-		"label_window_closed": "Window closed (tick %d)",
-		"label_window_idle": "No active window",
-		"label_cooldown_wait": "Cooldown %d s (until tick %d)",
-		"label_cooldown_ready": "Cooldown ready",
-		"label_clock": "Clock %d s | Paused: %s",
-		"yes": "yes",
-		"no": "no",
-		"none": "none",
-		"call_pause": "Call pause vote",
-		"call_resume": "Call resume vote",
-		"vote_yes": "Yes",
-		"vote_no": "No",
-		"cancel": "Cancel vote",
-		"error_format": "Error: %s (%s)",
-		"err_vote_open": "A time vote is already open.",
-		"err_vote_cooldown": "Time votes are cooling down.",
-		"err_vote_min_online": "At least two players must be online.",
-		"err_vote_unknown_player": "You are not in this vote's roster.",
-		"err_vote_duplicate": "You already voted in this vote.",
-		"err_vote_closed": "No time vote is open.",
-		"err_vote_unavailable": "Time votes are unavailable on this connection.",
-		"err_vote_action_unsupported": "This vote target is not supported.",
-		"err_vote_action_required": "Choose pause or resume before calling a vote.",
-		"err_role_forbidden": "Your role cannot do that.",
-		"err_unknown": "Unexpected vote error.",
-		"a11y_title_desc": "Pause or resume the shared clock through a peer vote (D-021).",
-		"a11y_state_name": "Vote state",
-		"a11y_clock_name": "Clock",
-		"a11y_question_name": "Vote question",
-		"a11y_question_desc": "Vote target: %s.",
-		"a11y_initiator_name": "Started by",
-		"a11y_tally_name": "Vote tally",
-		"a11y_window_name": "Vote window",
-		"a11y_cooldown_name": "Cooldown",
-		"a11y_status_name": "Time vote status",
-		"a11y_status_idle": "No error.",
-		"a11y_call_pause_desc": "Ask the server to vote on pausing the clock. Unavailable while a vote is open or cooling down.",
-		"a11y_call_resume_desc": "Ask the server to vote on resuming the clock. Unavailable while a vote is open or cooling down.",
-		"a11y_yes_desc": "Vote yes in the open time vote. Disabled after you vote.",
-		"a11y_no_desc": "Vote no in the open time vote. Disabled after you vote.",
-		"a11y_cancel_desc": "Cancel the open time vote. Requires the admin role.",
-	},
-	"de": {
-		"title": "Zeitabstimmung",
-		"state_waiting": "Warte auf Serverstatus",
-		"state_idle": "Keine Abstimmung",
-		"state_open": "Abstimmung offen",
-		"state_passed": "Abstimmung angenommen",
-		"state_failed": "Abstimmung abgelehnt",
-		"state_cancelled": "Abstimmung abgebrochen",
-		"state_unknown": "Unbekannter Status (%s)",
-		"label_state": "Status: %s",
-		"label_target": "Ziel: %s",
-		"label_initiator": "Gestartet von: %s",
-		"label_tally": "Ja %d / Nein %d / Online %d",
-		"label_window_open": "Endet in %d s (Tick %d)",
-		"label_window_closed": "Zeitfenster geschlossen (Tick %d)",
-		"label_window_idle": "Kein aktives Zeitfenster",
-		"label_cooldown_wait": "Abklingzeit %d s (bis Tick %d)",
-		"label_cooldown_ready": "Abklingzeit bereit",
-		"label_clock": "Uhr %d s | Pausiert: %s",
-		"yes": "ja",
-		"no": "nein",
-		"none": "keine",
-		"call_pause": "Pause-Abstimmung starten",
-		"call_resume": "Fortsetzen-Abstimmung starten",
-		"vote_yes": "Ja",
-		"vote_no": "Nein",
-		"cancel": "Abstimmung abbrechen",
-		"error_format": "Fehler: %s (%s)",
-		"err_vote_open": "Eine Zeitabstimmung ist bereits offen.",
-		"err_vote_cooldown": "Zeitabstimmungen kühlen ab.",
-		"err_vote_min_online": "Mindestens zwei Spieler müssen online sein.",
-		"err_vote_unknown_player": "Du bist nicht in der Wählerliste dieser Abstimmung.",
-		"err_vote_duplicate": "Du hast in dieser Abstimmung bereits gewählt.",
-		"err_vote_closed": "Keine Zeitabstimmung ist offen.",
-		"err_vote_unavailable": "Zeitabstimmungen sind auf dieser Verbindung nicht verfügbar.",
-		"err_vote_action_unsupported": "Dieses Abstimmungsziel wird nicht unterstützt.",
-		"err_vote_action_required": "Wähle vor dem Start Pause oder Fortsetzen.",
-		"err_role_forbidden": "Deine Rolle darf das nicht.",
-		"err_unknown": "Unerwarteter Abstimmungsfehler.",
-		"a11y_title_desc": "Pausiert oder setzt die gemeinsame Uhr per Spielerabstimmung fort (D-021).",
-		"a11y_state_name": "Abstimmungsstatus",
-		"a11y_clock_name": "Uhr",
-		"a11y_question_name": "Abstimmungsfrage",
-		"a11y_question_desc": "Abstimmungsziel: %s.",
-		"a11y_initiator_name": "Gestartet von",
-		"a11y_tally_name": "Stimmenauszählung",
-		"a11y_window_name": "Abstimmungszeitfenster",
-		"a11y_cooldown_name": "Abklingzeit",
-		"a11y_status_name": "Zeitabstimmungsstatus",
-		"a11y_status_idle": "Kein Fehler.",
-		"a11y_call_pause_desc": "Fordert eine Abstimmung zum Pausieren der Uhr an. Nicht verfügbar, solange eine Abstimmung offen ist oder abklingt.",
-		"a11y_call_resume_desc": "Fordert eine Abstimmung zum Fortsetzen der Uhr an. Nicht verfügbar, solange eine Abstimmung offen ist oder abklingt.",
-		"a11y_yes_desc": "Stimme mit Ja in der offenen Zeitabstimmung. Nach der Stimmabgabe deaktiviert.",
-		"a11y_no_desc": "Stimme mit Nein in der offenen Zeitabstimmung. Nach der Stimmabgabe deaktiviert.",
-		"a11y_cancel_desc": "Bricht die offene Zeitabstimmung ab. Erfordert die Admin-Rolle.",
-	},
-}
+const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
+const KEY_PREFIX := "base.ui.time_vote."
+
+var _i18n = WorldI18n.new("en")
 var locale := "en"
 
 var _can_vote := false
@@ -192,7 +89,47 @@ var _cancel: Button
 func _ready() -> void:
 	if _box == null:
 		_build_ui()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	_refresh()
+
+
+## Active layout direction ("ltr"/"rtl") for panel mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the panel root for `direction`. The vertical box and button
+## rows inherit `layout_direction` and mirror as a unit; data/status lines keep
+## explicit LTR text flow so vote ids, ticks, counts, names, and codes read
+## verbatim.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_value_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_resolved: String) -> void:
+	if _i18n != null:
+		locale = _i18n.locale()
+	_apply_direction()
+	_refresh()
+
+
+func _apply_value_direction() -> void:
+	for control in [
+		_state_label, _target_label, _initiator_label, _tally_label,
+		_window_label, _cooldown_label, _clock_label, _error_label,
+	]:
+		if control is Control:
+			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
 
 
 ## Set the local role flags. Calls and ballots require `can_vote`; cancel
@@ -235,10 +172,18 @@ func clear_error() -> void:
 	_refresh()
 
 
-## Switch the developer-panel label table. Unknown locales fall back to `en`.
-func set_locale(code: String) -> void:
-	locale = code if TEXT.has(code) else "en"
+## Switch the display locale. `en` / `de` are built-in and loaded language
+## packs resolve by code (including their layout direction); anything else
+## falls back to English. Returns the resolved locale.
+func set_locale(code: String) -> String:
+	var normalized := code.strip_edges().to_lower().replace("-", "_")
+	if normalized.is_empty():
+		normalized = "en"
+	var resolved: String = _i18n.set_locale(normalized)
+	locale = resolved
+	_apply_direction()
 	_refresh()
+	return resolved
 
 
 ## Emit a call for `pause` or `resume`. Returns whether a command was emitted.
@@ -408,10 +353,12 @@ func _refresh() -> void:
 		return
 
 	_title.text = _tr("title")
-	_state_label.text = _tr("label_state") % _state_text()
-	_target_label.text = _tr("label_target") % _target_display()
-	_initiator_label.text = _tr("label_initiator") % _initiator_display()
-	_tally_label.text = _tr("label_tally") % [_yes_count(), _no_count(), _online_count()]
+	_state_label.text = _tr("label_state", {"state": _state_text()})
+	_target_label.text = _tr("label_target", {"target": _target_display()})
+	_initiator_label.text = _tr("label_initiator", {"initiator": _initiator_display()})
+	_tally_label.text = _tr("label_tally", {
+		"yes": _yes_count(), "no": _no_count(), "online": _online_count(),
+	})
 	_window_label.text = _window_text()
 	_cooldown_label.text = _cooldown_text()
 	_clock_label.text = _clock_text()
@@ -450,16 +397,16 @@ func _refresh_accessibility() -> void:
 	if _target_label != null:
 		_target_label.accessibility_name = _tr("a11y_question_name")
 		_target_label.accessibility_description = (
-			_tr("a11y_question_desc") % _target_display()
+			_tr("a11y_question_desc", {"target": _target_display()})
 		)
 	if _initiator_label != null:
 		_initiator_label.accessibility_name = _tr("a11y_initiator_name")
 		_initiator_label.accessibility_description = _initiator_display()
 	if _tally_label != null:
 		_tally_label.accessibility_name = _tr("a11y_tally_name")
-		_tally_label.accessibility_description = (
-			_tr("label_tally") % [_yes_count(), _no_count(), _online_count()]
-		)
+		_tally_label.accessibility_description = _tr("label_tally", {
+			"yes": _yes_count(), "no": _no_count(), "online": _online_count(),
+		})
 		_tally_label.accessibility_live = A11Y_LIVE_POLITE
 	if _window_label != null:
 		_window_label.accessibility_name = _tr("a11y_window_name")
@@ -533,7 +480,7 @@ func _state_text() -> String:
 		"cancelled":
 			return _tr("state_cancelled")
 		_:
-			return _tr("state_unknown") % _state()
+			return _tr("state_unknown", {"state": _state()})
 
 
 func _target() -> String:
@@ -559,21 +506,27 @@ func _window_text() -> String:
 	if not _has_status:
 		return _tr("label_window_idle")
 	if _is_open():
-		return _tr("label_window_open") % [_ticks_to_end(), _int_field("ends_tick")]
+		return _tr("label_window_open", {
+			"seconds": _ticks_to_end(), "tick": _int_field("ends_tick"),
+		})
 	if _state() in ["passed", "failed", "cancelled"]:
-		return _tr("label_window_closed") % _int_field("ends_tick")
+		return _tr("label_window_closed", {"tick": _int_field("ends_tick")})
 	return _tr("label_window_idle")
 
 
 func _cooldown_text() -> String:
 	var remaining := _cooldown_remaining()
 	if remaining > 0:
-		return _tr("label_cooldown_wait") % [remaining, _cooldown_until()]
+		return _tr("label_cooldown_wait", {
+			"seconds": remaining, "tick": _cooldown_until(),
+		})
 	return _tr("label_cooldown_ready")
 
 
 func _clock_text() -> String:
-	return _tr("label_clock") % [_clock(), _yes_no(_paused())]
+	return _tr("label_clock", {
+		"clock": _clock(), "paused": _yes_no(_paused()),
+	})
 
 
 func _yes_no(value: bool) -> String:
@@ -629,23 +582,25 @@ func _int_field(key: String) -> int:
 func _error_text() -> String:
 	if _error_code == "":
 		return ""
-	var table: Dictionary = TEXT.get(locale, TEXT["en"])
 	var key := "err_" + _error_code.replace(".", "_")
+	var probe := _i18n.t(KEY_PREFIX + key)
 	var body: String
-	if table.has(key):
-		body = str(table[key])
+	if probe != "" and not (probe.begins_with("!") and probe.ends_with("!")):
+		body = probe
 	elif _error_detail != "":
 		body = _error_detail
 	else:
-		body = str(table["err_unknown"])
-	return str(table["error_format"]) % [body, _error_code]
+		body = _tr("err_unknown")
+	return _tr("error_format", {"message": body, "code": _error_code})
 
 
-func _tr(key: String) -> String:
-	var table: Dictionary = TEXT.get(locale, TEXT["en"])
-	if table.has(key):
-		return str(table[key])
-	return str(TEXT["en"].get(key, key))
+func _tr(key: String, params: Dictionary = {}) -> String:
+	if _i18n == null:
+		return key
+	var value := _i18n.t(KEY_PREFIX + key, params)
+	if value.begins_with("!") and value.ends_with("!"):
+		return key
+	return value
 
 
 func _button_enabled(button: Button, allowed: bool) -> bool:
