@@ -21,6 +21,11 @@ var blueprint_browser_return := false
 ## can explain a failed Continue/Load Game instead of leaving the player in a
 ## half-open world) and the menu consumes it on the next `_ready`.
 var menu_load_error := ""
+## Structured local content refusal carried beside `menu_load_error`. Non-empty
+## while a menu-started load failed because the saved world's live content pack
+## is missing/mismatched/malformed; the menu shows the read-only mismatch panel
+## and clears this on the next `_ready`. Contains `{code, message, detail}`.
+var menu_content_failure := {}
 
 ## Save-slot selection (M0 save depth).
 ##

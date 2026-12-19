@@ -64,10 +64,17 @@ extends Control
 ## the focus ring, and the screen-reader contract. Strings are English-only
 ## developer text for now; pack ids, versions, paths, error text, and bridge
 ## codes stay verbatim.
+##
+## For RTL locales (docs/16 §11c) the full-rect root mirrors through
+## `UiDirection.apply_root()` on startup and on `WorldI18n.locale_changed`:
+## columns, toolbar/footer rows, pack rows, buttons, status, and error sections
+## mirror while pack ids/versions/namespaces, paths, and config values stay
+## LTR-readable. EN/DE/neutral locales stay LTR and restore exact geometry.
 
 const WorldI18n = preload("res://world_i18n.gd")
 const ModSelection = preload("res://mod_selection.gd")
 const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
+const UiDirection = preload("res://ui_direction.gd")
 
 const DEFAULT_PAYLOAD := "res://tests/mod_manager/packs.json"
 const DEFAULT_MODS_DIR := "content/mods"
@@ -194,6 +201,9 @@ func _ready() -> void:
 	var locale := "en" if smoke_mode else ""
 	_i18n = WorldI18n.new(locale)
 	_build_ui()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	_load_payload()
 	_render()
 	if not _load_error.is_empty():
@@ -223,6 +233,61 @@ func configure(suppress_smoke: bool, config_path: String = "") -> void:
 	_suppress_smoke = suppress_smoke
 	if not config_path.is_empty():
 		_config_path = config_path
+
+
+## Active layout direction ("ltr"/"rtl") for panel mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Switch the display locale for direction/formatting. Developer-only labels
+## stay English (GD-03); pack ids, paths, and config values stay verbatim.
+func set_locale(locale: String) -> String:
+	if _i18n == null:
+		return "en"
+	var resolved: String = _i18n.set_locale(locale)
+	_apply_direction()
+	return resolved
+
+
+## Mirror/unmirror the standalone mod-manager root for `direction`. Columns,
+## toolbar/footer rows, pack rows, buttons, status, and error sections inherit
+## `layout_direction` and mirror as a unit. Pack ids/versions/namespaces, paths,
+## and config strings keep LTR text/layout so they remain readable verbatim.
+func apply_direction(direction: String) -> void:
+	var normalized := UiDirection.normalize(direction)
+	UiDirection.apply_root(self, normalized)
+	_apply_value_direction()
+	for child in get_children():
+		if child is Control and child.has_method("apply_direction"):
+			child.apply_direction(normalized)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
+
+
+func _apply_value_direction() -> void:
+	# Paths and selection config strings stay LTR even inside the mirrored root.
+	UiDirection.apply_ltr_value(_path_label)
+	# Data/status lines keep LTR text flow while their containers mirror.
+	for control in [
+		_detail_title, _detail_id, _detail_version, _detail_namespace,
+		_detail_requires, _detail_provides, _detail_path, _detail_status,
+		_state_label, _message_label, _errors_title, _focus_label,
+	]:
+		if control is Control:
+			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for row in _rows:
+		if row is Control and is_instance_valid(row):
+			(row as Control).text_direction = Control.TEXT_DIRECTION_LTR
 
 
 func _parse_args() -> void:
@@ -839,9 +904,15 @@ func check_world_save(path: String) -> Dictionary:
 func _show_content_mismatch(result: Dictionary) -> void:
 	var screen = ContentMismatchScene.instantiate()
 	screen.name = "ContentMismatch"
-	screen.configure(true)
+	screen.configure(true, str(_i18n.locale()) if _i18n != null else "")
 	add_child(screen)
-	screen.set_failure(str(result["code"]), str(result["message"]), "")
+	screen.set_local_failure(
+		str(result["code"]),
+		str(result["message"]),
+		str(result.get("saved_pack_id", ""))
+	)
+	if screen.has_method("apply_direction"):
+		screen.apply_direction(ui_direction())
 	_world_refusal = result
 
 
@@ -907,6 +978,7 @@ func _rebuild_rows() -> void:
 		var id := str(pack.get("id", "")).strip_edges()
 		var row := CheckButton.new()
 		row.focus_mode = Control.FOCUS_ALL
+		row.text_direction = Control.TEXT_DIRECTION_LTR
 		row.button_pressed = _enabled_ids.has(id) and not bool(pack.get("_missing", false))
 		row.text = _row_text(pack, index)
 		row.tooltip_text = (
@@ -1141,6 +1213,7 @@ func _on_check_pressed() -> void:
 	dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	dialog.access = FileDialog.ACCESS_FILESYSTEM
 	dialog.filters = PackedStringArray(["*.json ; Townsmith world save"])
+	UiDirection.apply_window(dialog, ui_direction())
 	dialog.file_selected.connect(
 		func(path: String) -> void:
 			_check_path = path

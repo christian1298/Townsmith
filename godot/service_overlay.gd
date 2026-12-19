@@ -27,6 +27,7 @@ extends Node3D
 
 ## Coverage networks in draw order. Utilities first, then civic services.
 const UiDirection = preload("res://ui_direction.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 const NETWORK_ORDER: Array[String] = [
 	"water", "power", "school", "clinic", "fire", "police",
 ]
@@ -101,6 +102,9 @@ var _tourism_beds := 0
 var _tourism_visitors := 0.0
 var _tourism_overnight := 0.0
 var _tourism_capacity := 0
+var _palette_mode := "off"
+var _coverage_sites: Array = []
+var _home_markers: Array = []
 
 
 func _init() -> void:
@@ -218,22 +222,25 @@ func _apply_labels() -> void:
 		)
 		_title.text = _t("base.ui.world.tourism_overlay_legend", "Tourism overlay")
 		_hint.text = _t("base.ui.world.tourism_overlay_hint", "Shift+T or Esc to close")
+		var tourism := OverlayPalette.tourism_markers(_palette_mode)
 		_set_label_color(_sites_label, Color(0.78, 0.84, 0.92))
-		_set_label_color(_served_label, TOURISM_COLORS["landmark"])
-		_set_label_color(_unserved_label, TOURISM_COLORS["park"])
-		_set_label_color(_none_label, TOURISM_COLORS["civic"])
-		_set_label_color(_fire_label, TOURISM_COLORS["lodging"])
+		_set_label_color(_served_label, tourism["landmark"])
+		_set_label_color(_unserved_label, tourism["park"])
+		_set_label_color(_none_label, tourism["civic"])
+		_set_label_color(_fire_label, tourism["lodging"])
 	else:
 		_legend_panel.accessibility_name = _t(
 			"base.ui.world.service_coverage_a11y", "Service coverage overlay"
 		)
 		_title.text = _t("base.ui.world.service_coverage_legend", "Service coverage")
 		_hint.text = _t("base.ui.world.service_coverage_hint", "F or Esc to close")
+		var homes := OverlayPalette.service_homes(_palette_mode)
+		var networks := OverlayPalette.service_networks(_palette_mode)
 		_set_label_color(_sites_label, Color(0.78, 0.84, 0.92))
-		_set_label_color(_served_label, HOME_COLORS["served"])
-		_set_label_color(_unserved_label, HOME_COLORS["unserved"])
-		_set_label_color(_none_label, HOME_COLORS["no_coverage"])
-		_set_label_color(_fire_label, NETWORK_COLORS["fire"])
+		_set_label_color(_served_label, homes["served"])
+		_set_label_color(_unserved_label, homes["unserved"])
+		_set_label_color(_none_label, homes["no_coverage"])
+		_set_label_color(_fire_label, networks["fire"])
 	_title.accessibility_name = _legend_panel.accessibility_name
 	_title.accessibility_description = _bounded(_legend_panel.accessibility_name)
 	_hint.accessibility_name = _bounded(_hint.text)
@@ -243,6 +250,53 @@ func _apply_labels() -> void:
 
 func _set_label_color(label: Label, color: Color) -> void:
 	label.add_theme_color_override("font_color", color)
+
+
+## Re-skin the overlay and legend without touching stores or geometry.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	_apply_labels()
+	_recolor_geometry()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
+
+
+func _recolor_geometry() -> void:
+	var networks := OverlayPalette.service_networks(_palette_mode)
+	var homes := OverlayPalette.service_homes(_palette_mode)
+	var tourism := OverlayPalette.tourism_markers(_palette_mode)
+	var coverage_mesh: MultiMesh = _coverage_instance.multimesh
+	var coverage_count := mini(
+		_coverage_sites.size(), coverage_mesh.instance_count
+	)
+	for index in coverage_count:
+		var kind := str((_coverage_sites[index] as Dictionary).get("kind", ""))
+		coverage_mesh.set_instance_color(
+			index, networks.get(kind, networks["water"])
+		)
+	var home_mesh: MultiMesh = _home_instance.multimesh
+	var home_count := mini(_home_markers.size(), home_mesh.instance_count)
+	for index in home_count:
+		var state := str(
+			(_home_markers[index] as Dictionary).get("state", "no_coverage")
+		)
+		home_mesh.set_instance_color(
+			index, homes.get(state, homes["no_coverage"])
+		)
+	var tourism_mesh: MultiMesh = _tourism_instance.multimesh
+	var tourism_count := mini(
+		_tourism_markers.size(), tourism_mesh.instance_count
+	)
+	for index in tourism_count:
+		var kind := str(
+			(_tourism_markers[index] as Dictionary).get("kind", "civic")
+		)
+		tourism_mesh.set_instance_color(
+			index, tourism.get(kind, tourism["civic"])
+		)
 
 
 func _refresh_counts() -> void:
@@ -381,6 +435,7 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	_tourism_visitors = 0.0
 	_tourism_overnight = 0.0
 	_tourism_capacity = 0
+	var networks := OverlayPalette.service_networks(_palette_mode)
 	if _mode == MODE_TOURISM:
 		if core != null:
 			_collect_tourism(core, construction)
@@ -410,7 +465,7 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	for site in live:
 		if float(site.get("build_days_remaining", 0.0)) > 0.0:
 			continue
-		if not NETWORK_COLORS.has(str(site.get("kind", ""))):
+		if not networks.has(str(site.get("kind", ""))):
 			continue
 		operational.append(site)
 	var has_network := not operational.is_empty()
@@ -540,6 +595,8 @@ func _covers(sites: Array, kind: String, home: Dictionary) -> bool:
 
 
 func _apply_geometry(core, seed: int, sites: Array, homes: Array) -> void:
+	_coverage_sites = sites.duplicate()
+	_home_markers = homes.duplicate()
 	_write_coverage(core, seed, sites)
 	_write_homes(core, seed, homes)
 	_write_tourism(core, seed, _tourism_markers)
@@ -547,6 +604,7 @@ func _apply_geometry(core, seed: int, sites: Array, homes: Array) -> void:
 
 func _write_coverage(core, seed: int, sites: Array) -> void:
 	var mesh: MultiMesh = _coverage_instance.multimesh
+	var networks := OverlayPalette.service_networks(_palette_mode)
 	var count := mini(sites.size(), MAX_COVERAGE_SITES)
 	mesh.instance_count = count
 	for index in count:
@@ -562,11 +620,14 @@ func _write_coverage(core, seed: int, sites: Array) -> void:
 				Vector3(x, ground + LIFT_M, z)
 			)
 		)
-		mesh.set_instance_color(index, NETWORK_COLORS[str(site.get("kind", ""))])
+		mesh.set_instance_color(
+			index, networks.get(str(site.get("kind", "")), networks["water"])
+		)
 
 
 func _write_homes(core, seed: int, homes: Array) -> void:
 	var mesh: MultiMesh = _home_instance.multimesh
+	var colors := OverlayPalette.service_homes(_palette_mode)
 	var count := mini(homes.size(), MAX_HOME_MARKERS)
 	mesh.instance_count = count
 	for index in count:
@@ -577,11 +638,15 @@ func _write_homes(core, seed: int, homes: Array) -> void:
 		mesh.set_instance_transform(
 			index, Transform3D(Basis.IDENTITY, Vector3(x, ground + LIFT_M * 1.5, z))
 		)
-		mesh.set_instance_color(index, HOME_COLORS[str(home.get("state", "no_coverage"))])
+		mesh.set_instance_color(
+			index,
+			colors.get(str(home.get("state", "no_coverage")), colors["no_coverage"])
+		)
 
 
 func _write_tourism(core, seed: int, markers: Array) -> void:
 	var mesh: MultiMesh = _tourism_instance.multimesh
+	var colors := OverlayPalette.tourism_markers(_palette_mode)
 	var count := mini(markers.size(), MAX_TOURISM_MARKERS)
 	mesh.instance_count = count
 	for index in count:
@@ -596,7 +661,10 @@ func _write_tourism(core, seed: int, markers: Array) -> void:
 				Vector3(x, ground + LIFT_M, z)
 			)
 		)
-		mesh.set_instance_color(index, TOURISM_COLORS[str(marker.get("kind", "civic"))])
+		mesh.set_instance_color(
+			index,
+			colors.get(str(marker.get("kind", "civic")), colors["civic"])
+		)
 
 
 func _ground(core, seed: int, x: float, z: float, fallback: float) -> float:

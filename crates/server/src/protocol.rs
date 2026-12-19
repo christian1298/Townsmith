@@ -263,6 +263,9 @@ pub mod codes {
     pub const CONTENT_DEFINITION_KIND: &str = "content.definition_kind";
     /// Transport-only session or no authoritative executor.
     pub const CONTENT_DEFINITION_UNAVAILABLE: &str = "content.definition_unavailable";
+    /// The world was opened without its required content pack (D-035) and is
+    /// read-only: saves and content-mutating commands are refused.
+    pub const CONTENT_READ_ONLY: &str = "content_read_only";
 
     // Advisory blueprint edit locks (v0). `unavailable` is specific to the
     // transport-only session, which keeps no lock table or player identity.

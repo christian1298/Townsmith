@@ -7,10 +7,11 @@
 //! with the loader's stable `content.*` code. The same answer is usable by CI
 //! and by an operator before starting a server.
 //!
-//! `save inspect` and `save migrate` are the offline world-save commands. They
-//! read and write the same outer document as the dedicated server
-//! (`townsmith_server::save`), never rewrite their input, and refuse an outer
-//! version newer than this build. See [`save`] for the migration contract.
+//! `save inspect`, `save migrate`, and `save diff` are the offline world-save
+//! commands. They read and write the same outer document as the dedicated
+//! server (`townsmith_server::save`), never rewrite their input, and refuse an
+//! outer version newer than this build. `save diff` is read-only and compares
+//! two existing saves with bounded output. See [`save`] for the contract.
 //!
 //! ```text
 //! townsmith-content check <dir> [--json]
@@ -19,6 +20,7 @@
 //! townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
 //! townsmith-content save inspect <path> [--content-dir DIR] [--json]
 //! townsmith-content save migrate <in> <out> [--json]
+//! townsmith-content save diff <save-a> <save-b> [--json]
 //! ```
 
 mod save;
@@ -31,14 +33,15 @@ use core_city::content_validate::{validate_content_tree, ContentTreeError};
 use core_city::runtime_content::DefinitionCounts;
 
 use crate::save::{
-    check_content_dir, inspect_path, migrate_paths, ContentCheck, DiffEntry, MigrationReport,
-    SaveCliError, SaveInspection, StoreInspection,
+    check_content_dir, diff_save_paths, inspect_path, migrate_paths, ContentCheck, DiffEntry,
+    MigrationReport, SaveCliError, SaveDiffReport, SaveInspection, StoreDiff, StoreInspection,
 };
 
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
        townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
        townsmith-content save inspect <path> [--content-dir DIR] [--json]
-       townsmith-content save migrate <in> <out> [--json]";
+       townsmith-content save migrate <in> <out> [--json]
+       townsmith-content save diff <save-a> <save-b> [--json]";
 
 /// Changed-path lines printed before the remainder is summarized.
 const MAX_CHANGE_LINES: usize = 32;
@@ -405,6 +408,7 @@ fn run_save(args: &[String]) -> Result<(), u8> {
     match subcommand {
         "inspect" => run_save_inspect(&args[1..]),
         "migrate" => run_save_migrate(&args[1..]),
+        "diff" => run_save_diff(&args[1..]),
         other => usage(&format!("unknown save subcommand `{other}`")),
     }
 }
@@ -515,6 +519,23 @@ fn run_save_migrate(args: &[String]) -> Result<(), u8> {
         println!("{}", migration_json(&report));
     } else {
         print_migration(&report);
+    }
+    Ok(())
+}
+
+fn run_save_diff(args: &[String]) -> Result<(), u8> {
+    let (paths, json) = match parse_positionals(args, 2) {
+        Ok(parsed) => parsed,
+        Err(message) => return usage(&message),
+    };
+    let report = match diff_save_paths(&paths[0], &paths[1]) {
+        Ok(report) => report,
+        Err(error) => return fail_save("SAVE_DIFF", &error, json),
+    };
+    if json {
+        println!("{}", save_diff_json(&report));
+    } else {
+        print_save_diff(&report);
     }
     Ok(())
 }
@@ -764,6 +785,142 @@ fn migration_json(report: &MigrationReport) -> serde_json::Value {
         "changed": report.changed(),
         "keys": report.top_level_keys(),
         "changes": changes,
+    })
+}
+
+fn opt_pair_u64(a: Option<u64>, b: Option<u64>) -> String {
+    format!(
+        "{}->{}",
+        a.map_or_else(|| "none".to_string(), |value| value.to_string()),
+        b.map_or_else(|| "none".to_string(), |value| value.to_string())
+    )
+}
+
+fn opt_pair_count(a: Option<usize>, b: Option<usize>) -> String {
+    let a = a.map_or_else(|| "none".to_string(), |count| count.to_string());
+    let b = b.map_or_else(|| "none".to_string(), |count| count.to_string());
+    format!("{a}->{b}")
+}
+
+fn opt_pair_text(a: Option<&str>, b: Option<&str>) -> String {
+    format!("{}->{}", a.unwrap_or("none"), b.unwrap_or("none"))
+}
+
+fn print_save_diff(report: &SaveDiffReport) {
+    println!(
+        "SAVE_DIFF a={} b={} changed={} format_version={} tick={} population={} checksum={} content={} stores_changed={} changes={} truncated={} status=ok",
+        report.input_a.display(),
+        report.input_b.display(),
+        u8::from(report.changed),
+        opt_pair_u64(report.a.format_version, report.b.format_version),
+        opt_pair_u64(report.a.tick, report.b.tick),
+        opt_pair_u64(report.a.population, report.b.population),
+        opt_pair_text(
+            report.a.checksum.as_deref(),
+            report.b.checksum.as_deref()
+        ),
+        if report.content_changed {
+            "changed"
+        } else {
+            "same"
+        },
+        report.stores_changed,
+        report.total_changes,
+        u8::from(report.changes_truncated)
+    );
+    for store in report.store_diffs.iter().filter(|store| store.changed) {
+        println!(
+            "SAVE_DIFF_STORE name={} present={}->{} version={} count={}",
+            store.name,
+            u8::from(store.a.present),
+            u8::from(store.b.present),
+            opt_pair_u64(store.a.format_version, store.b.format_version),
+            opt_pair_count(store.a.count, store.b.count)
+        );
+    }
+    for change in &report.changes {
+        println!(
+            "SAVE_DIFF_CHANGE path={} kind={}",
+            change.path,
+            change.kind.as_str()
+        );
+    }
+    if report.changes_truncated {
+        println!(
+            "SAVE_DIFF_CHANGE truncated={} listed={}",
+            report.total_changes.saturating_sub(report.changes.len()),
+            report.changes.len()
+        );
+    }
+}
+
+fn store_state_json(store: &StoreInspection) -> serde_json::Value {
+    serde_json::json!({
+        "present": store.present,
+        "version": store.format_version,
+        "count": store.count,
+    })
+}
+
+fn diff_side_json(inspection: &SaveInspection) -> serde_json::Value {
+    serde_json::json!({
+        "file": inspection.path.as_ref().map(|path| path.display().to_string()),
+        "bytes": inspection.bytes,
+        "format_version": inspection.format_version,
+        "tick": inspection.tick,
+        "population": inspection.population,
+        "checksum": inspection.checksum,
+        "content": inspection.content.as_ref().map(|content| serde_json::json!({
+            "pack_id": content.pack_id,
+            "pack_version": content.pack_version,
+            "documents_checksum": content.documents_checksum,
+        })),
+        "blocked": inspection.blocked.as_ref().map(|blocked| serde_json::json!({
+            "code": blocked.code,
+            "message": blocked.message,
+        })),
+    })
+}
+
+fn store_diff_json(store: &StoreDiff) -> serde_json::Value {
+    serde_json::json!({
+        "name": store.name,
+        "changed": store.changed,
+        "presence_changed": store.presence_changed,
+        "version_changed": store.version_changed,
+        "count_changed": store.count_changed,
+        "a": store_state_json(&store.a),
+        "b": store_state_json(&store.b),
+    })
+}
+
+fn save_diff_json(report: &SaveDiffReport) -> serde_json::Value {
+    let stores: Vec<serde_json::Value> = report.store_diffs.iter().map(store_diff_json).collect();
+    let changes: Vec<serde_json::Value> = report
+        .changes
+        .iter()
+        .map(|change| {
+            serde_json::json!({
+                "path": change.path,
+                "kind": change.kind.as_str(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "status": "ok",
+        "a": diff_side_json(&report.a),
+        "b": diff_side_json(&report.b),
+        "changed": report.changed,
+        "format_version_changed": report.format_version_changed,
+        "tick_changed": report.tick_changed,
+        "population_changed": report.population_changed,
+        "checksum_changed": report.checksum_changed,
+        "content_changed": report.content_changed,
+        "stores_changed": report.stores_changed,
+        "stores": stores,
+        "changes": changes,
+        "total_changes": report.total_changes,
+        "changes_truncated": report.changes_truncated,
     })
 }
 

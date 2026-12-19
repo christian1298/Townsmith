@@ -2,12 +2,20 @@ extends Control
 
 ## Fail-closed content-mismatch overlay (client-only; no networking).
 ##
-## When the server rejects `hello` with `content_hash.mismatch`, the client shows
-## this screen instead of the generic protocol status text. It is presentation
-## only: it displays the server code/message, the client's 64-hex content hash,
-## and what to do next. It never reconnects, downloads, substitutes, or saves
-## content. Its buttons only emit `retry_requested` / `quit_requested`; the owner
-## decides what those mean.
+## Server mode: when the server rejects `hello` with `content_hash.mismatch`, the
+## client shows this screen instead of the generic protocol status text. It
+## displays the server code/message, the client's 64-hex content hash, and what
+## to do next.
+##
+## Local mode (`set_local_failure`): when a local save is refused because its
+## live content pack is missing, mismatched, or malformed, the owner shows this
+## same read-only panel with the save error code/reason and the safe next steps
+## (install the matching pack, try again, or start a new world). It never loads,
+## downloads, substitutes, remaps, or rewrites content or the save file.
+##
+## In both modes the screen is presentation only: its buttons only emit
+## `retry_requested` / `quit_requested`, and the owner decides what those mean.
+## Owners must keep retry a no-write reload/return path and close a safe exit.
 ##
 ## Run:
 ##   godot --path godot res://content_mismatch_screen.tscn -- --demo
@@ -17,18 +25,27 @@ extends Control
 ## initial state, `set_failure`, both button signals, and prints:
 ##   CONTENT_MISMATCH_UI status=ok runs=2 code=content_hash.mismatch checksum=<8 hex>
 ##
-## See docs/05 - Multiplayer.md §Content-mismatch client screen.
+## See docs/05 - Multiplayer.md §Content-mismatch client screen and docs/93.
 
 signal retry_requested
 signal quit_requested
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const DEMO_HASH := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+## `Control.accessibility_live` values (Godot 4.7 exposes the property, not the
+## named enum constants). The error code line is assertive so screen readers
+## announce a refused load/session immediately.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_ASSERTIVE := 2
+const LOCAL_ERROR_PREFIXES := ["content.", "content_", "save.content", "save.invalid_content"]
 
 var _has_failure := false
+var _mode := "server"
 var _code := ""
 var _message := ""
 var _client_hash := ""
+var _detail := ""
 var _i18n = WorldI18n.new()
 
 var _panel: PanelContainer
@@ -58,6 +75,9 @@ func _ready() -> void:
 		# checks do not depend on the host locale.
 		_i18n = WorldI18n.new(WorldI18n.DEFAULT_LOCALE)
 	_build_ui()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	if _suppress_smoke:
 		visible = false
 		return
@@ -75,18 +95,61 @@ func _ready() -> void:
 		return
 	if not _has_failure:
 		visible = false
+	elif _mode == "local":
+		call_deferred("focus_default")
+
+
+## True when a local load/save error code belongs on the read-only mismatch
+## panel. Covers bridge D-034 codes (`content_pack_*`, `content_identity_*`,
+## `content_read_only`), content loader errors (`content.*`), and server-style
+## save content codes (`save.content_*`, `save.invalid_content_identity`).
+## Other load failures (corrupt JSON, seed mismatch, missing file) keep their
+## existing generic path.
+static func is_local_content_error(code: String) -> bool:
+	var trimmed := code.strip_edges()
+	if trimmed.is_empty():
+		return false
+	for prefix in LOCAL_ERROR_PREFIXES:
+		if trimmed.begins_with(str(prefix)):
+			return true
+	return false
 
 
 ## Store the rejected hello details and show the overlay. Code, message, and
 ## hash are rendered verbatim; this screen never changes the client's content.
 func set_failure(code: String, message: String, client_hash: String) -> void:
 	_build_ui()
+	_mode = "server"
 	_code = code
 	_message = message
 	_client_hash = client_hash
+	_detail = ""
 	_has_failure = true
 	visible = true
 	_refresh()
+
+
+## Show the read-only local-save content refusal. `detail` is an optional
+## opaque location or pack hint rendered verbatim; nothing is read or written.
+func set_local_failure(code: String, message: String, detail: String = "") -> void:
+	_build_ui()
+	_mode = "local"
+	_code = code
+	_message = message
+	_client_hash = ""
+	_detail = detail
+	_has_failure = true
+	visible = true
+	_refresh()
+	focus_default()
+
+
+## Focus the safe primary action (retry) once the panel is in the tree.
+func focus_default() -> void:
+	if not _has_failure or not visible or _retry_button == null:
+		return
+	if is_inside_tree() and _retry_button.is_visible_in_tree():
+		_retry_button.grab_focus()
 
 
 ## Configure the owner integration before adding the screen to the tree.
@@ -99,8 +162,36 @@ func configure(suppress_smoke: bool, locale: String = "") -> void:
 	_suppress_smoke = suppress_smoke
 	if locale != "":
 		_i18n = WorldI18n.new(locale)
+		if not _i18n.locale_changed.is_connected(_on_locale_changed):
+			_i18n.locale_changed.connect(_on_locale_changed)
+		_apply_direction()
 		if _panel != null:
 			_refresh()
+
+
+## Active layout direction ("ltr"/"rtl") for overlay mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the overlay root for `direction`; the centered panel and
+## button row inherit it while raw codes and the client hash stay LTR-readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	for control in [_code_label, _message_label, _hash_label]:
+		if control is Control:
+			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
 
 
 ## Rendered state for headless tests. Intentionally the whole public contract:
@@ -108,10 +199,99 @@ func configure(suppress_smoke: bool, locale: String = "") -> void:
 func snapshot() -> Dictionary:
 	return {
 		"visible": visible,
+		"mode": _mode,
 		"code": _code,
 		"message": _message,
 		"client_hash": _client_hash,
+		"detail": _detail,
 	}
+
+
+## Read-only screen-reader contract for headless smokes.
+func accessibility_snapshot() -> Dictionary:
+	return {
+		"mode": _mode,
+		"locale": _i18n.locale() if _i18n != null else "",
+		"visible": visible,
+		"title": _a11y_entry(_title_label, "heading"),
+		"code": _a11y_entry(_code_label, "status"),
+		"message": _a11y_entry(_message_label, "label"),
+		"detail": _a11y_entry(_hash_label, "label"),
+		"instruction": _a11y_entry(_instruction_label, "label"),
+		"safety": _a11y_entry(_safety_label, "label"),
+		"retry": _a11y_entry(_retry_button, "button"),
+		"close": _a11y_entry(_quit_button, "button"),
+	}
+
+
+func _a11y_entry(control: Control, role: String) -> Dictionary:
+	if control == null:
+		return {
+			"name": "",
+			"description": "",
+			"role": role,
+			"live": "off",
+			"focus_mode": "none",
+		}
+	var live := "off"
+	if control.accessibility_live == A11Y_LIVE_ASSERTIVE:
+		live = "assertive"
+	var focus_mode := "none"
+	if control.focus_mode == Control.FOCUS_ALL:
+		focus_mode = "all"
+	elif control.focus_mode == Control.FOCUS_CLICK:
+		focus_mode = "click"
+	return {
+		"name": control.accessibility_name,
+		"description": control.accessibility_description,
+		"role": role,
+		"live": live,
+		"focus_mode": focus_mode,
+	}
+
+
+## Map the safe close/cancel and accept actions for keyboard and gamepad. Esc/B
+## is cancel; Enter/A accepts the focused button. Other events pass through.
+func action_for_event(event: InputEvent) -> String:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if not key.pressed or key.echo:
+			return ""
+		var code := int(key.keycode) if key.keycode != 0 else int(key.physical_keycode)
+		if code == KEY_ESCAPE:
+			return "ui_cancel"
+		if code == KEY_ENTER or code == KEY_KP_ENTER:
+			return "ui_accept"
+	elif event is InputEventJoypadButton:
+		var button := event as InputEventJoypadButton
+		if not button.pressed:
+			return ""
+		if button.button_index == JOY_BUTTON_B:
+			return "ui_cancel"
+		if button.button_index == JOY_BUTTON_A:
+			return "ui_accept"
+	if event.is_action_pressed("ui_cancel"):
+		return "ui_cancel"
+	if event.is_action_pressed("ui_accept"):
+		return "ui_accept"
+	return ""
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not _has_failure or not visible:
+		return
+	var action := action_for_event(event)
+	if action == "ui_cancel":
+		if press_quit():
+			get_viewport().set_input_as_handled()
+	elif action == "ui_accept":
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner == _retry_button:
+			if press_retry():
+				get_viewport().set_input_as_handled()
+		elif owner == _quit_button:
+			if press_quit():
+				get_viewport().set_input_as_handled()
 
 
 ## Emit an explicit retry request. Returns false until a failure is showing.
@@ -196,6 +376,10 @@ func _build_ui() -> void:
 	_quit_button = _add_button(
 		buttons, _t("base.ui.content_mismatch.quit", ""), func() -> void: press_quit()
 	)
+	_retry_button.focus_neighbor_right = _quit_button.get_path()
+	_quit_button.focus_neighbor_left = _retry_button.get_path()
+	_retry_button.accessibility_live = A11Y_LIVE_OFF
+	_quit_button.accessibility_live = A11Y_LIVE_OFF
 
 	_refresh()
 
@@ -219,18 +403,80 @@ func _add_button(parent: HBoxContainer, text: String, callback: Callable) -> But
 func _refresh() -> void:
 	if _panel == null:
 		return
-	_title_label.text = _t("base.ui.content_mismatch.title", "")
+	var local := _mode == "local"
+	_title_label.text = _t(
+		"base.ui.content_mismatch.local.title" if local else "base.ui.content_mismatch.title",
+		""
+	)
 	_code_label.text = _t(
-		"base.ui.content_mismatch.code", "", {"value": _display(_code)}
+		"base.ui.content_mismatch.local.code" if local else "base.ui.content_mismatch.code",
+		"",
+		{"value": _display(_code)}
 	)
 	_message_label.text = _t(
-		"base.ui.content_mismatch.message", "", {"value": _display(_message)}
+		"base.ui.content_mismatch.local.message" if local else "base.ui.content_mismatch.message",
+		"",
+		{"value": _display(_message)}
 	)
-	_hash_label.text = _t(
-		"base.ui.content_mismatch.client_hash", "", {"value": _display(_client_hash)}
+	if local:
+		_hash_label.text = _t(
+			"base.ui.content_mismatch.local.detail", "", {"value": _display(_detail)}
+		)
+		_instruction_label.text = _t("base.ui.content_mismatch.local.instruction", "")
+		_safety_label.text = _t("base.ui.content_mismatch.local.safety", "")
+	else:
+		_hash_label.text = _t(
+			"base.ui.content_mismatch.client_hash", "", {"value": _display(_client_hash)}
+		)
+		_instruction_label.text = _t("base.ui.content_mismatch.instruction", "")
+		_safety_label.text = _t("base.ui.content_mismatch.safety", "")
+	_retry_button.text = _t(
+		"base.ui.content_mismatch.local.retry" if local else "base.ui.content_mismatch.retry",
+		""
 	)
-	_instruction_label.text = _t("base.ui.content_mismatch.instruction", "")
-	_safety_label.text = _t("base.ui.content_mismatch.safety", "")
+	_quit_button.text = _t(
+		"base.ui.content_mismatch.local.close" if local else "base.ui.content_mismatch.quit",
+		""
+	)
+	_refresh_accessibility()
+
+
+func _refresh_accessibility() -> void:
+	if _panel == null:
+		return
+	var local := _mode == "local"
+	var description := _safety_label.text
+	_panel.accessibility_name = _title_label.text
+	_panel.accessibility_description = description
+	_title_label.accessibility_name = _title_label.text
+	_title_label.accessibility_description = description
+	_code_label.accessibility_name = _code_label.text
+	_message_label.accessibility_name = _message_label.text
+	_hash_label.accessibility_name = _hash_label.text
+	_instruction_label.accessibility_name = _instruction_label.text
+	_safety_label.accessibility_name = _safety_label.text
+	_code_label.accessibility_live = A11Y_LIVE_ASSERTIVE
+	if local:
+		_title_label.accessibility_description = _t(
+			"base.ui.content_mismatch.local.a11y.description", ""
+		)
+		_retry_button.accessibility_name = _retry_button.text
+		_retry_button.accessibility_description = _t(
+			"base.ui.content_mismatch.local.a11y.retry", ""
+		)
+		_quit_button.accessibility_name = _quit_button.text
+		_quit_button.accessibility_description = _t(
+			"base.ui.content_mismatch.local.a11y.close", ""
+		)
+	else:
+		_retry_button.accessibility_name = _retry_button.text
+		_retry_button.accessibility_description = _t(
+			"base.ui.content_mismatch.a11y.retry", ""
+		)
+		_quit_button.accessibility_name = _quit_button.text
+		_quit_button.accessibility_description = _t(
+			"base.ui.content_mismatch.a11y.quit", ""
+		)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

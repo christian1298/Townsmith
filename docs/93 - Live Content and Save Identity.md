@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-29
+updated: 2026-12-31
 tags:
   - townsmith
   - modding
@@ -194,3 +194,36 @@ SAVE_CONTENT status=ok reason=matched code=- dir=/srv/townsmith/content/mods sav
 `--json` keeps the existing inspection object and adds a `content_check` object with `status`, `reason`, `code`, `content_dir`, `saved`, `resolved` (each `{pack_id, pack_version, documents_checksum}` or `null`), and `detail`. Exit codes: `0` on `ok`, `1` on `missing` or `mismatch` after printing the report (the inspection itself still prints `status=ok`), `2` for option usage errors. The save file and its directory are untouched.
 
 Tests: `crates/content_cli/src/save.rs` unit tests cover matches in both layouts, version/checksum/id drift, missing directory/manifest/pack, base-only vs pack, malformed/ambiguous manifests and packs, invalid documents, malformed saved identities, and unicode paths; `crates/content_cli/tests/save_inspect_content.rs` covers CLI JSON/text output, exit codes, usage errors, unicode paths, unchanged save bytes/entries, read-only behaviour, and backward-compatible output without the flag. Run `cargo test -p townsmith-content`.
+
+## Local client content-mismatch screen (2026-12-29)
+
+`content_mismatch_screen.gd` keeps its multiplayer `set_failure` mode and adds a
+read-only local-save mode (`set_local_failure`) for a missing, mismatched, or
+malformed live content pack. It names the failing code/reason, states the safe
+resolution (install the matching pack, try again, or start a new world), never
+downloads/substitutes/remaps/saves content, and never writes the save file.
+Retry only emits a request for a no-write reload/return; close/Back and
+Esc/B return safely. The panel exposes localized EN/DE labels, focus/live
+accessibility metadata, and Enter/A + Esc/B handling.
+
+The world scene routes local `world_load` content failures (`content.*`,
+`content_*`, `save.content_*`, `save.invalid_content_identity`) and read-only
+save refusals (`content_read_only`) to this panel instead of the generic load
+error. A menu-started failure hands `AppState.menu_content_failure` back to
+the main menu, which shows the same panel over the menu; retry re-hands the
+selected slot for another strict no-write load, and close returns to the menu.
+While the panel is open the world freezes its process loop/autosave and ignores
+hotkeys. `mod_manager.gd` also uses the local mode for its saved-world refusal.
+
+`scripts/smoke_local_content_mismatch.sh` drives the real component twice
+headless (no display, bridge, saves, or profiles) across missing/mismatch/
+malformed/non-content states, buttons, keyboard/pad, and EN/DE a11y, printing
+`LOCAL_CONTENT_MISMATCH status=ok checks=<n> missing=1 mismatch=1 malformed=1 valid=1 a11y=1 input=1 checksum=<8 hex>` and `LOCAL_CONTENT_MISMATCH_SMOKE OK`.
+
+## Server read-only missing-content mode (2026-12-31)
+
+`townsmith-server --accept-missing-content` is the D-035/Q-129 server opt-in for inspecting a content-bound save whose recorded live pack is missing or mismatched. Strict loads are unchanged and remain fail-closed (`save.content_missing`, `save.content_mismatch`, `save.content_identity_missing`, format/version checks). With the flag, `ServerWorld::load_from_content_checked` loads the ordinary stores/terrain read-only, keeps the recorded content identity for diagnostics without resolving, remapping, substituting, or dropping unknown IDs, and does not install a mismatched `runtime_content`. Startup reports `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`. Every save refuses with `content_read_only`; mutating protocol commands reject the same code; `advance_day` is a no-op; base-only and matching live-pack worlds remain read-write and byte-identical. The exact simulation freeze list remains Q-129.
+
+## Offline save comparison (2026-12-31)
+
+`townsmith-content save diff <save-a> <save-b> [--json]` is a read-only bounded comparison of two save files. It reports outer schema version, tick, population, recomputed checksum, content identity, all eight store sections (presence/version/count/raw value) and up to 64 raw JSON change paths (256-char path cap) across identical, differing, v1/v2/v3, mixed-version and blocked future saves. Inputs are capped at 512 MiB and never modified; malformed/missing inputs fail closed with stable `save.*` codes. A successful compare exits 0 with `changed=1` when differences exist; text emits `SAVE_DIFF`/`SAVE_DIFF_STORE`/`SAVE_DIFF_CHANGE`, and `--json` emits deterministic keys.

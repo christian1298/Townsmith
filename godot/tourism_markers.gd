@@ -17,6 +17,7 @@ extends Node3D
 ## treasury, advances a day, or changes a checksum.
 
 const UiDirection = preload("res://ui_direction.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 const KIND_ORDER: Array[String] = ["landmark", "park", "civic", "lodging"]
 const KIND_COLORS := {
 	"landmark": Color(1.0, 0.84, 0.28),
@@ -49,6 +50,8 @@ var _markers: Array[Dictionary] = []
 var _visitors := 0.0
 var _instances: Dictionary = {}
 var _multimeshes: Dictionary = {}
+var _materials: Dictionary = {}
+var _palette_mode := "off"
 var _legend_layer: CanvasLayer
 var _legend_panel: PanelContainer
 var _legend_label: Label
@@ -62,14 +65,16 @@ func _init() -> void:
 
 
 func _build_layers() -> void:
+	var colors := OverlayPalette.tourism_markers(_palette_mode)
 	for kind in KIND_ORDER:
 		var mesh: PrimitiveMesh = _make_mesh(kind)
 		var material := StandardMaterial3D.new()
 		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		material.albedo_color = KIND_COLORS[kind]
+		material.albedo_color = colors[kind]
 		material.emission_enabled = true
-		material.emission = KIND_COLORS[kind]
+		material.emission = colors[kind]
 		material.emission_energy_multiplier = 0.25
+		_materials[kind] = material
 		mesh.material = material
 		var multimesh := MultiMesh.new()
 		multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -144,6 +149,30 @@ func _build_legend() -> void:
 	_legend_panel.visible = false
 
 
+func kind_color(kind: String) -> Color:
+	var colors := OverlayPalette.tourism_markers(_palette_mode)
+	return colors.get(kind, colors["civic"])
+
+
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	var colors := OverlayPalette.tourism_markers(_palette_mode)
+	for kind in KIND_ORDER:
+		var material: StandardMaterial3D = _materials.get(kind, null)
+		if material != null:
+			material.albedo_color = colors[kind]
+			material.emission = colors[kind]
+	for marker in _markers:
+		marker["color"] = colors.get(
+			str(marker.get("kind", "civic")), colors["civic"]
+		)
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
+
+
 func configure(translator) -> void:
 	_i18n = translator
 	_refresh_legend()
@@ -214,13 +243,14 @@ func refresh(core, seed: int, state: Dictionary = {}) -> Dictionary:
 	_visitors = float(payload.get("visitors", 0.0))
 	_markers.clear()
 	var rows = payload.get("attraction_rows", [])
+	var colors := OverlayPalette.tourism_markers(_palette_mode)
 	if rows is Array:
 		for row in rows:
 			if not (row is Dictionary):
 				continue
 			var data: Dictionary = row
 			var kind := str(data.get("kind", ""))
-			if not KIND_COLORS.has(kind):
+			if not colors.has(kind):
 				continue
 			var x := float(data.get("x", 0.0))
 			var z := float(data.get("z", 0.0))
@@ -237,7 +267,7 @@ func refresh(core, seed: int, state: Dictionary = {}) -> Dictionary:
 				"kind": kind,
 				"weight": float(data.get("weight", 1.0)),
 				"shape": KIND_SHAPES[kind],
-				"color": KIND_COLORS[kind],
+				"color": colors[kind],
 				"position": Vector3(x, ground + MARKER_ALTITUDE_M, z),
 			})
 	_rebuild_markers()

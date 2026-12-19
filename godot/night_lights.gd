@@ -2,24 +2,43 @@ extends Node3D
 
 ## Presentation-only night window overlay.
 ##
-## One pooled `MultiMeshInstance3D` of small unshaded quads draws warm windows
-## on completed residential and commercial/workplace buildings. The overlay
-## reads the bridge, never writes it, and adds no save field or checksum:
-## every `refresh()` rebuilds the pool from `world_placements`,
-## `construction_sites`, and `population_state`; `update()` only dims the
-## shared material and toggles visibility from the simulated clock.
+## One pooled `MultiMeshInstance3D` of small unshaded quads draws lit windows
+## on completed residential, commercial/workplace, civic/service/public, and
+## industrial buildings. The overlay reads the bridge, never writes it, and
+## adds no save field or checksum: every `refresh()` rebuilds the pool from
+## `world_placements`, `construction_sites`, and `population_state`; `update()`
+## only dims the shared material and toggles visibility from the simulated
+## clock.
 ##
-## - completed residential homes are lit; a home with no residents yet is
-##   dimmed to `UNOCCUPIED_DIM` so an empty street reads quieter than a lived-in
-##   one;
-## - completed workplaces (`job_slots > 0`) are lit at full strength;
-## - construction sites stay dark;
-## - light fades in from dusk (0.75) to midnight (0.0) and out toward dawn
-##   (0.25), using the same day fraction as `day_night.gd`;
-## - `day_night = false` turns the overlay fully off;
-## - rain and snow dim the windows by type and intensity;
-## - the overlay is a world node, not a HUD item, so photo-mode filters still
-##   render it and simply tint it with the rest of the frame.
+## Classification precedence is stable and uses placement payload fields only
+## (`resident_capacity`, `job_slots`, plus whole-word tokens from `blueprint_id`,
+## `name`, and optional `category`/`kind`/`service_kind`/`tags` payload fields):
+## 1. residential: `resident_capacity > 0` (an empty home is dimmed to
+##    `UNOCCUPIED_DIM`);
+## 2. park/road/non-building tokens stay dark;
+## 3. civic/service/public/landmark tokens are civic;
+## 4. industrial/production/worker tokens are industrial;
+## 5. remaining workplaces (`job_slots > 0`) keep the existing commercial kind;
+## 6. everything else is dark.
+##
+## Colours:
+## - residential and commercial keep the warm `WARM_COLOR`;
+## - civic/service/public buildings use cool white `CIVIC_COLOR`;
+## - industrial buildings use amber `INDUSTRIAL_COLOR`;
+## - construction sites stay dark; parks, roads, and non-buildings stay dark.
+##
+## Light fades in from dusk (0.75) to midnight (0.0) and out toward dawn (0.25),
+## using the same day fraction as `day_night.gd`; `day_night = false` turns the
+## overlay fully off; rain and snow dim the shared material by type/intensity.
+##
+## Caps stay bounded by `MAX_BUILDINGS` and `MAX_WINDOWS`. Eligible buildings
+## are sorted deterministically by kind priority (residential, commercial,
+## civic, industrial) then placement id, so overflow is stable across refreshes
+## and never thrashes. The default caps are unchanged; `set_caps()` only exists
+## for the headless contract.
+##
+## The overlay is a world node, not a HUD item, so photo-mode filters still
+## render it and simply tint it with the rest of the frame.
 ##
 ## The window mesh and material are built in code; there is no texture, `.tres`,
 ## or imported asset.
@@ -27,6 +46,8 @@ extends Node3D
 const DayNight = preload("res://day_night.gd")
 
 const WARM_COLOR := Color(1.0, 0.72, 0.38)
+const CIVIC_COLOR := Color(0.72, 0.86, 1.0)
+const INDUSTRIAL_COLOR := Color(1.0, 0.52, 0.18)
 const UNOCCUPIED_DIM := 0.35
 const RAIN_DIM := 0.65
 const SNOW_DIM := 0.80
@@ -38,6 +59,24 @@ const MAX_WINDOWS := MAX_BUILDINGS * WINDOWS_PER_BUILDING
 const WINDOW_OFFSET_M := 0.06
 const MIN_LEVEL := 0.0001
 
+const PARK_ROAD_TOKENS := [
+	"park", "garden", "green", "playground", "plaza", "square", "parking",
+	"road", "street", "bridge", "highway", "rail", "railway", "track", "path",
+	"trail", "avenue", "boulevard", "lane", "sidewalk",
+]
+const CIVIC_TOKENS := [
+	"civic", "service", "public", "school", "clinic", "hospital", "university",
+	"college", "library", "museum", "town", "hall", "courthouse", "court",
+	"police", "fire", "landmark", "monument", "cathedral", "memorial", "obelisk",
+	"castle", "government", "administration", "station", "sanitation", "welfare",
+]
+const INDUSTRIAL_TOKENS := [
+	"industrial", "industry", "factory", "sawmill", "mill", "mine", "quarry",
+	"refinery", "foundry", "smelter", "warehouse", "production", "worker",
+	"workers", "plant", "power", "data", "manufacturing", "manufacturer",
+	"dock", "shipyard", "works", "lumberyard", "lumber", "logging",
+]
+
 var core
 var multimesh: MultiMesh
 var multimesh_instance: MultiMeshInstance3D
@@ -46,15 +85,21 @@ var material: StandardMaterial3D
 ## CPU-side mirror, because headless MultiMesh reads back black.
 var building_levels: Dictionary = {}
 var building_kinds: Dictionary = {}
+var building_colors: Dictionary = {}
 var current_strength := 0.0
 var last_night_factor := 0.0
 var last_weather_dim := 1.0
 var enabled := true
+## Defaults are the exported caps; `set_caps()` lets the headless contract
+## exercise overflow deterministically without allocating thousands of rows.
+var max_buildings := MAX_BUILDINGS
+var max_windows := MAX_WINDOWS
 
 var _window_count := 0
 var _lit := false
 var _window_levels: PackedFloat32Array = PackedFloat32Array()
 var _window_building_ids: PackedInt64Array = PackedInt64Array()
+var _window_colors: Array[Color] = []
 var _transforms: Array[Transform3D] = []
 var _signature_parts: PackedStringArray = PackedStringArray()
 var _signature_digest := "0"
@@ -92,10 +137,78 @@ func bind(source) -> void:
 	core = source
 
 
-## True when `day_night` cycle is enabled and a building/kind qualifies.
+## Override the deterministic pool caps for tests. Normal gameplay keeps
+## `MAX_BUILDINGS` and `MAX_WINDOWS`.
+func set_caps(buildings: int, windows: int) -> void:
+	max_buildings = maxi(0, buildings)
+	max_windows = maxi(0, windows)
+
+
+## Stable kind colour before occupancy and clock/weather strength.
+static func kind_color(kind: String) -> Color:
+	match kind:
+		"civic":
+			return CIVIC_COLOR
+		"industrial":
+			return INDUSTRIAL_COLOR
+		_:
+			return WARM_COLOR
+
+
+static func _kind_priority(kind: String) -> int:
+	match kind:
+		"residential":
+			return 0
+		"commercial":
+			return 1
+		"civic":
+			return 2
+		"industrial":
+			return 3
+		_:
+			return 4
+
+
+static func _placement_tokens(placement: Dictionary) -> PackedStringArray:
+	var parts: PackedStringArray = PackedStringArray()
+	for key in ["blueprint_id", "name", "category", "kind", "service_kind", "type"]:
+		var value = placement.get(key, "")
+		if typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
+			var text := str(value).to_lower()
+			if text != "":
+				parts.append(text)
+	var tags = placement.get("tags", [])
+	if typeof(tags) == TYPE_ARRAY or typeof(tags) == TYPE_PACKED_STRING_ARRAY:
+		for tag in tags:
+			if typeof(tag) == TYPE_STRING or typeof(tag) == TYPE_STRING_NAME:
+				var text := str(tag).to_lower()
+				if text != "":
+					parts.append(text)
+	var normalized := " ".join(parts)
+	for separator in [":", "_", "-", "/", ".", ",", ";", "|", "(", ")", "[", "]", "{", "}"]:
+		normalized = normalized.replace(separator, " ")
+	return normalized.split(" ", false)
+
+
+static func _has_any_token(tokens: PackedStringArray, wanted: Array) -> bool:
+	for token in tokens:
+		if wanted.has(token):
+			return true
+	return false
+
+
+## Classify one placement payload into a stable kind (`residential`,
+## `commercial`, `civic`, `industrial`, or `other`).
 static func building_kind(placement: Dictionary) -> String:
 	if int(placement.get("resident_capacity", 0)) > 0:
 		return "residential"
+	var tokens := _placement_tokens(placement)
+	if _has_any_token(tokens, PARK_ROAD_TOKENS):
+		return "other"
+	if _has_any_token(tokens, CIVIC_TOKENS):
+		return "civic"
+	if _has_any_token(tokens, INDUSTRIAL_TOKENS):
+		return "industrial"
 	if int(placement.get("job_slots", 0)) > 0:
 		return "commercial"
 	return "other"
@@ -155,10 +268,8 @@ func refresh() -> Dictionary:
 			residents_by_id[int(household.get("placement_id", -1))] = \
 				int(household.get("residents", 0))
 
-	var building_total := 0
+	var candidates: Array[Dictionary] = []
 	for placement in placements:
-		if building_total >= MAX_BUILDINGS or _window_count >= MAX_WINDOWS:
-			break
 		if typeof(placement) != TYPE_DICTIONARY:
 			continue
 		var id := int(placement.get("id", -1))
@@ -175,20 +286,40 @@ func refresh() -> Dictionary:
 		var level := 1.0
 		if kind == "residential":
 			level = 1.0 if int(residents_by_id.get(id, 0)) > 0 else UNOCCUPIED_DIM
+		candidates.append({
+			"id": id,
+			"kind": kind,
+			"level": level,
+			"placement": placement,
+			"priority": _kind_priority(kind),
+		})
+	candidates.sort_custom(_candidate_before)
+
+	var building_total := 0
+	var building_limit := maxi(0, max_buildings)
+	var window_limit := maxi(0, max_windows)
+	for candidate in candidates:
+		if building_total >= building_limit or _window_count >= window_limit:
+			break
+		var id := int(candidate["id"])
+		var kind := str(candidate["kind"])
+		var level := float(candidate["level"])
+		var placement: Dictionary = candidate["placement"]
 		var transforms := _window_transforms(placement)
 		if transforms.is_empty():
 			continue
+		var color := kind_color(kind)
 		building_levels[id] = level
 		building_kinds[id] = kind
+		building_colors[id] = color
 		_signature_parts.append("%d:%s:%d" % [id, kind, roundi(level * 100.0)])
 		for index in transforms.size():
 			var transform: Transform3D = transforms[index]
 			_transforms.append(transform)
 			_window_levels.append(level)
+			_window_colors.append(color)
 			_window_building_ids.append(id)
 			_window_count += 1
-			if _window_count >= MAX_WINDOWS:
-				break
 			_signature_parts.append("%d:%d:%d:%d:%d:%d" % [
 				roundi(transform.origin.x * 100.0),
 				roundi(transform.origin.y * 100.0),
@@ -197,6 +328,8 @@ func refresh() -> Dictionary:
 				roundi(transform.basis.y.length() * 100.0),
 				roundi(atan2(transform.basis.z.x, transform.basis.z.z) * 1000.0),
 			])
+			if _window_count >= window_limit:
+				break
 		building_total += 1
 
 	if _signature_parts.is_empty():
@@ -213,7 +346,10 @@ func refresh() -> Dictionary:
 			var transform := _transforms[index]
 			multimesh.set_instance_transform(index, transform)
 			var level := _window_levels[index]
-			multimesh.set_instance_color(index, Color(level, level, level, 1.0))
+			var color := _window_colors[index]
+			multimesh.set_instance_color(index, Color(
+				color.r * level, color.g * level, color.b * level, 1.0
+			))
 			var origin := transform.origin
 			min_point = min_point.min(origin)
 			max_point = max_point.max(origin)
@@ -228,10 +364,20 @@ func refresh() -> Dictionary:
 	return snapshot()
 
 
+func _candidate_before(left: Dictionary, right: Dictionary) -> bool:
+	var left_priority := int(left["priority"])
+	var right_priority := int(right["priority"])
+	if left_priority != right_priority:
+		return left_priority < right_priority
+	return int(left["id"]) < int(right["id"])
+
+
 func _clear_windows() -> void:
 	building_levels.clear()
 	building_kinds.clear()
+	building_colors.clear()
 	_window_levels = PackedFloat32Array()
+	_window_colors.clear()
 	_window_building_ids = PackedInt64Array()
 	_transforms.clear()
 	_signature_parts = PackedStringArray()
@@ -243,6 +389,16 @@ func _clear_windows() -> void:
 		multimesh.custom_aabb = AABB()
 	if multimesh_instance != null:
 		multimesh_instance.visible = false
+
+
+## Drop every window and release the pooled MultiMesh buffer. Safe to call
+## with no core; a later `refresh()` rebuilds the overlay deterministically.
+func clear() -> Dictionary:
+	_clear_windows()
+	if multimesh != null:
+		multimesh.instance_count = 0
+	_apply_strength()
+	return snapshot()
 
 
 ## Apply the simulated clock and weather. Returns true when a value changed.
@@ -273,11 +429,10 @@ func update(
 func _apply_strength() -> void:
 	_lit = current_strength > MIN_LEVEL and _window_count > 0
 	if material != null:
+		# The shared material carries clock/weather strength as white; per-window
+		# kind colour and occupancy ride on the MultiMesh vertex colours.
 		material.albedo_color = Color(
-			WARM_COLOR.r * current_strength,
-			WARM_COLOR.g * current_strength,
-			WARM_COLOR.b * current_strength,
-			1.0
+			current_strength, current_strength, current_strength, 1.0
 		)
 	if multimesh != null:
 		multimesh.visible_instance_count = _window_count if _lit else 0
@@ -305,13 +460,20 @@ func building_strength(id: int) -> float:
 	return building_level(id) * current_strength
 
 
-## Warm colour of one pooled window after occupancy and current strength.
+func building_color(id: int) -> Color:
+	if not building_colors.has(id):
+		return Color(0.0, 0.0, 0.0, 1.0)
+	return building_colors[id]
+
+
+## Kind-tinted colour of one pooled window after occupancy and current strength.
 func window_color(index: int) -> Color:
 	if index < 0 or index >= _window_count:
 		return Color(0.0, 0.0, 0.0, 1.0)
+	var base := _window_colors[index]
 	var level := _window_levels[index] * current_strength
 	return Color(
-		WARM_COLOR.r * level, WARM_COLOR.g * level, WARM_COLOR.b * level, 1.0
+		base.r * level, base.g * level, base.b * level, 1.0
 	)
 
 
@@ -340,6 +502,7 @@ func snapshot() -> Dictionary:
 		"visible_windows": _window_count if _lit else 0,
 		"building_levels": building_levels.duplicate(true),
 		"building_kinds": building_kinds.duplicate(true),
+		"building_colors": building_colors.duplicate(true),
 		"signature": signature(),
 	}
 

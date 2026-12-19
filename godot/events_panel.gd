@@ -9,6 +9,19 @@ extends Control
 ## Presentation only: the panel owns focus, the gold focus ring, accessibility
 ## names, and a zero-alpha polite live region.
 ##
+## Kind filter:
+##   - a focusable All / Festival / Market / Fair chip bar shows deterministic
+##     counts derived from every modeled row (upcoming, active, and session
+##     completed rows), is session-only, and resets to All on open;
+##   - filtering preserves the explicit upcoming / active / completed status
+##     groups and the chronological start_day / end_day / id order within each
+##     group, keeps the existing status/kind text and Cancel actions, and
+##     distinguishes a true empty calendar from a filter no-match;
+##   - chips join the focus ring (Tab/arrows move, Left/Right cycle chips and
+##     mirror in RTL, Enter/Space/A activates), rows and actions stay
+##     focusable, and hiding the focused row moves focus to a valid ring
+##     control; refresh keeps the active filter and focused control.
+##
 ## Location picking:
 ##   - the target defaults to the city centre (X 0, Z 0) and stays there until
 ##     the player picks another cell; scheduling reads `target_cell()`;
@@ -41,8 +54,10 @@ const WorldI18n = preload("res://world_i18n.gd")
 
 const EVENT_KINDS: Array[String] = ["festival", "market", "fair"]
 const STATUS_ORDER: Array[String] = ["upcoming", "active", "completed"]
+const FILTER_ALL := "all"
+const FILTER_ORDER: Array[String] = [FILTER_ALL, "festival", "market", "fair"]
 const A11Y_LIVE_POLITE := 1
-const A11Y_DESC_MAX := 160
+const A11Y_DESC_MAX := 120
 ## Mirrors `core_city::placement::MAX_WORLD_COORD_M`; the bridge validates the
 ## same finite parser range in `event_schedule_at`.
 const EVENT_CELL_LIMIT_M := 1000000.0
@@ -74,6 +89,14 @@ var _action_ids: Array = []
 var _action_controls: Dictionary = {}
 var _schedule_buttons: Dictionary = {}
 var _cancel_buttons: Dictionary = {}
+var _row_buttons: Dictionary = {}
+var _filter_bar: HBoxContainer
+var _filter_group: ButtonGroup
+var _filter_buttons: Dictionary = {}
+var _filter_mode := FILTER_ALL
+var _filter_counts: Dictionary = {}
+var _all_row_count := 0
+var _no_match := false
 var _target_x := 0.0
 var _target_z := 0.0
 var _location_custom := false
@@ -183,6 +206,25 @@ func _build_ui() -> void:
 	_summary.add_theme_font_size_override("font_size", 13)
 	_summary.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
 	column.add_child(_summary)
+
+	_filter_bar = HBoxContainer.new()
+	_filter_bar.name = "KindFilter"
+	_filter_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_filter_bar.add_theme_constant_override("separation", 6)
+	_filter_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_filter_bar)
+	_filter_group = ButtonGroup.new()
+	for mode in FILTER_ORDER:
+		var chip := _make_button("Filter_%s" % mode)
+		chip.toggle_mode = true
+		chip.button_group = _filter_group
+		chip.custom_minimum_size = Vector2(88.0, 30.0)
+		chip.mouse_filter = Control.MOUSE_FILTER_STOP
+		chip.pressed.connect(_on_filter_pressed.bind(mode))
+		chip.focus_entered.connect(_on_filter_focus_entered.bind(mode))
+		_filter_bar.add_child(chip)
+		_filter_buttons[mode] = chip
+		_style_filter_chip(chip, false)
 
 	_location_box = HBoxContainer.new()
 	_location_box.name = "Location"
@@ -332,16 +374,24 @@ func _apply_labels() -> void:
 		"base.ui.events.close_desc", "Close the events calendar and return to the world."
 	))
 	_hint.text = _t(
-		"base.ui.events.hint", "Arrows/Tab move · Enter/A activates · Esc/B closes"
+		"base.ui.events.hint",
+		"Arrows/Tab move · Left/Right filter · Enter/A activates · Esc/B closes"
 	)
 	_hint.accessibility_name = _hint.text
 	_hint.accessibility_description = _bounded(_hint.text)
+	if _filter_bar != null:
+		var group_text := _bounded(_t(
+			"base.ui.events.filter.a11y_group", "Filter events by kind"
+		))
+		_filter_bar.accessibility_name = group_text
+		_filter_bar.accessibility_description = group_text
+	_apply_filter_controls()
 	accessibility_name = _t("base.ui.events.a11y.title", "Events calendar")
 	accessibility_description = description
 	_panel.accessibility_name = accessibility_name
 	_panel.accessibility_description = description
 	if _last_announcement.is_empty():
-		_a11y.accessibility_name = _t("base.ui.events.a11y.live", "Event announcements")
+		_a11y.accessibility_name = _bounded(_t("base.ui.events.a11y.live", "Event announcements"))
 	_a11y.accessibility_description = _bounded(
 		_t("base.ui.events.a11y.live", "Event announcements")
 	)
@@ -404,15 +454,15 @@ func open(state: Dictionary = {}) -> bool:
 	_picking_location = false
 	_status_text = ""
 	_status_is_error = false
+	_filter_mode = FILTER_ALL
+	_no_match = false
 	_modal.visible = true
 	_pick_banner.visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	_apply_labels()
 	_render(true)
-	var ring := _focusable_ids()
-	if not ring.is_empty():
-		focus_action(str(ring[0]))
+	focus_action("pick_location")
 	_announce(_t(
 		"base.ui.events.opened",
 		"Events calendar opened. {upcoming} upcoming, {active} active.",
@@ -445,17 +495,26 @@ func _render(force: bool) -> void:
 	var model := _build_model()
 	var signature := _build_signature(model)
 	var rebuild := force or signature != _signature
+	_all_row_count = int(model.get("total_rows", 0))
+	_no_match = bool(model.get("no_match", false))
+	_filter_counts = (model.get("counts", {}) as Dictionary).duplicate(true)
 	if rebuild:
 		var focused_id := focused_action_id() if _open and not _picking_location else ""
 		_signature = signature
+		_apply_filter_controls()
 		_rebuild_rows_and_actions(model)
 		if _open and not _picking_location:
-			if focused_id == "" or not focus_action(focused_id):
-				var ring := _focusable_ids()
-				if not ring.is_empty():
-					focus_action(str(ring[0]))
+			var restored := focused_id != "" and focus_action(focused_id)
+			if not restored:
+				if focused_id.begins_with("row:") or focused_id.begins_with("cancel:"):
+					_focus_filter_fallback()
+				else:
+					var ring_fallback := _focusable_ids()
+					if not ring_fallback.is_empty():
+						focus_action(str(ring_fallback[0]))
 	else:
 		_rows = model["rows"]
+		_apply_filter_controls()
 	_update_summary(model)
 	_update_status_label()
 	_update_empty_visibility()
@@ -514,7 +573,10 @@ func _build_model() -> Dictionary:
 			"desc": _bounded(desc),
 		}
 
-	var rows: Array = []
+	var all_rows: Array = []
+	var counts: Dictionary = {FILTER_ALL: 0}
+	for kind in EVENT_KINDS:
+		counts[kind] = 0
 	for status in STATUS_ORDER:
 		var source_key := "upcoming" if status == "upcoming" else status
 		if status == "completed":
@@ -522,9 +584,22 @@ func _build_model() -> Dictionary:
 		var list = _state.get(source_key, [])
 		if not (list is Array):
 			continue
+		var status_rows: Array = []
 		for row in list:
 			if row is Dictionary:
-				rows.append(_make_row(row, status, kinds_by))
+				status_rows.append(_make_row(row, status, kinds_by))
+		status_rows.sort_custom(_row_before)
+		for row in status_rows:
+			all_rows.append(row)
+			counts[FILTER_ALL] = int(counts[FILTER_ALL]) + 1
+			var row_kind := str((row as Dictionary).get("kind", ""))
+			if counts.has(row_kind):
+				counts[row_kind] = int(counts[row_kind]) + 1
+
+	var rows: Array = []
+	for row in all_rows:
+		if _row_matches_filter(row):
+			rows.append(row)
 
 	var completed_total := int(_state.get("completed_events", 0))
 	if completed_total < 0:
@@ -533,12 +608,36 @@ func _build_model() -> Dictionary:
 	var active_id := int(_state.get("active_event_id", 0))
 	return {
 		"rows": rows,
+		"all_rows": all_rows,
+		"total_rows": all_rows.size(),
+		"filtered_rows": rows.size(),
+		"counts": counts,
+		"filter_mode": _filter_mode,
+		"no_match": not all_rows.is_empty() and rows.is_empty(),
 		"kinds": kinds_model,
 		"active_event": active_event,
 		"active_event_id": active_id,
 		"completed_total": completed_total,
 		"day": int(_state.get("day", 0)),
 	}
+
+
+func _row_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_start := int(a.get("start_day", 0))
+	var b_start := int(b.get("start_day", 0))
+	if a_start != b_start:
+		return a_start < b_start
+	var a_end := int(a.get("end_day", 0))
+	var b_end := int(b.get("end_day", 0))
+	if a_end != b_end:
+		return a_end < b_end
+	return int(a.get("id", -1)) < int(b.get("id", -1))
+
+
+func _row_matches_filter(row: Dictionary) -> bool:
+	if _filter_mode == FILTER_ALL:
+		return true
+	return str(row.get("kind", "")) == _filter_mode
 
 
 func _kinds_by() -> Dictionary:
@@ -606,6 +705,10 @@ func _day_text(start_day: int, end_day: int) -> String:
 func _build_signature(model: Dictionary) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	parts.append(str(_locale()))
+	parts.append("filter|%s" % _filter_mode)
+	var counts: Dictionary = model.get("counts", {})
+	for mode in FILTER_ORDER:
+		parts.append("count|%s|%s" % [mode, str(counts.get(mode, 0))])
 	var kinds: Dictionary = model.get("kinds", {})
 	for kind in EVENT_KINDS:
 		var info: Dictionary = kinds.get(kind, {})
@@ -616,7 +719,7 @@ func _build_signature(model: Dictionary) -> String:
 			str(info.get("start_day", "")),
 			str(info.get("text", "")),
 		])
-	for row in model.get("rows", []):
+	for row in model.get("all_rows", []):
 		parts.append("%s|%s|%s|%s|%s|%s|%s" % [
 			str(row.get("id", "")),
 			str(row.get("kind", "")),
@@ -635,6 +738,7 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 		_rows_box.remove_child(child)
 		child.free()
 	_cancel_buttons.clear()
+	_row_buttons.clear()
 	_action_ids.clear()
 	_action_controls.clear()
 
@@ -655,26 +759,31 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 		_action_ids.append(id)
 		_action_controls[id] = button
 
+	for mode in FILTER_ORDER:
+		var chip := filter_button(mode)
+		if chip == null:
+			continue
+		var filter_id := "filter:%s" % mode
+		_action_ids.append(filter_id)
+		_action_controls[filter_id] = chip
+
 	_rows = model.get("rows", [])
 	for row in _rows:
+		var row_id_int := int(row.get("id", -1))
 		var line := HBoxContainer.new()
-		line.name = "Row_%s_%d" % [str(row.get("status", "")), int(row.get("id", -1))]
+		line.name = "Row_%s_%d" % [str(row.get("status", "")), row_id_int]
 		line.add_theme_constant_override("separation", 8)
 		line.accessibility_name = _bounded(str(row.get("text", "")))
 		line.accessibility_description = _bounded(str(row.get("text", "")))
-		var label := Label.new()
-		label.name = "Text"
-		label.text = str(row.get("text", ""))
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.add_theme_font_size_override("font_size", 13)
-		label.add_theme_color_override("font_color", Color(0.9, 0.93, 0.97))
-		label.accessibility_name = _bounded(label.text)
-		label.accessibility_description = _bounded(label.text)
-		line.add_child(label)
+		var row_button := _make_row_button(row, row_id_int)
+		row_button.pressed.connect(_on_row_pressed.bind(row_id_int))
+		line.add_child(row_button)
+		_row_buttons[row_id_int] = row_button
+		var row_action_id := "row:%d" % row_id_int
+		_action_controls[row_action_id] = row_button
+		_action_ids.append(row_action_id)
 		if str(row.get("status", "")) == "upcoming":
-			var id_int := int(row.get("id", -1))
-			var cancel := _make_button("Cancel_%d" % id_int)
+			var cancel := _make_button("Cancel_%d" % row_id_int)
 			cancel.text = _t("base.ui.events.cancel_button", "Cancel")
 			cancel.accessibility_name = _bounded(_t(
 				"base.ui.events.cancel_a11y",
@@ -688,10 +797,10 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 				"base.ui.events.cancel_desc",
 				"Cancels this upcoming event and refunds its cost."
 			))
-			cancel.pressed.connect(_on_cancel_pressed.bind(id_int))
+			cancel.pressed.connect(_on_cancel_pressed.bind(row_id_int))
 			line.add_child(cancel)
-			var action_id := "cancel:%d" % id_int
-			_cancel_buttons[id_int] = cancel
+			var action_id := "cancel:%d" % row_id_int
+			_cancel_buttons[row_id_int] = cancel
 			_action_controls[action_id] = cancel
 			_action_ids.append(action_id)
 		_rows_box.add_child(line)
@@ -699,6 +808,26 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 	var close_id := "close"
 	_action_ids.append(close_id)
 	_action_controls[close_id] = _close_button
+
+
+func _make_row_button(row: Dictionary, row_id: int) -> Button:
+	var button := _make_button("RowButton_%d" % row_id)
+	button.text = str(row.get("text", ""))
+	button.flat = true
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.clip_text = true
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	button.tooltip_text = button.text
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.custom_minimum_size = Vector2(0.0, 30.0)
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_color_override("font_color", Color(0.9, 0.93, 0.97))
+	button.add_theme_color_override("font_focus_color", Color(0.98, 0.86, 0.55))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.accessibility_name = _bounded(button.text)
+	button.accessibility_description = _bounded(button.text)
+	return button
 
 
 func _update_summary(model: Dictionary) -> void:
@@ -759,9 +888,16 @@ func _update_empty_visibility() -> void:
 		_scroll.visible = not empty
 	if _empty_label != null:
 		_empty_label.visible = empty
-		_empty_label.text = _t("base.ui.events.empty", "No events scheduled.")
-		_empty_label.accessibility_name = _empty_label.text
-		_empty_label.accessibility_description = _bounded(_empty_label.text)
+		var text := _empty_text()
+		_empty_label.text = text
+		_empty_label.accessibility_name = _bounded(text)
+		_empty_label.accessibility_description = _bounded(text)
+
+
+func _empty_text() -> String:
+	if _all_row_count == 0:
+		return _t("base.ui.events.empty", "No events scheduled.")
+	return _t("base.ui.events.no_match", "No events match this filter.")
 
 
 func _list_count(status: String) -> int:
@@ -771,7 +907,7 @@ func _list_count(status: String) -> int:
 
 # --- input and focus -------------------------------------------------------
 
-func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
 	if _picking_location:
@@ -794,18 +930,32 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				location_confirm_requested.emit()
 				return true
+			KEY_A:
+				if not ctrl:
+					location_confirm_requested.emit()
+					return true
 			KEY_TAB, KEY_HOME, KEY_END:
 				return true
 		return false
+	if code == KEY_A and not ctrl:
+		return _activate_focused()
 	match code:
 		KEY_ESCAPE, KEY_B:
 			close()
 			return true
 		KEY_TAB:
 			return _move_focus(-1 if shift else 1)
-		KEY_UP, KEY_LEFT:
+		KEY_UP:
 			return _move_focus(-1)
-		KEY_DOWN, KEY_RIGHT:
+		KEY_DOWN:
+			return _move_focus(1)
+		KEY_LEFT:
+			if _is_filter_focus():
+				return _cycle_filter_focus(-1)
+			return _move_focus(-1)
+		KEY_RIGHT:
+			if _is_filter_focus():
+				return _cycle_filter_focus(1)
 			return _move_focus(1)
 		KEY_HOME:
 			var ring_home := _focusable_ids()
@@ -851,9 +1001,17 @@ func handle_pad(action: String) -> bool:
 				return true
 		return false
 	match action:
-		"ui_up", "ui_left":
+		"ui_up":
 			return _move_focus(-1)
-		"ui_down", "ui_right":
+		"ui_down":
+			return _move_focus(1)
+		"ui_left":
+			if _is_filter_focus():
+				return _cycle_filter_focus(-1)
+			return _move_focus(-1)
+		"ui_right":
+			if _is_filter_focus():
+				return _cycle_filter_focus(1)
 			return _move_focus(1)
 		"ui_accept":
 			return _activate_focused()
@@ -910,12 +1068,21 @@ func _activate_action(id: String) -> bool:
 		return _begin_location_pick()
 	if id == "close":
 		return close()
+	if id.begins_with("filter:"):
+		return select_filter(id.substr("filter:".length()))
 	if id.begins_with("schedule:"):
 		schedule_requested.emit(id.substr("schedule:".length()))
 		return true
 	if id.begins_with("cancel:"):
 		cancel_requested.emit(int(id.substr("cancel:".length())))
 		return true
+	if id.begins_with("row:"):
+		var row_id := int(id.substr("row:".length()))
+		for row in _rows:
+			if int((row as Dictionary).get("id", -1)) == row_id:
+				announce(_bounded(str((row as Dictionary).get("text", ""))), "row")
+				return true
+		return false
 	return false
 
 
@@ -931,8 +1098,189 @@ func _on_cancel_pressed(id: int) -> void:
 	_activate_action("cancel:%d" % id)
 
 
+func _on_row_pressed(id: int) -> void:
+	_activate_action("row:%d" % id)
+
+
+func _on_filter_pressed(mode: String) -> void:
+	if not _open:
+		return
+	if select_filter(mode) and filter_button(_filter_mode) != null:
+		focus_action("filter:%s" % _filter_mode)
+
+
+func _on_filter_focus_entered(mode: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	var chip := filter_button(mode)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
 func _on_close_pressed() -> void:
 	close()
+
+
+func _cycle_filter_focus(step: int) -> bool:
+	if not _is_filter_focus():
+		return false
+	var direction := -step if is_layout_rtl() else step
+	var focused_mode := focused_filter_mode()
+	var current := maxi(0, FILTER_ORDER.find(focused_mode))
+	var next := str(FILTER_ORDER[posmod(current + direction, FILTER_ORDER.size())])
+	return select_filter(next)
+
+
+func _is_filter_focus() -> bool:
+	return _open and focused_action_id().begins_with("filter:")
+
+
+func focused_filter_mode() -> String:
+	var id := focused_action_id()
+	if id.begins_with("filter:"):
+		return id.substr("filter:".length())
+	return _filter_mode
+
+
+func _announce_filter_result() -> void:
+	var label := _filter_label(_filter_mode)
+	if _all_row_count == 0:
+		_announce(_empty_text(), "filter")
+		return
+	if _rows.is_empty():
+		_announce(_t(
+			"base.ui.events.filtered_none",
+			"Filter {label}: no matching events.",
+			{"label": label}
+		), "filter")
+		return
+	_announce(_t(
+		"base.ui.events.filtered",
+		"Filter {label}: {count} events.",
+		{"label": label, "count": _int(_rows.size())}
+	), "filter")
+
+
+## Select a kind filter chip (All / Festival / Market / Fair). The choice is
+## session-only, stays on the selected chip when a chip was focused, and
+## announces the filtered result politely. Returns false when closed or the
+## mode is unknown.
+func select_filter(mode: String) -> bool:
+	if not _open or not FILTER_ORDER.has(mode):
+		return false
+	var previous_id := focused_action_id()
+	var keep_filter_focus := previous_id.begins_with("filter:")
+	_filter_mode = mode
+	_render(true)
+	var still_valid := previous_id != "" and _action_ids.has(previous_id)
+	if keep_filter_focus or (previous_id != "" and not still_valid):
+		if filter_button(_filter_mode) != null:
+			focus_action("filter:%s" % _filter_mode)
+	_announce_filter_result()
+	return true
+
+
+func _focus_filter_fallback() -> void:
+	if _filter_mode != FILTER_ALL and filter_button(_filter_mode) != null:
+		focus_action("filter:%s" % _filter_mode)
+		return
+	var ring := _focusable_ids()
+	if not ring.is_empty():
+		focus_action(str(ring[0]))
+
+
+func _filter_label(mode: String) -> String:
+	if mode == FILTER_ALL:
+		return _t("base.ui.events.filter.label.all", "All")
+	return _kind_text(mode)
+
+
+func _filter_chip_text(mode: String) -> String:
+	var label := _filter_label(mode)
+	var count := _int(int(_filter_counts.get(mode, 0)))
+	return _t(
+		"base.ui.events.filter_chip",
+		"{label} ({count})",
+		{"label": label, "count": count}
+	)
+
+
+func _filter_a11y_name(mode: String) -> String:
+	var label := _filter_label(mode)
+	var count := _int(int(_filter_counts.get(mode, 0)))
+	return _bounded(_t(
+		"base.ui.events.filter_a11y",
+		"{label}: {count} events",
+		{"label": label, "count": count}
+	))
+
+
+func _filter_a11y_description(mode: String) -> String:
+	match mode:
+		"festival":
+			return _bounded(_t(
+				"base.ui.events.filter_desc.festival", "Show festival events."
+			))
+		"market":
+			return _bounded(_t(
+				"base.ui.events.filter_desc.market", "Show market events."
+			))
+		"fair":
+			return _bounded(_t(
+				"base.ui.events.filter_desc.fair", "Show fair events."
+			))
+	return _bounded(_t(
+		"base.ui.events.filter_desc.all", "Show all events."
+	))
+
+
+func _apply_filter_controls() -> void:
+	for mode in FILTER_ORDER:
+		var chip := filter_button(mode)
+		if chip == null:
+			continue
+		chip.text = _filter_chip_text(mode)
+		chip.accessibility_name = _filter_a11y_name(mode)
+		chip.accessibility_description = _filter_a11y_description(mode)
+		chip.tooltip_text = chip.text
+	_sync_filter_buttons()
+
+
+func _sync_filter_buttons() -> void:
+	for mode in FILTER_ORDER:
+		var chip := filter_button(mode)
+		if chip == null:
+			continue
+		chip.set_pressed_no_signal(mode == _filter_mode)
+		_style_filter_chip(chip, mode == _filter_mode)
+
+
+func _style_filter_chip(chip: Button, selected: bool) -> void:
+	chip.add_theme_font_size_override("font_size", 12)
+	chip.add_theme_color_override(
+		"font_color",
+		Color(0.98, 0.86, 0.50) if selected else Color(0.90, 0.93, 0.97)
+	)
+	chip.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	chip.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	chip.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.18, 0.16, 0.11, 0.96) if selected \
+		else Color(0.09, 0.12, 0.16, 0.92)
+	normal.border_color = Color(0.98, 0.78, 0.25, 0.85) if selected \
+		else Color(0.30, 0.36, 0.44, 0.7)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(5)
+	normal.set_content_margin_all(5)
+	chip.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.15, 0.18, 0.22, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	chip.add_theme_stylebox_override("hover", hover)
+	var pressed := normal.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color(0.18, 0.16, 0.11, 0.96)
+	pressed.border_color = Color(0.98, 0.78, 0.25, 0.9)
+	chip.add_theme_stylebox_override("pressed", pressed)
 
 
 # --- location picking ------------------------------------------------------
@@ -1181,12 +1529,87 @@ func empty_visible() -> bool:
 	return _empty_label != null and _empty_label.visible
 
 
+func rows_visible() -> bool:
+	return _scroll != null and _scroll.visible
+
+
+func is_no_match() -> bool:
+	return _no_match
+
+
+func overflow_count() -> int:
+	return 0
+
+
+func overflow_text() -> String:
+	return ""
+
+
+func filter_mode() -> String:
+	return _filter_mode
+
+
+func kind_filter() -> String:
+	return _filter_mode
+
+
+func filter_button(mode: String) -> Button:
+	if not _filter_buttons.has(mode):
+		return null
+	var button = _filter_buttons[mode]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func filter_text(mode: String) -> String:
+	var button := filter_button(mode)
+	return button.text if button != null else ""
+
+
+func filter_count(mode: String) -> int:
+	return int(_filter_counts.get(mode, 0))
+
+
+func filter_counts() -> Dictionary:
+	return _filter_counts.duplicate(true)
+
+
+func filter_description_text(mode: String) -> String:
+	var button := filter_button(mode)
+	return button.accessibility_description if button != null else ""
+
+
+func has_filter_focus() -> bool:
+	return _open and focused_action_id().begins_with("filter:")
+
+
+func all_row_count() -> int:
+	return _all_row_count
+
+
 func status_text() -> String:
 	return _status_text
 
 
 func row_count() -> int:
 	return _rows.size()
+
+
+func row_button(id: int) -> Button:
+	if not _row_buttons.has(id):
+		return null
+	var button = _row_buttons[id]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func row_ids() -> Array:
+	var result: Array = []
+	for row in _rows:
+		result.append(int((row as Dictionary).get("id", -1)))
+	return result
 
 
 func row_info(index: int) -> Dictionary:
@@ -1253,6 +1676,20 @@ func announce_count() -> int:
 	return _announce_count
 
 
+func focus_ring_style_ok() -> bool:
+	for mode in FILTER_ORDER:
+		var chip := filter_button(mode)
+		if chip == null or not chip.has_theme_stylebox_override("focus"):
+			return false
+	for id in _action_ids:
+		var control = _action_controls.get(id, null)
+		if control == null or not is_instance_valid(control):
+			continue
+		if not (control as Button).has_theme_stylebox_override("focus"):
+			return false
+	return true
+
+
 func accessibility_snapshot() -> Dictionary:
 	var actions: Array = []
 	for id in _action_ids:
@@ -1262,8 +1699,8 @@ func accessibility_snapshot() -> Dictionary:
 		var button := control as Button
 		actions.append({
 			"id": str(id),
-			"name": str(button.accessibility_name),
-			"description": str(button.accessibility_description),
+			"name": _bounded(str(button.accessibility_name)),
+			"description": _bounded(str(button.accessibility_description)),
 			"disabled": button.disabled,
 			"focus_mode": button.focus_mode,
 		})
@@ -1271,20 +1708,37 @@ func accessibility_snapshot() -> Dictionary:
 	for row in _rows:
 		rows.append({
 			"id": int((row as Dictionary).get("id", -1)),
+			"kind": str((row as Dictionary).get("kind", "")),
 			"status": str((row as Dictionary).get("status", "")),
 			"name": _bounded(str((row as Dictionary).get("text", ""))),
 			"description": _bounded(str((row as Dictionary).get("text", ""))),
 		})
+	var filters: Array = []
+	for mode in FILTER_ORDER:
+		var chip := filter_button(mode)
+		filters.append({
+			"mode": mode,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
+			"count": filter_count(mode),
+			"selected": chip != null and chip.button_pressed,
+		})
 	return {
-		"title": accessibility_name,
-		"description": accessibility_description,
-		"summary": str(_summary.accessibility_name) if _summary != null else "",
-		"summary_description": str(_summary.accessibility_description) if _summary != null else "",
-		"hint": str(_hint.accessibility_name) if _hint != null else "",
+		"title": _bounded(accessibility_name),
+		"description": _bounded(accessibility_description),
+		"summary": _bounded(str(_summary.accessibility_name)) if _summary != null else "",
+		"summary_description": _bounded(str(_summary.accessibility_description)) \
+			if _summary != null else "",
+		"hint": _bounded(str(_hint.accessibility_name)) if _hint != null else "",
 		"close": action_accessibility("close"),
 		"actions": actions,
 		"rows": rows,
-		"live": str(_a11y.accessibility_name) if _a11y != null else "",
+		"filters": filters,
+		"filter_mode": _filter_mode,
+		"no_match": _no_match,
+		"overflow": overflow_count(),
+		"live": _bounded(str(_a11y.accessibility_name)) if _a11y != null else "",
 		"live_level": int(_a11y.accessibility_live) if _a11y != null else 0,
 	}
 

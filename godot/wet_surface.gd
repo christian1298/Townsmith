@@ -143,6 +143,20 @@ func add_target(material: StandardMaterial3D) -> bool:
 	return true
 
 
+## Rebase one registered material onto a new unshaded palette color without
+## changing wetness or any simulation state. Used when the accessibility
+## colour mode remaps road materials live.
+func rebase_color(material: StandardMaterial3D, color: Color) -> bool:
+	if material == null or not is_instance_valid(material):
+		return false
+	for entry in _targets:
+		if entry.get("material") == material:
+			entry["albedo"] = color
+			_applied = -1.0
+			return true
+	return false
+
+
 ## Restore every target to its captured baseline and drop the target list.
 func clear_targets() -> void:
 	restore_baseline()

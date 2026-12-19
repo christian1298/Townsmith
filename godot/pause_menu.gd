@@ -47,11 +47,19 @@ extends CanvasLayer
 ## (docs/102, docs/100 B-126). It lists the bounded in-memory toast history the
 ## world records, newest first, with severity, message, and age. Two focusable
 ## filter controls cycle the category (All + the five authoritative categories)
-## and severity (All + info/warning/error); filtering is read-only and
+## and severity (All + info/warning/error); a focusable search field filters
+## live over localized message/category/severity/anchor copy plus the raw
+## canonical row fields, trimming and matching case-insensitively. Search,
+## category, and severity combine with AND, filtering is read-only and
 ## deterministic, preserves chronological order, and shows a distinct localized
-## empty-filter state from the no-history empty state. The list is a
-## `ScrollContainer` with a closed focus ring over the entry rows, the filter
-## controls, Clear all, and Close; Esc/B returns focus to the Notifications row.
+## empty-filter state from the no-history empty state (and a search-specific
+## no-match copy when a query is active). The search query is session-only like
+## the filters: it survives closing and reopening the panel, never touches the
+## save/profile, and is cleared only by its Clear search action. Esc/B always
+## closes the panel (the existing convention) rather than clearing the query.
+## The list is a `ScrollContainer` with a closed focus ring over the entry rows,
+## the filter controls, search, Clear search when enabled, Clear all, and
+## Close; Esc/B returns focus to the Notifications row.
 ## Rows that carry a validated world anchor are actions: Enter/Space/A or a click closes the
 ## panel and overlay through the normal resume flow, restores gameplay focus,
 ## and flies the camera to the recorded anchor. Rows without an anchor stay
@@ -105,6 +113,8 @@ const A11Y_DESCRIPTION_MAX := 160
 const NOTIFICATION_A11Y_MAX := 120
 ## "All" choice shared by the notification-history filters.
 const NOTIFICATION_FILTER_ALL := "all"
+## Bounded live search query length in the notification history.
+const NOTIFICATION_SEARCH_MAX_LENGTH := 64
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants).
 const A11Y_LIVE_OFF := 0
@@ -190,6 +200,10 @@ var _notifications_clears := 0
 ## never mutates, clears, or reorders stored entries.
 var _notification_category_filter := NOTIFICATION_FILTER_ALL
 var _notification_severity_filter := NOTIFICATION_FILTER_ALL
+## Live search query (raw field text; trimmed/case-folded only for matching).
+## Session-only like the filters: never written to saves or profile files.
+var _notification_search := ""
+var _notification_search_updating := false
 var _notifications_filter_empty := false
 var _notifications_root: Control
 var _notifications_panel: PanelContainer
@@ -201,6 +215,8 @@ var _notifications_list: VBoxContainer
 var _notifications_empty: Label
 var _notifications_category_filter_button: Button
 var _notifications_severity_filter_button: Button
+var _notifications_search_edit: LineEdit
+var _notifications_search_clear: Button
 var _notifications_rows: Array[Button] = []
 ## What each rendered row was built from: text, stamp, and normalized anchor.
 ## Activation rechecks this snapshot before acting, so a replaced or cleared
@@ -1375,6 +1391,59 @@ func _build_notifications_overlay() -> void:
 	)
 	filter_column.add_child(_notifications_severity_filter_button)
 
+	var search_row := HBoxContainer.new()
+	search_row.name = "SearchRow"
+	search_row.add_theme_constant_override("separation", 8)
+	filter_column.add_child(search_row)
+
+	_notifications_search_edit = LineEdit.new()
+	_notifications_search_edit.name = "Search"
+	_notifications_search_edit.custom_minimum_size = Vector2(0.0, 34.0)
+	_notifications_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_notifications_search_edit.max_length = NOTIFICATION_SEARCH_MAX_LENGTH
+	_notifications_search_edit.focus_mode = Control.FOCUS_ALL
+	_notifications_search_edit.add_theme_font_size_override("font_size", 15)
+	_notifications_search_edit.add_theme_color_override(
+		"font_color", ContrastAudit.CONTROL_TEXT_COLOR
+	)
+	_notifications_search_edit.add_theme_color_override(
+		"font_placeholder_color", ContrastAudit.MUTED_COLOR
+	)
+	var search_normal := StyleBoxFlat.new()
+	search_normal.bg_color = ContrastAudit.PANEL_BG
+	search_normal.border_color = ContrastAudit.PANEL_BORDER
+	search_normal.set_border_width_all(1)
+	search_normal.set_corner_radius_all(4)
+	search_normal.set_content_margin_all(5)
+	_notifications_search_edit.add_theme_stylebox_override("normal", search_normal)
+	var search_focus := StyleBoxFlat.new()
+	search_focus.bg_color = ContrastAudit.BUTTON_HOVER_BG
+	search_focus.border_color = ContrastAudit.ACCENT_COLOR
+	search_focus.set_border_width_all(2)
+	search_focus.set_corner_radius_all(4)
+	search_focus.set_content_margin_all(4)
+	_notifications_search_edit.add_theme_stylebox_override("focus", search_focus)
+	_notifications_search_edit.text_changed.connect(_on_notification_search_changed)
+	_notifications_search_edit.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_search_edit)
+	)
+	search_row.add_child(_notifications_search_edit)
+
+	_notifications_search_clear = Button.new()
+	_notifications_search_clear.name = "ClearSearch"
+	_notifications_search_clear.custom_minimum_size = Vector2(120.0, 34.0)
+	_notifications_search_clear.focus_mode = Control.FOCUS_ALL
+	_notifications_search_clear.add_theme_font_size_override("font_size", 13)
+	_notifications_search_clear.add_theme_color_override(
+		"font_color", ContrastAudit.CONTROL_TEXT_COLOR
+	)
+	_notifications_search_clear.disabled = true
+	_notifications_search_clear.pressed.connect(_clear_notification_search)
+	_notifications_search_clear.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_search_clear)
+	)
+	search_row.add_child(_notifications_search_clear)
+
 	_notifications_status = Label.new()
 	_notifications_status.name = "NotificationsStatus"
 	_notifications_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1572,6 +1641,7 @@ func _refresh_notifications() -> void:
 	if _toast_center != null:
 		history = _toast_center.entries()
 	var now := _notification_now()
+	var search_query := _notification_search_normalized()
 	var display_index := 0
 	for history_index in history.size():
 		var entry: Dictionary = history[history_index]
@@ -1579,6 +1649,11 @@ func _refresh_notifications() -> void:
 			continue
 		var formatted: Dictionary = _toast_center.format_entry(entry, now)
 		var focus: Dictionary = _toast_center.focus_target(entry)
+		if not search_query.is_empty() \
+				and not _notification_entry_matches_search(
+					entry, formatted, focus, search_query
+				):
+			continue
 		var actionable := not focus.is_empty()
 		var row := Button.new()
 		row.name = "Notification%d" % display_index
@@ -1632,14 +1707,7 @@ func _refresh_notifications() -> void:
 	if history.is_empty() or _notifications_filter_empty:
 		_notifications_empty = Label.new()
 		_notifications_empty.name = "Empty"
-		_notifications_empty.text = (
-			_t(
-				"base.ui.notifications.empty_filter",
-				"No notifications match these filters."
-			)
-			if _notifications_filter_empty
-			else _t("base.ui.notifications.empty", "No notifications yet.")
-		)
+		_notifications_empty.text = _notification_empty_copy(history.is_empty())
 		_notifications_empty.accessibility_name = _notification_bounded(
 			_notifications_empty.text
 		)
@@ -1649,12 +1717,18 @@ func _refresh_notifications() -> void:
 		_notifications_empty.add_theme_font_size_override("font_size", 15)
 		_notifications_empty.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
 		_notifications_list.add_child(_notifications_empty)
+	if _notifications_search_clear != null:
+		_notifications_search_clear.disabled = _notification_search.is_empty()
 	_notifications_clear.disabled = history.is_empty()
 	_notifications_focusables.clear()
 	for row in _notifications_rows:
 		_notifications_focusables.append(row)
 	_notifications_focusables.append(_notifications_category_filter_button)
 	_notifications_focusables.append(_notifications_severity_filter_button)
+	if _notifications_search_edit != null:
+		_notifications_focusables.append(_notifications_search_edit)
+	if _notifications_search_clear != null and not _notifications_search_clear.disabled:
+		_notifications_focusables.append(_notifications_search_clear)
 	if not _notifications_clear.disabled:
 		_notifications_focusables.append(_notifications_clear)
 	_notifications_focusables.append(_notifications_close)
@@ -1675,6 +1749,91 @@ func _notification_entry_matches_filters(entry: Dictionary) -> bool:
 			and severity != _notification_severity_filter:
 		return false
 	return true
+
+
+func _notification_search_normalized() -> String:
+	return _notification_search.strip_edges().to_lower()
+
+
+func _notification_search_active() -> bool:
+	return not _notification_search_normalized().is_empty()
+
+
+## True no-history vs filtered/search no-match copy. Empty/whitespace query
+## keeps the existing filter-only copy verbatim.
+func _notification_empty_copy(history_is_empty: bool) -> String:
+	if history_is_empty:
+		return _t("base.ui.notifications.empty", "No notifications yet.")
+	if _notification_search_active():
+		return _t(
+			"base.ui.notifications.empty_search",
+			"No notifications match this search."
+		)
+	return _t(
+		"base.ui.notifications.empty_filter",
+		"No notifications match these filters."
+	)
+
+
+## Search combines with category/severity with AND over the same stored rows;
+## callers keep chronological order. Matching is a trimmed, case-folded
+## substring check over localized copy plus raw canonical known fields.
+func _notification_entry_matches_search(
+	entry: Dictionary,
+	formatted: Dictionary,
+	focus: Dictionary,
+	query: String
+) -> bool:
+	if query.is_empty():
+		return true
+	return _notification_search_haystack(entry, formatted, focus).contains(query)
+
+
+func _notification_search_haystack(
+	entry: Dictionary,
+	formatted: Dictionary,
+	focus: Dictionary
+) -> String:
+	var parts: PackedStringArray = []
+	for key in ["text", "a11y", "severity", "age"]:
+		parts.append(str(formatted.get(key, "")))
+	# Raw/canonical known fields already on the row (message, severity,
+	# category, day, time, count, seq, ack_key, at_seconds, ...).
+	for key in entry.keys():
+		var value = entry.get(key)
+		if value is String:
+			parts.append(value)
+		elif value is int or value is float or value is bool:
+			parts.append(str(value))
+	var category := str(entry.get("category", ToastCenter.DEFAULT_CATEGORY))
+	var severity := str(entry.get("severity", "info"))
+	parts.append(category)
+	parts.append(_notification_filter_value_text("category", category))
+	parts.append(severity)
+	if _toast_center != null:
+		parts.append(_toast_center.severity_text(severity))
+	else:
+		parts.append(_severity_fallback(severity))
+	if focus.is_empty():
+		parts.append(_t("base.ui.notifications.search.anchor_absent", "no anchor"))
+		parts.append(_t(
+			"base.ui.notifications.no_location",
+			"No camera location is recorded for this notification."
+		))
+	else:
+		parts.append(_t("base.ui.notifications.search.anchor_present", "anchored"))
+		parts.append("focus")
+		parts.append(_t(
+			"base.ui.notifications.row_action", "{row} · Look", {"row": ""}
+		))
+		parts.append(_t(
+			"base.ui.notifications.a11y.row_action",
+			"Activate to look at this notification's location"
+		))
+		for key in focus.keys():
+			parts.append(str(key))
+			parts.append(str(focus.get(key)))
+	return "\n".join(parts).to_lower()
 
 
 func _notification_category_choices() -> Array:
@@ -2355,7 +2514,42 @@ func _apply_notifications_labels() -> void:
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
 	_apply_notification_filter_labels()
+	_apply_notification_search_labels()
 	_apply_notifications_button_labels()
+
+
+## Search field chrome, placeholder, and bounded a11y copy. The query text is
+## owned by the LineEdit and mirrored in `_notification_search`; this never
+## overwrites what the player typed.
+func _apply_notification_search_labels() -> void:
+	if _notifications_search_edit == null:
+		return
+	var placeholder := _t(
+		"base.ui.notifications.search.placeholder", "Search notifications"
+	)
+	_notifications_search_edit.placeholder_text = placeholder
+	_notifications_search_edit.accessibility_name = _notification_bounded(_t(
+		"base.ui.notifications.search.a11y_name", "Search notifications"
+	))
+	_notifications_search_edit.accessibility_description = _notification_bounded(
+		_t(
+			"base.ui.notifications.search.a11y",
+			"Type to filter notifications by message, category, severity, or anchor."
+		)
+	)
+	if _notifications_search_clear != null:
+		_notifications_search_clear.text = _t(
+			"base.ui.notifications.search.clear", "Clear search"
+		)
+		_notifications_search_clear.accessibility_name = _notification_bounded(
+			_notifications_search_clear.text
+		)
+		_notifications_search_clear.accessibility_description = _notification_bounded(
+			_t(
+				"base.ui.notifications.search.clear_a11y",
+				"Clear the notification search query."
+			)
+		)
 
 
 ## Report-dialog chrome and the live inclusion preview. Privacy copy depends on
@@ -4047,6 +4241,12 @@ func _activate_notifications() -> void:
 		_cycle_notification_category(1)
 	elif control == _notifications_severity_filter_button:
 		_cycle_notification_severity(1)
+	elif control == _notifications_search_edit:
+		# Live search already applied; Enter/A in the field does not fly to a
+		# row or toggle anything.
+		pass
+	elif control == _notifications_search_clear:
+		_clear_notification_search()
 	elif control == _notifications_clear:
 		_clear_notifications()
 	elif control == _notifications_close:
@@ -4207,6 +4407,75 @@ func _notification_severity_pressed() -> void:
 	_cycle_notification_severity(1)
 
 
+## Live search input. The LineEdit stays the source of the visible text while
+## `_notification_search` mirrors it; whitespace-only queries are inactive.
+func _on_notification_search_changed(text: String) -> void:
+	if _notification_search_updating or not _notifications_open:
+		return
+	_notification_search = text
+	_after_notification_search_change(true)
+
+
+func _sync_notification_search_field() -> void:
+	if _notifications_search_edit == null:
+		return
+	if _notifications_search_edit.text == _notification_search:
+		return
+	_notification_search_updating = true
+	_notifications_search_edit.text = _notification_search
+	_notification_search_updating = false
+
+
+## Programmatic search setter (same refresh/announce path as typing). Bounded
+## to the field's max length; an empty or whitespace-only query restores the
+## existing filter-only behavior.
+func set_notification_search_text(text: String, announce: bool = true) -> void:
+	var bounded := str(text)
+	if bounded.length() > NOTIFICATION_SEARCH_MAX_LENGTH:
+		bounded = bounded.substr(0, NOTIFICATION_SEARCH_MAX_LENGTH)
+	_notification_search = bounded
+	_sync_notification_search_field()
+	if _notifications_open:
+		_after_notification_search_change(announce)
+	elif _notifications_search_clear != null:
+		_notifications_search_clear.disabled = _notification_search.is_empty()
+
+
+func clear_notification_search(announce: bool = true) -> void:
+	set_notification_search_text("", announce)
+
+
+func _clear_notification_search() -> void:
+	if not _notifications_open:
+		return
+	clear_notification_search(true)
+
+
+func _after_notification_search_change(announce: bool = true) -> void:
+	var previous: Control = null
+	if not _notifications_focusables.is_empty():
+		previous = _notifications_focusables[
+			clampi(_notifications_focus, 0, _notifications_focusables.size() - 1)
+		]
+	_refresh_notifications()
+	if announce:
+		_announce_notification_filter_result()
+	if not _notifications_open:
+		return
+	var target: Control = null
+	if previous != null and _notifications_focusables.has(previous):
+		target = previous
+	elif _notifications_search_edit != null \
+			and _notifications_focusables.has(_notifications_search_edit):
+		target = _notifications_search_edit
+	elif not _notifications_focusables.is_empty():
+		target = _notifications_focusables[0]
+	if target != null:
+		var index := _notifications_focusables.find(target)
+		if index >= 0:
+			_set_notifications_focus(index)
+
+
 ## Cycle the category filter through All plus the five authoritative category
 ## tokens and refresh only the displayed rows. Focus stays on the filter.
 func _cycle_notification_category(step: int) -> void:
@@ -4242,9 +4511,21 @@ func _announce_notification_filter_result() -> void:
 	if _notifications_status == null:
 		return
 	if _notifications_filter_empty:
+		_notifications_status.text = _notification_empty_copy(false)
+	elif _notification_search_active():
 		_notifications_status.text = _t(
-			"base.ui.notifications.empty_filter",
-			"No notifications match these filters."
+			"base.ui.notifications.filter.result_search",
+			"Search: {query} · Category: {category} · Severity: {severity} · {count} shown",
+			{
+				"query": _notification_search.strip_edges(),
+				"category": _notification_filter_value_text(
+					"category", _notification_category_filter
+				),
+				"severity": _notification_filter_value_text(
+					"severity", _notification_severity_filter
+				),
+				"count": str(_notifications_rows.size()),
+			}
 		)
 	else:
 		_notifications_status.text = _t(
@@ -4275,6 +4556,10 @@ func _notification_focus_id() -> String:
 		return "notifications_category"
 	if control == _notifications_severity_filter_button:
 		return "notifications_severity"
+	if control == _notifications_search_edit:
+		return "notifications_search"
+	if control == _notifications_search_clear:
+		return "notifications_search_clear"
 	if control == _notifications_clear:
 		return "notifications_clear"
 	if control == _notifications_close:
@@ -4441,6 +4726,28 @@ func handle_key(code: int, shift: bool = false) -> bool:
 	if _controls != null and _controls.is_open():
 		return _controls.handle_key(code, shift)
 	if _notifications_open:
+		# While the search field owns focus, typed characters, Space, Backspace,
+		# Left/Right cursor keys, and Home/End stay with the LineEdit (return
+		# false so the GUI receives them and they never leak to world hotkeys).
+		# Esc/B still closes the panel per the existing convention; Tab and
+		# Up/Down move the panel focus ring.
+		if _notification_focus_id() == "notifications_search":
+			match code:
+				KEY_ESCAPE:
+					close_notifications()
+					return true
+				KEY_TAB:
+					_move_notifications_focus(-1 if shift else 1)
+					return true
+				KEY_UP:
+					_move_notifications_focus(-1)
+					return true
+				KEY_DOWN:
+					_move_notifications_focus(1)
+					return true
+				KEY_ENTER, KEY_KP_ENTER:
+					return true
+			return false
 		match code:
 			KEY_UP:
 				_move_notifications_focus(-1)
@@ -5269,6 +5576,23 @@ func notification_severity_filter() -> String:
 	return _notification_severity_filter
 
 
+func notification_search_text() -> String:
+	return _notification_search
+
+
+func notification_search_active() -> bool:
+	return _notification_search_active()
+
+
+func notification_search_clear_enabled() -> bool:
+	return _notifications_search_clear != null \
+		and not _notifications_search_clear.disabled
+
+
+func notification_search_node() -> LineEdit:
+	return _notifications_search_edit
+
+
 func notification_history_count() -> int:
 	if _toast_center == null:
 		return 0
@@ -5358,8 +5682,13 @@ func notifications_snapshot() -> Dictionary:
 		"filters": {
 			"category": _a11y_entry(_notifications_category_filter_button),
 			"severity": _a11y_entry(_notifications_severity_filter_button),
+			"search": _a11y_entry(_notifications_search_edit),
+			"search_clear": _a11y_entry(_notifications_search_clear),
 			"category_value": notification_category_filter(),
 			"severity_value": notification_severity_filter(),
+			"search_value": notification_search_text(),
+			"search_active": notification_search_active(),
+			"search_clear_enabled": notification_search_clear_enabled(),
 			"shown": notification_shown_count(),
 			"history": notification_history_count(),
 			"empty_filter": notification_filter_empty(),

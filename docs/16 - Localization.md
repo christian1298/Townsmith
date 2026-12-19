@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 tags:
   - townsmith
   - localization
@@ -408,19 +408,42 @@ pack over `ar`), pseudo-RTL mirroring and bidi-isolated labels, LTR
 input/badges/transcript, focus/pad/focus-ring, a11y names/roles, draft
 validation/send, and local ignore/error/unread behavior.
 
-**Still LTR-only.** Benchmark and report screens, in-game chat wiring, and every
-3D label keep `layout_direction = ltr` in this slice. They still need RTL
-translation review, reviewed Arabic/Hebrew glyph coverage (the pack-font
-application path exists, §11d), and a recorded RTL visual pass before any of
-them can be called mirrored. The blueprint editor shell, connected settlement
-screen, and standalone chat panel are mirrored as pseudo-RTL proxies; their
-RTL translation/glyph/visual pass remains open.
+**Benchmark and report screen mirroring (2026-12-31).** `bench_screen.gd` and
+`playtest_capture.gd` apply `UiDirection.apply_root()` on startup and on
+`WorldI18n.locale_changed`, mirroring report/playback/gate cards, toolbars,
+columns, stage/help/issue rows, dialogs and dropdowns while graphs, numeric
+data, file paths, route ids, timers, notes, inputs and status values stay
+explicitly LTR. Locale changes refresh translations in place without resetting
+report/form/export state; EN geometry restores exactly.
+`RTL_BENCHMARK_SCREENS status=ok checks=2218 rtl=1 en=1 pad=1 layout=1 data=1
+i18n=1` + `RTL_BENCHMARK_SCREENS_SMOKE OK`
+(`scripts/smoke_rtl_benchmark_screens.sh`) covers EN/DE, RTL pack, pseudo-RTL,
+explicit LTR pack override, keyboard/pad/action paths and exports.
+
+**Standalone mod manager mirroring (2026-12-31).** `mod_manager.gd` mirrors its
+root, columns, rows, toolbar/footer, status/detail/error areas and the child
+content-mismatch overlay while pack ids, namespaces, versions, paths and
+selection config strings remain LTR/verbatim. Existing developer English-only
+labels and `MOD_MANAGER`/`MOD_REQUIRES`/`MOD_SELECTION` markers stay unchanged;
+`RTL_MOD_MANAGER status=ok checks=1182 en=1 rtl=1 values=1 mirror=1 focus=1
+selection=1 mismatch=1 restore=1 i18n=1` + `RTL_MOD_MANAGER_SMOKE OK`
+(`scripts/smoke_rtl_mod_manager.sh`) covers EN/DE/LTR and RTL packs, focus/pad,
+Save/Reset/Reload, mismatch refusal and exact EN restore.
+
+**Still LTR-only.** In-game chat wiring and every 3D label keep
+`layout_direction = ltr` in this slice. They still need RTL translation review,
+reviewed Arabic/Hebrew glyph coverage (the pack-font application path exists,
+§11d), and a recorded RTL visual pass before any of them can be called
+mirrored. The blueprint editor shell, connected settlement screen, standalone
+chat panel, benchmark/report screens and mod manager are mirrored as
+pseudo-RTL/English-label proxies; their RTL translation/glyph/visual pass
+remains open.
 
 **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` is the layout proxy:
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3646 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=338 world=3943 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.

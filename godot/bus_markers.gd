@@ -13,6 +13,8 @@ extends Node3D
 ## and one for rider capsules, with CPU-side mirrors because headless MultiMesh
 ## reads back black.
 
+const OverlayPalette = preload("res://overlay_palette.gd")
+
 const COLOR_LINES := [
 	Color(0.95, 0.35, 0.32),
 	Color(0.25, 0.72, 0.95),
@@ -58,10 +60,35 @@ var _stop_material: StandardMaterial3D
 var _rider_material: StandardMaterial3D
 var _stop_mesh: BoxMesh
 var _rider_mesh: CapsuleMesh
+var _palette_mode := "off"
 
 
 func configure(i18n) -> void:
 	_i18n = i18n
+
+
+## Re-skin existing stop posts and riders for a colour mode without reading
+## the bridge; no transit, placement, or save state changes.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	_stop_colors.clear()
+	for index in _stops.size():
+		var entry: Dictionary = _stops[index]
+		var color := line_color(int(entry.get("line_id", -1)))
+		entry["color"] = color
+		_stop_colors.append(color)
+	_rider_colors.clear()
+	for index in _riders.size():
+		var entry: Dictionary = _riders[index]
+		var color := line_color(int(entry.get("line_id", -1)))
+		entry["color"] = color
+		_rider_colors.append(color)
+	_apply_pools()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
 
 
 func is_enabled() -> bool:
@@ -131,9 +158,10 @@ func geometry_state() -> Dictionary:
 
 
 func line_color(line_id: int) -> Color:
-	if COLOR_LINES.is_empty():
+	var palette := OverlayPalette.bus_markers(_palette_mode)
+	if palette.is_empty():
 		return Color.WHITE
-	return COLOR_LINES[posmod(line_id - 1, COLOR_LINES.size())]
+	return palette[posmod(line_id - 1, palette.size())]
 
 
 func legend_text() -> String:

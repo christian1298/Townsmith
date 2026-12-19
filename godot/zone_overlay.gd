@@ -15,6 +15,7 @@ extends Node3D
 
 const DemandHints = preload("res://demand_hints.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 
 const ZONE_CELL_M := 4.0
 const ZONE_ORDER: Array[String] = [
@@ -67,6 +68,11 @@ var _i18n = null
 var _overlay_visible := true
 var _count := 0
 var _cursor_visible := false
+var _palette_mode := "off"
+var _zone_kinds: Array[String] = []
+var _preview_kind := ""
+var _preview_invalid := false
+var _cursor_kind := ""
 
 func _init() -> void:
 	_mesh_instance = MultiMeshInstance3D.new()
@@ -232,12 +238,18 @@ func zone_name(kind: String) -> String:
 	)
 
 func color_name(kind: String) -> String:
+	if _palette_mode != "off":
+		return _localized(
+			"base.ui.world.zone_color_%s_%s" % [kind, _palette_mode],
+			str(OverlayPalette.zone_color_name(_palette_mode, kind))
+		)
 	return _localized(
 		"base.ui.world.zone_color_" + kind, str(ZONE_COLOR_NAMES.get(kind, ""))
 	)
 
 func color_for(kind: String) -> Color:
-	return ZONE_COLORS.get(kind, Color(0.7, 0.7, 0.7, 0.35))
+	var colors := OverlayPalette.zone_colors(_palette_mode)
+	return colors.get(kind, Color(0.7, 0.7, 0.7, 0.35))
 
 func legend_text() -> String:
 	var lines: Array[String] = []
@@ -254,6 +266,12 @@ func heat_legend_text() -> String:
 	var jobs_text := "—"
 	if bool(gaps.get("jobs_known", false)):
 		jobs_text = _format_int(int(gaps.get("jobs_gap", 0)))
+	if _palette_mode != "off":
+		return _localized(
+			"base.ui.world.zone_heat_legend_mode",
+			"Heat: demand · balanced · over-supplied · gaps {housing_gap}/{jobs_gap}",
+			{"housing_gap": housing_text, "jobs_gap": jobs_text}
+		)
 	return _localized(
 		"base.ui.world.zone_heat_legend",
 		"Heat: green in demand · amber balanced · red over-supplied · gaps {housing_gap}/{jobs_gap}",
@@ -272,6 +290,7 @@ func _refresh_legend() -> void:
 		var kind := ZONE_ORDER[index]
 		var row := _legend_labels[index]
 		row.text = "%s: %s" % [zone_name(kind), color_name(kind)]
+		row.add_theme_color_override("font_color", color_for(kind))
 		row.accessibility_name = row.text
 	if _heat_legend_label != null:
 		_heat_legend_label.text = heat_legend_text()
@@ -317,7 +336,50 @@ func heat_state() -> Dictionary:
 	return _heat_state.duplicate()
 
 func heat_color(heat: String) -> Color:
-	return HEAT_COLORS.get(heat, Color(0.7, 0.7, 0.7, 0.0))
+	var colors := OverlayPalette.zone_heat(_palette_mode)
+	return colors.get(heat, Color(0.7, 0.7, 0.7, 0.0))
+
+
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	_refresh_legend()
+	_recolor_existing()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
+
+
+func _recolor_existing() -> void:
+	var zone_mesh: MultiMesh = _mesh_instance.multimesh
+	var zone_count := mini(_zone_kinds.size(), zone_mesh.instance_count)
+	for index in zone_count:
+		zone_mesh.set_instance_color(index, color_for(_zone_kinds[index]))
+	var heat_mesh: MultiMesh = _heat_instance.multimesh
+	for index in _heat_cells.size():
+		var entry: Dictionary = _heat_cells[index]
+		var color := heat_color(str(entry.get("heat", "")))
+		entry["color"] = color
+		if index < heat_mesh.instance_count:
+			heat_mesh.set_instance_color(index, color)
+	if _preview_visible and _preview_instance != null:
+		var preview_mesh: MultiMesh = _preview_instance.multimesh
+		var total := preview_mesh.instance_count
+		var preview_color := color_for("erase" if _preview_kind == "erase" else _preview_kind)
+		if _preview_kind == "erase":
+			preview_color = OverlayPalette.zone_preview(_palette_mode)["erase"]
+		preview_color.a = 0.55
+		for index in total:
+			if _preview_invalid and index == total - 1:
+				preview_mesh.set_instance_color(
+					index, OverlayPalette.zone_preview(_palette_mode)["invalid"]
+				)
+			else:
+				preview_mesh.set_instance_color(index, preview_color)
+	if _cursor_visible and _cursor_material != null and not _cursor_kind.is_empty():
+		_cursor_material.albedo_color = color_for(_cursor_kind)
+		_cursor_material.albedo_color.a = 0.55
 
 func heat_legend_label() -> Label:
 	return _heat_legend_label
@@ -484,10 +546,12 @@ func refresh(core, seed: int) -> int:
 	var cells: Array = state.get("cells", [])
 	var mesh: MultiMesh = _mesh_instance.multimesh
 	mesh.instance_count = cells.size()
+	_zone_kinds.clear()
 	var half := ZONE_CELL_M * 0.5
 	for index in range(cells.size()):
 		var cell: Dictionary = cells[index]
 		var kind := str(cell.get("kind", ""))
+		_zone_kinds.append(kind)
 		var x := float(int(cell.get("x", 0))) * ZONE_CELL_M + half
 		var z := float(int(cell.get("z", 0))) * ZONE_CELL_M + half
 		var ground: float = core.world_height_at(seed, x, z)
@@ -508,9 +572,11 @@ func set_preview(core, seed: int, cells: Array, kind: String, invalid_cell: Vect
 	var mesh: MultiMesh = _preview_instance.multimesh
 	var total: int = cells.size() + (1 if invalid_cell.x != -999999 else 0)
 	mesh.instance_count = total
+	_preview_kind = kind
+	_preview_invalid = invalid_cell.x != -999999
 	var color: Color = color_for(kind)
 	if kind == "erase":
-		color = Color(0.92, 0.92, 0.92, 0.5)
+		color = OverlayPalette.zone_preview(_palette_mode)["erase"]
 	color.a = 0.55
 	var half := ZONE_CELL_M * 0.5
 	for index in range(cells.size()):
@@ -535,13 +601,16 @@ func set_preview(core, seed: int, cells: Array, kind: String, invalid_cell: Vect
 			total - 1,
 			Transform3D(Basis.IDENTITY, Vector3(x, maxf(ground, 0.0) + 0.09, z))
 		)
-		mesh.set_instance_color(total - 1, Color(1.0, 0.22, 0.18, 0.72))
+		mesh.set_instance_color(
+			total - 1, OverlayPalette.zone_preview(_palette_mode)["invalid"]
+		)
 	_preview_visible = total > 0
 	_refresh_visible()
 	return total
 
 func clear_preview() -> void:
 	_preview_visible = false
+	_preview_invalid = false
 	_preview_instance.multimesh.instance_count = 0
 	_refresh_visible()
 
@@ -550,6 +619,7 @@ func preview_count() -> int:
 
 func show_cursor(cell: Vector2i, ground: float, kind: String) -> void:
 	_cursor_visible = true
+	_cursor_kind = kind
 	_cursor.position = Vector3(
 		float(cell.x) * ZONE_CELL_M + ZONE_CELL_M * 0.5,
 		ground + 0.10,

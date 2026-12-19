@@ -34,9 +34,14 @@
 //! `RuntimeContent` checksum path as the server. The check reports `ok`,
 //! `missing`, or `mismatch`; `missing`/`mismatch` exit 1 after printing the
 //! report. Inspect never writes the save.
+//!
+//! `save diff` compares two existing saves read-only, reusing the same raw
+//! inspection and structural JSON diff helpers. Both inputs are bounded by the
+//! server read cap (`save.too_large` beyond it); neither file is modified or
+//! created, and the reported change list is capped at [`MAX_DIFF_ENTRIES`].
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use core_city::content_docs::ContentDocuments;
@@ -45,7 +50,8 @@ use core_city::content_merge::merge_content_documents;
 use core_city::runtime_content::RuntimeContent;
 use serde_json::Value;
 use townsmith_server::save::{
-    codes, ContentIdentity, SERVER_SAVE_CONTENT_FORMAT_VERSION, SERVER_SAVE_FORMAT_VERSION,
+    codes, ContentIdentity, MAX_SAVE_BYTES, SERVER_SAVE_CONTENT_FORMAT_VERSION,
+    SERVER_SAVE_FORMAT_VERSION,
 };
 use townsmith_server::world::ServerWorld;
 
@@ -342,11 +348,89 @@ impl DiffKind {
     }
 }
 
+/// Maximum structural differences carried by one save diff report.
+///
+/// Output is intentionally bounded: a large or highly divergent save still
+/// prints a compact summary with the exact total count and a `truncated` flag.
+pub const MAX_DIFF_ENTRIES: usize = 64;
+
+/// Maximum characters kept for one reported diff path.
+const MAX_DIFF_PATH_CHARS: usize = 256;
+
+/// One structural difference collection bounded to a caller-supplied limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedDiff {
+    /// First `limit` differences in document order.
+    pub entries: Vec<DiffEntry>,
+    /// Total differences found, including those past the limit.
+    pub total: usize,
+}
+
+/// Comparison of one top-level store section between two saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreDiff {
+    /// Top-level key, for example `placements` or `placement_edits`.
+    pub name: &'static str,
+    /// Store inspection from save A.
+    pub a: StoreInspection,
+    /// Store inspection from save B.
+    pub b: StoreInspection,
+    /// Whether the section key exists on one side only.
+    pub presence_changed: bool,
+    /// Whether the store's own `format_version` differs.
+    pub version_changed: bool,
+    /// Whether the record count differs (including known vs unknown).
+    pub count_changed: bool,
+    /// Whether presence, version, count, or any raw value in the section differs.
+    pub changed: bool,
+}
+
+/// Deterministic, bounded comparison of two save documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveDiffReport {
+    /// First input path, never modified.
+    pub input_a: PathBuf,
+    /// Second input path, never modified.
+    pub input_b: PathBuf,
+    /// Inspection of save A.
+    pub a: SaveInspection,
+    /// Inspection of save B.
+    pub b: SaveInspection,
+    /// Outer `format_version` differs.
+    pub format_version_changed: bool,
+    /// Tick differs.
+    pub tick_changed: bool,
+    /// Static population differs.
+    pub population_changed: bool,
+    /// Recomputed world checksum differs (or is known on one side only).
+    pub checksum_changed: bool,
+    /// Live content identity differs (including base-only vs content-bound).
+    pub content_changed: bool,
+    /// One entry per known store, in inspect order.
+    pub store_diffs: Vec<StoreDiff>,
+    /// Number of stores with [`StoreDiff::changed`] set.
+    pub stores_changed: usize,
+    /// Whether any semantic difference was found.
+    pub changed: bool,
+    /// First [`MAX_DIFF_ENTRIES`] raw JSON differences, in document order.
+    pub changes: Vec<DiffEntry>,
+    /// Total raw JSON differences found, including truncated entries.
+    pub total_changes: usize,
+    /// Whether [`Self::changes`] omits entries present in [`Self::total_changes`].
+    pub changes_truncated: bool,
+}
+
 /// Inspect a save document already read into memory.
 ///
 /// Only unreadable struct fields are an error. A document this build refuses
 /// to load still produces a report with [`SaveInspection::blocked`] set.
 pub fn inspect_json(text: &str) -> Result<SaveInspection, SaveCliError> {
+    parse_save(text).map(|(_, inspection)| inspection)
+}
+
+/// Parse one save document once, returning both the raw JSON tree (for a
+/// structural diff) and the inspection summary.
+fn parse_save(text: &str) -> Result<(Value, SaveInspection), SaveCliError> {
     let value: Value = serde_json::from_str(text)
         .map_err(|error| SaveCliError::new(codes::INVALID_JSON, error.to_string()))?;
     let object = value
@@ -376,7 +460,7 @@ pub fn inspect_json(text: &str) -> Result<SaveInspection, SaveCliError> {
             code: codes::UNSUPPORTED_VERSION,
             message: unsupported_message(format_version),
         });
-        return Ok(inspection);
+        return Ok((value, inspection));
     }
 
     // The loader is the authority on whether this document is migratable. Its
@@ -403,7 +487,7 @@ pub fn inspect_json(text: &str) -> Result<SaveInspection, SaveCliError> {
             });
         }
     }
-    Ok(inspection)
+    Ok((value, inspection))
 }
 
 /// Inspect a save file.
@@ -1022,6 +1106,221 @@ fn top_level_key(path: &str) -> String {
         .to_string()
 }
 
+/// Structural difference between two JSON values, bounded to `limit` entries.
+///
+/// Differences are reported in the same document order as [`diff_paths`];
+/// `total` still counts every difference so a caller can say how much was
+/// truncated. Path strings are capped at [`MAX_DIFF_PATH_CHARS`] characters so
+/// a document with huge keys cannot inflate the report.
+#[must_use]
+pub fn diff_paths_bounded(before: &Value, after: &Value, limit: usize) -> BoundedDiff {
+    let mut diff = BoundedDiff {
+        entries: Vec::new(),
+        total: 0,
+    };
+    diff_into_bounded("", before, after, limit, &mut diff);
+    diff
+}
+
+fn diff_into_bounded(
+    prefix: &str,
+    before: &Value,
+    after: &Value,
+    limit: usize,
+    diff: &mut BoundedDiff,
+) {
+    match (before, after) {
+        (Value::Object(before), Value::Object(after)) => {
+            for (key, before) in before {
+                match after.get(key) {
+                    Some(after) => {
+                        diff_into_bounded(&child_limited(prefix, key), before, after, limit, diff);
+                    }
+                    None => {
+                        push_bounded(&child_limited(prefix, key), DiffKind::Removed, limit, diff)
+                    }
+                }
+            }
+            for key in after.keys() {
+                if !before.contains_key(key) {
+                    push_bounded(&child_limited(prefix, key), DiffKind::Added, limit, diff);
+                }
+            }
+        }
+        (Value::Array(before), Value::Array(after)) if before.len() == after.len() => {
+            for (index, (before, after)) in before.iter().zip(after).enumerate() {
+                diff_into_bounded(
+                    &array_child_limited(prefix, index),
+                    before,
+                    after,
+                    limit,
+                    diff,
+                );
+            }
+        }
+        (before, after) if before != after => {
+            push_bounded(prefix, DiffKind::Changed, limit, diff);
+        }
+        _ => {}
+    }
+}
+
+fn push_bounded(path: &str, kind: DiffKind, limit: usize, diff: &mut BoundedDiff) {
+    diff.total = diff.total.saturating_add(1);
+    if diff.entries.len() < limit {
+        diff.entries.push(DiffEntry {
+            path: truncate_path(path),
+            kind,
+        });
+    }
+}
+
+fn truncate_path(path: &str) -> String {
+    if path.chars().count() <= MAX_DIFF_PATH_CHARS {
+        return path.to_string();
+    }
+    path.chars().take(MAX_DIFF_PATH_CHARS).collect()
+}
+
+fn append_limited(out: &mut String, text: &str) {
+    let used = out.chars().count();
+    let remaining = MAX_DIFF_PATH_CHARS.saturating_sub(used);
+    if remaining == 0 {
+        return;
+    }
+    out.extend(text.chars().take(remaining));
+}
+
+fn child_limited(prefix: &str, key: &str) -> String {
+    let mut path = String::new();
+    append_limited(&mut path, prefix);
+    if !prefix.is_empty() {
+        append_limited(&mut path, ".");
+    }
+    append_limited(&mut path, key);
+    path
+}
+
+fn array_child_limited(prefix: &str, index: usize) -> String {
+    let mut path = String::new();
+    append_limited(&mut path, prefix);
+    append_limited(&mut path, &format!("[{index}]"));
+    path
+}
+
+fn read_bounded_save(path: &Path) -> Result<String, SaveCliError> {
+    let file = fs::File::open(path).map_err(|error| SaveCliError::io(path, &error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| SaveCliError::io(path, &error))?;
+    let too_large = || {
+        SaveCliError::new(
+            codes::TOO_LARGE,
+            format!(
+                "{}: save exceeds {} MiB",
+                path.display(),
+                MAX_SAVE_BYTES / (1024 * 1024)
+            ),
+        )
+    };
+    if metadata.len() > MAX_SAVE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    let mut limited = file.take(MAX_SAVE_BYTES.saturating_add(1));
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| SaveCliError::io(path, &error))?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| SaveCliError::new(codes::INVALID_JSON, error.to_string()))
+}
+
+fn parse_save_path(path: &Path, text: &str) -> Result<(Value, SaveInspection), SaveCliError> {
+    let (value, mut inspection) = parse_save(text)?;
+    inspection.path = Some(path.to_path_buf());
+    inspection.bytes = text.len() as u64;
+    Ok((value, inspection))
+}
+
+/// Compare two existing save files read-only.
+///
+/// Both inputs are bounded by [`MAX_SAVE_BYTES`] and parsed once through the
+/// same inspection helper as `save inspect`. Missing, unreadable, malformed,
+/// and oversized inputs fail with their stable [`codes`] error. Neither file is
+/// rewritten, and no output file is created.
+pub fn diff_save_paths(a: &Path, b: &Path) -> Result<SaveDiffReport, SaveCliError> {
+    let text_a = read_bounded_save(a)?;
+    let (value_a, inspection_a) = parse_save_path(a, &text_a)?;
+    let text_b = read_bounded_save(b)?;
+    let (value_b, inspection_b) = parse_save_path(b, &text_b)?;
+
+    let store_diffs: Vec<StoreDiff> = inspection_a
+        .stores
+        .iter()
+        .filter_map(|a_store| {
+            let b_store = inspection_b
+                .stores
+                .iter()
+                .find(|store| store.name == a_store.name)?;
+            let presence_changed = a_store.present != b_store.present;
+            let version_changed = a_store.format_version != b_store.format_version;
+            let count_changed = a_store.count != b_store.count;
+            let value_changed = value_a.get(a_store.name) != value_b.get(b_store.name);
+            Some(StoreDiff {
+                name: a_store.name,
+                a: a_store.clone(),
+                b: b_store.clone(),
+                presence_changed,
+                version_changed,
+                count_changed,
+                changed: presence_changed || version_changed || count_changed || value_changed,
+            })
+        })
+        .collect();
+    let stores_changed = store_diffs.iter().filter(|store| store.changed).count();
+
+    let format_version_changed = inspection_a.format_version != inspection_b.format_version;
+    let tick_changed = inspection_a.tick != inspection_b.tick;
+    let population_changed = inspection_a.population != inspection_b.population;
+    let checksum_changed = inspection_a.checksum != inspection_b.checksum;
+    let content_changed = inspection_a.content != inspection_b.content;
+    let blocked_changed = inspection_a.blocked.as_ref().map(|blocked| blocked.code)
+        != inspection_b.blocked.as_ref().map(|blocked| blocked.code);
+
+    let bounded = diff_paths_bounded(&value_a, &value_b, MAX_DIFF_ENTRIES);
+    let total_changes = bounded.total;
+    let changes_truncated = total_changes > bounded.entries.len();
+    let changed = format_version_changed
+        || tick_changed
+        || population_changed
+        || checksum_changed
+        || content_changed
+        || blocked_changed
+        || stores_changed > 0
+        || total_changes > 0;
+
+    Ok(SaveDiffReport {
+        input_a: a.to_path_buf(),
+        input_b: b.to_path_buf(),
+        a: inspection_a,
+        b: inspection_b,
+        format_version_changed,
+        tick_changed,
+        population_changed,
+        checksum_changed,
+        content_changed,
+        store_diffs,
+        stores_changed,
+        changed,
+        changes: bounded.entries,
+        total_changes,
+        changes_truncated,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,6 +1328,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const MIGRATION_FILE: &str = "migration_v1_min.json";
+    const BASE_ONLY_FILE: &str = "v1_base_only.json";
     const OPTIONAL_STORES_FILE: &str = "v1_optional_stores.json";
     const V3_FILE: &str = "v3_content_pack.json";
     const FUTURE_FILE: &str = "negative_future_version.json";
@@ -1640,5 +1940,220 @@ mod tests {
         assert_eq!(check.status, ContentCheckStatus::Mismatch);
         assert_eq!(check.reason, "invalid_saved_identity");
         assert_eq!(check.code, Some(codes::INVALID_CONTENT_IDENTITY));
+    }
+
+    #[test]
+    fn diff_identical_saves_reports_no_changes() {
+        let path = fixture_dir().join(BASE_ONLY_FILE);
+        let report = diff_save_paths(&path, &path).expect("diff");
+        assert!(!report.changed);
+        assert!(!report.format_version_changed);
+        assert!(!report.tick_changed);
+        assert!(!report.population_changed);
+        assert!(!report.checksum_changed);
+        assert!(!report.content_changed);
+        assert_eq!(report.stores_changed, 0);
+        assert_eq!(report.store_diffs.len(), 8);
+        assert!(report.store_diffs.iter().all(|store| !store.changed));
+        assert_eq!(report.total_changes, 0);
+        assert!(report.changes.is_empty());
+        assert!(!report.changes_truncated);
+        assert_eq!(report.a.checksum, report.b.checksum);
+        assert!(report.a.blocked.is_none());
+    }
+
+    #[test]
+    fn diff_reports_store_presence_counts_and_values() {
+        let report = diff_save_paths(
+            &fixture_dir().join(BASE_ONLY_FILE),
+            &fixture_dir().join(OPTIONAL_STORES_FILE),
+        )
+        .expect("diff");
+        assert!(report.changed);
+        assert!(
+            report.tick_changed,
+            "base fixture tick 2 vs optional tick 0"
+        );
+        assert!(!report.format_version_changed);
+        assert!(!report.content_changed);
+        assert!(report.stores_changed >= 4);
+
+        let store = |name: &str| {
+            report
+                .store_diffs
+                .iter()
+                .find(|store| store.name == name)
+                .unwrap_or_else(|| panic!("store {name} reported"))
+        };
+        let placements = store("placements");
+        assert!(placements.changed);
+        assert!(placements.presence_changed);
+        assert!(placements.count_changed);
+        assert!(!placements.a.present);
+        assert_eq!(placements.b.count, Some(1));
+
+        let settlements = store("settlements");
+        assert!(settlements.changed);
+        assert_eq!(settlements.b.format_version, Some(2));
+        assert_eq!(settlements.b.count, Some(1));
+
+        let economy = store("economy");
+        assert!(
+            economy.changed,
+            "raw values differ even though count matches"
+        );
+        assert!(!economy.count_changed);
+        assert_eq!(economy.a.count, Some(0));
+        assert_eq!(economy.b.count, Some(0));
+
+        assert!(report.total_changes > 0);
+        assert_eq!(report.total_changes, report.changes.len());
+        assert!(!report.changes_truncated);
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|change| change.path.starts_with("placements")),
+            "{:?}",
+            report.changes
+        );
+    }
+
+    #[test]
+    fn diff_handles_mixed_v1_v3_and_unsupported_versions() {
+        let report = diff_save_paths(
+            &fixture_dir().join(BASE_ONLY_FILE),
+            &fixture_dir().join(V3_FILE),
+        )
+        .expect("diff v1/v3");
+        assert!(report.changed);
+        assert_eq!(report.a.format_version, Some(1));
+        assert_eq!(report.b.format_version, Some(3));
+        assert!(report.format_version_changed);
+        assert!(report.content_changed);
+        assert!(report.a.content.is_none());
+        assert_eq!(
+            report
+                .b
+                .content
+                .as_ref()
+                .and_then(|content| content.pack_id.as_deref()),
+            Some("example:copper_age")
+        );
+        assert!(report.checksum_changed);
+        assert!(report.b.blocked.is_none());
+
+        let future = diff_save_paths(
+            &fixture_dir().join(BASE_ONLY_FILE),
+            &fixture_dir().join(FUTURE_FILE),
+        )
+        .expect("diff v1/v99");
+        assert_eq!(future.b.format_version, Some(99));
+        assert_eq!(
+            future.b.blocked.as_ref().map(|blocked| blocked.code),
+            Some(codes::UNSUPPORTED_VERSION)
+        );
+        assert!(future.b.checksum.is_none());
+        assert!(future.format_version_changed);
+
+        let dir = TempDir::new("diff-v2");
+        let v2 = dir.write("v2.json", r#"{"format_version": 2, "tick": 1}"#);
+        let mixed = diff_save_paths(&fixture_dir().join(BASE_ONLY_FILE), &v2).expect("diff v1/v2");
+        assert_eq!(mixed.b.format_version, Some(2));
+        assert_eq!(
+            mixed.b.blocked.as_ref().map(|blocked| blocked.code),
+            Some(codes::UNSUPPORTED_VERSION)
+        );
+        assert!(mixed.b.checksum.is_none());
+        assert!(mixed.format_version_changed);
+        assert!(!mixed.content_changed);
+    }
+
+    #[test]
+    fn diff_paths_bounded_caps_entries_total_and_path_size() {
+        let mut after = serde_json::Map::new();
+        for index in 0..(MAX_DIFF_ENTRIES + 10) {
+            after.insert(format!("k{index:03}"), json!(index));
+        }
+        let bounded = diff_paths_bounded(&json!({}), &Value::Object(after), MAX_DIFF_ENTRIES);
+        assert_eq!(bounded.entries.len(), MAX_DIFF_ENTRIES);
+        assert_eq!(bounded.total, MAX_DIFF_ENTRIES + 10);
+        assert!(bounded
+            .entries
+            .iter()
+            .all(|entry| entry.kind == DiffKind::Added));
+
+        let long_key = "x".repeat(MAX_DIFF_PATH_CHARS * 2);
+        let mut before = serde_json::Map::new();
+        before.insert("a".to_string(), json!(1));
+        let mut after = before.clone();
+        after.insert(long_key, json!(2));
+        let bounded = diff_paths_bounded(&Value::Object(before), &Value::Object(after), 4);
+        assert_eq!(bounded.total, 1);
+        assert_eq!(bounded.entries.len(), 1);
+        assert_eq!(bounded.entries[0].path.chars().count(), MAX_DIFF_PATH_CHARS);
+    }
+
+    #[test]
+    fn diff_fails_closed_on_missing_malformed_and_oversized_inputs() {
+        let dir = TempDir::new("diff-errors");
+        let good = fixture_dir().join(BASE_ONLY_FILE);
+
+        let missing = dir.join("missing.json");
+        let error = diff_save_paths(&good, &missing).expect_err("missing input");
+        assert_eq!(error.code, codes::IO);
+
+        let malformed = dir.write("broken.json", "{\"format_version\": 1,");
+        let error = diff_save_paths(&good, &malformed).expect_err("malformed input");
+        assert_eq!(error.code, codes::INVALID_JSON);
+
+        let array = dir.write("array.json", "[]");
+        let error = diff_save_paths(&good, &array).expect_err("non-object input");
+        assert_eq!(error.code, codes::INVALID_JSON);
+
+        let non_utf8 = dir.join("bytes.json");
+        fs::write(&non_utf8, [0xff, 0xfe, 0xfd]).expect("write non-utf8");
+        let error = diff_save_paths(&good, &non_utf8).expect_err("non-utf8 input");
+        assert_eq!(error.code, codes::INVALID_JSON);
+
+        let oversized = dir.join("huge.json");
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&oversized)
+            .expect("create oversized");
+        file.set_len(MAX_SAVE_BYTES + 1).expect("sparse length");
+        drop(file);
+        let error = diff_save_paths(&good, &oversized).expect_err("oversized input");
+        assert_eq!(error.code, codes::TOO_LARGE);
+    }
+
+    #[test]
+    fn diff_is_read_only_deterministic_and_bounded() {
+        let dir = TempDir::new("diff-read-only");
+        let a = dir.write("a.json", &fixture(BASE_ONLY_FILE));
+        let b = dir.write("b.json", &fixture(OPTIONAL_STORES_FILE));
+        let bytes_a = fs::read(&a).expect("a bytes");
+        let bytes_b = fs::read(&b).expect("b bytes");
+
+        let first = diff_save_paths(&a, &b).expect("first diff");
+        let second = diff_save_paths(&a, &b).expect("second diff");
+        assert_eq!(first, second);
+        assert_eq!(fs::read(&a).expect("a bytes after"), bytes_a);
+        assert_eq!(fs::read(&b).expect("b bytes after"), bytes_b);
+
+        let mut names: Vec<String> = fs::read_dir(&dir.0)
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["a.json".to_string(), "b.json".to_string()]);
     }
 }

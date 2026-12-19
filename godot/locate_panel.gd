@@ -6,26 +6,43 @@ extends Control
 ## Presentation only. The world supplies raw placement rows built from the
 ## existing `world_placements()` read plus district/settlement names; the panel
 ## never calls the bridge, mutates a store, selects a building, or writes a
-## save. Rows are deterministic: normalized to unique placement ids sorted
-## ascending and capped at `MAX_RESULTS` visible rows, with the overflow count
-## reported in the status line.
+## save. Rows are deterministic: normalized to unique placement ids, filtered
+## by kind/age/text, then sorted by the selected sort mode and capped at
+## `MAX_RESULTS` visible rows, with the overflow count reported in the status
+## line.
 ##
 ## Search:
 ##   - the LineEdit filters case-insensitively over the placement id (with and
 ##     without `#`), raw name, localized starter name (EN/DE), blueprint id and
 ##     slug, kind code and localized kinds, district name, and settlement name.
-##     An empty query shows the first `MAX_RESULTS` placements sorted by id.
+##     An empty query shows the first `MAX_RESULTS` placements.
+##
+## Sort (applied after filters and before the visible cap):
+##   - ID (default, reset on open): ascending numeric placement id.
+##   - Name: localized display name, case-insensitive, tie-break id ascending.
+##   - Age: newest era first from the existing placement `age` metadata
+##     (information > modern > industrial > masonry > wood); missing/invalid
+##     metadata sorts last, tie-break id ascending.
+##   - Distance: nearest center to the optional state origin
+##     (`distance_origin`, `camera_target`, or `cursor`; planar x/z) first,
+##     tie-break id ascending, rows without a valid center last. When no valid
+##     origin is supplied the mode stays Distance but honestly falls back to ID
+##     order and announces that fallback.
 ##
 ## Interaction:
 ##   - On open focus moves to the search field when there are rows (or Close
-##     when the city/store is empty/unavailable); opening resets the query.
+##     when the city/store is empty/unavailable); opening resets the query,
+##     filters, and sort mode to ID.
 ##   - While the search field owns focus, typed text stays with the field;
 ##     Enter jumps to the first result, Esc closes, Tab cycles focus, and
 ##     Up/Down/PageUp/PageDown enter the result rows.
 ##   - Rows are focusable buttons: Up/Down or the D-pad wrap, PageUp/PageDown
 ##     step eight rows, Home/End jump to the ends, Enter/KP Enter/Space/A emits
 ##     `jump_requested(id)` for the focused row, and Esc/B closes.
-##   - Mouse click focuses and activates a row; Clear resets the query.
+##   - Sort chips are focusable in the focus ring; Left/Right cycle focus,
+##     Enter/Space/A selects the focused mode, and the live region announces
+##     the sorted counts.
+##   - Mouse click focuses and activates a row; Clear resets the query/filters.
 ##   - Every focused control announces a bounded (<=120 char) polite live
 ##     message; open, filter result count, jump, failure, and close announce
 ##     through the zero-alpha 1x1 live region.
@@ -95,6 +112,35 @@ const AGE_DE_FALLBACKS := {
 	"information": "Information",
 	"other": "Unbekannt",
 }
+const SORT_ID := "id"
+const SORT_NAME := "name"
+const SORT_AGE := "age"
+const SORT_DISTANCE := "distance"
+const SORT_ORDER: Array[String] = [
+	SORT_ID, SORT_NAME, SORT_AGE, SORT_DISTANCE,
+]
+const SORT_KEYS := {
+	"id": "base.ui.locate.sort.id",
+	"name": "base.ui.locate.sort.name",
+	"age": "base.ui.locate.sort.age",
+	"distance": "base.ui.locate.sort.distance",
+}
+const SORT_FALLBACKS := {
+	"id": "ID",
+	"name": "Name",
+	"age": "Age",
+	"distance": "Distance",
+}
+const AGE_SORT_RANKS := {
+	"wood": 1,
+	"masonry": 2,
+	"industrial": 3,
+	"modern": 4,
+	"information": 5,
+}
+const DISTANCE_ORIGIN_KEYS: Array[String] = [
+	"distance_origin", "camera_target", "cursor",
+]
 
 var _i18n
 var _open := false
@@ -103,6 +149,11 @@ var _state: Dictionary = {}
 var _search_text := ""
 var _kind_filter := FILTER_ALL
 var _age_filter := FILTER_ALL
+var _sort_mode := SORT_ID
+var _sort_meta: Dictionary = {}
+var _sort_origin_valid := false
+var _sort_origin_x := 0.0
+var _sort_origin_z := 0.0
 var _filter_updating := false
 var _store_ok := false
 var _store_open := false
@@ -137,6 +188,9 @@ var _kind_chip_buttons: Dictionary = {}
 var _age_label: Label
 var _age_chips_row: HBoxContainer
 var _age_chip_buttons: Dictionary = {}
+var _sort_label: Label
+var _sort_chips_row: HBoxContainer
+var _sort_chip_buttons: Dictionary = {}
 var _clear_button: Button
 var _filter_status: Label
 var _scroll: ScrollContainer
@@ -258,6 +312,18 @@ func age_filter() -> String:
 	return _age_filter
 
 
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_label_text() -> String:
+	return _sort_label.text if _sort_label != null else ""
+
+
+func sort_fallback_active() -> bool:
+	return _sort_mode == SORT_DISTANCE and not _sort_origin_valid
+
+
 func kind_label_text() -> String:
 	return _kind_label.text if _kind_label != null else ""
 
@@ -298,6 +364,20 @@ func age_chip_text(code: String) -> String:
 	return button.text if button != null else ""
 
 
+func sort_chip_node(code: String) -> Button:
+	if not _sort_chip_buttons.has(code):
+		return null
+	var button = _sort_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func sort_chip_text(code: String) -> String:
+	var button := sort_chip_node(code)
+	return button.text if button != null else ""
+
+
 func clear_button() -> Button:
 	return _clear_button
 
@@ -320,6 +400,10 @@ func focused_id() -> int:
 
 func focused_filter_code() -> String:
 	return _focused_code if _open and (_focused_kind == "kind_chip" or _focused_kind == "age_chip") else ""
+
+
+func focused_sort_code() -> String:
+	return _focused_code if _open and _focused_kind == "sort_chip" else ""
 
 
 func focus_owner_path() -> String:
@@ -368,6 +452,10 @@ func focus_ring_style_ok() -> bool:
 		var age_chip := age_chip_node(code)
 		if age_chip == null or not age_chip.has_theme_stylebox_override("focus"):
 			return false
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(code)
+		if sort_chip == null or not sort_chip.has_theme_stylebox_override("focus"):
+			return false
 	for id in _row_order:
 		var button := _row_button(int(id))
 		if button == null or not button.has_theme_stylebox_override("focus"):
@@ -406,6 +494,16 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
 			"selected": chip.button_pressed if chip != null else false,
 		})
+	var sort_chips: Array = []
+	for code in SORT_ORDER:
+		var chip := sort_chip_node(code)
+		sort_chips.append({
+			"code": code,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+		})
 	return {
 		"title": _bounded(_title.accessibility_name) if _title != null else "",
 		"panel": _bounded(accessibility_name),
@@ -424,8 +522,10 @@ func accessibility_snapshot() -> Dictionary:
 		"filter_status": _bounded(_filter_status.text) if _filter_status != null else "",
 		"kind_label": _bounded(_kind_label.text) if _kind_label != null else "",
 		"age_label": _bounded(_age_label.text) if _age_label != null else "",
+		"sort_label": _bounded(_sort_label.text) if _sort_label != null else "",
 		"kind_chips": kind_chips,
 		"age_chips": age_chips,
+		"sort_chips": sort_chips,
 		"rows": rows,
 	}
 
@@ -450,6 +550,7 @@ func open(state: Dictionary = {}) -> bool:
 	_search_text = ""
 	_kind_filter = FILTER_ALL
 	_age_filter = FILTER_ALL
+	_sort_mode = SORT_ID
 	_sync_search_field()
 	_rebuild_model()
 	_rebuild_rows()
@@ -546,6 +647,20 @@ func set_age_filter(code: String, announce: bool = true) -> bool:
 		return false
 	_age_filter = normalized
 	_apply_filter_change(announce)
+	return true
+
+
+## Select the deterministic result sort mode. Unknown codes are ignored.
+func set_sort_mode(mode: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_ID
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_apply_filter_change(announce, "sort")
 	return true
 
 
@@ -650,7 +765,7 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 		KEY_END:
 			_focus_edge(false)
 			return true
-		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			_activate_focused()
 			return true
 	return false
@@ -771,6 +886,10 @@ func _focus_tokens() -> Array[String]:
 			var age_chip := age_chip_node(code)
 			if age_chip != null and not age_chip.disabled:
 				ring.append("age:%s" % code)
+		for code in SORT_ORDER:
+			var sort_chip := sort_chip_node(code)
+			if sort_chip != null and not sort_chip.disabled:
+				ring.append("sort:%s" % code)
 		if _clear_button != null and not _clear_button.disabled:
 			ring.append("clear")
 	for raw_id in _row_order:
@@ -787,6 +906,8 @@ func _current_focus_token() -> String:
 			return "kind:%s" % _focused_code
 		"age_chip":
 			return "age:%s" % _focused_code
+		"sort_chip":
+			return "sort:%s" % _focused_code
 		"clear":
 			return "clear"
 		"row":
@@ -810,6 +931,8 @@ func _focus_token(token: String, announce: bool) -> bool:
 		return _focus_filter_chip("kind", token.substr(5), announce)
 	if token.begins_with("age:"):
 		return _focus_filter_chip("age", token.substr(4), announce)
+	if token.begins_with("sort:"):
+		return _focus_sort_chip(token.substr(5), announce)
 	return false
 
 
@@ -826,6 +949,9 @@ func _activate_focused() -> void:
 			return
 		"age_chip":
 			set_age_filter(_focused_code, true)
+			return
+		"sort_chip":
+			set_sort_mode(_focused_code, true)
 			return
 		"clear":
 			clear_filters(true)
@@ -929,6 +1055,24 @@ func _on_age_chip_pressed(code: String) -> void:
 	set_age_filter(code, true)
 
 
+func _on_sort_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "sort_chip"
+	_focused_id = -1
+	_focused_code = code
+	var chip := sort_chip_node(code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_sort_chip_pressed(code: String) -> void:
+	if not _open:
+		return
+	_focus_sort_chip(code, false)
+	set_sort_mode(code, true)
+
+
 func _on_search_changed(text: String) -> void:
 	if _filter_updating or not _open:
 		return
@@ -1021,6 +1165,23 @@ func _focus_filter_chip(group: String, code: String, announce: bool = true) -> b
 	return true
 
 
+func _focus_sort_chip(code: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var chip := sort_chip_node(code)
+	if chip == null or not is_instance_valid(chip) or chip.disabled:
+		return false
+	_focused_kind = "sort_chip"
+	_focused_id = -1
+	_focused_code = code
+	_suppress_focus_announce = true
+	chip.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+	return true
+
+
 func _focus_row(id: int, announce: bool = true) -> bool:
 	if not _open:
 		return false
@@ -1077,6 +1238,9 @@ func _restore_focus() -> void:
 				return
 		"age_chip":
 			if _focus_filter_chip("age", _focused_code, false):
+				return
+		"sort_chip":
+			if _focus_sort_chip(_focused_code, false):
 				return
 		"clear":
 			if _focus_clear(false):
@@ -1233,6 +1397,20 @@ func _build_ui() -> void:
 		chip.focus_entered.connect(_on_age_chip_focus_entered.bind(code))
 		_age_chips_row.add_child(chip)
 		_age_chip_buttons[code] = chip
+
+	_sort_label = _filter_group_label("SortLabel")
+	_filter_bar.add_child(_sort_label)
+	var sort_row := HBoxContainer.new()
+	sort_row.name = "SortChipsRow"
+	sort_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(sort_row)
+	_sort_chips_row = sort_row
+	for code in SORT_ORDER:
+		var sort_chip := _build_filter_chip("SortChip_%s" % code)
+		sort_chip.pressed.connect(_on_sort_chip_pressed.bind(code))
+		sort_chip.focus_entered.connect(_on_sort_chip_focus_entered.bind(code))
+		_sort_chips_row.add_child(sort_chip)
+		_sort_chip_buttons[code] = sort_chip
 
 	_filter_status = Label.new()
 	_filter_status.name = "FilterStatus"
@@ -1418,6 +1596,10 @@ func _rebuild_model() -> void:
 	_items.clear()
 	_items_by_id.clear()
 	_row_order.clear()
+	_sort_meta.clear()
+	_sort_origin_valid = false
+	_sort_origin_x = 0.0
+	_sort_origin_z = 0.0
 	_store_ok = bool(_state.get("ok", false))
 	_store_open = bool(_state.get("open", false))
 	_error_code = str(_state.get("error_code", _state.get("error", "")))
@@ -1428,6 +1610,7 @@ func _rebuild_model() -> void:
 		_matched = 0
 		_hidden = 0
 		return
+	_resolve_sort_origin()
 	var raw_items = _state.get("placements", [])
 	if not (raw_items is Array):
 		raw_items = []
@@ -1463,6 +1646,19 @@ func _rebuild_model() -> void:
 			"rotation_deg": float(item.get("rotation_deg", 0.0)),
 			"center": center,
 		}
+		var center_x := 0.0
+		var center_z := 0.0
+		var center_valid := false
+		if center.size() >= 3:
+			center_x = float(center[0])
+			center_z = float(center[2])
+			center_valid = is_finite(center_x) and is_finite(center_z)
+		_sort_meta[id] = {
+			"age_rank": _age_sort_rank(item.get("age", "")),
+			"center_valid": center_valid,
+			"x": center_x,
+			"z": center_z,
+		}
 		_items.append(normalized)
 		_items_by_id[id] = normalized
 	_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -1483,13 +1679,19 @@ func _rebuild_rows() -> void:
 	_hidden = 0
 	if not _store_ok or not _store_open:
 		return
+	var matched_items: Array = []
 	for raw in _items:
 		var info: Dictionary = raw
 		if not _matches_filters(info):
 			continue
-		_matched += 1
-		if _row_order.size() >= MAX_RESULTS:
-			continue
+		matched_items.append(info)
+	_matched = matched_items.size()
+	if matched_items.is_empty():
+		return
+	_sort_items(matched_items)
+	var visible_count := mini(matched_items.size(), MAX_RESULTS)
+	for index in range(visible_count):
+		var info: Dictionary = matched_items[index]
 		var id := int(info.get("id", -1))
 		var button := Button.new()
 		button.name = "Row_%d" % id
@@ -1505,6 +1707,115 @@ func _rebuild_rows() -> void:
 		_row_order.append(id)
 		_row_widgets[id] = {"button": button}
 	_hidden = maxi(0, _matched - _row_order.size())
+
+
+func _age_sort_rank(raw) -> int:
+	if raw is int or raw is float or raw is bool:
+		return 0
+	var age := str(raw).strip_edges().to_lower()
+	if AGE_SORT_RANKS.has(age):
+		return int(AGE_SORT_RANKS[age])
+	return 0
+
+
+func _resolve_sort_origin() -> void:
+	for key in DISTANCE_ORIGIN_KEYS:
+		if not _state.has(key):
+			continue
+		var parsed := _parse_distance_origin(_state.get(key))
+		if not bool(parsed.get("valid", false)):
+			continue
+		_sort_origin_valid = true
+		_sort_origin_x = float(parsed.get("x", 0.0))
+		_sort_origin_z = float(parsed.get("z", 0.0))
+		return
+
+
+func _parse_distance_origin(raw) -> Dictionary:
+	var x := 0.0
+	var z := 0.0
+	if raw is Vector2:
+		x = raw.x
+		z = raw.y
+	elif raw is Vector3:
+		x = raw.x
+		z = raw.z
+	elif raw is Dictionary:
+		var data: Dictionary = raw
+		if not data.has("x") or (not data.has("z") and not data.has("y")):
+			return {"valid": false}
+		x = float(data.get("x", 0.0))
+		z = float(data.get("z", data.get("y", 0.0)))
+	elif raw is Array or raw is PackedFloat32Array \
+			or raw is PackedFloat64Array or raw is PackedInt32Array:
+		if raw.size() >= 3:
+			x = float(raw[0])
+			z = float(raw[2])
+		elif raw.size() == 2:
+			x = float(raw[0])
+			z = float(raw[1])
+		else:
+			return {"valid": false}
+	else:
+		return {"valid": false}
+	if not is_finite(x) or not is_finite(z):
+		return {"valid": false}
+	return {"valid": true, "x": x, "z": z}
+
+
+func _sort_items(matched_items: Array) -> void:
+	match _sort_mode:
+		SORT_NAME:
+			matched_items.sort_custom(_sort_less_name)
+		SORT_AGE:
+			matched_items.sort_custom(_sort_less_age)
+		SORT_DISTANCE:
+			matched_items.sort_custom(_sort_less_distance)
+
+
+func _sort_less_name(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("id", -1))
+	var id_b := int(b.get("id", -1))
+	var name_a := _display_name(a).strip_edges().to_lower()
+	var name_b := _display_name(b).strip_edges().to_lower()
+	if name_a != name_b:
+		return name_a < name_b
+	return id_a < id_b
+
+
+func _sort_less_age(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("id", -1))
+	var id_b := int(b.get("id", -1))
+	var rank_a := int((_sort_meta.get(id_a, {}) as Dictionary).get("age_rank", 0))
+	var rank_b := int((_sort_meta.get(id_b, {}) as Dictionary).get("age_rank", 0))
+	if rank_a != rank_b:
+		return rank_a > rank_b
+	return id_a < id_b
+
+
+func _sort_less_distance(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("id", -1))
+	var id_b := int(b.get("id", -1))
+	if not _sort_origin_valid:
+		return id_a < id_b
+	var meta_a: Dictionary = _sort_meta.get(id_a, {})
+	var meta_b: Dictionary = _sort_meta.get(id_b, {})
+	var valid_a := bool(meta_a.get("center_valid", false))
+	var valid_b := bool(meta_b.get("center_valid", false))
+	if valid_a != valid_b:
+		return valid_a
+	if valid_a:
+		var dx_a := float(meta_a.get("x", 0.0)) - _sort_origin_x
+		var dz_a := float(meta_a.get("z", 0.0)) - _sort_origin_z
+		var dx_b := float(meta_b.get("x", 0.0)) - _sort_origin_x
+		var dz_b := float(meta_b.get("z", 0.0)) - _sort_origin_z
+		var dist_a := dx_a * dx_a + dz_a * dz_a
+		var dist_b := dx_b * dx_b + dz_b * dz_b
+		if dist_a < dist_b:
+			return true
+		if dist_b < dist_a:
+			return false
+	return id_a < id_b
 
 
 func _normalize_kind(raw) -> String:
@@ -1612,7 +1923,7 @@ func _sync_search_field() -> void:
 	_filter_updating = false
 
 
-func _apply_filter_change(announce: bool) -> void:
+func _apply_filter_change(announce: bool, announce_kind: String = "filter") -> void:
 	_rebuild_rows()
 	_apply_labels()
 	if _open:
@@ -1622,7 +1933,55 @@ func _apply_filter_change(announce: bool) -> void:
 		else:
 			_restore_focus()
 		if announce:
-			_announce_filter_result()
+			if announce_kind == "sort":
+				_announce_sort_result()
+			else:
+				_announce_filter_result()
+
+
+func _announce_sort_result() -> void:
+	var mode_text := _sort_mode_text(_sort_mode)
+	var params := {
+		"mode": mode_text,
+		"shown": _fmt_int(_row_order.size()),
+		"matched": _fmt_int(_matched),
+		"total": _fmt_int(_total),
+	}
+	if _matched == 0 and _total > 0:
+		if sort_fallback_active():
+			_announce(_t(
+				"base.ui.locate.sort.announce_fallback_empty",
+				"Distance unavailable. ID order: 0 of {total} buildings.",
+				{"total": _fmt_int(_total)}
+			), "sort")
+			return
+		_announce(_t(
+			"base.ui.locate.sort.announce_empty",
+			"Sorted by {mode}. No matches. Showing 0 of {total} buildings.",
+			{"mode": mode_text, "total": _fmt_int(_total)}
+		), "sort")
+		return
+	if sort_fallback_active():
+		_announce(_t(
+			"base.ui.locate.sort.announce_fallback",
+			"Distance unavailable. ID order: {shown} of {matched} matches ({total} buildings).",
+			params
+		), "sort")
+		return
+	_announce(_t(
+		"base.ui.locate.sort.announce",
+		"Sorted by {mode}. Showing {shown} of {matched} matches ({total} buildings).",
+		params
+	), "sort")
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(
+			str(SORT_KEYS[mode]),
+			str(SORT_FALLBACKS.get(mode, mode.capitalize()))
+		)
+	return _t("base.ui.locate.sort.id", "ID")
 
 
 func _announce_filter_result() -> void:
@@ -1694,6 +2053,15 @@ func _apply_labels() -> void:
 		_age_label.text = age_label_text
 		_age_label.accessibility_name = _bounded(age_label_text)
 		_age_label.accessibility_description = _bounded(age_group_desc)
+	if _sort_label != null:
+		var sort_label_text := _t("base.ui.locate.sort.label", "Sort")
+		var sort_group_desc := _t(
+			"base.ui.locate.sort.a11y_group",
+			"Sort buildings"
+		)
+		_sort_label.text = sort_label_text
+		_sort_label.accessibility_name = _bounded(sort_label_text)
+		_sort_label.accessibility_description = _bounded(sort_group_desc)
 	var chip_desc := _t(
 		"base.ui.locate.filter.chip_desc",
 		"Press Enter or A to filter by this option."
@@ -1738,6 +2106,26 @@ func _apply_labels() -> void:
 		chip.accessibility_name = _bounded(a11y_text)
 		chip.accessibility_description = _bounded(chip_desc)
 		_style_filter_chip(chip, code == _age_filter)
+	var sort_chip_desc := _t(
+		"base.ui.locate.sort.chip_desc",
+		"Press Enter, Space, or A to sort by this option."
+	)
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(code)
+		if sort_chip == null:
+			continue
+		var sort_text := _sort_mode_text(code)
+		var sort_a11y_text := _t(
+			"base.ui.locate.sort.chip",
+			"Sort: {mode}",
+			{"mode": sort_text}
+		)
+		sort_chip.text = sort_text
+		sort_chip.set_pressed_no_signal(code == _sort_mode)
+		sort_chip.disabled = not has_items
+		sort_chip.accessibility_name = _bounded(sort_a11y_text)
+		sort_chip.accessibility_description = _bounded(sort_chip_desc)
+		_style_filter_chip(sort_chip, code == _sort_mode)
 	if _search_label != null:
 		var search_name := _t("base.ui.locate.search.a11y_name", "Search buildings")
 		var search_desc := _t(

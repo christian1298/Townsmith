@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 tags:
   - townsmith
   - settings
@@ -798,10 +798,10 @@ chords in EN/DE, and the boot line.
   policy saved-preset delete confirmation inherit RTL on startup/locale change,
   numeric/coordinate inputs and bridge data fields stay LTR-readable, EN/DE
   stay LTR and restore exact EN geometry, and keyboard/pad modal paths leave
-  bridge checksums unchanged. The blueprint editor, connected settlement
-  screen (`settlement_screen.gd`), chat panel, benchmark/report screens, and 3D
-  labels still stay LTR; there are no RTL translations, reviewed Arabic/Hebrew
-  glyph coverage, or recorded RTL visual pass yet (docs/16 §11c).
+  bridge checksums unchanged. The blueprint editor, connected settlement screen (`settlement_screen.gd`),
+  chat panel, benchmark/report screens and mod manager mirror as RTL proxies;
+  in-game chat wiring and 3D labels still stay LTR, and reviewed RTL
+  translations/glyphs/visual pass remain open (docs/16 §11c).
 - Pack fonts are optional and accessibility-relevant: a pack may declare
   `font` or `fonts.body` / `fonts.display` plus up to four `fallbacks`
   (docs/16 §11d). The body font reaches the menu, world HUD, and editor through
@@ -843,6 +843,14 @@ chords in EN/DE, and the boot line.
   full/partial overrides, invalid warning/fallback, HUD integration, RTL/
   pseudo numeric runs, startup discovery, reload/removal, and no pack/save/
   settings writes.
+
+### Wave 91 settings, overlay, and filter contracts (2026-12-31)
+
+- **Overlay color modes:** `overlay_palette.gd` provides Off/High contrast/Protanopia/Deuteranopia/Tritanopia tables for service/utility coverage, served markers, tourism, zone fills/heat/previews/lots, demand/heatmap/land-value/road-access/road-tier ramps, utility lines, transit/bus markers/ribbons, pedestrian ribbons and traffic materials. `world_placement.gd` recolors live on color-mode changes and keeps HUD legends mode-coherent; wet road materials rebase without losing wet shading. Off matches every prior color/alpha exactly and restores the baseline signature; `OVERLAY_PALETTE status=ok checks=497 modes=5 off=1 live=1 invariants=1 photo=1 readonly=1 i18n=1` (`scripts/smoke_overlay_palette.sh`).
+- **Main-menu settings search:** focusable `SettingsSearch` + Clear filters settings rows/groups/action panels case-insensitively over localized labels/descriptions, option names and rebind actions. Hidden rows collapse without changing staged values, defaults/Reset/Save/Cancel stay intact, query resets on open/close, focus neighbors restore on clear/close, and EN/DE/pseudo/150% bounds hold: `SETTINGS_SEARCH status=ok checks=50 label=1 desc=1 option=1 action=1 pending=1 nomatch=1 reopen=1 reset=1 clear=1 keys=1 focus=1 pad=1 save=1 cancel=1 i18n=1 layout=1 nowrite=1` (`scripts/smoke_settings_search.sh`).
+- **Overlay data table filter:** `Ctrl+T` gains a 64-char filter + Clear matching displayed cell/header text; Copy/Export TSV use the visible filtered rows/headers, empty query preserves prior behavior, and grid/a11y/focus stay bounded (`DATA_TABLE_FILTER status=ok checks=205 match=1 nav=1 nomatch=1 empty=1 clear=1 copy=1 export=1 typed=1 pad=1 focus=1 i18n=1 bounds=1 readonly=1`; `scripts/smoke_data_table_filter.sh`).
+- **Additional read-only controls:** achievements All/Earned/Claimed/Locked filter (`ACHIEVEMENTS_FILTER checks=226`), locate ID/Name/Age/Distance sort (`LOCATE_SORT checks=188`), notification text search (`NOTIFICATION_SEARCH checks=183`), research tree search (`RESEARCH_SEARCH checks=266`), events kind filter (`EVENTS_KIND_FILTER checks=282`), photo gallery Newest/Oldest/Name sort (`PHOTO_GALLERY_SORT checks=92`), build catalog Default/Name/Cost/Age sort (`CATALOG_SORT checks=237`), land value Default/Value/Rent/Name sort (`LAND_VALUE_SORT checks=211`), and bus line editor Delete with Cancel-first confirmation (`BUS_LINE_DELETE checks=45`). All are presentation/session filters or host-wired authoritative actions with bounded a11y and no new save fields.
+- **Local content-mismatch screen:** missing/mismatched content save loads show a read-only Try again/Back overlay with EN/DE and a11y metadata; no substitution, remap, download, or save writes (`LOCAL_CONTENT_MISMATCH status=ok checks=104`).
 
 ## 7. Testing
 

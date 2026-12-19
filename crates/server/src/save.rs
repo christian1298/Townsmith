@@ -372,6 +372,8 @@ pub mod codes {
     pub const CONTENT_MISSING: &str = "save.content_missing";
     /// The saved live-pack identity differs from the configured pack.
     pub const CONTENT_MISMATCH: &str = "save.content_mismatch";
+    /// The world was opened without its required content pack and is read-only.
+    pub const CONTENT_READ_ONLY: &str = "content_read_only";
     /// Neither the primary save nor its backup exists.
     pub const NOT_FOUND: &str = "save.not_found";
     /// The primary and its backup are both unusable.
@@ -418,6 +420,68 @@ impl ContentIdentity {
             ));
         }
         Ok(())
+    }
+}
+
+/// Outcome of checking a save's content identity against the configured live pack.
+///
+/// `ReadOnlyMissing` means the save is content-bound and the server has no
+/// live pack; `ReadOnlyMismatch` means the saved and configured identities
+/// differ. Both are produced only by the explicit `--accept-missing-content`
+/// inspection opt-in; the strict path fails closed instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentLoadMode {
+    /// Base-only/base-only or exact matching live-pack identity.
+    ReadWrite,
+    /// Content-bound save inspected with no configured live pack.
+    ReadOnlyMissing,
+    /// Content-bound save inspected with a different live pack identity.
+    ReadOnlyMismatch,
+}
+
+impl ContentLoadMode {
+    /// Whether the loaded world must refuse saves and content mutations.
+    #[must_use]
+    pub const fn read_only(self) -> bool {
+        matches!(self, Self::ReadOnlyMissing | Self::ReadOnlyMismatch)
+    }
+
+    /// Stable status spelling for the startup marker.
+    #[must_use]
+    pub const fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::ReadWrite => None,
+            Self::ReadOnlyMissing => Some("missing"),
+            Self::ReadOnlyMismatch => Some("mismatch"),
+        }
+    }
+}
+
+/// Compare a save's recorded identity with the configured server identity.
+///
+/// This is the shared strict/inspection decision behind the server load path.
+/// With `accept_missing_content = false` it matches
+/// [`ServerSave::validate_content_identity`] exactly. With `true`, a
+/// content-bound save whose pack is missing (`expected = None`) or different
+/// loads read-only instead of failing closed. A live-pack server still rejects
+/// a base-only save with `save.content_identity_missing`: there is no recorded
+/// identity to inspect.
+pub fn content_load_mode(
+    expected: Option<&ContentIdentity>,
+    saved: Option<&ContentIdentity>,
+    accept_missing_content: bool,
+) -> Result<ContentLoadMode, SaveError> {
+    match (saved, expected) {
+        (None, None) => Ok(ContentLoadMode::ReadWrite),
+        (None, Some(_)) => Err(SaveError::ContentIdentityMissing),
+        (Some(_), None) if accept_missing_content => Ok(ContentLoadMode::ReadOnlyMissing),
+        (Some(_), None) => Err(SaveError::ContentMissing),
+        (Some(found), Some(expected)) if found == expected => Ok(ContentLoadMode::ReadWrite),
+        (Some(_), Some(_)) if accept_missing_content => Ok(ContentLoadMode::ReadOnlyMismatch),
+        (Some(found), Some(expected)) => Err(SaveError::ContentMismatch {
+            expected: format!("{}@{}", expected.pack_id, expected.pack_version),
+            found: format!("{}@{}", found.pack_id, found.pack_version),
+        }),
     }
 }
 
@@ -708,6 +772,8 @@ pub enum SaveError {
     ContentMissing,
     /// The configured live pack differs from the saved identity.
     ContentMismatch { expected: String, found: String },
+    /// The world was opened without its required content pack and is read-only.
+    ContentReadOnly,
     /// A rollback boundary's content identity differs from the live world.
     RollbackContentMismatch,
     /// A rollback boundary restored to an unexpected checksum.
@@ -755,6 +821,7 @@ impl SaveError {
             Self::ContentIdentityMissing => codes::CONTENT_IDENTITY_MISSING,
             Self::ContentMissing => codes::CONTENT_MISSING,
             Self::ContentMismatch { .. } => codes::CONTENT_MISMATCH,
+            Self::ContentReadOnly => codes::CONTENT_READ_ONLY,
             Self::RollbackContentMismatch => codes::JOURNAL_CONTENT_MISMATCH,
             Self::RollbackFailed => codes::JOURNAL_ROLLBACK_FAILED,
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
@@ -800,6 +867,7 @@ impl std::fmt::Display for SaveError {
             Self::ContentIdentityMissing => formatter.write_str("server save v3 has no content identity"),
             Self::ContentMissing => formatter.write_str("save requires a live content pack but the server has none"),
             Self::ContentMismatch { expected, found } => write!(formatter, "live content pack {found} does not match saved identity {expected}"),
+            Self::ContentReadOnly => formatter.write_str("this world was opened without its required content pack; restore the pack and load it again before saving"),
             Self::RollbackContentMismatch => {
                 formatter.write_str("rollback boundary content identity does not match the live world")
             }
@@ -904,6 +972,9 @@ impl ServerWorld {
 
     /// Serialize the current state as validated pretty JSON.
     pub fn to_save_json_pretty(&self) -> Result<String, SaveError> {
+        if self.content_read_only {
+            return Err(SaveError::ContentReadOnly);
+        }
         let save = self.to_save();
         save.validate()?;
         Ok(serde_json::to_string_pretty(&save)?)
@@ -1097,6 +1168,72 @@ impl ServerWorld {
                     recovered_from_backup: true,
                 },
             }),
+            Err(backup_error) => {
+                if primary_error.is_not_found() && backup_error.is_not_found() {
+                    Err(SaveError::NotFound(path.to_path_buf()))
+                } else {
+                    Err(SaveError::Corrupt {
+                        path: path.to_path_buf(),
+                        reason: format!("primary: {primary_error}; backup: {backup_error}"),
+                    })
+                }
+            }
+        }
+    }
+}
+
+impl ServerWorld {
+    /// Load a world and enforce the D-035/D-045 content identity contract.
+    ///
+    /// Without `accept_missing_content` this is strictly fail-closed on a
+    /// missing or mismatched pack identity. With it, a content-bound save
+    /// whose recorded pack is absent or different loads the ordinary stores
+    /// read-only: the recorded identity stays on the world, no runtime content
+    /// is resolved, and every later save fails with `content_read_only`.
+    pub fn load_from_content_checked(
+        path: impl AsRef<Path>,
+        expected: Option<&ContentIdentity>,
+        accept_missing_content: bool,
+    ) -> Result<LoadedWorld, SaveError> {
+        let path = path.as_ref();
+        let backup = backup_path(path);
+
+        let primary = read_save(path);
+        match primary {
+            Ok((mut world, bytes)) => {
+                let mode =
+                    content_load_mode(expected, world.content.as_ref(), accept_missing_content)?;
+                world.content_read_only = mode.read_only();
+                return Ok(LoadedWorld {
+                    world,
+                    report: SaveReport {
+                        bytes,
+                        backup_rotated: false,
+                        recovered_from_backup: false,
+                    },
+                });
+            }
+            Err(error) if error.is_not_found() && !backup.is_file() => return Err(error),
+            Err(error @ SaveError::UnsupportedVersion(_)) => return Err(error),
+            Err(_) => {}
+        }
+
+        let primary_error = primary.expect_err("primary load failed");
+        let backup = read_save(&backup);
+        match backup {
+            Ok((mut world, bytes)) => {
+                let mode =
+                    content_load_mode(expected, world.content.as_ref(), accept_missing_content)?;
+                world.content_read_only = mode.read_only();
+                Ok(LoadedWorld {
+                    world,
+                    report: SaveReport {
+                        bytes,
+                        backup_rotated: false,
+                        recovered_from_backup: true,
+                    },
+                })
+            }
             Err(backup_error) => {
                 if primary_error.is_not_found() && backup_error.is_not_found() {
                     Err(SaveError::NotFound(path.to_path_buf()))

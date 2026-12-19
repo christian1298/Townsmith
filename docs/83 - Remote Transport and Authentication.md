@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-19
+updated: 2026-12-31
 tags:
   - townsmith
   - multiplayer
@@ -465,3 +465,27 @@ An operator ban file (`--bans PATH`) is process configuration keyed by namespace
 Expired records no longer reject a join even before pruning; they are dropped when a list is loaded with the injected server clock and pruned again before every write. A legacy file without expiry, `ip_bans`, or `created_by` re-saves byte-identically. IP bans are checked before any credential work on `auth_join` and `resume`, and a live session from a banned address is evicted on its next non-exit command. Both kinds are served: `ban`/`unban` manage identity records, `ban_ip`/`unban_ip` manage normalized address records through the same atomic sidecar, and `list_bans` reports a bounded page of both. `crates/server/tests/served_ban_ip_listen.rs` and `scripts/smoke_served_bans.sh` pin the served IP path end to end.
 
 A ban is checked in three places. `auth_join` verifies the password first and only then rejects a banned account with `auth.banned`, so an attacker without the credential cannot distinguish a banned account from an unknown one. An IP ban is checked before the credential instead, because the peer address is not a secret. Installing a ban revokes every live token family for the account, so a later `resume` of an old token (or of a superseded generation) is rejected with `resume.revoked`; lifting the ban does not resurrect the token, and the player must authenticate again. A live session whose account is in the ban list is evicted on its next non-exit command: that command is rejected with `auth.banned`, the rejection is audited, and the listener closes the socket after writing it. `logout` and `disconnect` still run so the session releases its blueprint locks and online roster entry. Admin `kick` remains separate and immediate: it revokes the session family and closes the target's sockets. A banned account never receives a new token. Ban checks are process state; they are not saved, journaled, or included in the world checksum. `crates/server/tests/auth_ban_listen.rs` covers join, resume, and live eviction, and the ban-file unit tests cover format, duplicate, and mode validation.
+
+## Per-IP failed-attempt budget (2026-12-31)
+
+D-054 accepts a process-local, deterministic per-IP failed-handshake/auth
+attempt budget on top of the existing pre-auth concurrency caps and per-name
+cooldown. The listener canonicalizes the peer IP (IPv4-mapped IPv6 collapses to
+IPv4), keeps at most 4,096 tracking entries, and allows 10 failures per 60 s
+sliding window. An entry is charged on a failed TLS handshake, a rejected
+pre-auth `hello` handshake, a rejected `auth_join`/`resume`, or expiry of the
+pre-auth deadline; successful authentication, the normal `auth.required`
+transition, `not_hello` probes, and already-authenticated sessions are not
+charged. When exhausted, new connections are refused at accept and held
+pre-auth frames receive a closed `auth.rate_limited` step without reaching the
+world. Expired entries are pruned on lookup and at capacity; active blocked
+entries are retained while unblocked entries may be evicted. The budget is
+session/process-local and never enters a save, checksum, heartbeat format, or
+protocol transcript.
+
+Unit tests in `crates/server/src/listen.rs` cover refusal, window recovery, IP
+isolation, canonicalization, bounded cleanup, non-charging transitions and
+shared pre-auth ordering; `crates/server/tests/ip_attempt_budget_listen.rs`
+proves the real listener charges failures, returns `auth.rate_limited` after the
+tenth failure while leaving an authenticated session usable, and keeps existing
+auth/ban/TLS smokes green.

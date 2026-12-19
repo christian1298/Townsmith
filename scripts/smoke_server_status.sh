@@ -67,8 +67,8 @@ if [[ "$OK_OUT" != *" tick="*" day="*" clients="*" agents="*" cohorts="*" popula
 	echo "fresh status is missing fields: $OK_OUT" >&2
 	exit 1
 fi
-if [[ ! "$OK_OUT" =~ \ pid=[0-9]+\ pid_alive=(true|false|-)\ tps_window_size=[0-9]+\ tps_samples=[0-9]+\ tps_avg=(-|[0-9.]+)\ tps_min=(-|[0-9.]+)\ tps_max=(-|[0-9.]+)$ ]]; then
-	echo "fresh status is missing pid/trend fields: $OK_OUT" >&2
+if [[ ! "$OK_OUT" =~ \ pid=[0-9]+\ pid_alive=(true|false|-)\ tps_window_size=[0-9]+\ tps_samples=[0-9]+\ tps_avg=(-|[0-9.]+)\ tps_min=(-|[0-9.]+)\ tps_max=(-|[0-9.]+)\ save_footprint=(ok|partial|unset|unavailable)\ save_primary_bytes=(-|[0-9]+)\ save_backup_count=(-|[0-9]+)\ save_backup_bytes=(-|[0-9]+)\ save_total_bytes=(-|[0-9]+)\ save_footprint_reason=(-|[a-z_]+)\ save_footprint_files=[0-9]+$ ]]; then
+	echo "fresh status is missing pid/trend/footprint fields: $OK_OUT" >&2
 	exit 1
 fi
 
@@ -83,7 +83,7 @@ required = [
     "status", "version", "commit", "tick", "day", "clients", "agents",
     "cohorts", "population", "tps", "save", "uptime", "bytes",
     "last_save_unix", "pid", "pid_alive", "tps_window_size", "tps_samples",
-    "tps_avg", "tps_min", "tps_max",
+    "tps_avg", "tps_min", "tps_max", "save_footprint",
 ]
 missing = [key for key in required if key not in data]
 if missing:
@@ -113,6 +113,25 @@ for key in ("tps_avg", "tps_min", "tps_max"):
             raise SystemExit(f"{key} must be null while the window is empty: {value!r}")
     elif not isinstance(value, (int, float)):
         raise SystemExit(f"{key} is not numeric with samples={samples}: {value!r}")
+footprint = data["save_footprint"]
+if not isinstance(footprint, dict):
+    raise SystemExit(f"save_footprint is not an object: {footprint!r}")
+for key in (
+    "status", "reason", "save_path", "directory", "primary_bytes",
+    "backup_count", "backup_bytes", "total_bytes", "files",
+):
+    if key not in footprint:
+        raise SystemExit(f"save_footprint missing key: {key}")
+if footprint["status"] not in ("ok", "partial", "unset", "unavailable"):
+    raise SystemExit(f"unexpected footprint status: {footprint['status']!r}")
+if not isinstance(footprint["files"], list):
+    raise SystemExit(f"save_footprint.files is not a list: {footprint['files']!r}")
+if len(footprint["files"]) > 12:
+    raise SystemExit(f"save_footprint.files is not bounded: {len(footprint['files'])}")
+for row in footprint["files"]:
+    for key in ("role", "name", "path", "bytes", "error"):
+        if key not in row:
+            raise SystemExit(f"save_footprint row missing key: {key}")
 PY
 
 MISSING_OUT="$(mktemp)"

@@ -40,8 +40,8 @@ use std::time::Duration;
 use super::outbound::{OutboundError, OutboundQueue};
 use super::rollback::BoundaryRing;
 use super::{
-    run_listen, serve_connection, ListenConfig, ListenReport, PreAuthCaps, PreAuthPermit,
-    SaveState, SessionRegistry, SharedServer,
+    run_listen, serve_connection, IpAttemptBudget, ListenConfig, ListenReport, PreAuthCaps,
+    PreAuthPermit, SaveState, SessionRegistry, SharedServer,
 };
 use crate::protocol::{
     configure_stream, frame_to_io, read_json_frame, write_json_frame, ChatEntry, ClientCommand,
@@ -1140,5 +1140,6 @@ fn test_shared() -> SharedServer {
         boundaries: Mutex::new(BoundaryRing::new(0)),
         tls_handshake_failures: Mutex::new(0),
         pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
+        ip_attempts: Mutex::new(IpAttemptBudget::default()),
     }
 }

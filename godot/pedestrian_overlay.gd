@@ -23,6 +23,7 @@ extends Node3D
 ## Nothing here writes the path store, treasury, save, or a checksum.
 
 const UiDirection = preload("res://ui_direction.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 const FOOTPATH_COLOR := Color(0.88, 0.82, 0.66, 0.55)
 const SHORTCUT_COLOR := Color(1.0, 0.68, 0.15, 0.72)
 const SHORTCUT_HIGHLIGHT_COLOR := Color(1.0, 0.88, 0.30, 0.96)
@@ -57,6 +58,8 @@ var _highlight_instance: MultiMeshInstance3D
 var _foot_multimesh: MultiMesh
 var _shortcut_multimesh: MultiMesh
 var _highlight_multimesh: MultiMesh
+var _layer_materials: Dictionary = {}
+var _palette_mode := "off"
 
 var _legend_layer: CanvasLayer
 var _legend_panel: PanelContainer
@@ -93,6 +96,7 @@ func _make_layer(node_name: String, color: Color) -> MultiMeshInstance3D:
 	material.albedo_color = color
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mesh.material = material
+	_layer_materials[node_name] = material
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = mesh
@@ -148,6 +152,38 @@ func _make_label(parent: Node, node_name: String, size: int, color: Color) -> La
 	label.add_theme_color_override("font_color", color)
 	parent.add_child(label)
 	return label
+
+
+## Re-skin the pooled ribbons and legend text for a colour mode. Read-only:
+## no path store, save, or checksum change.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	var colors := OverlayPalette.pedestrian(_palette_mode)
+	_apply_color("PedestrianOverlayFootpaths", colors["footpath"])
+	_apply_color("PedestrianOverlayShortcuts", colors["shortcut"])
+	_apply_color("PedestrianOverlayShortcutsInUse", colors["highlight"])
+	for row in _paths:
+		var highlighted := bool(row.get("highlighted", false))
+		var shortcut := bool(row.get("shortcut", false))
+		row["color"] = colors["highlight"] if highlighted else (
+			colors["footpath"] if not shortcut else colors["shortcut"]
+		)
+	if _counts_label != null:
+		_counts_label.add_theme_color_override(
+			"font_color",
+			Color(0.96, 0.80, 0.45) if _palette_mode == "off" 			else colors["highlight"]
+		)
+	return _palette_mode
+
+
+func _apply_color(node_name: String, color: Color) -> void:
+	var material: StandardMaterial3D = _layer_materials.get(node_name, null)
+	if material != null:
+		material.albedo_color = color
+
+
+func palette_mode() -> String:
+	return _palette_mode
 
 
 func configure(translator) -> void:
@@ -349,6 +385,7 @@ func _collect_paths(core, seed: int) -> void:
 		# use and highlight it. This is the documented additive-free fallback.
 		var highlighted := shortcut
 		var ground := _ground(core, seed, cx, cz)
+		var colors := OverlayPalette.pedestrian(_palette_mode)
 		var row_state := {
 			"id": int(dict.get("id", -1)),
 			"kind": kind,
@@ -358,8 +395,8 @@ func _collect_paths(core, seed: int) -> void:
 			"state": "highlighted" if highlighted else (
 				"footpath" if not shortcut else "shortcut"
 			),
-			"color": SHORTCUT_HIGHLIGHT_COLOR if highlighted else (
-				FOOTPATH_COLOR if not shortcut else SHORTCUT_COLOR
+			"color": colors["highlight"] if highlighted else (
+				colors["footpath"] if not shortcut else colors["shortcut"]
 			),
 			"length_m": length,
 			"width_m": width,

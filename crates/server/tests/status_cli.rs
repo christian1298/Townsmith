@@ -43,15 +43,17 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn heartbeat_json() -> String {
+fn heartbeat_json(save_path: &str) -> String {
+    let escaped = save_path.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
-        r#"{{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":{},"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"tps_window_size":12,"tps_samples":3,"tps_avg":1.667,"tps_min":1.0,"tps_max":2.5,"save_path":"/srv/world.json","save_bytes":576,"last_save_unix":150}}"#,
+        r#"{{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":{},"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"tps_window_size":12,"tps_samples":3,"tps_avg":1.667,"tps_min":1.0,"tps_max":2.5,"save_path":"{escaped}","save_bytes":576,"last_save_unix":150}}"#,
         std::process::id()
     )
 }
 
 fn write_heartbeat(path: &Path) {
-    std::fs::write(path, heartbeat_json()).expect("write heartbeat");
+    let save = path.with_file_name("world.json");
+    std::fs::write(path, heartbeat_json(&save.to_string_lossy())).expect("write heartbeat");
 }
 
 fn set_mtime(path: &Path, unix_seconds: u64) {
@@ -82,7 +84,7 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
     assert!(line.contains(" tick=- day=- clients=- "), "{line}");
     assert!(
         line.ends_with(
-            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=-"
+            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0"
         ),
         "{line}"
     );
@@ -121,6 +123,9 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
 fn fresh_heartbeat_is_ok_and_stale_is_partial() {
     let dir = TempDir::new("fresh");
     let path = dir.file("world.status.json");
+    std::fs::write(dir.file("world.json"), vec![b' '; 576]).expect("write primary save");
+    std::fs::write(dir.file("world.json.bak"), vec![b' '; 24]).expect("write backup save");
+    std::fs::write(dir.file("world.json.bak.1"), vec![b' '; 10]).expect("write rotation");
     write_heartbeat(&path);
 
     let fresh = run(&["--status", "--status-file", path.to_str().unwrap()]);
@@ -140,7 +145,7 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
     };
     assert!(
         line.ends_with(&format!(
-            " pid_alive={alive} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500"
+            " pid_alive={alive} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=2 save_backup_bytes=34 save_total_bytes=610 save_footprint_reason=- save_footprint_files=3"
         )),
         "{line}"
     );
@@ -176,9 +181,33 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
         "last_save_unix",
         "pid",
         "pid_alive",
+        "save_footprint",
     ] {
         assert!(json.get(key).is_some(), "{key} must be present");
     }
+    let footprint = &json["save_footprint"];
+    for key in [
+        "status",
+        "reason",
+        "save_path",
+        "directory",
+        "primary_bytes",
+        "backup_count",
+        "backup_bytes",
+        "total_bytes",
+        "files",
+    ] {
+        assert!(
+            footprint.get(key).is_some(),
+            "save_footprint.{key} must be present"
+        );
+    }
+    assert_eq!(footprint["status"], "ok");
+    assert_eq!(footprint["primary_bytes"], 576);
+    assert_eq!(footprint["backup_count"], 2);
+    assert_eq!(footprint["backup_bytes"], 34);
+    assert_eq!(footprint["total_bytes"], 610);
+    assert_eq!(footprint["files"].as_array().map(Vec::len), Some(3));
     assert_eq!(json["tick"], 23);
     assert_eq!(json["bytes"], 576);
     assert_eq!(json["last_save_unix"], 150);

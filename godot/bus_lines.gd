@@ -10,6 +10,8 @@ extends Node3D
 ## every segment/marker/colour let the headless smoke assert the exact drawing
 ## without a graphics device.
 
+const OverlayPalette = preload("res://overlay_palette.gd")
+
 const LINE_PALETTE: Array[Color] = [
 	Color(0.18, 0.78, 0.86),
 	Color(0.98, 0.62, 0.20),
@@ -56,6 +58,12 @@ var _ghost_colors: Array[Color] = []
 var _cursor: Dictionary = {}
 var _remove: Dictionary = {}
 var _remove_nodes: Array[Node3D] = []
+var _palette_mode := "off"
+var _last_committed_payload: Dictionary = {}
+var _ghost_input_stops: Array[Vector2i] = []
+var _ghost_input_cursor := Vector2i(-999999, -999999)
+var _ghost_input_valid := false
+var _ghost_input_has_cursor := false
 
 
 func configure(core, seed: int, i18n) -> void:
@@ -76,10 +84,34 @@ func configure(core, seed: int, i18n) -> void:
 		add_child(_highlight_root)
 
 
-## Deterministic per-line colour: ids 1..N cycle the fixed palette.
+## Deterministic per-line colour: ids 1..N cycle the mode's fixed palette.
 func line_color(line_id: int) -> Color:
-	var index := (maxi(line_id, 1) - 1) % LINE_PALETTE.size()
-	return LINE_PALETTE[index]
+	var palette := OverlayPalette.transit_lines(_palette_mode)
+	if palette.is_empty():
+		return Color(0.7, 0.7, 0.7)
+	var index := (maxi(line_id, 1) - 1) % palette.size()
+	return palette[index]
+
+
+## Re-skin committed/ghost/remove geometry for a colour mode from the last
+## read-only payload; never touches the bridge, save, or checksum.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	var remove_line := int(_remove.get("line_id", -1))
+	var remove_stop := int(_remove.get("stop_index", -1))
+	if not _last_committed_payload.is_empty():
+		refresh_committed(_last_committed_payload)
+		if remove_line >= 0:
+			set_remove_highlight(remove_line, remove_stop)
+	refresh_ghost(
+		_ghost_input_stops, _ghost_input_cursor, _ghost_input_valid,
+		_ghost_input_has_cursor
+	)
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
 
 
 func state() -> Dictionary:
@@ -159,6 +191,7 @@ func remove_state() -> Dictionary:
 ## Rebuild committed geometry from `core.transit_lines()`. Returns the overlay
 ## state summary (`lines`, `stops`, `ribbons`, `markers`, `checksum`, `state`).
 func refresh_committed(payload: Dictionary) -> Dictionary:
+	_last_committed_payload = payload.duplicate(true)
 	_clear_root(_committed_root)
 	_lines.clear()
 	_ribbons.clear()
@@ -258,6 +291,14 @@ func refresh_ghost(
 	cursor_valid: bool,
 	has_cursor: bool = true
 ) -> Dictionary:
+	_ghost_input_stops = stops.duplicate()
+	_ghost_input_cursor = cursor_cell
+	_ghost_input_valid = cursor_valid
+	_ghost_input_has_cursor = has_cursor
+	var ghost_colors := OverlayPalette.bus_ghost(_palette_mode)
+	var ghost_color: Color = ghost_colors["ghost"]
+	var cursor_valid_color: Color = ghost_colors["cursor_valid"]
+	var cursor_invalid_color: Color = ghost_colors["cursor_invalid"]
 	_clear_root(_ghost_root)
 	_ghost_stops.clear()
 	_ghost_ribbons.clear()
@@ -272,36 +313,36 @@ func refresh_ghost(
 	var count := mini(stops.size(), MAX_DRAWN_STOPS)
 	for index in count:
 		var cell: Vector2i = stops[index]
-		_add_stop_node(_ghost_root, cell, GHOST_COLOR, GHOST_LIFT_M, STOP_RADIUS_M * 0.85)
-		_ghost_colors.append(GHOST_COLOR)
+		_add_stop_node(_ghost_root, cell, ghost_color, GHOST_LIFT_M, STOP_RADIUS_M * 0.85)
+		_ghost_colors.append(ghost_color)
 		_ghost_stops.append({
 			"index": index + 1,
 			"cell": cell,
 			"position": _ground_point(cell, GHOST_LIFT_M),
-			"color": GHOST_COLOR,
+			"color": ghost_color,
 		})
 	for index in range(1, count):
 		var from_cell: Vector2i = stops[index - 1]
 		var to_cell: Vector2i = stops[index]
-		_add_ribbon_node(_ghost_root, from_cell, to_cell, GHOST_COLOR, GHOST_LIFT_M, RIBBON_WIDTH_M)
-		_ghost_colors.append(GHOST_COLOR)
+		_add_ribbon_node(_ghost_root, from_cell, to_cell, ghost_color, GHOST_LIFT_M, RIBBON_WIDTH_M)
+		_ghost_colors.append(ghost_color)
 		_ghost_ribbons.append({
 			"from": from_cell,
 			"to": to_cell,
-			"color": GHOST_COLOR,
+			"color": ghost_color,
 		})
 	if has_cursor and cursor_cell.x != -999999 and cursor_cell.y != -999999:
-		var cursor_color := GHOST_CURSOR_VALID if cursor_valid else GHOST_CURSOR_INVALID
+		var cursor_color := cursor_valid_color if cursor_valid else cursor_invalid_color
 		_add_stop_node(_ghost_root, cursor_cell, cursor_color, GHOST_LIFT_M, STOP_RADIUS_M * 0.7)
 		_ghost_colors.append(cursor_color)
 		if count > 0 and cursor_valid:
 			var last_cell: Vector2i = stops[count - 1]
 			if last_cell != cursor_cell:
 				_add_ribbon_node(
-					_ghost_root, last_cell, cursor_cell, GHOST_COLOR,
+					_ghost_root, last_cell, cursor_cell, ghost_color,
 					GHOST_LIFT_M, RIBBON_WIDTH_M * 0.6
 				)
-				_ghost_colors.append(GHOST_COLOR)
+				_ghost_colors.append(ghost_color)
 		_cursor = {
 			"cell": cursor_cell,
 			"valid": cursor_valid,
@@ -327,6 +368,7 @@ func set_remove_highlight(line_id: int, stop_index: int = -1) -> Dictionary:
 	if line.is_empty():
 		return _remove.duplicate(true)
 	var cells: Array = line.get("stops", [])
+	var remove_color: Color = OverlayPalette.bus_ghost(_palette_mode)["remove"]
 	_remove = {
 		"active": true,
 		"line_id": line_id,
@@ -338,11 +380,11 @@ func set_remove_highlight(line_id: int, stop_index: int = -1) -> Dictionary:
 		var cell: Vector2i = cells[index]
 		if stop_index >= 0 and index != stop_index - 1:
 			continue
-		_add_stop_node(_highlight_root, cell, REMOVE_COLOR, GHOST_LIFT_M, STOP_RADIUS_M * 1.35)
+		_add_stop_node(_highlight_root, cell, remove_color, GHOST_LIFT_M, STOP_RADIUS_M * 1.35)
 		highlighted.append(cell)
 	if highlighted.is_empty() and cells.size() > 0:
 		var cell: Vector2i = cells[0]
-		_add_stop_node(_highlight_root, cell, REMOVE_COLOR, GHOST_LIFT_M, STOP_RADIUS_M * 1.35)
+		_add_stop_node(_highlight_root, cell, remove_color, GHOST_LIFT_M, STOP_RADIUS_M * 1.35)
 		highlighted.append(cell)
 	_remove["cells"] = highlighted
 	return _remove.duplicate(true)

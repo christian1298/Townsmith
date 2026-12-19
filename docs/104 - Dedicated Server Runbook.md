@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-19
+updated: 2026-12-31
 tags:
   - townsmith
   - server
@@ -108,7 +108,7 @@ running server, loads a world, locks anything, or writes a file.
 | Option | Meaning |
 |---|---|
 | `--status` | Read the heartbeat and print the one-line marker |
-| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `pid_alive`, `tps_window_size`, `tps_samples`, `tps_avg`, `tps_min`, `tps_max`, `stale`, and `heartbeat_error` |
+| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `pid_alive`, `tps_window_size`, `tps_samples`, `tps_avg`, `tps_min`, `tps_max`, `stale`, `heartbeat_error`, and `save_footprint`. |
 | `--status-file PATH` | Read (or, with `--listen`, write) this heartbeat instead of the default |
 | `--save PATH` | Use `<PATH>.status.json` as the default heartbeat path |
 
@@ -166,6 +166,16 @@ trend samples keep `tps_avg`/`tps_min`/`tps_max` null. Unit tests in
 PID liveness (current/alive, zero, missing, and unsupported fallback
 semantics), ring wrap/count/min/max/average rounding, backwards ticks, legacy
 heartbeat parsing, and additive JSON/marker output.
+
+**Save-storage footprint (2026-12-31).** `--status` computes an additive
+read-only `save_footprint` from the heartbeat's recorded `save_path`, using
+metadata-only lookups (never opening or rewriting save contents) for the
+primary, `<save>.bak`, and `.bak.1`–`.bak.10` rotations. It is bounded to 12
+sorted `files[]` rows and reports `status` (`ok|partial|unset|unavailable`),
+`reason`, `primary_bytes`, `backup_count`, `backup_bytes`, `total_bytes`, and
+per-file `role/name/path/bytes/error`; missing or unreadable values stay
+`null`, and a missing primary is `partial`/`primary_missing` rather than a fake
+zero. Human output appends `save_footprint=… save_primary_bytes=… save_backup_count=… save_backup_bytes=… save_total_bytes=… save_footprint_reason=… save_footprint_files=…`; existing heartbeat fields, exit codes and stale/partial behavior are unchanged.
 
 ## 3. Monitor
 
@@ -414,6 +424,12 @@ RECONNECT_STRESS clients=4 rounds=3 status=ok
 
 The repetitions catch ordering leaks rather than timing. Two limits are deliberate: the grace window is tick-based, and idle peers may be closed by outbound-queue backpressure during a long tick advance (the test treats that as expected and only pins "no resurrection" plus "a fresh join succeeds").
 
+## 5c. Wave 91 server additions (2026-12-31)
+
+- **Missing-content read-only load (`--accept-missing-content`).** Pass this opt-in flag to load a content-bound save whose recorded live pack is missing or mismatched from the configured pack. The server retains the recorded identity, resolves no mismatched runtime content, prints `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`, and refuses every save or mutating command with stable code `content_read_only`. Strict loads remain fail-closed (`save.content_missing`/`save.content_mismatch`/`save.content_identity_missing`), base-only saves stay byte-identical, and no pack is downloaded, installed, remapped or substituted. The exact content-dependent simulation freeze list remains Q-129.
+- **Offline save comparison.** `townsmith-content save diff <save-a> <save-b> [--json]` compares two existing saves read-only without writing either file. Text prints `SAVE_DIFF status=ok changed=<0|1> …` with bounded `SAVE_DIFF_STORE` and `SAVE_DIFF_CHANGE` details; JSON includes deterministic `a`, `b`, changed flags, all eight store summaries and a bounded `changes[]` list (64 entries, paths capped at 256 chars). Inputs are capped at 512 MiB; malformed/missing inputs fail with stable `save.*` codes and exit 1, usage exits 2, and a successful comparison with differences still exits 0.
+- **Per-IP failed-attempt budget.** Failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume` and pre-auth deadline expiries are charged per canonical peer IP (IPv4-mapped IPv6 collapses to IPv4) at 10 failures per 60 s window with a 4,096-entry bounded map. Exhaustion rejects new connections or the next pre-auth frame with `auth.rate_limited`; successful auth, `not_hello` probes and already-authenticated sessions are unaffected, and existing 16/IP + 256-global pre-auth caps and per-name cooldown stay unchanged. Details and tests are in [[83 - Remote Transport and Authentication]] and D-054.
+
 ## 6. Incident procedure
 
 1. Stop accepting new clients; keep the process for logs if it is safe.
@@ -426,8 +442,10 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 
 - Logout, kick, persisted account bans, expiring bans, exact and CIDR IP bans,
   served `ban_ip`/`unban_ip`/`list_bans`, `created_by` attribution, and the
-  offline CLI are implemented; treat the auth path as co-op-friendly rather
-  than hostile-internet hardened.
+  offline CLI, per-IP failed-attempt budget, and local read-only
+  content-mismatch screen are implemented; treat the auth path as
+  co-op-friendly rather than hostile-internet hardened. The 24-hour soak and
+  public-scale proxy/deployment tuning remain open.
 - The 24-hour four-player run has not been recorded on release hardware.
 - No external crash reporter; logs and the support bundle are the current evidence path.
 - Steam/transport packaging is covered by [[101 - Phase 8 Release Readiness]].

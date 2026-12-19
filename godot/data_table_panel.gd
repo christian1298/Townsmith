@@ -19,16 +19,34 @@ extends RefCounted
 ##              total length;
 ##   - zones:   painted zone cells and share per kind.
 ##
+## Filter:
+##   - A focusable LineEdit and Clear button above the grid filter the visible
+##     rows live (case-insensitive, trim-leading/trailing whitespace) across
+##     every displayed cell (including the first-column row header) in the
+##     current table model. An empty/whitespace query shows all rows exactly as
+##     before; a true empty dataset and a filter no-match are distinct
+##     localized states.
+##   - Filtering keeps row order, updates the visible cursor/row indices, and
+##     applies to every overlay. Copy / Ctrl+C and Export TSV operate on the
+##     filtered visible rows with the visible column headers, and report
+##     filtered counts while the filter is active. Open resets the filter;
+##     Clear restores all rows and falls focus back to the filter field.
+##
 ## Interaction:
 ##   - Arrows / D-pad move the cell cursor by row and column; Home/End jump to
-##     the row edges, Page Up/Down move five rows, Tab / Shift+Tab cycle the
-##     cell grid, Copy, Export TSV, and Close.
-##   - Enter/Space/A activates Copy, Export TSV, or Close; Ctrl+C copies the
-##     whole table as TSV; Esc/B closes. Export writes an atomic deterministic
-##     `data_table_<overlay>.tsv` under `user://exports/` (or an injected
-##     directory for tests) with RFC-style quoted TSV fields, a header matching
-##     the visible table, and a trailing newline. The modal owns every key/pad
-##     event while open, so world hotkeys never leak through.
+##     the row edges, Page Up/Down move five rows, Up from the first row (or
+##     Down from the filter bar) crosses between the filter bar and the grid,
+##     and Tab / Shift+Tab cycle the filter field, Clear, the cell grid, Copy,
+##     Export TSV, and Close. While the filter field has focus, editable keys
+##     and caret keys (Left/Right/Home/End) stay with the LineEdit and never
+##     reach table navigation or world hotkeys.
+##   - Enter/Space/A activates Copy, Export TSV, Clear, or Close; Ctrl+C copies
+##     the visible (filtered) table as TSV; Esc/B closes. Export writes an
+##     atomic deterministic `data_table_<overlay>.tsv` under `user://exports/`
+##     (or an injected directory for tests) with RFC-style quoted TSV fields, a
+##     header matching the visible table, and a trailing newline. The modal
+##     owns every key/pad event while open, so world hotkeys never leak
+##     through.
 ##   - Every focused cell carries its localized row label and column header in
 ##     its accessibility name and announces the same sentence through a
 ##     zero-alpha 1x1 polite live region. Open, close, copy, and export announce
@@ -49,6 +67,7 @@ const EXPORT_DIR := "user://exports"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
 const PANEL_MIN_W := 700.0
+const FILTER_MAX_LENGTH := 64
 const SCROLL_MIN_H := 180.0
 const CELL_MIN_H := 30.0
 const CELL_MIN_W_WIDE := 150.0
@@ -70,6 +89,11 @@ var _root: Control
 var _panel: PanelContainer
 var _title: Label
 var _subtitle: Label
+var _filter_bar: HBoxContainer
+var _filter_label: Label
+var _filter_edit: LineEdit
+var _clear_filter_button: Button
+var _filter_status: Label
 var _scroll: ScrollContainer
 var _grid: GridContainer
 var _empty_label: Label
@@ -84,7 +108,10 @@ var _open := false
 var _overlay := "city"
 var _last_state: Dictionary = {}
 var _columns: Array = []
+var _all_rows: Array = []
 var _rows: Array = []
+var _filter_text := ""
+var _filter_updating := false
 var _header_labels: Array = []
 var _cells: Array = []
 var _row := 0
@@ -141,6 +168,9 @@ func dispose() -> void:
 	_layer = null
 	_root = null
 	_open = false
+	_all_rows.clear()
+	_rows.clear()
+	_filter_text = ""
 	_cells.clear()
 	_header_labels.clear()
 
@@ -167,6 +197,48 @@ func export_button() -> Button:
 
 func close_button() -> Button:
 	return _close_button
+
+
+func filter_node() -> LineEdit:
+	return _filter_edit
+
+
+func clear_filter_button() -> Button:
+	return _clear_filter_button
+
+
+func filter_text() -> String:
+	return _filter_text
+
+
+func filter_placeholder() -> String:
+	return _filter_edit.placeholder_text if _filter_edit != null else ""
+
+
+func filter_has_focus() -> bool:
+	return _filter_edit != null and is_instance_valid(_filter_edit) \
+		and _filter_edit.has_focus()
+
+
+func clear_has_focus() -> bool:
+	return _clear_filter_button != null and is_instance_valid(_clear_filter_button) \
+		and _clear_filter_button.has_focus()
+
+
+func filter_status_text() -> String:
+	return _filter_status.text if _filter_status != null else ""
+
+
+func filter_status_visible() -> bool:
+	return _filter_status != null and _filter_status.visible
+
+
+func is_filter_active() -> bool:
+	return not _normalized_query().is_empty()
+
+
+func total_row_count() -> int:
+	return _all_rows.size()
 
 
 func panel_node() -> PanelContainer:
@@ -414,11 +486,14 @@ func build_table(state: Dictionary, overlay: String = "") -> Dictionary:
 
 
 ## Open the modal on a fresh state snapshot. Returns false only when the UI
-## was not set up or the modal is already open.
+## was not set up or the modal is already open. Opening always resets the
+## filter so the first view matches the unfiltered table exactly.
 func open(state: Dictionary = {}, overlay: String = "") -> bool:
 	if _open or _root == null:
 		return false
 	_open = true
+	_filter_text = ""
+	_sync_filter_field()
 	_last_state = state.duplicate(true)
 	_overlay = ""
 	refresh(_last_state, overlay)
@@ -458,12 +533,18 @@ func close() -> bool:
 	return true
 
 
-## Rebuild the table from new state. Keeps the modal open/closed state, resets
-## the cursor to the first cell when the previous cursor is out of range, and
-## refocuses it without announcing over an open/close line.
+## Rebuild the table from new state. Keeps the modal open/closed state and the
+## active filter query, resets the cursor to the first cell when the previous
+## cursor is out of range, and refocuses without announcing over an open/close
+## line. Filter changes go through `_apply_filter_change()` instead.
 func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 	if _root == null:
 		return 0
+	var owner: Control = null
+	if _root.is_inside_tree():
+		owner = _root.get_viewport().gui_get_focus_owner()
+	var keep_filter_focus := owner != null and owner == _filter_edit
+	var keep_clear_focus := owner != null and owner == _clear_filter_button
 	_last_state = state.duplicate(true)
 	if not overlay.is_empty():
 		_overlay = _resolve_overlay(_last_state, overlay)
@@ -472,24 +553,173 @@ func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 	var table := build_table(_last_state, _overlay)
 	_overlay = str(table.get("overlay", "city"))
 	_columns = (table.get("columns", []) as Array).duplicate()
-	_rows = (table.get("rows", []) as Array).duplicate(true)
+	_all_rows = (table.get("rows", []) as Array).duplicate(true)
+	_compute_visible_rows()
 	_row = clampi(_row, 0, maxi(_rows.size() - 1, 0))
 	_col = clampi(_col, 0, maxi(_columns.size() - 1, 0))
 	_rebuild_grid()
 	_apply_labels()
 	if _open:
-		if _rows.is_empty():
-			_focus_control(_close_button, false)
+		if keep_filter_focus:
+			_focus_control(_filter_edit, false)
+		elif keep_clear_focus and _clear_filter_button != null \
+				and not _clear_filter_button.disabled:
+			_focus_control(_clear_filter_button, false)
+		elif _rows.is_empty():
+			if _all_rows.is_empty() or _normalized_query().is_empty():
+				_focus_control(_close_button, false)
+			else:
+				_focus_control(_filter_edit, false)
 		else:
 			_focus_cell(_row, _col, false)
 	return _rows.size()
 
 
-## Copy the whole table as TSV. A headless display server records the value
-## and reports an unavailable clipboard status without pretending the OS
-## clipboard was written.
+## Normalized trim + case-insensitive filter query.
+func _normalized_query() -> String:
+	return _filter_text.strip_edges().to_lower()
+
+
+## A row matches when the query is a substring of any displayed cell in the
+## row (including the first-column row header), case-insensitively.
+func _row_matches(row: Array, query: String) -> bool:
+	if query.is_empty():
+		return true
+	for column in _columns.size():
+		var cell := str(row[column]) if column < row.size() else ""
+		if cell.to_lower().contains(query):
+			return true
+	return false
+
+
+func _compute_visible_rows() -> void:
+	var query := _normalized_query()
+	if query.is_empty():
+		_rows = _all_rows.duplicate(true)
+		return
+	_rows = []
+	for row in _all_rows:
+		if row is Array and _row_matches(row, query):
+			_rows.append((row as Array).duplicate(true))
+
+
+func _sync_filter_field() -> void:
+	if _filter_edit == null:
+		return
+	if _filter_edit.text == _filter_text:
+		return
+	_filter_updating = true
+	_filter_edit.text = _filter_text
+	_filter_updating = false
+
+
+func _on_filter_changed(text: String) -> void:
+	if _filter_updating or not _open:
+		return
+	_filter_text = text.substr(0, FILTER_MAX_LENGTH)
+	_sync_filter_field()
+	_apply_filter_change(true)
+
+
+func _on_clear_pressed() -> void:
+	if not _open:
+		return
+	clear_filter(true)
+
+
+## Programmatic filter setter (smoke and tests). Uses the same rebuild,
+## focus restore, and announcement path as typing into the field.
+func set_filter_text(text: String, announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = text.substr(0, FILTER_MAX_LENGTH)
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+
+
+## Reset the filter field and restore the full table.
+func clear_filter(announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = ""
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+
+
+func _apply_filter_change(announce: bool) -> void:
+	if _root == null:
+		return
+	var owner: Control = null
+	if _root.is_inside_tree():
+		owner = _root.get_viewport().gui_get_focus_owner()
+	var owner_filter := owner != null and owner == _filter_edit
+	var owner_clear := owner != null and owner == _clear_filter_button
+	var owner_action: Control = null
+	if owner != null and (owner == _copy_button or owner == _export_button \
+			or owner == _close_button):
+		owner_action = owner
+	_compute_visible_rows()
+	_row = clampi(_row, 0, maxi(_rows.size() - 1, 0))
+	_col = clampi(_col, 0, maxi(_columns.size() - 1, 0))
+	_rebuild_grid()
+	_apply_labels()
+	if _scroll != null:
+		_scroll.scroll_vertical = 0
+	if not _open:
+		return
+	if owner_filter:
+		_focus_control(_filter_edit, false)
+	elif owner_clear:
+		if _clear_filter_button != null and not _clear_filter_button.disabled:
+			_focus_control(_clear_filter_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	elif owner_action != null and not (owner_action is BaseButton \
+			and (owner_action as BaseButton).disabled):
+		_focus_control(owner_action, false)
+	elif _rows.is_empty():
+		if _all_rows.is_empty():
+			_focus_control(_close_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	else:
+		_focus_cell(_row, _col, false)
+	if announce:
+		_announce_filter_result()
+
+
+func _announce_filter_result() -> void:
+	var total := _all_rows.size()
+	if _normalized_query().is_empty():
+		_announce(_t(
+			"base.ui.data_table.filter.announce_all",
+			"Showing all {total} rows.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	if _rows.is_empty():
+		_announce(_t(
+			"base.ui.data_table.filter.announce_empty",
+			"No rows match. Showing 0 of {total} rows.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	_announce(_t(
+		"base.ui.data_table.filter.announce",
+		"Showing {shown} of {total} rows.",
+		{"shown": _fmt_int(_rows.size()), "total": _fmt_int(total)}
+	), "filter")
+
+
+## Copy the visible table as TSV (only filtered rows while a filter is
+## active, with the visible column headers). A headless display server records
+## the value and reports an unavailable clipboard status without pretending
+## the OS clipboard was written.
 func copy_table() -> Dictionary:
 	_copy_requests += 1
+	var query_active := is_filter_active()
 	var result := {
 		"ok": false,
 		"status": "empty",
@@ -497,11 +727,20 @@ func copy_table() -> Dictionary:
 		"clipboard": false,
 		"written": false,
 		"rows": _rows.size(),
+		"total_rows": _all_rows.size(),
+		"filtered": query_active,
 		"reason": "",
 	}
 	if _rows.is_empty():
 		_last_copy_result = result
-		var empty_msg := _t("base.ui.data_table.copy_empty", "No rows to copy.")
+		var empty_msg: String
+		if query_active and not _all_rows.is_empty():
+			empty_msg = _t(
+				"base.ui.data_table.copy_no_match",
+				"No matching rows to copy."
+			)
+		else:
+			empty_msg = _t("base.ui.data_table.copy_empty", "No rows to copy.")
 		_set_status(empty_msg)
 		_announce(empty_msg, "copy")
 		return result
@@ -524,28 +763,50 @@ func copy_table() -> Dictionary:
 	_last_copy_result = result
 	var msg: String
 	if str(result.get("status", "")) == "copied":
-		msg = _t(
-			"base.ui.data_table.copied",
-			"Copied {rows} rows.",
-			{"rows": _fmt_int(_rows.size())}
-		)
+		if query_active:
+			msg = _t(
+				"base.ui.data_table.copied_filtered",
+				"Copied {rows} of {total} rows.",
+				{
+					"rows": _fmt_int(_rows.size()),
+					"total": _fmt_int(_all_rows.size()),
+				}
+			)
+		else:
+			msg = _t(
+				"base.ui.data_table.copied",
+				"Copied {rows} rows.",
+				{"rows": _fmt_int(_rows.size())}
+			)
 	else:
-		msg = _t(
-			"base.ui.data_table.copy_unavailable",
-			"Clipboard unavailable; {rows} rows recorded.",
-			{"rows": _fmt_int(_rows.size())}
-		)
+		if query_active:
+			msg = _t(
+				"base.ui.data_table.copy_unavailable_filtered",
+				"Clipboard unavailable; {rows} of {total} rows recorded.",
+				{
+					"rows": _fmt_int(_rows.size()),
+					"total": _fmt_int(_all_rows.size()),
+				}
+			)
+		else:
+			msg = _t(
+				"base.ui.data_table.copy_unavailable",
+				"Clipboard unavailable; {rows} rows recorded.",
+				{"rows": _fmt_int(_rows.size())}
+			)
 	_set_status(msg)
 	_announce(msg, "copy")
 	return result
 
 
-## Export the active read-only table as deterministic TSV. Writes through a
-## `.tmp` sibling plus rename so a partial file never appears under the final
-## name; empty/unavailable/oversized tables are refused before any filesystem
-## write. `path` overrides the default `user://exports/data_table_<overlay>.tsv`.
+## Export the active read-only visible table (filtered rows while a filter is
+## active) as deterministic TSV. Writes through a `.tmp` sibling plus rename so
+## a partial file never appears under the final name; empty/unavailable/
+## oversized tables are refused before any filesystem write. `path` overrides
+## the default `user://exports/data_table_<overlay>.tsv`.
 func export_table(path: String = "") -> Dictionary:
 	_export_requests += 1
+	var query_active := is_filter_active()
 	var result := {
 		"ok": false,
 		"status": "unavailable",
@@ -553,6 +814,8 @@ func export_table(path: String = "") -> Dictionary:
 		"file": "",
 		"overlay": _overlay,
 		"rows": _rows.size(),
+		"total_rows": _all_rows.size(),
+		"filtered": query_active,
 		"bytes": 0,
 		"written": false,
 		"text": "",
@@ -570,10 +833,17 @@ func export_table(path: String = "") -> Dictionary:
 	if _rows.is_empty():
 		result["status"] = "empty"
 		_last_export_result = result
-		var empty_msg := _t(
-			"base.ui.data_table.export_empty",
-			"No rows to export."
-		)
+		var empty_msg: String
+		if query_active and not _all_rows.is_empty():
+			empty_msg = _t(
+				"base.ui.data_table.export_no_match",
+				"No matching rows to export."
+			)
+		else:
+			empty_msg = _t(
+				"base.ui.data_table.export_empty",
+				"No rows to export."
+			)
 		_set_status(empty_msg)
 		_announce(empty_msg, "export")
 		return result
@@ -640,14 +910,26 @@ func export_table(path: String = "") -> Dictionary:
 	_last_export_path = abs_path
 	_last_exported_text = content
 	_last_export_result = result
-	var msg := _t(
-		"base.ui.data_table.exported",
-		"Exported {rows} rows to {file}.",
-		{
-			"rows": _fmt_int(_rows.size()),
-			"file": abs_path.get_file(),
-		}
-	)
+	var msg: String
+	if query_active:
+		msg = _t(
+			"base.ui.data_table.exported_filtered",
+			"Exported {rows} of {total} rows to {file}.",
+			{
+				"rows": _fmt_int(_rows.size()),
+				"total": _fmt_int(_all_rows.size()),
+				"file": abs_path.get_file(),
+			}
+		)
+	else:
+		msg = _t(
+			"base.ui.data_table.exported",
+			"Exported {rows} rows to {file}.",
+			{
+				"rows": _fmt_int(_rows.size()),
+				"file": abs_path.get_file(),
+			}
+		)
 	_set_status(msg)
 	_announce(msg, "export")
 	return result
@@ -668,6 +950,69 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 		KEY_TAB:
 			_cycle_focus(-1 if shift else 1)
 			return true
+	# While the filter field owns focus, editable and caret keys belong to the
+	# LineEdit and return unhandled (never moving the grid or world hotkeys).
+	if filter_has_focus():
+		match code:
+			KEY_DOWN:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_UP:
+				if not _rows.is_empty():
+					_focus_cell(_rows.size() - 1, 0, true)
+				return true
+			KEY_PAGEDOWN:
+				if not _rows.is_empty():
+					_focus_cell(mini(5, _rows.size() - 1), 0, true)
+				return true
+			KEY_PAGEUP:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_ENTER, KEY_KP_ENTER:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_SPACE:
+				return false
+		return false
+	if clear_has_focus():
+		match code:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				if _clear_filter_button != null and not _clear_filter_button.disabled:
+					clear_filter(true)
+				return true
+			KEY_LEFT:
+				_move_direction(0, -1)
+				return true
+			KEY_RIGHT:
+				_move_direction(0, 1)
+				return true
+			KEY_UP:
+				_move_direction(-1, 0)
+				return true
+			KEY_DOWN:
+				_move_direction(1, 0)
+				return true
+			KEY_HOME:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_END:
+				if not _rows.is_empty():
+					_focus_cell(_rows.size() - 1, 0, true)
+				return true
+			KEY_PAGEUP:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_PAGEDOWN:
+				if not _rows.is_empty():
+					_focus_cell(mini(5, _rows.size() - 1), 0, true)
+				return true
+		return false
+	match code:
 		KEY_LEFT:
 			_move_direction(0, -1)
 			return true
@@ -704,6 +1049,27 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 
 func handle_pad(action: String) -> bool:
 	if not _open:
+		return false
+	if filter_has_focus() or clear_has_focus():
+		match action:
+			"ui_left":
+				_cycle_bar_focus(-1)
+				return true
+			"ui_right":
+				_cycle_bar_focus(1)
+				return true
+			"ui_up":
+				_move_direction(-1, 0)
+				return true
+			"ui_down":
+				_move_direction(1, 0)
+				return true
+			"ui_accept":
+				_activate_focused()
+				return true
+			"ui_cancel":
+				close()
+				return true
 		return false
 	match action:
 		"ui_left":
@@ -775,7 +1141,45 @@ func _is_action_focused() -> bool:
 		or (_close_button != null and _close_button.has_focus())
 
 
+func _move_from_bar(dr: int, dc: int) -> void:
+	if dr > 0:
+		if not _rows.is_empty():
+			_focus_cell(0, 0, true)
+		else:
+			_focus_control(_close_button, true)
+		return
+	if dr < 0:
+		if not _rows.is_empty():
+			_focus_cell(_rows.size() - 1, 0, true)
+		else:
+			_focus_control(_close_button, true)
+		return
+	if dc != 0:
+		_cycle_bar_focus(dc)
+
+
+func _cycle_bar_focus(step: int) -> void:
+	var ring: Array = []
+	if _filter_edit != null and is_instance_valid(_filter_edit):
+		ring.append(_filter_edit)
+	if _clear_filter_button != null and is_instance_valid(_clear_filter_button) \
+			and not _clear_filter_button.disabled:
+		ring.append(_clear_filter_button)
+	if ring.is_empty():
+		return
+	var owner := _root.get_viewport().gui_get_focus_owner() if _root != null else null
+	var index := ring.find(owner)
+	if index < 0:
+		index = 0 if step >= 0 else ring.size() - 1
+	else:
+		index = posmod(index + step, ring.size())
+	_focus_control(ring[index], true)
+
+
 func _move_direction(dr: int, dc: int) -> void:
+	if filter_has_focus() or clear_has_focus():
+		_move_from_bar(dr, dc)
+		return
 	if _rows.is_empty():
 		_focus_control(_close_button, true)
 		return
@@ -794,6 +1198,9 @@ func _move_direction(dr: int, dc: int) -> void:
 		elif dr > 0:
 			_focus_cell(0, 0, true)
 		return
+	if dr < 0 and _row == 0:
+		_focus_control(_filter_edit, true)
+		return
 	var nr := clampi(_row + dr, 0, maxi(_rows.size() - 1, 0))
 	var nc := clampi(_col + dc, 0, maxi(_columns.size() - 1, 0))
 	if dr > 0 and _row >= _rows.size() - 1:
@@ -811,6 +1218,14 @@ func _move_direction(dr: int, dc: int) -> void:
 
 
 func _activate_focused() -> void:
+	if filter_has_focus():
+		if not _rows.is_empty():
+			_focus_cell(0, 0, true)
+		return
+	if clear_has_focus():
+		if _clear_filter_button != null and not _clear_filter_button.disabled:
+			clear_filter(true)
+		return
 	if _copy_button != null and _copy_button.has_focus():
 		copy_table()
 		return
@@ -826,6 +1241,11 @@ func _activate_focused() -> void:
 
 func _cycle_focus(step: int) -> void:
 	var ring: Array = []
+	if _filter_edit != null and is_instance_valid(_filter_edit):
+		ring.append(_filter_edit)
+	if _clear_filter_button != null and is_instance_valid(_clear_filter_button) \
+			and not _clear_filter_button.disabled:
+		ring.append(_clear_filter_button)
 	for row in _cells:
 		for button in (row as Array):
 			if button != null and is_instance_valid(button):
@@ -844,8 +1264,10 @@ func _cycle_focus(step: int) -> void:
 		index = 0 if step >= 0 else ring.size() - 1
 	else:
 		index = posmod(index + step, ring.size())
-	var target: Button = ring[index]
-	if target == _copy_button or target == _export_button or target == _close_button:
+	var target: Control = ring[index]
+	if target == _filter_edit or target == _clear_filter_button \
+			or target == _copy_button or target == _export_button \
+			or target == _close_button:
 		_focus_control(target, true)
 	else:
 		var found := _cell_position(target)
@@ -853,7 +1275,7 @@ func _cycle_focus(step: int) -> void:
 			_focus_cell(found.x, found.y, true)
 
 
-func _cell_position(button: Button) -> Vector2i:
+func _cell_position(button: Control) -> Vector2i:
 	for r in _cells.size():
 		var row: Array = _cells[r]
 		for c in row.size():
@@ -883,7 +1305,7 @@ func _focus_cell(r: int, c: int, announce: bool = true) -> void:
 		_announce_cell(_row, _col, true)
 
 
-func _focus_control(control: Button, announce: bool = true) -> void:
+func _focus_control(control: Control, announce: bool = true) -> void:
 	if control == null or not is_instance_valid(control):
 		return
 	_suppress_focus_announce = true
@@ -912,6 +1334,18 @@ func _on_cell_pressed(r: int, c: int) -> void:
 func _on_action_focus_entered(_which: String) -> void:
 	if _suppress_focus_announce:
 		return
+
+
+func _on_filter_focus_entered() -> void:
+	if _suppress_focus_announce:
+		return
+	_announce(str(_filter_edit.accessibility_name), "focus")
+
+
+func _on_clear_focus_entered() -> void:
+	if _suppress_focus_announce:
+		return
+	_announce(str(_clear_filter_button.accessibility_name), "focus")
 
 
 # --- table builders --------------------------------------------------------
@@ -1466,6 +1900,8 @@ func _build_ui() -> void:
 	_subtitle.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
 	column.add_child(_subtitle)
 
+	_build_filter_bar(column)
+
 	_scroll = ScrollContainer.new()
 	_scroll.name = "TableScroll"
 	_scroll.custom_minimum_size = Vector2(0.0, SCROLL_MIN_H)
@@ -1545,6 +1981,78 @@ func _build_ui() -> void:
 	_a11y.focus_mode = Control.FOCUS_NONE
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
 	_layer.add_child(_a11y)
+
+
+func _build_filter_bar(column: VBoxContainer) -> void:
+	_filter_bar = HBoxContainer.new()
+	_filter_bar.name = "FilterBar"
+	_filter_bar.add_theme_constant_override("separation", 8)
+	column.add_child(_filter_bar)
+
+	_filter_label = Label.new()
+	_filter_label.name = "FilterLabel"
+	_filter_label.add_theme_font_size_override("font_size", 13)
+	_filter_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_filter_bar.add_child(_filter_label)
+
+	_filter_edit = LineEdit.new()
+	_filter_edit.name = "Filter"
+	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_filter_edit.custom_minimum_size = Vector2(0.0, 30.0)
+	_filter_edit.focus_mode = Control.FOCUS_ALL
+	_filter_edit.max_length = FILTER_MAX_LENGTH
+	_filter_edit.add_theme_font_size_override("font_size", 13)
+	_filter_edit.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	_filter_edit.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.76))
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	edit_normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	_filter_edit.add_theme_stylebox_override("normal", edit_normal)
+	_filter_edit.add_theme_stylebox_override("focus", _focus_style())
+	_filter_edit.text_changed.connect(_on_filter_changed)
+	_filter_edit.focus_entered.connect(_on_filter_focus_entered)
+	_filter_bar.add_child(_filter_edit)
+
+	_clear_filter_button = Button.new()
+	_clear_filter_button.name = "ClearFilter"
+	_clear_filter_button.custom_minimum_size = Vector2(120.0, 30.0)
+	_clear_filter_button.focus_mode = Control.FOCUS_ALL
+	_clear_filter_button.add_theme_font_size_override("font_size", 12)
+	_clear_filter_button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	_clear_filter_button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	_clear_filter_button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	_clear_filter_button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var button_normal := StyleBoxFlat.new()
+	button_normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	button_normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	button_normal.set_border_width_all(1)
+	button_normal.set_corner_radius_all(4)
+	button_normal.set_content_margin_all(5)
+	_clear_filter_button.add_theme_stylebox_override("normal", button_normal)
+	var button_hover := button_normal.duplicate() as StyleBoxFlat
+	button_hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	_clear_filter_button.add_theme_stylebox_override("hover", button_hover)
+	_clear_filter_button.add_theme_stylebox_override("pressed", button_hover)
+	var button_disabled := button_normal.duplicate() as StyleBoxFlat
+	button_disabled.bg_color = Color(0.07, 0.09, 0.12, 0.92)
+	_clear_filter_button.add_theme_stylebox_override("disabled", button_disabled)
+	_clear_filter_button.add_theme_stylebox_override("focus", _focus_style())
+	_clear_filter_button.disabled = true
+	_clear_filter_button.pressed.connect(_on_clear_pressed)
+	_clear_filter_button.focus_entered.connect(_on_clear_focus_entered)
+	_filter_bar.add_child(_clear_filter_button)
+
+	_filter_status = Label.new()
+	_filter_status.name = "FilterStatus"
+	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.add_theme_font_size_override("font_size", 13)
+	_filter_status.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_filter_status.visible = false
+	column.add_child(_filter_status)
 
 
 func _rebuild_grid() -> void:
@@ -1651,6 +2159,8 @@ func _wire_focus_neighbors() -> void:
 				button.focus_neighbor_right = (_cells[r][c + 1] as Button).get_path()
 			if r > 0:
 				button.focus_neighbor_top = (_cells[r - 1][c] as Button).get_path()
+			elif _filter_edit != null:
+				button.focus_neighbor_top = _filter_edit.get_path()
 			if r + 1 < rows:
 				button.focus_neighbor_bottom = (_cells[r + 1][c] as Button).get_path()
 			elif first_action != null:
@@ -1662,6 +2172,15 @@ func _wire_focus_neighbors() -> void:
 		if i + 1 < actions.size():
 			action.focus_neighbor_right = (actions[i + 1] as Button).get_path()
 		action.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+	if _filter_edit != null:
+		_filter_edit.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+		_filter_edit.focus_neighbor_bottom = (_cells[0][0] as Button).get_path()
+		if _clear_filter_button != null and not _clear_filter_button.disabled:
+			_filter_edit.focus_neighbor_right = _clear_filter_button.get_path()
+	if _clear_filter_button != null and not _clear_filter_button.disabled:
+		_clear_filter_button.focus_neighbor_left = _filter_edit.get_path()
+		_clear_filter_button.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+		_clear_filter_button.focus_neighbor_bottom = (_cells[0][0] as Button).get_path()
 
 
 func _on_export_pressed() -> void:
@@ -1681,19 +2200,30 @@ func _apply_labels() -> void:
 	_root.accessibility_name = title
 	_root.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only overlay table. Arrows move; Tab reaches Copy, Export, Close; Esc or B closes."
+		"Read-only overlay table. Arrows move; Tab reaches Filter, Copy, Export, Close; Esc/B closes."
 	))
 	_panel.accessibility_name = title
 	_panel.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only overlay table. Arrows move; Tab reaches Copy, Export, Close; Esc or B closes."
+		"Read-only overlay table. Arrows move; Tab reaches Filter, Copy, Export, Close; Esc/B closes."
 	))
 	var overlay_title := _overlay_title(_overlay)
-	if _rows.is_empty():
+	var query_active := is_filter_active()
+	if _all_rows.is_empty():
 		_subtitle.text = _t(
 			"base.ui.data_table.subtitle_empty",
 			"{overlay} · no rows",
 			{"overlay": overlay_title}
+		)
+	elif query_active:
+		_subtitle.text = _t(
+			"base.ui.data_table.subtitle_filtered",
+			"{overlay} · {shown} of {total} rows",
+			{
+				"overlay": overlay_title,
+				"shown": _fmt_int(_rows.size()),
+				"total": _fmt_int(_all_rows.size()),
+			}
 		)
 	else:
 		_subtitle.text = _t(
@@ -1703,18 +2233,78 @@ func _apply_labels() -> void:
 		)
 	_subtitle.accessibility_name = _bounded(_subtitle.text)
 	_subtitle.accessibility_description = _bounded(_subtitle.text)
-	_empty_label.text = _t(
-		"base.ui.data_table.empty",
-		"No rows for this overlay."
-	)
+	if _all_rows.is_empty():
+		_empty_label.text = _t(
+			"base.ui.data_table.empty",
+			"No rows for this overlay."
+		)
+	elif _rows.is_empty():
+		_empty_label.text = _t(
+			"base.ui.data_table.filter.empty",
+			"No rows match the filter. Clear the filter to show all rows."
+		)
+	else:
+		_empty_label.text = _t(
+			"base.ui.data_table.empty",
+			"No rows for this overlay."
+		)
 	_empty_label.accessibility_name = _bounded(_empty_label.text)
 	_empty_label.accessibility_description = _bounded(_empty_label.text)
 	_hint.text = _t(
 		"base.ui.data_table.hint",
-		"Arrows: move · Tab: Copy/Export/Close · Enter: activate · Ctrl+C: copy · Esc/B: close"
+		"Arrows: move · Tab: filter/Copy/Export/Close · Ctrl+C: copy · Esc/B: close"
 	)
 	_hint.accessibility_name = _bounded(_t("base.ui.data_table.a11y.hint", "Data table controls"))
 	_hint.accessibility_description = _bounded(_hint.text)
+	var filter_name := _t(
+		"base.ui.data_table.filter.a11y_name",
+		"Filter table rows"
+	)
+	var filter_desc := _t(
+		"base.ui.data_table.filter.a11y_desc",
+		"Type to filter rows by any cell text."
+	)
+	if _filter_label != null:
+		_filter_label.text = _t("base.ui.data_table.filter.label", "Filter")
+		_filter_label.accessibility_name = _bounded(filter_name)
+		_filter_label.accessibility_description = _bounded(filter_desc)
+	if _filter_edit != null:
+		_filter_edit.placeholder_text = _t(
+			"base.ui.data_table.filter.placeholder",
+			"Filter rows"
+		)
+		_sync_filter_field()
+		_filter_edit.accessibility_name = _bounded(filter_name)
+		_filter_edit.accessibility_description = _bounded(filter_desc)
+	if _clear_filter_button != null:
+		_clear_filter_button.text = _t(
+			"base.ui.data_table.filter.clear",
+			"Clear filter"
+		)
+		_clear_filter_button.accessibility_name = _bounded(_t(
+			"base.ui.data_table.filter.clear",
+			"Clear filter"
+		))
+		_clear_filter_button.accessibility_description = _bounded(_t(
+			"base.ui.data_table.filter.clear_desc",
+			"Clear the filter and show every row."
+		))
+		_clear_filter_button.disabled = _filter_text.is_empty()
+	if _filter_status != null:
+		_filter_status.visible = query_active
+		if query_active:
+			_filter_status.text = _t(
+				"base.ui.data_table.filter.showing",
+				"Showing {shown} of {total} rows",
+				{
+					"shown": _fmt_int(_rows.size()),
+					"total": _fmt_int(_all_rows.size()),
+				}
+			)
+		else:
+			_filter_status.text = ""
+		_filter_status.accessibility_name = _bounded(_filter_status.text)
+		_filter_status.accessibility_description = _bounded(_filter_status.text)
 	_copy_button.text = _t("base.ui.data_table.copy", "Copy")
 	_copy_button.accessibility_name = _t("base.ui.data_table.copy", "Copy")
 	_copy_button.accessibility_description = _bounded(_t(
@@ -1741,6 +2331,10 @@ func _apply_labels() -> void:
 	_status.accessibility_name = _bounded(_status.text)
 	_status.accessibility_description = _bounded(_status.text)
 	_apply_cell_labels()
+
+
+func _filter_placeholder() -> String:
+	return _filter_edit.placeholder_text if _filter_edit != null else ""
 
 
 func _apply_cell_labels() -> void:
@@ -1824,6 +2418,13 @@ func accessibility_snapshot() -> Dictionary:
 		"subtitle": _subtitle.accessibility_name if _subtitle != null else "",
 		"hint": _hint.accessibility_description if _hint != null else "",
 		"empty": _empty_label.accessibility_name if _empty_label != null else "",
+		"filter_label": _filter_label.accessibility_name if _filter_label != null else "",
+		"filter": _filter_edit.accessibility_name if _filter_edit != null else "",
+		"filter_desc": _filter_edit.accessibility_description if _filter_edit != null else "",
+		"filter_placeholder": _filter_placeholder(),
+		"filter_status": _filter_status.accessibility_description if _filter_status != null else "",
+		"clear": _clear_filter_button.accessibility_name if _clear_filter_button != null else "",
+		"clear_desc": _clear_filter_button.accessibility_description if _clear_filter_button != null else "",
 		"live": _a11y.accessibility_name if _a11y != null else "",
 		"live_text": _a11y.text if _a11y != null else "",
 		"live_level": _a11y.accessibility_live if _a11y != null else 0,

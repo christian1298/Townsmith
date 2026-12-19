@@ -49,6 +49,7 @@ pub(super) fn serve(
     let mut stream = match tls.accept(stream) {
         Ok(stream) => stream,
         Err(error) => {
+            shared.record_attempt_failure(permit.ip());
             let failures = shared.record_handshake_failure();
             eprintln!(
                 "SERVER_TLS status=error phase=handshake code={} message={} failures={failures}",
@@ -126,13 +127,20 @@ pub(super) fn serve(
         };
         session_commands += 1;
 
-        let step = match shared.apply_frame(connection_id, &payload) {
-            Ok(step) => step,
-            Err(error) => {
-                fatal = Some(error);
-                break;
+        let step = if permit.held() && shared.attempt_limited(permit.ip()) {
+            super::rate_limited_step()
+        } else {
+            match shared.apply_frame(connection_id, &payload) {
+                Ok(step) => step,
+                Err(error) => {
+                    fatal = Some(error);
+                    break;
+                }
             }
         };
+        if step.failed_attempt {
+            shared.record_attempt_failure(permit.ip());
+        }
         if step.authenticated {
             permit.release();
         }
@@ -178,6 +186,10 @@ pub(super) fn serve(
                 break;
             }
         }
+    }
+
+    if permit.expired() {
+        shared.record_attempt_failure(permit.ip());
     }
 
     // No new chat pushes reach this connection once it leaves the registry.
