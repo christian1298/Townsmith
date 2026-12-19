@@ -108,7 +108,7 @@ running server, loads a world, locks anything, or writes a file.
 | Option | Meaning |
 |---|---|
 | `--status` | Read the heartbeat and print the one-line marker |
-| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `pid_alive`, `tps_window_size`, `tps_samples`, `tps_avg`, `tps_min`, `tps_max`, `stale`, `heartbeat_error`, and `save_footprint`. |
+| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `pid_alive`, `tps_window_size`, `tps_samples`, `tps_avg`, `tps_min`, `tps_max`, `stale`, `heartbeat_error`, `save_footprint`, `content`, `auth`, `bans_configured`, and `tls_enabled`. |
 | `--status-file PATH` | Read (or, with `--listen`, write) this heartbeat instead of the default |
 | `--save PATH` | Use `<PATH>.status.json` as the default heartbeat path |
 
@@ -167,6 +167,8 @@ PID liveness (current/alive, zero, missing, and unsupported fallback
 semantics), ring wrap/count/min/max/average rounding, backwards ticks, legacy
 heartbeat parsing, and additive JSON/marker output.
 
+`./scripts/smoke_journal_summary.sh` covers the read-only `--journal-summary --journal-dir DIR [--json]` mode end to end (`JOURNAL_SUMMARY_SMOKE status=ok …`), including failure codes, JSON/human determinism, read-only files, and unchanged `--journal-check`.
+
 **Save-storage footprint (2026-12-31).** `--status` computes an additive
 read-only `save_footprint` from the heartbeat's recorded `save_path`, using
 metadata-only lookups (never opening or rewriting save contents) for the
@@ -177,12 +179,29 @@ per-file `role/name/path/bytes/error`; missing or unreadable values stay
 `null`, and a missing primary is `partial`/`primary_missing` rather than a fake
 zero. Human output appends `save_footprint=… save_primary_bytes=… save_backup_count=… save_backup_bytes=… save_total_bytes=… save_footprint_reason=… save_footprint_files=…`; existing heartbeat fields, exit codes and stale/partial behavior are unchanged.
 
+**Content and auth identity (2026-12-19).** The listener records privacy-safe
+identity from its in-memory world and process configuration only: `content`
+(`{"kind":"base"|"live","pack":…,"version":…,"checksum":…}`), `auth`
+(`--accounts` enabled), `bans_configured` (`--bans` installed), and
+`tls_enabled` (`--tls-cert`/`--tls-key`). A base-only world reports
+`kind=base` with null pack/version/checksum; a live pack reports the exact
+`SERVER_CONTENT_LIVE` pack id, version, and `blake3:<hex>` checksum. No save
+file is loaded, no secret or account fact is printed, and `--status` never
+writes. Human output appends
+`content=… content_pack=… content_version=… content_checksum=… auth=… bans_configured=… tls_enabled=…`
+(unknown `-`, booleans `true|false|-`). Legacy heartbeats without these fields
+still load as explicit `null`/unknown; heartbeat format version stays `1` and
+existing fields, exit codes, and stale/partial behavior are unchanged.
+`./scripts/smoke_server_status_identity.sh` covers live content, auth/bans,
+legacy null handling, and JSON shape (`SERVER_STATUS_IDENTITY_SMOKE …`).
+
 ## 3. Monitor
 
 | Signal | Where | Action |
 |---|---|---|
 | Tick advancing | server log / `server_status` | If stalled, capture logs and restart into the last good save |
 | Live process snapshot | `townsmith-server --status [--json]` | `partial` or `-` means the heartbeat is missing/stale; check the process and `--status-file` |
+| Journal summary (read-only) | `townsmith-server --journal-summary --journal-dir DIR [--json]` | Exit `0` prints `SERVER_JOURNAL_SUMMARY status=ok …` (or one stable-key JSON object); exit `2` prints a stderr `status=error code=journal.*` marker. Never creates, repairs, closes, rewrites, or rotates the journal; missing/malformed/truncated/future-version/oversized fail closed (`journal.missing`, `journal.header_incomplete`, `journal.header_invalid`, `journal.unsupported_version`, `journal.truncated`, `journal.checksum_mismatch`, `journal.file_too_large`, …). See [[82 - Journal and Rollback]] |
 | Checksum stable across save/load | `SOAK` / `SAVE_GOLDEN` markers | Drift is a release blocker |
 | Save failures | `save.*` codes | Check disk, permissions, and the 256 MiB cap |
 | Client rejections | server log | Content mismatch, auth, lock, or protocol version |
@@ -243,7 +262,7 @@ world.json.bak.N    up to N
 |---|---|---|
 | `--verify-save PATH` | single file | Reads the named file **directly** (no `.bak` fallback), runs every loader check, recomputes the world checksum, and writes nothing. |
 | `--verify-all --save PATH` | primary + chain | Inventories the primary, `.bak`, and `.bak.1`…`.bak.10` that exist, prints a SHA-256 and verify status per file, and classifies the chain. |
-| `--verify-all --save PATH --json` | primary + chain | Same report as one JSON object: `status`, `files`, `primary`, `newest`, `checksum`, and a newest-first `chain` array. |
+| `--verify-all --save PATH --json` | primary + chain | Same report as one JSON object: `status`, `files`, `verified`, `unverified`, `primary`, `newest`, `checksum`, and a newest-first `chain` array. |
 
 ```bash
 ./townsmith-server --verify-save /srv/townsmith/world.json.bak.1
@@ -312,15 +331,34 @@ marker:
 SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak checksum=<sha256>
 ```
 
+With `--json` there are no marker lines on stdout; the command prints one
+compact JSON object in stable key order, so repeated runs over an unchanged
+directory are byte-identical:
+
+```json
+{"status":"ok","files":3,"verified":3,"unverified":0,"primary":"ok","newest":"world.json","checksum":"<sha256>","chain":[{"generation":0,"role":"primary","path":"world.json","bytes":2102,"sha256":"<sha256>","verify":"ok"}]}
+```
+
+`chain` is the file array in discovery (newest-first) order, with one object per
+existing file carrying `generation`, `role`, `path`, `bytes`, `sha256`, and
+`verify` (`ok` or the stable `save.*` error code). Failed entries also carry a
+bounded `error` message (at most 512 characters); successful entries omit it.
+`files` is the total count, and `verified`/`unverified` split it by `verify`.
+`newest`/`checksum` are `-` when nothing verifies.
+
 - `status=ok` — the primary verifies; exit 0.
 - `status=degraded` — the primary does not verify, but a backup does; exit 1.
 - `status=failed` — nothing verifies; exit 2.
 - Usage errors print `SERVER_VERIFY_ALL status=error code=verify_all.usage …` on
-  stderr and exit 3.
+  stderr and exit 3. With `--json`, stdout also carries one structured error
+  object: `{"status":"error","code":"verify_all.usage","error":"<bounded detail>"}`.
 
 `checksum` is the SHA-256 of `newest`, the newest verified file; `newest=-` and
 `checksum=-` when nothing verifies. The report is read-only: it never writes,
-renames, or deletes a file, and it exits before any listener or autosave.
+renames, or deletes a file, and it exits before any listener or autosave. The
+file cap (`MAX_SAVE_BYTES`) applies unchanged: an oversized file is reported as
+an unverified entry (`verify=save.invalid_json`, `sha256=-`) without buffering
+its contents.
 
 ### Activation set in the save
 

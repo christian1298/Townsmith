@@ -800,6 +800,11 @@ func _run() -> void:
 	_world.service_staffing_panel.focus_last()
 	pad_ok = _check(
 		_world._dispatch_gamepad("ui_down")
+			and _world.service_staffing_panel.has_filter_focus(),
+		"pad.chain_to_service_filter"
+	) and pad_ok
+	pad_ok = _check(
+		_world._dispatch_gamepad("ui_down")
 			and _world.age_roadmap_panel != null
 			and _world.age_roadmap_panel.has_row_focus(),
 		"pad.chain_to_age"

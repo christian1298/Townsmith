@@ -4,7 +4,8 @@ extends VBoxContainer
 ##
 ## Consumes the bridge's existing deterministic weather payloads:
 ##   * `weather_sim_state()` for the current day, season, condition, intensity,
-##     enabled toggle, and exact construction-speed / heating-demand modifiers;
+##     enabled toggle, exact construction-speed / heating-demand modifiers, and
+##     the additive read-only `wind_x` / `wind_z` / `wind_speed` fields;
 ##   * three `weather_sim_for_day(day + offset, seed, enabled)` rows for the
 ##     next three days.
 ## No new simulation rule, RNG, save field, or checksum is added. Season
@@ -12,10 +13,13 @@ extends VBoxContainer
 ## matching `core_city::weather`. When the payload is missing, closed, or
 ## invalid every row reads `—` with a localized reason; when weather effects
 ## are off the modifiers are neutral and the detail names the Settings toggle.
+## The deterministic wind row reads the same day/seed wind as `weather.gd`, so
+## it stays honest (and says so) while simulation effects or visual particles
+## are off; a payload without wind fields falls back to `Weather.wind_for`.
 ##
 ## Layout is built once in `_init()`. `refresh()` only rewrites text and
 ## accessibility properties, so the dashboard's 0.5 s cadence allocates no
-## nodes. The seven rows are focusable buttons reusing the build strip's gold
+## nodes. The eight rows are focusable buttons reusing the build strip's gold
 ## focus ring; Enter/A on a forecast row expands its detail and announces the
 ## detail through a bounded polite live region. Expansion is instant and the
 ## panel reveal goes through `UiMotion`, so Reduced motion is respected.
@@ -40,6 +44,7 @@ const ROW_SEASON := "season"
 const ROW_WEATHER := "weather"
 const ROW_BUILD := "build"
 const ROW_HEATING := "heating"
+const ROW_WIND := "wind"
 const FORECAST_KEYS := ["forecast_1", "forecast_2", "forecast_3"]
 const FOCUS_ROW_KEYS := [
 	ROW_SEASON,
@@ -49,7 +54,12 @@ const FOCUS_ROW_KEYS := [
 	"forecast_1",
 	"forecast_2",
 	"forecast_3",
+	ROW_WIND,
 ]
+const WIND_FALLBACK := {
+	"calm": "Calm", "n": "N", "ne": "NE", "e": "E", "se": "SE",
+	"s": "S", "sw": "SW", "w": "W", "nw": "NW",
+}
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -70,6 +80,7 @@ var _expanded: Dictionary = {}
 var _live: Label
 var _state: Dictionary = {"available": false, "reason": "unknown"}
 var _available := false
+var _visuals_enabled := true
 var _forecast: Array = []
 var _last_reveal_instant := true
 var _reveal_tween = null
@@ -167,10 +178,12 @@ func configure(i18n) -> void:
 
 
 ## Rewrite the section from one `weather_sim_state()` payload plus up to three
-## `weather_sim_for_day()` forecast rows. Returns the parsed snapshot for the
-## caller and the smoke.
-func refresh(data: Dictionary, forecast: Array = []) -> Dictionary:
+## `weather_sim_for_day()` forecast rows. `visuals_enabled` is the live
+## `[gameplay] weather_visuals` flag, used only for the wind row's honest
+## off-state copy. Returns the parsed snapshot for the caller and the smoke.
+func refresh(data: Dictionary, forecast: Array = [], visuals_enabled := true) -> Dictionary:
 	_refresh_titles()
+	_visuals_enabled = bool(visuals_enabled)
 	var parsed := _parse_payload(data)
 	if parsed.is_empty():
 		_available = false
@@ -420,15 +433,44 @@ func _parse_payload(data: Dictionary) -> Dictionary:
 		return {}
 	if not SEASON_CODES.has(season) or not CONDITION_CODES.has(condition):
 		return {}
+	var day := int(floor(float(day_value)))
+	var seed_value = _number(data.get("seed", null))
+	var seed := int(floor(float(seed_value))) if seed_value != null else Weather.DEFAULT_SEED
+	var wind := _parse_wind(data, day, seed)
 	return {
 		"enabled": bool(data.get("enabled", false)),
-		"day": int(floor(float(day_value))),
+		"day": day,
 		"season": season,
 		"condition": condition,
 		"intensity": float(intensity),
 		"construction_speed": float(speed),
 		"heating_demand": float(heating),
+		"seed": seed,
+		"wind": wind["vector"],
+		"wind_speed": wind["speed"],
 	}
+
+
+## Read the additive payload wind fields when present; older or handcrafted
+## payloads fall back to the same pure `Weather.wind_for(day, seed)` vector.
+func _parse_wind(data: Dictionary, day: int, seed: int) -> Dictionary:
+	var x = _number(data.get("wind_x", null))
+	var z = _number(data.get("wind_z", null))
+	var vector := Vector3.ZERO
+	if x != null and z != null:
+		vector = Vector3(float(x), 0.0, float(z))
+		var speed_value = _number(data.get("wind_speed", null))
+		if speed_value != null:
+			var speed := clampf(float(speed_value), 0.0, Weather.WIND_MAX_SPEED)
+			if vector.length() > 0.0001:
+				vector = vector.normalized() * speed
+			else:
+				vector = Vector3.ZERO
+		elif vector.length() > Weather.WIND_MAX_SPEED:
+			vector = vector.normalized() * Weather.WIND_MAX_SPEED
+	else:
+		vector = Weather.wind_for(day, seed)
+	return {"vector": vector, "speed": Weather.wind_speed(vector)}
 
 
 func _reason_code(data: Dictionary) -> String:
@@ -675,6 +717,49 @@ func _render_available() -> void:
 		var marker := "▾" if expanded else "▸"
 		_set_row(key, "%s %s" % [marker, plain], plain, detail, expanded)
 
+	var wind_vector: Vector3 = _state.get("wind", Vector3.ZERO)
+	var wind_speed := Weather.wind_speed(wind_vector)
+	var wind_desc := Weather.wind_descriptor(wind_vector)
+	var wind_code := str(wind_desc["direction"])
+	var wind_direction := _wind_direction_label(wind_code)
+	var wind_speed_text := _fmt_float(wind_speed, 1)
+	var wind_plain := _t(
+		"base.ui.season.wind_row",
+		"Wind · {direction} · {speed} m/s",
+		{"direction": wind_direction, "speed": wind_speed_text}
+	)
+	var wind_detail: String
+	if not _visuals_enabled and not enabled:
+		wind_detail = _t(
+			"base.ui.season.wind_both_off",
+			"Weather visuals: Off · weather affects simulation: Off · wind still deterministic."
+		)
+	elif not _visuals_enabled:
+		wind_detail = _t(
+			"base.ui.season.wind_visuals_off",
+			"Weather visuals: Off · deterministic wind still shown."
+		)
+	elif not enabled:
+		wind_detail = _t(
+			"base.ui.season.wind_effects_off",
+			"Weather affects simulation: Off · wind is presentation only."
+		)
+	elif bool(wind_desc["calm"]):
+		wind_detail = _t(
+			"base.ui.season.wind_calm_detail",
+			"Calm: near-zero deterministic wind speed."
+		)
+	else:
+		wind_detail = _t(
+			"base.ui.season.wind_normal",
+			"Deterministic from the simulated day and seed."
+		)
+	_set_row(ROW_WIND, wind_plain, wind_plain, wind_detail, true)
+	_state["visuals_enabled"] = _visuals_enabled
+	_state["wind_speed"] = wind_speed
+	_state["wind_direction"] = wind_code
+	_state["wind_calm"] = bool(wind_desc["calm"])
+
 
 func _set_row(
 	key: String,
@@ -769,6 +854,8 @@ func _row_label(key: String) -> String:
 			return _t("base.ui.season.label.build", "Construction speed")
 		ROW_HEATING:
 			return _t("base.ui.season.label.heating", "Heating demand")
+		ROW_WIND:
+			return _t("base.ui.season.label.wind", "Wind")
 	var index := FORECAST_KEYS.find(key)
 	return _t(
 		"base.ui.season.label.forecast",
@@ -788,6 +875,13 @@ func _condition_label(code: String) -> String:
 	return _t(
 		"base.ui.weather." + code,
 		str(CONDITION_FALLBACK.get(code, "Clear"))
+	)
+
+
+func _wind_direction_label(code: String) -> String:
+	return _t(
+		"base.ui.weather.compass." + code,
+		str(WIND_FALLBACK.get(code, "Calm"))
 	)
 
 
@@ -813,6 +907,12 @@ func _fmt_int(value: int) -> String:
 	if _i18n != null and _i18n.has_method("format_int"):
 		return str(_i18n.format_int(value))
 	return str(value)
+
+
+func _fmt_float(value: float, decimals: int) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return String.num(value, decimals)
 
 
 func _t(key: String, fallback: String, params := {}) -> String:

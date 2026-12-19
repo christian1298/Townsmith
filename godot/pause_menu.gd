@@ -115,6 +115,11 @@ const NOTIFICATION_A11Y_MAX := 120
 const NOTIFICATION_FILTER_ALL := "all"
 ## Bounded live search query length in the notification history.
 const NOTIFICATION_SEARCH_MAX_LENGTH := 64
+## Copy/Export bounds and default destination for the notification history.
+const NOTIFICATION_EXPORT_DIR := "user://exports"
+const NOTIFICATION_EXPORT_FILENAME := "notifications.tsv"
+const NOTIFICATION_EXPORT_MAX_ROWS := 1024
+const NOTIFICATION_EXPORT_MAX_BYTES := 1_048_576
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants).
 const A11Y_LIVE_OFF := 0
@@ -217,6 +222,8 @@ var _notifications_category_filter_button: Button
 var _notifications_severity_filter_button: Button
 var _notifications_search_edit: LineEdit
 var _notifications_search_clear: Button
+var _notifications_copy: Button
+var _notifications_export: Button
 var _notifications_rows: Array[Button] = []
 ## What each rendered row was built from: text, stamp, and normalized anchor.
 ## Activation rechecks this snapshot before acting, so a replaced or cleared
@@ -237,6 +244,20 @@ var _notifications_tween: Tween = null
 var _notifications_panel_tween: Tween = null
 var _toast_center = null
 var _notification_clock := Callable()
+## Copy/Export state for the visible notification rows. Test hooks can point
+## exports at an isolated directory or tighten limits; nothing here writes the
+## save, settings, or profile acknowledgement files.
+var _notification_copy_requests := 0
+var _notification_export_requests := 0
+var _notification_last_copied_text := ""
+var _notification_last_copy_result: Dictionary = {}
+var _notification_last_exported_text := ""
+var _notification_last_export_path := ""
+var _notification_last_export_result: Dictionary = {}
+var _notification_export_dir := ""
+var _notification_export_max_rows := NOTIFICATION_EXPORT_MAX_ROWS
+var _notification_export_max_bytes := NOTIFICATION_EXPORT_MAX_BYTES
+var _notification_last_announcement_kind := ""
 ## World hook invoked after an actionable row closes the panel and resumes the
 ## game. It receives the stored anchor dictionary; an absent world or a stub
 ## menu simply closes without moving anything.
@@ -1444,6 +1465,34 @@ func _build_notifications_overlay() -> void:
 	)
 	search_row.add_child(_notifications_search_clear)
 
+	var action_row := HBoxContainer.new()
+	action_row.name = "Actions"
+	action_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	action_row.add_theme_constant_override("separation", 8)
+	column.add_child(action_row)
+
+	_notifications_copy = Button.new()
+	_notifications_copy.name = "Copy"
+	_notifications_copy.custom_minimum_size = Vector2(160.0, 36.0)
+	_notifications_copy.focus_mode = Control.FOCUS_ALL
+	_notifications_copy.add_theme_font_size_override("font_size", 15)
+	_notifications_copy.pressed.connect(_copy_notifications_pressed)
+	_notifications_copy.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_copy)
+	)
+	action_row.add_child(_notifications_copy)
+
+	_notifications_export = Button.new()
+	_notifications_export.name = "Export"
+	_notifications_export.custom_minimum_size = Vector2(160.0, 36.0)
+	_notifications_export.focus_mode = Control.FOCUS_ALL
+	_notifications_export.add_theme_font_size_override("font_size", 15)
+	_notifications_export.pressed.connect(_export_notifications_pressed)
+	_notifications_export.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_export)
+	)
+	action_row.add_child(_notifications_export)
+
 	_notifications_status = Label.new()
 	_notifications_status.name = "NotificationsStatus"
 	_notifications_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1729,6 +1778,10 @@ func _refresh_notifications() -> void:
 		_notifications_focusables.append(_notifications_search_edit)
 	if _notifications_search_clear != null and not _notifications_search_clear.disabled:
 		_notifications_focusables.append(_notifications_search_clear)
+	if _notifications_copy != null:
+		_notifications_focusables.append(_notifications_copy)
+	if _notifications_export != null:
+		_notifications_focusables.append(_notifications_export)
 	if not _notifications_clear.disabled:
 		_notifications_focusables.append(_notifications_clear)
 	_notifications_focusables.append(_notifications_close)
@@ -2513,6 +2566,30 @@ func _apply_notifications_labels() -> void:
 	_notifications_close.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
+	if _notifications_copy != null:
+		_notifications_copy.text = _t("base.ui.notifications.copy", "Copy")
+		_notifications_copy.accessibility_name = _notification_bounded(
+			_notifications_copy.text
+		)
+		_notifications_copy.accessibility_description = _notification_bounded(
+			_t(
+				"base.ui.notifications.copy_desc",
+				"Copy the visible notifications to the clipboard."
+			)
+		)
+	if _notifications_export != null:
+		_notifications_export.text = _t(
+			"base.ui.notifications.export", "Export TSV"
+		)
+		_notifications_export.accessibility_name = _notification_bounded(
+			_notifications_export.text
+		)
+		_notifications_export.accessibility_description = _notification_bounded(
+			_t(
+				"base.ui.notifications.export_desc",
+				"Save the visible notifications as a TSV file."
+			)
+		)
 	_apply_notification_filter_labels()
 	_apply_notification_search_labels()
 	_apply_notifications_button_labels()
@@ -4166,6 +4243,7 @@ func open_notifications() -> bool:
 	_apply_notifications_button_labels()
 	_notifications_status.text = ""
 	_notifications_status.accessibility_description = ""
+	_notification_last_announcement_kind = ""
 	_notifications_root.visible = true
 	_set_notifications_focus(0)
 	_notifications_tween = UiMotion.fade_in(_notifications_root, DIALOG_SECONDS)
@@ -4247,6 +4325,10 @@ func _activate_notifications() -> void:
 		pass
 	elif control == _notifications_search_clear:
 		_clear_notification_search()
+	elif control == _notifications_copy:
+		copy_notifications()
+	elif control == _notifications_export:
+		export_notifications()
 	elif control == _notifications_clear:
 		_clear_notifications()
 	elif control == _notifications_close:
@@ -4546,6 +4628,497 @@ func _announce_notification_filter_result() -> void:
 	)
 
 
+# --- notification copy / export -------------------------------------------
+
+func _notification_filters_active() -> bool:
+	return _notification_category_filter != NOTIFICATION_FILTER_ALL \
+		or _notification_severity_filter != NOTIFICATION_FILTER_ALL \
+		or _notification_search_active()
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## using standard double-quote escaping so row/column shape survives round
+## trips (same rule as the controls reference and overlay data tables).
+func notification_tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func notification_format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(notification_tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = []
+		if row is Array:
+			cells = row
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(notification_tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+func _notification_header_safe(value: String) -> String:
+	return value.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func notification_set_export_dir(dir: String) -> void:
+	_notification_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without
+## a synthetic history; non-positive values restore the shipped constants.
+func notification_set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_notification_export_max_rows = (
+		max_rows if max_rows > 0 else NOTIFICATION_EXPORT_MAX_ROWS
+	)
+	_notification_export_max_bytes = (
+		max_bytes if max_bytes > 0 else NOTIFICATION_EXPORT_MAX_BYTES
+	)
+
+
+func notification_export_limits() -> Dictionary:
+	return {
+		"rows": _notification_export_max_rows,
+		"bytes": _notification_export_max_bytes,
+	}
+
+
+func notification_export_filename() -> String:
+	return NOTIFICATION_EXPORT_FILENAME
+
+
+func notification_export_path() -> String:
+	var root := (
+		NOTIFICATION_EXPORT_DIR
+		if _notification_export_dir.is_empty()
+		else _notification_export_dir
+	)
+	return root.path_join(notification_export_filename())
+
+
+func notification_export_columns() -> Array:
+	return [
+		_t("base.ui.notifications.export.column.day", "Day"),
+		_t("base.ui.notifications.export.column.time", "Time"),
+		_t("base.ui.notifications.export.column.category", "Category"),
+		_t("base.ui.notifications.export.column.severity", "Severity"),
+		_t("base.ui.notifications.export.column.anchor", "Anchor"),
+		_t("base.ui.notifications.export.column.message", "Message"),
+		_t("base.ui.notifications.export.column.count", "Count"),
+		_t("base.ui.notifications.export.column.seq", "Seq"),
+		_t("base.ui.notifications.export.column.ack", "Ack key"),
+	]
+
+
+func _notification_summary_for(
+	shown: int, total: int, filtered: bool
+) -> String:
+	var title := _t("base.ui.notifications.title", "Notifications")
+	if filtered:
+		return _t(
+			"base.ui.notifications.export.summary_filtered",
+			"{title} — showing {shown} of {total} notifications",
+			{
+				"title": title,
+				"shown": str(shown),
+				"total": str(total),
+			}
+		)
+	return _t(
+		"base.ui.notifications.export.summary_all",
+		"{title} — showing all {total} notifications",
+		{"title": title, "total": str(total)}
+	)
+
+
+func notification_export_summary() -> String:
+	return _notification_summary_for(
+		_notifications_row_entries.size(),
+		notification_history_count(),
+		_notification_filters_active()
+	)
+
+
+## Deterministic filter-context header: localized active category/severity and
+## the trimmed search query (or the localized "none"), with control characters
+## folded to spaces so the comment lines stay single-line.
+func notification_filter_context() -> String:
+	var search_value := _t(
+		"base.ui.notifications.export.search_none", "none"
+	)
+	if _notification_search_active():
+		search_value = _notification_header_safe(
+			_notification_search.strip_edges()
+		)
+	return _t(
+		"base.ui.notifications.export.filters",
+		"Category: {category} · Severity: {severity} · Search: {search}",
+		{
+			"category": _notification_filter_value_text(
+				"category", _notification_category_filter
+			),
+			"severity": _notification_filter_value_text(
+				"severity", _notification_severity_filter
+			),
+			"search": search_value,
+		}
+	)
+
+
+## Visible rows in displayed (newest-first) order as export cells: simulated
+## day/time stamp, localized category and severity, normalized anchor, raw
+## message, dedupe count, additive sequence, and stable acknowledgement key.
+## Only fields already stored/displayed on a history row are exposed.
+func notification_visible_export_rows() -> Array:
+	var rows: Array = []
+	if _toast_center == null or _notifications_row_entries.is_empty():
+		return rows
+	var history: Array = _toast_center.entries()
+	for row_entry in _notifications_row_entries:
+		var history_index := int(
+			(row_entry as Dictionary).get("history_index", -1)
+		)
+		if history_index < 0 or history_index >= history.size():
+			continue
+		var entry: Dictionary = history[history_index]
+		var focus: Dictionary = (
+			(row_entry as Dictionary).get("focus", {}) as Dictionary
+		)
+		var anchor_text := ""
+		if not focus.is_empty():
+			anchor_text = "%.3f,%.3f,%.3f,%.3f" % [
+				float(focus.get("x", 0.0)),
+				float(focus.get("y", 0.0)),
+				float(focus.get("z", 0.0)),
+				float(focus.get("radius", 0.0)),
+			]
+		var category := str(entry.get("category", "system"))
+		var severity := str(entry.get("severity", "info"))
+		var ack_key := ""
+		if _toast_center.has_method("entry_ack_key"):
+			ack_key = str(_toast_center.entry_ack_key(entry))
+		else:
+			ack_key = str(entry.get("ack_key", ""))
+		rows.append([
+			str(int(entry.get("day", 1))),
+			str(entry.get("time", "00:00")),
+			_notification_filter_value_text("category", category),
+			_severity_fallback(severity),
+			anchor_text,
+			str(entry.get("text", (row_entry as Dictionary).get("text", ""))),
+			str(maxi(1, int(entry.get("count", 1)))),
+			str(int(entry.get("seq", 0))),
+			ack_key,
+		])
+	return rows
+
+
+func notification_build_export_text(
+	columns: Array,
+	rows: Array,
+	summary: String = "",
+	filter_context: String = ""
+) -> String:
+	if columns.is_empty() or rows.is_empty():
+		return ""
+	var summary_line := _notification_header_safe(summary.strip_edges())
+	if summary_line.is_empty():
+		summary_line = _notification_header_safe(
+			_notification_summary_for(
+				rows.size(),
+				maxi(rows.size(), notification_history_count()),
+				_notification_filters_active()
+			)
+		)
+	var context_line := _notification_header_safe(filter_context.strip_edges())
+	if context_line.is_empty():
+		context_line = notification_filter_context()
+	return (
+		"# " + summary_line + "\n# " + context_line + "\n"
+		+ notification_format_tsv(columns, rows) + "\n"
+	)
+
+
+func notification_export_text() -> String:
+	var rows := notification_visible_export_rows()
+	if rows.is_empty():
+		return ""
+	return notification_build_export_text(
+		notification_export_columns(),
+		rows,
+		notification_export_summary(),
+		notification_filter_context()
+	)
+
+
+func notification_export_within_bounds(columns: Array, rows: Array) -> bool:
+	if columns.is_empty() or rows.is_empty():
+		return false
+	if rows.size() > _notification_export_max_rows:
+		return false
+	var text := notification_build_export_text(columns, rows)
+	return text.to_utf8_buffer().size() <= _notification_export_max_bytes
+
+
+func _set_notification_status(text: String, kind: String) -> void:
+	_notification_last_announcement_kind = kind
+	if _notifications_status == null:
+		return
+	_notifications_status.text = text.strip_edges()
+	_notifications_status.accessibility_description = _notification_bounded(
+		_notifications_status.text
+	)
+
+
+## Copy the visible (filtered) notifications as localized TSV. A headless
+## display server records the value and reports an unavailable clipboard
+## status without pretending the OS clipboard was written. Empty/no-match
+## lists are refused with explicit localized status and announce kind.
+func copy_notifications() -> Dictionary:
+	_notification_copy_requests += 1
+	var filtered := _notification_filters_active()
+	var rows := notification_visible_export_rows()
+	var total := notification_history_count()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": rows.size(),
+		"total_rows": total,
+		"filtered": filtered,
+		"reason": "",
+	}
+	if rows.is_empty():
+		_notification_last_copy_result = result
+		var empty_msg: String
+		if filtered and total > 0:
+			empty_msg = _t(
+				"base.ui.notifications.copy_no_match",
+				"No matching notifications to copy."
+			)
+		else:
+			empty_msg = _t(
+				"base.ui.notifications.copy_empty",
+				"No notifications to copy."
+			)
+		_set_notification_status(empty_msg, "copy")
+		return result
+	var text := notification_build_export_text(
+		notification_export_columns(),
+		rows,
+		_notification_summary_for(rows.size(), total, filtered),
+		notification_filter_context()
+	)
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(
+		DisplayServer.FEATURE_CLIPBOARD
+	)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		result["written"] = true
+		result["clipboard"] = true
+		result["status"] = "copied"
+	else:
+		result["clipboard"] = false
+		result["written"] = false
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	result["text"] = text
+	_notification_last_copied_text = text
+	_notification_last_copy_result = result
+	var msg: String
+	if str(result.get("status", "")) == "copied":
+		if filtered:
+			msg = _t(
+				"base.ui.notifications.copied_filtered",
+				"Copied {rows} of {total} notifications.",
+				{"rows": str(rows.size()), "total": str(total)}
+			)
+		else:
+			msg = _t(
+				"base.ui.notifications.copied",
+				"Copied {rows} notifications.",
+				{"rows": str(rows.size())}
+			)
+	else:
+		if filtered:
+			msg = _t(
+				"base.ui.notifications.copy_unavailable_filtered",
+				"Clipboard unavailable; {rows} of {total} notifications recorded.",
+				{"rows": str(rows.size()), "total": str(total)}
+			)
+		else:
+			msg = _t(
+				"base.ui.notifications.copy_unavailable",
+				"Clipboard unavailable; {rows} notifications recorded.",
+				{"rows": str(rows.size())}
+			)
+	_set_notification_status(msg, "copy")
+	return result
+
+
+## Export the visible (filtered) notifications as deterministic TSV through a
+## `.tmp` sibling plus rename, so a partial file never appears under the final
+## name. Empty/no-match/oversize/unavailable lists are refused before any
+## filesystem write; write failures report an explicit failed status. `path`
+## overrides the default `user://exports/notifications.tsv`.
+func export_notifications(path: String = "") -> Dictionary:
+	_notification_export_requests += 1
+	var filtered := _notification_filters_active()
+	var rows := notification_visible_export_rows()
+	var total := notification_history_count()
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"total_rows": total,
+		"filtered": filtered,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if _notifications_root == null or _notifications_panel == null:
+		_notification_last_export_result = result
+		var unavailable_msg := _t(
+			"base.ui.notifications.export_unavailable",
+			"Export unavailable."
+		)
+		_set_notification_status(unavailable_msg, "export")
+		return result
+	if rows.is_empty():
+		result["status"] = "empty"
+		_notification_last_export_result = result
+		var empty_msg: String
+		if filtered and total > 0:
+			empty_msg = _t(
+				"base.ui.notifications.export_no_match",
+				"No matching notifications to export."
+			)
+		else:
+			empty_msg = _t(
+				"base.ui.notifications.export_empty",
+				"No notifications to export."
+			)
+		_set_notification_status(empty_msg, "export")
+		return result
+	var columns := notification_export_columns()
+	var content := notification_build_export_text(
+		columns,
+		rows,
+		_notification_summary_for(rows.size(), total, filtered),
+		notification_filter_context()
+	)
+	if rows.size() > _notification_export_max_rows \
+			or content.to_utf8_buffer().size() > _notification_export_max_bytes:
+		result["status"] = "too_large"
+		_notification_last_export_result = result
+		var large_msg := _t(
+			"base.ui.notifications.export_too_large",
+			"Notifications list too large to export."
+		)
+		_set_notification_status(large_msg, "export")
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = notification_export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(notification_export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_notification_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.notifications.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_notification_status(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_notification_last_export_path = abs_path
+	_notification_last_exported_text = content
+	_notification_last_export_result = result
+	var msg: String
+	if filtered:
+		msg = _t(
+			"base.ui.notifications.exported_filtered",
+			"Exported {rows} of {total} notifications to {file}.",
+			{
+				"rows": str(rows.size()),
+				"total": str(total),
+				"file": abs_path.get_file(),
+			}
+		)
+	else:
+		msg = _t(
+			"base.ui.notifications.exported",
+			"Exported {rows} notifications to {file}.",
+			{"rows": str(rows.size()), "file": abs_path.get_file()}
+		)
+	_set_notification_status(msg, "export")
+	return result
+
+
+func _copy_notifications_pressed() -> void:
+	if not _notifications_open:
+		return
+	copy_notifications()
+
+
+func _export_notifications_pressed() -> void:
+	if not _notifications_open:
+		return
+	export_notifications()
+
+
 func _notification_focus_id() -> String:
 	if _notifications_focusables.is_empty():
 		return ""
@@ -4560,6 +5133,10 @@ func _notification_focus_id() -> String:
 		return "notifications_search"
 	if control == _notifications_search_clear:
 		return "notifications_search_clear"
+	if control == _notifications_copy:
+		return "notifications_copy"
+	if control == _notifications_export:
+		return "notifications_export"
 	if control == _notifications_clear:
 		return "notifications_clear"
 	if control == _notifications_close:
@@ -4718,14 +5295,17 @@ func _quit() -> void:
 
 ## Keyboard/action path. Kept public so the headless smoke can drive the same
 ## code without synthesising viewport events. `shift` reverses Tab.
-func handle_key(code: int, shift: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
 	if _report_open:
 		return _handle_report_key(code, shift)
 	if _controls != null and _controls.is_open():
-		return _controls.handle_key(code, shift)
+		return _controls.handle_key(code, shift, ctrl)
 	if _notifications_open:
+		if ctrl and code == KEY_C:
+			copy_notifications()
+			return true
 		# While the search field owns focus, typed characters, Space, Backspace,
 		# Left/Right cursor keys, and Home/End stay with the LineEdit (return
 		# false so the GUI receives them and they never leak to world hotkeys).
@@ -5015,7 +5595,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
-		if handle_key(code, event.shift_pressed):
+		if handle_key(code, event.shift_pressed, event.ctrl_pressed):
 			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventJoypadButton and event.pressed:
@@ -5593,6 +6173,48 @@ func notification_search_node() -> LineEdit:
 	return _notifications_search_edit
 
 
+## Copy/Export controls and state for deterministic smokes. Reading these never
+## changes the visible list, stored history, or any persisted file.
+func notification_copy_button() -> Button:
+	return _notifications_copy
+
+
+func notification_export_button() -> Button:
+	return _notifications_export
+
+
+func notification_copy_requests() -> int:
+	return _notification_copy_requests
+
+
+func notification_export_requests() -> int:
+	return _notification_export_requests
+
+
+func notification_last_copied_text() -> String:
+	return _notification_last_copied_text
+
+
+func notification_last_copy_result() -> Dictionary:
+	return _notification_last_copy_result.duplicate(true)
+
+
+func notification_last_exported_text() -> String:
+	return _notification_last_exported_text
+
+
+func notification_last_export_path() -> String:
+	return _notification_last_export_path
+
+
+func notification_last_export_result() -> Dictionary:
+	return _notification_last_export_result.duplicate(true)
+
+
+func notification_last_announcement_kind() -> String:
+	return _notification_last_announcement_kind
+
+
 func notification_history_count() -> int:
 	if _toast_center == null:
 		return 0
@@ -5678,6 +6300,8 @@ func notifications_snapshot() -> Dictionary:
 		"status": _a11y_entry(_notifications_status),
 		"clear": _a11y_entry(_notifications_clear),
 		"clear_enabled": notification_clear_enabled(),
+		"copy": _a11y_entry(_notifications_copy),
+		"export": _a11y_entry(_notifications_export),
 		"close": _a11y_entry(_notifications_close),
 		"filters": {
 			"category": _a11y_entry(_notifications_category_filter_button),

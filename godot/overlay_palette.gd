@@ -784,3 +784,364 @@ static func zone_lots(mode) -> Dictionary:
 	for key in table.keys():
 		out[key] = _with_alpha(table[key], ZONE_LOTS_ALPHA)
 	return out
+
+
+## Read-only minimap palette tables. The `off` rows are the exact shipped
+## minimap literals and alphas so default snapshots, smokes, and checksums do
+## not move. Non-off rows reuse the same mode semantics as the world overlays:
+## high contrast uses saturated extremes, protanopia/deuteranopia lean on
+## blue/yellow/orange/pink plus luminance, and tritanopia avoids blue/yellow
+## pairs in favour of green/magenta/red/orange/neutral.
+const MINIMAP_ROADS_RGB := {
+	"off": {
+		"road": Color(0.78, 0.78, 0.72),
+		"context": Color(0.55, 0.60, 0.66),
+		"zones_context": Color(0.78, 0.78, 0.72),
+		"regions_context": Color(0.55, 0.60, 0.66),
+		"one_way": Color(1.0, 0.78, 0.20),
+	},
+	"high_contrast": {
+		"road": Color(1.0, 1.0, 1.0),
+		"context": Color(0.75, 0.80, 0.85),
+		"zones_context": Color(1.0, 1.0, 1.0),
+		"regions_context": Color(0.75, 0.80, 0.85),
+		"one_way": Color(1.0, 1.0, 0.0),
+	},
+	"protanopia": {
+		"road": Color(0.88, 0.90, 0.94),
+		"context": Color(0.68, 0.72, 0.80),
+		"zones_context": Color(0.90, 0.92, 0.96),
+		"regions_context": Color(0.68, 0.72, 0.80),
+		"one_way": Color(1.0, 0.95, 0.40),
+	},
+	"deuteranopia": {
+		"road": Color(0.86, 0.90, 0.94),
+		"context": Color(0.66, 0.73, 0.80),
+		"zones_context": Color(0.88, 0.92, 0.95),
+		"regions_context": Color(0.66, 0.73, 0.80),
+		"one_way": Color(1.0, 0.72, 0.05),
+	},
+	"tritanopia": {
+		"road": Color(0.90, 0.86, 0.82),
+		"context": Color(0.72, 0.68, 0.64),
+		"zones_context": Color(0.92, 0.88, 0.84),
+		"regions_context": Color(0.72, 0.68, 0.64),
+		"one_way": Color(0.95, 0.45, 0.90),
+	},
+}
+
+const MINIMAP_KINDS_RGB := {
+	"off": {
+		"home": Color(0.45, 0.82, 0.50),
+		"work": Color(0.45, 0.65, 0.95),
+		"civic": Color(0.95, 0.78, 0.35),
+	},
+	"high_contrast": {
+		"home": Color(0.5, 1.0, 0.0),
+		"work": Color(0.0, 0.55, 1.0),
+		"civic": Color(1.0, 1.0, 0.0),
+	},
+	"protanopia": {
+		"home": Color(0.55, 1.0, 0.80),
+		"work": Color(0.15, 0.50, 1.0),
+		"civic": Color(1.0, 0.92, 0.25),
+	},
+	"deuteranopia": {
+		"home": Color(0.20, 0.85, 0.90),
+		"work": Color(0.10, 0.55, 0.95),
+		"civic": Color(0.98, 0.88, 0.15),
+	},
+	"tritanopia": {
+		"home": Color(0.10, 0.80, 0.35),
+		"work": Color(0.90, 0.20, 0.75),
+		"civic": Color(0.95, 0.55, 0.0),
+	},
+}
+
+const MINIMAP_HOME_STATE_ALPHA := {
+	"served": 0.95, "unserved": 0.95, "no_coverage": 0.70,
+}
+const MINIMAP_ZONE_ALPHA := 0.72
+const MINIMAP_SITE_ALPHA := 1.0
+const MINIMAP_ONEWAY_ALPHA := 0.90
+
+const MINIMAP_DISTRICT_FILLS_RGB := {
+	"off": [
+		Color(0.38, 0.62, 1.0),
+		Color(1.0, 0.64, 0.30),
+		Color(0.72, 0.52, 1.0),
+		Color(0.96, 0.46, 0.66),
+		Color(0.32, 0.86, 0.78),
+		Color(0.92, 0.86, 0.36),
+	],
+	"high_contrast": [
+		Color(0.0, 0.55, 1.0),
+		Color(1.0, 0.5, 0.0),
+		Color(1.0, 0.0, 1.0),
+		Color(0.5, 1.0, 0.0),
+		Color(0.0, 1.0, 1.0),
+		Color(1.0, 1.0, 0.0),
+	],
+	"protanopia": [
+		Color(0.15, 0.50, 1.0),
+		Color(1.0, 0.92, 0.25),
+		Color(0.95, 0.50, 0.80),
+		Color(0.90, 0.40, 0.0),
+		Color(0.55, 1.0, 0.80),
+		Color(0.62, 0.38, 0.95),
+	],
+	"deuteranopia": [
+		Color(0.10, 0.55, 0.95),
+		Color(0.98, 0.88, 0.15),
+		Color(0.88, 0.35, 0.75),
+		Color(0.95, 0.55, 0.05),
+		Color(0.20, 0.85, 0.90),
+		Color(0.60, 0.35, 0.90),
+	],
+	"tritanopia": [
+		Color(0.95, 0.10, 0.10),
+		Color(0.10, 0.80, 0.35),
+		Color(0.90, 0.20, 0.75),
+		Color(0.95, 0.55, 0.0),
+		Color(0.70, 0.30, 0.90),
+		Color(0.80, 0.42, 0.22),
+	],
+}
+
+const MINIMAP_DISTRICT_OUTLINES_RGB := {
+	"off": [
+		Color(0.64, 0.82, 1.0),
+		Color(1.0, 0.80, 0.56),
+		Color(0.84, 0.72, 1.0),
+		Color(1.0, 0.70, 0.82),
+		Color(0.62, 1.0, 0.92),
+		Color(1.0, 0.96, 0.62),
+	],
+	"high_contrast": [
+		Color(0.0, 0.72, 1.0),
+		Color(1.0, 0.75, 0.0),
+		Color(1.0, 0.30, 1.0),
+		Color(0.70, 1.0, 0.20),
+		Color(0.20, 1.0, 1.0),
+		Color(1.0, 1.0, 0.30),
+	],
+	"protanopia": [
+		Color(0.55, 0.75, 1.0),
+		Color(1.0, 0.97, 0.65),
+		Color(1.0, 0.78, 0.92),
+		Color(1.0, 0.70, 0.45),
+		Color(0.78, 1.0, 0.90),
+		Color(0.80, 0.65, 1.0),
+	],
+	"deuteranopia": [
+		Color(0.55, 0.78, 1.0),
+		Color(1.0, 0.95, 0.55),
+		Color(1.0, 0.70, 0.88),
+		Color(1.0, 0.78, 0.45),
+		Color(0.65, 0.95, 1.0),
+		Color(0.80, 0.65, 1.0),
+	],
+	"tritanopia": [
+		Color(1.0, 0.55, 0.50),
+		Color(0.55, 1.0, 0.65),
+		Color(1.0, 0.60, 0.90),
+		Color(1.0, 0.80, 0.45),
+		Color(0.88, 0.65, 1.0),
+		Color(1.0, 0.72, 0.55),
+	],
+}
+const MINIMAP_DISTRICT_FILL_ALPHA := 0.30
+const MINIMAP_DISTRICT_OUTLINE_ALPHA := 0.96
+
+const MINIMAP_SETTLEMENT_RGB := {
+	"off": {
+		"fill": Color(0.80, 0.90, 0.82),
+		"outline": Color(0.80, 0.94, 0.86),
+	},
+	"high_contrast": {
+		"fill": Color(1.0, 1.0, 1.0),
+		"outline": Color(1.0, 1.0, 1.0),
+	},
+	"protanopia": {
+		"fill": Color(0.92, 0.95, 1.0),
+		"outline": Color(0.96, 0.98, 1.0),
+	},
+	"deuteranopia": {
+		"fill": Color(0.90, 0.94, 0.98),
+		"outline": Color(0.94, 0.97, 1.0),
+	},
+	"tritanopia": {
+		"fill": Color(0.90, 0.90, 0.90),
+		"outline": Color(0.95, 0.95, 0.95),
+	},
+}
+const MINIMAP_SETTLEMENT_FILL_ALPHA := 0.14
+const MINIMAP_SETTLEMENT_OUTLINE_ALPHA := 0.95
+
+const MINIMAP_CAMERA_RGB := {
+	"off": {
+		"camera": Color(0.98, 0.32, 0.26),
+		"focus": Color(0.98, 0.82, 0.36),
+	},
+	"high_contrast": {
+		"camera": Color(1.0, 0.0, 0.0),
+		"focus": Color(1.0, 1.0, 1.0),
+	},
+	"protanopia": {
+		"camera": Color(0.95, 0.45, 0.0),
+		"focus": Color(1.0, 0.95, 0.55),
+	},
+	"deuteranopia": {
+		"camera": Color(0.95, 0.55, 0.05),
+		"focus": Color(1.0, 0.94, 0.50),
+	},
+	"tritanopia": {
+		"camera": Color(0.95, 0.10, 0.10),
+		"focus": Color(0.95, 0.55, 0.85),
+	},
+}
+const MINIMAP_CONE_ALPHA := 0.22
+
+const MINIMAP_TRAFFIC_RGB := {
+	"off": {
+		"stops": [
+			Color(0.24, 0.45, 0.88),
+			Color(0.16, 0.72, 0.74),
+			Color(0.98, 0.88, 0.25),
+		],
+		"over": Color(0.95, 0.32, 0.24),
+	},
+	"high_contrast": {
+		"stops": [
+			Color(0.0, 0.45, 1.0),
+			Color(0.0, 0.9, 0.9),
+			Color(1.0, 1.0, 0.0),
+		],
+		"over": Color(1.0, 0.0, 0.0),
+	},
+	"protanopia": {
+		"stops": [
+			Color(0.15, 0.50, 1.0),
+			Color(0.30, 0.82, 1.0),
+			Color(1.0, 0.92, 0.25),
+		],
+		"over": Color(0.90, 0.40, 0.0),
+	},
+	"deuteranopia": {
+		"stops": [
+			Color(0.10, 0.55, 0.95),
+			Color(0.20, 0.85, 0.90),
+			Color(0.98, 0.88, 0.15),
+		],
+		"over": Color(0.95, 0.55, 0.05),
+	},
+	"tritanopia": {
+		"stops": [
+			Color(0.72, 0.35, 0.78),
+			Color(0.95, 0.55, 0.0),
+			Color(0.85, 0.88, 0.75),
+		],
+		"over": Color(0.95, 0.10, 0.10),
+	},
+}
+
+const MINIMAP_TRANSIT_RGB := {
+	"off": {
+		"casing": Color(0.04, 0.06, 0.09),
+		"halo": Color(0.04, 0.06, 0.09),
+		"outline": Color(0.96, 0.98, 1.0),
+	},
+	"high_contrast": {
+		"casing": Color(0.0, 0.0, 0.0),
+		"halo": Color(0.0, 0.0, 0.0),
+		"outline": Color(1.0, 1.0, 1.0),
+	},
+	"protanopia": {
+		"casing": Color(0.02, 0.03, 0.08),
+		"halo": Color(0.02, 0.03, 0.08),
+		"outline": Color(0.95, 0.95, 1.0),
+	},
+	"deuteranopia": {
+		"casing": Color(0.02, 0.04, 0.08),
+		"halo": Color(0.02, 0.04, 0.08),
+		"outline": Color(0.94, 0.96, 1.0),
+	},
+	"tritanopia": {
+		"casing": Color(0.08, 0.05, 0.07),
+		"halo": Color(0.08, 0.05, 0.07),
+		"outline": Color(0.98, 0.95, 0.95),
+	},
+}
+const MINIMAP_TRANSIT_CASING_ALPHA := 0.88
+const MINIMAP_TRANSIT_HALO_ALPHA := 0.95
+const MINIMAP_TRANSIT_OUTLINE_ALPHA := 0.95
+
+
+## Full mode-aware read-only minimap palette. `off` resolves to the exact
+## shipped minimap colors/alphas; every other mode keeps the same semantic
+## roles in distinct, map-readable tones.
+static func minimap(mode) -> Dictionary:
+	var key := sanitize_mode(mode)
+	var roads: Dictionary = MINIMAP_ROADS_RGB[key]
+	var kinds: Dictionary = MINIMAP_KINDS_RGB[key]
+	var settlement: Dictionary = MINIMAP_SETTLEMENT_RGB[key]
+	var camera: Dictionary = MINIMAP_CAMERA_RGB[key]
+	var traffic: Dictionary = MINIMAP_TRAFFIC_RGB[key]
+	var transit: Dictionary = MINIMAP_TRANSIT_RGB[key]
+	var kinds_out := {}
+	for kind in kinds.keys():
+		kinds_out[kind] = _with_alpha(kinds[kind], 1.0)
+	var sites_out := {}
+	for kind in SERVICE_NETWORKS_RGB[key].keys():
+		sites_out[kind] = _with_alpha(SERVICE_NETWORKS_RGB[key][kind], MINIMAP_SITE_ALPHA)
+	var zones_out := {}
+	for kind in ZONE_RGB[key].keys():
+		zones_out[kind] = _with_alpha(ZONE_RGB[key][kind], MINIMAP_ZONE_ALPHA)
+	var fills: Array[Color] = []
+	var outlines: Array[Color] = []
+	for index in (MINIMAP_DISTRICT_FILLS_RGB[key] as Array).size():
+		fills.append(_with_alpha(
+			MINIMAP_DISTRICT_FILLS_RGB[key][index] as Color,
+			MINIMAP_DISTRICT_FILL_ALPHA
+		))
+		outlines.append(_with_alpha(
+			MINIMAP_DISTRICT_OUTLINES_RGB[key][index] as Color,
+			MINIMAP_DISTRICT_OUTLINE_ALPHA
+		))
+	return {
+		"off": key == "off",
+		"road": _with_alpha(roads["road"], 1.0),
+		"road_context": _with_alpha(roads["context"], 0.55),
+		"road_context_zones": _with_alpha(roads["zones_context"], 0.85),
+		"road_context_regions": _with_alpha(roads["regions_context"], 0.38),
+		"one_way": _with_alpha(roads["one_way"], MINIMAP_ONEWAY_ALPHA),
+		"kinds": kinds_out,
+		"sites": sites_out,
+		"home_states": _alpha_table(
+			SERVICE_HOMES_RGB[key], MINIMAP_HOME_STATE_ALPHA
+		),
+		"zones": zones_out,
+		"district_fills": fills,
+		"district_outlines": outlines,
+		"settlement_fill": _with_alpha(
+			settlement["fill"], MINIMAP_SETTLEMENT_FILL_ALPHA
+		),
+		"settlement_outline": _with_alpha(
+			settlement["outline"], MINIMAP_SETTLEMENT_OUTLINE_ALPHA
+		),
+		"camera": _with_alpha(camera["camera"], 1.0),
+		"cone": _with_alpha(camera["camera"], MINIMAP_CONE_ALPHA),
+		"focus": _with_alpha(camera["focus"], 1.0),
+		"traffic_stops": _copy_colors(traffic["stops"]),
+		"traffic_over": _with_alpha(traffic["over"], 1.0),
+		"transit_casing": _with_alpha(
+			transit["casing"], MINIMAP_TRANSIT_CASING_ALPHA
+		),
+		"transit_stop_halo": _with_alpha(
+			transit["halo"], MINIMAP_TRANSIT_HALO_ALPHA
+		),
+		"transit_stop_outline": _with_alpha(
+			transit["outline"], MINIMAP_TRANSIT_OUTLINE_ALPHA
+		),
+		"transit_lines": _copy_colors(TRANSIT_LINES[key]),
+	}

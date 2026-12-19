@@ -17,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use core_city::journal::JournalEntry;
-use townsmith_server::journal_cli::{journal_path, open_or_create};
+use townsmith_server::journal::MAX_JOURNAL_FILE_BYTES;
+use townsmith_server::journal_cli::{derive_journal_id, journal_path, open_or_create};
 
 /// The binary under test, built by Cargo for this integration test.
 const SERVER: &str = env!("CARGO_BIN_EXE_townsmith-server");
@@ -386,6 +387,430 @@ fn malformed_journal_flags_exit_2_with_argument_invalid() {
         stderr(&output)
     );
     assert!(!journal_path(&dir.path).exists());
+}
+
+/// Create `world.journal` with explicit accepted/rejected entries.
+fn create_mixed_journal(dir: &Path, entries: &[(u64, bool)]) {
+    let opened = open_or_create(dir, 7, "base").expect("create journal");
+    let mut runtime = opened.runtime;
+    for (index, (tick, accepted)) in entries.iter().enumerate() {
+        runtime
+            .append(JournalEntry::new(
+                *tick,
+                u64::try_from(index + 1).unwrap(),
+                "mayor",
+                "place_blueprint",
+                tick.wrapping_mul(31).wrapping_add(1),
+                *accepted,
+                if *accepted { "ok" } else { "role.forbidden" },
+            ))
+            .expect("append entry");
+    }
+    runtime.close().expect("close journal");
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// Mutate the header runtime format field and reframe its checksum so the
+/// failure is `journal.unsupported_version`, not `journal.checksum_mismatch`.
+fn make_future_version(dir: &Path) {
+    let path = journal_path(dir);
+    let mut bytes = fs::read(&path).expect("read journal");
+    let body_len = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let body = 12..12 + body_len;
+    bytes[body.start + 1..body.start + 3].copy_from_slice(&2_u16.to_le_bytes());
+    let checksum = fnv1a(&bytes[body.clone()]);
+    bytes[4..12].copy_from_slice(&checksum.to_le_bytes());
+    fs::write(&path, bytes).expect("write future version");
+}
+
+/// Names, bytes, and mtimes of every entry in a directory.
+fn dir_snapshot(dir: &Path) -> Vec<(String, Vec<u8>, Option<std::time::SystemTime>)> {
+    let mut rows: Vec<_> = fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| {
+            let entry = entry.expect("dir entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let bytes = fs::read(&path).expect("read file");
+            let modified = fs::metadata(&path).expect("metadata").modified().ok();
+            (name, bytes, modified)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+#[test]
+fn summary_missing_journal_exits_2_without_creating_files() {
+    let dir = TempDir::new("summary-missing");
+    let output = server(&["--journal-summary", "--journal-dir", dir.str()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains("SERVER_JOURNAL_SUMMARY status=error code=journal.missing error="),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(!journal_path(&dir.path).exists());
+    assert_eq!(fs::read_dir(&dir.path).expect("dir").count(), 0);
+}
+
+#[test]
+fn summary_header_only_is_deterministic_json_and_read_only() {
+    let dir = TempDir::new("summary-header");
+    let opened = open_or_create(&dir.path, 0x5eed, "base:test").expect("create journal");
+    drop(opened.runtime);
+    let before = dir_snapshot(&dir.path);
+
+    let human = server(&["--journal-summary", "--journal-dir", dir.str()]);
+    assert_eq!(human.status.code(), Some(0), "stderr: {}", stderr(&human));
+    assert!(stderr(&human).is_empty());
+    let marker = stdout(&human);
+    let marker = marker.trim_end();
+    assert_eq!(marker.lines().count(), 1, "marker: {marker}");
+    assert!(
+        marker.starts_with("SERVER_JOURNAL_SUMMARY status=ok path="),
+        "marker: {marker}"
+    );
+    assert!(marker.contains(" entries=0 "), "marker: {marker}");
+    assert!(
+        marker.contains(" first_seq=- last_seq=- "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" accepted=0 rejected=0 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" floor_seq=- next_seq=1 dropped=0 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" content_identity=base:test "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" recovery=journal.unclosed closed=0"),
+        "marker: {marker}"
+    );
+
+    let repeat = server(&["--journal-summary", "--journal-dir", dir.str(), "--json"]);
+    assert_eq!(repeat.status.code(), Some(0), "stderr: {}", stderr(&repeat));
+    let json_a = stdout(&repeat);
+    assert_eq!(json_a.trim().lines().count(), 1, "json: {json_a}");
+    let json_b = stdout(&server(&[
+        "--journal-summary",
+        "--journal-dir",
+        dir.str(),
+        "--json",
+    ]));
+    assert_eq!(json_a, json_b, "JSON summary must be byte-identical");
+    let doc: serde_json::Value = serde_json::from_str(json_a.trim()).expect("json");
+    assert_eq!(doc["status"], "ok");
+    assert_eq!(doc["entries"], 0);
+    assert_eq!(doc["first_seq"], serde_json::Value::Null);
+    assert_eq!(doc["last_seq"], serde_json::Value::Null);
+    assert_eq!(doc["accepted"], 0);
+    assert_eq!(doc["rejected"], 0);
+    assert_eq!(doc["last_entry_kind"], serde_json::Value::Null);
+    assert_eq!(doc["last_record_kind"], "header");
+    assert_eq!(doc["floor_seq"], serde_json::Value::Null);
+    assert_eq!(doc["retention_days"], serde_json::Value::Null);
+    assert_eq!(doc["next_seq"], 1);
+    assert_eq!(doc["dropped"], 0);
+    assert_eq!(doc["closed"], false);
+    assert_eq!(doc["recovery"], "journal.unclosed");
+    assert_eq!(doc["max_entries"], 100_000);
+    assert_eq!(doc["payload_mode"], "hash");
+    assert_eq!(doc["content_identity"], "base:test");
+    assert_eq!(doc["schema_version"], 1);
+    let checksum = doc["checksum"].as_str().expect("checksum string");
+    assert_eq!(checksum.len(), 16);
+    // Stable key order: status first, path second, and no stdout extra text.
+    assert!(json_a.starts_with(r#"{"status":"ok","path":"#), "{json_a}");
+    assert_eq!(dir_snapshot(&dir.path), before, "summary modified a file");
+}
+
+#[test]
+fn summary_reports_mixed_entries_and_leaves_check_unchanged() {
+    let dir = TempDir::new("summary-mixed");
+    create_mixed_journal(&dir.path, &[(1, true), (2, false), (3, true)]);
+    let before = dir_snapshot(&dir.path);
+
+    let human = server(&["--journal-summary", "--journal-dir", dir.str()]);
+    assert_eq!(human.status.code(), Some(0), "stderr: {}", stderr(&human));
+    let marker = stdout(&human);
+    assert!(marker.contains(" journal_id="), "marker: {marker}");
+    assert!(
+        marker.contains(" epoch=1 world_seed=7 schema_version=1 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" entries=3 first_seq=1 last_seq=3 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" accepted=2 rejected=1 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" last_entry_seq=3 last_entry_tick=3 last_entry_kind=accepted "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" last_record_kind=close floor_seq=- next_seq=4 dropped=0 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" recovery=journal.clean closed=1"),
+        "marker: {marker}"
+    );
+
+    let json = server(&["--journal-summary", "--journal-dir", dir.str(), "--json"]);
+    assert_eq!(json.status.code(), Some(0), "stderr: {}", stderr(&json));
+    let doc: serde_json::Value = serde_json::from_str(stdout(&json).trim()).expect("summary json");
+    assert_eq!(doc["entries"], 3);
+    assert_eq!(doc["first_seq"], 1);
+    assert_eq!(doc["last_seq"], 3);
+    assert_eq!(doc["accepted"], 2);
+    assert_eq!(doc["rejected"], 1);
+    assert_eq!(doc["last_entry_seq"], 3);
+    assert_eq!(doc["last_entry_tick"], 3);
+    assert_eq!(doc["last_entry_kind"], "accepted");
+    assert_eq!(doc["last_record_kind"], "close");
+    assert_eq!(doc["recovery"], "journal.clean");
+    assert_eq!(doc["closed"], true);
+    assert_eq!(doc["journal_id"], derive_journal_id(7, "base"));
+    assert_eq!(dir_snapshot(&dir.path), before, "summary modified a file");
+
+    // Existing --journal-check output and read-only behavior are unchanged.
+    let check = server(&["--journal-check", "--journal-dir", dir.str()]);
+    assert_eq!(check.status.code(), Some(0), "stderr: {}", stderr(&check));
+    assert_eq!(
+        stdout(&check).trim(),
+        "SERVER_JOURNAL status=ok entries=3 next_seq=4"
+    );
+    assert_eq!(dir_snapshot(&dir.path), before, "check modified a file");
+}
+
+#[test]
+fn summary_reports_retention_floor_and_entries_dropped() {
+    let dir = TempDir::new("summary-retention");
+    let opened = open_or_create(&dir.path, 7, "base").expect("create journal");
+    let mut runtime = opened.runtime;
+    for (tick, accepted) in [(10, true), (20, true), (30, true), (300, false)] {
+        runtime
+            .append(JournalEntry::new(
+                tick,
+                tick,
+                "mayor",
+                "place_blueprint",
+                tick.wrapping_mul(31).wrapping_add(1),
+                accepted,
+                if accepted { "ok" } else { "role.forbidden" },
+            ))
+            .expect("append entry");
+    }
+    let maintenance = runtime
+        .maintain_snapshot(4, 300, 0, 1, "base".to_string())
+        .expect("maintain snapshot");
+    assert!(maintenance.compaction.compacted);
+    drop(runtime);
+    let before = dir_snapshot(&dir.path);
+
+    let output = server(&["--journal-summary", "--journal-dir", dir.str(), "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let doc: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("summary json");
+    assert_eq!(doc["entries"], 1);
+    assert_eq!(doc["first_seq"], 4);
+    assert_eq!(doc["last_seq"], 4);
+    assert_eq!(doc["accepted"], 0);
+    assert_eq!(doc["rejected"], 1);
+    assert_eq!(doc["last_entry_tick"], 300);
+    assert_eq!(doc["last_entry_kind"], "rejected");
+    assert_eq!(doc["last_record_kind"], "snapshot");
+    assert_eq!(doc["floor_seq"], 3);
+    assert_eq!(doc["next_seq"], 5);
+    assert_eq!(doc["dropped"], 3);
+    assert_eq!(
+        dir_snapshot(&dir.path),
+        before,
+        "summary modified journal/sidecar"
+    );
+
+    let human = server(&["--journal-summary", "--journal-dir", dir.str()]);
+    assert_eq!(human.status.code(), Some(0));
+    let marker = stdout(&human);
+    assert!(
+        marker.contains(" entries=1 first_seq=4 last_seq=4 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" floor_seq=3 next_seq=5 dropped=3 "),
+        "marker: {marker}"
+    );
+    assert!(
+        marker.contains(" last_record_kind=snapshot "),
+        "marker: {marker}"
+    );
+}
+
+#[test]
+fn summary_fails_closed_on_corrupt_truncated_future_oversized_and_malformed() {
+    // Corrupt tail with and without a snapshot sidecar fails with checksum.
+    let corrupt = TempDir::new("summary-corrupt");
+    create_mixed_journal(&corrupt.path, &[(1, true)]);
+    corrupt_last_byte(&corrupt.path);
+    let corrupt_bytes = fs::read(journal_path(&corrupt.path)).expect("read corrupt");
+    let output = server(&["--journal-summary", "--journal-dir", corrupt.str()]);
+    assert_eq!(output.status.code(), Some(2), "stdout: {}", stdout(&output));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output)
+            .contains("SERVER_JOURNAL_SUMMARY status=error code=journal.checksum_mismatch"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::read(journal_path(&corrupt.path)).expect("read after"),
+        corrupt_bytes
+    );
+
+    // Truncated tail fails closed; --journal-check still reports the prefix.
+    let truncated = TempDir::new("summary-truncated");
+    create_mixed_journal(&truncated.path, &[(1, true), (2, true)]);
+    let path = journal_path(&truncated.path);
+    let bytes = fs::read(&path).expect("read");
+    let cut = bytes.len() - 3;
+    fs::write(&path, &bytes[..cut]).expect("truncate");
+    let truncated_bytes = fs::read(&path).expect("read truncated");
+    let output = server(&[
+        "--journal-summary",
+        "--journal-dir",
+        truncated.str(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stdout(&output).is_empty(),
+        "--json error keeps stdout empty"
+    );
+    assert!(
+        stderr(&output).contains("SERVER_JOURNAL_SUMMARY status=error code=journal.truncated"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(fs::read(&path).expect("read after"), truncated_bytes);
+    let check = server(&["--journal-check", "--journal-dir", truncated.str()]);
+    assert_eq!(check.status.code(), Some(0), "stderr: {}", stderr(&check));
+    assert!(
+        stdout(&check).starts_with("SERVER_JOURNAL status=ok entries="),
+        "check: {}",
+        stdout(&check)
+    );
+    assert_eq!(fs::read(&path).expect("read after check"), truncated_bytes);
+
+    // Future runtime format version with valid frame checksum.
+    let future = TempDir::new("summary-future");
+    let opened = open_or_create(&future.path, 7, "base").expect("create");
+    drop(opened.runtime);
+    make_future_version(&future.path);
+    let output = server(&["--journal-summary", "--journal-dir", future.str()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output)
+            .contains("SERVER_JOURNAL_SUMMARY status=error code=journal.unsupported_version"),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    // Oversized file is rejected from metadata without reading or changing it.
+    let oversized = TempDir::new("summary-oversized");
+    let path = journal_path(&oversized.path);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("create oversized");
+    file.set_len(MAX_JOURNAL_FILE_BYTES + 1)
+        .expect("set length");
+    drop(file);
+    let before_len = fs::metadata(&path).expect("metadata").len();
+    let output = server(&["--journal-summary", "--journal-dir", oversized.str()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("SERVER_JOURNAL_SUMMARY status=error code=journal.file_too_large"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::metadata(&path).expect("metadata after").len(),
+        before_len
+    );
+
+    // Empty and malformed files fail closed with stable codes.
+    let empty = TempDir::new("summary-empty");
+    fs::write(journal_path(&empty.path), []).expect("empty");
+    let output = server(&["--journal-summary", "--journal-dir", empty.str()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output)
+            .contains("SERVER_JOURNAL_SUMMARY status=error code=journal.header_incomplete"),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    let malformed = TempDir::new("summary-malformed");
+    fs::write(journal_path(&malformed.path), b"garbage header bytes").expect("malformed");
+    let output = server(&["--journal-summary", "--journal-dir", malformed.str()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("SERVER_JOURNAL_SUMMARY status=error code=journal.header_invalid"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn summary_usage_errors_exit_2_and_never_create_a_journal() {
+    let dir = TempDir::new("summary-usage");
+
+    for (args, code) in [
+        (vec!["--journal-summary"], "journal.dir_required"),
+        (
+            vec!["--journal-summary", "--journal-dir"],
+            "journal.argument_invalid",
+        ),
+        (
+            vec!["--journal-summary", "--journal-dir=/tmp/example"],
+            "journal.argument_invalid",
+        ),
+    ] {
+        let output = server(&args);
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+        assert!(stdout(&output).is_empty(), "args: {args:?}");
+        assert!(
+            stderr(&output).contains(&format!(
+                "SERVER_JOURNAL_SUMMARY status=error code={code} error="
+            )),
+            "args: {args:?} stderr: {}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(fs::read_dir(&dir.path).expect("dir").count(), 0);
 }
 
 /// Read stdout lines until `marker` appears, the child exits, or the deadline

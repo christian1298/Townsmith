@@ -47,8 +47,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::journal::{
-    codes, snapshot_path, JournalConfig, JournalHeader, JournalOpen, JournalRuntime,
-    JournalRuntimeError,
+    codes, snapshot_path, JournalConfig, JournalHeader, JournalInspection, JournalOpen,
+    JournalRuntime, JournalRuntimeError, PayloadMode,
 };
 
 /// File name of the journal inside a `--journal-dir` directory.
@@ -226,6 +226,199 @@ pub struct JournalCheck {
     pub file_bytes: u64,
     /// Stable recovery code the runtime would report on open.
     pub recovery: &'static str,
+}
+
+/// Read-only summary of the stored journal document.
+///
+/// Every field is derived from the validated document or is `None`/`null`
+/// when the document does not record it; nothing is fabricated.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct JournalSummary {
+    /// Always `"ok"` for a successful summary.
+    pub status: &'static str,
+    /// Journal file that was inspected.
+    pub path: String,
+    /// Stored file length in bytes.
+    pub bytes: u64,
+    /// Stable journal identity from the header.
+    pub journal_id: u64,
+    /// Journal epoch from the header.
+    pub epoch: u64,
+    /// World seed from the header.
+    pub world_seed: u64,
+    /// World save schema version from the header.
+    pub schema_version: u16,
+    /// Content identity from the header (at most 256 bytes).
+    pub content_identity: String,
+    /// First accepted command tick recorded in the header.
+    pub first_tick: u64,
+    /// Caller-supplied creation timestamp from the header.
+    pub created_at_unix: u64,
+    /// Payload policy label; v1 is always `"hash"`.
+    pub payload_mode: &'static str,
+    /// Maximum retained entries recorded in the journal header.
+    pub max_entries: u64,
+    /// Retention age in days; `None` because v1 does not store it in the
+    /// journal document.
+    pub retention_days: Option<u64>,
+    /// Retained entries after the header cap and retention floor.
+    pub entries: usize,
+    /// First retained sequence, or `None` for an empty window.
+    pub first_seq: Option<u64>,
+    /// Last retained sequence, or `None` for an empty window.
+    pub last_seq: Option<u64>,
+    /// Retained accepted entries.
+    pub accepted: usize,
+    /// Retained rejected entries.
+    pub rejected: usize,
+    /// Sequence of the last retained entry, if any.
+    pub last_entry_seq: Option<u64>,
+    /// Tick of the last retained entry, if any.
+    pub last_entry_tick: Option<u64>,
+    /// `accepted` or `rejected` for the last retained entry, if any.
+    pub last_entry_kind: Option<&'static str>,
+    /// Kind of the final stored record (`header`, `entry`, `snapshot`,
+    /// `retention`, or `close`).
+    pub last_record_kind: &'static str,
+    /// Explicit retention floor from a stored retention record, or `None`
+    /// when no retention record is present.
+    pub floor_seq: Option<u64>,
+    /// Next sequence the validated model would assign.
+    pub next_seq: u64,
+    /// Assigned entries no longer retained (retention or entry cap).
+    pub dropped: u64,
+    /// Stable retained-window checksum as 16 lowercase hex digits.
+    pub checksum: String,
+    /// Recovery code the stored file implies (`journal.clean` or
+    /// `journal.unclosed`).
+    pub recovery: &'static str,
+    /// Whether a close marker ended the stored file.
+    pub closed: bool,
+}
+
+impl JournalSummary {
+    fn from_inspection(path: PathBuf, inspection: JournalInspection) -> Self {
+        let payload_mode = match inspection.header.payload_mode {
+            PayloadMode::Hash => "hash",
+        };
+        Self {
+            status: "ok",
+            path: path.display().to_string(),
+            bytes: inspection.file_bytes,
+            journal_id: inspection.header.journal_id,
+            epoch: inspection.header.epoch,
+            world_seed: inspection.header.world_seed,
+            schema_version: inspection.header.schema_version,
+            content_identity: inspection.header.content_identity,
+            first_tick: inspection.header.first_tick,
+            created_at_unix: inspection.header.created_at_unix,
+            payload_mode,
+            max_entries: inspection.max_entries,
+            retention_days: None,
+            entries: inspection.entries,
+            first_seq: inspection.first_seq,
+            last_seq: inspection.last_seq,
+            accepted: inspection.accepted,
+            rejected: inspection.rejected,
+            last_entry_seq: inspection.last_seq,
+            last_entry_tick: inspection.last_entry_tick,
+            last_entry_kind: inspection.last_entry_kind,
+            last_record_kind: inspection.last_record_kind,
+            floor_seq: inspection.floor_seq,
+            next_seq: inspection.next_seq,
+            dropped: inspection.dropped,
+            checksum: format!("{:016x}", inspection.checksum),
+            recovery: inspection.recovery,
+            closed: inspection.closed,
+        }
+    }
+
+    /// One deterministic stable-key JSON object.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if serializing this plain struct fails.
+    #[must_use]
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("journal summary is serializable")
+    }
+
+    /// The single-line `SERVER_JOURNAL_SUMMARY status=ok ...` marker.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        format!(
+            "SERVER_JOURNAL_SUMMARY status=ok path={} bytes={} journal_id={} epoch={} \
+             world_seed={} schema_version={} content_identity={} first_tick={} \
+             created_at_unix={} payload_mode={} max_entries={} retention_days={} \
+             entries={} first_seq={} last_seq={} accepted={} rejected={} \
+             last_entry_seq={} last_entry_tick={} last_entry_kind={} \
+             last_record_kind={} floor_seq={} next_seq={} dropped={} checksum={} \
+             recovery={} closed={}",
+            self.path,
+            self.bytes,
+            self.journal_id,
+            self.epoch,
+            self.world_seed,
+            self.schema_version,
+            marker_token(&self.content_identity),
+            self.first_tick,
+            self.created_at_unix,
+            self.payload_mode,
+            self.max_entries,
+            option_u64(self.retention_days),
+            self.entries,
+            option_u64(self.first_seq),
+            option_u64(self.last_seq),
+            self.accepted,
+            self.rejected,
+            option_u64(self.last_entry_seq),
+            option_u64(self.last_entry_tick),
+            self.last_entry_kind.unwrap_or("-"),
+            self.last_record_kind,
+            option_u64(self.floor_seq),
+            self.next_seq,
+            self.dropped,
+            self.checksum,
+            self.recovery,
+            u8::from(self.closed),
+        )
+    }
+}
+
+/// Read-only summary of `DIR/world.journal` without creating or modifying it.
+///
+/// # Errors
+///
+/// Returns [`JournalCliError::Missing`] when no journal file exists and
+/// [`JournalCliError::Runtime`] for every validation failure, including
+/// `journal.header_incomplete`, `journal.header_invalid`,
+/// `journal.unsupported_version`, `journal.truncated`, `journal.corrupt`,
+/// `journal.checksum_mismatch`, and `journal.file_too_large`.
+pub fn summarize(dir: impl AsRef<Path>) -> Result<JournalSummary, JournalCliError> {
+    let path = journal_path(dir);
+    if !path.is_file() {
+        return Err(JournalCliError::Missing { path });
+    }
+    let inspection = JournalRuntime::inspect(&path)?;
+    Ok(JournalSummary::from_inspection(path, inspection))
+}
+
+fn option_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".to_string(), |value| value.to_string())
+}
+
+/// Keep a marker token bounded to one safe whitespace-free field.
+fn marker_token(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() || character.is_control() {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 impl JournalCheck {
@@ -424,6 +617,25 @@ pub fn open_marker_for(
 pub fn error_marker(code: &str, message: &str) -> String {
     format!(
         "SERVER_JOURNAL status=error code={} error={}",
+        one_line(code),
+        one_line(message)
+    )
+}
+
+/// The `SERVER_JOURNAL_SUMMARY status=error` line, flattened to one line.
+///
+/// ```
+/// use townsmith_server::journal_cli::summary_error_marker;
+///
+/// assert_eq!(
+///     summary_error_marker("journal.missing", "gone\nnow"),
+///     "SERVER_JOURNAL_SUMMARY status=error code=journal.missing error=gone now"
+/// );
+/// ```
+#[must_use]
+pub fn summary_error_marker(code: &str, message: &str) -> String {
+    format!(
+        "SERVER_JOURNAL_SUMMARY status=error code={} error={}",
         one_line(code),
         one_line(message)
     )
@@ -818,5 +1030,154 @@ mod tests {
         assert_ne!(id, derive_journal_id(0xfeed, "base:test"));
         assert_ne!(id, derive_journal_id(0, "base:test"));
         assert_ne!(derive_journal_id(0, ""), 0);
+    }
+
+    #[test]
+    fn summary_reports_header_only_and_mixed_entries_without_writes() {
+        let dir = TempDir::new();
+        let header_only = dir.join("header-only");
+        let JournalCliOpen { runtime, .. } =
+            open_or_create(&header_only, 0x5eed, "base:test").expect("create");
+        drop(runtime);
+
+        let path = journal_path(&header_only);
+        let stored = fs::read(&path).expect("read header-only");
+        let mtime = fs::metadata(&path).expect("metadata").modified().ok();
+        let summary = summarize(&header_only).expect("summary header-only");
+        assert_eq!(summary.status, "ok");
+        assert_eq!(summary.entries, 0);
+        assert_eq!(summary.first_seq, None);
+        assert_eq!(summary.last_seq, None);
+        assert_eq!(summary.accepted, 0);
+        assert_eq!(summary.rejected, 0);
+        assert_eq!(summary.last_entry_seq, None);
+        assert_eq!(summary.last_entry_tick, None);
+        assert_eq!(summary.last_entry_kind, None);
+        assert_eq!(summary.last_record_kind, "header");
+        assert_eq!(summary.floor_seq, None);
+        assert_eq!(summary.next_seq, 1);
+        assert_eq!(summary.dropped, 0);
+        assert_eq!(summary.recovery, codes::RECOVERY_UNCLOSED);
+        assert!(!summary.closed);
+        assert_eq!(summary.retention_days, None);
+        assert_eq!(summary.payload_mode, "hash");
+        assert_eq!(
+            summary.max_entries,
+            u64::try_from(config().max_entries).unwrap()
+        );
+        assert_eq!(summary.checksum.len(), 16);
+        assert_eq!(fs::read(&path).expect("read after"), stored);
+        assert_eq!(
+            fs::metadata(&path).expect("metadata after").modified().ok(),
+            mtime
+        );
+
+        let mixed = dir.join("mixed");
+        let JournalCliOpen { mut runtime, .. } =
+            open_or_create(&mixed, 7, "base:test").expect("create");
+        runtime.append(entry(1, true)).expect("append");
+        runtime.append(entry(2, false)).expect("append");
+        runtime.append(entry(2, true)).expect("append");
+        runtime.close().expect("close");
+        drop(runtime);
+
+        let path = journal_path(&mixed);
+        let stored = fs::read(&path).expect("read mixed");
+        let summary = summarize(&mixed).expect("summary mixed");
+        assert_eq!(summary.entries, 3);
+        assert_eq!(summary.first_seq, Some(1));
+        assert_eq!(summary.last_seq, Some(3));
+        assert_eq!(summary.last_entry_seq, Some(3));
+        assert_eq!(summary.accepted, 2);
+        assert_eq!(summary.rejected, 1);
+        assert_eq!(summary.last_entry_tick, Some(2));
+        assert_eq!(summary.last_entry_kind, Some("accepted"));
+        assert_eq!(summary.last_record_kind, "close");
+        assert_eq!(summary.next_seq, 4);
+        assert_eq!(summary.dropped, 0);
+        assert_eq!(summary.recovery, codes::RECOVERY_CLEAN);
+        assert!(summary.closed);
+        let marker = summary.marker();
+        assert!(marker.starts_with("SERVER_JOURNAL_SUMMARY status=ok "));
+        assert!(marker.contains(" entries=3 first_seq=1 last_seq=3 "));
+        assert_eq!(summary.json(), summarize(&mixed).expect("repeat").json());
+        assert_eq!(fs::read(&path).expect("read after"), stored);
+    }
+
+    #[test]
+    fn summary_reports_retention_floor_and_fails_closed_on_invalid_files() {
+        let dir = TempDir::new();
+        let compacted = dir.join("compacted");
+        let JournalCliOpen { mut runtime, .. } =
+            open_or_create(&compacted, 7, "base:test").expect("create");
+        for (tick, accepted) in [(10, true), (20, true), (30, true), (300, false)] {
+            runtime.append(entry(tick, accepted)).expect("append");
+        }
+        let maintenance = runtime
+            .maintain_snapshot(4, 300, 0, JOURNAL_CLI_SCHEMA_VERSION, "base:test".into())
+            .expect("maintain snapshot");
+        assert!(maintenance.compaction.compacted);
+        assert_eq!(maintenance.dropped, 3);
+        drop(runtime);
+
+        let path = journal_path(&compacted);
+        let stored = fs::read(&path).expect("read compacted");
+        let summary = summarize(&compacted).expect("summary compacted");
+        assert_eq!(summary.entries, 1);
+        assert_eq!(summary.first_seq, Some(4));
+        assert_eq!(summary.last_seq, Some(4));
+        assert_eq!(summary.accepted, 0);
+        assert_eq!(summary.rejected, 1);
+        assert_eq!(summary.last_entry_kind, Some("rejected"));
+        assert_eq!(summary.last_record_kind, "snapshot");
+        assert_eq!(summary.floor_seq, Some(3));
+        assert_eq!(summary.next_seq, 5);
+        assert_eq!(summary.dropped, 3);
+        // Snapshot sidecar was validated but never rewritten.
+        let sidecar = snapshot_path(&path);
+        let sidecar_before = fs::read(&sidecar).expect("read sidecar");
+        let _ = summarize(&compacted).expect("summary compacted repeat");
+        assert_eq!(fs::read(&path).expect("read after"), stored);
+        assert_eq!(
+            fs::read(&sidecar).expect("read sidecar after"),
+            sidecar_before
+        );
+
+        // Truncated tail fails closed instead of recovering the prefix.
+        let truncated = dir.join("truncated");
+        let JournalCliOpen { mut runtime, .. } =
+            open_or_create(&truncated, 7, "base:test").expect("create");
+        runtime.append(entry(1, true)).expect("append");
+        drop(runtime);
+        let path = journal_path(&truncated);
+        let bytes = fs::read(&path).expect("read truncated");
+        fs::write(&path, &bytes[..bytes.len() - 3]).expect("truncate");
+        let error = summarize(&truncated).expect_err("truncated summary");
+        assert_eq!(error.code(), codes::RECOVERY_TRUNCATED);
+
+        // Corrupt tail fails closed with the stored checksum code, even with
+        // a snapshot sidecar present.
+        let corrupt = dir.join("corrupt");
+        let JournalCliOpen { mut runtime, .. } =
+            open_or_create(&corrupt, 7, "base:test").expect("create");
+        runtime.append(entry(1, true)).expect("append");
+        runtime.record_snapshot(snapshot(1, 1)).expect("snapshot");
+        drop(runtime);
+        flip_last_byte(&journal_path(&corrupt));
+        let error = summarize(&corrupt).expect_err("corrupt summary");
+        assert_eq!(error.code(), codes::CHECKSUM_MISMATCH);
+
+        let empty = dir.join("empty");
+        fs::create_dir_all(&empty).expect("empty dir");
+        fs::write(journal_path(&empty), []).expect("empty file");
+        assert_eq!(
+            summarize(&empty).expect_err("empty summary").code(),
+            codes::HEADER_INCOMPLETE
+        );
+
+        let missing = dir.join("missing");
+        let error = summarize(&missing).expect_err("missing summary");
+        assert_eq!(error.code(), cli_codes::MISSING);
+        assert!(!journal_path(&missing).exists());
     }
 }

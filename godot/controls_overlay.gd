@@ -30,10 +30,18 @@ extends Control
 ## Clear when enabled, and the overlay root.
 ##
 ## Screen-reader semantics: the title, hint, panel, filter field/button,
-## result count, empty state, each group heading, and every row carry a
-## localized name and a bounded (≤160 char) description; filter changes
-## announce the result count or no-match state through a zero-alpha polite
-## live region at the root.
+## Copy/Export actions, result count, empty state, each group heading, and
+## every row carry a localized name and a bounded (≤160 char) description;
+## filter, copy, and export changes announce through a zero-alpha polite live
+## region at the root.
+##
+## Copy / Ctrl+C and Export TSV operate on the currently visible (filtered)
+## rows, with a localized summary header and counts. Export writes atomic
+## deterministic `controls_reference.tsv` under `user://exports/` (or an
+## injected test directory). Empty/no-match/copy-unavailable/oversize/failure
+## cases report explicit localized status instead of writing an empty file.
+## Both actions are read-only over the binding model: they never touch
+## bindings, `InputMap`, settings, saves, or the pause state.
 
 signal closed
 
@@ -50,6 +58,10 @@ const SCROLL_STEP := 48
 ## One Page Up / Page Down press scrolls this many pixels.
 const SCROLL_PAGE := 240
 const OPEN_SECONDS := 0.10
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "controls_reference.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 ## Groups are ids, not a copied key table. The action ids are resolved live.
 const GROUPS := [
@@ -140,6 +152,17 @@ var _filter_updating := false
 var _last_announcement := ""
 var _last_announcement_kind := ""
 var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_copy_result: Dictionary = {}
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _status_text := ""
 
 var _panel: PanelContainer
 var _title: Label
@@ -148,6 +171,10 @@ var _filter_label: Label
 var _filter_edit: LineEdit
 var _clear_button: Button
 var _filter_status: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _copy_export_status: Label
 var _empty_label: Label
 var _hint: Label
 var _scroll: ScrollContainer
@@ -209,6 +236,7 @@ func _build_ui() -> void:
 	column.add_child(_title)
 
 	_build_filter_bar(column)
+	_build_action_bar(column)
 
 	_scroll = ScrollContainer.new()
 	_scroll.name = "Scroll"
@@ -341,6 +369,57 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	column.add_child(_filter_status)
 
 
+func _build_action_bar(column: VBoxContainer) -> void:
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "ActionBar"
+	_action_bar.add_theme_constant_override("separation", 8)
+	column.add_child(_action_bar)
+
+	_copy_button = _action_button("Copy", 120.0)
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _action_button("Export", 130.0)
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_copy_export_status = Label.new()
+	_copy_export_status.name = "CopyExportStatus"
+	_copy_export_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_copy_export_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_copy_export_status.add_theme_font_size_override("font_size", 13)
+	_copy_export_status.add_theme_color_override("font_color", ContrastAudit.ACCENT_COLOR)
+	_copy_export_status.visible = false
+	column.add_child(_copy_export_status)
+
+
+func _action_button(fallback: String, width: float) -> Button:
+	var button := Button.new()
+	button.name = fallback
+	button.text = fallback
+	button.custom_minimum_size = Vector2(width, 32.0)
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", ContrastAudit.TITLE_COLOR)
+	button.add_theme_color_override("font_pressed_color", ContrastAudit.ACCENT_COLOR)
+	button.add_theme_color_override("font_focus_color", ContrastAudit.TITLE_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = ContrastAudit.BUTTON_NORMAL_BG
+	normal.border_color = ContrastAudit.BUTTON_BORDER
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(5)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = ContrastAudit.BUTTON_HOVER_BG
+	hover.border_color = ContrastAudit.ACCENT_COLOR
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _focus_style())
+	return button
+
+
 func _focus_style() -> StyleBoxFlat:
 	var ring := StyleBoxFlat.new()
 	ring.bg_color = ContrastAudit.BUTTON_HOVER_BG
@@ -406,7 +485,7 @@ func refresh() -> void:
 		var matched := 0
 		for action in _actions_for_group(group_id):
 			if query.is_empty() or _action_matches(str(action), group_id, query):
-				_add_row(rows, action)
+				_add_row(rows, action, group_id)
 				matched += 1
 		var box: VBoxContainer = entry["box"]
 		box.visible = matched > 0
@@ -456,7 +535,7 @@ func _total_action_count() -> int:
 	return total
 
 
-func _add_row(parent: VBoxContainer, action: String) -> void:
+func _add_row(parent: VBoxContainer, action: String, group_id: String) -> void:
 	var row := HBoxContainer.new()
 	row.name = "Row_" + action
 	row.add_theme_constant_override("separation", 18)
@@ -491,6 +570,7 @@ func _add_row(parent: VBoxContainer, action: String) -> void:
 
 	_row_nodes.append({
 		"action": action,
+		"group_id": group_id,
 		"action_label": action_label,
 		"key_label": key_label,
 		"pad_label": pad_label,
@@ -540,6 +620,22 @@ func _apply_labels() -> void:
 			"Clear the filter and show every control."
 		))
 		_clear_button.disabled = _filter_text.is_empty()
+	if _copy_button != null:
+		var copy_text := _t("base.ui.pause.controls.copy", "Copy")
+		_copy_button.text = copy_text
+		_copy_button.accessibility_name = _bounded(copy_text)
+		_copy_button.accessibility_description = _bounded(_t(
+			"base.ui.pause.controls.copy_desc",
+			"Copy the visible controls to the clipboard."
+		))
+	if _export_button != null:
+		var export_text := _t("base.ui.pause.controls.export", "Export TSV")
+		_export_button.text = export_text
+		_export_button.accessibility_name = _bounded(export_text)
+		_export_button.accessibility_description = _bounded(_t(
+			"base.ui.pause.controls.export_desc",
+			"Save the visible controls as a TSV file."
+		))
 
 	var query_active := not _normalized_query().is_empty()
 	var total := _total_action_count()
@@ -617,14 +713,14 @@ func _apply_labels() -> void:
 
 	var hint := _t(
 		"base.ui.pause.controls.hint",
-		"Tab: filter · Up/Down or Page Up/Down: scroll · Esc/B: close"
+		"Tab: filter/Copy/Export · Up/Down or Page Up/Down: scroll · Esc/B: close"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _t("base.ui.pause.controls.a11y.hint", "Controls help")
 	_hint.accessibility_description = _bounded(
 		_t(
 			"base.ui.pause.controls.a11y.hint",
-			"Tab focuses the filter. Arrow keys, Page Up/Down, or the wheel scroll. Esc/B closes."
+			"Tab focuses controls. Arrows or Page Up/Down scroll. Esc/B closes."
 		)
 	)
 	if _a11y != null:
@@ -635,6 +731,7 @@ func _apply_labels() -> void:
 		))
 		if _last_announcement.is_empty():
 			_a11y.accessibility_name = _a11y.accessibility_description
+	_apply_status()
 
 
 func _sync_filter_field() -> void:
@@ -661,6 +758,7 @@ func _on_clear_pressed() -> void:
 
 
 func _apply_filter_change(announce: bool) -> void:
+	_set_status("")
 	refresh()
 	if not _open:
 		return
@@ -681,7 +779,8 @@ func _restore_focus_after_filter() -> void:
 		return
 	if _filter_edit != null and is_instance_valid(_filter_edit) \
 			and not _filter_edit.has_focus() and not has_focus() \
-			and not (_clear_button != null and _clear_button.has_focus()):
+			and not (_clear_button != null and _clear_button.has_focus()) \
+			and not copy_has_focus() and not export_has_focus():
 		_filter_edit.grab_focus()
 
 
@@ -856,6 +955,406 @@ func _bounded(text: String) -> String:
 	return trimmed
 
 
+# --- copy / export ---------------------------------------------------------
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so row/column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = []
+		if row is Array:
+			cells = row
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic catalog; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func export_columns() -> Array:
+	var columns: Array = [
+		_t("base.ui.pause.controls.export.column.group", "Group"),
+		_t("base.ui.pause.controls.column.action", "Action"),
+		_t("base.ui.pause.controls.export.column.id", "ID"),
+		_t("base.ui.pause.controls.column.keyboard", "Keyboard"),
+	]
+	if _pad_connected:
+		columns.append(_t("base.ui.pause.controls.column.pad", "Gamepad"))
+	return columns
+
+
+func _summary_for(shown: int, total: int, filtered: bool) -> String:
+	var title := _t("base.ui.pause.controls.title", "Controls")
+	if filtered:
+		return _t(
+			"base.ui.pause.controls.export.summary_filtered",
+			"{title} — showing {shown} of {total} actions",
+			{
+				"title": title,
+				"shown": _fmt_int(shown),
+				"total": _fmt_int(total),
+			}
+		)
+	return _t(
+		"base.ui.pause.controls.export.summary_all",
+		"{title} — showing all {total} actions",
+		{"title": title, "total": _fmt_int(total)}
+	)
+
+
+func export_summary() -> String:
+	return _summary_for(
+		_row_nodes.size(), _total_action_count(), is_filter_active()
+	)
+
+
+## Visible rows in deterministic group/action order as export cells. The
+## Gamepad column is present only while the pad column is shown, matching the
+## displayed table and filter matching rules.
+func visible_export_rows() -> Array:
+	var rows: Array = []
+	if _panel == null:
+		return rows
+	for entry in _row_nodes:
+		var action := str(entry["action"])
+		var group_id := str(entry.get("group_id", ""))
+		var action_label: Label = entry["action_label"]
+		var key_label: Label = entry["key_label"]
+		var pad_label: Label = entry["pad_label"]
+		var cells: Array = [
+			_group_label(group_id),
+			action_label.text,
+			action,
+			key_label.text,
+		]
+		if _pad_connected:
+			cells.append(pad_label.text)
+		rows.append(cells)
+	return rows
+
+
+func build_export_text(columns: Array, rows: Array, summary: String = "") -> String:
+	if columns.is_empty() or rows.is_empty():
+		return ""
+	var line := summary.strip_edges()
+	if line.is_empty():
+		line = _summary_for(rows.size(), _total_action_count(), is_filter_active())
+	return "# " + line + "\n" + format_tsv(columns, rows) + "\n"
+
+
+func reference_text() -> String:
+	var rows := visible_export_rows()
+	if rows.is_empty():
+		return ""
+	return build_export_text(export_columns(), rows, export_summary())
+
+
+func export_within_bounds(columns: Array, rows: Array) -> bool:
+	if columns.is_empty() or rows.is_empty():
+		return false
+	if rows.size() > _export_max_rows:
+		return false
+	var text := build_export_text(columns, rows)
+	return text.to_utf8_buffer().size() <= _export_max_bytes
+
+
+## Copy the visible controls as TSV (only filtered rows while a filter is
+## active, with the localized summary/header and counts). A headless display
+## server records the value and reports an unavailable clipboard status
+## without pretending the OS clipboard was written.
+func copy_reference() -> Dictionary:
+	_copy_requests += 1
+	var query_active := is_filter_active()
+	var rows := visible_export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": rows.size(),
+		"total_rows": _total_action_count(),
+		"filtered": query_active,
+		"reason": "",
+	}
+	if rows.is_empty():
+		_last_copy_result = result
+		var empty_msg: String
+		if query_active and _total_action_count() > 0:
+			empty_msg = _t(
+				"base.ui.pause.controls.copy_no_match",
+				"No matching controls to copy."
+			)
+		else:
+			empty_msg = _t(
+				"base.ui.pause.controls.copy_empty",
+				"No controls to copy."
+			)
+		_set_status(empty_msg)
+		_announce(empty_msg, "copy")
+		return result
+	var text := reference_text()
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		result["written"] = true
+		result["clipboard"] = true
+		result["status"] = "copied"
+	else:
+		result["clipboard"] = false
+		result["written"] = false
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if str(result.get("status", "")) == "copied":
+		if query_active:
+			msg = _t(
+				"base.ui.pause.controls.copied_filtered",
+				"Copied {rows} of {total} controls.",
+				{
+					"rows": _fmt_int(rows.size()),
+					"total": _fmt_int(_total_action_count()),
+				}
+			)
+		else:
+			msg = _t(
+				"base.ui.pause.controls.copied",
+				"Copied {rows} controls.",
+				{"rows": _fmt_int(rows.size())}
+			)
+	else:
+		if query_active:
+			msg = _t(
+				"base.ui.pause.controls.copy_unavailable_filtered",
+				"Clipboard unavailable; {rows} of {total} controls recorded.",
+				{
+					"rows": _fmt_int(rows.size()),
+					"total": _fmt_int(_total_action_count()),
+				}
+			)
+		else:
+			msg = _t(
+				"base.ui.pause.controls.copy_unavailable",
+				"Clipboard unavailable; {rows} controls recorded.",
+				{"rows": _fmt_int(rows.size())}
+			)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the visible controls (filtered rows while a filter is active) as
+## deterministic TSV. Writes through a `.tmp` sibling plus rename so a partial
+## file never appears under the final name; empty/no-match/unavailable/
+## oversized lists are refused before any filesystem write. `path` overrides
+## the default `user://exports/controls_reference.tsv`.
+func export_reference(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var query_active := is_filter_active()
+	var rows := visible_export_rows()
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"total_rows": _total_action_count(),
+		"filtered": query_active,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if _panel == null or _scroll == null:
+		_last_export_result = result
+		var unavailable_msg := _t(
+			"base.ui.pause.controls.export_unavailable",
+			"Export unavailable."
+		)
+		_set_status(unavailable_msg)
+		_announce(unavailable_msg, "export")
+		return result
+	if rows.is_empty():
+		result["status"] = "empty"
+		_last_export_result = result
+		var empty_msg: String
+		if query_active and _total_action_count() > 0:
+			empty_msg = _t(
+				"base.ui.pause.controls.export_no_match",
+				"No matching controls to export."
+			)
+		else:
+			empty_msg = _t(
+				"base.ui.pause.controls.export_empty",
+				"No controls to export."
+			)
+		_set_status(empty_msg)
+		_announce(empty_msg, "export")
+		return result
+	var columns := export_columns()
+	if not export_within_bounds(columns, rows):
+		result["status"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.pause.controls.export_too_large",
+			"Controls list too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := reference_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.pause.controls.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg: String
+	if query_active:
+		msg = _t(
+			"base.ui.pause.controls.exported_filtered",
+			"Exported {rows} of {total} controls to {file}.",
+			{
+				"rows": _fmt_int(rows.size()),
+				"total": _fmt_int(_total_action_count()),
+				"file": abs_path.get_file(),
+			}
+		)
+	else:
+		msg = _t(
+			"base.ui.pause.controls.exported",
+			"Exported {rows} controls to {file}.",
+			{
+				"rows": _fmt_int(rows.size()),
+				"file": abs_path.get_file(),
+			}
+		)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	copy_reference()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	export_reference()
+
+
+func _set_status(text: String) -> void:
+	_status_text = text.strip_edges()
+	_apply_status()
+
+
+func _apply_status() -> void:
+	if _copy_export_status == null:
+		return
+	_copy_export_status.visible = not _status_text.is_empty()
+	_copy_export_status.text = _status_text
+	_copy_export_status.accessibility_name = _bounded(_status_text)
+	_copy_export_status.accessibility_description = _bounded(_status_text)
+
+
 # --- pad state -------------------------------------------------------------
 
 func _pad_present() -> bool:
@@ -914,6 +1413,50 @@ func clear_button() -> Button:
 	return _clear_button
 
 
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _copy_export_status != null and _copy_export_status.visible
+
+
 func total_action_count() -> int:
 	return _total_action_count()
 
@@ -963,6 +1506,16 @@ func clear_has_focus() -> bool:
 		and _clear_button.has_focus()
 
 
+func copy_has_focus() -> bool:
+	return _copy_button != null and is_instance_valid(_copy_button) \
+		and _copy_button.has_focus()
+
+
+func export_has_focus() -> bool:
+	return _export_button != null and is_instance_valid(_export_button) \
+		and _export_button.has_focus()
+
+
 func root_has_focus() -> bool:
 	return has_focus()
 
@@ -1008,6 +1561,7 @@ func open(p_i18n = null) -> bool:
 		_filter_updating = false
 	_last_announcement = ""
 	_last_announcement_kind = ""
+	_status_text = ""
 	refresh()
 	_scroll.scroll_vertical = 0
 	focus_filter_field()
@@ -1063,9 +1617,12 @@ func _cancel_motion() -> void:
 ## modal close are consumed; while the filter field owns focus, text-entry
 ## keys are returned unhandled so the LineEdit receives them and text_changed
 ## filters live. B closes when the field is not editing (and Esc always does).
-func handle_key(code: int, shift: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if ctrl and code == KEY_C:
+		copy_reference()
+		return true
 	match code:
 		KEY_ESCAPE:
 			close()
@@ -1103,8 +1660,29 @@ func handle_key(code: int, shift: bool = false) -> bool:
 				close()
 				return true
 		return true
+	if copy_has_focus():
+		match code:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				copy_reference()
+				return true
+			KEY_B:
+				close()
+				return true
+		return true
+	if export_has_focus():
+		match code:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				export_reference()
+				return true
+			KEY_B:
+				close()
+				return true
+		return true
 	if code == KEY_B:
 		close()
+		return true
+	if code == KEY_ENTER or code == KEY_KP_ENTER or code == KEY_SPACE:
+		_activate_focus()
 		return true
 	return true
 
@@ -1115,6 +1693,10 @@ func _focus_order() -> Array:
 		order.append("filter")
 	if _clear_button != null and not _clear_button.disabled:
 		order.append("clear")
+	if _copy_button != null:
+		order.append("copy")
+	if _export_button != null:
+		order.append("export")
 	order.append("root")
 	return order
 
@@ -1124,6 +1706,10 @@ func _current_focus_target() -> String:
 		return "filter"
 	if clear_has_focus():
 		return "clear"
+	if copy_has_focus():
+		return "copy"
+	if export_has_focus():
+		return "export"
 	if has_focus():
 		return "root"
 	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
@@ -1154,6 +1740,16 @@ func _focus_target(target: String) -> void:
 				_clear_button.grab_focus()
 			else:
 				focus_filter_field()
+		"copy":
+			if _copy_button != null and is_instance_valid(_copy_button):
+				_copy_button.grab_focus()
+			else:
+				focus_filter_field()
+		"export":
+			if _export_button != null and is_instance_valid(_export_button):
+				_export_button.grab_focus()
+			else:
+				focus_filter_field()
 		_:
 			grab_focus()
 
@@ -1162,6 +1758,12 @@ func _activate_focus() -> bool:
 	if clear_has_focus():
 		if _clear_button != null and not _clear_button.disabled:
 			clear_filter(true)
+		return true
+	if copy_has_focus():
+		copy_reference()
+		return true
+	if export_has_focus():
+		export_reference()
 		return true
 	if has_focus():
 		focus_filter_field()
@@ -1333,6 +1935,12 @@ func accessibility_snapshot() -> Dictionary:
 		"empty": _bounded(_empty_label.text) if _empty_label != null else "",
 		"clear": _bounded(_clear_button.accessibility_name) if _clear_button != null else "",
 		"clear_desc": _bounded(str(_clear_button.accessibility_description)) if _clear_button != null else "",
+		"copy": _bounded(str(_copy_button.accessibility_name)) if _copy_button != null else "",
+		"copy_desc": _bounded(str(_copy_button.accessibility_description)) if _copy_button != null else "",
+		"export": _bounded(str(_export_button.accessibility_name)) if _export_button != null else "",
+		"export_desc": _bounded(str(_export_button.accessibility_description)) if _export_button != null else "",
+		"status": _bounded(str(_copy_export_status.accessibility_name)) if _copy_export_status != null else "",
+		"status_desc": _bounded(str(_copy_export_status.accessibility_description)) if _copy_export_status != null else "",
 		"live": _bounded(str(_a11y.accessibility_name)) if _a11y != null else "",
 		"live_desc": _bounded(str(_a11y.accessibility_description)) if _a11y != null else "",
 		"live_kind": _last_announcement_kind,

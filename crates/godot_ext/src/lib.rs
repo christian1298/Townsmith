@@ -107,7 +107,7 @@ use core_city::{
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
     DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
     MAX_CRIME_BREAKDOWN_ROWS, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE,
-    MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOAN, MAX_LOANS,
     MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
     MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
     RESEARCH_PER_RESIDENT_PER_DAY, SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE,
@@ -7106,9 +7106,12 @@ impl TownsmithCore {
     /// Current weather modifiers the simulation would apply this tick.
     ///
     /// Returns `{ ok, enabled, day, season, condition, intensity,
-    /// construction_speed, heating_demand, seed }`. The multipliers are
-    /// exactly `1.0` while the layer is disabled, so a disabled save keeps its
-    /// current numbers.
+    /// construction_speed, heating_demand, seed, wind_x, wind_z, wind_speed }`.
+    /// The multipliers are exactly `1.0` while the layer is disabled, so a
+    /// disabled save keeps its current numbers. The wind fields are additive,
+    /// read-only presentation data from `weather.gd::wind_for`: deterministic
+    /// from the day and seed, independent of the enabled toggle, and never
+    /// serialized.
     #[func]
     fn weather_sim_state(&self) -> VarDictionary {
         let clock = *self
@@ -10319,6 +10322,14 @@ impl TownsmithCore {
                         && economy.loans.len() < MAX_LOANS
                         && economy.debt() < MAX_TOTAL_DEBT,
                 );
+                // Additive read-only financing terms and limits for the shell's
+                // custom borrow quote. Never persisted; no checksum or save
+                // field depends on these fields.
+                result.set("loan_rate_per_day", DEFAULT_LOAN_RATE_PER_DAY);
+                result.set("loan_term_days", DEFAULT_LOAN_TERM_DAYS);
+                result.set("max_loan", MAX_LOAN);
+                result.set("max_total_debt", MAX_TOTAL_DEBT);
+                result.set("max_loans", MAX_LOANS as i64);
                 result.set(
                     "daily_net",
                     economy.daily_net_with_infrastructure_costs_condition(
@@ -10372,6 +10383,11 @@ impl TownsmithCore {
                 result.set("loan_payment_per_day", 0.0);
                 result.set("loans", &Array::<VarDictionary>::new().to_variant());
                 result.set("can_borrow", false);
+                result.set("loan_rate_per_day", DEFAULT_LOAN_RATE_PER_DAY);
+                result.set("loan_term_days", DEFAULT_LOAN_TERM_DAYS);
+                result.set("max_loan", MAX_LOAN);
+                result.set("max_total_debt", MAX_TOTAL_DEBT);
+                result.set("max_loans", MAX_LOANS as i64);
                 result.set("daily_net", 0.0);
                 result.set("crime_tax_penalty", crime_penalty);
                 result.set("condition_efficiency", f64::from(condition_efficiency));
@@ -11430,7 +11446,10 @@ impl TownsmithCore {
             if let Err(error) =
                 economy.take_loan(amount, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS)
             {
-                return placement_simple_error("loan_rejected", error.to_string());
+                // Additive, specific refusal codes for the shell; the handler
+                // and take_loan math are unchanged. Unknown invalid states keep
+                // the legacy `loan_rejected` code.
+                return placement_simple_error(borrow_error_code(&error), error.to_string());
             }
         }
         self.economy_state()
@@ -21397,6 +21416,29 @@ fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictiona
     result
 }
 
+/// Stable bridge refusal code for [`Economy::take_loan`].
+///
+/// Additive presentation refinement for the shell's borrow form; the core
+/// validations and messages are unchanged. Unknown invalid states keep the
+/// legacy `loan_rejected` code.
+fn borrow_error_code(error: &core_city::EconomyError) -> &'static str {
+    match error {
+        core_city::EconomyError::TooManyLoans(_) => "too_many_loans",
+        core_city::EconomyError::Invalid(message)
+            if *message == "a bankrupt city cannot borrow" =>
+        {
+            "bankrupt"
+        }
+        core_city::EconomyError::Invalid(message) if *message == "loan amount is out of range" => {
+            "invalid_amount"
+        }
+        core_city::EconomyError::Invalid(message) if *message == "total debt limit reached" => {
+            "max_debt"
+        }
+        _ => "loan_rejected",
+    }
+}
+
 /// Stable bridge error code for a rejected upgrade plan.
 fn upgrade_plan_code(plan: &UpgradePlan) -> &'static str {
     if plan.reason.contains("unknown placement") {
@@ -25232,6 +25274,10 @@ fn weather_modifiers_dictionary(modifiers: &WeatherModifiers, seed: u64) -> VarD
     result.set("construction_speed", modifiers.construction_speed);
     result.set("heating_demand", modifiers.heating_demand);
     result.set("seed", seed as i64);
+    let wind = weather_model::wind_for(modifiers.day, seed);
+    result.set("wind_x", wind.x);
+    result.set("wind_z", wind.z);
+    result.set("wind_speed", wind.speed());
     result
 }
 
@@ -31006,6 +31052,38 @@ mod tests {
         let json = serde_json::to_string(&serde_json::json!({"economy": economy})).expect("json");
         let error = economy_from_world_json(&json).expect_err("reject");
         assert_eq!(error.0, "invalid_economy");
+    }
+
+    #[test]
+    fn borrow_error_codes_are_specific_and_preserve_legacy_fallback() {
+        let rate = core_city::DEFAULT_LOAN_RATE_PER_DAY;
+        let term = core_city::DEFAULT_LOAN_TERM_DAYS;
+        let mut economy = Economy::new(2026);
+        let invalid = economy.take_loan(0.0, rate, term).expect_err("invalid");
+        assert_eq!(borrow_error_code(&invalid), "invalid_amount");
+        let mut economy = Economy::new(2026);
+        for _ in 0..MAX_LOANS {
+            economy.take_loan(1_000.0, rate, term).expect("loan");
+        }
+        let too_many = economy.take_loan(1_000.0, rate, term).expect_err("limit");
+        assert_eq!(borrow_error_code(&too_many), "too_many_loans");
+        let mut economy = Economy::new(2026);
+        economy.take_loan(MAX_LOAN, rate, term).expect("first");
+        economy.take_loan(MAX_LOAN, rate, term).expect("second");
+        let capped = economy.take_loan(1.0, rate, term).expect_err("debt");
+        assert_eq!(borrow_error_code(&capped), "max_debt");
+        let mut economy = Economy::new(2026);
+        economy.balance = -60_000.0;
+        economy.bankrupt = true;
+        let bankrupt = economy
+            .take_loan(1_000.0, rate, term)
+            .expect_err("bankrupt");
+        assert_eq!(borrow_error_code(&bankrupt), "bankrupt");
+        let mut economy = Economy::new(2026);
+        let rate_error = economy
+            .take_loan(1_000.0, f64::NAN, term)
+            .expect_err("rate");
+        assert_eq!(borrow_error_code(&rate_error), "loan_rejected");
     }
 
     #[test]

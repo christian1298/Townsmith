@@ -14,14 +14,32 @@ extends VBoxContainer
 ## open with a localized error and changes nothing; confirming emits
 ## `repay_requested` once for the world to call
 ## `economy_repay_loan(seed, index, amount)`.
+##
+## The same section carries a custom **Borrow** action when the treasury allows
+## borrowing (and a localized disabled reason otherwise). It opens an inline,
+## Cancel-first form with a numeric amount field, step buttons, deterministic
+## bounds validation, and a live quote of the financing terms read from the
+## additive `economy_state()` fields (rate, term, per-loan limit, total debt
+## limit, loan limit). Confirming emits `borrow_requested(amount)` once for the
+## world to call `economy_borrow(seed, amount)`; bridge refusals stay open with
+## the localized reason and authoritative error code.
 
 signal repay_requested(index: int, amount: float)
+signal borrow_requested(amount: float)
 
 const UiMotion = preload("res://ui_motion.gd")
 
 const MAX_ROWS := 8
 const REVEAL_SECONDS := 0.10
 const REPAY_STEP := 1_000.0
+const BORROW_STEP := 1_000.0
+const BORROW_DEFAULT_AMOUNT := 50_000.0
+const MIN_BORROW_AMOUNT := 0.01
+const DEFAULT_LOAN_RATE_PER_DAY := 0.0005
+const DEFAULT_LOAN_TERM_DAYS := 365.0
+const DEFAULT_MAX_LOAN := 250_000.0
+const DEFAULT_MAX_TOTAL_DEBT := 500_000.0
+const DEFAULT_MAX_LOANS := 8
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const NOT_AVAILABLE := "—"
@@ -68,6 +86,43 @@ var _last_refusal := ""
 var _last_reveal_instant := true
 var _reveal_tween = null
 var _confirm_tween = null
+## Additive borrow form and authoritative financing terms.
+var _can_borrow := false
+var _bankrupt := false
+var _debt := 0.0
+var _loan_count := 0
+var _loan_rate_per_day := DEFAULT_LOAN_RATE_PER_DAY
+var _loan_term_days := DEFAULT_LOAN_TERM_DAYS
+var _max_loan := DEFAULT_MAX_LOAN
+var _max_total_debt := DEFAULT_MAX_TOTAL_DEBT
+var _max_loans := DEFAULT_MAX_LOANS
+var _borrow_button: Button
+var _borrow_unavailable: Label
+var _borrow_box: VBoxContainer
+var _borrow_label: Label
+var _borrow_rate: Label
+var _borrow_payment: Label
+var _borrow_total: Label
+var _borrow_limit: Label
+var _borrow_treasury: Label
+var _borrow_amount_label: Label
+var _borrow_amount_row: HBoxContainer
+var _borrow_amount_dec: Button
+var _borrow_amount_edit: LineEdit
+var _borrow_amount_inc: Button
+var _borrow_error: Label
+var _borrow_confirm_button: Button
+var _borrow_cancel_button: Button
+var _borrow_open := false
+var _borrow_amount := 0.0
+var _borrow_balance_before := 0.0
+var _borrow_debt_before := 0.0
+var _borrow_capacity_before := 0.0
+var _borrow_loan_count_before := 0
+var _borrow_amount_seen_text := ""
+var _borrow_amount_error_code := ""
+var _borrow_refusal_code := ""
+var _borrow_tween = null
 
 
 func _init() -> void:
@@ -101,6 +156,122 @@ func _init() -> void:
 
 	for row_index in MAX_ROWS:
 		_add_row_widget(row_index)
+
+	_borrow_button = Button.new()
+	_borrow_button.name = "BorrowLoanButton"
+	_borrow_button.focus_mode = Control.FOCUS_ALL
+	_borrow_button.flat = true
+	_borrow_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_borrow_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_borrow_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_borrow_button.add_theme_font_size_override("font_size", 13)
+	_borrow_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_borrow_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_borrow_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_borrow_button.add_theme_color_override("font_disabled_color", DETAIL_COLOR)
+	_borrow_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	_borrow_button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	_borrow_button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	_borrow_button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
+	_borrow_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	_borrow_button.pressed.connect(_on_borrow_pressed)
+	_borrow_button.visible = false
+	add_child(_borrow_button)
+
+	_borrow_unavailable = _make_detail_label("BorrowUnavailable")
+	_borrow_unavailable.add_theme_color_override("font_color", REASON_COLOR)
+	_borrow_unavailable.visible = false
+	add_child(_borrow_unavailable)
+
+	_borrow_box = VBoxContainer.new()
+	_borrow_box.name = "BorrowForm"
+	_borrow_box.visible = false
+	_borrow_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_borrow_box.add_theme_constant_override("separation", 2)
+	add_child(_borrow_box)
+
+	_borrow_label = Label.new()
+	_borrow_label.name = "BorrowConfirmLabel"
+	_borrow_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_borrow_label.add_theme_font_size_override("font_size", 12)
+	_borrow_label.add_theme_color_override("font_color", CONFIRM_COLOR)
+	_borrow_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_borrow_label.focus_mode = Control.FOCUS_NONE
+	_borrow_box.add_child(_borrow_label)
+
+	_borrow_rate = _make_detail_label("BorrowRate")
+	_borrow_box.add_child(_borrow_rate)
+
+	_borrow_payment = _make_detail_label("BorrowPayment")
+	_borrow_box.add_child(_borrow_payment)
+
+	_borrow_total = _make_detail_label("BorrowTotal")
+	_borrow_box.add_child(_borrow_total)
+
+	_borrow_limit = _make_detail_label("BorrowLimit")
+	_borrow_box.add_child(_borrow_limit)
+
+	_borrow_treasury = _make_detail_label("BorrowTreasury")
+	_borrow_box.add_child(_borrow_treasury)
+
+	_borrow_amount_label = _make_detail_label("BorrowAmountLabel")
+	_borrow_amount_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_borrow_box.add_child(_borrow_amount_label)
+
+	_borrow_amount_row = HBoxContainer.new()
+	_borrow_amount_row.name = "BorrowAmountControls"
+	_borrow_amount_row.add_theme_constant_override("separation", 4)
+	_borrow_box.add_child(_borrow_amount_row)
+
+	_borrow_amount_dec = _make_step_button("BorrowAmountDecrease")
+	_borrow_amount_dec.text = "−"
+	_borrow_amount_dec.pressed.connect(_on_borrow_amount_step_pressed.bind(-1))
+	_borrow_amount_row.add_child(_borrow_amount_dec)
+
+	_borrow_amount_edit = LineEdit.new()
+	_borrow_amount_edit.name = "BorrowAmountInput"
+	_borrow_amount_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_borrow_amount_edit.custom_minimum_size = Vector2(110.0, 30.0)
+	_borrow_amount_edit.max_length = 24
+	_borrow_amount_edit.select_all_on_focus = true
+	_borrow_amount_edit.add_theme_font_size_override("font_size", 12)
+	_borrow_amount_edit.add_theme_color_override("font_color", TEXT_COLOR)
+	_borrow_amount_edit.add_theme_color_override("font_placeholder_color", DETAIL_COLOR)
+	_borrow_amount_edit.add_theme_stylebox_override("normal", _make_input_box())
+	_borrow_amount_edit.add_theme_stylebox_override("focus", _make_input_focus_ring())
+	_borrow_amount_edit.text_changed.connect(_on_borrow_amount_text_changed)
+	_borrow_amount_edit.text_submitted.connect(_on_borrow_amount_submitted)
+	_borrow_amount_edit.gui_input.connect(_on_borrow_amount_gui_input)
+	_borrow_amount_row.add_child(_borrow_amount_edit)
+
+	_borrow_amount_inc = _make_step_button("BorrowAmountIncrease")
+	_borrow_amount_inc.text = "+"
+	_borrow_amount_inc.pressed.connect(_on_borrow_amount_step_pressed.bind(1))
+	_borrow_amount_row.add_child(_borrow_amount_inc)
+
+	_borrow_error = Label.new()
+	_borrow_error.name = "BorrowError"
+	_borrow_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_borrow_error.add_theme_font_size_override("font_size", 12)
+	_borrow_error.add_theme_color_override("font_color", REASON_COLOR)
+	_borrow_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_borrow_error.focus_mode = Control.FOCUS_NONE
+	_borrow_error.accessibility_live = 1
+	_borrow_error.visible = false
+	_borrow_box.add_child(_borrow_error)
+
+	var borrow_buttons := HBoxContainer.new()
+	borrow_buttons.name = "BorrowButtons"
+	borrow_buttons.add_theme_constant_override("separation", 6)
+	_borrow_box.add_child(borrow_buttons)
+
+	_borrow_confirm_button = _make_confirm_button("ConfirmBorrow")
+	_borrow_confirm_button.pressed.connect(_on_borrow_confirm_pressed)
+	borrow_buttons.add_child(_borrow_confirm_button)
+
+	_borrow_cancel_button = _make_confirm_button("CancelBorrow")
+	_borrow_cancel_button.pressed.connect(_on_borrow_cancel_pressed)
+	borrow_buttons.add_child(_borrow_cancel_button)
 
 	_confirm_box = VBoxContainer.new()
 	_confirm_box.name = "LoansConfirm"
@@ -203,7 +374,17 @@ func refresh(data: Dictionary) -> Dictionary:
 	var state: Dictionary = data.duplicate(true) if data is Dictionary else {}
 	_available = bool(state.get("ok", false))
 	_open_economy = _available and bool(state.get("open", false))
-	_balance = float(state.get("balance", 0.0)) if _open_economy else 0.0
+	_balance = _finite_or(state.get("balance", 0.0), 0.0) if _open_economy else 0.0
+	_bankrupt = _open_economy and bool(state.get("bankrupt", false))
+	_can_borrow = _open_economy and bool(state.get("can_borrow", false))
+	_loan_rate_per_day = _nonnegative_or(
+		state.get("loan_rate_per_day", DEFAULT_LOAN_RATE_PER_DAY), DEFAULT_LOAN_RATE_PER_DAY)
+	_loan_term_days = _positive_or(
+		state.get("loan_term_days", DEFAULT_LOAN_TERM_DAYS), DEFAULT_LOAN_TERM_DAYS)
+	_max_loan = _nonnegative_or(state.get("max_loan", DEFAULT_MAX_LOAN), DEFAULT_MAX_LOAN)
+	_max_total_debt = _nonnegative_or(
+		state.get("max_total_debt", DEFAULT_MAX_TOTAL_DEBT), DEFAULT_MAX_TOTAL_DEBT)
+	_max_loans = maxi(0, int(state.get("max_loans", DEFAULT_MAX_LOANS)))
 	var parsed: Array[Dictionary] = []
 	if _open_economy:
 		var raw_loans = state.get("loans", [])
@@ -215,6 +396,12 @@ func refresh(data: Dictionary) -> Dictionary:
 				var entry := _parse_loan(loan, parsed.size())
 				parsed.append(entry)
 	_loans = parsed
+	_loan_count = maxi(0, int(state.get("loan_count", parsed.size()))) if _open_economy else 0
+	var computed_debt := 0.0
+	for loan in parsed:
+		computed_debt += float(loan.get("balance", 0.0))
+	_debt = maxf(0.0, _finite_or(state.get("debt", computed_debt), computed_debt)) \
+		if _open_economy else 0.0
 	# A stale confirmation names values that no longer match the treasury or
 	# the loan it quoted (including a partial amount edited by the player).
 	if _confirm_open:
@@ -223,8 +410,19 @@ func refresh(data: Dictionary) -> Dictionary:
 				or absf(float(_loans[_confirm_row].get("balance", 0.0)) - _confirm_principal_before) > 0.001 \
 				or absf(_balance - _confirm_balance_before) > 0.001:
 			_reset_confirm()
+	# The borrow quote is only valid while the treasury, debt, loan count, and
+	# available borrowing room still match what the form opened with.
+	if _borrow_open:
+		if not _borrow_allowed() \
+				or absf(_balance - _borrow_balance_before) > 0.001 \
+				or absf(_debt - _borrow_debt_before) > 0.001 \
+				or _loan_count != _borrow_loan_count_before \
+				or absf(_borrow_capacity() - _borrow_capacity_before) > 0.001:
+			_reset_borrow()
 	if _last_refusal != "" and not _open_economy:
 		_last_refusal = ""
+	if not _open_economy:
+		_borrow_refusal_code = ""
 	_apply_state()
 	return _snapshot()
 
@@ -262,6 +460,27 @@ func refusal_code() -> String:
 
 func refusal_text_for(code: String) -> String:
 	return _reason_text_for(code)
+
+
+func set_borrow_refusal(code: String) -> void:
+	_borrow_refusal_code = code
+	if borrow_open():
+		_borrow_amount_error_code = ""
+		_apply_borrow()
+
+
+func clear_borrow_refusal() -> void:
+	_borrow_refusal_code = ""
+	if borrow_open():
+		_apply_borrow()
+
+
+func borrow_refusal_code() -> String:
+	return _borrow_refusal_code if borrow_open() else ""
+
+
+func borrow_refusal_text_for(code: String) -> String:
+	return _borrow_reason_text_for(code)
 
 
 # --- smoke / integration interface -----------------------------------------
@@ -407,6 +626,71 @@ func accessibility_snapshot() -> Dictionary:
 				"description": _cancel_button.accessibility_description if _cancel_button != null else "",
 			},
 		},
+		"borrow": {
+			"open": borrow_open(),
+			"action": {
+				"name": _borrow_button.accessibility_name if _borrow_button != null else "",
+				"description": _borrow_button.accessibility_description if _borrow_button != null else "",
+			},
+			"disabled": {
+				"visible": _borrow_unavailable.visible if _borrow_unavailable != null else false,
+				"name": _borrow_unavailable.accessibility_name if _borrow_unavailable != null else "",
+				"description": _borrow_unavailable.accessibility_description if _borrow_unavailable != null else "",
+			},
+			"label": {
+				"name": _borrow_label.accessibility_name if _borrow_label != null else "",
+				"description": _borrow_label.accessibility_description if _borrow_label != null else "",
+			},
+			"rate": {
+				"name": _borrow_rate.accessibility_name if _borrow_rate != null else "",
+				"description": _borrow_rate.accessibility_description if _borrow_rate != null else "",
+			},
+			"payment": {
+				"name": _borrow_payment.accessibility_name if _borrow_payment != null else "",
+				"description": _borrow_payment.accessibility_description if _borrow_payment != null else "",
+			},
+			"total": {
+				"name": _borrow_total.accessibility_name if _borrow_total != null else "",
+				"description": _borrow_total.accessibility_description if _borrow_total != null else "",
+			},
+			"limit": {
+				"name": _borrow_limit.accessibility_name if _borrow_limit != null else "",
+				"description": _borrow_limit.accessibility_description if _borrow_limit != null else "",
+			},
+			"treasury": {
+				"name": _borrow_treasury.accessibility_name if _borrow_treasury != null else "",
+				"description": _borrow_treasury.accessibility_description if _borrow_treasury != null else "",
+			},
+			"amount_label": {
+				"name": _borrow_amount_label.accessibility_name if _borrow_amount_label != null else "",
+				"description": _borrow_amount_label.accessibility_description if _borrow_amount_label != null else "",
+			},
+			"amount": {
+				"name": _borrow_amount_edit.accessibility_name if _borrow_amount_edit != null else "",
+				"description": _borrow_amount_edit.accessibility_description if _borrow_amount_edit != null else "",
+			},
+			"amount_dec": {
+				"name": _borrow_amount_dec.accessibility_name if _borrow_amount_dec != null else "",
+				"description": _borrow_amount_dec.accessibility_description if _borrow_amount_dec != null else "",
+			},
+			"amount_inc": {
+				"name": _borrow_amount_inc.accessibility_name if _borrow_amount_inc != null else "",
+				"description": _borrow_amount_inc.accessibility_description if _borrow_amount_inc != null else "",
+			},
+			"error": {
+				"visible": _borrow_error.visible if _borrow_error != null else false,
+				"name": _borrow_error.accessibility_name if _borrow_error != null else "",
+				"description": _borrow_error.accessibility_description if _borrow_error != null else "",
+			},
+			"confirm_button": {
+				"name": _borrow_confirm_button.accessibility_name if _borrow_confirm_button != null else "",
+				"description": _borrow_confirm_button.accessibility_description if _borrow_confirm_button != null else "",
+			},
+			"cancel_button": {
+				"name": _borrow_cancel_button.accessibility_name if _borrow_cancel_button != null else "",
+				"description": _borrow_cancel_button.accessibility_description if _borrow_cancel_button != null else "",
+			},
+		},
 	}
 
 
@@ -507,6 +791,8 @@ func focused_row() -> int:
 func has_control_focus() -> bool:
 	if focused_row() >= 0:
 		return true
+	if _borrow_button != null and _borrow_button.has_focus():
+		return true
 	if _confirm_open:
 		if _confirm_button != null and _confirm_button.has_focus():
 			return true
@@ -518,13 +804,37 @@ func has_control_focus() -> bool:
 			return true
 		if _amount_inc_button != null and _amount_inc_button.has_focus():
 			return true
+	if _borrow_open:
+		if _borrow_confirm_button != null and _borrow_confirm_button.has_focus():
+			return true
+		if _borrow_cancel_button != null and _borrow_cancel_button.has_focus():
+			return true
+		if _borrow_amount_edit != null and _borrow_amount_edit.has_focus():
+			return true
+		if _borrow_amount_dec != null and _borrow_amount_dec.has_focus():
+			return true
+		if _borrow_amount_inc != null and _borrow_amount_inc.has_focus():
+			return true
 	return false
 
 
 func focused_control_id() -> String:
+	if _borrow_open:
+		if _borrow_amount_dec != null and _borrow_amount_dec.has_focus():
+			return "borrow_amount_dec"
+		if _borrow_amount_edit != null and _borrow_amount_edit.has_focus():
+			return "borrow_amount"
+		if _borrow_amount_inc != null and _borrow_amount_inc.has_focus():
+			return "borrow_amount_inc"
+		if _borrow_confirm_button != null and _borrow_confirm_button.has_focus():
+			return "borrow_confirm"
+		if _borrow_cancel_button != null and _borrow_cancel_button.has_focus():
+			return "borrow_cancel"
 	var row := focused_row()
 	if row >= 0:
 		return "repay_%d" % row
+	if _borrow_button != null and _borrow_button.has_focus():
+		return "borrow"
 	if _confirm_open:
 		if _amount_dec_button != null and _amount_dec_button.has_focus():
 			return "amount_dec"
@@ -543,10 +853,14 @@ func focus_first() -> bool:
 	for index in _loans.size():
 		if _focus_row(index):
 			return true
+	if _borrow_allowed() and focus_borrow():
+		return true
 	return false
 
 
 func focus_last() -> bool:
+	if _borrow_allowed() and focus_borrow():
+		return true
 	for index in range(_loans.size() - 1, -1, -1):
 		if _focus_row(index):
 			return true
@@ -613,14 +927,250 @@ func cancel_repay() -> bool:
 
 
 func cancel_confirm() -> bool:
-	if not confirm_open():
-		return false
-	_on_cancel_pressed()
-	return true
+	if confirm_open():
+		_on_cancel_pressed()
+		return true
+	if borrow_open():
+		return cancel_borrow()
+	return false
 
 
 func dismiss_confirm() -> void:
 	_reset_confirm()
+	_reset_borrow()
+
+
+# --- borrow interface -------------------------------------------------------
+
+func borrow_open() -> bool:
+	return _borrow_open and _borrow_box != null and _borrow_box.visible
+
+
+func borrow_button_visible() -> bool:
+	return _borrow_button != null and _borrow_button.visible
+
+
+func borrow_button_enabled() -> bool:
+	return _borrow_allowed() and _borrow_button != null \
+		and not _borrow_button.disabled and _borrow_button.is_visible_in_tree()
+
+
+func borrow_button_text() -> String:
+	return _borrow_button.text if _borrow_button != null else ""
+
+
+func borrow_disabled_reason_code() -> String:
+	return _borrow_disabled_code() if (_available and _open_economy) else ""
+
+
+func borrow_disabled_text() -> String:
+	if _borrow_unavailable == null or not _borrow_unavailable.visible:
+		return ""
+	return _borrow_unavailable.text
+
+
+func borrow_terms() -> Dictionary:
+	return {
+		"can_borrow": _can_borrow,
+		"bankrupt": _bankrupt,
+		"debt": _debt,
+		"loan_count": _loan_count,
+		"rate_per_day": _loan_rate_per_day,
+		"term_days": _loan_term_days,
+		"max_loan": _max_loan,
+		"max_total_debt": _max_total_debt,
+		"max_loans": _max_loans,
+		"capacity": _borrow_capacity(),
+		"disabled_code": _borrow_disabled_code(),
+	}
+
+
+func borrow_label_text() -> String:
+	return _borrow_label.text if _borrow_open and _borrow_label != null else ""
+
+
+func borrow_rate_text() -> String:
+	return _borrow_rate.text if _borrow_open and _borrow_rate != null else ""
+
+
+func borrow_payment_text() -> String:
+	return _borrow_payment.text if _borrow_open and _borrow_payment != null else ""
+
+
+func borrow_total_text() -> String:
+	return _borrow_total.text if _borrow_open and _borrow_total != null else ""
+
+
+func borrow_limit_text() -> String:
+	return _borrow_limit.text if _borrow_open and _borrow_limit != null else ""
+
+
+func borrow_treasury_text() -> String:
+	return _borrow_treasury.text if _borrow_open and _borrow_treasury != null else ""
+
+
+func borrow_amount_label_text() -> String:
+	return _borrow_amount_label.text if _borrow_amount_label != null else ""
+
+
+func borrow_input_text() -> String:
+	return _borrow_amount_edit.text if _borrow_open and _borrow_amount_edit != null else ""
+
+
+func borrow_input_node() -> LineEdit:
+	return _borrow_amount_edit
+
+
+func borrow_amount() -> float:
+	return _borrow_amount if borrow_open() else 0.0
+
+
+func borrow_error_code() -> String:
+	if not borrow_open():
+		return ""
+	if _borrow_amount_error_code != "":
+		return _borrow_amount_error_code
+	return _borrow_refusal_code
+
+
+func borrow_error_text() -> String:
+	if not borrow_open() or _borrow_error == null or not _borrow_error.visible:
+		return ""
+	return _borrow_error.text
+
+
+func borrow_error_visible() -> bool:
+	return borrow_open() and _borrow_error != null and _borrow_error.visible
+
+
+func borrow_confirm_button_text() -> String:
+	return _borrow_confirm_button.text if _borrow_confirm_button != null else ""
+
+
+func borrow_cancel_button_text() -> String:
+	return _borrow_cancel_button.text if _borrow_cancel_button != null else ""
+
+
+func step_borrow_amount_up() -> bool:
+	if not borrow_open():
+		return false
+	_on_borrow_amount_step_pressed(1)
+	return true
+
+
+func step_borrow_amount_down() -> bool:
+	if not borrow_open():
+		return false
+	_on_borrow_amount_step_pressed(-1)
+	return true
+
+
+func press_borrow() -> bool:
+	if not _borrow_allowed():
+		return false
+	if _borrow_button == null or _borrow_button.disabled \
+			or not _borrow_button.is_visible_in_tree():
+		return false
+	_open_borrow_form()
+	return borrow_open()
+
+
+func confirm_borrow() -> bool:
+	if not borrow_open():
+		return false
+	_on_borrow_confirm_pressed()
+	return true
+
+
+func cancel_borrow() -> bool:
+	if not borrow_open():
+		return false
+	_on_borrow_cancel_pressed()
+	return not borrow_open()
+
+
+func focus_borrow() -> bool:
+	if not _borrow_allowed() or _borrow_button == null \
+			or not _borrow_button.is_visible_in_tree():
+		return false
+	_borrow_button.grab_focus()
+	return _borrow_button.has_focus()
+
+
+func focus_borrow_cancel() -> bool:
+	if not borrow_open() or _borrow_cancel_button == null:
+		return false
+	_borrow_cancel_button.grab_focus()
+	return _borrow_cancel_button.has_focus()
+
+
+func focus_borrow_confirm() -> bool:
+	if not borrow_open() or _borrow_confirm_button == null:
+		return false
+	_borrow_confirm_button.grab_focus()
+	return _borrow_confirm_button.has_focus()
+
+
+func focus_borrow_amount() -> bool:
+	if not borrow_open() or _borrow_amount_edit == null:
+		return false
+	_borrow_amount_edit.grab_focus()
+	return _borrow_amount_edit.has_focus()
+
+
+func focus_borrow_amount_dec() -> bool:
+	if not borrow_open() or _borrow_amount_dec == null:
+		return false
+	_borrow_amount_dec.grab_focus()
+	return _borrow_amount_dec.has_focus()
+
+
+func focus_borrow_amount_inc() -> bool:
+	if not borrow_open() or _borrow_amount_inc == null:
+		return false
+	_borrow_amount_inc.grab_focus()
+	return _borrow_amount_inc.has_focus()
+
+
+func any_form_open() -> bool:
+	return confirm_open() or borrow_open()
+
+
+func can_focus_section() -> bool:
+	if not _available or not _open_economy:
+		return false
+	if _loans.size() > 0:
+		return true
+	return _borrow_allowed()
+
+
+func section_unavailable_reason() -> String:
+	if _open_economy:
+		var code := _borrow_disabled_code()
+		if code != "":
+			return borrow_disabled_text()
+		if _loans.is_empty():
+			return _empty.text if _empty != null else ""
+	if _reason != null and _reason.visible:
+		return _reason.text
+	return _empty.text if _empty != null else _t(
+		"base.ui.debt.unavailable", "Treasury unavailable.")
+
+
+func is_first_control_focused() -> bool:
+	if _loans.size() > 0:
+		var button: Button = _row_widgets[0]["button"]
+		return button.has_focus()
+	return _borrow_button != null and _borrow_button.has_focus()
+
+
+func is_last_control_focused() -> bool:
+	if _borrow_button != null and _borrow_button.has_focus():
+		return true
+	if _loans.size() > 0:
+		var button: Button = _row_widgets[_loans.size() - 1]["button"]
+		return button.has_focus()
+	return false
 
 
 func handle_accept() -> bool:
@@ -667,21 +1217,77 @@ func handle_pad(action: String) -> bool:
 				_on_cancel_pressed()
 				return true
 		return false
+	if _borrow_open:
+		var on_borrow_amount := _borrow_amount_control_focused()
+		match action:
+			"ui_left":
+				if on_borrow_amount:
+					_move_borrow_amount_focus(-1)
+				else:
+					focus_borrow_cancel()
+				return true
+			"ui_right":
+				if on_borrow_amount:
+					_move_borrow_amount_focus(1)
+				else:
+					focus_borrow_confirm()
+				return true
+			"ui_up", "ui_down":
+				if on_borrow_amount:
+					focus_borrow_cancel()
+				else:
+					focus_borrow_amount()
+				return true
+			"ui_accept":
+				if _borrow_cancel_button.has_focus():
+					_on_borrow_cancel_pressed()
+				elif _borrow_confirm_button.has_focus():
+					_on_borrow_confirm_pressed()
+				elif _borrow_amount_dec.has_focus():
+					_on_borrow_amount_step_pressed(-1)
+				elif _borrow_amount_inc.has_focus():
+					_on_borrow_amount_step_pressed(1)
+				elif _borrow_amount_edit.has_focus():
+					_on_borrow_amount_submitted(_borrow_amount_edit.text)
+				return true
+			"ui_cancel":
+				_on_borrow_cancel_pressed()
+				return true
+		return false
 	var row := focused_row()
+	var borrow_focused := _borrow_button != null and _borrow_button.has_focus()
 	if action == "ui_accept":
 		if row >= 0:
 			_open_confirm(row)
 			return confirm_open()
+		if borrow_focused:
+			_open_borrow_form()
+			return borrow_open()
 		return false
 	if action == "ui_down":
-		if _loans.is_empty():
+		if row >= 0:
+			if row + 1 < _loans.size():
+				return _focus_row(row + 1)
+			if _borrow_allowed() and focus_borrow():
+				return true
+			if _loans.is_empty():
+				return false
+			return _focus_row(0)
+		if borrow_focused:
+			if _loans.size() > 0:
+				return _focus_row(0)
 			return false
-		var next_row := (row + 1) % _loans.size() if row >= 0 else 0
-		return _focus_row(next_row)
+		return focus_first()
 	if action == "ui_up":
-		if row <= 0:
+		if row > 0:
+			return _focus_row(row - 1)
+		if row == 0:
 			return false
-		return _focus_row(row - 1)
+		if borrow_focused:
+			if _loans.size() > 0:
+				return _focus_row(_loans.size() - 1)
+			return false
+		return false
 	return false
 
 
@@ -693,16 +1299,26 @@ func focus_neighbors_ok() -> bool:
 			ok = false
 		if not button.has_theme_stylebox_override("focus"):
 			ok = false
+	if _borrow_button == null or _borrow_button.focus_neighbor_top.is_empty() \
+			or _borrow_button.focus_neighbor_bottom.is_empty() \
+			or not _borrow_button.has_theme_stylebox_override("focus"):
+		ok = false
 	if _confirm_button == null or _cancel_button == null \
 			or _amount_edit == null or _amount_dec_button == null \
 			or _amount_inc_button == null:
 		return false
-	for control in [_confirm_button, _cancel_button]:
+	if _borrow_confirm_button == null or _borrow_cancel_button == null \
+			or _borrow_amount_edit == null or _borrow_amount_dec == null \
+			or _borrow_amount_inc == null:
+		return false
+	for control in [_confirm_button, _cancel_button,
+			_borrow_confirm_button, _borrow_cancel_button]:
 		if control.focus_neighbor_left.is_empty() or control.focus_neighbor_right.is_empty():
 			ok = false
 		if control.focus_neighbor_top.is_empty() or control.focus_neighbor_bottom.is_empty():
 			ok = false
-	for control in [_amount_edit, _amount_dec_button, _amount_inc_button]:
+	for control in [_amount_edit, _amount_dec_button, _amount_inc_button,
+			_borrow_amount_edit, _borrow_amount_dec, _borrow_amount_inc]:
 		if control.focus_neighbor_left.is_empty() or control.focus_neighbor_right.is_empty():
 			ok = false
 		if control.focus_neighbor_top.is_empty() or control.focus_neighbor_bottom.is_empty():
@@ -783,9 +1399,15 @@ func _apply_state() -> void:
 	for label in [_summary, _empty]:
 		label.accessibility_name = _clip(label.text, A11Y_NAME_LIMIT)
 		label.accessibility_description = _clip(label.text, A11Y_DESCRIPTION_LIMIT)
+	_apply_borrow_action()
 	_refresh_reason()
 	if _confirm_open:
 		_apply_confirm()
+	if _borrow_open:
+		if _borrow_allowed():
+			_apply_borrow()
+		else:
+			_reset_borrow()
 
 
 func _apply_row(row_index: int) -> void:
@@ -925,6 +1547,276 @@ func _apply_confirm() -> void:
 		A11Y_NAME_LIMIT)
 	_cancel_button.accessibility_description = _clip(
 		_t("base.ui.debt.a11y.cancel_desc", "Leaves the treasury and loans unchanged."),
+		A11Y_DESCRIPTION_LIMIT)
+
+
+func _borrow_allowed() -> bool:
+	return _available and _open_economy and _borrow_disabled_code() == ""
+
+
+func _borrow_capacity() -> float:
+	if not _open_economy:
+		return 0.0
+	return maxf(minf(_max_loan, _max_total_debt - _debt), 0.0)
+
+
+func _borrow_disabled_code() -> String:
+	if not _available or not _open_economy:
+		return "treasury_unavailable"
+	if _bankrupt:
+		return "bankrupt"
+	if _loan_count >= _max_loans:
+		return "too_many_loans"
+	if _debt >= _max_total_debt - 0.000001 \
+			or _borrow_capacity() < MIN_BORROW_AMOUNT - 0.000001:
+		return "max_debt"
+	if not _can_borrow:
+		return "borrow_unavailable"
+	return ""
+
+
+func _borrow_reason_text_for(code: String) -> String:
+	match code:
+		"invalid_amount":
+			return _t("base.ui.debt.borrow.reason.invalid_amount", "Invalid loan amount.")
+		"exceeds_max_loan":
+			return _t(
+				"base.ui.debt.borrow.reason.exceeds_max_loan",
+				"Amount exceeds the per-loan limit.")
+		"exceeds_debt_limit":
+			return _t(
+				"base.ui.debt.borrow.reason.exceeds_debt_limit",
+				"Amount exceeds remaining borrowing room.")
+		"bankrupt":
+			return _t(
+				"base.ui.debt.borrow.reason.bankrupt",
+				"Bankrupt city cannot borrow.")
+		"too_many_loans":
+			return _t(
+				"base.ui.debt.borrow.reason.too_many_loans",
+				"Maximum active loans reached.")
+		"max_debt":
+			return _t(
+				"base.ui.debt.borrow.reason.max_debt",
+				"Total debt limit reached.")
+		"loan_rejected":
+			return _t("base.ui.debt.borrow.reason.loan_rejected", "Loan rejected.")
+		"treasury_unavailable", "seed_mismatch", "invalid_seed":
+			return _t(
+				"base.ui.debt.borrow.reason.treasury_unavailable",
+				"Treasury unavailable.")
+		"borrow_unavailable":
+			return _t(
+				"base.ui.debt.borrow.reason.borrow_unavailable",
+				"Borrowing unavailable.")
+		_:
+			if code == "":
+				return ""
+			return _t(
+				"base.ui.debt.borrow.reason.unknown", "Borrowing unavailable.")
+
+
+func _apply_borrow_action() -> void:
+	if _borrow_button == null or _borrow_unavailable == null:
+		return
+	var visible := _available and _open_economy
+	var allowed := _borrow_allowed()
+	var code := _borrow_disabled_code() if visible else ""
+	_borrow_button.visible = visible
+	_borrow_button.disabled = not allowed
+	_borrow_button.focus_mode = Control.FOCUS_ALL if allowed else Control.FOCUS_NONE
+	_borrow_button.text = _t("base.ui.debt.borrow", "Borrow")
+	_borrow_button.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.borrow", "Borrow a custom loan amount"),
+		A11Y_NAME_LIMIT)
+	_borrow_button.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_desc",
+			"Opens the loan form with a live repayment quote."),
+		A11Y_DESCRIPTION_LIMIT)
+	var disabled_text := ""
+	if visible and code != "":
+		var reason := _borrow_reason_text_for(code)
+		disabled_text = _t(
+			"base.ui.debt.borrow.disabled",
+			"Borrowing unavailable: {reason}",
+			{"reason": reason})
+		_borrow_button.accessibility_name = _clip(
+			_t(
+				"base.ui.debt.a11y.borrow_disabled",
+				"Borrowing unavailable: {reason}",
+				{"reason": reason}),
+			A11Y_NAME_LIMIT)
+		_borrow_button.accessibility_description = _clip(
+			_t(
+				"base.ui.debt.borrow.status_desc",
+				"Borrowing is blocked; no loan changes can be made."),
+			A11Y_DESCRIPTION_LIMIT)
+	_borrow_unavailable.text = disabled_text
+	_borrow_unavailable.visible = disabled_text != ""
+	_borrow_unavailable.accessibility_name = _clip(disabled_text, A11Y_NAME_LIMIT)
+	_borrow_unavailable.accessibility_description = _clip(
+		disabled_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _borrow_quote(amount: float) -> Dictionary:
+	var rate := _loan_rate_per_day
+	var term := _loan_term_days
+	var payment := amount / term if term > 0.0 else 0.0
+	var interest_per_day := amount * rate
+	var remaining_days := amount / payment if payment > 0.0 else 0.0
+	var whole_days := ceilf(maxf(remaining_days, 0.0))
+	var projected_interest := 0.0
+	if whole_days > 0.0:
+		projected_interest = rate * (
+			whole_days * amount
+			- payment * whole_days * (whole_days - 1.0) * 0.5)
+	projected_interest = maxf(projected_interest, 0.0)
+	return {
+		"amount": amount,
+		"rate_per_day": rate,
+		"term_days": term,
+		"payment_per_day": payment,
+		"interest_per_day": interest_per_day,
+		"projected_interest": projected_interest,
+		"total_repayment": amount + projected_interest,
+		"treasury_before": _borrow_balance_before,
+		"treasury_after": _borrow_balance_before + amount,
+	}
+
+
+func _borrow_error_text() -> String:
+	if _borrow_amount_error_code != "":
+		return _borrow_reason_text_for(_borrow_amount_error_code)
+	if _borrow_refusal_code != "":
+		var reason := _borrow_reason_text_for(_borrow_refusal_code)
+		return _t(
+			"base.ui.debt.borrow.error_code",
+			"{reason} ({code})",
+			{"reason": reason, "code": _borrow_refusal_code})
+	return ""
+
+
+func _apply_borrow() -> void:
+	if not _borrow_open or _borrow_box == null:
+		return
+	var amount_text := _fmt_float(_borrow_amount, 2)
+	var quote := _borrow_quote(_borrow_amount)
+	var rate_text := _fmt_float(_loan_rate_per_day * 100.0, 2)
+	var days_text := _fmt_int(roundi(_loan_term_days))
+	var interest_text := _fmt_float(float(quote.get("interest_per_day", 0.0)), 2)
+	var payment_text := _fmt_float(float(quote.get("payment_per_day", 0.0)), 2)
+	var projected_text := _fmt_float(
+		float(quote.get("projected_interest", 0.0)), 2)
+	var total_text := _fmt_float(float(quote.get("total_repayment", 0.0)), 2)
+	var limit_text := _fmt_float(_max_loan, 2)
+	var available_text := _fmt_float(_borrow_capacity(), 2)
+	var treasury_before := _fmt_float(_borrow_balance_before, 2)
+	var treasury_after := _fmt_float(
+		float(quote.get("treasury_after", _borrow_balance_before)), 2)
+	var step_text := _fmt_float(BORROW_STEP, 2)
+	var cap_text := _fmt_float(_borrow_capacity(), 2)
+	_borrow_label.text = _t(
+		"base.ui.debt.borrow.confirm",
+		"Borrow {amount}?",
+		{"amount": amount_text})
+	_borrow_rate.text = _t(
+		"base.ui.debt.borrow.rate",
+		"Rate {rate}%/day · Term {days} days",
+		{"rate": rate_text, "days": days_text})
+	_borrow_payment.text = _t(
+		"base.ui.debt.borrow.payment",
+		"Interest/day {interest} · Payment/day {payment}",
+		{"interest": interest_text, "payment": payment_text})
+	_borrow_total.text = _t(
+		"base.ui.debt.borrow.total",
+		"Projected interest {interest} · Total repayment {total}",
+		{"interest": projected_text, "total": total_text})
+	_borrow_limit.text = _t(
+		"base.ui.debt.borrow.limit",
+		"Per-loan limit {limit} · Available {available}",
+		{"limit": limit_text, "available": available_text})
+	_borrow_treasury.text = _t(
+		"base.ui.debt.borrow.treasury",
+		"Treasury {before} → {after}",
+		{"before": treasury_before, "after": treasury_after})
+	for label in [
+		_borrow_label, _borrow_rate, _borrow_payment, _borrow_total,
+		_borrow_limit, _borrow_treasury,
+	]:
+		label.accessibility_name = _clip(label.text, A11Y_NAME_LIMIT)
+		label.accessibility_description = _clip(label.text, A11Y_DESCRIPTION_LIMIT)
+	_borrow_label.accessibility_name = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_label",
+			"Borrow {amount} with the quoted terms",
+			{"amount": amount_text}),
+		A11Y_NAME_LIMIT)
+	_borrow_amount_label.text = _t(
+		"base.ui.debt.borrow.amount_label", "Loan amount")
+	_borrow_amount_label.accessibility_name = _clip(
+		_borrow_amount_label.text, A11Y_NAME_LIMIT)
+	_borrow_amount_label.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_amount_desc",
+			"Up to {amount}; step buttons adjust by {step}.",
+			{"amount": cap_text, "step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_borrow_amount_edit.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.borrow_amount", "Loan amount"),
+		A11Y_NAME_LIMIT)
+	_borrow_amount_edit.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_amount_desc",
+			"Up to {amount}; step buttons adjust by {step}.",
+			{"amount": cap_text, "step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_borrow_amount_dec.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.borrow_dec", "Decrease loan amount"),
+		A11Y_NAME_LIMIT)
+	_borrow_amount_dec.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_dec_desc",
+			"Lowers the loan amount by {step}.",
+			{"step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	_borrow_amount_inc.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.borrow_inc", "Increase loan amount"),
+		A11Y_NAME_LIMIT)
+	_borrow_amount_inc.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_inc_desc",
+			"Raises the loan amount by {step}.",
+			{"step": step_text}),
+		A11Y_DESCRIPTION_LIMIT)
+	var error_text := _borrow_error_text()
+	_borrow_error.text = error_text
+	_borrow_error.visible = error_text != ""
+	_borrow_error.accessibility_name = _clip(error_text, A11Y_NAME_LIMIT)
+	_borrow_error.accessibility_description = _clip(
+		error_text, A11Y_DESCRIPTION_LIMIT)
+	_borrow_confirm_button.text = _t(
+		"base.ui.debt.borrow.confirm_button", "Confirm borrow")
+	_borrow_confirm_button.accessibility_name = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_confirm",
+			"Confirm borrowing {amount}",
+			{"amount": amount_text}),
+		A11Y_NAME_LIMIT)
+	_borrow_confirm_button.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_confirm_desc",
+			"Adds the principal to the treasury once and creates a loan."),
+		A11Y_DESCRIPTION_LIMIT)
+	_borrow_cancel_button.text = _t(
+		"base.ui.debt.borrow.cancel_button", "Cancel")
+	_borrow_cancel_button.accessibility_name = _clip(
+		_t("base.ui.debt.a11y.borrow_cancel", "Cancel borrowing and return focus."),
+		A11Y_NAME_LIMIT)
+	_borrow_cancel_button.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.a11y.borrow_cancel_desc",
+			"Leaves the treasury and loans unchanged."),
 		A11Y_DESCRIPTION_LIMIT)
 
 
@@ -1186,9 +2078,233 @@ func _validate_amount_text(text: String) -> Dictionary:
 	return {"ok": true, "code": "", "amount": snappedf(amount, 0.01)}
 
 
+func _borrow_amount_control_focused() -> bool:
+	if _borrow_amount_edit != null and _borrow_amount_edit.has_focus():
+		return true
+	if _borrow_amount_dec != null and _borrow_amount_dec.has_focus():
+		return true
+	if _borrow_amount_inc != null and _borrow_amount_inc.has_focus():
+		return true
+	return false
+
+
+func _borrow_control_focused() -> bool:
+	if _borrow_amount_control_focused():
+		return true
+	if _borrow_confirm_button != null and _borrow_confirm_button.has_focus():
+		return true
+	if _borrow_cancel_button != null and _borrow_cancel_button.has_focus():
+		return true
+	return false
+
+
+func _move_borrow_amount_focus(direction: int) -> bool:
+	var current := 1
+	if _borrow_amount_dec != null and _borrow_amount_dec.has_focus():
+		current = 0
+	elif _borrow_amount_inc != null and _borrow_amount_inc.has_focus():
+		current = 2
+	match clampi(current + direction, 0, 2):
+		0:
+			return focus_borrow_amount_dec()
+		1:
+			return focus_borrow_amount()
+		_:
+			return focus_borrow_amount_inc()
+
+
+func _on_borrow_pressed() -> void:
+	_open_borrow_form()
+
+
+func _on_borrow_amount_text_changed(text: String) -> void:
+	if not borrow_open():
+		return
+	_borrow_amount_seen_text = text
+	_borrow_refusal_code = ""
+	var check := _validate_borrow_amount_text(text)
+	if bool(check.get("ok", false)):
+		_borrow_amount_error_code = ""
+		_borrow_amount = float(check.get("amount", 0.0))
+	else:
+		_borrow_amount_error_code = str(check.get("code", "invalid_amount"))
+	_apply_borrow()
+
+
+func _on_borrow_amount_submitted(text: String) -> void:
+	if not borrow_open():
+		return
+	if text != _borrow_amount_seen_text:
+		_on_borrow_amount_text_changed(text)
+	if _borrow_amount_error_code == "":
+		focus_borrow_confirm()
+	else:
+		_apply_borrow()
+
+
+func _on_borrow_amount_gui_input(event: InputEvent) -> void:
+	if not borrow_open() or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	if key.physical_keycode == KEY_ESCAPE:
+		_borrow_amount_edit.accept_event()
+		_on_borrow_cancel_pressed()
+	elif key.physical_keycode == KEY_UP:
+		_borrow_amount_edit.accept_event()
+		handle_pad("ui_up")
+	elif key.physical_keycode == KEY_DOWN:
+		_borrow_amount_edit.accept_event()
+		handle_pad("ui_down")
+
+
+func _on_borrow_amount_step_pressed(direction: int) -> void:
+	if not borrow_open():
+		return
+	var capacity := _borrow_capacity()
+	if not is_finite(capacity) or capacity < MIN_BORROW_AMOUNT:
+		return
+	var current := _borrow_amount
+	if not is_finite(current) or current <= 0.0:
+		current = minf(BORROW_DEFAULT_AMOUNT, capacity)
+	var next := current + float(direction) * BORROW_STEP
+	var minimum := minf(BORROW_STEP, capacity)
+	next = clampf(next, minimum, capacity)
+	if direction > 0 and next >= capacity - 0.0001:
+		next = capacity
+	else:
+		next = snappedf(next, 0.01)
+		next = clampf(next, minimum, capacity)
+	var text := _fmt_float(next, 2)
+	_borrow_amount_error_code = ""
+	_borrow_refusal_code = ""
+	_borrow_amount = next
+	_borrow_amount_seen_text = text
+	_borrow_amount_edit.text = text
+	_apply_borrow()
+
+
+func _validate_borrow_amount_text(text: String) -> Dictionary:
+	var parsed := _parse_amount_text(text)
+	if not bool(parsed.get("ok", false)):
+		return {"ok": false, "code": "invalid_amount"}
+	var amount := float(parsed.get("amount", 0.0))
+	if not is_finite(amount) or amount < MIN_BORROW_AMOUNT - 0.000001:
+		return {"ok": false, "code": "invalid_amount"}
+	if not is_finite(_max_loan) or amount > _max_loan + 0.000001:
+		return {"ok": false, "code": "exceeds_max_loan"}
+	if not is_finite(_borrow_capacity()) \
+			or amount > _borrow_capacity() + 0.000001:
+		return {"ok": false, "code": "exceeds_debt_limit"}
+	var snapped := snappedf(amount, 0.01)
+	if not is_finite(snapped) or snapped < MIN_BORROW_AMOUNT:
+		return {"ok": false, "code": "invalid_amount"}
+	if snapped > _borrow_capacity() + 0.000001:
+		return {"ok": false, "code": "exceeds_debt_limit"}
+	return {"ok": true, "code": "", "amount": snapped}
+
+
+func _open_borrow_form() -> void:
+	if not _borrow_allowed():
+		return
+	if _confirm_open:
+		_reset_confirm()
+	var capacity := _borrow_capacity()
+	if not is_finite(capacity) or capacity < MIN_BORROW_AMOUNT:
+		return
+	var default_amount := minf(BORROW_DEFAULT_AMOUNT, capacity)
+	default_amount = clampf(
+		snappedf(default_amount, 0.01), MIN_BORROW_AMOUNT, capacity)
+	_borrow_open = true
+	_borrow_balance_before = _balance
+	_borrow_debt_before = _debt
+	_borrow_loan_count_before = _loan_count
+	_borrow_capacity_before = capacity
+	_borrow_amount = default_amount
+	_borrow_amount_error_code = ""
+	_borrow_refusal_code = ""
+	_borrow_amount_seen_text = _fmt_float(default_amount, 2)
+	_borrow_amount_edit.text = _borrow_amount_seen_text
+	_borrow_box.visible = true
+	_apply_borrow()
+	_borrow_tween = UiMotion.fade_in(_borrow_box, REVEAL_SECONDS)
+	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
+	if _last_reveal_instant:
+		_borrow_box.modulate.a = 1.0
+	_borrow_cancel_button.grab_focus()
+
+
+func _reset_borrow() -> void:
+	if _borrow_amount_edit != null and _borrow_amount_edit.has_focus():
+		_borrow_amount_edit.release_focus()
+	_borrow_open = false
+	_borrow_amount = 0.0
+	_borrow_balance_before = 0.0
+	_borrow_debt_before = 0.0
+	_borrow_capacity_before = 0.0
+	_borrow_loan_count_before = 0
+	_borrow_amount_seen_text = ""
+	_borrow_amount_error_code = ""
+	_borrow_refusal_code = ""
+	if _borrow_error != null:
+		_borrow_error.text = ""
+		_borrow_error.visible = false
+	if _borrow_box != null:
+		_borrow_box.visible = false
+		_reveal_borrow_settle()
+
+
+func _on_borrow_cancel_pressed() -> void:
+	if not _borrow_open:
+		return
+	_reset_borrow()
+	_focus_after_borrow()
+
+
+func _on_borrow_confirm_pressed() -> void:
+	if not _borrow_open:
+		return
+	if _borrow_amount_edit != null \
+			and _borrow_amount_edit.text != _borrow_amount_seen_text:
+		_on_borrow_amount_text_changed(_borrow_amount_edit.text)
+	if _borrow_amount_error_code != "":
+		_apply_borrow()
+		return
+	var amount := _borrow_amount
+	_borrow_refusal_code = ""
+	borrow_requested.emit(amount)
+	if _borrow_refusal_code != "":
+		_apply_borrow()
+		if not _borrow_control_focused():
+			focus_borrow_confirm()
+		return
+	if borrow_open():
+		_reset_borrow()
+	_focus_after_borrow()
+
+
+func _focus_after_borrow() -> void:
+	if _borrow_allowed() and focus_borrow():
+		return
+	for index in _loans.size():
+		if _focus_row(index):
+			return
+
+
+func _reveal_borrow_settle() -> void:
+	if _borrow_tween != null:
+		UiMotion.cancel(_borrow_tween, _borrow_box, 1.0)
+		_borrow_tween = null
+	if _borrow_box != null:
+		_borrow_box.modulate.a = 1.0
+
+
 func _open_confirm(row_index: int) -> void:
 	if not _row_confirmable(row_index):
 		return
+	if _borrow_open:
+		_reset_borrow()
 	_confirm_open = true
 	_confirm_row = row_index
 	_confirm_index = int(_loans[row_index].get("index", row_index))
@@ -1294,6 +2410,11 @@ func _snapshot() -> Dictionary:
 		"confirm_index": _confirm_index,
 		"confirm_amount": _confirm_amount,
 		"refusal": _last_refusal,
+		"borrow_open": _borrow_open,
+		"borrow_amount": _borrow_amount,
+		"borrow_capacity": _borrow_capacity(),
+		"borrow_disabled_code": _borrow_disabled_code(),
+		"borrow_refusal": _borrow_refusal_code,
 	}
 
 
@@ -1405,6 +2526,35 @@ func _wire_focus_ring() -> void:
 		var button: Button = _row_widgets[index]["button"]
 		button.focus_neighbor_top = button.get_path()
 		button.focus_neighbor_bottom = button.get_path()
+	if _borrow_button != null:
+		_borrow_button.focus_neighbor_top = _borrow_button.get_path()
+		_borrow_button.focus_neighbor_bottom = _borrow_button.get_path()
+	if _borrow_confirm_button != null and _borrow_cancel_button != null:
+		_borrow_confirm_button.focus_neighbor_left = _borrow_cancel_button.get_path()
+		_borrow_confirm_button.focus_neighbor_right = _borrow_cancel_button.get_path()
+		_borrow_cancel_button.focus_neighbor_left = _borrow_confirm_button.get_path()
+		_borrow_cancel_button.focus_neighbor_right = _borrow_confirm_button.get_path()
+	if _borrow_amount_edit != null and _borrow_amount_dec != null \
+			and _borrow_amount_inc != null:
+		var borrow_cancel_path := _borrow_cancel_button.get_path() \
+			if _borrow_cancel_button != null else NodePath("")
+		_borrow_amount_dec.focus_neighbor_left = _borrow_amount_dec.get_path()
+		_borrow_amount_dec.focus_neighbor_right = _borrow_amount_edit.get_path()
+		_borrow_amount_dec.focus_neighbor_top = borrow_cancel_path
+		_borrow_amount_dec.focus_neighbor_bottom = borrow_cancel_path
+		_borrow_amount_edit.focus_neighbor_left = _borrow_amount_dec.get_path()
+		_borrow_amount_edit.focus_neighbor_right = _borrow_amount_inc.get_path()
+		_borrow_amount_edit.focus_neighbor_top = borrow_cancel_path
+		_borrow_amount_edit.focus_neighbor_bottom = borrow_cancel_path
+		_borrow_amount_inc.focus_neighbor_left = _borrow_amount_edit.get_path()
+		_borrow_amount_inc.focus_neighbor_right = _borrow_amount_inc.get_path()
+		_borrow_amount_inc.focus_neighbor_top = borrow_cancel_path
+		_borrow_amount_inc.focus_neighbor_bottom = borrow_cancel_path
+		if _borrow_confirm_button != null and _borrow_cancel_button != null:
+			_borrow_confirm_button.focus_neighbor_top = _borrow_amount_edit.get_path()
+			_borrow_confirm_button.focus_neighbor_bottom = _borrow_amount_edit.get_path()
+			_borrow_cancel_button.focus_neighbor_top = _borrow_amount_edit.get_path()
+			_borrow_cancel_button.focus_neighbor_bottom = _borrow_amount_edit.get_path()
 	if _confirm_button != null and _cancel_button != null:
 		_confirm_button.focus_neighbor_left = _cancel_button.get_path()
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
@@ -1438,6 +2588,21 @@ func _make_focus_ring() -> StyleBoxFlat:
 	ring.set_border_width_all(2)
 	ring.set_corner_radius_all(5)
 	return ring
+
+
+func _finite_or(value, fallback: float) -> float:
+	var number := float(value)
+	return number if is_finite(number) else fallback
+
+
+func _nonnegative_or(value, fallback: float) -> float:
+	var number := _finite_or(value, fallback)
+	return number if number >= 0.0 else fallback
+
+
+func _positive_or(value, fallback: float) -> float:
+	var number := _finite_or(value, fallback)
+	return number if number > 0.0 else fallback
 
 
 func _fmt_int(value: int) -> String:

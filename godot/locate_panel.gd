@@ -7,9 +7,26 @@ extends Control
 ## existing `world_placements()` read plus district/settlement names; the panel
 ## never calls the bridge, mutates a store, selects a building, or writes a
 ## save. Rows are deterministic: normalized to unique placement ids, filtered
-## by kind/age/text, then sorted by the selected sort mode and capped at
-## `MAX_RESULTS` visible rows, with the overflow count reported in the status
-## line.
+## by text/kind/age/district/settlement (AND), then sorted by the selected sort
+## mode and capped at `MAX_RESULTS` visible rows, with the overflow count
+## reported in the status line.
+##
+## District and settlement filters:
+##   - choices come only from normalized row metadata: district name (empty is
+##     the explicit `No district` / `none` bucket) and settlement id/name
+##     (id >= 0 is stable `s:<id>`, name-only is `sn:<name>`, empty with no id
+##     is the explicit `Outside settlements` / `outside` bucket). Ordering is
+##     deterministic: districts case-insensitive name then exact name/code with
+##     `No district` last; settlements by id ascending, then name-only choices,
+##     with `Outside settlements` last.
+##   - at most `MAX_FILTER_CHOICES` specific chips per group are visible per
+##     page plus All and a focusable `+N more` overflow cycle chip when more
+##     choices exist; cycling wraps deterministically and selecting an
+##     off-window choice pages it into view. Chip counts are live facets across
+##     all other active filters (text, kind, age, and the other dimension).
+##   - filters reset to All on open/Clear, stay across refresh while open
+##     (dropping to All only if the active choice disappears from the new
+##     rows), keep focus/announcements bounded, and mirror Left/Right in RTL.
 ##
 ## Search:
 ##   - the LineEdit filters case-insensitively over the placement id (with and
@@ -39,9 +56,10 @@ extends Control
 ##   - Rows are focusable buttons: Up/Down or the D-pad wrap, PageUp/PageDown
 ##     step eight rows, Home/End jump to the ends, Enter/KP Enter/Space/A emits
 ##     `jump_requested(id)` for the focused row, and Esc/B closes.
-##   - Sort chips are focusable in the focus ring; Left/Right cycle focus,
-##     Enter/Space/A selects the focused mode, and the live region announces
-##     the sorted counts.
+##   - Kind, age, district, settlement, sort, and overflow chips are focusable
+##     in the focus ring; Left/Right cycle focus (mirrored in RTL),
+##     Enter/Space/A selects/activates the focused control, and the live region
+##     announces the filtered/sorted counts or choice page.
 ##   - Mouse click focuses and activates a row; Clear resets the query/filters.
 ##   - Every focused control announces a bounded (<=120 char) polite live
 ##     message; open, filter result count, jump, failure, and close announce
@@ -64,6 +82,13 @@ const MAX_RESULTS := 32
 const PAGE_STEP := 8
 const SEARCH_MAX_LENGTH := 64
 const FILTER_ALL := "all"
+const DISTRICT_NONE_CODE := "none"
+const SETTLEMENT_OUTSIDE_CODE := "outside"
+const DISTRICT_CODE_PREFIX := "d:"
+const SETTLEMENT_ID_PREFIX := "s:"
+const SETTLEMENT_NAME_PREFIX := "sn:"
+## Bounded number of specific district/settlement choice chips shown per page.
+const MAX_FILTER_CHOICES := 6
 
 const KIND_KEYS := {
 	"residential": "base.ui.building_detail.kind.residential",
@@ -149,6 +174,18 @@ var _state: Dictionary = {}
 var _search_text := ""
 var _kind_filter := FILTER_ALL
 var _age_filter := FILTER_ALL
+var _district_filter := FILTER_ALL
+var _settlement_filter := FILTER_ALL
+var _district_choices: Array = []
+var _settlement_choices: Array = []
+var _district_counts: Dictionary = {}
+var _settlement_counts: Dictionary = {}
+var _district_facet_total := 0
+var _settlement_facet_total := 0
+var _district_window := 0
+var _settlement_window := 0
+var _district_choice_sig := ""
+var _settlement_choice_sig := ""
 var _sort_mode := SORT_ID
 var _sort_meta: Dictionary = {}
 var _sort_origin_valid := false
@@ -188,6 +225,14 @@ var _kind_chip_buttons: Dictionary = {}
 var _age_label: Label
 var _age_chips_row: HBoxContainer
 var _age_chip_buttons: Dictionary = {}
+var _district_label: Label
+var _district_chips_row: HBoxContainer
+var _district_chip_buttons: Dictionary = {}
+var _district_overflow_button: Button
+var _settlement_label: Label
+var _settlement_chips_row: HBoxContainer
+var _settlement_chip_buttons: Dictionary = {}
+var _settlement_overflow_button: Button
 var _sort_label: Label
 var _sort_chips_row: HBoxContainer
 var _sort_chip_buttons: Dictionary = {}
@@ -310,6 +355,102 @@ func category_filter() -> String:
 
 func age_filter() -> String:
 	return _age_filter
+
+
+func district_filter() -> String:
+	return _district_filter
+
+
+func settlement_filter() -> String:
+	return _settlement_filter
+
+
+func district_label_text() -> String:
+	return _district_label.text if _district_label != null else ""
+
+
+func settlement_label_text() -> String:
+	return _settlement_label.text if _settlement_label != null else ""
+
+
+func district_choices() -> Array:
+	return _district_choices.duplicate(true)
+
+
+func settlement_choices() -> Array:
+	return _settlement_choices.duplicate(true)
+
+
+func district_counts() -> Dictionary:
+	return _district_counts.duplicate(true)
+
+
+func settlement_counts() -> Dictionary:
+	return _settlement_counts.duplicate(true)
+
+
+func district_facet_total() -> int:
+	return _district_facet_total
+
+
+func settlement_facet_total() -> int:
+	return _settlement_facet_total
+
+
+func district_window_start() -> int:
+	return _district_window
+
+
+func settlement_window_start() -> int:
+	return _settlement_window
+
+
+func district_chip_node(code: String) -> Button:
+	if not _district_chip_buttons.has(code):
+		return null
+	var button = _district_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func settlement_chip_node(code: String) -> Button:
+	if not _settlement_chip_buttons.has(code):
+		return null
+	var button = _settlement_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func district_chip_text(code: String) -> String:
+	var button := district_chip_node(code)
+	return button.text if button != null else ""
+
+
+func settlement_chip_text(code: String) -> String:
+	var button := settlement_chip_node(code)
+	return button.text if button != null else ""
+
+
+func district_overflow_node() -> Button:
+	if _district_overflow_button != null and is_instance_valid(_district_overflow_button):
+		return _district_overflow_button
+	return null
+
+
+func settlement_overflow_node() -> Button:
+	if _settlement_overflow_button != null and is_instance_valid(_settlement_overflow_button):
+		return _settlement_overflow_button
+	return null
+
+
+func focused_district_code() -> String:
+	return _focused_code if _open and _focused_kind == "district_chip" else ""
+
+
+func focused_settlement_code() -> String:
+	return _focused_code if _open and _focused_kind == "settlement_chip" else ""
 
 
 func sort_mode() -> String:
@@ -452,6 +593,20 @@ func focus_ring_style_ok() -> bool:
 		var age_chip := age_chip_node(code)
 		if age_chip == null or not age_chip.has_theme_stylebox_override("focus"):
 			return false
+	for code in _visible_choice_codes("district"):
+		var district_chip := district_chip_node(code)
+		if district_chip == null or not district_chip.has_theme_stylebox_override("focus"):
+			return false
+	if district_overflow_node() != null \
+			and not district_overflow_node().has_theme_stylebox_override("focus"):
+		return false
+	for code in _visible_choice_codes("settlement"):
+		var settlement_chip := settlement_chip_node(code)
+		if settlement_chip == null or not settlement_chip.has_theme_stylebox_override("focus"):
+			return false
+	if settlement_overflow_node() != null \
+			and not settlement_overflow_node().has_theme_stylebox_override("focus"):
+		return false
 	for code in SORT_ORDER:
 		var sort_chip := sort_chip_node(code)
 		if sort_chip == null or not sort_chip.has_theme_stylebox_override("focus"):
@@ -504,6 +659,26 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
 			"selected": chip.button_pressed if chip != null else false,
 		})
+	var district_chips: Array = []
+	for code in _visible_choice_codes("district"):
+		var dchip := district_chip_node(code)
+		district_chips.append({
+			"code": code,
+			"text": _bounded(dchip.text) if dchip != null else "",
+			"name": _bounded(str(dchip.accessibility_name)) if dchip != null else "",
+			"description": _bounded(str(dchip.accessibility_description)) if dchip != null else "",
+			"selected": dchip.button_pressed if dchip != null else false,
+		})
+	var settlement_chips: Array = []
+	for code in _visible_choice_codes("settlement"):
+		var schip := settlement_chip_node(code)
+		settlement_chips.append({
+			"code": code,
+			"text": _bounded(schip.text) if schip != null else "",
+			"name": _bounded(str(schip.accessibility_name)) if schip != null else "",
+			"description": _bounded(str(schip.accessibility_description)) if schip != null else "",
+			"selected": schip.button_pressed if schip != null else false,
+		})
 	return {
 		"title": _bounded(_title.accessibility_name) if _title != null else "",
 		"panel": _bounded(accessibility_name),
@@ -522,9 +697,17 @@ func accessibility_snapshot() -> Dictionary:
 		"filter_status": _bounded(_filter_status.text) if _filter_status != null else "",
 		"kind_label": _bounded(_kind_label.text) if _kind_label != null else "",
 		"age_label": _bounded(_age_label.text) if _age_label != null else "",
+		"district_label": _bounded(_district_label.text) if _district_label != null else "",
+		"settlement_label": _bounded(_settlement_label.text) if _settlement_label != null else "",
 		"sort_label": _bounded(_sort_label.text) if _sort_label != null else "",
 		"kind_chips": kind_chips,
 		"age_chips": age_chips,
+		"district_chips": district_chips,
+		"settlement_chips": settlement_chips,
+		"district_overflow": _bounded(str(district_overflow_node().accessibility_name)) \
+			if district_overflow_node() != null else "",
+		"settlement_overflow": _bounded(str(settlement_overflow_node().accessibility_name)) \
+			if settlement_overflow_node() != null else "",
 		"sort_chips": sort_chips,
 		"rows": rows,
 	}
@@ -550,6 +733,10 @@ func open(state: Dictionary = {}) -> bool:
 	_search_text = ""
 	_kind_filter = FILTER_ALL
 	_age_filter = FILTER_ALL
+	_district_filter = FILTER_ALL
+	_settlement_filter = FILTER_ALL
+	_district_window = 0
+	_settlement_window = 0
 	_sort_mode = SORT_ID
 	_sync_search_field()
 	_rebuild_model()
@@ -650,6 +837,38 @@ func set_age_filter(code: String, announce: bool = true) -> bool:
 	return true
 
 
+## Select the district filter (all, a present district code, or the explicit
+## "none" bucket). Unknown codes are ignored.
+func set_district_filter(code: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(code).strip_edges()
+	if normalized.is_empty():
+		normalized = FILTER_ALL
+	if normalized != FILTER_ALL and not _choice_codes(_district_choices).has(normalized):
+		return false
+	_district_filter = normalized
+	_ensure_choice_window("district", normalized)
+	_apply_filter_change(announce)
+	return true
+
+
+## Select the settlement filter (all, a present settlement id/name code, or the
+## explicit "outside" bucket). Unknown codes are ignored.
+func set_settlement_filter(code: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(code).strip_edges()
+	if normalized.is_empty():
+		normalized = FILTER_ALL
+	if normalized != FILTER_ALL and not _choice_codes(_settlement_choices).has(normalized):
+		return false
+	_settlement_filter = normalized
+	_ensure_choice_window("settlement", normalized)
+	_apply_filter_change(announce)
+	return true
+
+
 ## Select the deterministic result sort mode. Unknown codes are ignored.
 func set_sort_mode(mode: String, announce: bool = true) -> bool:
 	if not _open:
@@ -664,19 +883,24 @@ func set_sort_mode(mode: String, announce: bool = true) -> bool:
 	return true
 
 
-## Reset the query plus kind and age filters to All.
+## Reset the query plus kind, age, district, and settlement filters to All.
 func clear_filters(announce: bool = true) -> void:
 	if not _open:
 		return
 	_search_text = ""
 	_kind_filter = FILTER_ALL
 	_age_filter = FILTER_ALL
+	_district_filter = FILTER_ALL
+	_settlement_filter = FILTER_ALL
+	_district_window = 0
+	_settlement_window = 0
 	_sync_search_field()
 	_apply_filter_change(announce)
 
 
 func chip_filters_active() -> bool:
-	return _kind_filter != FILTER_ALL or _age_filter != FILTER_ALL
+	return _kind_filter != FILTER_ALL or _age_filter != FILTER_ALL \
+		or _district_filter != FILTER_ALL or _settlement_filter != FILTER_ALL
 
 
 func filters_active() -> bool:
@@ -742,10 +966,10 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 			_cycle_focus(-1 if shift else 1)
 			return true
 		KEY_LEFT:
-			_cycle_focus(-1)
+			_cycle_focus(1 if is_layout_rtl() else -1)
 			return true
 		KEY_RIGHT:
-			_cycle_focus(1)
+			_cycle_focus(-1 if is_layout_rtl() else 1)
 			return true
 		KEY_UP:
 			_move_rows(-1)
@@ -782,10 +1006,10 @@ func handle_pad(action: String) -> bool:
 			_move_rows(1)
 			return true
 		"ui_left":
-			_cycle_focus(-1)
+			_cycle_focus(1 if is_layout_rtl() else -1)
 			return true
 		"ui_right":
-			_cycle_focus(1)
+			_cycle_focus(-1 if is_layout_rtl() else 1)
 			return true
 		"ui_accept":
 			_activate_focused()
@@ -886,6 +1110,18 @@ func _focus_tokens() -> Array[String]:
 			var age_chip := age_chip_node(code)
 			if age_chip != null and not age_chip.disabled:
 				ring.append("age:%s" % code)
+		for code in _visible_choice_codes("district"):
+			var district_chip := district_chip_node(code)
+			if district_chip != null and not district_chip.disabled:
+				ring.append("district:%s" % code)
+		if district_overflow_node() != null and not district_overflow_node().disabled:
+			ring.append("district_next")
+		for code in _visible_choice_codes("settlement"):
+			var settlement_chip := settlement_chip_node(code)
+			if settlement_chip != null and not settlement_chip.disabled:
+				ring.append("settlement:%s" % code)
+		if settlement_overflow_node() != null and not settlement_overflow_node().disabled:
+			ring.append("settlement_next")
 		for code in SORT_ORDER:
 			var sort_chip := sort_chip_node(code)
 			if sort_chip != null and not sort_chip.disabled:
@@ -906,6 +1142,14 @@ func _current_focus_token() -> String:
 			return "kind:%s" % _focused_code
 		"age_chip":
 			return "age:%s" % _focused_code
+		"district_chip":
+			return "district:%s" % _focused_code
+		"district_overflow":
+			return "district_next"
+		"settlement_chip":
+			return "settlement:%s" % _focused_code
+		"settlement_overflow":
+			return "settlement_next"
 		"sort_chip":
 			return "sort:%s" % _focused_code
 		"clear":
@@ -931,6 +1175,14 @@ func _focus_token(token: String, announce: bool) -> bool:
 		return _focus_filter_chip("kind", token.substr(5), announce)
 	if token.begins_with("age:"):
 		return _focus_filter_chip("age", token.substr(4), announce)
+	if token.begins_with("district:"):
+		return _focus_choice_chip("district", token.substr(9), announce)
+	if token == "district_next":
+		return _focus_choice_overflow("district", announce)
+	if token.begins_with("settlement:"):
+		return _focus_choice_chip("settlement", token.substr(11), announce)
+	if token == "settlement_next":
+		return _focus_choice_overflow("settlement", announce)
 	if token.begins_with("sort:"):
 		return _focus_sort_chip(token.substr(5), announce)
 	return false
@@ -949,6 +1201,18 @@ func _activate_focused() -> void:
 			return
 		"age_chip":
 			set_age_filter(_focused_code, true)
+			return
+		"district_chip":
+			set_district_filter(_focused_code, true)
+			return
+		"district_overflow":
+			cycle_choice_window("district", true)
+			return
+		"settlement_chip":
+			set_settlement_filter(_focused_code, true)
+			return
+		"settlement_overflow":
+			cycle_choice_window("settlement", true)
 			return
 		"sort_chip":
 			set_sort_mode(_focused_code, true)
@@ -1053,6 +1317,45 @@ func _on_age_chip_pressed(code: String) -> void:
 		return
 	_focus_filter_chip("age", code, false)
 	set_age_filter(code, true)
+
+
+func _on_choice_chip_focus_entered(group: String, code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "district_chip" if group == "district" else "settlement_chip"
+	_focused_id = -1
+	_focused_code = code
+	var chip := _choice_chip_node(group, code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_choice_chip_pressed(group: String, code: String) -> void:
+	if not _open:
+		return
+	_focus_choice_chip(group, code, false)
+	if group == "district":
+		set_district_filter(code, true)
+	else:
+		set_settlement_filter(code, true)
+
+
+func _on_choice_overflow_focus_entered(group: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "district_overflow" if group == "district" else "settlement_overflow"
+	_focused_id = -1
+	_focused_code = ""
+	var button := _choice_overflow_node(group)
+	if button != null:
+		_announce(_bounded(str(button.accessibility_name)), "focus")
+
+
+func _on_choice_overflow_pressed(group: String) -> void:
+	if not _open:
+		return
+	_focus_choice_overflow(group, false)
+	cycle_choice_window(group, true)
 
 
 func _on_sort_chip_focus_entered(code: String) -> void:
@@ -1165,6 +1468,40 @@ func _focus_filter_chip(group: String, code: String, announce: bool = true) -> b
 	return true
 
 
+func _focus_choice_chip(group: String, code: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var chip := _choice_chip_node(group, code)
+	if chip == null or not is_instance_valid(chip) or chip.disabled:
+		return false
+	_focused_kind = "district_chip" if group == "district" else "settlement_chip"
+	_focused_id = -1
+	_focused_code = code
+	_suppress_focus_announce = true
+	chip.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+	return true
+
+
+func _focus_choice_overflow(group: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var button := _choice_overflow_node(group)
+	if button == null or not is_instance_valid(button) or button.disabled:
+		return false
+	_focused_kind = "district_overflow" if group == "district" else "settlement_overflow"
+	_focused_id = -1
+	_focused_code = ""
+	_suppress_focus_announce = true
+	button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(button.accessibility_name)), "focus")
+	return true
+
+
 func _focus_sort_chip(code: String, announce: bool = true) -> bool:
 	if not _open or not filter_bar_visible():
 		return false
@@ -1238,6 +1575,18 @@ func _restore_focus() -> void:
 				return
 		"age_chip":
 			if _focus_filter_chip("age", _focused_code, false):
+				return
+		"district_chip":
+			if _focus_choice_chip("district", _focused_code, false):
+				return
+		"district_overflow":
+			if _focus_choice_overflow("district", false):
+				return
+		"settlement_chip":
+			if _focus_choice_chip("settlement", _focused_code, false):
+				return
+		"settlement_overflow":
+			if _focus_choice_overflow("settlement", false):
 				return
 		"sort_chip":
 			if _focus_sort_chip(_focused_code, false):
@@ -1397,6 +1746,22 @@ func _build_ui() -> void:
 		chip.focus_entered.connect(_on_age_chip_focus_entered.bind(code))
 		_age_chips_row.add_child(chip)
 		_age_chip_buttons[code] = chip
+
+	_district_label = _filter_group_label("DistrictLabel")
+	_filter_bar.add_child(_district_label)
+	var district_row := HBoxContainer.new()
+	district_row.name = "DistrictChipsRow"
+	district_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(district_row)
+	_district_chips_row = district_row
+
+	_settlement_label = _filter_group_label("SettlementLabel")
+	_filter_bar.add_child(_settlement_label)
+	var settlement_row := HBoxContainer.new()
+	settlement_row.name = "SettlementChipsRow"
+	settlement_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(settlement_row)
+	_settlement_chips_row = settlement_row
 
 	_sort_label = _filter_group_label("SortLabel")
 	_filter_bar.add_child(_sort_label)
@@ -1597,6 +1962,12 @@ func _rebuild_model() -> void:
 	_items_by_id.clear()
 	_row_order.clear()
 	_sort_meta.clear()
+	_district_choices.clear()
+	_settlement_choices.clear()
+	_district_counts.clear()
+	_settlement_counts.clear()
+	_district_facet_total = 0
+	_settlement_facet_total = 0
 	_sort_origin_valid = false
 	_sort_origin_x = 0.0
 	_sort_origin_z = 0.0
@@ -1665,6 +2036,8 @@ func _rebuild_model() -> void:
 		return int(a.get("id", 0)) < int(b.get("id", 0))
 	)
 	_total = _items.size()
+	_rebuild_choice_lists()
+	_reconcile_choice_selection()
 
 
 func _rebuild_rows() -> void:
@@ -1677,8 +2050,13 @@ func _rebuild_rows() -> void:
 	_row_widgets.clear()
 	_matched = 0
 	_hidden = 0
+	_district_counts.clear()
+	_settlement_counts.clear()
+	_district_facet_total = 0
+	_settlement_facet_total = 0
 	if not _store_ok or not _store_open:
 		return
+	_compute_choice_counts()
 	var matched_items: Array = []
 	for raw in _items:
 		var info: Dictionary = raw
@@ -1834,11 +2212,21 @@ func _normalize_age(raw) -> String:
 
 
 func _matches_filters(info: Dictionary) -> bool:
+	return _matches_filters_except(info, "") and _matches_search(info)
+
+
+func _matches_filters_except(info: Dictionary, skip_dimension: String) -> bool:
 	if _kind_filter != FILTER_ALL and str(info.get("kind", "other")) != _kind_filter:
 		return false
 	if _age_filter != FILTER_ALL and str(info.get("age", "other")) != _age_filter:
 		return false
-	return _matches_search(info)
+	if skip_dimension != "district" and _district_filter != FILTER_ALL \
+			and _district_code_for(info) != _district_filter:
+		return false
+	if skip_dimension != "settlement" and _settlement_filter != FILTER_ALL \
+			and _settlement_code_for(info) != _settlement_filter:
+		return false
+	return true
 
 
 func _matches_search(info: Dictionary) -> bool:
@@ -1849,6 +2237,426 @@ func _matches_search(info: Dictionary) -> bool:
 		if str(field).to_lower().contains(needle):
 			return true
 	return false
+
+
+func _district_code_for(info: Dictionary) -> String:
+	var district := str(info.get("district", "")).strip_edges()
+	if district.is_empty():
+		return DISTRICT_NONE_CODE
+	return DISTRICT_CODE_PREFIX + district
+
+
+func _settlement_code_for(info: Dictionary) -> String:
+	var settlement_id := int(info.get("settlement_id", -1))
+	var settlement := str(info.get("settlement", "")).strip_edges()
+	if settlement_id >= 0:
+		return SETTLEMENT_ID_PREFIX + str(settlement_id)
+	if not settlement.is_empty():
+		return SETTLEMENT_NAME_PREFIX + settlement
+	return SETTLEMENT_OUTSIDE_CODE
+
+
+func _rebuild_choice_lists() -> void:
+	var district_map: Dictionary = {}
+	var settlement_map: Dictionary = {}
+	for raw in _items:
+		var info: Dictionary = raw
+		var dcode := _district_code_for(info)
+		if not district_map.has(dcode):
+			var dname := str(info.get("district", "")).strip_edges()
+			district_map[dcode] = {
+				"code": dcode,
+				"kind": "none" if dcode == DISTRICT_NONE_CODE else "name",
+				"name": "" if dcode == DISTRICT_NONE_CODE else dname,
+			}
+		var scode := _settlement_code_for(info)
+		var sname := str(info.get("settlement", "")).strip_edges()
+		if not settlement_map.has(scode):
+			var skind := "outside"
+			if scode.begins_with(SETTLEMENT_ID_PREFIX):
+				skind = "id"
+			elif scode.begins_with(SETTLEMENT_NAME_PREFIX):
+				skind = "name"
+			settlement_map[scode] = {
+				"code": scode,
+				"kind": skind,
+				"id": int(info.get("settlement_id", -1)) if skind == "id" else -1,
+				"name": sname if skind != "outside" else "",
+			}
+		elif not sname.is_empty() and str((settlement_map[scode] as Dictionary).get("name", "")).is_empty():
+			(settlement_map[scode] as Dictionary)["name"] = sname
+		elif not sname.is_empty() and sname < str((settlement_map[scode] as Dictionary).get("name", "")):
+			(settlement_map[scode] as Dictionary)["name"] = sname
+	var district_entries: Array = district_map.values()
+	district_entries.sort_custom(_choice_less_district)
+	_district_choices = district_entries
+	var settlement_entries: Array = settlement_map.values()
+	settlement_entries.sort_custom(_choice_less_settlement)
+	_settlement_choices = settlement_entries
+
+
+func _choice_less_district(a: Dictionary, b: Dictionary) -> bool:
+	var none_a := str(a.get("kind", "")) == "none"
+	var none_b := str(b.get("kind", "")) == "none"
+	if none_a != none_b:
+		return not none_a
+	var lower_a := str(a.get("name", "")).to_lower()
+	var lower_b := str(b.get("name", "")).to_lower()
+	if lower_a != lower_b:
+		return lower_a < lower_b
+	var name_a := str(a.get("name", ""))
+	var name_b := str(b.get("name", ""))
+	if name_a != name_b:
+		return name_a < name_b
+	return str(a.get("code", "")) < str(b.get("code", ""))
+
+
+func _choice_less_settlement(a: Dictionary, b: Dictionary) -> bool:
+	var rank_a := _settlement_choice_rank(a)
+	var rank_b := _settlement_choice_rank(b)
+	if rank_a != rank_b:
+		return rank_a < rank_b
+	if rank_a == 0:
+		var id_a := int(a.get("id", -1))
+		var id_b := int(b.get("id", -1))
+		if id_a != id_b:
+			return id_a < id_b
+	var lower_a := str(a.get("name", "")).to_lower()
+	var lower_b := str(b.get("name", "")).to_lower()
+	if lower_a != lower_b:
+		return lower_a < lower_b
+	var name_a := str(a.get("name", ""))
+	var name_b := str(b.get("name", ""))
+	if name_a != name_b:
+		return name_a < name_b
+	return str(a.get("code", "")) < str(b.get("code", ""))
+
+
+func _settlement_choice_rank(entry: Dictionary) -> int:
+	match str(entry.get("kind", "")):
+		"id":
+			return 0
+		"name":
+			return 1
+	return 2
+
+
+func _reconcile_choice_selection() -> void:
+	if _district_filter != FILTER_ALL \
+			and not _choice_codes(_district_choices).has(_district_filter):
+		_district_filter = FILTER_ALL
+	if _settlement_filter != FILTER_ALL \
+			and not _choice_codes(_settlement_choices).has(_settlement_filter):
+		_settlement_filter = FILTER_ALL
+	_clamp_choice_window("district")
+	_clamp_choice_window("settlement")
+	_ensure_choice_window("district", _district_filter)
+	_ensure_choice_window("settlement", _settlement_filter)
+
+
+func _choice_codes(choices: Array) -> Array:
+	var codes: Array = []
+	for raw in choices:
+		codes.append(str((raw as Dictionary).get("code", "")))
+	return codes
+
+
+func _choices_for(group: String) -> Array:
+	return _district_choices if group == "district" else _settlement_choices
+
+
+func _choice_window(group: String) -> int:
+	return _district_window if group == "district" else _settlement_window
+
+
+func _set_choice_window(group: String, value: int) -> void:
+	if group == "district":
+		_district_window = value
+	else:
+		_settlement_window = value
+
+
+func _clamp_choice_window(group: String) -> void:
+	var choices := _choices_for(group)
+	var count := choices.size()
+	if count <= MAX_FILTER_CHOICES:
+		_set_choice_window(group, 0)
+		return
+	var window := _choice_window(group)
+	window = clampi(window, 0, count - 1)
+	window = int(window / MAX_FILTER_CHOICES) * MAX_FILTER_CHOICES
+	_set_choice_window(group, window)
+
+
+func _ensure_choice_window(group: String, code: String) -> void:
+	_clamp_choice_window(group)
+	if code == FILTER_ALL:
+		return
+	var choices := _choices_for(group)
+	var count := choices.size()
+	if count <= MAX_FILTER_CHOICES:
+		_set_choice_window(group, 0)
+		return
+	var index := _choice_codes(choices).find(code)
+	if index < 0:
+		return
+	var window := _choice_window(group)
+	if index < window or index >= window + MAX_FILTER_CHOICES:
+		_set_choice_window(group, int(index / MAX_FILTER_CHOICES) * MAX_FILTER_CHOICES)
+
+
+func _visible_choice_codes_for(choices: Array, window: int) -> Array:
+	var result: Array = [FILTER_ALL]
+	var count := choices.size()
+	if count <= 0:
+		return result
+	var start := clampi(window, 0, count - 1)
+	var end := mini(start + MAX_FILTER_CHOICES, count)
+	for index in range(start, end):
+		result.append(str((choices[index] as Dictionary).get("code", "")))
+	return result
+
+
+func _visible_choice_codes(group: String) -> Array:
+	return _visible_choice_codes_for(_choices_for(group), _choice_window(group))
+
+
+func _choice_chip_node(group: String, code: String) -> Button:
+	var buttons: Dictionary = _district_chip_buttons if group == "district" else _settlement_chip_buttons
+	if not buttons.has(code):
+		return null
+	var button = buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func _choice_overflow_node(group: String) -> Button:
+	var button: Button = _district_overflow_button if group == "district" else _settlement_overflow_button
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func cycle_choice_window(group: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var choices := _choices_for(group)
+	var count := choices.size()
+	if count <= MAX_FILTER_CHOICES:
+		return false
+	var pages := int(ceil(float(count) / float(MAX_FILTER_CHOICES)))
+	var current_page := int(_choice_window(group) / MAX_FILTER_CHOICES)
+	var next_start := ((current_page + 1) % pages) * MAX_FILTER_CHOICES
+	_set_choice_window(group, next_start)
+	var overflow_key := "district_overflow" if group == "district" else "settlement_overflow"
+	var overflow_was_focused := _focused_kind == overflow_key
+	_sync_choice_chips(
+		_store_ok and _store_open and _total > 0,
+		_t("base.ui.locate.filter.chip_desc", "Press Enter or A to filter by this option.")
+	)
+	if overflow_was_focused:
+		_focus_choice_overflow(group, false)
+	else:
+		_restore_focus()
+	if announce:
+		var from_index := next_start + 1
+		var to_index := mini(next_start + MAX_FILTER_CHOICES, count)
+		var window_text := _t(
+			"base.ui.locate.filter.district_window" if group == "district" \
+				else "base.ui.locate.filter.settlement_window",
+			"Districts {from} to {to} of {total}." if group == "district" \
+				else "Settlements {from} to {to} of {total}.",
+			{
+				"from": _fmt_int(from_index),
+				"to": _fmt_int(to_index),
+				"total": _fmt_int(count),
+			}
+		)
+		_announce(window_text, "filter")
+	return true
+
+
+func _compute_choice_counts() -> void:
+	for code in _choice_codes(_district_choices):
+		_district_counts[code] = 0
+	for code in _choice_codes(_settlement_choices):
+		_settlement_counts[code] = 0
+	for raw in _items:
+		var info: Dictionary = raw
+		if _matches_filters_except(info, "district") and _matches_search(info):
+			var dcode := _district_code_for(info)
+			_district_counts[dcode] = int(_district_counts.get(dcode, 0)) + 1
+			_district_facet_total += 1
+		if _matches_filters_except(info, "settlement") and _matches_search(info):
+			var scode := _settlement_code_for(info)
+			_settlement_counts[scode] = int(_settlement_counts.get(scode, 0)) + 1
+			_settlement_facet_total += 1
+
+
+func _choice_display_label(group: String, entry: Dictionary) -> String:
+	if group == "district":
+		if str(entry.get("kind", "")) == "none":
+			return _t("base.ui.locate.no_district", "No district")
+		return str(entry.get("name", ""))
+	match str(entry.get("kind", "")):
+		"outside":
+			return _t("base.ui.locate.outside_settlements", "Outside settlements")
+		"id":
+			var name := str(entry.get("name", ""))
+			if not name.is_empty():
+				return name
+			var sid := int(entry.get("id", -1))
+			return _t(
+				"base.ui.locate.settlement_fallback",
+				"Settlement #{id}",
+				{"id": _fmt_int(sid)}
+			)
+	return str(entry.get("name", ""))
+
+
+func _choice_entry(group: String, code: String) -> Dictionary:
+	for raw in _choices_for(group):
+		var entry: Dictionary = raw
+		if str(entry.get("code", "")) == code:
+			return entry
+	return {}
+
+
+func _choice_layout_signature(group: String, has_items: bool) -> String:
+	var choices := _choices_for(group) if has_items else []
+	var overflow := choices.size() > MAX_FILTER_CHOICES
+	return JSON.stringify({"codes": _visible_choice_codes_for(choices, _choice_window(group)), "overflow": overflow})
+
+
+func _sync_choice_chips(has_items: bool, chip_desc: String) -> void:
+	_sync_choice_group("district", has_items, chip_desc)
+	_sync_choice_group("settlement", has_items, chip_desc)
+
+
+func _sync_choice_group(group: String, has_items: bool, chip_desc: String) -> void:
+	var row: HBoxContainer = _district_chips_row if group == "district" else _settlement_chips_row
+	if row == null:
+		return
+	var prefix := "District" if group == "district" else "Settlement"
+	var signature := _choice_layout_signature(group, has_items)
+	var old_sig := _district_choice_sig if group == "district" else _settlement_choice_sig
+	if signature != old_sig:
+		for child in row.get_children():
+			row.remove_child(child)
+			child.queue_free()
+		if group == "district":
+			_district_chip_buttons.clear()
+			_district_overflow_button = null
+		else:
+			_settlement_chip_buttons.clear()
+			_settlement_overflow_button = null
+		var choices := _choices_for(group) if has_items else []
+		var visible_codes: Array = _visible_choice_codes_for(choices, _choice_window(group))
+		var slot := 0
+		for raw_code in visible_codes:
+			var code := str(raw_code)
+			var chip := _build_filter_chip("%sChip_%d" % [prefix, slot])
+			chip.pressed.connect(_on_choice_chip_pressed.bind(group, code))
+			chip.focus_entered.connect(_on_choice_chip_focus_entered.bind(group, code))
+			row.add_child(chip)
+			if group == "district":
+				_district_chip_buttons[code] = chip
+			else:
+				_settlement_chip_buttons[code] = chip
+			slot += 1
+		if has_items and choices.size() > MAX_FILTER_CHOICES:
+			var overflow := _build_filter_chip("%sOverflow" % prefix)
+			overflow.toggle_mode = false
+			overflow.pressed.connect(_on_choice_overflow_pressed.bind(group))
+			overflow.focus_entered.connect(_on_choice_overflow_focus_entered.bind(group))
+			row.add_child(overflow)
+			if group == "district":
+				_district_overflow_button = overflow
+			else:
+				_settlement_overflow_button = overflow
+		if group == "district":
+			_district_choice_sig = signature
+		else:
+			_settlement_choice_sig = signature
+	var choices_now := _choices_for(group) if has_items else []
+	var visible_now: Array = _visible_choice_codes_for(choices_now, _choice_window(group))
+	var active := _district_filter if group == "district" else _settlement_filter
+	var facet_total := _district_facet_total if group == "district" else _settlement_facet_total
+	var counts: Dictionary = _district_counts if group == "district" else _settlement_counts
+	for raw_code in visible_now:
+		var code := str(raw_code)
+		var chip := _choice_chip_node(group, code)
+		if chip == null:
+			continue
+		var count := facet_total if code == FILTER_ALL \
+			else int(counts.get(code, 0))
+		var text := ""
+		var a11y_text := ""
+		if code == FILTER_ALL:
+			text = _t(
+				"base.ui.locate.filter.all_count",
+				"All ({count})",
+				{"count": _fmt_int(count)}
+			)
+			a11y_text = _t(
+				"base.ui.locate.filter.all_districts" if group == "district" \
+					else "base.ui.locate.filter.all_settlements",
+				"All districts ({count})" if group == "district" \
+					else "All settlements ({count})",
+				{"count": _fmt_int(count)}
+			)
+		else:
+			var label := _choice_display_label(group, _choice_entry(group, code))
+			text = _t(
+				"base.ui.locate.filter.choice_count",
+				"{label} ({count})",
+				{"label": label, "count": _fmt_int(count)}
+			)
+			a11y_text = _t(
+				"base.ui.locate.filter.district_chip" if group == "district" \
+					else "base.ui.locate.filter.settlement_chip",
+				"District: {district} ({count})" if group == "district" \
+					else "Settlement: {settlement} ({count})",
+				{
+					"district": label if group == "district" else "",
+					"settlement": label if group == "settlement" else "",
+					"count": _fmt_int(count),
+				}
+			)
+		chip.text = text
+		chip.tooltip_text = text
+		chip.clip_text = true
+		chip.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		chip.set_pressed_no_signal(code == active)
+		chip.disabled = not has_items
+		chip.accessibility_name = _bounded(a11y_text)
+		chip.accessibility_description = _bounded(chip_desc)
+		_style_filter_chip(chip, code == active)
+	var overflow_button := _choice_overflow_node(group)
+	if overflow_button != null:
+		var total_choices := choices_now.size()
+		var window := _choice_window(group)
+		var shown := maxi(0, mini(MAX_FILTER_CHOICES, total_choices - window))
+		var hidden := maxi(0, total_choices - shown)
+		overflow_button.text = _t(
+			"base.ui.locate.filter.more_choices",
+			"+{count} more",
+			{"count": _fmt_int(hidden)}
+		)
+		overflow_button.tooltip_text = overflow_button.text
+		overflow_button.clip_text = true
+		overflow_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		overflow_button.disabled = not has_items
+		overflow_button.accessibility_name = _bounded(_t(
+			"base.ui.locate.filter.more_districts" if group == "district" \
+				else "base.ui.locate.filter.more_settlements",
+			"More districts: {count} not shown. Press Enter or A to cycle." if group == "district" \
+				else "More settlements: {count} not shown. Press Enter or A to cycle.",
+			{"count": _fmt_int(hidden)}
+		))
+		overflow_button.accessibility_description = _bounded(chip_desc)
+		_style_filter_chip(overflow_button, false)
 
 
 func _search_fields(info: Dictionary) -> Array:
@@ -2053,6 +2861,27 @@ func _apply_labels() -> void:
 		_age_label.text = age_label_text
 		_age_label.accessibility_name = _bounded(age_label_text)
 		_age_label.accessibility_description = _bounded(age_group_desc)
+	if _district_label != null:
+		var district_label_text := _t("base.ui.locate.filter.district_label", "District")
+		var district_group_desc := _t(
+			"base.ui.locate.filter.district_a11y_group",
+			"Filter buildings by district"
+		)
+		_district_label.text = district_label_text
+		_district_label.accessibility_name = _bounded(district_label_text)
+		_district_label.accessibility_description = _bounded(district_group_desc)
+	if _settlement_label != null:
+		var settlement_label_text := _t(
+			"base.ui.locate.filter.settlement_label",
+			"Settlement"
+		)
+		var settlement_group_desc := _t(
+			"base.ui.locate.filter.settlement_a11y_group",
+			"Filter buildings by settlement"
+		)
+		_settlement_label.text = settlement_label_text
+		_settlement_label.accessibility_name = _bounded(settlement_label_text)
+		_settlement_label.accessibility_description = _bounded(settlement_group_desc)
 	if _sort_label != null:
 		var sort_label_text := _t("base.ui.locate.sort.label", "Sort")
 		var sort_group_desc := _t(
@@ -2106,6 +2935,7 @@ func _apply_labels() -> void:
 		chip.accessibility_name = _bounded(a11y_text)
 		chip.accessibility_description = _bounded(chip_desc)
 		_style_filter_chip(chip, code == _age_filter)
+	_sync_choice_chips(has_items, chip_desc)
 	var sort_chip_desc := _t(
 		"base.ui.locate.sort.chip_desc",
 		"Press Enter, Space, or A to sort by this option."

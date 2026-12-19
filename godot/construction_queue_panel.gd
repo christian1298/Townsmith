@@ -4,17 +4,25 @@ extends VBoxContainer
 ## (docs/57 §5.14, docs/100 B-136, docs/101).
 ##
 ## Consumes the existing bridge `construction_sites()` and `world_placements()`
-## payloads. It excludes completed sites, sorts currently stalled sites first
-## (stall reason from site state) and then in-progress sites by placement id
-## ascending, renders at most MAX_ROWS focusable rows with an aggregated
-## overflow label and phase counts, and never writes a store, save, or
-## checksum. A focusable status filter cycles All -> Active -> Stalled
-## (session-only, All default) before the 32-row cap while preserving the
-## stalled-first / id-ascending order within each mode, filtered counts,
-## filtered phase counts/overflow, and a localized no-match state. Names use
-## the localized starter display table; missing fields render `—` with a
-## localized reason on the screen-reader description. Progress carries a
-## compact localized ETA when the bridge `eta_s` is present and the site is
+## payloads. It excludes completed sites, renders at most MAX_ROWS focusable
+## rows with an aggregated overflow label and phase counts, and never writes a
+## store, save, or checksum. A focusable status filter cycles All -> Active ->
+## Stalled (session-only, All default) before the row cap while preserving
+## filtered counts, filtered phase counts/overflow, and a localized no-match
+## state. A focusable sort selector cycles Default -> ID -> ETA -> Phase
+## (session-only, Default default, resets on reveal/open, preserved through
+## refresh/configure) AFTER the status filter and BEFORE the 32-row cap:
+##   - Default: exact original order, stalled sites first then placement id
+##     ascending (input order tie).
+##   - ID: placement id ascending (input order tie).
+##   - ETA: valid staffed/unstalled finite eta_s ascending, then missing/
+##     stalled/invalid ETA last by placement id ascending (the same eligibility
+##     as the displayed ETA cell); placement id and input order tie.
+##   - Phase: panel PHASE_ORDER survey..inspection ascending, unknown/empty
+##     phase last, then placement id ascending within a phase (input order tie).
+## Names use the localized starter display table; missing fields render `—`
+## with a localized reason on the screen-reader description. Progress carries
+## a compact localized ETA when the bridge `eta_s` is present and the site is
 ## staffed and unstalled; otherwise the ETA cell reads `—` with its reason
 ## (stalled sites never advertise an active ETA).
 ##
@@ -22,9 +30,10 @@ extends VBoxContainer
 ## visibility, and accessibility properties, so the dashboard's 0.5 s cadence
 ## allocates no nodes. Activating a row emits `jump_requested(placement_id)`
 ## once; the world validates the placement and moves the camera through the
-## shared fly-to path without changing selection or pause state. The filter
-## sits after the rows in the section's focus ring and cycles on
-## Enter/Space/A, Left/Right, or click while focused, announcing politely.
+## shared fly-to path without changing selection or pause state. The status
+## filter and sort selector sit in the section's focus ring (filter -> sort ->
+## rows) and cycle on Enter/Space/A, Left/Right, or click while focused,
+## announcing politely.
 
 signal jump_requested(placement_id: int)
 
@@ -36,6 +45,11 @@ const FILTER_ALL := "all"
 const FILTER_ACTIVE := "active"
 const FILTER_STALLED := "stalled"
 const FILTER_ORDER := [FILTER_ALL, FILTER_ACTIVE, FILTER_STALLED]
+const SORT_DEFAULT := "default"
+const SORT_ID := "id"
+const SORT_ETA := "eta"
+const SORT_PHASE := "phase"
+const SORT_ORDER := [SORT_DEFAULT, SORT_ID, SORT_ETA, SORT_PHASE]
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_POLITE := 1
@@ -74,6 +88,8 @@ var _title: Label
 var _summary: Label
 var _filter_button: Button
 var _filter_mode := FILTER_ALL
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _phases: Label
 var _reason: Label
 var _overflow: Label
@@ -131,6 +147,25 @@ func _init() -> void:
 	_filter_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
 	_filter_button.pressed.connect(_on_filter_pressed)
 	add_child(_filter_button)
+
+	_sort_button = Button.new()
+	_sort_button.name = "ConstructionQueueSort"
+	_sort_button.focus_mode = Control.FOCUS_ALL
+	_sort_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_sort_button.clip_text = true
+	_sort_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sort_button.custom_minimum_size = Vector2(0.0, 24.0)
+	_sort_button.add_theme_font_size_override("font_size", 12)
+	_sort_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_sort_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
+	_sort_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+	_sort_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+	_sort_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
 
 	_phases = Label.new()
 	_phases.name = "ConstructionQueuePhases"
@@ -218,6 +253,10 @@ func configure(p_i18n) -> void:
 func reveal() -> void:
 	modulate.a = 1.0
 	_last_reveal_instant = true
+	if _sort_mode != SORT_DEFAULT:
+		_sort_mode = SORT_DEFAULT
+		if _has_data:
+			refresh(_last_construction, _last_placements)
 	_announce_reveal()
 	_wire_focus_ring()
 
@@ -264,16 +303,19 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 						raw_reason = "payment"
 					var stalled := not raw_reason.is_empty()
 					var phase_code := str(site.get("phase", "")).strip_edges()
-					all_entries.append({
+					var entry := {
 						"site": site,
 						"id": id,
 						"stalled": stalled,
 						"raw_reason": raw_reason,
 						"phase": phase_code,
 						"order": order_index,
-					})
+					}
+					entry["eta_valid"] = _valid_eta_seconds(entry, site)
+					var phase_rank := PHASE_ORDER.find(phase_code)
+					entry["phase_rank"] = phase_rank if phase_rank >= 0 else PHASE_ORDER.size()
+					all_entries.append(entry)
 			order_index += 1
-		all_entries.sort_custom(_site_entry_less)
 
 	var active_count := all_entries.size()
 	var stalled_count := 0
@@ -281,8 +323,9 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 		if bool(entry.get("stalled", false)):
 			stalled_count += 1
 
-	# Filter before the cap while preserving the already-sorted deterministic
-	# order inside each status mode.
+	# Filter before the cap, then apply the selected deterministic sort AFTER
+	# the status filter and BEFORE the 32-row cap so counts, phase counts,
+	# overflow, and empty/no-match copy stay honest.
 	var entries: Array[Dictionary] = []
 	var phase_counts: Dictionary = {}
 	var matched_active := 0
@@ -297,6 +340,7 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 			matched_stalled += 1
 		else:
 			matched_active += 1
+	entries.sort_custom(_entry_sort_less)
 
 	var matched_count := entries.size()
 	var overflow := maxi(0, matched_count - MAX_ROWS)
@@ -315,6 +359,7 @@ func refresh(construction_data, placements_data = {}) -> Dictionary:
 		"no_match": no_match,
 		"error_code": error_code,
 		"filter": _filter_mode,
+		"sort": _sort_mode,
 		"active": active_count,
 		"stalled": stalled_count,
 		"total": active_count,
@@ -378,6 +423,28 @@ func filter_a11y_description() -> String:
 	if _filter_button == null:
 		return ""
 	return str(_filter_button.accessibility_description)
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_text() -> String:
+	if _sort_button == null or not _sort_button.visible:
+		return ""
+	return _sort_button.text
+
+
+func sort_a11y_name() -> String:
+	if _sort_button == null:
+		return ""
+	return str(_sort_button.accessibility_name)
+
+
+func sort_a11y_description() -> String:
+	if _sort_button == null:
+		return ""
+	return str(_sort_button.accessibility_description)
 
 
 func empty_visible() -> bool:
@@ -456,6 +523,14 @@ func focus_filter() -> bool:
 	return _filter_button.has_focus()
 
 
+func focus_sort() -> bool:
+	if _sort_button == null or not _sort_button.visible \
+			or _sort_button.disabled or not is_visible_in_tree():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
 func has_row_focus() -> bool:
 	for index in _visible_count:
 		if is_instance_valid(_rows[index]) and _rows[index].has_focus():
@@ -468,17 +543,28 @@ func has_filter_focus() -> bool:
 		and _filter_button.has_focus()
 
 
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and _sort_button.has_focus()
+
+
 func has_control_focus() -> bool:
-	return has_row_focus() or has_filter_focus()
+	return has_row_focus() or has_filter_focus() or has_sort_focus()
 
 
 func can_focus_section() -> bool:
-	return _visible_count > 0 or (bool(_state.get("no_match", false)) and focus_filter_available())
+	return _visible_count > 0 or (bool(_state.get("no_match", false)) \
+		and (focus_filter_available() or focus_sort_available()))
 
 
 func focus_filter_available() -> bool:
 	return _filter_button != null and _filter_button.visible \
 		and not _filter_button.disabled
+
+
+func focus_sort_available() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and not _sort_button.disabled
 
 
 func focused_index() -> int:
@@ -488,26 +574,36 @@ func focused_index() -> int:
 	return -1
 
 
+func _focus_ring() -> Array[Control]:
+	var ring: Array[Control] = []
+	if focus_filter_available():
+		ring.append(_filter_button)
+	if focus_sort_available():
+		ring.append(_sort_button)
+	for index in _visible_count:
+		if is_instance_valid(_rows[index]):
+			ring.append(_rows[index])
+	return ring
+
+
 func move_focus(step: int) -> int:
-	if _visible_count <= 0:
+	var ring := _focus_ring()
+	if ring.is_empty():
 		return -1
-	if has_filter_focus():
-		var wrap_index := 0 if step >= 0 else _visible_count - 1
-		_rows[wrap_index].grab_focus()
-		return wrap_index
-	var index := focused_index()
-	if index < 0:
-		index = 0 if step >= 0 else _visible_count - 1
-		_rows[index].grab_focus()
-		return index
-	var next := index + step
-	if next < 0 or next >= _visible_count:
-		if _filter_button != null and _filter_button.visible:
-			_filter_button.grab_focus()
-			return -1
-		next = posmod(next, _visible_count)
-	_rows[next].grab_focus()
-	return next
+	var current := -1
+	for index in ring.size():
+		if ring[index].has_focus():
+			current = index
+			break
+	var next_index := 0 if step >= 0 else ring.size() - 1
+	if current >= 0:
+		next_index = posmod(current + step, ring.size())
+	var target := ring[next_index]
+	target.grab_focus()
+	var target_button := target as Button
+	if target_button == null:
+		return -1
+	return _rows.find(target_button)
 
 
 func handle_pad(action: String) -> bool:
@@ -518,12 +614,23 @@ func handle_pad(action: String) -> bool:
 			"ui_right", "ui_accept":
 				return cycle_filter(1)
 			"ui_up":
-				if _visible_count > 0:
-					_rows[_visible_count - 1].grab_focus()
+				move_focus(-1)
 				return true
 			"ui_down":
-				if _visible_count > 0:
-					_rows[0].grab_focus()
+				move_focus(1)
+				return true
+		return false
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right", "ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				move_focus(-1)
+				return true
+			"ui_down":
+				move_focus(1)
 				return true
 		return false
 	match action:
@@ -541,6 +648,8 @@ func handle_pad(action: String) -> bool:
 func handle_accept() -> bool:
 	if has_filter_focus():
 		return cycle_filter(1)
+	if has_sort_focus():
+		return cycle_sort(1)
 	if not has_row_focus():
 		return false
 	return _activate_row(focused_index())
@@ -584,6 +693,47 @@ func _on_filter_pressed() -> void:
 	if not _filter_button.has_focus():
 		_filter_button.grab_focus()
 	cycle_filter(1)
+
+
+## Cycle the deterministic sort mode (Default -> ID -> ETA -> Phase). The
+## selected mode is session-only, resets to Default on reveal/open, is
+## preserved through refresh/configure, applies after the status filter and
+## before the row cap, keeps focus on the sort control, and announces politely.
+## Hidden/photo/unavailable states refuse without changing the mode.
+func cycle_sort(step: int = 1) -> bool:
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)):
+		return false
+	if not focus_sort_available():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := posmod(current + step, SORT_ORDER.size())
+	_sort_mode = str(SORT_ORDER[next])
+	refresh(_last_construction, _last_placements)
+	_announce_sort_result()
+	return true
+
+
+## Select a known sort mode directly (used by tests and callers that already
+## know the deterministic choice). Visibility rules match cycling.
+func select_sort(mode: String) -> bool:
+	if not SORT_ORDER.has(mode):
+		return false
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)):
+		return false
+	if not focus_sort_available() or mode == _sort_mode:
+		return false
+	_sort_mode = mode
+	refresh(_last_construction, _last_placements)
+	_announce_sort_result()
+	return true
+
+
+func _on_sort_pressed() -> void:
+	if not is_visible_in_tree() or not focus_sort_available():
+		return
+	if not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
 
 
 func activate_focused() -> bool:
@@ -671,6 +821,27 @@ func _announce_filter_result() -> void:
 	))
 
 
+func _announce_sort_result() -> void:
+	if not bool(_state.get("ok", false)):
+		return
+	var value := _sort_value_text(_sort_mode)
+	if bool(_state.get("no_match", false)):
+		_announce(_t(
+			"base.ui.construction_queue.live.sort_no_match",
+			"Sort {value}: no matching construction sites",
+			{"value": value}
+		))
+		return
+	_announce(_t(
+		"base.ui.construction_queue.live.sort",
+		"Sort {value}: {count} construction sites",
+		{
+			"value": value,
+			"count": _fmt_int(int(_state.get("matched", 0))),
+		}
+	))
+
+
 func _announce(text: String) -> void:
 	var clipped := _clip(text, A11Y_NAME_LIMIT)
 	_last_announcement = clipped
@@ -734,6 +905,10 @@ func a11y_snapshot() -> Dictionary:
 			"name": str(_filter_button.accessibility_name),
 			"description": str(_filter_button.accessibility_description),
 		},
+		"sort": {
+			"name": str(_sort_button.accessibility_name),
+			"description": str(_sort_button.accessibility_description),
+		},
 		"rows": row_entries,
 		"live": {
 			"name": str(_live.accessibility_name),
@@ -748,6 +923,8 @@ func _render_state() -> void:
 	var ok := bool(_state.get("ok", false))
 	if _filter_button != null:
 		_filter_button.visible = ok
+	if _sort_button != null:
+		_sort_button.visible = ok
 	if not ok:
 		_apply_unavailable(str(_state.get("error_code", "")))
 	elif bool(_state.get("empty", false)):
@@ -769,13 +946,13 @@ func _refresh_titles() -> void:
 	_title.accessibility_description = _clip(
 		_t(
 			"base.ui.construction_queue.a11y.desc",
-			"Read-only active construction sites. Up/down moves, Left/Right cycles the status filter, Enter or A activates, Esc or B closes."
+			"Read-only construction sites. Up/down, Left/Right filter/sort, Enter/A jumps, Esc/B closes."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	_hint.text = _t(
 		"base.ui.construction_queue.hint",
-		"Up/Down move · Left/Right filter · Enter/A activates · Esc/B closes"
+		"Up/Down move · Left/Right filter or sort · Enter/A activates · Esc/B closes"
 	)
 	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
 	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
@@ -785,6 +962,7 @@ func _refresh_titles() -> void:
 	)
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	_refresh_filter_label()
+	_refresh_sort_label()
 
 
 func _apply_empty() -> void:
@@ -804,6 +982,8 @@ func _apply_empty() -> void:
 func _apply_unavailable(error_code: String) -> void:
 	if _filter_button != null and _filter_button.has_focus():
 		_filter_button.release_focus()
+	if _sort_button != null and _sort_button.has_focus():
+		_sort_button.release_focus()
 	_summary.text = DASH
 	var reason: String = _t("base.ui.construction_queue.unavailable", "Construction queue unavailable.")
 	if not error_code.is_empty():
@@ -857,6 +1037,28 @@ func _refresh_filter_label() -> void:
 	)
 
 
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var value := _sort_value_text(_sort_mode)
+	var count := _fmt_int(int(_state.get("matched", 0)))
+	var text := _t(
+		"base.ui.construction_queue.sort.label",
+		"Sort: {value} ({count})",
+		{"value": value, "count": count}
+	)
+	_sort_button.text = text
+	_sort_button.accessibility_name = _clip(text, A11Y_NAME_LIMIT)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.construction_queue.sort.a11y",
+			"Sort order: {value}, {count} matching construction sites. Activate or Left/Right to cycle.",
+			{"value": value, "count": count}
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
 func _filter_value_text(mode: String) -> String:
 	match mode:
 		FILTER_ACTIVE:
@@ -864,6 +1066,17 @@ func _filter_value_text(mode: String) -> String:
 		FILTER_STALLED:
 			return _t("base.ui.construction_queue.filter.stalled", "Stalled")
 	return _t("base.ui.construction_queue.filter.all", "All")
+
+
+func _sort_value_text(mode: String) -> String:
+	match mode:
+		SORT_ID:
+			return _t("base.ui.construction_queue.sort.id", "ID")
+		SORT_ETA:
+			return _t("base.ui.construction_queue.sort.eta", "ETA")
+		SORT_PHASE:
+			return _t("base.ui.construction_queue.sort.phase", "Phase")
+	return _t("base.ui.construction_queue.sort.default", "Default")
 
 
 func _entry_matches_filter(entry: Dictionary, mode: String) -> bool:
@@ -938,57 +1151,101 @@ func _render_rows() -> void:
 
 
 func _wire_focus_ring() -> void:
-	var filter_available := _filter_button != null and _filter_button.visible
-	if _visible_count <= 0:
-		for row in _rows:
-			row.focus_neighbor_top = NodePath()
-			row.focus_neighbor_bottom = NodePath()
-		if filter_available:
-			var self_path := _filter_button.get_path()
-			_filter_button.focus_neighbor_top = self_path
-			_filter_button.focus_neighbor_bottom = self_path
-			_filter_button.focus_neighbor_left = self_path
-			_filter_button.focus_neighbor_right = self_path
-		else:
-			_filter_button.focus_neighbor_top = NodePath()
-			_filter_button.focus_neighbor_bottom = NodePath()
-			_filter_button.focus_neighbor_left = NodePath()
-			_filter_button.focus_neighbor_right = NodePath()
-		return
-	var filter_path := _filter_button.get_path() if filter_available else NodePath()
+	var ring: Array[Control] = []
+	if _filter_button != null and _filter_button.visible:
+		ring.append(_filter_button)
+	if _sort_button != null and _sort_button.visible:
+		ring.append(_sort_button)
+	for index in _visible_count:
+		if is_instance_valid(_rows[index]):
+			ring.append(_rows[index])
 	for index in _rows.size():
 		if index >= _visible_count:
 			_rows[index].focus_neighbor_top = NodePath()
 			_rows[index].focus_neighbor_bottom = NodePath()
-			continue
-		var previous_path := filter_path
-		if index > 0 or not filter_available:
-			previous_path = _rows[(index - 1 + _visible_count) % _visible_count].get_path()
-		var next_path := filter_path
-		if index < _visible_count - 1 or not filter_available:
-			next_path = _rows[(index + 1) % _visible_count].get_path()
-		_rows[index].focus_neighbor_top = previous_path
-		_rows[index].focus_neighbor_bottom = next_path
-	if filter_available:
-		_filter_button.focus_neighbor_top = _rows[_visible_count - 1].get_path()
-		_filter_button.focus_neighbor_bottom = _rows[0].get_path()
-		_filter_button.focus_neighbor_left = filter_path
-		_filter_button.focus_neighbor_right = filter_path
-	else:
+	if _filter_button != null and not ring.has(_filter_button):
 		_filter_button.focus_neighbor_top = NodePath()
 		_filter_button.focus_neighbor_bottom = NodePath()
 		_filter_button.focus_neighbor_left = NodePath()
 		_filter_button.focus_neighbor_right = NodePath()
+	if _sort_button != null and not ring.has(_sort_button):
+		_sort_button.focus_neighbor_top = NodePath()
+		_sort_button.focus_neighbor_bottom = NodePath()
+		_sort_button.focus_neighbor_left = NodePath()
+		_sort_button.focus_neighbor_right = NodePath()
+	if ring.is_empty():
+		return
+	for index in ring.size():
+		var control: Control = ring[index]
+		var previous: Control = ring[posmod(index - 1, ring.size())]
+		var next: Control = ring[(index + 1) % ring.size()]
+		control.focus_neighbor_top = previous.get_path()
+		control.focus_neighbor_bottom = next.get_path()
+		if control == _filter_button or control == _sort_button:
+			control.focus_neighbor_left = control.get_path()
+			control.focus_neighbor_right = control.get_path()
+
+func _entry_sort_less(a: Dictionary, b: Dictionary) -> bool:
+	var result := 0
+	match _sort_mode:
+		SORT_ID:
+			result = _compare_entry_ids(a, b)
+		SORT_ETA:
+			result = _compare_entry_eta(a, b)
+		SORT_PHASE:
+			result = _compare_entry_phase(a, b)
+		_:
+			result = _compare_entry_default(a, b)
+	if result != 0:
+		return result < 0
+	var a_order := int(a.get("order", 0))
+	var b_order := int(b.get("order", 0))
+	if a_order != b_order:
+		return a_order < b_order
+	return false
 
 
-func _site_entry_less(a: Dictionary, b: Dictionary) -> bool:
-	if bool(a.get("stalled", false)) != bool(b.get("stalled", false)):
-		return bool(a.get("stalled", false))
+func _compare_entry_ids(a: Dictionary, b: Dictionary) -> int:
 	var a_id := int(a.get("id", -1))
 	var b_id := int(b.get("id", -1))
-	if a_id != b_id:
-		return a_id < b_id
-	return int(a.get("order", 0)) < int(b.get("order", 0))
+	if a_id < b_id:
+		return -1
+	if a_id > b_id:
+		return 1
+	return 0
+
+
+func _compare_entry_default(a: Dictionary, b: Dictionary) -> int:
+	var a_stalled := bool(a.get("stalled", false))
+	var b_stalled := bool(b.get("stalled", false))
+	if a_stalled != b_stalled:
+		return -1 if a_stalled else 1
+	return _compare_entry_ids(a, b)
+
+
+func _compare_entry_eta(a: Dictionary, b: Dictionary) -> int:
+	var a_eta = a.get("eta_valid", null)
+	var b_eta = b.get("eta_valid", null)
+	if (a_eta != null) != (b_eta != null):
+		return -1 if a_eta != null else 1
+	if a_eta != null:
+		var a_value := float(a_eta)
+		var b_value := float(b_eta)
+		if a_value < b_value:
+			return -1
+		if a_value > b_value:
+			return 1
+	return _compare_entry_ids(a, b)
+
+
+func _compare_entry_phase(a: Dictionary, b: Dictionary) -> int:
+	var a_rank := int(a.get("phase_rank", PHASE_ORDER.size()))
+	var b_rank := int(b.get("phase_rank", PHASE_ORDER.size()))
+	if a_rank < b_rank:
+		return -1
+	if a_rank > b_rank:
+		return 1
+	return _compare_entry_ids(a, b)
 
 
 func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
@@ -1115,24 +1372,32 @@ func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
 	}
 
 
-func _eta_text(entry: Dictionary, site: Dictionary) -> String:
+func _valid_eta_seconds(entry: Dictionary, site: Dictionary):
 	# Stalled sites (or a payload that still carries an eta_s beside a stall)
 	# never advertise an active ETA, and neither does a site without its full
-	# crew assigned or without a finite non-negative bridge estimate.
+	# crew assigned or without a finite non-negative bridge estimate. The ETA
+	# sort mode uses this exact eligibility so displayed and sorted ETA agree.
 	if bool(entry.get("stalled", false)) \
 			or not str(entry.get("raw_reason", "")).strip_edges().is_empty():
-		return DASH
+		return null
 	if bool(site.get("payment_stalled", false)) \
 			or not str(site.get("stall_reason", "")).strip_edges().is_empty():
-		return DASH
+		return null
 	var assigned = _number_or_null(site.get("crew_assigned", null))
 	var required = _number_or_null(site.get("crew_required", null))
 	if assigned == null or required == null:
-		return DASH
+		return null
 	if float(required) <= 0.0 or float(assigned) < float(required):
-		return DASH
+		return null
 	var eta = _number_or_null(site.get("eta_s", null))
 	if eta == null or float(eta) < 0.0:
+		return null
+	return float(eta)
+
+
+func _eta_text(entry: Dictionary, site: Dictionary) -> String:
+	var eta = _valid_eta_seconds(entry, site)
+	if eta == null:
 		return DASH
 	return format_eta_duration(float(eta))
 

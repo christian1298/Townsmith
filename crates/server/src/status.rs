@@ -655,6 +655,31 @@ pub fn scan_save_footprint(save_path: Option<&str>) -> SaveFootprint {
     }
 }
 
+/// Read-only content identity reported by a listener heartbeat.
+///
+/// `kind` is `"base"` when the served world has no live content pack and
+/// `"live"` when one is recorded. For `"base"`, `pack`, `version`, and
+/// `checksum` stay `None`/`null` rather than being fabricated. A `"live"`
+/// world reports the exact pack id, version, and `blake3:<hex>` documents
+/// checksum matching the `SERVER_CONTENT_LIVE` startup marker. Fields use
+/// serde defaults so an older heartbeat without the object stays readable as
+/// unknown (`None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentStatus {
+    /// `"base"` or `"live"`; `None` when a partial object omits it.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Live pack id, e.g. `copper:age`.
+    #[serde(default)]
+    pub pack: Option<String>,
+    /// Live pack version recorded in the content identity.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// `blake3:<64 hex>` documents checksum for the live pack.
+    #[serde(default)]
+    pub checksum: Option<String>,
+}
+
 /// One listener heartbeat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Heartbeat {
@@ -695,6 +720,18 @@ pub struct Heartbeat {
     pub save_path: Option<String>,
     pub save_bytes: Option<u64>,
     pub last_save_unix: Option<u64>,
+    /// Recommended content identity (`base` vs `live`) of the served world.
+    #[serde(default)]
+    pub content: Option<ContentStatus>,
+    /// Whether operator account authentication (`--accounts`) is enabled.
+    #[serde(default)]
+    pub auth: Option<bool>,
+    /// Whether a persistent ban list (`--bans`) is configured.
+    #[serde(default)]
+    pub bans_configured: Option<bool>,
+    /// Whether the listener serves TLS (`--tls-cert`/`--tls-key`).
+    #[serde(default)]
+    pub tls_enabled: Option<bool>,
 }
 
 impl Heartbeat {
@@ -839,6 +876,16 @@ pub struct Snapshot {
     pub heartbeat_path: PathBuf,
     pub heartbeat_error: Option<String>,
     pub save_footprint: SaveFootprint,
+    /// Content identity reported by the heartbeat; `None` for a missing,
+    /// corrupt, or legacy heartbeat that does not carry the field.
+    pub content: Option<ContentStatus>,
+    /// Whether account authentication was enabled when the heartbeat was
+    /// written; `None` when unknown.
+    pub auth: Option<bool>,
+    /// Whether a ban list was configured when the heartbeat was written.
+    pub bans_configured: Option<bool>,
+    /// Whether TLS was configured when the heartbeat was written.
+    pub tls_enabled: Option<bool>,
 }
 
 impl Snapshot {
@@ -875,6 +922,10 @@ impl Snapshot {
                 None,
                 None,
             ),
+            content: None,
+            auth: None,
+            bans_configured: None,
+            tls_enabled: None,
         }
     }
 
@@ -919,6 +970,10 @@ impl Snapshot {
         self.pid = Some(heartbeat.pid);
         self.pid_alive = pid_alive(heartbeat.pid);
         self.save_footprint = scan_save_footprint(heartbeat.save_path.as_deref());
+        self.content = heartbeat.content.clone();
+        self.auth = heartbeat.auth;
+        self.bans_configured = heartbeat.bans_configured;
+        self.tls_enabled = heartbeat.tls_enabled;
     }
 
     /// The exact one-line text marker.
@@ -941,8 +996,33 @@ impl Snapshot {
             Some(false) => "false",
             None => "-",
         };
+        let boolean = |value: Option<bool>| match value {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "-",
+        };
+        let content_kind = self
+            .content
+            .as_ref()
+            .and_then(|content| content.kind.as_deref())
+            .unwrap_or("-");
+        let content_pack = self
+            .content
+            .as_ref()
+            .and_then(|content| content.pack.as_deref())
+            .unwrap_or("-");
+        let content_version = self
+            .content
+            .as_ref()
+            .and_then(|content| content.version.as_deref())
+            .unwrap_or("-");
+        let content_checksum = self
+            .content
+            .as_ref()
+            .and_then(|content| content.checksum.as_deref())
+            .unwrap_or("-");
         format!(
-            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={} pid={} pid_alive={} tps_window_size={} tps_samples={} tps_avg={} tps_min={} tps_max={} save_footprint={} save_primary_bytes={} save_backup_count={} save_backup_bytes={} save_total_bytes={} save_footprint_reason={} save_footprint_files={}",
+            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={} pid={} pid_alive={} tps_window_size={} tps_samples={} tps_avg={} tps_min={} tps_max={} save_footprint={} save_primary_bytes={} save_backup_count={} save_backup_bytes={} save_total_bytes={} save_footprint_reason={} save_footprint_files={} content={} content_pack={} content_version={} content_checksum={} auth={} bans_configured={} tls_enabled={}",
             self.status.as_str(),
             self.version,
             self.commit,
@@ -967,7 +1047,14 @@ impl Snapshot {
             number(self.save_footprint.backup_bytes),
             number(self.save_footprint.total_bytes),
             self.save_footprint.reason.as_deref().unwrap_or("-"),
-            self.save_footprint.files.len()
+            self.save_footprint.files.len(),
+            content_kind,
+            content_pack,
+            content_version,
+            content_checksum,
+            boolean(self.auth),
+            boolean(self.bans_configured),
+            boolean(self.tls_enabled)
         )
     }
 
@@ -1002,6 +1089,10 @@ impl Snapshot {
             "heartbeat": self.heartbeat_path.to_string_lossy(),
             "heartbeat_error": self.heartbeat_error,
             "save_footprint": serde_json::to_value(&self.save_footprint).unwrap_or(Value::Null),
+            "content": self.content,
+            "auth": self.auth,
+            "bans_configured": self.bans_configured,
+            "tls_enabled": self.tls_enabled,
         })
     }
 }
@@ -1099,6 +1190,15 @@ mod tests {
             save_path: Some("/srv/townsmith/world.json".to_string()),
             save_bytes: Some(576),
             last_save_unix: Some(1_796_000_040),
+            content: Some(ContentStatus {
+                kind: Some("base".to_string()),
+                pack: None,
+                version: None,
+                checksum: None,
+            }),
+            auth: Some(false),
+            bans_configured: Some(false),
+            tls_enabled: Some(false),
         }
     }
 
@@ -1176,8 +1276,11 @@ mod tests {
         assert_eq!(json["status"], "partial");
         assert!(snapshot.marker().contains(" tick=- day=- clients=- "));
         assert!(snapshot.marker().ends_with(
-            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0"
+            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0 content=- content_pack=- content_version=- content_checksum=- auth=- bans_configured=- tls_enabled=-"
         ));
+        for key in ["content", "auth", "bans_configured", "tls_enabled"] {
+            assert!(json[key].is_null(), "{key} must be null when unknown");
+        }
         let footprint = &json["save_footprint"];
         assert_eq!(footprint["status"], "unavailable");
         assert_eq!(footprint["reason"], "heartbeat_unavailable");
@@ -1275,7 +1378,7 @@ mod tests {
         assert_eq!(
             snapshot.marker(),
             format!(
-                "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json pid={} pid_alive={} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=0 save_backup_bytes=0 save_total_bytes=576 save_footprint_reason=- save_footprint_files=1",
+                "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json pid={} pid_alive={} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=0 save_backup_bytes=0 save_total_bytes=576 save_footprint_reason=- save_footprint_files=1 content=base content_pack=- content_version=- content_checksum=- auth=false bans_configured=false tls_enabled=false",
                 std::process::id(),
                 alive
             )
@@ -1304,6 +1407,112 @@ mod tests {
         assert_eq!(parsed.tps_avg, None);
         assert_eq!(parsed.tps_min, None);
         assert_eq!(parsed.tps_max, None);
+        assert_eq!(parsed.content, None);
+        assert_eq!(parsed.auth, None);
+        assert_eq!(parsed.bans_configured, None);
+        assert_eq!(parsed.tls_enabled, None);
+        let snapshot = read_snapshot(&path, &identity(), 170);
+        let json = snapshot.json();
+        for key in ["content", "auth", "bans_configured", "tls_enabled"] {
+            assert!(json[key].is_null(), "legacy {key} must be null");
+        }
+        assert!(snapshot.marker().ends_with(
+            " content=- content_pack=- content_version=- content_checksum=- auth=- bans_configured=- tls_enabled=-"
+        ));
+    }
+
+    #[test]
+    fn live_and_base_content_identity_round_trip_with_auth_and_tls_flags() {
+        let dir = TempDir::new("identity");
+        let path = dir.file("world.status.json");
+        let mut hb = heartbeat();
+        hb.content = Some(ContentStatus {
+            kind: Some("live".to_string()),
+            pack: Some("copper:age".to_string()),
+            version: Some("0.1.0".to_string()),
+            checksum: Some(
+                "blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0"
+                    .to_string(),
+            ),
+        });
+        hb.auth = Some(true);
+        hb.bans_configured = Some(true);
+        hb.tls_enabled = Some(true);
+        hb.write_atomic(&path).expect("write heartbeat");
+        let snapshot = read_snapshot(&path, &identity(), 1_796_000_048);
+        let json = snapshot.json();
+        assert_eq!(snapshot.content, hb.content);
+        assert_eq!(snapshot.auth, Some(true));
+        assert_eq!(snapshot.bans_configured, Some(true));
+        assert_eq!(snapshot.tls_enabled, Some(true));
+        assert_eq!(json["content"]["kind"], "live");
+        assert_eq!(json["content"]["pack"], "copper:age");
+        assert_eq!(json["content"]["version"], "0.1.0");
+        assert_eq!(
+            json["content"]["checksum"],
+            "blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0"
+        );
+        assert_eq!(json["auth"], true);
+        assert_eq!(json["bans_configured"], true);
+        assert_eq!(json["tls_enabled"], true);
+        let marker = snapshot.marker();
+        assert!(
+            marker.ends_with(
+                " content=live content_pack=copper:age content_version=0.1.0 content_checksum=blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0 auth=true bans_configured=true tls_enabled=true"
+            ),
+            "{marker}"
+        );
+        assert_eq!(marker, snapshot.marker(), "marker is deterministic");
+        assert_eq!(json, snapshot.json(), "json is deterministic");
+
+        hb.content = Some(ContentStatus {
+            kind: Some("base".to_string()),
+            pack: None,
+            version: None,
+            checksum: None,
+        });
+        hb.auth = Some(false);
+        hb.bans_configured = Some(false);
+        hb.tls_enabled = Some(false);
+        hb.write_atomic(&path).expect("write base heartbeat");
+        let base = read_snapshot(&path, &identity(), 1_796_000_048);
+        let base_json = base.json();
+        assert_eq!(base_json["content"]["kind"], "base");
+        for key in ["pack", "version", "checksum"] {
+            assert!(
+                base_json["content"][key].is_null(),
+                "base content {key} must be null"
+            );
+        }
+        assert_eq!(base_json["auth"], false);
+        assert_eq!(base_json["bans_configured"], false);
+        assert_eq!(base_json["tls_enabled"], false);
+        assert!(base.marker().ends_with(
+            " content=base content_pack=- content_version=- content_checksum=- auth=false bans_configured=false tls_enabled=false"
+        ));
+    }
+
+    #[test]
+    fn reading_identity_fields_never_writes_files() {
+        let dir = TempDir::new("read-only-identity");
+        let path = dir.file("world.status.json");
+        let mut hb = heartbeat();
+        hb.content = Some(ContentStatus {
+            kind: Some("live".to_string()),
+            pack: Some("copper:age".to_string()),
+            version: Some("0.1.0".to_string()),
+            checksum: Some("blake3:abc".to_string()),
+        });
+        hb.write_atomic(&path).expect("write heartbeat");
+        let before = fs::read(&path).expect("read before");
+        let snapshot = read_snapshot(&path, &identity(), clock_secs());
+        let after = fs::read(&path).expect("read after");
+        assert_eq!(before, after, "status read must not rewrite heartbeat");
+        assert!(!dir.file("world.status.json.tmp").exists());
+        assert_eq!(
+            snapshot.content.and_then(|c| c.kind).as_deref(),
+            Some("live")
+        );
     }
 
     #[test]
@@ -1643,7 +1852,7 @@ mod tests {
         assert_eq!(snapshot.save_footprint.status, "ok");
         assert_eq!(snapshot.save_footprint.primary_bytes, Some(12));
         assert!(snapshot.marker().contains(
-            " save_footprint=ok save_primary_bytes=12 save_backup_count=0 save_backup_bytes=0 save_total_bytes=12 save_footprint_reason=- save_footprint_files=1"
+            " save_footprint=ok save_primary_bytes=12 save_backup_count=0 save_backup_bytes=0 save_total_bytes=12 save_footprint_reason=- save_footprint_files=1 content=base content_pack=- content_version=- content_checksum=- auth=false bans_configured=false tls_enabled=false"
         ));
     }
 

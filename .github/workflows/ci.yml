@@ -98,6 +98,23 @@ jobs:
           set -euo pipefail
           bash scripts/smoke_server_status.sh | tee "$RUNNER_TEMP/server-status.txt"
           grep -q '^SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1$' "$RUNNER_TEMP/server-status.txt"
+      - name: Server status identity smoke
+        run: |
+          set -euo pipefail
+          bash scripts/smoke_server_status_identity.sh | tee "$RUNNER_TEMP/server-status-identity.txt"
+          grep -q '^SERVER_STATUS_IDENTITY_SMOKE status=ok live=1 auth=1 bans=1 tls=0 legacy=1$' "$RUNNER_TEMP/server-status-identity.txt"
+      - name: Verify-all JSON smoke
+        run: |
+          set -euo pipefail
+          bash scripts/smoke_verify_all.sh | tee "$RUNNER_TEMP/verify-all.txt"
+          grep -q '^VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1$' "$RUNNER_TEMP/verify-all.txt"
+          bash scripts/smoke_verify_all_json.sh | tee "$RUNNER_TEMP/verify-all-json.txt"
+          grep -q '^VERIFY_ALL_JSON_SMOKE status=ok ok=1 degraded=1 failed=1 usage=1 deterministic=1 read_only=1$' "$RUNNER_TEMP/verify-all-json.txt"
+      - name: Journal summary smoke
+        run: |
+          set -euo pipefail
+          bash scripts/smoke_journal_summary.sh | tee "$RUNNER_TEMP/journal-summary.txt"
+          grep -q '^JOURNAL_SUMMARY_SMOKE status=ok header=1 entries=1 floor=1 missing=1 empty=1 malformed=1 corrupt=1 truncated=1 future=1 oversized=1 json=1 human=1 read_only=1 usage=1 journal_check=1$' "$RUNNER_TEMP/journal-summary.txt"
       - name: Server move smoke
         run: bash scripts/smoke_server_move.sh
       - name: Dev TLS certificates

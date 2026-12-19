@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-12-18
+updated: 2026-12-31
 tags:
   - townsmith
   - phase-3
@@ -137,6 +137,12 @@ The bridge adds `economy_repay_loan(seed, index, amount)` and returns the full `
 
 The F1 **Loans & debt** section reads that same payload, lists each active loan or the localized `No active loans.` / unavailable state, and opens a Cancel-default inline confirmation naming the exact charge and resulting treasury/remaining principal before calling `economy_repay_loan` once. The confirmation also exposes a focusable numeric amount field defaulting to the full remaining principal and localized minus/plus step buttons (`1,000`), with a live quote that updates for partial amounts. Input is validated deterministically (finite, positive, within remaining principal; locale-aware comma/dot parsing) and bridge errors stay authoritative; invalid or refused amounts leave placements, treasury, loans, checksums, and save bytes unchanged, keep the confirmation open with a localized error, and never call the bridge for local validation failures. Cancel discards the edit and restores the full default and Repay focus; a confirmed partial amount passes the chosen value to the bridge, reduces principal while keeping the loan active, and round-trips through the existing save shape. Headless contracts are `DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1` and `LOAN_PARTIAL status=ok checks=<n> partial=1 default=1 refuse=1 persist=1 pad=1 i18n=1` (`scripts/smoke_debt_panel.sh`; docs/100 B-100, docs/57 §5.14).
 
+### 5.2 Custom borrowing
+
+`economy_state()` additively exposes the read-only financing terms and limits the shell quotes with: `loan_rate_per_day` (0.0005), `loan_term_days` (365), `max_loan` (250,000), `max_total_debt` (500,000), and `max_loans` (8). These are presentation fields only: no save key, checksum, or existing payload field changes, and closed treasuries still report `can_borrow=false`. `economy_borrow(seed, amount)` keeps its default rate/term and handler math; refusals now carry specific stable codes additively (`invalid_amount`, `too_many_loans`, `max_debt`, `bankrupt`, with `loan_rejected` as the fallback).
+
+When borrowing is allowed, the F1 **Loans & debt** section shows a focusable **Borrow** action after the active loan rows; when blocked (bankrupt, 8 active loans, total debt limit/remaining room exhausted) it shows a disabled action with the localized reason, and the Sections index stays truthful. **Borrow** opens a Cancel-first inline form with a locale-aware numeric LineEdit defaulting to `min(50,000, available room)`, localized minus/plus step buttons (`1,000`), deterministic bounds validation (finite, positive, at most the per-loan limit and remaining debt room; locale comma/dot parsing), and a live quote of rate, term, interest/day, payment/day, projected interest, total repayment, per-loan/available limits, and treasury before → after using the authoritative payload fields. Confirm emits `borrow_requested(amount)` once; the world calls `core.economy_borrow(SEED, amount)` once. Success closes the form, refreshes economy/treasury/loans/dashboard/HUD, announces through the existing toast/history/live region, and focuses Borrow or the first loan row safely. Local validation failures never call the bridge; bridge refusals keep the form open with the localized reason plus authoritative error code and restore focus without mutating placements, treasury, loans, checksums, or save bytes. Cancel, Esc, B, pad B, and photo mode dismiss/cancel without mutation; Reduced motion reveals instantly. The headless contract is `LOAN_BORROW status=ok checks=<n> borrow=1 amount=1 quote=1 cancel=1 confirm=1 refuse=1 focus=1 pad=1 i18n=1 readonly=1` plus `LOAN_BORROW_SMOKE status=ok` (`scripts/smoke_loan_borrow.sh`; docs/57 §5.14, docs/101).
+
 ## 6. Bankruptcy and recovery
 
 `bankrupt` is true when the balance is at or below **−50,000**.
@@ -183,10 +189,10 @@ The infrastructure cost smoke (`infra_cost --smoke`, checksum `a920cf0c4eb9a4f1`
 
 | Method | Purpose |
 |---|---|
-| `economy_state()` | `open`, seed, balance, rates, construction spent, days, debt, loan count, interest/payment per day, daily net, bankrupt, can borrow, checksum, additive `loans[]` rows with projections |
+| `economy_state()` | `open`, seed, balance, rates, construction spent, days, debt, loan count, interest/payment per day, daily net, bankrupt, can borrow, checksum, additive `loans[]` rows with projections, plus read-only `loan_rate_per_day`, `loan_term_days`, `max_loan`, `max_total_debt`, and `max_loans` |
 | `economy_tick(seed, seconds)` | Advance taxes, wages, building + infrastructure upkeep, and loan service |
 | `economy_set_taxes(seed, resident, business)` | Set rates; creates the ledger if needed |
-| `economy_borrow(seed, amount)` | Borrow with the default rate and term |
+| `economy_borrow(seed, amount)` | Borrow with the default rate and term; specific refusals `invalid_amount`, `too_many_loans`, `max_debt`, `bankrupt` (fallback `loan_rejected`) |
 | `economy_repay_loan(seed, index, amount)` | Early repay one loan (capped at outstanding principal), returning state plus `repaid_index`, `charged`, `remaining_principal`, `paid_off` |
 | `economy_checksum()` | Stable FNV checksum |
 | `economy_clear()` | Close and clear the ledger |

@@ -84,11 +84,10 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
     assert!(line.contains(" tick=- day=- clients=- "), "{line}");
     assert!(
         line.ends_with(
-            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0"
+            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0 content=- content_pack=- content_version=- content_checksum=- auth=- bans_configured=- tls_enabled=-"
         ),
         "{line}"
     );
-
     let json_output = run(&[
         "--status",
         "--json",
@@ -114,6 +113,10 @@ fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
         "tps_avg",
         "tps_min",
         "tps_max",
+        "content",
+        "auth",
+        "bans_configured",
+        "tls_enabled",
     ] {
         assert!(json[key].is_null(), "{key} must be null");
     }
@@ -145,7 +148,7 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
     };
     assert!(
         line.ends_with(&format!(
-            " pid_alive={alive} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=2 save_backup_bytes=34 save_total_bytes=610 save_footprint_reason=- save_footprint_files=3"
+            " pid_alive={alive} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=2 save_backup_bytes=34 save_total_bytes=610 save_footprint_reason=- save_footprint_files=3 content=- content_pack=- content_version=- content_checksum=- auth=- bans_configured=- tls_enabled=-"
         )),
         "{line}"
     );
@@ -182,8 +185,15 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
         "pid",
         "pid_alive",
         "save_footprint",
+        "content",
+        "auth",
+        "bans_configured",
+        "tls_enabled",
     ] {
         assert!(json.get(key).is_some(), "{key} must be present");
+    }
+    for key in ["content", "auth", "bans_configured", "tls_enabled"] {
+        assert!(json[key].is_null(), "legacy heartbeat {key} must be null");
     }
     let footprint = &json["save_footprint"];
     for key in [
@@ -229,6 +239,57 @@ fn fresh_heartbeat_is_ok_and_stale_is_partial() {
         stdout(&stale).starts_with("SERVER_STATUS status=partial "),
         "stale heartbeat must be partial"
     );
+}
+
+#[test]
+fn heartbeat_identity_fields_report_live_content_auth_bans_and_tls() {
+    let dir = TempDir::new("identity");
+    let path = dir.file("world.status.json");
+    let now = now_secs();
+    let save = dir.file("world.json");
+    std::fs::write(&save, vec![b' '; 576]).expect("write primary save");
+    let escaped_save = save
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let body = format!(
+        r#"{{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":{},"started_unix":{},"updated_unix":{},"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"tps_window_size":12,"tps_samples":3,"tps_avg":1.667,"tps_min":1.0,"tps_max":2.5,"save_path":"{escaped_save}","save_bytes":576,"last_save_unix":150,"content":{{"kind":"live","pack":"copper:age","version":"0.1.0","checksum":"blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0"}},"auth":true,"bans_configured":true,"tls_enabled":true}}"#,
+        std::process::id(),
+        now.saturating_sub(10),
+        now
+    );
+    std::fs::write(&path, body).expect("write heartbeat");
+
+    let text = run(&["--status", "--status-file", path.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(0));
+    let line = stdout(&text);
+    let line = line.trim_end();
+    assert!(
+        line.ends_with(
+            " content=live content_pack=copper:age content_version=0.1.0 content_checksum=blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0 auth=true bans_configured=true tls_enabled=true"
+        ),
+        "{line}"
+    );
+
+    let json_output = run(&[
+        "--status",
+        "--json",
+        "--status-file",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(json_output.status.code(), Some(0));
+    let json: serde_json::Value =
+        serde_json::from_str(stdout(&json_output).trim()).expect("valid json");
+    assert_eq!(json["content"]["kind"], "live");
+    assert_eq!(json["content"]["pack"], "copper:age");
+    assert_eq!(json["content"]["version"], "0.1.0");
+    assert_eq!(
+        json["content"]["checksum"],
+        "blake3:42ea34c0329e518221f91aeb464b3ad6806122af451afb3201e5811e40e7fab0"
+    );
+    assert_eq!(json["auth"], true);
+    assert_eq!(json["bans_configured"], true);
+    assert_eq!(json["tls_enabled"], true);
 }
 
 #[test]

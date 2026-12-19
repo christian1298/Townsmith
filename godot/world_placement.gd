@@ -214,6 +214,10 @@ const DASHBOARD_INDEX_PAD_ACTIONS := [
 ]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the Budget breakdown Copy/Export controls own while focused.
+const BUDGET_ACTION_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Happiness breakdown rows own while focused.
 const HAPPINESS_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
@@ -224,10 +228,16 @@ const ZONE_GROWTH_PANEL_PAD_ACTIONS := [
 ]
 ## Pad actions the dashboard's read-only District budgets rows own while focused.
 const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
-## Pad actions the dashboard's Resources & production rows own while focused.
-const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
-## Pad actions the dashboard's read-only Service staffing rows own while focused.
-const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Resources & production rows and site filter
+## own while focused.
+const PRODUCTION_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
+## Pad actions the dashboard's Service staffing rows and status filter own
+## while focused.
+const SERVICE_STAFFING_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's read-only Age roadmap rows own while focused.
 const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only City events rows own while focused.
@@ -1051,6 +1061,9 @@ var _zone_auto_grow_loading := false
 ## Early loan repayment handler call counter for the debt panel smoke.
 var _loan_repay_calls := 0
 var last_loan_repay_result: Dictionary = {}
+## Custom loan borrow handler call counter for the loan borrow smoke.
+var _loan_borrow_calls := 0
+var last_loan_borrow_result: Dictionary = {}
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -1821,6 +1834,8 @@ func _apply_overlay_palette_mode(mode) -> void:
 		bus_overlay.set_palette_mode(modes)
 	if bus_markers != null:
 		bus_markers.set_palette_mode(modes)
+	if minimap != null:
+		minimap.set_palette_mode(modes)
 	# Re-project currently visible read-only layers so legends/ramps agree.
 	# In photo mode the layers are hidden by the photo hide set; re-applying
 	# their own visibility here would resurrect them behind the capture.
@@ -2488,6 +2503,28 @@ func _unhandled_input(event: InputEvent) -> void:
 						if not event.shift_pressed and not event.ctrl_pressed:
 							_toggle_dashboard()
 							return
+		# Budget breakdown Copy/Export controls: Ctrl+C copies while the
+		# panel owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch between Copy and Export. Row arrows keep their
+		# existing focus-ring behavior.
+		if dashboard_visible and budget_panel != null \
+				and budget_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				budget_panel.copy_budget()
+				return
+			if budget_panel.has_action_focus() and not event.shift_pressed \
+					and not event.ctrl_pressed and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A
+				]:
+					budget_panel.handle_key(event.physical_keycode)
+					return
+				if event.physical_keycode == KEY_LEFT \
+						or event.physical_keycode == KEY_RIGHT:
+					budget_panel.handle_key(event.physical_keycode)
+					return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
 		# photo mode is handled above.
@@ -2576,6 +2613,32 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if events_summary_panel.handle_accept():
 					return
+		# The F1 Service staffing rows and status filter own keyboard
+		# Up/Down, Enter/Space, and Left/Right on the filter while focused,
+		# routed through the same dashboard ring as the pad so filtering stays
+		# read-only and never toggles pause or placement.
+		if dashboard_visible and service_staffing_panel != null \
+				and service_staffing_panel.has_control_focus():
+			if event.physical_keycode == KEY_LEFT \
+					and service_staffing_panel.has_filter_focus():
+				_dispatch_gamepad("ui_left")
+				return
+			if event.physical_keycode == KEY_RIGHT \
+					and service_staffing_panel.has_filter_focus():
+				_dispatch_gamepad("ui_right")
+				return
+			if event.physical_keycode == KEY_UP:
+				_dispatch_gamepad("ui_up")
+				return
+			if event.physical_keycode == KEY_DOWN:
+				_dispatch_gamepad("ui_down")
+				return
+			if (event.physical_keycode == KEY_ENTER
+					or event.physical_keycode == KEY_KP_ENTER
+					or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				service_staffing_panel.handle_accept()
+				return
 		# The F1 Construction queue rows and status filter own keyboard
 		# Up/Down, Enter/Space (and Left/Right on the filter) while focused,
 		# ahead of the time-pause key and build keys so a camera jump or
@@ -2583,11 +2646,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if dashboard_visible and mode == "mayor" and construction_queue_panel != null \
 				and construction_queue_panel.has_control_focus():
 			if event.physical_keycode == KEY_LEFT \
-					and construction_queue_panel.has_filter_focus():
+					and (construction_queue_panel.has_filter_focus() \
+						or construction_queue_panel.has_sort_focus()):
 				construction_queue_panel.handle_pad("ui_left")
 				return
 			if event.physical_keycode == KEY_RIGHT \
-					and construction_queue_panel.has_filter_focus():
+					and (construction_queue_panel.has_filter_focus() \
+						or construction_queue_panel.has_sort_focus()):
 				construction_queue_panel.handle_pad("ui_right")
 				return
 			if event.physical_keycode == KEY_UP:
@@ -2602,6 +2667,69 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				construction_queue_panel.handle_accept()
 				return
+		# The F1 Resources & production site filter owns typed keys while its
+		# LineEdit has focus: printable characters stay in the field (handled by
+		# the LineEdit before unhandled input) and any leftover keys are
+		# swallowed so they never trigger world hotkeys. Esc closes the
+		# dashboard, Up/Down cross the search/row surfaces, and Enter steps into
+		# the first row. Clear and row focus keep the existing keyboard shape.
+		if dashboard_visible and production_panel != null:
+			if production_panel.has_search_focus():
+				match event.physical_keycode:
+					KEY_F1:
+						pass
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_UP:
+						_dispatch_gamepad("ui_up")
+						return
+					KEY_DOWN:
+						production_panel.handle_pad("ui_down")
+						return
+					KEY_ENTER, KEY_KP_ENTER:
+						if not event.shift_pressed:
+							production_panel.handle_pad("ui_accept")
+							return
+					_:
+						return
+			elif production_panel.has_clear_focus():
+				match event.physical_keycode:
+					KEY_F1:
+						pass
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_UP:
+						production_panel.handle_pad("ui_up")
+						return
+					KEY_DOWN:
+						production_panel.handle_pad("ui_down")
+						return
+					KEY_LEFT, KEY_RIGHT:
+						production_panel.handle_pad("ui_left")
+						return
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+						if not event.shift_pressed:
+							production_panel.handle_pad("ui_accept")
+							return
+					_:
+						return
+			elif production_panel.has_row_focus():
+				match event.physical_keycode:
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_UP:
+						_dispatch_gamepad("ui_up")
+						return
+					KEY_DOWN:
+						_dispatch_gamepad("ui_down")
+						return
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+						if not event.shift_pressed:
+							production_panel.handle_pad("ui_accept")
+							return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -2726,10 +2854,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				if zone_growth_panel.handle_accept():
 					return
 			# The F1 Loans & debt section owns keyboard activation and arrow
-			# movement while its Repay/confirm controls have focus.
+			# movement while its Repay/Borrow/form controls have focus.
 			if dashboard_visible and loans_panel != null \
 					and loans_panel.has_control_focus():
-				if loans_panel.confirm_open():
+				if loans_panel.any_form_open():
 					if event.physical_keycode == KEY_B and not event.shift_pressed:
 						loans_panel.cancel_confirm()
 						return
@@ -4113,6 +4241,7 @@ func _setup_ui() -> void:
 	loans_panel.name = "LoansPanel"
 	loans_panel.configure(i18n)
 	loans_panel.repay_requested.connect(_on_loan_repay_requested)
+	loans_panel.borrow_requested.connect(_on_loan_borrow_requested)
 	dashboard_box.add_child(loans_panel)
 	season_panel = SeasonPanel.new()
 	season_panel.name = "SeasonPanel"
@@ -4337,7 +4466,7 @@ func _apply_ui_direction() -> void:
 		land_value_overlay_button, land_value_overlay_mode_button,
 		heatmap_button, heatmap_metric_button,
 		build_catalog, catalog_button, research_panel, research_button,
-		district_policy_panel, heatmap_a11y,
+		district_policy_panel, heatmap_a11y, locate_panel,
 	]
 	for root in roots:
 		if root is Control and is_instance_valid(root):
@@ -5716,6 +5845,8 @@ func _close_locate_panel() -> bool:
 ## Read-only state for the Locate modal built from the existing
 ## `world_placements()` read plus the same first-match district rule and
 ## smallest-containing-radius settlement rule used elsewhere in the HUD.
+## The panel derives its district/settlement filter choices only from these
+## normalized row fields; the world exposes no extra bridge call for filters.
 func locate_building_state() -> Dictionary:
 	return _locate_building_state()
 
@@ -7779,6 +7910,30 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = demand_panel.focus_last()
 		else:
 			handled = true
+	elif dashboard_visible and budget_panel != null and budget_panel.has_action_focus() \
+			and BUDGET_ACTION_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up":
+			handled = budget_panel.focus_last()
+		elif action == "ui_down":
+			if happiness_panel != null and happiness_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_first():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
+		else:
+			handled = budget_panel.handle_pad(action)
 	elif dashboard_visible and budget_panel != null and budget_panel.has_row_focus() \
 			and BUDGET_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -7832,21 +7987,41 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_first()
 		else:
 			handled = district_budget_panel.handle_pad(action)
-	elif dashboard_visible and production_panel != null and production_panel.has_row_focus() \
-			and PRODUCTION_PANEL_PAD_ACTIONS.has(action):
+	elif dashboard_visible and production_panel != null \
+			and production_panel.has_control_focus() \
+			and PRODUCTION_PANEL_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or production_panel.has_filter_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and production_panel.focused_index() == 0:
-			if demand_panel != null:
-				handled = demand_panel.focus_last()
-		elif action == "ui_down" \
-				and production_panel.focused_index() == production_panel.rows().size() - 1:
-			if zone_mix_panel != null:
-				handled = zone_mix_panel.focus_first()
-			elif dashboard_policy_button != null:
-				handled = _focus_dashboard_policy_row()
-			elif budget_panel != null:
-				handled = budget_panel.focus_first()
+		elif action == "ui_up":
+			if production_panel.has_search_focus():
+				if demand_panel != null:
+					handled = demand_panel.focus_last()
+				else:
+					handled = production_panel.handle_pad(action)
+			elif production_panel.has_row_focus() \
+					and production_panel.focused_index() == 0 \
+					and not production_panel.filter_visible():
+				if demand_panel != null:
+					handled = demand_panel.focus_last()
+				else:
+					handled = production_panel.handle_pad(action)
+			else:
+				handled = production_panel.handle_pad(action)
+		elif action == "ui_down":
+			if production_panel.has_row_focus() \
+					and production_panel.focused_index() == production_panel.rows().size() - 1:
+				if zone_mix_panel != null:
+					handled = zone_mix_panel.focus_first()
+				elif dashboard_policy_button != null:
+					handled = _focus_dashboard_policy_row()
+				elif budget_panel != null:
+					handled = budget_panel.focus_first()
+				else:
+					handled = production_panel.handle_pad(action)
+			else:
+				handled = production_panel.handle_pad(action)
 		else:
 			handled = production_panel.handle_pad(action)
 	elif dashboard_visible and happiness_panel != null and happiness_panel.has_row_focus() \
@@ -8022,10 +8197,10 @@ func _dispatch_gamepad(action: String) -> bool:
 	elif dashboard_visible and loans_panel != null \
 			and loans_panel.has_control_focus() \
 			and LOANS_PANEL_PAD_ACTIONS.has(action):
-		if action == "ui_cancel" and not loans_panel.confirm_open():
+		if action == "ui_cancel" and not loans_panel.any_form_open():
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and not loans_panel.confirm_open() \
-				and loans_panel.focused_row() == 0:
+		elif action == "ui_up" and not loans_panel.any_form_open() \
+				and loans_panel.is_first_control_focused():
 			if advisor_panel != null and advisor_panel.count() > 0 \
 					and advisor_panel.focus_last():
 				handled = true
@@ -8037,8 +8212,8 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
-		elif action == "ui_down" and not loans_panel.confirm_open() \
-				and loans_panel.focused_row() == maxi(0, loans_panel.row_count() - 1):
+		elif action == "ui_down" and not loans_panel.any_form_open() \
+				and loans_panel.is_last_control_focused():
 			if season_panel != null and season_panel.focus_first():
 				handled = true
 			elif service_staffing_panel != null and service_staffing_panel.focus_first():
@@ -8046,7 +8221,7 @@ func _dispatch_gamepad(action: String) -> bool:
 			else:
 				handled = loans_panel.handle_pad(action)
 		elif action in ["ui_left", "ui_right"] \
-				and not loans_panel.confirm_open():
+				and not loans_panel.any_form_open():
 			handled = true
 		else:
 			handled = loans_panel.handle_pad(action)
@@ -8077,11 +8252,13 @@ func _dispatch_gamepad(action: String) -> bool:
 		else:
 			handled = season_panel.handle_pad(action)
 	elif dashboard_visible and service_staffing_panel != null \
-			and service_staffing_panel.has_row_focus() \
-			and SERVICE_STAFFING_PAD_ACTIONS.has(action):
+			and service_staffing_panel.has_control_focus() \
+			and SERVICE_STAFFING_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or service_staffing_panel.has_filter_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and service_staffing_panel.focused_index() == 0:
+		elif action == "ui_up" and service_staffing_panel.at_first_control():
 			if season_panel != null and season_panel.focus_last():
 				handled = true
 			elif loans_panel != null and loans_panel.focus_last():
@@ -8097,9 +8274,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
-		elif action == "ui_down" \
-				and service_staffing_panel.focused_index() \
-					== service_staffing_panel.rows().size() - 1:
+		elif action == "ui_down" and service_staffing_panel.at_last_control():
 			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
 				handled = true
 			elif events_summary_panel != null and events_summary_panel.focus_first():
@@ -8178,10 +8353,12 @@ func _dispatch_gamepad(action: String) -> bool:
 			and construction_queue_panel.has_control_focus() \
 			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action) \
 			and ((action != "ui_left" and action != "ui_right") \
-				or construction_queue_panel.has_filter_focus()):
+				or construction_queue_panel.has_filter_focus() \
+				or construction_queue_panel.has_sort_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
+		elif action == "ui_up" and construction_queue_panel.focused_index() == 0 \
+				and not construction_queue_panel.focus_sort_available():
 			if events_summary_panel != null and events_summary_panel.focus_last():
 				handled = true
 			elif age_roadmap_panel != null and age_roadmap_panel.focus_last():
@@ -9920,6 +10097,7 @@ func _setup_minimap() -> void:
 		Callable(self, "_minimap_districts_state"),
 		Callable(self, "_minimap_transit_state")
 	)
+	minimap.set_palette_mode(_overlay_palette_mode)
 	minimap.set_open(false)
 
 
@@ -10169,6 +10347,7 @@ func _setup_bus_line_editor(layer: Control) -> void:
 	bus_line_editor.configure(i18n)
 	bus_line_editor.apply_requested.connect(_on_bus_line_editor_apply)
 	bus_line_editor.delete_requested.connect(_on_bus_line_editor_delete)
+	bus_line_editor.duplicate_requested.connect(_on_bus_line_editor_duplicate)
 	bus_line_editor.closed.connect(_on_bus_line_editor_closed)
 	_refresh_bus_edit_button()
 
@@ -10205,6 +10384,7 @@ func _bus_editor_payload(base: Dictionary) -> Dictionary:
 	payload["remove_refund_percent"] = int(round(
 		BUS_LINE_REMOVE_REFUND / BUS_LINE_BUILD_COST * 100.0
 	))
+	payload["add_cost"] = BUS_LINE_BUILD_COST
 	return payload
 
 
@@ -10320,6 +10500,138 @@ func _on_bus_line_editor_delete(payload: Dictionary) -> void:
 		"refund": i18n.format_float(refund, 0),
 	})
 	bus_line_editor.note_deleted(announcement, result, _bus_editor_payload(fresh))
+	_update_hud()
+
+
+func _duplicate_name_error(name: String) -> String:
+	if name.is_empty():
+		return "invalid_name"
+	for index in name.length():
+		var code := name.unicode_at(index)
+		if code < 0x20 or (code >= 0x7F and code <= 0x9F):
+			return "invalid_name"
+	if name.length() > 48:
+		return "name_too_long"
+	return ""
+
+
+func _on_bus_line_editor_duplicate(payload: Dictionary) -> void:
+	if bus_line_editor == null or not bus_line_editor.is_open():
+		return
+	if _editing_blocked():
+		bus_line_editor.show_error(
+			"photo_mode", i18n.t("base.ui.bus.editor.duplicate_photo")
+		)
+		return
+	if mode != "mayor":
+		bus_line_editor.show_error(
+			"read_only", i18n.t("base.ui.bus.editor.duplicate_readonly")
+		)
+		return
+	var id := int(payload.get("id", -1))
+	if id < 0 or not bus_line_editor.line_ids().has(id):
+		bus_line_editor.show_error("unknown_id", i18n.t("base.ui.bus.editor.duplicate_rejected", {
+			"code": "unknown_id",
+		}))
+		return
+	var current: Dictionary = core.transit_lines()
+	if not _transit_line_exists(current, id):
+		bus_lines_dirty = true
+		_refresh_bus_overlay(true)
+		var refreshed: Dictionary = core.transit_lines()
+		bus_line_editor.refresh_from_payload(_bus_editor_payload(refreshed), true)
+		bus_line_editor.show_error("stale_id", i18n.t("base.ui.bus.editor.duplicate_stale", {
+			"id": i18n.format_int(id),
+		}))
+		_update_hud()
+		return
+	var source_row := {}
+	for raw in current.get("lines", []):
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == id:
+			source_row = raw
+			break
+	if source_row.is_empty():
+		bus_line_editor.show_error("stale_id", i18n.t("base.ui.bus.editor.duplicate_stale", {
+			"id": i18n.format_int(id),
+		}))
+		return
+	var new_name := str(payload.get("new_name", "")).strip_edges()
+	var name_error := _duplicate_name_error(new_name)
+	if not name_error.is_empty():
+		bus_line_editor.show_error(name_error, i18n.t("base.ui.bus.editor.duplicate_rejected", {
+			"code": name_error,
+		}))
+		return
+	var raw_stops = source_row.get("stops", PackedInt32Array())
+	var stops := PackedFloat32Array()
+	if raw_stops is PackedInt32Array:
+		for value in raw_stops:
+			stops.append(float(value))
+	elif raw_stops is Array:
+		for value in raw_stops:
+			stops.append(float(value))
+	var capacity := int(source_row.get("capacity", 0))
+	var headway_s := int(source_row.get("headway_s", 0))
+	var fare := float(source_row.get("fare", 0.0))
+	var add_result: Dictionary = core.transit_add_line(
+		SEED, stops, capacity, headway_s, fare
+	)
+	if not bool(add_result.get("ok", false)):
+		var code := str(add_result.get("error_code", "unknown"))
+		bus_line_editor.show_error(code, i18n.t("base.ui.bus.editor.duplicate_rejected", {
+			"code": code,
+		}))
+		return
+	var new_id := int(add_result.get("id", -1))
+	var rename_result: Dictionary = core.transit_rename_line(SEED, new_id, new_name)
+	if not bool(rename_result.get("ok", false)):
+		core.transit_remove_line(SEED, new_id)
+		bus_lines_dirty = true
+		_refresh_bus_overlay(true)
+		var rename_code := str(rename_result.get("error_code", "unknown"))
+		bus_line_editor.show_error(rename_code, i18n.t("base.ui.bus.editor.duplicate_rejected", {
+			"code": rename_code,
+		}))
+		_update_hud()
+		return
+	bus_lines_dirty = true
+	_refresh_bus_overlay(true)
+	var fresh: Dictionary = core.transit_lines()
+	var fresh_row := {}
+	for raw in fresh.get("lines", []):
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == new_id:
+			fresh_row = raw
+			break
+	var final_name := str(fresh_row.get("name", new_name))
+	var final_label := str(fresh_row.get("label", final_name))
+	var cost := float(add_result.get("cost", BUS_LINE_BUILD_COST))
+	var charged := float(add_result.get("charged", cost))
+	var balance := float(add_result.get(
+		"balance", float(core.economy_state().get("balance", 0.0))
+	))
+	var result := {
+		"ok": true,
+		"source_id": id,
+		"id": new_id,
+		"name": final_name,
+		"label": final_label,
+		"stops": int(add_result.get("stops", 0)),
+		"capacity": int(fresh_row.get("capacity", capacity)),
+		"headway_s": int(fresh_row.get("headway_s", headway_s)),
+		"fare": float(fresh_row.get("fare", fare)),
+		"cost": cost,
+		"charged": charged,
+		"balance": balance,
+		"lines": int(fresh.get("count", 0)),
+		"checksum": str(fresh.get("checksum", "")),
+	}
+	var announcement: String = i18n.t("base.ui.bus.editor.duplicated", {
+		"id": i18n.format_int(new_id),
+		"source": i18n.format_int(id),
+		"name": final_label,
+		"cost": i18n.format_float(charged, 0),
+	})
+	bus_line_editor.note_duplicated(announcement, result, _bus_editor_payload(fresh))
 	_update_hud()
 
 
@@ -15749,6 +16061,42 @@ func _on_loan_repay_requested(index: int, amount: float) -> void:
 	_update_hud()
 
 
+## Custom loan borrowing from the F1 Loans & debt form. The bridge is the only
+## authority: it validates amount/limits/bankruptcy and posts the loan once. On
+## success the form closes via refresh, the dashboard/HUD rebuild, and the toast
+## history/live region announces; refusals keep the form open with the
+## localized reason and authoritative error code without mutating state.
+func _on_loan_borrow_requested(amount: float) -> void:
+	if _editing_blocked():
+		return
+	_loan_borrow_calls += 1
+	var result: Dictionary = core.economy_borrow(SEED, amount)
+	last_loan_borrow_result = result
+	if bool(result.get("ok", false)):
+		_show_campaign_toast(i18n.t("base.ui.debt.borrow.done", {
+			"amount": i18n.format_float(amount, 2),
+			"balance": i18n.format_float(float(result.get("balance", 0.0)), 2),
+			"debt": i18n.format_float(float(result.get("debt", 0.0)), 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "economy")
+		if loans_panel != null:
+			loans_panel.clear_borrow_refusal()
+		_update_dashboard()
+		_update_hud()
+		return
+	var code := str(result.get("error_code", result.get("code", "unknown")))
+	var reason := code
+	if loans_panel != null:
+		reason = loans_panel.borrow_refusal_text_for(code)
+	_show_campaign_toast(i18n.t("base.ui.debt.borrow.failed", {
+		"reason": reason,
+		"code": code,
+	}), CAMPAIGN_TOAST_SECONDS, "warning", "economy")
+	_update_dashboard()
+	if loans_panel != null:
+		loans_panel.set_borrow_refusal(code)
+	_update_hud()
+
+
 ## Material upgrade (D-024) from the detail card's confirm. The bridge is the
 ## only authority: it charges the previewed cost, preserves id/condition, and
 ## refuses with `insufficient_funds` without touching the tier.
@@ -17689,7 +18037,11 @@ func _update_dashboard() -> void:
 						weather_day + offset, SEED, weather_enabled
 					)
 				)
-		season_panel.refresh(weather_state, weather_forecast_rows)
+		season_panel.refresh(
+			weather_state,
+			weather_forecast_rows,
+			MenuSettings.ensure_weather_visuals_loaded()
+		)
 	if age_roadmap_panel != null:
 		age_roadmap_panel.refresh(progression, core.starter_library(SEED))
 	if events_summary_panel != null:
@@ -18007,12 +18359,10 @@ func _dashboard_index_entries() -> Array:
 			advice_ok, advice_reason
 		)
 	if loans_panel != null and loans_panel.visible:
-		var loans_ok: bool = loans_panel.row_count() > 0
+		var loans_ok: bool = loans_panel.can_focus_section()
 		var loans_reason := ""
 		if not loans_ok:
-			loans_reason = str(loans_panel.empty_text()).strip_edges()
-			if loans_reason.is_empty():
-				loans_reason = str(loans_panel.reason_text()).strip_edges()
+			loans_reason = str(loans_panel.section_unavailable_reason()).strip_edges()
 		_dashboard_index_entry(
 			entries, "loans", "base.ui.debt.title", loans_ok, loans_reason
 		)
@@ -18024,7 +18374,7 @@ func _dashboard_index_entries() -> Array:
 	if service_staffing_panel != null and service_staffing_panel.visible:
 		_dashboard_index_entry(
 			entries, "service_staffing", "base.ui.service_staffing.title",
-			_panel_first_row_focusable(service_staffing_panel)
+			service_staffing_panel.can_focus_section()
 		)
 	if age_roadmap_panel != null and age_roadmap_panel.visible:
 		_dashboard_index_entry(
@@ -18114,7 +18464,7 @@ func _jump_to_dashboard_section(section_id: String) -> bool:
 			return advisor_panel != null and advisor_panel.count() > 0 \
 				and advisor_panel.focus_first()
 		"loans":
-			return loans_panel != null and loans_panel.row_count() > 0 \
+			return loans_panel != null and loans_panel.can_focus_section() \
 				and loans_panel.focus_first()
 		"season":
 			return season_panel != null and season_panel.focus_first()

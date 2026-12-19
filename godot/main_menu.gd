@@ -183,6 +183,7 @@ const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const KeybindConflicts = preload("res://keybind_conflicts.gd")
 const KeybindProfiles = preload("res://keybind_profiles.gd")
+const SettingsProfiles = preload("res://settings_profiles.gd")
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
@@ -335,6 +336,7 @@ const LAYOUT_150_ROWS := [
 	"RebindPadActionsRow",
 	"KeybindConflictsRow",
 	"ControlsReferenceRow",
+	"SettingsProfilesRow",
 ]
 ## Documented pseudo-localization string bound (scripts/check_pseudo_locale.py).
 const LAYOUT_LONG_TEXT_BOUND := 120
@@ -520,6 +522,21 @@ var _pad_action_buttons: Dictionary = {}
 var _pad_capture_elapsed := 0.0
 var _settings_export: Button
 var _settings_import: Button
+## Versioned settings export/import (docs/102). The export path is injectable
+## for deterministic smokes; the default is user://exports/settings_profile.json.
+var _settings_transfer_row: HBoxContainer
+var _settings_transfer_export: Button
+var _settings_transfer_import: Button
+var _settings_export_path := SettingsProfiles.DEFAULT_EXPORT_PATH
+## Cancel-first confirmation for a validated settings import. Nothing changes
+## until Confirm; Cancel/Esc/B keeps live settings, controls, and disk intact.
+var _settings_import_confirm_overlay: Control
+var _settings_import_confirm_title: Label
+var _settings_import_confirm_body: Label
+var _settings_import_confirm_confirm: Button
+var _settings_import_confirm_cancel: Button
+var _settings_import_confirm_open := false
+var _settings_import_pending: Dictionary = {}
 ## Keybind profile import picker (modal inside the Settings overlay). Lists
 ## saved profiles deterministically, applies only the chosen row, and restores
 ## focus + bindings on Cancel/Esc/B.
@@ -630,6 +647,13 @@ var _profile_active_label: Label
 var _profile_locked_label: Label
 var _profile_list_label: Label
 var _profile_cycle: Button
+var _profile_rename_label: Label
+var _profile_rename_cycle: Button
+var _profile_rename_name_label: Label
+var _profile_rename_name: LineEdit
+var _profile_rename: Button
+var _profile_rename_note: Label
+var _profile_rename_target := Profile.DEFAULT_PROFILE
 var _profile_name_label: Label
 var _profile_name: LineEdit
 var _profile_create: Button
@@ -646,6 +670,9 @@ var _profile_confirm_body: Label
 var _profile_confirm_delete: Button
 var _profile_confirm_cancel: Button
 var _profile_confirm_pending := ""
+var _profile_confirm_kind := ""
+var _profile_confirm_rename_from := ""
+var _profile_confirm_rename_to := ""
 var _profile_active_id := Profile.DEFAULT_PROFILE
 var _profile_locked := false
 var _profile_locked_source := ""
@@ -1858,6 +1885,57 @@ func _build_profile_overlay() -> void:
 	_profile_cycle.pressed.connect(_cycle_profile)
 	column.add_child(_profile_cycle)
 
+	_profile_rename_label = Label.new()
+	_profile_rename_label.name = "ProfileRenameLabel"
+	_profile_rename_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_rename_label.add_theme_font_size_override("font_size", 14)
+	_profile_rename_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_rename_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_rename_label)
+
+	_profile_rename_cycle = _settings_button("ProfileRenameCycle")
+	_profile_rename_cycle.custom_minimum_size = Vector2(220, 40)
+	_profile_rename_cycle.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_profile_rename_cycle.pressed.connect(_cycle_profile_rename_target)
+	column.add_child(_profile_rename_cycle)
+
+	_profile_rename_name_label = Label.new()
+	_profile_rename_name_label.name = "ProfileRenameNameLabel"
+	_profile_rename_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_rename_name_label.add_theme_font_size_override("font_size", 14)
+	_profile_rename_name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	column.add_child(_profile_rename_name_label)
+
+	var rename_row := HBoxContainer.new()
+	rename_row.name = "ProfileRenameRow"
+	rename_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	rename_row.add_theme_constant_override("separation", 8)
+	column.add_child(rename_row)
+
+	_profile_rename_name = LineEdit.new()
+	_profile_rename_name.name = "ProfileRenameName"
+	_profile_rename_name.custom_minimum_size = Vector2(0, 38)
+	_profile_rename_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_profile_rename_name.focus_mode = Control.FOCUS_ALL
+	_profile_rename_name.max_length = Profile.MAX_LENGTH
+	_profile_rename_name.add_theme_font_size_override("font_size", 15)
+	_profile_rename_name.text_submitted.connect(_on_profile_rename_name_submitted)
+	_profile_rename_name.focus_entered.connect(_on_overlay_focus.bind(_profile_rename_name))
+	rename_row.add_child(_profile_rename_name)
+
+	_profile_rename = _settings_button("ProfileRename")
+	_profile_rename.custom_minimum_size = Vector2(180, 40)
+	_profile_rename.pressed.connect(_begin_profile_rename)
+	rename_row.add_child(_profile_rename)
+
+	_profile_rename_note = Label.new()
+	_profile_rename_note.name = "ProfileRenameNote"
+	_profile_rename_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_rename_note.add_theme_font_size_override("font_size", 12)
+	_profile_rename_note.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_rename_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_rename_note)
+
 	_profile_delete_label = Label.new()
 	_profile_delete_label.name = "ProfileDeleteLabel"
 	_profile_delete_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1990,11 +2068,11 @@ func _build_profile_overlay() -> void:
 	confirm_column.add_child(confirm_buttons)
 
 	_profile_confirm_cancel = _settings_button("ProfileConfirmCancel")
-	_profile_confirm_cancel.pressed.connect(_cancel_profile_delete_confirm)
+	_profile_confirm_cancel.pressed.connect(_cancel_profile_confirm)
 	confirm_buttons.add_child(_profile_confirm_cancel)
 
 	_profile_confirm_delete = _settings_button("ProfileConfirmDelete")
-	_profile_confirm_delete.pressed.connect(_confirm_profile_delete)
+	_profile_confirm_delete.pressed.connect(_confirm_profile_modal)
 	confirm_buttons.add_child(_profile_confirm_delete)
 
 
@@ -2010,6 +2088,15 @@ func _refresh_profile_state() -> void:
 		or not _profile_names.has(_profile_delete_target)
 	):
 		_profile_delete_target = (
+			_profile_active_id
+			if _profile_names.has(_profile_active_id)
+			else Profile.DEFAULT_PROFILE
+		)
+	if (
+		_profile_rename_target.is_empty()
+		or not _profile_names.has(_profile_rename_target)
+	):
+		_profile_rename_target = (
 			_profile_active_id
 			if _profile_names.has(_profile_active_id)
 			else Profile.DEFAULT_PROFILE
@@ -2041,14 +2128,31 @@ func _on_profile_pressed() -> void:
 	_open_profile_picker()
 
 
+func _profile_confirm_open() -> bool:
+	return (
+		not _profile_confirm_pending.is_empty()
+		or not _profile_confirm_kind.is_empty()
+	)
+
+
+func _clear_profile_confirm() -> void:
+	_profile_confirm_pending = ""
+	_profile_confirm_kind = ""
+	_profile_confirm_rename_from = ""
+	_profile_confirm_rename_to = ""
+	if _profile_confirm_overlay != null:
+		_profile_confirm_overlay.visible = false
+
+
 func _open_profile_picker() -> void:
 	if _profile_overlay == null:
 		return
-	_profile_confirm_pending = ""
-	if _profile_confirm_overlay != null:
-		_profile_confirm_overlay.visible = false
+	_clear_profile_confirm()
 	_refresh_profile_state()
 	_profile_delete_target = _profile_active_id
+	_profile_rename_target = _profile_active_id
+	if _profile_rename_name != null:
+		_profile_rename_name.text = ""
 	_set_profile_status("")
 	_profile_overlay.visible = true
 	_set_menu_focusable(false)
@@ -2062,9 +2166,7 @@ func _open_profile_picker() -> void:
 func _close_profile_picker() -> void:
 	if _profile_overlay == null:
 		return
-	_profile_confirm_pending = ""
-	if _profile_confirm_overlay != null:
-		_profile_confirm_overlay.visible = false
+	_clear_profile_confirm()
 	_profile_overlay.visible = false
 	UiMotion.cancel(null, _profile_overlay, 1.0)
 	_set_menu_focusable(true)
@@ -2118,6 +2220,12 @@ func _refresh_profile_locale() -> void:
 		_profile_name.placeholder_text = _i18n.t(
 			"base.ui.menu.profile.name_hint"
 		)
+		_profile_rename_name_label.text = _i18n.t(
+			"base.ui.menu.profile.rename_name_label"
+		)
+		_profile_rename_name.placeholder_text = _i18n.t(
+			"base.ui.menu.profile.rename_name_hint"
+		)
 		_profile_cycle.text = _i18n.t("base.ui.menu.profile.cycle")
 		_profile_create.text = _i18n.t("base.ui.menu.profile.create")
 		_profile_close.text = _i18n.t("base.ui.menu.profile.close")
@@ -2143,9 +2251,9 @@ func _refresh_profile_overlay() -> void:
 	_profile_list_label.text = _i18n.t(
 		"base.ui.menu.profile.list", {"names": ", ".join(_profile_names)}
 	)
-	if _profile_delete_label == null:
+	if _profile_delete_label == null or _profile_rename_label == null:
 		return
-	var confirm_open := not _profile_confirm_pending.is_empty()
+	var confirm_open := _profile_confirm_open()
 	if _profile_confirm_overlay != null:
 		_profile_confirm_overlay.visible = confirm_open
 	if not _profile_names.has(_profile_delete_target):
@@ -2154,6 +2262,29 @@ func _refresh_profile_overlay() -> void:
 			if _profile_names.has(_profile_active_id)
 			else Profile.DEFAULT_PROFILE
 		)
+	if not _profile_names.has(_profile_rename_target):
+		_profile_rename_target = (
+			_profile_active_id
+			if _profile_names.has(_profile_active_id)
+			else Profile.DEFAULT_PROFILE
+		)
+	_profile_rename_label.text = _i18n.t(
+		"base.ui.menu.profile.rename_target", {"name": _profile_rename_target}
+	)
+	_profile_rename_cycle.text = _i18n.t(
+		"base.ui.menu.profile.rename_target_button"
+	)
+	_profile_rename.text = _i18n.t("base.ui.menu.profile.rename")
+	var rename_block_key := _profile_rename_block_key()
+	if rename_block_key.is_empty():
+		_profile_rename_note.text = _i18n.t(
+			"base.ui.menu.profile.rename_note.ready"
+		)
+	else:
+		_profile_rename_note.text = _i18n.t(rename_block_key, {
+			"source": _profile_locked_source,
+			"name": _profile_rename_target,
+		})
 	_profile_delete_label.text = _i18n.t(
 		"base.ui.menu.profile.delete_target", {"name": _profile_delete_target}
 	)
@@ -2173,10 +2304,25 @@ func _refresh_profile_overlay() -> void:
 		})
 	_refresh_profile_confirm()
 	var editable := not _profile_locked
+	var renameable := editable and rename_block_key.is_empty()
 	var deletable := editable and block_key.is_empty()
 	_profile_cycle.disabled = not editable
 	_profile_cycle.focus_mode = (
 		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_rename_cycle.disabled = not editable
+	_profile_rename_cycle.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_rename_name.editable = editable and not confirm_open
+	_profile_rename_name.focus_mode = (
+		Control.FOCUS_ALL if editable and not confirm_open else Control.FOCUS_NONE
+	)
+	_profile_rename.disabled = not renameable
+	_profile_rename.focus_mode = (
+		Control.FOCUS_ALL
+		if renameable and not confirm_open
+		else Control.FOCUS_NONE
 	)
 	_profile_delete_cycle.disabled = not editable
 	_profile_delete_cycle.focus_mode = (
@@ -2201,8 +2347,22 @@ func _refresh_profile_overlay() -> void:
 	)
 	if editable:
 		_profile_cycle.focus_neighbor_top = _profile_close.get_path()
-		_profile_cycle.focus_neighbor_bottom = _profile_delete_cycle.get_path()
-		_profile_delete_cycle.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_cycle.focus_neighbor_bottom = _profile_rename_cycle.get_path()
+		_profile_rename_cycle.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_rename_cycle.focus_neighbor_bottom = _profile_rename_name.get_path()
+		_profile_rename_name.focus_neighbor_top = _profile_rename_cycle.get_path()
+		_profile_rename_name.focus_neighbor_bottom = (
+			_profile_rename.get_path()
+			if renameable
+			else _profile_delete_cycle.get_path()
+		)
+		_profile_rename.focus_neighbor_top = _profile_rename_name.get_path()
+		_profile_rename.focus_neighbor_bottom = _profile_delete_cycle.get_path()
+		_profile_delete_cycle.focus_neighbor_top = (
+			_profile_rename.get_path()
+			if renameable
+			else _profile_rename_name.get_path()
+		)
 		_profile_delete_cycle.focus_neighbor_bottom = (
 			_profile_delete.get_path() if deletable else _profile_name.get_path()
 		)
@@ -2239,25 +2399,54 @@ func _profile_delete_block_key() -> String:
 	return ""
 
 
+func _profile_rename_block_key() -> String:
+	if _profile_locked:
+		return "base.ui.menu.profile.rename_note.locked"
+	if _profile_rename_target == Profile.DEFAULT_PROFILE:
+		return "base.ui.menu.profile.rename_note.default"
+	if _profile_rename_target == _profile_active_id:
+		return "base.ui.menu.profile.rename_note.active"
+	if not _profile_names.has(_profile_rename_target):
+		return "base.ui.menu.profile.rename_note.missing"
+	return ""
+
+
 func _refresh_profile_confirm() -> void:
 	if _profile_confirm_title == null:
 		return
-	var target := (
-		_profile_confirm_pending
-		if not _profile_confirm_pending.is_empty()
-		else _profile_delete_target
-	)
-	_profile_confirm_title.text = _i18n.t(
-		"base.ui.menu.profile.delete_confirm_title"
-	)
-	_profile_confirm_body.text = _i18n.t(
-		"base.ui.menu.profile.delete_confirm_body", {"name": target}
-	)
-	_profile_confirm_delete.text = _i18n.t("base.ui.menu.profile.delete")
-	_profile_confirm_cancel.text = _i18n.t(
-		"base.ui.menu.profile.delete_confirm_cancel"
-	)
-	var open := not _profile_confirm_pending.is_empty()
+	var open := _profile_confirm_open()
+	if _profile_confirm_kind == "rename":
+		var from_id := _profile_confirm_rename_from
+		var to_id := _profile_confirm_rename_to
+		_profile_confirm_title.text = _i18n.t(
+			"base.ui.menu.profile.rename_confirm_title"
+		)
+		_profile_confirm_body.text = _i18n.t(
+			"base.ui.menu.profile.rename_confirm_body",
+			{"from": from_id, "to": to_id}
+		)
+		_profile_confirm_delete.text = _i18n.t(
+			"base.ui.menu.profile.rename"
+		)
+		_profile_confirm_cancel.text = _i18n.t(
+			"base.ui.menu.profile.rename_confirm_cancel"
+		)
+	else:
+		var target := (
+			_profile_confirm_pending
+			if not _profile_confirm_pending.is_empty()
+			else _profile_delete_target
+		)
+		_profile_confirm_title.text = _i18n.t(
+			"base.ui.menu.profile.delete_confirm_title"
+		)
+		_profile_confirm_body.text = _i18n.t(
+			"base.ui.menu.profile.delete_confirm_body", {"name": target}
+		)
+		_profile_confirm_delete.text = _i18n.t("base.ui.menu.profile.delete")
+		_profile_confirm_cancel.text = _i18n.t(
+			"base.ui.menu.profile.delete_confirm_cancel"
+		)
 	_profile_confirm_delete.disabled = not open
 	_profile_confirm_delete.focus_mode = (
 		Control.FOCUS_ALL if open else Control.FOCUS_NONE
@@ -2295,7 +2484,7 @@ func _cycle_profile_delete_target() -> bool:
 		)
 		_refresh_accessibility()
 		return false
-	if not _profile_confirm_pending.is_empty():
+	if _profile_confirm_open():
 		return false
 	_refresh_profile_state()
 	if _profile_names.is_empty():
@@ -2317,7 +2506,7 @@ func _begin_profile_delete() -> bool:
 	if (
 		_profile_overlay == null
 		or _profile_confirm_overlay == null
-		or not _profile_confirm_pending.is_empty()
+		or _profile_confirm_open()
 	):
 		return false
 	if _profile_locked:
@@ -2340,7 +2529,9 @@ func _begin_profile_delete() -> bool:
 		_set_profile_status("base.ui.menu.profile.error.delete.active")
 		_refresh_accessibility()
 		return false
+	_clear_profile_confirm()
 	_profile_confirm_pending = target
+	_profile_confirm_kind = "delete"
 	_profile_confirm_overlay.visible = true
 	_refresh_profile_overlay()
 	_set_profile_status("")
@@ -2353,15 +2544,29 @@ func _begin_profile_delete() -> bool:
 
 
 func _cancel_profile_delete_confirm() -> void:
-	if _profile_confirm_pending.is_empty():
+	_cancel_profile_confirm()
+
+
+func _cancel_profile_confirm() -> void:
+	if not _profile_confirm_open():
 		return
-	_profile_confirm_pending = ""
-	if _profile_confirm_overlay != null:
-		_profile_confirm_overlay.visible = false
+	var was_rename := _profile_confirm_kind == "rename"
+	_clear_profile_confirm()
 	_refresh_profile_overlay()
 	_refresh_accessibility()
-	_focus_profile_delete_control()
+	if was_rename:
+		_focus_profile_rename_control()
+	else:
+		_focus_profile_delete_control()
 	_update_focus_ring()
+
+
+func _confirm_profile_modal() -> bool:
+	if _profile_confirm_kind == "rename":
+		return _confirm_profile_rename()
+	if _profile_confirm_kind == "delete" or not _profile_confirm_pending.is_empty():
+		return _confirm_profile_delete()
+	return false
 
 
 func _confirm_profile_delete() -> bool:
@@ -2369,9 +2574,7 @@ func _confirm_profile_delete() -> bool:
 		return false
 	var target := _profile_confirm_pending
 	var result := Profile.delete_profile(target)
-	_profile_confirm_pending = ""
-	if _profile_confirm_overlay != null:
-		_profile_confirm_overlay.visible = false
+	_clear_profile_confirm()
 	var status := str(result.get("status", "error"))
 	var error := str(result.get("error", ""))
 	if status == "removed" or status == "missing":
@@ -2396,6 +2599,177 @@ func _confirm_profile_delete() -> bool:
 		_set_profile_status("base.ui.menu.profile.error.delete.failed")
 	_refresh_accessibility()
 	_focus_profile_delete_control()
+	_update_focus_ring()
+	return false
+
+
+func _profile_rename_error_key(error: String) -> String:
+	match error:
+		"locked":
+			return "base.ui.menu.profile.error.locked"
+		"invalid_id":
+			return "base.ui.menu.profile.error.rename.invalid"
+		"default_profile":
+			return "base.ui.menu.profile.error.rename.default"
+		"active_profile":
+			return "base.ui.menu.profile.error.rename.active"
+		"existing_target":
+			return "base.ui.menu.profile.error.rename.existing"
+		"missing_source":
+			return "base.ui.menu.profile.error.rename.missing"
+		"not_directory":
+			return "base.ui.menu.profile.error.rename.not_directory"
+		"unsafe_symlink":
+			return "base.ui.menu.profile.error.rename.unsafe"
+		_:
+			return "base.ui.menu.profile.error.rename.failed"
+
+
+func _set_profile_rename_error(error: String) -> void:
+	var key := _profile_rename_error_key(error)
+	if error == "locked":
+		var source := _profile_locked_source
+		if source.is_empty():
+			source = Profile.override_source(
+				OS.get_cmdline_user_args(), OS.get_environment("TOWNSMITH_PROFILE")
+			)
+		_set_profile_status(key, {"source": source})
+	else:
+		_set_profile_status(key)
+
+
+func _focus_profile_rename_control(prefer_name := false) -> void:
+	if _profile_overlay == null:
+		return
+	var target: Control = null
+	if (
+		prefer_name
+		and _profile_rename_name != null
+		and _profile_rename_name.focus_mode == Control.FOCUS_ALL
+	):
+		target = _profile_rename_name
+	elif _profile_rename != null and not _profile_rename.disabled:
+		target = _profile_rename
+	elif (
+		_profile_rename_cycle != null
+		and _profile_rename_cycle.focus_mode == Control.FOCUS_ALL
+	):
+		target = _profile_rename_cycle
+	elif _profile_close != null and _profile_close.focus_mode == Control.FOCUS_ALL:
+		target = _profile_close
+	if target != null:
+		_ring_target = target
+		target.grab_focus()
+	_update_focus_ring()
+
+
+func _cycle_profile_rename_target() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	if _profile_confirm_open():
+		return false
+	_refresh_profile_state()
+	if _profile_names.is_empty():
+		return false
+	var index := _profile_names.find(_profile_rename_target)
+	if index < 0:
+		index = 0
+	_profile_rename_target = _profile_names[
+		(index + 1 + _profile_names.size()) % _profile_names.size()
+	]
+	_set_profile_status("")
+	_refresh_profile_overlay()
+	_refresh_accessibility()
+	_update_focus_ring()
+	return true
+
+
+func _on_profile_rename_name_submitted(_text: String) -> void:
+	_begin_profile_rename()
+
+
+func _begin_profile_rename() -> bool:
+	if (
+		_profile_overlay == null
+		or _profile_confirm_overlay == null
+		or _profile_confirm_open()
+	):
+		return false
+	var raw_new := _profile_rename_name.text if _profile_rename_name != null else ""
+	var result := Profile.validate_rename(
+		_profile_rename_target, raw_new, {"locked": _profile_locked}
+	)
+	if not bool(result.get("ok", false)):
+		var error := str(result.get("error", "invalid_id"))
+		_set_profile_rename_error(error)
+		_refresh_accessibility()
+		var prefer_name := error == "invalid_id"
+		if prefer_name:
+			_refresh_profile_overlay()
+		_focus_profile_rename_control(prefer_name)
+		return false
+	var from_id := str(result.get("from", ""))
+	var to_id := str(result.get("to", ""))
+	_clear_profile_confirm()
+	_profile_confirm_kind = "rename"
+	_profile_confirm_rename_from = from_id
+	_profile_confirm_rename_to = to_id
+	_profile_confirm_overlay.visible = true
+	_refresh_profile_overlay()
+	_set_profile_status("")
+	_refresh_accessibility()
+	if _profile_confirm_cancel != null:
+		_ring_target = _profile_confirm_cancel
+		_profile_confirm_cancel.grab_focus()
+	_update_focus_ring()
+	return true
+
+
+func _confirm_profile_rename() -> bool:
+	if (
+		_profile_confirm_kind != "rename"
+		or _profile_confirm_rename_from.is_empty()
+		or _profile_confirm_rename_to.is_empty()
+	):
+		return false
+	var from_id := _profile_confirm_rename_from
+	var to_id := _profile_confirm_rename_to
+	var delete_target_before := _profile_delete_target
+	var result := Profile.rename_profile(
+		from_id, to_id, {"locked": _profile_locked}
+	)
+	_clear_profile_confirm()
+	if bool(result.get("ok", false)) and str(result.get("status", "")) == "renamed":
+		_profile_rename_target = to_id
+		_profile_delete_target = (
+			to_id if delete_target_before == from_id else delete_target_before
+		)
+		_refresh_profile_state()
+		if delete_target_before == from_id and _profile_names.has(to_id):
+			_profile_delete_target = to_id
+		if _profile_names.has(to_id):
+			_profile_rename_target = to_id
+		if _profile_rename_name != null:
+			_profile_rename_name.text = ""
+		_refresh_profile_locale()
+		_set_profile_status(
+			"base.ui.menu.profile.renamed",
+			{"from": from_id, "to": to_id}
+		)
+		_refresh_accessibility()
+		_focus_profile_rename_control()
+		_update_focus_ring()
+		return true
+	_refresh_profile_locale()
+	var error := str(result.get("error", "rename_failed"))
+	_set_profile_rename_error(error)
+	_refresh_accessibility()
+	_focus_profile_rename_control(error == "invalid_id")
 	_update_focus_ring()
 	return false
 
@@ -3367,6 +3741,63 @@ func _build_settings_overlay() -> void:
 	_settings_reference.pressed.connect(_on_controls_reference_pressed)
 	_settings_reference.focus_entered.connect(_on_overlay_focus.bind(_settings_reference))
 	reference_row.add_child(_settings_reference)
+	# Settings profiles: export every MenuSettings-owned value as a versioned
+	# sealed JSON document, or import one after validation and confirmation.
+	var transfer_row := HBoxContainer.new()
+	transfer_row.name = "SettingsProfilesRow"
+	transfer_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	transfer_row.add_theme_constant_override("separation", 8)
+	column.add_child(transfer_row)
+	_settings_transfer_row = transfer_row
+	_settings_transfer_export = Button.new()
+	_settings_transfer_export.name = "SettingsTransferExport"
+	_settings_transfer_export.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_transfer_export.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_transfer_export.focus_mode = Control.FOCUS_ALL
+	_settings_transfer_export.add_theme_font_size_override("font_size", 15)
+	_settings_transfer_export.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_transfer_export.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_transfer_export.text = _i18n.t(
+		"base.ui.menu.settings.transfer.export"
+	)
+	_settings_transfer_export.accessibility_name = _settings_transfer_export.text
+	_settings_transfer_export.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.transfer.a11y.export"
+	)
+	_settings_transfer_export.pressed.connect(
+		_on_settings_transfer_export_pressed
+	)
+	_settings_transfer_export.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_transfer_export)
+	)
+	transfer_row.add_child(_settings_transfer_export)
+	_settings_transfer_import = Button.new()
+	_settings_transfer_import.name = "SettingsTransferImport"
+	_settings_transfer_import.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_transfer_import.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_transfer_import.focus_mode = Control.FOCUS_ALL
+	_settings_transfer_import.add_theme_font_size_override("font_size", 15)
+	_settings_transfer_import.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_transfer_import.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_transfer_import.text = _i18n.t(
+		"base.ui.menu.settings.transfer.import"
+	)
+	_settings_transfer_import.accessibility_name = _settings_transfer_import.text
+	_settings_transfer_import.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.transfer.a11y.import"
+	)
+	_settings_transfer_import.pressed.connect(
+		_on_settings_transfer_import_pressed
+	)
+	_settings_transfer_import.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_transfer_import)
+	)
+	transfer_row.add_child(_settings_transfer_import)
+
 
 	_actions_panel = VBoxContainer.new()
 	_actions_panel.name = "ActionsPanel"
@@ -3588,8 +4019,16 @@ func _build_settings_overlay() -> void:
 	_settings_import.focus_neighbor_left = _settings_export.get_path()
 	_settings_import.focus_neighbor_right = _settings_export.get_path()
 	_settings_reference.focus_neighbor_top = _settings_export.get_path()
-	_settings_reference.focus_neighbor_bottom = _settings_clear_thumbs.get_path()
-	_settings_clear_thumbs.focus_neighbor_top = _settings_reference.get_path()
+	_settings_reference.focus_neighbor_bottom = _settings_transfer_export.get_path()
+	_settings_transfer_export.focus_neighbor_top = _settings_reference.get_path()
+	_settings_transfer_export.focus_neighbor_bottom = _settings_clear_thumbs.get_path()
+	_settings_transfer_export.focus_neighbor_left = _settings_transfer_import.get_path()
+	_settings_transfer_export.focus_neighbor_right = _settings_transfer_import.get_path()
+	_settings_transfer_import.focus_neighbor_top = _settings_reference.get_path()
+	_settings_transfer_import.focus_neighbor_bottom = _settings_clear_thumbs.get_path()
+	_settings_transfer_import.focus_neighbor_left = _settings_transfer_export.get_path()
+	_settings_transfer_import.focus_neighbor_right = _settings_transfer_export.get_path()
+	_settings_clear_thumbs.focus_neighbor_top = _settings_transfer_export.get_path()
 	_settings_clear_thumbs.focus_neighbor_bottom = _settings_reset.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_reference.get_path()
@@ -3684,6 +4123,7 @@ func _build_settings_overlay() -> void:
 	# top neighbor unchanged so the reset/cancel/save row behaves as before.
 	_build_settings_search_entries()
 	_build_import_picker_overlay()
+	_build_settings_import_confirm_overlay()
 
 
 ## Register every searchable settings row in column order. Each entry owns the
@@ -3844,6 +4284,15 @@ func _build_settings_search_entries() -> void:
 		["maintenance", "clear", "thumbnails", "previews", "cache", "SettingsClearThumbs", "clear thumbs"],
 		"maintenance"
 	)
+	# Settings export/import is a secondary maintenance action. It is
+	# searchable (so filtering never strands focused controls) but not counted
+	# in the settings total, which tracks individual persisted setting rows.
+	_register_settings_search_entry(
+		"settings_profiles", ["SettingsProfilesRow"],
+		["settings", "profile", "backup", "restore", "export", "import", "json", "checksum"],
+		"maintenance"
+	)
+	(_settings_search_entries[-1] as Dictionary)["counted"] = false
 
 
 func _register_settings_search_entry(
@@ -4369,6 +4818,114 @@ func _build_import_picker_overlay() -> void:
 	buttons_row.add_child(_import_picker_cancel)
 
 
+## Cancel-first confirmation for a validated settings import. It lives inside
+## the Settings overlay so closing Settings closes it too. Nothing is applied
+## until Confirm; Cancel, Esc, or pad B restores focus to Import settings.
+func _build_settings_import_confirm_overlay() -> void:
+	_settings_import_confirm_overlay = Control.new()
+	_settings_import_confirm_overlay.name = "SettingsImportConfirmOverlay"
+	_settings_import_confirm_overlay.visible = false
+	_settings_import_confirm_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_import_confirm_overlay.set_anchors_and_offsets_preset(
+		Control.PRESET_FULL_RECT
+	)
+	_settings_overlay.add_child(_settings_import_confirm_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_settings_import_confirm_overlay.add_child(dim)
+
+	var center := MarginContainer.new()
+	center.name = "ConfirmCenter"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.add_theme_constant_override("margin_left", 24)
+	center.add_theme_constant_override("margin_top", 24)
+	center.add_theme_constant_override("margin_right", 24)
+	center.add_theme_constant_override("margin_bottom", 24)
+	_settings_import_confirm_overlay.add_child(center)
+
+	var scroll := ScrollContainer.new()
+	scroll.name = "SettingsImportConfirmScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(scroll)
+
+	var panel := PanelContainer.new()
+	panel.name = "SettingsImportConfirmPanel"
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	scroll.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+
+	_settings_import_confirm_title = Label.new()
+	_settings_import_confirm_title.name = "SettingsImportConfirmTitle"
+	_settings_import_confirm_title.add_theme_font_size_override("font_size", 22)
+	_settings_import_confirm_title.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_settings_import_confirm_title)
+
+	_settings_import_confirm_body = Label.new()
+	_settings_import_confirm_body.name = "SettingsImportConfirmBody"
+	_settings_import_confirm_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_import_confirm_body.add_theme_font_size_override("font_size", 14)
+	_settings_import_confirm_body.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_import_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_settings_import_confirm_body)
+
+	var buttons_row := HBoxContainer.new()
+	buttons_row.name = "SettingsImportConfirmButtons"
+	buttons_row.alignment = BoxContainer.ALIGNMENT_END
+	buttons_row.add_theme_constant_override("separation", 10)
+	column.add_child(buttons_row)
+
+	_settings_import_confirm_cancel = _settings_button("SettingsImportConfirmCancel")
+	_settings_import_confirm_cancel.custom_minimum_size = Vector2(140, 40)
+	_settings_import_confirm_cancel.pressed.connect(
+		_on_settings_import_confirm_cancel_pressed
+	)
+	buttons_row.add_child(_settings_import_confirm_cancel)
+
+	_settings_import_confirm_confirm = _settings_button("SettingsImportConfirmConfirm")
+	_settings_import_confirm_confirm.custom_minimum_size = Vector2(140, 40)
+	_settings_import_confirm_confirm.pressed.connect(
+		_on_settings_import_confirm_confirm_pressed
+	)
+	buttons_row.add_child(_settings_import_confirm_confirm)
+	_wire_settings_import_confirm_focus()
+
+
+func _wire_settings_import_confirm_focus() -> void:
+	if _settings_import_confirm_cancel == null \
+			or _settings_import_confirm_confirm == null:
+		return
+	var cancel_path := _settings_import_confirm_cancel.get_path()
+	var confirm_path := _settings_import_confirm_confirm.get_path()
+	for control in [_settings_import_confirm_cancel, _settings_import_confirm_confirm]:
+		var button := control as Button
+		button.focus_neighbor_top = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+		button.focus_neighbor_bottom = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+		button.focus_neighbor_left = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+		button.focus_neighbor_right = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+		button.focus_next = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+		button.focus_previous = confirm_path if button == _settings_import_confirm_cancel else cancel_path
+
+
 func _settings_button(node_name: String) -> Button:
 	var button := Button.new()
 	button.name = node_name
@@ -4632,6 +5189,7 @@ func _apply_locale(locale: String) -> String:
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
 	_settings_clear_thumbs.text = _i18n.t("base.ui.menu.settings.clear_thumbs")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
+	_refresh_settings_transfer_locale()
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 	_refresh_settings_search_locale()
@@ -4754,6 +5312,36 @@ func _refresh_accessibility() -> void:
 			_i18n.t("base.ui.menu.profile.a11y.cycle")
 		)
 		_a11y_set(
+			_profile_rename_label,
+			_profile_rename_label.text,
+			_i18n.t("base.ui.menu.profile.a11y.rename_target")
+		)
+		_a11y_set(
+			_profile_rename_cycle,
+			_profile_rename_cycle.text,
+			_i18n.t("base.ui.menu.profile.a11y.rename_target_cycle")
+		)
+		_a11y_set(
+			_profile_rename_name_label,
+			_profile_rename_name_label.text,
+			_i18n.t("base.ui.menu.profile.a11y.rename_name")
+		)
+		_a11y_set(
+			_profile_rename_name,
+			_i18n.t("base.ui.menu.profile.a11y.rename_name"),
+			_i18n.t("base.ui.menu.profile.a11y.rename_name_hint")
+		)
+		_a11y_set(
+			_profile_rename,
+			_profile_rename.text,
+			_i18n.t("base.ui.menu.profile.a11y.rename")
+		)
+		_a11y_set(
+			_profile_rename_note,
+			_profile_rename_note.text,
+			_i18n.t("base.ui.menu.profile.a11y.rename_note")
+		)
+		_a11y_set(
 			_profile_delete_label,
 			_profile_delete_label.text,
 			_i18n.t("base.ui.menu.profile.a11y.delete_target")
@@ -4773,25 +5361,43 @@ func _refresh_accessibility() -> void:
 			_profile_delete_note.text,
 			_i18n.t("base.ui.menu.profile.a11y.delete_note")
 		)
+		var confirm_rename := _profile_confirm_kind == "rename"
+		var confirm_title_key := (
+			"base.ui.menu.profile.rename_confirm_title"
+			if confirm_rename
+			else "base.ui.menu.profile.delete_confirm_title"
+		)
 		_a11y_set(
 			_profile_confirm_title,
-			_i18n.t("base.ui.menu.profile.delete_confirm_title"),
-			_i18n.t("base.ui.menu.profile.a11y.delete_confirm_body")
+			_i18n.t(confirm_title_key),
+			_i18n.t(
+				"base.ui.menu.profile.a11y.rename_confirm_body"
+				if confirm_rename
+				else "base.ui.menu.profile.a11y.delete_confirm_body"
+			)
 		)
 		_a11y_set(
 			_profile_confirm_body,
-			_i18n.t("base.ui.menu.profile.delete_confirm_title"),
+			_i18n.t(confirm_title_key),
 			_profile_confirm_body.text
 		)
 		_a11y_set(
 			_profile_confirm_delete,
 			_profile_confirm_delete.text,
-			_i18n.t("base.ui.menu.profile.a11y.delete_confirm")
+			_i18n.t(
+				"base.ui.menu.profile.a11y.rename_confirm"
+				if confirm_rename
+				else "base.ui.menu.profile.a11y.delete_confirm"
+			)
 		)
 		_a11y_set(
 			_profile_confirm_cancel,
 			_profile_confirm_cancel.text,
-			_i18n.t("base.ui.menu.profile.a11y.delete_cancel")
+			_i18n.t(
+				"base.ui.menu.profile.a11y.rename_cancel"
+				if confirm_rename
+				else "base.ui.menu.profile.a11y.delete_cancel"
+			)
 		)
 		_a11y_set(
 			_profile_name,
@@ -5081,6 +5687,20 @@ func _refresh_accessibility() -> void:
 		)
 	)
 	_settings_status.accessibility_live = A11Y_LIVE_ASSERTIVE
+	if _settings_transfer_export != null:
+		_a11y_set(
+			_settings_transfer_export,
+			_settings_transfer_export.text,
+			_i18n.t("base.ui.menu.settings.transfer.a11y.export")
+		)
+	if _settings_transfer_import != null:
+		_a11y_set(
+			_settings_transfer_import,
+			_settings_transfer_import.text,
+			_i18n.t("base.ui.menu.settings.transfer.a11y.import")
+		)
+	if _settings_import_confirm_title != null:
+		_refresh_settings_import_confirm_labels()
 	_refresh_settings_search_a11y()
 	_refresh_import_picker_a11y()
 
@@ -5124,6 +5744,12 @@ func accessibility_snapshot() -> Dictionary:
 			"locked": _a11y_entry(_profile_locked_label, "label"),
 			"list": _a11y_entry(_profile_list_label, "label"),
 			"cycle": _a11y_entry(_profile_cycle, "button"),
+			"rename_label": _a11y_entry(_profile_rename_label, "label"),
+			"rename_cycle": _a11y_entry(_profile_rename_cycle, "button"),
+			"rename_name_label": _a11y_entry(_profile_rename_name_label, "label"),
+			"rename_name": _a11y_entry(_profile_rename_name, "text"),
+			"rename": _a11y_entry(_profile_rename, "button"),
+			"rename_note": _a11y_entry(_profile_rename_note, "label"),
 			"delete_label": _a11y_entry(_profile_delete_label, "label"),
 			"delete_cycle": _a11y_entry(_profile_delete_cycle, "button"),
 			"delete": _a11y_entry(_profile_delete, "button"),
@@ -5192,6 +5818,20 @@ func accessibility_snapshot() -> Dictionary:
 			"pad_action_keys": _pad_action_a11y_entries(),
 			"pad_actions_reset": _a11y_entry(_pad_actions_reset, "button"),
 			"capture": _a11y_entry(_settings_capture, "status"),
+			"transfer_export": _a11y_entry(_settings_transfer_export, "button"),
+			"transfer_import": _a11y_entry(_settings_transfer_import, "button"),
+			"transfer_confirm_title": _a11y_entry(
+				_settings_import_confirm_title, "heading"
+			),
+			"transfer_confirm_body": _a11y_entry(
+				_settings_import_confirm_body, "group"
+			),
+			"transfer_confirm_confirm": _a11y_entry(
+				_settings_import_confirm_confirm, "button"
+			),
+			"transfer_confirm_cancel": _a11y_entry(
+				_settings_import_confirm_cancel, "button"
+			),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -8203,6 +8843,7 @@ func _open_settings() -> void:
 	_set_pad_actions_open(false)
 	_set_conflicts_open(false)
 	_close_import_picker(false)
+	_close_settings_import_confirm(false)
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
@@ -8262,6 +8903,7 @@ func _close_settings() -> void:
 	InputBindings.cancel_pad_capture()
 	set_process(false)
 	_close_import_picker(false)
+	_close_settings_import_confirm(false)
 	_set_actions_open(false)
 	_set_pad_actions_open(false)
 	_settings_overlay.visible = false
@@ -8410,6 +9052,442 @@ func _confirm_clear_thumbnails() -> void:
 	_refresh_slot_summary()
 
 
+## Flat MenuSettings state matching the main-menu preview fields. Used by both
+## Settings export and the atomic import/rollback path.
+func _menu_settings_state() -> Dictionary:
+	return {
+		"volume": _volume,
+		"muted": _muted,
+		"sound_cues": _sound_cues,
+		"sound_cue_volume": _sound_cue_volume,
+		"window_mode": _window_mode,
+		"vsync": _vsync,
+		"fps_cap": _fps_cap,
+		"ui_scale": _ui_scale,
+		"sensitivity": _sensitivity,
+		"invert_y": _invert_y,
+		"language": _language,
+		"color_mode": _color_mode,
+		"reduced_motion": _reduced_motion,
+		"toast_announcements": _toast_announcements,
+		"toast_verbosity": _toast_verbosity,
+		"notification_prefs": _notification_prefs.duplicate(),
+		"autosave_seconds": _autosave_seconds,
+		"slot_sort": _slot_sort,
+		"day_night": _day_night,
+		"weather_visuals": _weather_visuals,
+		"weather_affects_sim": _weather_affects_sim,
+		"camera_edge_scroll": _camera_edge_scroll,
+		"camera_zoom_to_cursor": _camera_zoom_to_cursor,
+		"zone_auto_grow": MenuSettings.zone_auto_grow,
+		"crash_reports": _crash_reports,
+	}
+
+
+func _settings_transfer_error_text(result: Dictionary) -> String:
+	var code := int(result.get("code", SettingsProfiles.CODE_SCHEMA))
+	return _i18n.t(
+		SettingsProfiles.message_key(code),
+		SettingsProfiles.message_args(result)
+	)
+
+
+func _refresh_settings_transfer_locale() -> void:
+	if _settings_transfer_export == null or _settings_transfer_import == null:
+		return
+	_settings_transfer_export.text = _i18n.t(
+		"base.ui.menu.settings.transfer.export"
+	)
+	_settings_transfer_import.text = _i18n.t(
+		"base.ui.menu.settings.transfer.import"
+	)
+	_a11y_set(
+		_settings_transfer_export,
+		_settings_transfer_export.text,
+		_i18n.t("base.ui.menu.settings.transfer.a11y.export")
+	)
+	_a11y_set(
+		_settings_transfer_import,
+		_settings_transfer_import.text,
+		_i18n.t("base.ui.menu.settings.transfer.a11y.import")
+	)
+	if _settings_import_confirm_open:
+		_refresh_settings_import_confirm_labels()
+
+
+func _refresh_settings_import_confirm_labels() -> void:
+	if _settings_import_confirm_title == null:
+		return
+	var source := str(_settings_import_pending.get("path", _settings_export_path))
+	var checksum := str(_settings_import_pending.get("checksum", ""))
+	var count := int(_settings_import_pending.get("count", 0))
+	var title: String = _i18n.t(
+		"base.ui.menu.settings.transfer.confirm.title"
+	)
+	var body: String = _i18n.t(
+		"base.ui.menu.settings.transfer.confirm.body",
+		{
+			"count": _i18n.format_int(count),
+			"source": source,
+			"checksum": checksum,
+		}
+	)
+	_settings_import_confirm_title.text = title
+	_settings_import_confirm_body.text = body
+	_settings_import_confirm_confirm.text = _i18n.t(
+		"base.ui.menu.settings.transfer.confirm.confirm"
+	)
+	_settings_import_confirm_cancel.text = _i18n.t(
+		"base.ui.menu.settings.transfer.confirm.cancel"
+	)
+	_a11y_set(
+		_settings_import_confirm_title,
+		title,
+		_i18n.t("base.ui.menu.settings.transfer.a11y.title")
+	)
+	_a11y_set(
+		_settings_import_confirm_body,
+		title,
+		body
+	)
+	_a11y_set(
+		_settings_import_confirm_confirm,
+		_settings_import_confirm_confirm.text,
+		_i18n.t("base.ui.menu.settings.transfer.a11y.confirm")
+	)
+	_a11y_set(
+		_settings_import_confirm_cancel,
+		_settings_import_confirm_cancel.text,
+		_i18n.t("base.ui.menu.settings.transfer.a11y.cancel")
+	)
+
+
+## Export the current Settings values (including staged previews) as a sealed,
+## deterministic JSON document. Only the export file is written.
+func _on_settings_transfer_export_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	var result := SettingsProfiles.export_state(
+		_menu_settings_state(), _settings_export_path
+	)
+	if str(result.get("status", "error")) == "ok":
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.transfer.exported",
+			{
+				"count": _i18n.format_int(int(result.get("count", 0))),
+				"file": str(result.get("path", _settings_export_path)).get_file(),
+			}
+		)
+	else:
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.transfer.export_failed",
+			{"reason": _settings_transfer_error_text(result)}
+		)
+	_refresh_accessibility()
+
+
+## Read and validate the import file first. Invalid files show a localized
+## error and touch nothing; valid files open a Cancel-first confirmation.
+func _on_settings_transfer_import_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	if _settings_import_confirm_open:
+		return
+	var result := SettingsProfiles.import_file(_settings_export_path)
+	if str(result.get("status", "error")) != "ok":
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.transfer.import_failed",
+			{"reason": _settings_transfer_error_text(result)}
+		)
+		_refresh_accessibility()
+		return
+	_open_settings_import_confirm(result)
+
+
+func _open_settings_import_confirm(result: Dictionary) -> void:
+	if _settings_import_confirm_overlay == null:
+		return
+	_settings_import_pending = result.duplicate(true)
+	_settings_import_confirm_open = true
+	_settings_import_confirm_overlay.visible = true
+	_refresh_settings_import_confirm_labels()
+	_wire_settings_import_confirm_focus()
+	_ring_target = _settings_import_confirm_cancel
+	_settings_import_confirm_cancel.grab_focus()
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _on_settings_import_confirm_cancel_pressed() -> void:
+	if not _settings_import_confirm_open:
+		return
+	_play_ui_cue("ui_cancel")
+	_close_settings_import_confirm(true)
+
+
+func _close_settings_import_confirm(restore_focus := true) -> void:
+	if _settings_import_confirm_overlay != null:
+		_settings_import_confirm_overlay.visible = false
+	_settings_import_confirm_open = false
+	_settings_import_pending = {}
+	if restore_focus and _settings_overlay != null and _settings_overlay.visible:
+		var target: Control = null
+		if _settings_transfer_import != null \
+				and _settings_transfer_import.is_visible_in_tree():
+			target = _settings_transfer_import
+		elif _settings_search != null and _settings_search.is_visible_in_tree():
+			target = _settings_search
+		elif _settings_slider != null:
+			target = _settings_slider
+		if target != null:
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			call_deferred("_update_focus_ring")
+	_refresh_accessibility()
+
+
+## Apply every imported value to the live statics and controls. The caller
+## owns snapshotting/rollback around this step.
+func _apply_menu_settings_state(flat: Dictionary) -> void:
+	_volume = int(flat["volume"])
+	_muted = bool(flat["muted"])
+	_sound_cues = MenuSettings.apply_sound_cues(flat["sound_cues"])
+	_sound_cue_volume = MenuSettings.apply_sound_cue_volume(
+		flat["sound_cue_volume"]
+	)
+	_window_mode = str(flat["window_mode"])
+	_vsync = bool(flat["vsync"])
+	_fps_cap = int(flat["fps_cap"])
+	_ui_scale = float(flat["ui_scale"])
+	_sensitivity = float(flat["sensitivity"])
+	_invert_y = bool(flat["invert_y"])
+	_camera_edge_scroll = bool(flat["camera_edge_scroll"])
+	_camera_zoom_to_cursor = bool(flat["camera_zoom_to_cursor"])
+	_color_mode = MenuSettings.apply_color_mode(flat["color_mode"])
+	_autosave_seconds = MenuSettings.apply_autosave(flat["autosave_seconds"])
+	_reduced_motion = MenuSettings.apply_reduced_motion(flat["reduced_motion"])
+	_day_night = MenuSettings.apply_day_night(flat["day_night"])
+	_weather_visuals = MenuSettings.apply_weather_visuals(flat["weather_visuals"])
+	_weather_affects_sim = MenuSettings.apply_weather_affects_sim(
+		flat["weather_affects_sim"]
+	)
+	_toast_announcements = MenuSettings.apply_toast_announcements(
+		flat["toast_announcements"]
+	)
+	_toast_verbosity = MenuSettings.apply_toast_verbosity(flat["toast_verbosity"])
+	_notification_prefs = MenuSettings.apply_notification_prefs(
+		flat["notification_prefs"]
+	)
+	_crash_reports = MenuSettings.apply_crash_reports(flat["crash_reports"])
+	_slot_sort = MenuSettings.sanitize_slot_sort(flat["slot_sort"])
+	MenuSettings.apply(_volume, _muted)
+	MenuSettings.apply_window_mode(_window_mode)
+	MenuSettings.apply_vsync(_vsync)
+	MenuSettings.apply_fps_cap(_fps_cap)
+	MenuSettings.apply_ui_scale(_ui_scale)
+	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+	MenuSettings.apply_camera_edge_scroll(_camera_edge_scroll)
+	MenuSettings.apply_camera_zoom_to_cursor(_camera_zoom_to_cursor)
+	MenuSettings.apply_zone_auto_grow(flat["zone_auto_grow"])
+	_language = str(flat["language"])
+	_language = _apply_locale(_language)
+	_rebuild_language_options()
+	_applying_settings = true
+	_settings_slider.value = _volume
+	_settings_mute.button_pressed = _muted
+	_settings_sound_cues.select(_on_off_index(_sound_cues))
+	_settings_sound_cue_volume.value = _sound_cue_volume
+	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
+	_settings_vsync.select(_vsync_option_index(_vsync))
+	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
+	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
+	_settings_sensitivity.value = _sensitivity
+	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
+	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
+	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
+	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
+	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_day_night.select(_day_night_index(_day_night))
+	_settings_weather_visuals.select(_on_off_index(_weather_visuals))
+	_settings_weather_affects_sim.select(_on_off_index(_weather_affects_sim))
+	_settings_announcements.select(
+		MenuSettings.toast_announcements_index(_toast_announcements)
+	)
+	_settings_verbosity.select(
+		MenuSettings.toast_verbosity_index(_toast_verbosity)
+	)
+	_select_notification_prefs()
+	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
+	_settings_language.select(_language_codes.find(_language))
+	_applying_settings = false
+	_apply_menu_colors()
+	_refresh_capture_row()
+	_update_volume_value()
+	_update_sound_cue_volume_value()
+	_update_sensitivity_value()
+	_refresh_settings_transfer_locale()
+	_refresh_accessibility()
+
+
+func _menu_state_matches(flat: Dictionary) -> bool:
+	if _volume != int(flat["volume"]) \
+			or _muted != bool(flat["muted"]) \
+			or _sound_cues != bool(flat["sound_cues"]) \
+			or _sound_cue_volume != int(flat["sound_cue_volume"]) \
+			or _window_mode != str(flat["window_mode"]) \
+			or _vsync != bool(flat["vsync"]) \
+			or _fps_cap != int(flat["fps_cap"]) \
+			or not is_equal_approx(_ui_scale, float(flat["ui_scale"])) \
+			or not is_equal_approx(_sensitivity, float(flat["sensitivity"])) \
+			or _invert_y != bool(flat["invert_y"]) \
+			or _language != str(flat["language"]) \
+			or _color_mode != str(flat["color_mode"]) \
+			or _reduced_motion != bool(flat["reduced_motion"]) \
+			or _toast_announcements != str(flat["toast_announcements"]) \
+			or _toast_verbosity != str(flat["toast_verbosity"]) \
+			or _notification_prefs != flat["notification_prefs"] \
+			or _autosave_seconds != int(flat["autosave_seconds"]) \
+			or _slot_sort != str(flat["slot_sort"]) \
+			or _day_night != bool(flat["day_night"]) \
+			or _weather_visuals != bool(flat["weather_visuals"]) \
+			or _weather_affects_sim != bool(flat["weather_affects_sim"]) \
+			or _camera_edge_scroll != bool(flat["camera_edge_scroll"]) \
+			or _camera_zoom_to_cursor != bool(flat["camera_zoom_to_cursor"]) \
+			or _crash_reports != str(flat["crash_reports"]):
+		return false
+	if not is_equal_approx(MenuSettings.live_volume, float(flat["volume"])) \
+			or MenuSettings.live_muted != bool(flat["muted"]) \
+			or MenuSettings.sound_cues != bool(flat["sound_cues"]) \
+			or MenuSettings.sound_cue_volume != int(flat["sound_cue_volume"]) \
+			or MenuSettings.color_mode != str(flat["color_mode"]) \
+			or MenuSettings.reduced_motion != bool(flat["reduced_motion"]) \
+			or MenuSettings.toast_announcements != str(flat["toast_announcements"]) \
+			or MenuSettings.toast_verbosity != str(flat["toast_verbosity"]) \
+			or MenuSettings.notification_prefs != flat["notification_prefs"] \
+			or MenuSettings.autosave_seconds != int(flat["autosave_seconds"]) \
+			or MenuSettings.day_night != bool(flat["day_night"]) \
+			or MenuSettings.weather_visuals != bool(flat["weather_visuals"]) \
+			or MenuSettings.weather_affects_sim != bool(flat["weather_affects_sim"]) \
+			or MenuSettings.camera_edge_scroll != bool(flat["camera_edge_scroll"]) \
+			or MenuSettings.camera_zoom_to_cursor != bool(flat["camera_zoom_to_cursor"]) \
+			or MenuSettings.zone_auto_grow != bool(flat["zone_auto_grow"]) \
+			or MenuSettings.crash_reports != str(flat["crash_reports"]):
+		return false
+	return _i18n.locale() == str(flat["language"])
+
+
+func _save_menu_settings_state(flat: Dictionary) -> Error:
+	return MenuSettings.save_to(
+		_settings_path,
+		int(flat["volume"]),
+		bool(flat["muted"]),
+		str(flat["window_mode"]),
+		bool(flat["vsync"]),
+		int(flat["fps_cap"]),
+		float(flat["ui_scale"]),
+		float(flat["sensitivity"]),
+		bool(flat["invert_y"]),
+		str(flat["color_mode"]),
+		int(flat["autosave_seconds"]),
+		bool(flat["reduced_motion"]),
+		str(flat["language"]),
+		str(flat["slot_sort"]),
+		str(flat["crash_reports"]),
+		str(flat["toast_announcements"]),
+		flat["notification_prefs"],
+		bool(flat["day_night"]),
+		bool(flat["weather_visuals"]),
+		bool(flat["camera_edge_scroll"]),
+		bool(flat["camera_zoom_to_cursor"]),
+		str(flat["toast_verbosity"]),
+		bool(flat["weather_affects_sim"]),
+		bool(flat["zone_auto_grow"]),
+		bool(flat["sound_cues"]),
+		int(flat["sound_cue_volume"])
+	)
+
+
+## After a committed import, the persisted state is the new baseline so
+## Cancel later cannot rewind live settings to the pre-open snapshot.
+func _sync_open_baseline_after_import() -> void:
+	_open_volume = _volume
+	_open_muted = _muted
+	_open_sound_cues = _sound_cues
+	_open_sound_cue_volume = _sound_cue_volume
+	_open_window_mode = _window_mode
+	_open_vsync = _vsync
+	_open_fps_cap = _fps_cap
+	_open_ui_scale = _ui_scale
+	_open_sensitivity = _sensitivity
+	_open_invert_y = _invert_y
+	_open_camera_edge_scroll = _camera_edge_scroll
+	_open_camera_zoom_to_cursor = _camera_zoom_to_cursor
+	_open_color_mode = _color_mode
+	_open_autosave_seconds = _autosave_seconds
+	_open_reduced_motion = _reduced_motion
+	_open_day_night = _day_night
+	_open_weather_visuals = _weather_visuals
+	_open_weather_affects_sim = _weather_affects_sim
+	_open_toast_announcements = _toast_announcements
+	_open_toast_verbosity = _toast_verbosity
+	_open_notification_prefs = _notification_prefs.duplicate()
+	_open_crash_reports = _crash_reports
+	_open_language = _language
+
+
+func _on_settings_import_confirm_confirm_pressed() -> void:
+	if not _settings_import_confirm_open or _settings_import_pending.is_empty():
+		return
+	var imported: Dictionary = _settings_import_pending
+	var flat: Dictionary = (imported.get("flat", {}) as Dictionary).duplicate(true)
+	if flat.is_empty():
+		_close_settings_import_confirm(true)
+		return
+	var before := _menu_settings_state()
+	_apply_menu_settings_state(flat)
+	var save_error := _save_menu_settings_state(flat)
+	var applied_ok := _menu_state_matches(flat)
+	if save_error != OK or not applied_ok:
+		_apply_menu_settings_state(before)
+		_close_settings_import_confirm(false)
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.transfer.save_failed"
+		)
+		if _settings_overlay != null and _settings_overlay.visible:
+			var target: Control = _settings_transfer_import
+			if target == null or not target.is_visible_in_tree():
+				target = _settings_search
+			if target != null:
+				_ring_target = target
+				target.grab_focus()
+				_update_focus_ring()
+				call_deferred("_update_focus_ring")
+		_refresh_accessibility()
+		return
+	_sync_open_baseline_after_import()
+	_close_settings_import_confirm(false)
+	_settings_status.text = _i18n.t(
+		"base.ui.menu.settings.transfer.imported",
+		{
+			"count": _i18n.format_int(int(imported.get("count", 0))),
+			"file": str(imported.get("file", str(imported.get("path", "")).get_file())),
+		}
+	)
+	_play_ui_cue("ui_confirm")
+	if _settings_overlay != null and _settings_overlay.visible:
+		var target: Control = _settings_transfer_import
+		if target == null or not target.is_visible_in_tree():
+			target = _settings_search
+		if target != null:
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			call_deferred("_update_focus_ring")
+	_refresh_accessibility()
+
+
 func _on_settings_save() -> void:
 	InputBindings.cancel_capture()
 	InputBindings.cancel_pad_capture()
@@ -8501,12 +9579,15 @@ func _play_ui_cue(cue_id: String) -> void:
 ## item. The menu is the root of the scene stack, so there is no scene to go
 ## back to.
 func _back() -> void:
+	if _settings_import_confirm_open:
+		_on_settings_import_confirm_cancel_pressed()
+		return
 	if _import_picker_open:
 		_on_import_picker_cancel_pressed()
 		return
 	if _profile_overlay != null and _profile_overlay.visible:
-		if not _profile_confirm_pending.is_empty():
-			_cancel_profile_delete_confirm()
+		if _profile_confirm_open():
+			_cancel_profile_confirm()
 		else:
 			_close_profile_picker()
 		return
@@ -12336,6 +13417,37 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.profile.locked",
 		"base.ui.menu.profile.list",
 		"base.ui.menu.profile.cycle",
+		"base.ui.menu.profile.rename_target",
+		"base.ui.menu.profile.rename_target_button",
+		"base.ui.menu.profile.rename",
+		"base.ui.menu.profile.rename_name_label",
+		"base.ui.menu.profile.rename_name_hint",
+		"base.ui.menu.profile.rename_note.default",
+		"base.ui.menu.profile.rename_note.active",
+		"base.ui.menu.profile.rename_note.locked",
+		"base.ui.menu.profile.rename_note.missing",
+		"base.ui.menu.profile.rename_note.ready",
+		"base.ui.menu.profile.rename_confirm_title",
+		"base.ui.menu.profile.rename_confirm_body",
+		"base.ui.menu.profile.rename_confirm_cancel",
+		"base.ui.menu.profile.renamed",
+		"base.ui.menu.profile.error.rename.invalid",
+		"base.ui.menu.profile.error.rename.default",
+		"base.ui.menu.profile.error.rename.active",
+		"base.ui.menu.profile.error.rename.existing",
+		"base.ui.menu.profile.error.rename.missing",
+		"base.ui.menu.profile.error.rename.not_directory",
+		"base.ui.menu.profile.error.rename.unsafe",
+		"base.ui.menu.profile.error.rename.failed",
+		"base.ui.menu.profile.a11y.rename_target",
+		"base.ui.menu.profile.a11y.rename_target_cycle",
+		"base.ui.menu.profile.a11y.rename_name",
+		"base.ui.menu.profile.a11y.rename_name_hint",
+		"base.ui.menu.profile.a11y.rename",
+		"base.ui.menu.profile.a11y.rename_note",
+		"base.ui.menu.profile.a11y.rename_confirm_body",
+		"base.ui.menu.profile.a11y.rename_confirm",
+		"base.ui.menu.profile.a11y.rename_cancel",
 		"base.ui.menu.profile.name_label",
 		"base.ui.menu.profile.name_hint",
 		"base.ui.menu.profile.create",

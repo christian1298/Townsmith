@@ -119,6 +119,23 @@ SMOKES=(
   smoke_night_lights_expanded
   smoke_bus_line_delete
   smoke_land_value_sort
+  smoke_minimap_color_mode
+  smoke_minimap_legend
+  smoke_minimap_oneway_arrows
+  smoke_rtl_mp_panels
+  smoke_controls_copy_export
+  smoke_notifications_export
+  smoke_construction_queue_sort
+  smoke_service_staffing_filter
+  smoke_research_status_filter
+  smoke_production_panel_filter
+  smoke_budget_export
+  smoke_locate_district_filter
+  smoke_profile_rename
+  smoke_settings_export_import
+  smoke_loan_borrow
+  smoke_bus_line_duplicate
+  smoke_weather_wind_row
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"

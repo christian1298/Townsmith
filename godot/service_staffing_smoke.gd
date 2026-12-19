@@ -69,6 +69,23 @@ const I18N_KEYS := [
 	"base.ui.service_staffing.a11y.site_building",
 	"base.ui.service_staffing.a11y.site_unavailable",
 	"base.ui.service_staffing.a11y.unavailable",
+	"base.ui.service_staffing.a11y.live",
+	"base.ui.service_staffing.filter.label",
+	"base.ui.service_staffing.filter.all",
+	"base.ui.service_staffing.filter.chip",
+	"base.ui.service_staffing.filter.a11y",
+	"base.ui.service_staffing.filter.a11y_group",
+	"base.ui.service_staffing.filter.a11y_group_desc",
+	"base.ui.service_staffing.filter.desc.all",
+	"base.ui.service_staffing.filter.desc.staffed",
+	"base.ui.service_staffing.filter.desc.short",
+	"base.ui.service_staffing.filter.desc.empty",
+	"base.ui.service_staffing.filter.no_match",
+	"base.ui.service_staffing.filter.summary",
+	"base.ui.service_staffing.filter.a11y_summary",
+	"base.ui.service_staffing.filter.a11y_summary_join",
+	"base.ui.service_staffing.filter.announce",
+	"base.ui.service_staffing.filter.announce_none",
 ]
 const PSEUDO_ACCENTS := {
 	"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý",
@@ -191,7 +208,12 @@ func _run() -> void:
 			panel.handle_pad("ui_down") and panel.focused_index() == index,
 			"pad.down_%d" % index
 		) and pad_ok
-	pad_ok = _check(panel.handle_pad("ui_down") and panel.focused_index() == 0, "pad.wrap_down") and pad_ok
+	pad_ok = _check(
+		panel.handle_pad("ui_down")
+			and panel.has_filter_focus()
+			and panel.focused_filter_mode() == "all",
+		"pad.wrap_down"
+	) and pad_ok
 	pad_ok = _check(panel.handle_pad("ui_up") and panel.focused_index() == 3, "pad.wrap_up") and pad_ok
 	var state_before := JSON.stringify(panel.state())
 	pad_ok = _check(panel.handle_pad("ui_accept"), "pad.accept_readonly") and pad_ok

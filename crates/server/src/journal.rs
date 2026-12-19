@@ -345,6 +345,50 @@ pub struct JournalOpenReport {
     pub file_bytes: u64,
 }
 
+/// Result of the read-only [`JournalRuntime::inspect`] path.
+///
+/// Every field describes the stored document as validated; nothing is
+/// created, repaired, closed, or rewritten. Absent retention metadata is
+/// `None` rather than a fabricated zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalInspection {
+    /// Stored header record.
+    pub header: JournalHeader,
+    /// Maximum retained entry count recorded in the header.
+    pub max_entries: u64,
+    /// Retained entries after applying the header cap and retention floor.
+    pub entries: usize,
+    /// First retained sequence, or `None` for an empty window.
+    pub first_seq: Option<u64>,
+    /// Last retained sequence, or `None` for an empty window.
+    pub last_seq: Option<u64>,
+    /// Retained accepted entries.
+    pub accepted: usize,
+    /// Retained rejected entries.
+    pub rejected: usize,
+    /// Tick of the last retained entry, if any.
+    pub last_entry_tick: Option<u64>,
+    /// `accepted` or `rejected` for the last retained entry, if any.
+    pub last_entry_kind: Option<&'static str>,
+    /// Kind label of the final stored record.
+    pub last_record_kind: &'static str,
+    /// Explicit retention floor from the stored control record, if present.
+    pub floor_seq: Option<u64>,
+    /// Next sequence the validated model would assign.
+    pub next_seq: u64,
+    /// Assigned entries no longer retained (retention or entry cap).
+    pub dropped: u64,
+    /// Stable retained-window checksum from the pure journal model.
+    pub checksum: u64,
+    /// Stored file length in bytes.
+    pub file_bytes: u64,
+    /// Recovery code the stored close/Eof state implies (`journal.clean` or
+    /// `journal.unclosed`).
+    pub recovery: &'static str,
+    /// Whether a close marker ended the stored file.
+    pub closed: bool,
+}
+
 /// Result of an accepted [`JournalRuntime::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JournalAppend {
@@ -400,6 +444,8 @@ pub enum JournalRuntimeError {
     InvalidConfig(&'static str),
     /// The file ended before a complete header record.
     HeaderIncomplete,
+    /// The file ended before a complete final record after a valid header.
+    Truncated,
     /// The header is not usable.
     HeaderInvalid(&'static str),
     /// The runtime or model version is unsupported.
@@ -442,6 +488,7 @@ impl JournalRuntimeError {
             Self::Io(_) => codes::IO,
             Self::InvalidConfig(_) => codes::INVALID_CONFIG,
             Self::HeaderIncomplete => codes::HEADER_INCOMPLETE,
+            Self::Truncated => codes::RECOVERY_TRUNCATED,
             Self::HeaderInvalid(_) => codes::HEADER_INVALID,
             Self::UnsupportedVersion(_) => codes::UNSUPPORTED_VERSION,
             Self::Corrupt(code) => code,
@@ -462,6 +509,7 @@ impl std::fmt::Display for JournalRuntimeError {
             Self::Io(error) => write!(f, "{}: {error}", self.code()),
             Self::InvalidConfig(detail) => write!(f, "{}: {detail}", self.code()),
             Self::HeaderIncomplete => f.write_str(self.code()),
+            Self::Truncated => f.write_str(self.code()),
             Self::HeaderInvalid(detail) => write!(f, "{}: {detail}", self.code()),
             Self::UnsupportedVersion(version) => {
                 write!(f, "{}: version {version}", self.code())
@@ -653,25 +701,7 @@ impl JournalRuntime {
             }
         }
 
-        let mut model = seeded_model(header.epoch, config.max_entries, parsed.floor_seq)?;
-        let mut previous_tick: Option<u64> = None;
-        for record in &parsed.entries {
-            if record.entry.seq != model.next_seq() {
-                return Err(JournalRuntimeError::Corrupt("journal.gap"));
-            }
-            if let Some(previous) = previous_tick {
-                if record.entry.tick < previous {
-                    return Err(JournalRuntimeError::Corrupt("journal.tick_order"));
-                }
-            }
-            previous_tick = Some(record.entry.tick);
-            model.append(record.entry.clone())?;
-            if model.chain_hash() != record.chain {
-                return Err(JournalRuntimeError::Corrupt("journal.chain_mismatch"));
-            }
-        }
-        model.validate_loaded()?;
-
+        let model = validated_model(&header, config.max_entries, &parsed)?;
         let discard =
             u64::try_from(bytes.len().saturating_sub(parsed.valid_len)).unwrap_or(u64::MAX);
         let recovery = match stop {
@@ -722,6 +752,106 @@ impl JournalRuntime {
                 failed: false,
             },
             report,
+        })
+    }
+
+    /// Inspect an existing journal without creating, repairing, or closing it.
+    ///
+    /// This reads the stored journal and snapshot sidecar only; it never opens
+    /// a write handle, truncates a tail, rewrites a snapshot fallback, or
+    /// writes a close marker. Missing, malformed, truncated, unsupported,
+    /// oversized, or otherwise invalid journals fail closed with a stable
+    /// runtime code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalRuntimeError::Truncated`] for an incomplete final
+    /// record and the same codes as [`Self::open`] for invalid headers,
+    /// versions, snapshots, framing, chains, or files larger than
+    /// [`MAX_JOURNAL_FILE_BYTES`].
+    pub fn inspect(path: impl AsRef<Path>) -> Result<JournalInspection, JournalRuntimeError> {
+        let path = path.as_ref();
+        let metadata = fs::metadata(path)?;
+        if metadata.len() > MAX_JOURNAL_FILE_BYTES {
+            return Err(JournalRuntimeError::Corrupt("journal.file_too_large"));
+        }
+        let bytes = fs::read(path)?;
+        let sidecar = read_snapshot_manifest(path)?;
+        let parsed = parse_journal(&bytes)?;
+        let header = parsed.header.clone();
+        let max_entries = usize::try_from(parsed.max_entries)
+            .map_err(|_| JournalRuntimeError::InvalidConfig("header max_entries is too large"))?;
+        if max_entries == 0 {
+            return Err(JournalRuntimeError::HeaderInvalid("max_entries is zero"));
+        }
+        if let Some(snapshot) = &sidecar {
+            check_snapshot_owner(snapshot, &header)?;
+        }
+        let effective_snapshot = match (sidecar, parsed.snapshot.clone()) {
+            (Some(snapshot), _) => Some(snapshot),
+            (None, Some(snapshot)) => Some(snapshot),
+            (None, None) => None,
+        };
+        if let Some(snapshot) = &effective_snapshot {
+            check_snapshot_owner(snapshot, &header)?;
+            if snapshot.last_seq < parsed.floor_seq {
+                return Err(JournalRuntimeError::Corrupt(
+                    "journal.snapshot_behind_floor",
+                ));
+            }
+        }
+        let last_valid_seq = parsed
+            .entries
+            .last()
+            .map_or(parsed.floor_seq, |record| record.entry.seq);
+        match parsed.stop {
+            Stop::Corrupt(code) => return Err(JournalRuntimeError::Corrupt(code)),
+            Stop::Truncated => return Err(JournalRuntimeError::Truncated),
+            Stop::Close | Stop::Eof => {}
+        }
+        if let Some(snapshot) = &effective_snapshot {
+            if snapshot.last_seq > last_valid_seq {
+                return Err(JournalRuntimeError::Truncated);
+            }
+        }
+
+        let model = validated_model(&header, max_entries, &parsed)?;
+        let entries = model.entries();
+        let accepted = entries.iter().filter(|entry| entry.accepted).count();
+        let rejected = entries.len() - accepted;
+        let last_entry = entries.last();
+        let next_seq = model.next_seq();
+        let dropped = next_seq
+            .saturating_sub(1)
+            .saturating_sub(entries.len() as u64);
+        let recovery = match parsed.stop {
+            Stop::Close => codes::RECOVERY_CLEAN,
+            _ => codes::RECOVERY_UNCLOSED,
+        };
+        Ok(JournalInspection {
+            header,
+            max_entries: parsed.max_entries,
+            entries: entries.len(),
+            first_seq: entries.first().map(|entry| entry.seq),
+            last_seq: last_entry.map(|entry| entry.seq),
+            accepted,
+            rejected,
+            last_entry_tick: last_entry.map(|entry| entry.tick),
+            last_entry_kind: last_entry.map(|entry| {
+                if entry.accepted {
+                    "accepted"
+                } else {
+                    "rejected"
+                }
+            }),
+            last_record_kind: record_kind_label(parsed.last_record_kind),
+            floor_seq: parsed.retention_floor,
+            next_seq,
+            dropped,
+            checksum: model.checksum(),
+            file_bytes: bytes.len() as u64,
+            recovery,
+            closed: matches!(parsed.stop, Stop::Close),
         })
     }
 
@@ -1202,6 +1332,45 @@ fn check_snapshot_owner(
     Ok(())
 }
 
+/// Validate stored entry records against the seeded model, as [`JournalRuntime::open`] and
+/// [`JournalRuntime::inspect`] both require.
+fn validated_model(
+    header: &JournalHeader,
+    max_entries: usize,
+    parsed: &ParsedJournal,
+) -> Result<Journal, JournalRuntimeError> {
+    let mut model = seeded_model(header.epoch, max_entries, parsed.floor_seq)?;
+    let mut previous_tick: Option<u64> = None;
+    for record in &parsed.entries {
+        if record.entry.seq != model.next_seq() {
+            return Err(JournalRuntimeError::Corrupt("journal.gap"));
+        }
+        if let Some(previous) = previous_tick {
+            if record.entry.tick < previous {
+                return Err(JournalRuntimeError::Corrupt("journal.tick_order"));
+            }
+        }
+        previous_tick = Some(record.entry.tick);
+        model.append(record.entry.clone())?;
+        if model.chain_hash() != record.chain {
+            return Err(JournalRuntimeError::Corrupt("journal.chain_mismatch"));
+        }
+    }
+    model.validate_loaded()?;
+    Ok(model)
+}
+
+fn record_kind_label(kind: u8) -> &'static str {
+    match kind {
+        KIND_HEADER => "header",
+        KIND_ENTRY => "entry",
+        KIND_SNAPSHOT => "snapshot",
+        KIND_RETENTION => "retention",
+        KIND_CLOSE => "close",
+        _ => "unknown",
+    }
+}
+
 /// Seed the model with a retained floor but no entries.
 ///
 /// [`Journal::new`] always starts at sequence 1. A compacted journal starts at
@@ -1400,9 +1569,11 @@ struct ParsedJournal {
     max_entries: u64,
     entries: Vec<EntryRecord>,
     floor_seq: u64,
+    retention_floor: Option<u64>,
     snapshot: Option<SnapshotManifest>,
     stop: Stop,
     valid_len: usize,
+    last_record_kind: u8,
 }
 
 fn parse_journal(bytes: &[u8]) -> Result<ParsedJournal, JournalRuntimeError> {
@@ -1422,8 +1593,10 @@ fn parse_journal(bytes: &[u8]) -> Result<ParsedJournal, JournalRuntimeError> {
 
     let mut entries = Vec::new();
     let mut floor_seq = 0;
+    let mut retention_floor = None;
     let mut snapshot = None;
     let mut closed = false;
+    let mut last_record_kind = KIND_HEADER;
     let stop = loop {
         if closed {
             if pos != bytes.len() {
@@ -1433,27 +1606,31 @@ fn parse_journal(bytes: &[u8]) -> Result<ParsedJournal, JournalRuntimeError> {
         }
         let frame = read_record(bytes, &mut pos);
         match frame {
-            Ok(Some((kind, payload))) => match kind {
-                KIND_ENTRY => entries.push(decode_entry(payload)?),
-                KIND_SNAPSHOT => snapshot = Some(decode_snapshot(payload)?),
-                KIND_RETENTION => {
-                    let (floor, _next_seq, _chain) = decode_retention(payload)?;
-                    if floor < floor_seq {
-                        return Err(JournalRuntimeError::Corrupt("journal.retention_floor"));
+            Ok(Some((kind, payload))) => {
+                last_record_kind = kind;
+                match kind {
+                    KIND_ENTRY => entries.push(decode_entry(payload)?),
+                    KIND_SNAPSHOT => snapshot = Some(decode_snapshot(payload)?),
+                    KIND_RETENTION => {
+                        let (floor, _next_seq, _chain) = decode_retention(payload)?;
+                        if floor < floor_seq {
+                            return Err(JournalRuntimeError::Corrupt("journal.retention_floor"));
+                        }
+                        floor_seq = floor;
+                        retention_floor = Some(floor);
                     }
-                    floor_seq = floor;
-                }
-                KIND_CLOSE => {
-                    if !payload.is_empty() {
-                        return Err(JournalRuntimeError::Corrupt("journal.close_payload"));
+                    KIND_CLOSE => {
+                        if !payload.is_empty() {
+                            return Err(JournalRuntimeError::Corrupt("journal.close_payload"));
+                        }
+                        closed = true;
                     }
-                    closed = true;
+                    KIND_HEADER => {
+                        return Err(JournalRuntimeError::Corrupt("journal.duplicate_header"))
+                    }
+                    _ => return Err(JournalRuntimeError::Corrupt("journal.unknown_record")),
                 }
-                KIND_HEADER => {
-                    return Err(JournalRuntimeError::Corrupt("journal.duplicate_header"))
-                }
-                _ => return Err(JournalRuntimeError::Corrupt("journal.unknown_record")),
-            },
+            }
             Ok(None) => break Stop::Eof,
             Err(RecordRead::Truncated) => break Stop::Truncated,
             Err(RecordRead::Corrupt(code)) => break Stop::Corrupt(code),
@@ -1469,9 +1646,11 @@ fn parse_journal(bytes: &[u8]) -> Result<ParsedJournal, JournalRuntimeError> {
         max_entries,
         entries,
         floor_seq,
+        retention_floor,
         snapshot,
         valid_len,
         stop,
+        last_record_kind,
     })
 }
 

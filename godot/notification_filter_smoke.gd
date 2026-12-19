@@ -242,11 +242,15 @@ func _run() -> void:
 	_check(_menu.open_notifications(), "focus.reopen")
 	_check(_menu.notification_shown_count() == 0 and _menu.notification_filter_empty(), "focus.reopen_empty")
 	_check(_menu.notification_focus_id() == "notifications_category", "focus.reopen_first_filter")
-	# Ring order: category -> severity -> search -> Clear all -> Close -> category when empty.
+	# Ring order: category -> severity -> search -> Copy -> Export -> Clear all -> Close -> category when empty.
 	_check(_menu.handle_key(KEY_TAB), "ring.tab")
 	_check(_menu.notification_focus_id() == "notifications_severity", "ring.tab_severity")
 	_check(_menu.handle_key(KEY_TAB), "ring.tab_search")
 	_check(_menu.notification_focus_id() == "notifications_search", "ring.tab_search_focus")
+	_check(_menu.handle_key(KEY_TAB), "ring.tab_copy")
+	_check(_menu.notification_focus_id() == "notifications_copy", "ring.tab_copy_focus")
+	_check(_menu.handle_key(KEY_TAB), "ring.tab_export")
+	_check(_menu.notification_focus_id() == "notifications_export", "ring.tab_export_focus")
 	_check(_menu.handle_key(KEY_TAB), "ring.tab2")
 	_check(_menu.notification_focus_id() == "notifications_clear", "ring.tab_clear")
 	_check(_menu.handle_key(KEY_TAB), "ring.tab3")
@@ -274,6 +278,8 @@ func _run() -> void:
 	_check(_menu.notifications_open() and _menu.is_open() and get_tree().paused, "clear.still_modal")
 	_menu.handle_key(KEY_TAB) # severity
 	_menu.handle_key(KEY_TAB) # search
+	_menu.handle_key(KEY_TAB) # copy
+	_menu.handle_key(KEY_TAB) # export
 	_menu.handle_key(KEY_TAB) # close (clear disabled)
 	_check(_menu.notification_focus_id() == "notifications_close", "clear.ring_skips_disabled")
 	_check(_menu.handle_joy_button(JOY_BUTTON_B), "clear.close_panel")

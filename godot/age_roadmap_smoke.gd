@@ -525,6 +525,11 @@ func _run() -> void:
 	) and world_ok
 	world_ok = _check(
 		_world._dispatch_gamepad("ui_down")
+			and _world.service_staffing_panel.has_filter_focus(),
+		"world.pad_to_service_filter"
+	) and world_ok
+	world_ok = _check(
+		_world._dispatch_gamepad("ui_down")
 			and panel_node.has_row_focus()
 			and panel_node.focused_index() == 0,
 		"world.pad_to_age_roadmap"

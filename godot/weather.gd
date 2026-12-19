@@ -78,6 +78,12 @@ const SNOW_SPIN_DEG := 70.0
 ## direction, and `*_GRAVITY_DRAG` scales the horizontal gravity component.
 const WIND_MAX_SPEED := 5.0
 const WIND_MIN_FRACTION := 0.25
+## Below this horizontal speed a direction is unstable, so the HUD reports
+## calm instead of a compass point.
+const WIND_CALM_MPS := 0.05
+## Compass codes in clockwise order from north (-Z); the readable labels are
+## localized under `base.ui.weather.compass.<code>`.
+const WIND_DIRECTIONS := ["n", "ne", "e", "se", "s", "sw", "w", "nw"]
 const RAIN_WIND_TERMINAL_MPS := 12.0
 const SNOW_WIND_TERMINAL_MPS := 3.0
 const RAIN_GRAVITY_DRAG := 0.25
@@ -327,6 +333,29 @@ static func wind_vector(day: int, season: int, seed: int) -> Vector3:
 ## Convenience wrapper reading the season from the day, matching `forecast_for`.
 static func wind_for(day: int, seed: int) -> Vector3:
 	return wind_vector(day, season_for(day), seed)
+
+
+## Horizontal speed of a wind vector in m/s, ignoring any accidental Y value.
+static func wind_speed(vector: Vector3) -> float:
+	return Vector2(vector.x, vector.z).length()
+
+
+## Readable compass direction for a horizontal wind vector. North is -Z and
+## east is +X (the standard Godot world axes), and the label names the
+## direction the wind blows toward. Returns a dictionary with `calm`,
+## `direction` (code or "calm"), `index` (-1 when calm), and `speed`.
+static func wind_descriptor(vector: Vector3) -> Dictionary:
+	var speed := wind_speed(vector)
+	if not is_finite(speed) or speed < WIND_CALM_MPS:
+		return {"calm": true, "direction": "calm", "index": -1, "speed": 0.0}
+	var angle := atan2(vector.x, -vector.z)
+	var index := posmod(roundi(angle / (TAU / 8.0)), WIND_DIRECTIONS.size())
+	return {
+		"calm": false,
+		"direction": str(WIND_DIRECTIONS[index]),
+		"index": index,
+		"speed": speed,
+	}
 
 
 ## 32-bit integer hash; masks keep GDScript's signed 64-bit ints stable.

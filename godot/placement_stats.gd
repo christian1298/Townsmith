@@ -18,6 +18,7 @@ extends PanelContainer
 ## bounded (<=120 char) accessibility strings follow EN/DE.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 
 const NOT_AVAILABLE := "—"
@@ -68,7 +69,9 @@ var _grid: GridContainer
 func _ready() -> void:
 	if _i18n == null:
 		_i18n = WorldI18n.new()
+	_connect_locale()
 	_build_ui()
+	_apply_direction()
 	_apply_labels()
 	if _applied:
 		_apply_state()
@@ -77,11 +80,47 @@ func _ready() -> void:
 func configure(p_i18n = null) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
+	_connect_locale()
 	if _title == null:
 		_build_ui()
+	_apply_direction()
 	_apply_labels()
 	if _applied:
 		_apply_state()
+
+
+func _connect_locale() -> void:
+	if _i18n == null:
+		return
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
+
+
+## Active layout direction ("ltr"/"rtl") for the placement preview card.
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror the card for `direction`. Labels/title inherit the mirrored layout;
+## value cells keep explicit LTR text flow so footprint, costs, litres, capacity,
+## and structure numbers stay readable.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	for widgets in _row_widgets.values():
+		var value: Label = (widgets as Dictionary).get("value", null)
+		if value != null:
+			value.text_direction = Control.TEXT_DIRECTION_LTR
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_direction()
 
 
 func _build_ui() -> void:

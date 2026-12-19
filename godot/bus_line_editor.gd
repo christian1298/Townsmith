@@ -4,21 +4,24 @@ extends Control
 ## (docs/02 transit lines, docs/56, docs/101 follow-up).
 ##
 ## The host opens the modal from the **Edit lines** HUD button or `Ctrl+L`, and
-## connects `apply_requested` to the bridge's `transit_update_line` and
-## `delete_requested` to `transit_remove_line`. This panel never touches a
-## store, treasury, save, or simulation tick: it stages the four fields,
-## validates local numeric parsing and no-op edits, asks for Cancel-first
-## confirmation before emitting a delete request, and announces refusals with a
+## connects `apply_requested` to the bridge's `transit_update_line`,
+## `delete_requested` to `transit_remove_line`, and `duplicate_requested` to
+## the world's authoritative `transit_add_line` duplicate path. This panel
+## never touches a store, treasury, save, or simulation tick: it stages the
+## four fields, validates local numeric parsing and no-op edits, asks for
+## Cancel-first confirmation before emitting a delete or duplicate request,
+## derives a deterministic unique copy name, and announces refusals with a
 ## polite live region. A successful bridge update closes the modal and returns
-## focus to the control that opened it; a deletion refreshes the open list.
+## focus to the control that opened it; a deletion or duplication refreshes
+## the open list and selects the affected row.
 ##
 ## Interaction:
-##   - Up/Down/Tab or the D-pad move across line rows, fields, Apply, Delete,
-##     Cancel, and the confirmation buttons.
+##   - Up/Down/Tab or the D-pad move across line rows, fields, Apply,
+##     Duplicate, Delete, Cancel, and the confirmation buttons.
 ##   - Enter/A on a line row selects it; on a numeric field Left/Right step
-##     headway (+60 s), capacity (+5), and fare (+0.5); on Apply/Delete/Cancel
-##     or the confirmation buttons activates. Left/Right also move between
-##     confirmation buttons.
+##     headway (+60 s), capacity (+5), and fare (+0.5); on Apply/Duplicate/
+##     Delete/Cancel or the confirmation buttons activates. Left/Right also
+##     move between confirmation buttons.
 ##   - Typed LineEdit values are sent as-is (trimmed for the name) to the
 ##     bridge so its stable bounds/error codes drive refusal feedback.
 ##   - Esc/B cancels the confirmation first (restoring focus to Delete), then
@@ -27,6 +30,7 @@ extends Control
 
 signal apply_requested(payload: Dictionary)
 signal delete_requested(payload: Dictionary)
+signal duplicate_requested(payload: Dictionary)
 signal closed
 
 const A11Y_LIVE_POLITE := 1
@@ -45,6 +49,7 @@ const FARE_STEP := 0.5
 const FIELD_IDS: Array[String] = ["name", "headway", "capacity", "fare"]
 const DEFAULT_REMOVE_REFUND := 2500.0
 const DEFAULT_REMOVE_REFUND_PERCENT := 50
+const DEFAULT_ADD_COST := 5000.0
 
 const TEXT_COLOR := Color(0.9, 0.93, 0.97)
 const DETAIL_COLOR := Color(0.72, 0.76, 0.82)
@@ -57,6 +62,7 @@ var _i18n
 var _open := false
 var _lines: Array[Dictionary] = []
 var _total_lines := 0
+var _taken_names: Dictionary = {}
 var _line_buttons: Dictionary = {}
 var _selected_id := -1
 var _status_text := ""
@@ -83,16 +89,21 @@ var _headway_input: LineEdit
 var _capacity_input: LineEdit
 var _fare_input: LineEdit
 var _apply_button: Button
+var _duplicate_button: Button
 var _delete_button: Button
 var _cancel_button: Button
 var _confirm_box: VBoxContainer
 var _confirm_label: Label
+var _confirm_detail_label: Label
 var _confirm_delete_button: Button
 var _confirm_cancel_button: Button
 var _confirm_open := false
 var _confirm_id := -1
+var _confirm_action := "delete"
+var _confirm_duplicate_name := ""
 var _remove_refund := DEFAULT_REMOVE_REFUND
 var _remove_refund_percent := DEFAULT_REMOVE_REFUND_PERCENT
+var _add_cost := DEFAULT_ADD_COST
 var _status_label: Label
 var _hint_label: Label
 var _a11y: Label
@@ -213,12 +224,37 @@ func delete_text() -> String:
 	return _delete_button.text if _delete_button != null else ""
 
 
+func duplicate_button() -> Button:
+	return _duplicate_button
+
+
+func duplicate_text() -> String:
+	return _duplicate_button.text if _duplicate_button != null else ""
+
+
+func duplicate_preview_name() -> String:
+	if _selected_id < 0 or _lines.is_empty():
+		return ""
+	var line := _line_by_id(_selected_id)
+	if line.is_empty():
+		return ""
+	return _derive_duplicate_name(line)
+
+
+func confirm_action() -> String:
+	return _confirm_action if _confirm_open else ""
+
+
 func confirm_visible() -> bool:
 	return _confirm_open and _confirm_box != null and _confirm_box.visible
 
 
 func confirm_text() -> String:
 	return _confirm_label.text if _confirm_label != null else ""
+
+
+func confirm_detail_text() -> String:
+	return _confirm_detail_label.text if _confirm_detail_label != null else ""
 
 
 func confirm_line_id() -> int:
@@ -229,11 +265,19 @@ func confirm_delete_button() -> Button:
 	return _confirm_delete_button
 
 
+func confirm_duplicate_button() -> Button:
+	return _confirm_delete_button
+
+
 func confirm_cancel_button() -> Button:
 	return _confirm_cancel_button
 
 
 func confirm_delete_text() -> String:
+	return _confirm_delete_button.text if _confirm_delete_button != null else ""
+
+
+func confirm_duplicate_text() -> String:
 	return _confirm_delete_button.text if _confirm_delete_button != null else ""
 
 
@@ -309,6 +353,7 @@ func open_panel(payload: Dictionary) -> bool:
 	_remove_refund_percent = int(payload.get(
 		"remove_refund_percent", DEFAULT_REMOVE_REFUND_PERCENT
 	))
+	_add_cost = float(payload.get("add_cost", DEFAULT_ADD_COST))
 	_reset_confirm_state()
 	_load_lines(payload)
 	_open = true
@@ -360,6 +405,7 @@ func show_error(code: String, message := "") -> void:
 	if not _open:
 		return
 	var was_confirm := _confirm_open
+	var was_action := _confirm_action
 	if was_confirm:
 		_reset_confirm_state()
 	_last_error_code = code
@@ -371,7 +417,7 @@ func show_error(code: String, message := "") -> void:
 	_announce(text, "error")
 	_refresh_controls(false)
 	if was_confirm:
-		_restore_after_confirm_focus()
+		_restore_after_confirm_focus(was_action)
 
 
 func note_applied(announcement: String, result: Dictionary) -> void:
@@ -451,7 +497,10 @@ func _focusable_ids() -> Array[String]:
 		return ids
 	if _confirm_open:
 		ids.append("confirm_cancel")
-		ids.append("confirm_delete")
+		ids.append(
+			"confirm_duplicate" if _confirm_action == "duplicate"
+			else "confirm_delete"
+		)
 		return ids
 	for line in _lines:
 		var id := int(line.get("id", -1))
@@ -461,6 +510,7 @@ func _focusable_ids() -> Array[String]:
 		for field in FIELD_IDS:
 			ids.append(field)
 		ids.append("apply")
+		ids.append("duplicate")
 		ids.append("delete")
 	ids.append("cancel")
 	return ids
@@ -481,11 +531,13 @@ func _control_for(id: String) -> Control:
 		return _fare_input
 	if id == "apply":
 		return _apply_button
+	if id == "duplicate":
+		return _duplicate_button
 	if id == "delete":
 		return _delete_button
 	if id == "cancel":
 		return _cancel_button
-	if id == "confirm_delete":
+	if id == "confirm_delete" or id == "confirm_duplicate":
 		return _confirm_delete_button
 	if id == "confirm_cancel":
 		return _confirm_cancel_button
@@ -528,6 +580,9 @@ func _activate_focused() -> bool:
 	if id == "apply":
 		_on_apply_pressed()
 		return true
+	if id == "duplicate":
+		_open_duplicate_confirm()
+		return true
 	if id == "delete":
 		_open_delete_confirm()
 		return true
@@ -536,6 +591,9 @@ func _activate_focused() -> bool:
 		return true
 	if id == "confirm_delete":
 		_confirm_delete()
+		return true
+	if id == "confirm_duplicate":
+		_confirm_duplicate()
 		return true
 	if id == "confirm_cancel":
 		_cancel_delete_confirm()
@@ -560,8 +618,9 @@ func _step_focused(delta: int) -> bool:
 		return _step_numeric("capacity", delta)
 	if id == "fare":
 		return _step_numeric("fare", delta)
-	if id == "apply" or id == "delete" or id == "cancel" \
-			or id == "confirm_cancel" or id == "confirm_delete":
+	if id == "apply" or id == "duplicate" or id == "delete" or id == "cancel" \
+			or id == "confirm_cancel" or id == "confirm_delete" \
+			or id == "confirm_duplicate":
 		return _move_focus(delta)
 	if FIELD_IDS.has(id):
 		return false
@@ -731,6 +790,10 @@ func _on_delete_pressed() -> void:
 	_open_delete_confirm()
 
 
+func _on_duplicate_pressed() -> void:
+	_open_duplicate_confirm()
+
+
 func _open_delete_confirm() -> bool:
 	if not _open:
 		return false
@@ -745,7 +808,9 @@ func _open_delete_confirm() -> bool:
 			"id": _i18n.format_int(_selected_id),
 		}))
 		return false
+	_confirm_action = "delete"
 	_confirm_id = _selected_id
+	_confirm_duplicate_name = ""
 	_confirm_open = true
 	_confirm_box.visible = true
 	_last_error_code = ""
@@ -763,8 +828,51 @@ func _open_delete_confirm() -> bool:
 	return true
 
 
+func _open_duplicate_confirm() -> bool:
+	if not _open:
+		return false
+	if _confirm_open:
+		return true
+	if _selected_id < 0 or _lines.is_empty():
+		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
+		return false
+	var line := _line_by_id(_selected_id)
+	if line.is_empty():
+		show_error("stale_id", _t("base.ui.bus.editor.duplicate_stale", {
+			"id": _i18n.format_int(_selected_id),
+		}))
+		return false
+	_confirm_action = "duplicate"
+	_confirm_id = _selected_id
+	_confirm_duplicate_name = _derive_duplicate_name(line)
+	_confirm_open = true
+	_confirm_box.visible = true
+	_last_error_code = ""
+	_last_result = {
+		"ok": false,
+		"pending": true,
+		"id": _confirm_id,
+		"source_id": _confirm_id,
+		"name": _line_display_name(line),
+		"new_name": _confirm_duplicate_name,
+		"action": "duplicate",
+	}
+	_refresh_controls(false)
+	_focus_control("confirm_cancel", false)
+	var prompt := _confirmation_prompt(line)
+	_set_status(prompt, "warning")
+	_announce(prompt, "confirm")
+	return true
+
+
 func cancel_delete_confirm() -> bool:
 	if not _open or not _confirm_open:
+		return false
+	return _cancel_delete_confirm()
+
+
+func cancel_duplicate_confirm() -> bool:
+	if not _open or not _confirm_open or _confirm_action != "duplicate":
 		return false
 	return _cancel_delete_confirm()
 
@@ -772,22 +880,28 @@ func cancel_delete_confirm() -> bool:
 func _cancel_delete_confirm() -> bool:
 	if not _open or not _confirm_open:
 		return false
+	var action := _confirm_action
 	_confirm_open = false
 	_confirm_id = -1
+	_confirm_duplicate_name = ""
+	_confirm_action = "delete"
 	if _confirm_box != null:
 		_confirm_box.visible = false
 	_last_error_code = ""
-	_last_result = {"ok": false, "cancelled": true, "action": "delete"}
-	var message := _t("base.ui.bus.editor.delete_cancelled")
+	_last_result = {"ok": false, "cancelled": true, "action": action}
+	var message := _t(
+		"base.ui.bus.editor.duplicate_cancelled" if action == "duplicate"
+		else "base.ui.bus.editor.delete_cancelled"
+	)
 	_set_status(message, "info")
 	_announce(message, "cancel")
 	_refresh_controls(false)
-	_restore_after_confirm_focus()
+	_restore_after_confirm_focus(action)
 	return true
 
 
 func _confirm_delete() -> bool:
-	if not _open or not _confirm_open:
+	if not _open or not _confirm_open or _confirm_action != "delete":
 		return false
 	var id := _confirm_id
 	var line := _line_by_id(id)
@@ -810,15 +924,51 @@ func _confirm_delete() -> bool:
 	return true
 
 
+func _confirm_duplicate() -> bool:
+	if not _open or not _confirm_open or _confirm_action != "duplicate":
+		return false
+	var id := _confirm_id
+	var line := _line_by_id(id)
+	if id < 0 or line.is_empty():
+		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
+		return false
+	var source_name := _line_display_name(line)
+	var new_name := _confirm_duplicate_name
+	_last_error_code = ""
+	_last_result = {
+		"ok": false,
+		"pending": true,
+		"id": id,
+		"source_id": id,
+		"name": source_name,
+		"new_name": new_name,
+		"action": "duplicate",
+	}
+	duplicate_requested.emit({
+		"id": id,
+		"source_id": id,
+		"name": source_name,
+		"new_name": new_name,
+		"action": "duplicate",
+	})
+	return true
+
+
 func _reset_confirm_state() -> void:
 	_confirm_open = false
 	_confirm_id = -1
+	_confirm_action = "delete"
+	_confirm_duplicate_name = ""
 	if _confirm_box != null:
 		_confirm_box.visible = false
 
 
-func _restore_after_confirm_focus() -> bool:
-	if _selected_id >= 0 and not _lines.is_empty() \
+func _restore_after_confirm_focus(action := "delete") -> bool:
+	if action == "duplicate" and _selected_id >= 0 and not _lines.is_empty() \
+			and _duplicate_button != null and not _duplicate_button.disabled:
+		if _focus_control("duplicate", false):
+			return true
+	if action != "duplicate" and _selected_id >= 0 and not _lines.is_empty() \
 			and _delete_button != null and not _delete_button.disabled:
 		if _focus_control("delete", false):
 			return true
@@ -848,6 +998,7 @@ func note_deleted(announcement: String, result: Dictionary, payload: Dictionary)
 	_remove_refund_percent = int(payload.get(
 		"remove_refund_percent", _remove_refund_percent
 	))
+	_add_cost = float(payload.get("add_cost", _add_cost))
 	_reset_confirm_state()
 	_load_lines(payload)
 	_last_error_code = ""
@@ -876,6 +1027,76 @@ func note_deleted(announcement: String, result: Dictionary, payload: Dictionary)
 		_name_input.grab_focus()
 
 
+func note_duplicated(announcement: String, result: Dictionary, payload: Dictionary) -> void:
+	if not _open:
+		return
+	var new_id := int(result.get("id", -1))
+	_remove_refund = float(payload.get("remove_refund", _remove_refund))
+	_remove_refund_percent = int(payload.get(
+		"remove_refund_percent", _remove_refund_percent
+	))
+	_add_cost = float(payload.get("add_cost", _add_cost))
+	_reset_confirm_state()
+	_load_lines(payload)
+	_last_error_code = ""
+	_last_result = result.duplicate(true)
+	_last_result["ok"] = true
+	_last_result["duplicated_id"] = new_id
+	if _line_by_id(new_id).is_empty():
+		if _lines.is_empty():
+			_selected_id = -1
+			_clear_fields()
+		else:
+			_select_line(int(_lines[0].get("id", -1)), false)
+		_set_status(announcement, "ok")
+		_announce(announcement, "duplicated")
+		_refresh_controls(false)
+		_focus_selected_row_or_cancel()
+		return
+	_select_line(new_id, false)
+	_set_status(announcement, "ok")
+	_announce(announcement, "duplicated")
+	_refresh_controls(false)
+	var row: Button = _line_buttons.get(new_id, null)
+	if row != null and row.visible:
+		row.grab_focus()
+	else:
+		_name_input.grab_focus()
+
+
+func _derive_duplicate_name(line: Dictionary) -> String:
+	var base := _line_display_name(line).strip_edges()
+	if base.is_empty():
+		base = _t("base.ui.bus.editor.line_default", {
+			"id": _i18n.format_int(int(line.get("id", -1))),
+		})
+	var taken := _taken_names.duplicate()
+	for entry in _lines:
+		taken[_line_display_name(entry).strip_edges()] = true
+	var sequence := 1
+	while sequence <= 9999:
+		var key := (
+			"base.ui.bus.editor.duplicate_suffix" if sequence == 1
+			else "base.ui.bus.editor.duplicate_suffix_n"
+		)
+		var params := {"base": ""}
+		if sequence > 1:
+			params["n"] = _i18n.format_int(sequence)
+		var suffix := _t(key, params)
+		var room := MAX_NAME_CHARS - suffix.length()
+		if room < 1:
+			room = 1
+		var stem := base.left(room).strip_edges()
+		var candidate := (stem + suffix).strip_edges()
+		if candidate.length() > MAX_NAME_CHARS:
+			candidate = candidate.left(MAX_NAME_CHARS).strip_edges()
+		if not taken.has(candidate):
+			return candidate
+		sequence += 1
+	var fallback := base.left(MAX_NAME_CHARS).strip_edges()
+	return fallback
+
+
 func refresh_from_payload(payload: Dictionary, focus_selection := false) -> void:
 	if not _open:
 		return
@@ -889,6 +1110,7 @@ func refresh_from_payload(payload: Dictionary, focus_selection := false) -> void
 	_remove_refund_percent = int(payload.get(
 		"remove_refund_percent", _remove_refund_percent
 	))
+	_add_cost = float(payload.get("add_cost", _add_cost))
 	_reset_confirm_state()
 	_load_lines(payload)
 	if _lines.is_empty():
@@ -918,6 +1140,7 @@ func _release_panel_focus() -> void:
 func _load_lines(payload: Dictionary) -> void:
 	_lines.clear()
 	_line_buttons.clear()
+	_taken_names.clear()
 	_total_lines = 0
 	for child in _lines_box.get_children():
 		_lines_box.remove_child(child)
@@ -948,6 +1171,12 @@ func _load_lines(payload: Dictionary) -> void:
 			"fare": float(entry.get("fare", 0.0)),
 			"checksum": str(entry.get("checksum", "")),
 		})
+		var taken_name := name
+		if taken_name.is_empty():
+			taken_name = _t("base.ui.bus.editor.line_default", {
+				"id": _i18n.format_int(id),
+			})
+		_taken_names[taken_name] = true
 	parsed.sort_custom(func(a, b) -> bool:
 		return int(a.get("id", 0)) < int(b.get("id", 0)))
 	_total_lines = parsed.size()
@@ -1087,6 +1316,9 @@ func _refresh_controls(announce_focus := false) -> void:
 	_apply_button.disabled = not has_selection or _confirm_open
 	_apply_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_apply_name"))
 	_apply_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	_duplicate_button.disabled = not has_selection or _confirm_open
+	_duplicate_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_duplicate_name"))
+	_duplicate_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_duplicate_desc"))
 	_delete_button.disabled = not has_selection or _confirm_open
 	_delete_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_delete_name"))
 	_delete_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_delete_desc"))
@@ -1094,28 +1326,60 @@ func _refresh_controls(announce_focus := false) -> void:
 	_cancel_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
 	var confirm_line_now := _line_by_id(_confirm_id)
 	var confirm_prompt := ""
+	var confirm_detail := ""
 	if _confirm_open and not confirm_line_now.is_empty():
 		confirm_prompt = _confirmation_prompt(confirm_line_now)
+		if _confirm_action == "duplicate":
+			confirm_detail = _confirmation_detail(confirm_line_now)
+	var is_duplicate_confirm := _confirm_action == "duplicate"
 	_confirm_box.visible = _confirm_open
 	_confirm_label.text = confirm_prompt
-	_confirm_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_confirm_name"))
+	_confirm_label.accessibility_name = _clip(_t(
+		"base.ui.bus.editor.a11y_confirm_duplicate_name" if is_duplicate_confirm
+		else "base.ui.bus.editor.a11y_confirm_name"
+	))
 	_confirm_label.accessibility_description = _clip(
 		confirm_prompt if _confirm_open
-		else _t("base.ui.bus.editor.a11y_confirm_idle")
+		else _t(
+			"base.ui.bus.editor.a11y_confirm_duplicate_idle" if is_duplicate_confirm
+			else "base.ui.bus.editor.a11y_confirm_idle"
+		)
 	)
-	_confirm_delete_button.accessibility_name = _clip(
-		_t("base.ui.bus.editor.a11y_confirm_delete_name")
+	_confirm_detail_label.visible = _confirm_open and is_duplicate_confirm
+	_confirm_detail_label.text = confirm_detail if _confirm_detail_label.visible else ""
+	_confirm_detail_label.accessibility_name = _clip(
+		_t("base.ui.bus.editor.a11y_duplicate_detail_name")
 	)
+	_confirm_detail_label.accessibility_description = _clip(
+		confirm_detail if _confirm_detail_label.visible
+		else _t("base.ui.bus.editor.a11y_duplicate_detail_idle")
+	)
+	_confirm_delete_button.text = _t(
+		"base.ui.bus.editor.confirm_duplicate" if is_duplicate_confirm
+		else "base.ui.bus.editor.confirm_delete"
+	)
+	_confirm_delete_button.accessibility_name = _clip(_t(
+		"base.ui.bus.editor.a11y_confirm_duplicate_name" if is_duplicate_confirm
+		else "base.ui.bus.editor.a11y_confirm_delete_name"
+	))
 	_confirm_delete_button.accessibility_description = _clip(
-		_confirm_delete_description(confirm_line_now) if _confirm_open
-		else _t("base.ui.bus.editor.a11y_confirm_delete_idle")
+		_confirm_duplicate_description(confirm_line_now) if _confirm_open and is_duplicate_confirm
+		else (
+			_confirm_delete_description(confirm_line_now) if _confirm_open
+			else (
+				_t("base.ui.bus.editor.a11y_confirm_duplicate_idle") if is_duplicate_confirm
+				else _t("base.ui.bus.editor.a11y_confirm_delete_idle")
+			)
+		)
 	)
-	_confirm_cancel_button.accessibility_name = _clip(
-		_t("base.ui.bus.editor.a11y_confirm_cancel_name")
-	)
-	_confirm_cancel_button.accessibility_description = _clip(
-		_t("base.ui.bus.editor.a11y_confirm_cancel_desc")
-	)
+	_confirm_cancel_button.accessibility_name = _clip(_t(
+		"base.ui.bus.editor.a11y_confirm_duplicate_cancel_name" if is_duplicate_confirm
+		else "base.ui.bus.editor.a11y_confirm_cancel_name"
+	))
+	_confirm_cancel_button.accessibility_description = _clip(_t(
+		"base.ui.bus.editor.a11y_confirm_duplicate_cancel_desc" if is_duplicate_confirm
+		else "base.ui.bus.editor.a11y_confirm_cancel_desc"
+	))
 	_overflow_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_overflow"))
 	_overflow_label.accessibility_description = _clip(_overflow_label.text if _overflow_label.visible else _t("base.ui.bus.editor.a11y_overflow_idle"))
 	_empty_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_empty"))
@@ -1173,6 +1437,7 @@ func _apply_labels() -> void:
 	_empty_label.text = _t("base.ui.bus.editor.empty")
 	_name_input.placeholder_text = _t("base.ui.bus.editor.placeholder_name")
 	_apply_button.text = _t("base.ui.bus.editor.apply")
+	_duplicate_button.text = _t("base.ui.bus.editor.duplicate")
 	_delete_button.text = _t("base.ui.bus.editor.delete")
 	_cancel_button.text = _t("base.ui.bus.editor.cancel")
 	_confirm_cancel_button.text = _t("base.ui.bus.editor.confirm_cancel")
@@ -1180,12 +1445,35 @@ func _apply_labels() -> void:
 
 
 func _confirmation_prompt(line: Dictionary) -> String:
+	if _confirm_action == "duplicate":
+		return _t("base.ui.bus.editor.duplicate_confirm", {
+			"id": _i18n.format_int(int(line.get("id", -1))),
+			"name": _line_display_name(line),
+			"new_name": _confirm_duplicate_name,
+		})
 	return _t("base.ui.bus.editor.delete_confirm", {
 		"id": _i18n.format_int(int(line.get("id", -1))),
 		"name": _line_display_name(line),
 		"refund": _i18n.format_float(_remove_refund, 0),
 		"percent": _i18n.format_int(_remove_refund_percent),
 	})
+
+
+func _confirmation_detail(line: Dictionary) -> String:
+	if _confirm_action != "duplicate":
+		return ""
+	var fields := _t("base.ui.bus.editor.duplicate_confirm_fields", {
+		"stops": _i18n.format_int(int(line.get("stops", 0))),
+		"capacity": _i18n.format_int(int(line.get("capacity", 0))),
+		"headway": _i18n.format_int(int(line.get("headway_s", 0))),
+		"fare": _i18n.format_float(float(line.get("fare", 0.0)), 2),
+	})
+	var cost := _t("base.ui.bus.editor.duplicate_confirm_cost", {
+		"cost": _i18n.format_float(_add_cost, 0),
+		"refund": _i18n.format_float(_remove_refund, 0),
+		"percent": _i18n.format_int(_remove_refund_percent),
+	})
+	return "%s · %s" % [fields, cost]
 
 
 func _confirm_delete_description(line: Dictionary) -> String:
@@ -1195,6 +1483,17 @@ func _confirm_delete_description(line: Dictionary) -> String:
 		"id": _i18n.format_int(int(line.get("id", -1))),
 		"name": _line_display_name(line),
 		"refund": _i18n.format_float(_remove_refund, 0),
+	})
+
+
+func _confirm_duplicate_description(line: Dictionary) -> String:
+	if line.is_empty():
+		return _t("base.ui.bus.editor.a11y_confirm_duplicate_idle")
+	return _t("base.ui.bus.editor.a11y_confirm_duplicate_desc", {
+		"id": _i18n.format_int(int(line.get("id", -1))),
+		"name": _line_display_name(line),
+		"new_name": _confirm_duplicate_name,
+		"cost": _i18n.format_float(_add_cost, 0),
 	})
 
 
@@ -1229,12 +1528,21 @@ func _field_description(field: String) -> String:
 func _control_a11y_description(id: String) -> String:
 	if id == "apply":
 		return _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	if id == "duplicate":
+		return _clip(_t("base.ui.bus.editor.a11y_duplicate_desc"))
 	if id == "delete":
 		return _clip(_t("base.ui.bus.editor.a11y_delete_desc"))
 	if id == "cancel":
 		return _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
 	if id == "confirm_cancel":
-		return _clip(_t("base.ui.bus.editor.a11y_confirm_cancel_desc"))
+		return _clip(_t("base.ui.bus.editor.a11y_confirm_duplicate_cancel_desc"
+			if _confirm_action == "duplicate"
+			else "base.ui.bus.editor.a11y_confirm_cancel_desc"))
+	if id == "confirm_duplicate":
+		var dup_line := _line_by_id(_confirm_id)
+		if not dup_line.is_empty():
+			return _clip(_confirm_duplicate_description(dup_line))
+		return _clip(_t("base.ui.bus.editor.a11y_confirm_duplicate_idle"))
 	if id == "confirm_delete":
 		var line := _line_by_id(_confirm_id)
 		if not line.is_empty():
@@ -1315,9 +1623,11 @@ func accessibility_snapshot() -> Dictionary:
 		"capacity": _capacity_input,
 		"fare": _fare_input,
 		"apply": _apply_button,
+		"duplicate": _duplicate_button,
 		"delete": _delete_button,
 		"cancel": _cancel_button,
 		"confirm": _confirm_label,
+		"confirm_detail": _confirm_detail_label,
 		"confirm_delete": _confirm_delete_button,
 		"confirm_cancel": _confirm_cancel_button,
 		"hint": _hint_label,
@@ -1490,6 +1800,14 @@ func _build_ui() -> void:
 	_confirm_label.add_theme_color_override("font_color", WARN_COLOR)
 	_confirm_box.add_child(_confirm_label)
 
+	_confirm_detail_label = Label.new()
+	_confirm_detail_label.name = "DuplicateConfirmDetail"
+	_confirm_detail_label.visible = false
+	_confirm_detail_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_detail_label.add_theme_font_size_override("font_size", 12)
+	_confirm_detail_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	_confirm_box.add_child(_confirm_detail_label)
+
 	var confirm_buttons := HBoxContainer.new()
 	confirm_buttons.name = "DeleteConfirmButtons"
 	confirm_buttons.alignment = BoxContainer.ALIGNMENT_END
@@ -1533,6 +1851,15 @@ func _build_ui() -> void:
 	_apply_button.add_theme_stylebox_override("focus", _focus_ring())
 	_apply_button.pressed.connect(_on_apply_pressed)
 	buttons.add_child(_apply_button)
+
+	_duplicate_button = Button.new()
+	_duplicate_button.name = "DuplicateButton"
+	_duplicate_button.focus_mode = Control.FOCUS_ALL
+	_duplicate_button.custom_minimum_size = Vector2(140.0, 34.0)
+	_duplicate_button.add_theme_color_override("font_color", OK_COLOR)
+	_duplicate_button.add_theme_stylebox_override("focus", _focus_ring())
+	_duplicate_button.pressed.connect(_on_duplicate_pressed)
+	buttons.add_child(_duplicate_button)
 
 	_delete_button = Button.new()
 	_delete_button.name = "DeleteButton"

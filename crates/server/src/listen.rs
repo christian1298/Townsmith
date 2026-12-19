@@ -49,7 +49,8 @@ use crate::protocol::{
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
 use crate::status::{
-    Heartbeat, HeartbeatConfig, TpsTrend, STATUS_FORMAT_VERSION, STATUS_HEARTBEAT_INTERVAL,
+    ContentStatus, Heartbeat, HeartbeatConfig, TpsTrend, STATUS_FORMAT_VERSION,
+    STATUS_HEARTBEAT_INTERVAL,
 };
 use crate::tls::TlsConfig;
 use crate::world::{canonical_command_checksum, ClientRole, CommandDecision, ServerWorld};
@@ -348,7 +349,33 @@ fn heartbeat_sample(
     };
     let clients = world.online_player_count() as u64;
     let population = u64::from(world.population);
+    // Content and auth identity are read from the in-memory served world and
+    // listener configuration only: no save is opened, no secret leaves the
+    // process, and a base-only world reports `base` with null pack fields.
+    let content = Some(match world.content.as_ref() {
+        Some(identity) => ContentStatus {
+            kind: Some("live".to_string()),
+            pack: Some(identity.pack_id.clone()),
+            version: Some(identity.pack_version.clone()),
+            checksum: Some(identity.documents_checksum.clone()),
+        },
+        None => ContentStatus {
+            kind: Some("base".to_string()),
+            pack: None,
+            version: None,
+            checksum: None,
+        },
+    });
+    let auth_enabled = Some(world.auth.is_some());
+    let bans_configured = Some(
+        world
+            .auth
+            .as_ref()
+            .and_then(crate::auth::AuthState::bans)
+            .is_some(),
+    );
     drop(world);
+    let tls_enabled = Some(shared.config.tls.is_some());
 
     // The save is not held open: size and mtime are read from the durable
     // primary, so an operator-side copy or rotation is reflected honestly.
@@ -405,6 +432,10 @@ fn heartbeat_sample(
         save_path,
         save_bytes,
         last_save_unix,
+        content,
+        auth: auth_enabled,
+        bans_configured,
+        tls_enabled,
     })
 }
 
