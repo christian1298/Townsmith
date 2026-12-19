@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-19
 tags:
   - townsmith
   - moc
@@ -411,5 +411,6 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[106 - Rollback Runbook]] | Restoring a save after corruption; chain inventory and verification | Ops |
 | [[107 - Privacy and Crash Consent]] | Local crash evidence, opt-in modes, deletion, store-submission checklist | You ship or review privacy copy |
 | [[108 - M0 Gate Evidence]] | Rehearsed M0 gate: smoke markers, Rust/server/save/determinism evidence, permission caveat, and the one remaining external playtest | You verify or review M0 release readiness |
+| [[109 - Bug Hunt Findings]] | Read-only bug hunt (2026-12-19) at 07147c4a: 25 confirmed findings with severity/file:line/evidence and the startup build-cache incident | You plan or run the next fix session |
 | [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
 | [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |
