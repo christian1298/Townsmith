@@ -16,6 +16,7 @@ const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
@@ -78,6 +79,8 @@ const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const ContentHotReload = preload("res://content_hot_reload.gd")
+const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
+const ContentMismatchScreen = preload("res://content_mismatch_screen.gd")
 const VoxelMaterials = preload("res://voxel_materials.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
@@ -786,6 +789,8 @@ var heatmap_cells := 0
 var heatmap_colors: Array[Color] = []
 var heatmap_peak := 0.0
 var heatmap_error := ""
+var _overlay_palette_mode := "off"
+var _overlay_heatmap_ramp: Array[Color] = []
 # Road-access metric road pool: a second pooled MultiMesh under heatmap_root.
 # The main heatmap pool still carries the building markers (its BoxMesh size is
 # swapped for this metric and restored for every other metric). CPU-side color
@@ -947,6 +952,9 @@ var _starter_ages: Dictionary = {}
 var _starter_ages_loaded := false
 var status_label: Label
 var modal_label: Label
+## Local-save content refusal panel (D-035/Q-129). Built lazily on a content
+## load/save error; read-only and never alters the save or content.
+var _content_mismatch_screen
 var dashboard_panel: PanelContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
@@ -1504,6 +1512,8 @@ var preview_error := ""
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
 	CameraPresets.ensure_actions()
+	_overlay_palette_mode = OverlayPalette.sanitize_mode(MenuSettings.color_mode)
+	_overlay_heatmap_ramp = OverlayPalette.heatmap_ramp(_overlay_palette_mode)
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
 	# D-021 single-player auto-pause: only an interactive session can lose
@@ -1594,6 +1604,8 @@ func _ready() -> void:
 	_setup_utility_lines()
 	_setup_bus_lines()
 	photo_mode.set_world_items(_photo_world_items())
+	if _overlay_palette_mode != "off":
+		_apply_overlay_palette_mode(_overlay_palette_mode)
 	_refresh_bus_overlay(true)
 	# Overlays built after `_setup_ui` (zone/service/tourism/pedestrian) join
 	# the same direction refresh; calling it once here covers their configure.
@@ -1745,7 +1757,99 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
+## Synchronise world overlay/marker palettes with the live color mode. The
+## setting is still persisted only by the menu; this reads the same static
+## `MenuSettings.color_mode` value `apply_color_mode` updates and never writes
+## a store, save field, or checksum. `off` restores the shipped colors exactly.
+func _sync_overlay_palette_mode(force := false) -> bool:
+	var mode := OverlayPalette.sanitize_mode(MenuSettings.color_mode)
+	if not force and mode == _overlay_palette_mode:
+		return false
+	_apply_overlay_palette_mode(mode)
+	return true
+
+
+func overlay_palette_mode() -> String:
+	return _overlay_palette_mode
+
+
+func _apply_overlay_palette_mode(mode) -> void:
+	_overlay_palette_mode = OverlayPalette.sanitize_mode(mode)
+	_overlay_heatmap_ramp = OverlayPalette.heatmap_ramp(_overlay_palette_mode)
+	var modes := _overlay_palette_mode
+	# World-owned materials/ramps.
+	var tier_colors := OverlayPalette.road_tiers(modes)
+	for tier in ROAD_TIERS:
+		var road_mat: StandardMaterial3D = road_tier_materials.get(tier, null)
+		if road_mat != null:
+			road_mat.albedo_color = tier_colors[tier]
+			if wet_surface != null:
+				wet_surface.rebase_color(road_mat, tier_colors[tier])
+	road_material = road_tier_materials.get("dirt", road_material)
+	if road_avenue_line_material != null:
+		road_avenue_line_material.albedo_color = tier_colors["avenue_line"]
+		if wet_surface != null:
+			wet_surface.rebase_color(
+				road_avenue_line_material, tier_colors["avenue_line"]
+			)
+	if wet_surface != null:
+		wet_surface.apply()
+	var traffic_colors := OverlayPalette.traffic_materials(modes)
+	for index in mini(traffic_materials.size(), traffic_colors.size()):
+		traffic_materials[index].albedo_color = traffic_colors[index]
+	var lot_colors := OverlayPalette.zone_lots(modes)
+	for zone in lot_materials.keys():
+		var lot_mat: StandardMaterial3D = lot_materials[zone]
+		if lot_mat != null and lot_colors.has(zone):
+			lot_mat.albedo_color = lot_colors[zone]
+	# Child overlay nodes apply/refresh their own palettes.
+	if zone_overlay != null:
+		zone_overlay.set_palette_mode(modes)
+	if service_coverage_overlay != null:
+		service_coverage_overlay.set_palette_mode(modes)
+	if tourism_markers != null:
+		tourism_markers.set_palette_mode(modes)
+	if demand_hints != null:
+		demand_hints.set_palette_mode(modes)
+	if utility_lines != null:
+		utility_lines.set_palette_mode(modes)
+	if land_value_overlay != null:
+		land_value_overlay.set_palette_mode(modes)
+	if pedestrian_overlay != null:
+		pedestrian_overlay.set_palette_mode(modes)
+	if bus_overlay != null:
+		bus_overlay.set_palette_mode(modes)
+	if bus_markers != null:
+		bus_markers.set_palette_mode(modes)
+	# Re-project currently visible read-only layers so legends/ramps agree.
+	# In photo mode the layers are hidden by the photo hide set; re-applying
+	# their own visibility here would resurrect them behind the capture.
+	var photo_active: bool = photo_mode != null and photo_mode.is_active()
+	if not photo_active:
+		if service_coverage_visible:
+			_refresh_service_coverage()
+		if land_value_overlay_visible:
+			_refresh_land_value_overlay()
+		if bus_markers != null and bus_markers.is_enabled() and core != null:
+			_refresh_bus_markers()
+		if demand_hints != null and demand_hints.is_enabled() and core != null:
+			_refresh_demand_hints()
+		if utility_lines != null and utility_lines.is_enabled() and core != null:
+			_refresh_utility_lines()
+		if zone_mode and core != null:
+			_refresh_zone_heat()
+		if land_value_panel != null and land_value_panel.is_open():
+			_refresh_land_value_state(false)
+	if heatmap_visible:
+		_refresh_heatmap()
+	if bus_mode:
+		_refresh_bus_ghost()
+	if hud_panel != null and status_label != null:
+		_update_hud()
+
+
 func _process(delta: float) -> void:
+	_sync_overlay_palette_mode()
 	# The pause overlay sets `get_tree().paused`, which already stops a
 	# pausable node's `_process`. The explicit guard keeps the contract true for
 	# a direct call (the smoke checks construction and autosave do not advance).
@@ -1801,6 +1905,10 @@ func _process(delta: float) -> void:
 	_tick_achievements(delta)
 	_refresh_free_play_hint()
 	_sync_placement_stats_visibility()
+	if _local_content_mismatch_open():
+		# The read-only refusal freezes simulation and autosave; it never
+		# writes the save while the player resolves the content mismatch.
+		return
 	if settlement_screen_visible:
 		_reset_zone_auto_grow_cadence()
 		return
@@ -2130,6 +2238,8 @@ func _process(delta: float) -> void:
 		_refresh_bus_ghost()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _local_content_mismatch_open():
+		return
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_R, KEY_ENTER, KEY_KP_ENTER:
@@ -3637,9 +3747,10 @@ func _setup_world() -> void:
 		time_paused
 	)
 
-	# Presentation-only warm windows on completed buildings. The overlay is a
-	# world node (not a HUD/photo-hidden item), so photo-mode filters still
-	# render it and tint it with the rest of the frame.
+	# Presentation-only night windows on completed buildings (warm
+	# residential/commercial, cool-white civic, amber industrial). The overlay
+	# is a world node (not a HUD/photo-hidden item), so photo-mode filters
+	# still render it and tint it with the rest of the frame.
 	night_lights = NightLights.new()
 	night_lights.name = "NightLights"
 	add_child(night_lights)
@@ -4194,6 +4305,8 @@ func ui_direction() -> String:
 func _on_locale_changed(_locale: String) -> void:
 	if bus_line_editor != null:
 		bus_line_editor.configure(i18n)
+	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen.configure(true, i18n.locale())
 	_refresh_bus_edit_button()
 	_apply_ui_direction()
 
@@ -5672,7 +5785,17 @@ func _locate_building_state() -> Dictionary:
 		"error_code": "",
 		"placements": rows,
 		"count": rows.size(),
+		"distance_origin": _locate_distance_origin(),
 	}
+
+
+func _locate_distance_origin():
+	if mayor_camera == null:
+		return null
+	var target: Vector3 = mayor_camera.target
+	if not is_finite(target.x) or not is_finite(target.z):
+		return null
+	return [target.x, target.z]
 
 
 func _locate_settlements() -> Array:
@@ -7236,6 +7359,8 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	if _local_content_mismatch_open():
+		return
 	# The research tree is modal: pad navigation, A/B, and MISC3 belong to its
 	# focus ring before GUI focus or the build dispatcher.
 	if research_panel != null and research_panel.is_open():
@@ -8510,15 +8635,16 @@ func _setup_roads() -> void:
 	road_root.name = "Roads"
 	add_child(road_root)
 	road_tier_materials.clear()
+	var tier_colors := OverlayPalette.road_tiers(_overlay_palette_mode)
 	for tier in ROAD_TIERS:
 		var material := StandardMaterial3D.new()
-		material.albedo_color = ROAD_TIER_COLORS[tier]
+		material.albedo_color = tier_colors[tier]
 		material.roughness = 1.0
 		material.metallic = 0.0
 		road_tier_materials[tier] = material
 	road_material = road_tier_materials["dirt"]
 	road_avenue_line_material = StandardMaterial3D.new()
-	road_avenue_line_material.albedo_color = ROAD_AVENUE_LINE_COLOR
+	road_avenue_line_material.albedo_color = tier_colors["avenue_line"]
 	road_avenue_line_material.roughness = 0.8
 	road_avenue_line_material.metallic = 0.0
 	_setup_road_preview()
@@ -8622,7 +8748,7 @@ func _setup_traffic() -> void:
 	traffic_root = Node3D.new()
 	traffic_root.name = "Traffic"
 	add_child(traffic_root)
-	for color in [Color(0.85, 0.2, 0.2), Color(0.2, 0.5, 0.85), Color(0.95, 0.8, 0.2), Color(0.9, 0.9, 0.9)]:
+	for color in OverlayPalette.traffic_materials(_overlay_palette_mode):
 		var material := StandardMaterial3D.new()
 		material.albedo_color = color
 		material.roughness = 0.6
@@ -8707,11 +8833,7 @@ func _setup_lots() -> void:
 	lot_root = Node3D.new()
 	lot_root.name = "Lots"
 	add_child(lot_root)
-	var colors := {
-		"residential": Color(0.25, 0.75, 0.35, 0.3),
-		"commercial": Color(0.25, 0.5, 0.95, 0.3),
-		"industrial": Color(0.95, 0.55, 0.2, 0.3),
-	}
+	var colors := OverlayPalette.zone_lots(_overlay_palette_mode)
 	for zone in colors:
 		var material := StandardMaterial3D.new()
 		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -9041,12 +9163,9 @@ func _heatmap_color(ratio: float) -> Color:
 	# Interpolate the ordered ramp by position, never by hue alone: dark purple
 	# is the low end, bright yellow is the high end, and each stop adds light.
 	# The peak cell is therefore the brightest, not merely the "reddest".
-	var value := clampf(ratio, 0.0, 1.0)
-	var last := HEATMAP_RAMP_STOPS.size() - 1
-	var scaled := value * float(last)
-	var index := clampi(floori(scaled), 0, last - 1)
-	return HEATMAP_RAMP_STOPS[index].lerp(
-		HEATMAP_RAMP_STOPS[index + 1], scaled - float(index))
+	if _overlay_heatmap_ramp.is_empty():
+		_overlay_heatmap_ramp = OverlayPalette.heatmap_ramp(_overlay_palette_mode)
+	return OverlayPalette.sample_ramp(_overlay_heatmap_ramp, ratio)
 
 ## sRGB luminance of a ramp colour. The stops are chosen so this value never
 ## decreases as `ratio` rises, which is what keeps the ramp readable without
@@ -9249,9 +9368,8 @@ func _ensure_road_access_road_pool() -> void:
 
 
 func _road_access_marker_color(access_class: String) -> Color:
-	return ROAD_ACCESS_COLORS.get(
-		access_class, Color(0.78, 0.78, 0.78, 0.55)
-	)
+	var colors := OverlayPalette.road_access(_overlay_palette_mode)
+	return colors.get(access_class, Color(0.78, 0.78, 0.78, 0.55))
 
 
 func _road_access_kind_text(access_class: String) -> String:
@@ -9412,9 +9530,10 @@ func _refresh_road_access(center: Vector2) -> void:
 				Vector3(center_x, y, center_z)
 			))
 			var main_road := bool(road.get("main", false))
+			var access_colors := OverlayPalette.road_access(_overlay_palette_mode)
 			road_colors.append(
-				ROAD_ACCESS_ROAD_MAIN_COLOR if main_road \
-				else ROAD_ACCESS_ROAD_ISOLATED_COLOR
+				access_colors["road_main"] if main_road \
+				else access_colors["road_isolated"]
 			)
 			rmin_x = minf(rmin_x, center_x - sx * 0.5)
 			rmax_x = maxf(rmax_x, center_x + sx * 0.5)
@@ -10049,6 +10168,7 @@ func _setup_bus_line_editor(layer: Control) -> void:
 	layer.add_child(bus_line_editor)
 	bus_line_editor.configure(i18n)
 	bus_line_editor.apply_requested.connect(_on_bus_line_editor_apply)
+	bus_line_editor.delete_requested.connect(_on_bus_line_editor_delete)
 	bus_line_editor.closed.connect(_on_bus_line_editor_closed)
 	_refresh_bus_edit_button()
 
@@ -10071,9 +10191,46 @@ func _open_bus_line_editor() -> bool:
 	bus_lines_cache = payload
 	bus_lines_dirty = false
 	_bus_editor_return_focus = get_viewport().gui_get_focus_owner()
-	if not bus_line_editor.open_panel(payload):
+	if not bus_line_editor.open_panel(_bus_editor_payload(payload)):
 		return false
 	return true
+
+
+## Augment the read-only transit payload with the fixed bridge refund hint the
+## panel shows before confirmation. The actual credit still comes only from
+## `transit_remove_line`.
+func _bus_editor_payload(base: Dictionary) -> Dictionary:
+	var payload := base.duplicate(true)
+	payload["remove_refund"] = BUS_LINE_REMOVE_REFUND
+	payload["remove_refund_percent"] = int(round(
+		BUS_LINE_REMOVE_REFUND / BUS_LINE_BUILD_COST * 100.0
+	))
+	return payload
+
+
+func _transit_line_exists(payload: Dictionary, line_id: int) -> bool:
+	for raw in payload.get("lines", []):
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == line_id:
+			return true
+	return false
+
+
+func _transit_line_display(payload: Dictionary, line_id: int) -> String:
+	for raw in payload.get("lines", []):
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == line_id:
+			var row: Dictionary = raw
+			var label := str(row.get("label", "")).strip_edges()
+			if not label.is_empty():
+				return label
+			var custom := str(row.get("name", "")).strip_edges()
+			if not custom.is_empty():
+				return custom
+			return i18n.t("base.ui.bus.editor.line_default", {
+				"id": i18n.format_int(line_id),
+			})
+	return i18n.t("base.ui.bus.editor.line_default", {
+		"id": i18n.format_int(line_id),
+	})
 
 
 func _on_bus_line_editor_apply(payload: Dictionary) -> void:
@@ -10107,6 +10264,62 @@ func _on_bus_line_editor_apply(payload: Dictionary) -> void:
 	bus_lines_dirty = true
 	_refresh_bus_overlay(true)
 	_set_modal(announcement, false)
+	_update_hud()
+
+
+func _on_bus_line_editor_delete(payload: Dictionary) -> void:
+	if bus_line_editor == null or not bus_line_editor.is_open():
+		return
+	if _editing_blocked():
+		bus_line_editor.show_error(
+			"photo_mode", i18n.t("base.ui.bus.editor.delete_photo")
+		)
+		return
+	if mode != "mayor":
+		bus_line_editor.show_error(
+			"read_only", i18n.t("base.ui.bus.editor.delete_readonly")
+		)
+		return
+	var id := int(payload.get("id", -1))
+	if id < 0 or not bus_line_editor.line_ids().has(id):
+		bus_line_editor.show_error("unknown_id", i18n.t("base.ui.bus.editor.delete_rejected", {
+			"code": "unknown_id",
+		}))
+		return
+	var current: Dictionary = core.transit_lines()
+	if not _transit_line_exists(current, id):
+		bus_lines_dirty = true
+		_refresh_bus_overlay(true)
+		var refreshed: Dictionary = core.transit_lines()
+		bus_line_editor.refresh_from_payload(_bus_editor_payload(refreshed), true)
+		bus_line_editor.show_error("stale_id", i18n.t("base.ui.bus.editor.delete_stale", {
+			"id": i18n.format_int(id),
+		}))
+		_update_hud()
+		return
+	var line_name := _transit_line_display(current, id)
+	var result: Dictionary = core.transit_remove_line(SEED, id)
+	if not bool(result.get("ok", false)):
+		var code := str(result.get("error_code", "unknown"))
+		bus_line_editor.show_error(code, i18n.t("base.ui.bus.editor.delete_rejected", {
+			"code": code,
+		}))
+		return
+	if bus_remove_armed_id == id:
+		bus_remove_armed_id = -1
+		bus_remove_armed_stop = -1
+		if bus_overlay != null:
+			bus_overlay.set_remove_highlight(-1)
+	bus_lines_dirty = true
+	_refresh_bus_overlay(true)
+	var fresh: Dictionary = core.transit_lines()
+	var refund := float(result.get("refund", BUS_LINE_REMOVE_REFUND))
+	var announcement: String = i18n.t("base.ui.bus.editor.deleted", {
+		"id": i18n.format_int(int(result.get("id", id))),
+		"name": line_name,
+		"refund": i18n.format_float(refund, 0),
+	})
+	bus_line_editor.note_deleted(announcement, result, _bus_editor_payload(fresh))
 	_update_hud()
 
 
@@ -14798,7 +15011,9 @@ func _update_hud() -> void:
 					}
 				)
 				status_label.text += "\n" + i18n.t(
-					"base.ui.heatmap.road_access_legend"
+					"base.ui.heatmap.road_access_legend_mode"
+					if _overlay_palette_mode != "off"
+					else "base.ui.heatmap.road_access_legend"
 				)
 				if not bool(road_state.get("has_roads", false)):
 					status_label.text += "\n" + i18n.t(
@@ -14870,9 +15085,14 @@ func _update_hud() -> void:
 				if not skipped_text.is_empty():
 					status_label.text += "\n" + skipped_text
 		else:
-			status_label.text += "\n" + i18n.t("base.ui.heatmap.legend", {
-				"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
-			})
+			status_label.text += "\n" + i18n.t(
+				"base.ui.heatmap.legend_mode"
+				if _overlay_palette_mode != "off"
+				else "base.ui.heatmap.legend",
+				{
+					"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
+				}
+			)
 			if heatmap_error != "":
 				status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
 			elif heatmap_peak <= 0.0:
@@ -14886,11 +15106,16 @@ func _update_hud() -> void:
 			elif heatmap_metric == "land_value":
 				live_legend = _land_value_a11y_text()
 			else:
-				live_legend = _heatmap_a11y_clip(i18n.t("base.ui.heatmap.legend", {
-					"metric": i18n.t(HEATMAP_METRIC_KEYS.get(
-						heatmap_metric, "base.ui.heatmap.metric.population"
-					)),
-				}))
+				live_legend = _heatmap_a11y_clip(i18n.t(
+					"base.ui.heatmap.legend_mode"
+					if _overlay_palette_mode != "off"
+					else "base.ui.heatmap.legend",
+					{
+						"metric": i18n.t(HEATMAP_METRIC_KEYS.get(
+							heatmap_metric, "base.ui.heatmap.metric.population"
+						)),
+					}
+				))
 			heatmap_a11y.text = live_legend
 			heatmap_a11y.accessibility_name = _heatmap_a11y_clip(
 				i18n.t("base.ui.heatmap.a11y_name")
@@ -16657,25 +16882,30 @@ func _handle_photo_gallery_event(event: InputEvent) -> bool:
 
 
 ## Arrows select (or slide the preview, with Home/End jumping to the clamped
-## ends), Enter previews/closes, Delete asks (Cancel is the default), Esc/B
-## backs out, L closes the overlay. F12 and G are consumed so a capture can
-## never photograph the gallery itself.
+## ends), Sort owns focus via Tab/Shift+Tab or Up from the top row, where
+## Left/Right cycle order and Enter/Space/A cycles forward; Enter previews,
+## Delete asks (Cancel is the default), Esc/B backs out, L closes the overlay.
+## F12, G, Z, and X are consumed so a capture can never photograph the gallery.
 func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	match event.physical_keycode:
 		KEY_LEFT:
 			if photo_gallery.preview_visible():
 				photo_gallery.preview_step(-1)
+			elif photo_gallery.sort_focused():
+				photo_gallery.cycle_sort(-1)
 			else:
 				photo_gallery.move_selection(-1)
 		KEY_RIGHT:
 			if photo_gallery.preview_visible():
 				photo_gallery.preview_step(1)
+			elif photo_gallery.sort_focused():
+				photo_gallery.cycle_sort(1)
 			else:
 				photo_gallery.move_selection(1)
 		KEY_UP:
-			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+			_gallery_move_up()
 		KEY_DOWN:
-			photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+			_gallery_move_down()
 		KEY_HOME:
 			if photo_gallery.preview_visible():
 				photo_gallery.preview_first()
@@ -16687,7 +16917,10 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 		KEY_DELETE, KEY_BACKSPACE:
 			photo_gallery.request_delete()
 		KEY_TAB:
-			photo_gallery.focus_confirm(-1 if event.shift_pressed else 1)
+			if photo_gallery.confirm_visible():
+				photo_gallery.focus_confirm(-1 if event.shift_pressed else 1)
+			elif not photo_gallery.preview_visible():
+				photo_gallery.cycle_focus(-1 if event.shift_pressed else 1)
 		KEY_ESCAPE:
 			photo_gallery.back()
 		KEY_L:
@@ -16699,9 +16932,32 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	return true
 
 
-## Pad: D-pad selects (or slides the preview), LB/RB slide the preview and are
-## still consumed on the grid, A previews/confirms, B backs out, X asks to
-## delete, Y closes the overlay. L3 still leaves photo mode through `_input`.
+func _gallery_move_up() -> void:
+	if photo_gallery.confirm_visible() or photo_gallery.preview_visible():
+		photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+	elif photo_gallery.sort_focused():
+		photo_gallery.focus_grid()
+	elif photo_gallery.visible_count() > 0 \
+			and photo_gallery.focused_index() >= 0 \
+			and photo_gallery.focused_index() < PhotoGallery.GRID_COLUMNS:
+		photo_gallery.focus_sort()
+	else:
+		photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+
+
+func _gallery_move_down() -> void:
+	if photo_gallery.confirm_visible() or photo_gallery.preview_visible():
+		photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+	elif photo_gallery.sort_focused():
+		photo_gallery.focus_grid()
+	else:
+		photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+
+
+## Pad: D-pad selects (or slides the preview), Up from the top row focuses Sort
+## and Down returns to the grid, A previews/confirms/cycles Sort, B backs out,
+## X asks to delete, Y closes the overlay. LB/RB slide the preview and are
+## still consumed on the grid. L3 leaves photo mode through `_input`.
 func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 	if not event.pressed:
 		return false
@@ -16709,17 +16965,21 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 		JOY_BUTTON_DPAD_LEFT:
 			if photo_gallery.preview_visible():
 				photo_gallery.preview_step(-1)
+			elif photo_gallery.sort_focused():
+				photo_gallery.cycle_sort(-1)
 			else:
 				photo_gallery.move_selection(-1)
 		JOY_BUTTON_DPAD_RIGHT:
 			if photo_gallery.preview_visible():
 				photo_gallery.preview_step(1)
+			elif photo_gallery.sort_focused():
+				photo_gallery.cycle_sort(1)
 			else:
 				photo_gallery.move_selection(1)
 		JOY_BUTTON_DPAD_UP:
-			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+			_gallery_move_up()
 		JOY_BUTTON_DPAD_DOWN:
-			photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+			_gallery_move_down()
 		JOY_BUTTON_A:
 			photo_gallery.activate()
 		JOY_BUTTON_B:
@@ -23384,12 +23644,19 @@ func _save_world(show_success_modal := true, allow_thumbnail_fallback := false) 
 	else:
 		_save_failed = true
 		_set_save_state("failed")
-		_set_modal(
-			i18n.t("base.ui.modal.save_failed", {
-				"error": str(result.get("error_code", result.get("error", ""))),
-			}) + " " + i18n.t("base.ui.save.retry"),
-			true
-		)
+		if _is_read_only_save_failure(result):
+			_show_local_content_mismatch(
+				str(result.get("error_code", "")),
+				str(result.get("error", result.get("message", ""))),
+				save_path
+			)
+		else:
+			_set_modal(
+				i18n.t("base.ui.modal.save_failed", {
+					"error": str(result.get("error_code", result.get("error", ""))),
+				}) + " " + i18n.t("base.ui.save.retry"),
+				true
+			)
 	_update_hud()
 	_save_in_flight = false
 	return ok
@@ -23477,12 +23744,19 @@ func _finish_save_success(show_success_modal: bool) -> void:
 func _finish_save_failure(result: Dictionary) -> void:
 	_save_failed = true
 	_set_save_state("failed")
-	_set_modal(
-		i18n.t("base.ui.modal.save_failed", {
-			"error": str(result.get("error_code", result.get("error", ""))),
-		}) + " " + i18n.t("base.ui.save.retry"),
-		true
-	)
+	if _is_read_only_save_failure(result):
+		_show_local_content_mismatch(
+			str(result.get("error_code", "")),
+			str(result.get("error", result.get("message", ""))),
+			save_path
+		)
+	else:
+		_set_modal(
+			i18n.t("base.ui.modal.save_failed", {
+				"error": str(result.get("error_code", result.get("error", ""))),
+			}) + " " + i18n.t("base.ui.save.retry"),
+			true
+		)
 	_update_hud()
 	_save_in_flight = false
 
@@ -23517,6 +23791,8 @@ func _on_autosave_setting_changed(seconds: int) -> void:
 ## True when the periodic autosave should write: never skip a failed target,
 ## the first save of a fresh/loaded world, or a state whose signature moved.
 func _autosave_should_write() -> bool:
+	if _local_content_mismatch_open():
+		return false
 	if _save_failed:
 		return true
 	if _last_save_signature.is_empty():
@@ -24045,11 +24321,28 @@ func _load_world(from_menu := false) -> bool:
 	if not bool(result.get("ok", false)):
 		_zone_auto_grow_loading = false
 		var error_code := str(result.get("error_code", result.get("error", "")))
+		var error_message := str(result.get("error", result.get("message", "")))
 		var message: String = (
 			i18n.t("base.ui.campaign.save_corrupt")
 			if error_code in ["corrupt_save", "invalid_json"]
 			else i18n.t("base.ui.modal.load_failed", {"error": error_code})
 		)
+		if ContentMismatchScreen.is_local_content_error(error_code):
+			# D-035/Q-129: a missing/mismatched/malformed live pack is a
+			# read-only content refusal, never a generic load error. The save
+			# file and live content stay untouched.
+			if from_menu:
+				AppState.menu_load_error = message
+				AppState.menu_content_failure = {
+					"code": error_code,
+					"message": error_message,
+					"detail": source,
+				}
+				call_deferred("_return_to_menu_after_load_error")
+				return false
+			_show_local_content_mismatch(error_code, error_message, source)
+			_update_hud()
+			return false
 		if from_menu:
 			# A menu-initiated Continue/Load Game owns the failure: return to
 			# the menu with the localized reason instead of leaving a modal in
@@ -24060,6 +24353,8 @@ func _load_world(from_menu := false) -> bool:
 		_set_modal(message, true)
 		_update_hud()
 		return false
+	_hide_local_content_mismatch()
+	AppState.menu_content_failure = {}
 	_clear_selection()
 	_clear_placed_nodes()
 	_last_save_signature = ""
@@ -24163,6 +24458,56 @@ func _return_to_menu_after_load_error() -> void:
 	var error := get_tree().change_scene_to_file("res://main_menu.tscn")
 	if error != OK:
 		push_error("world_placement: could not return to the menu (error %d)" % error)
+
+
+## Show the read-only local content mismatch panel over the world. Code,
+## reason, and save location render verbatim; retry only re-runs the no-write
+## load from disk, and close returns to the current screen untouched.
+func _show_local_content_mismatch(code: String, message: String, detail: String) -> void:
+	if _content_mismatch_screen == null or not is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen = ContentMismatchScene.instantiate()
+		_content_mismatch_screen.name = "ContentMismatch"
+		_content_mismatch_screen.configure(true, i18n.locale())
+		if ui_layer != null and is_instance_valid(ui_layer):
+			ui_layer.add_child(_content_mismatch_screen)
+		else:
+			add_child(_content_mismatch_screen)
+		_content_mismatch_screen.retry_requested.connect(_on_local_content_mismatch_retry)
+		_content_mismatch_screen.quit_requested.connect(_on_local_content_mismatch_close)
+	_content_mismatch_screen.configure(true, i18n.locale())
+	_content_mismatch_screen.set_local_failure(code, message, detail)
+	if modal_label != null:
+		modal_label.visible = false
+
+
+func _hide_local_content_mismatch() -> void:
+	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen.visible = false
+
+
+func _local_content_mismatch_open() -> bool:
+	return (
+		_content_mismatch_screen != null
+		and is_instance_valid(_content_mismatch_screen)
+		and _content_mismatch_screen.visible
+	)
+
+
+## Retry re-executes the same local load from disk without writing anything.
+func _on_local_content_mismatch_retry() -> void:
+	_load_world(false)
+
+
+## Close returns to the live world/menu state with no write or content change.
+func _on_local_content_mismatch_close() -> void:
+	_hide_local_content_mismatch()
+
+
+## Surface a read-only content refusal from any save path instead of a generic
+## retry modal that could imply the save should be rewritten.
+func _is_read_only_save_failure(result: Dictionary) -> bool:
+	var code := str(result.get("error_code", result.get("error", "")))
+	return ContentMismatchScreen.is_local_content_error(code)
 
 
 func _set_modal(message: String, is_error: bool) -> void:

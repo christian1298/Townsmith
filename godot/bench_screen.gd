@@ -56,6 +56,9 @@ const GATE_DIR := "benchmarks/results/gate"
 const GATE_CHECK_SCRIPT := "scripts/check_metropolis_gate.py"
 const BenchPlayback = preload("res://bench_playback.gd")
 const BenchRoute = preload("res://bench_route.gd")
+const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
+const DEFAULT_LOCALE := "en"
 ## Route-level UI tick. The camera follows every frame; only the labels and the
 ## progress line wait for this interval, so playback adds no per-frame churn.
 const PLAYBACK_UI_INTERVAL_S := 0.1
@@ -247,6 +250,8 @@ class FrameGraph extends Control:
 		custom_minimum_size = Vector2(0.0, 116.0)
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		## Plot axes and numeric annotations are LTR by definition.
+		layout_direction = Control.LAYOUT_DIRECTION_LTR
 
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), BACKDROP, true)
@@ -349,9 +354,24 @@ var locale := "en"
 var playback_route := ""
 var playback_corrupt_route := ""
 var playback_bad_schema := ""
+var _i18n
+var _export_ok := false
+var _run_status_key := "base.ui.bench_screen.run_ready"
+var _run_status_params: Array = []
+var _run_status_raw := ""
 var _export_status: Label
 var _run_status: Label
 var _run_button: Button
+var _export_button: Button
+var _bench_root: VBoxContainer
+var _cards_row: HBoxContainer
+var _footer_row: HBoxContainer
+var _overall_panel: PanelContainer
+var _playback_panel: PanelContainer
+var _gate_panel: PanelContainer
+var _gate_cards: Array = []
+var _subtitle_labels: Array = []
+var _ltr_controls: Array = []
 var _card_count := 0
 var _graph_count := 0
 var _gate_card_count := 0
@@ -385,16 +405,22 @@ func _ready() -> void:
 	gate_dir = _arg(args, "--gate-dir", "")
 	live_duration_s = _positive_float(_arg(args, "--duration", str(LIVE_DURATION_S)), LIVE_DURATION_S)
 	live_warmup_s = _positive_float(_arg(args, "--warmup", str(LIVE_WARMUP_S)), LIVE_WARMUP_S)
-	locale = _arg(args, "--locale", "en")
 	playback_route = _arg(args, "--playback-route", "")
 	playback_corrupt_route = _arg(args, "--playback-corrupt", "")
 	playback_bad_schema = _arg(args, "--playback-bad-schema", "")
+	_i18n = WorldI18n.new(DEFAULT_LOCALE)
+	_i18n.set_locale(_arg(args, "--locale", DEFAULT_LOCALE))
+	locale = _i18n.locale()
 	_playback = BenchPlayback.new()
-	_playback.set_locale(locale)
+	_playback.set_locale(_playback_locale())
 	_reset_playback_flags()
+	_run_status_key = _default_run_status_key()
 
 	_report = _build_report(smoke_mode)
 	_build_ui(_report)
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 	var exported := _export_report(_report)
 	_set_export_status(exported)
 
@@ -437,6 +463,55 @@ func _arg(args: PackedStringArray, name: String, fallback: String) -> String:
 	if index >= 0 and index + 1 < args.size():
 		return args[index + 1]
 	return fallback
+
+func _playback_locale() -> String:
+	if _i18n != null and _i18n.locale() == "de":
+		return "de"
+	return "en"
+
+func _t(key: String, params = []) -> String:
+	if _i18n == null:
+		return key
+	return _i18n.t(key, params)
+
+func _ltr(control):
+	if control is Control:
+		_ltr_controls.append(control)
+		UiDirection.apply_ltr_value(control as Control)
+	return control
+
+## Active layout direction ("ltr"/"rtl") for benchmark screen mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+## Mirror/unmirror the full-rect report screen. Cards, rows, panels, buttons,
+## and the playback preview inherit RTL; numeric/data labels, graph controls,
+## paths, and route rows stay LTR-readable through `_apply_value_direction()`.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, UiDirection.normalize(direction))
+	_apply_value_direction()
+	if _playback_rows.size() > 0:
+		_sync_playback_rows()
+
+func _apply_direction() -> void:
+	if _i18n != null:
+		apply_direction(ui_direction())
+
+func _apply_value_direction() -> void:
+	for control in _ltr_controls:
+		if control != null and is_instance_valid(control) and control is Control:
+			UiDirection.apply_ltr_value(control as Control)
+
+func _on_locale_changed(_locale: String) -> void:
+	locale = _i18n.locale() if _i18n != null else DEFAULT_LOCALE
+	if _playback != null:
+		_playback.set_locale(_playback_locale())
+	if _report.is_empty() or not is_inside_tree():
+		return
+	_refresh_ui(_report, _run_status_raw)
+	_apply_direction()
 
 func _positive_float(value: String, fallback: float) -> float:
 	if not value.is_valid_float():
@@ -627,12 +702,34 @@ func _finish_run(quit_when_done: bool, status: String, completed: int) -> void:
 		get_tree().quit(0 if status == "ok" else 1)
 
 func _set_export_status(exported: bool) -> void:
+	_export_ok = exported
 	if _export_status != null:
-		_export_status.text = ("Exported to " if exported else "Export failed: ") + output_path
+		_export_status.text = _t(
+			"base.ui.bench_screen.exported_to" if exported
+			else "base.ui.bench_screen.export_failed",
+			[output_path]
+		)
 
 func _set_run_status(text: String) -> void:
+	_run_status_raw = text
+	_run_status_key = ""
+	_run_status_params = []
 	if _run_status != null:
 		_run_status.text = text
+
+func _set_run_status_key(key: String, params: Array = []) -> void:
+	_run_status_key = key
+	_run_status_params = params
+	_run_status_raw = ""
+	if _run_status != null:
+		_run_status.text = _t(key, params)
+
+func _default_run_status_key() -> String:
+	if _running:
+		return "base.ui.bench_screen.run_running"
+	if DisplayServer.get_name() == "headless":
+		return "base.ui.bench_screen.run_headless"
+	return "base.ui.bench_screen.run_ready"
 
 func _refresh_ui(report: Dictionary, run_status: String) -> void:
 	for child in get_children():
@@ -644,6 +741,15 @@ func _refresh_ui(report: Dictionary, run_status: String) -> void:
 	_export_status = null
 	_run_status = null
 	_run_button = null
+	_export_button = null
+	_bench_root = null
+	_cards_row = null
+	_footer_row = null
+	_overall_panel = null
+	_playback_panel = null
+	_gate_panel = null
+	_gate_cards = []
+	_subtitle_labels = []
 	_playback_preview = null
 	_playback_preview_container = null
 	_playback_camera = null
@@ -656,7 +762,16 @@ func _refresh_ui(report: Dictionary, run_status: String) -> void:
 	_playback_stop = null
 	_playback_reset = null
 	_build_ui(report)
-	_set_run_status(run_status)
+	if not run_status.is_empty():
+		_set_run_status(run_status)
+	elif not _run_status_key.is_empty():
+		_set_run_status_key(_run_status_key, _run_status_params)
+	else:
+		_set_run_status(_run_status_raw)
+	_set_export_status(_export_ok)
+	if _playback != null and _playback.loaded:
+		_apply_playback_pose()
+	_apply_direction()
 
 func _write_json(path: String, data: Dictionary) -> bool:
 	var absolute := _global_path(path)
@@ -1271,6 +1386,7 @@ func _line_field(line: String, key: String) -> String:
 
 func _build_ui(report: Dictionary) -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ltr_controls = []
 
 	var background := ColorRect.new()
 	background.color = Color(0.055, 0.065, 0.08)
@@ -1294,25 +1410,34 @@ func _build_ui(report: Dictionary) -> void:
 	scroll.add_child(margin)
 
 	var root := VBoxContainer.new()
+	root.name = "BenchContent"
 	root.add_theme_constant_override("separation", 14)
+	_bench_root = root
 	margin.add_child(root)
 
 	var title := Label.new()
-	title.text = "Benchmark report"
+	title.name = "BenchTitle"
+	title.text = _t("base.ui.bench_screen.title")
 	title.add_theme_font_size_override("font_size", 34)
 	root.add_child(title)
 
-	var subtitle := Label.new()
-	subtitle.text = "Early / Mid / Late summaries. Report only until you press Run; live runs need a display and take one run per scene."
-	subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
-	subtitle.add_theme_font_size_override("font_size", 16)
-	root.add_child(subtitle)
+	for subtitle_key in ["base.ui.bench_screen.subtitle", "base.ui.bench_screen.subtitle_live"]:
+		var subtitle := Label.new()
+		subtitle.text = _t(subtitle_key)
+		subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
+		subtitle.add_theme_font_size_override("font_size", 16)
+		root.add_child(subtitle)
+		_subtitle_labels.append(subtitle)
 
-	root.add_child(_build_overall_panel(report))
+	_overall_panel = _build_overall_panel(report)
+	root.add_child(_overall_panel)
 
 	var cards := HBoxContainer.new()
+	cards.name = "SceneCards"
 	cards.add_theme_constant_override("separation", 16)
 	cards.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_cards_row = cards
 	root.add_child(cards)
 
 	var scenes_value: Variant = report.get("scenes", [])
@@ -1325,39 +1450,45 @@ func _build_ui(report: Dictionary) -> void:
 			cards.add_child(_build_scene_card(scene))
 			_card_count += 1
 
-	root.add_child(_build_playback_panel())
-	root.add_child(_build_reference_gate_panel(report))
+	_playback_panel = _build_playback_panel()
+	root.add_child(_playback_panel)
+	_gate_panel = _build_reference_gate_panel(report)
+	root.add_child(_gate_panel)
 
 	var footer := HBoxContainer.new()
+	footer.name = "BenchFooter"
 	footer.add_theme_constant_override("separation", 12)
+	_footer_row = footer
 	root.add_child(footer)
 
-	var export_button := Button.new()
-	export_button.text = "Export JSON"
-	export_button.pressed.connect(_on_export_pressed)
-	footer.add_child(export_button)
+	_export_button = Button.new()
+	_export_button.name = "ExportButton"
+	_export_button.text = _t("base.ui.bench_screen.export_json")
+	_export_button.pressed.connect(_on_export_pressed)
+	footer.add_child(_export_button)
 
 	_run_button = Button.new()
-	_run_button.text = "Run Early / Mid / Late"
+	_run_button.name = "RunButton"
+	_run_button.text = _t("base.ui.bench_screen.run_button")
 	_run_button.pressed.connect(_on_run_pressed)
 	_run_button.disabled = _running or smoke_mode or DisplayServer.get_name() == "headless"
 	footer.add_child(_run_button)
 
 	_export_status = Label.new()
-	_export_status.text = "Exported to " + output_path
+	_export_status.text = _t("base.ui.bench_screen.exported_to", [output_path])
 	_export_status.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	_export_status.add_theme_font_size_override("font_size", 14)
+	_ltr(_export_status)
 	footer.add_child(_export_status)
 
 	_run_status = Label.new()
-	if _running:
-		_run_status.text = "Running live scenes..."
-	elif DisplayServer.get_name() == "headless":
-		_run_status.text = "Live runs need a display."
+	if _run_status_key.is_empty():
+		_run_status.text = _run_status_raw
 	else:
-		_run_status.text = "Report only. Live runs are sequential and are not the 1M gate."
+		_run_status.text = _t(_run_status_key, _run_status_params)
 	_run_status.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	_run_status.add_theme_font_size_override("font_size", 14)
+	_ltr(_run_status)
 	footer.add_child(_run_status)
 
 func _build_playback_panel() -> PanelContainer:
@@ -1366,6 +1497,7 @@ func _build_playback_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "PlaybackPanel"
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_playback_panel = panel
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.075, 0.085, 0.10)
 	style.border_color = Color(0.28, 0.32, 0.38)
@@ -1425,6 +1557,7 @@ func _build_playback_panel() -> PanelContainer:
 	_playback_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_playback_status.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	_playback_status.add_theme_font_size_override("font_size", 13)
+	_ltr(_playback_status)
 	column.add_child(_playback_status)
 
 	_playback_progress = Label.new()
@@ -1432,6 +1565,7 @@ func _build_playback_panel() -> PanelContainer:
 	_playback_progress.text = _playback.t("progress_empty")
 	_playback_progress.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	_playback_progress.add_theme_font_size_override("font_size", 12)
+	_ltr(_playback_progress)
 	column.add_child(_playback_progress)
 
 	_sync_playback_rows()
@@ -1482,6 +1616,7 @@ func _build_playback_row(index: int) -> HBoxContainer:
 	row_button.add_theme_stylebox_override("focus", _focus_style())
 	row_button.pressed.connect(_on_playback_row_pressed.bind(index))
 	row_button.focus_entered.connect(_on_playback_row_focus.bind(index))
+	_ltr(row_button)
 	row.add_child(row_button)
 
 	var play := Button.new()
@@ -1555,6 +1690,7 @@ func _sync_playback_rows() -> void:
 	if count == 0:
 		return
 	_playback_row_index = clampi(_playback_row_index, 0, count - 1)
+	var rtl := ui_direction() == UiDirection.RTL
 	for index in range(count):
 		var entry: Dictionary = _playback_rows[index]
 		var button: Button = entry["button"]
@@ -1562,17 +1698,27 @@ func _sync_playback_rows() -> void:
 		play.visible = index == _playback_row_index
 		var previous: Dictionary = _playback_rows[(index - 1 + count) % count]
 		var next: Dictionary = _playback_rows[(index + 1) % count]
-		button.focus_neighbor_right = button.get_path_to(play)
+		if rtl:
+			button.focus_neighbor_left = button.get_path_to(play)
+			play.focus_neighbor_right = play.get_path_to(button)
+		else:
+			button.focus_neighbor_right = button.get_path_to(play)
+			play.focus_neighbor_left = play.get_path_to(button)
 		button.focus_neighbor_top = button.get_path_to(previous["button"])
 		button.focus_neighbor_bottom = button.get_path_to(next["button"])
-		play.focus_neighbor_left = play.get_path_to(button)
 		play.focus_neighbor_top = play.get_path_to(previous["play"])
 		play.focus_neighbor_bottom = play.get_path_to(next["play"])
 	if _playback_pause != null and _playback_stop != null and _playback_reset != null:
-		_playback_pause.focus_neighbor_right = _playback_pause.get_path_to(_playback_stop)
-		_playback_stop.focus_neighbor_left = _playback_stop.get_path_to(_playback_pause)
-		_playback_stop.focus_neighbor_right = _playback_stop.get_path_to(_playback_reset)
-		_playback_reset.focus_neighbor_left = _playback_reset.get_path_to(_playback_stop)
+		if rtl:
+			_playback_pause.focus_neighbor_left = _playback_pause.get_path_to(_playback_stop)
+			_playback_stop.focus_neighbor_right = _playback_stop.get_path_to(_playback_pause)
+			_playback_stop.focus_neighbor_left = _playback_stop.get_path_to(_playback_reset)
+			_playback_reset.focus_neighbor_right = _playback_reset.get_path_to(_playback_stop)
+		else:
+			_playback_pause.focus_neighbor_right = _playback_pause.get_path_to(_playback_stop)
+			_playback_stop.focus_neighbor_left = _playback_stop.get_path_to(_playback_pause)
+			_playback_stop.focus_neighbor_right = _playback_stop.get_path_to(_playback_reset)
+			_playback_reset.focus_neighbor_left = _playback_reset.get_path_to(_playback_stop)
 		_playback_pause.focus_neighbor_top = _playback_pause.get_path_to(_playback_rows[0]["button"])
 
 func _sync_playback_a11y() -> void:
@@ -1790,6 +1936,7 @@ func _playback_focus_row(index: int) -> void:
 func _focus_neighbors_ok() -> bool:
 	if _playback_rows.size() != SCENE_SPECS.size():
 		return false
+	var rtl := ui_direction() == UiDirection.RTL
 	for entry_value in _playback_rows:
 		var entry: Dictionary = entry_value
 		var button: Button = entry.get("button")
@@ -1798,11 +1945,13 @@ func _focus_neighbors_ok() -> bool:
 			return false
 		if button.focus_mode != Control.FOCUS_ALL or play.focus_mode != Control.FOCUS_ALL:
 			return false
-		if button.focus_neighbor_right.is_empty() or play.focus_neighbor_left.is_empty():
+		var row_path := button.focus_neighbor_left if rtl else button.focus_neighbor_right
+		var play_path := play.focus_neighbor_right if rtl else play.focus_neighbor_left
+		if row_path.is_empty() or play_path.is_empty():
 			return false
-		if button.get_node_or_null(button.focus_neighbor_right) == null:
+		if button.get_node_or_null(row_path) == null:
 			return false
-		if play.get_node_or_null(play.focus_neighbor_left) == null:
+		if play.get_node_or_null(play_path) == null:
 			return false
 	return true
 
@@ -2077,6 +2226,8 @@ func _build_overall_panel(report: Dictionary) -> PanelContainer:
 	var rating := str(overall.get("rating", "low"))
 
 	var panel := PanelContainer.new()
+	panel.name = "OverallPanel"
+	_overall_panel = panel
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.09, 0.105, 0.125)
 	style.border_color = _rating_color(rating)
@@ -2099,9 +2250,11 @@ func _build_overall_panel(report: Dictionary) -> PanelContainer:
 	panel.add_child(row)
 
 	var rating_label := Label.new()
+	rating_label.name = "OverallRating"
 	rating_label.text = rating.to_upper()
 	rating_label.add_theme_font_size_override("font_size", 42)
 	rating_label.add_theme_color_override("font_color", _rating_color(rating))
+	_ltr(rating_label)
 	row.add_child(rating_label)
 
 	var detail := VBoxContainer.new()
@@ -2110,18 +2263,23 @@ func _build_overall_panel(report: Dictionary) -> PanelContainer:
 	row.add_child(detail)
 
 	var reason := Label.new()
-	reason.text = "Overall: " + str(overall.get("reason", ""))
+	reason.text = _t("base.ui.bench_screen.overall", [str(overall.get("reason", ""))])
 	reason.add_theme_font_size_override("font_size", 20)
 	reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ltr(reason)
 	detail.add_child(reason)
 
 	var settings_value: Variant = report.get("recommended_settings", {})
 	var settings: Dictionary = settings_value if typeof(settings_value) == TYPE_DICTIONARY else {}
 	var settings_label := Label.new()
-	settings_label.text = "Recommended: " + str(settings.get("text", "Choose settings after a live run."))
+	settings_label.text = _t(
+		"base.ui.bench_screen.recommended",
+		[str(settings.get("text", "Choose settings after a live run."))]
+	)
 	settings_label.add_theme_color_override("font_color", Color(0.74, 0.79, 0.86))
 	settings_label.add_theme_font_size_override("font_size", 16)
 	settings_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ltr(settings_label)
 	detail.add_child(settings_label)
 	return panel
 
@@ -2130,6 +2288,7 @@ func _build_scene_card(scene: Dictionary) -> PanelContainer:
 	var color := _rating_color(rating)
 
 	var card := PanelContainer.new()
+	card.name = "SceneCard_%s" % str(scene.get("id", ""))
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.custom_minimum_size = Vector2(0.0, 500.0)
 	var style := StyleBoxFlat.new()
@@ -2156,35 +2315,48 @@ func _build_scene_card(scene: Dictionary) -> PanelContainer:
 	var name_label := Label.new()
 	name_label.text = str(scene.get("label", ""))
 	name_label.add_theme_font_size_override("font_size", 22)
+	_ltr(name_label)
 	box.add_child(name_label)
 
 	var fps_label := Label.new()
 	fps_label.text = "%.1f" % _number(scene.get("median_fps"))
 	fps_label.add_theme_font_size_override("font_size", 48)
 	fps_label.add_theme_color_override("font_color", color)
+	_ltr(fps_label)
 	box.add_child(fps_label)
 
 	var fps_caption := Label.new()
-	fps_caption.text = "median FPS"
+	fps_caption.text = _t("base.ui.bench_screen.median_fps")
 	fps_caption.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	fps_caption.add_theme_font_size_override("font_size", 14)
+	_ltr(fps_caption)
 	box.add_child(fps_caption)
 
-	box.add_child(_card_row("1% low", "%.1f FPS" % _number(scene.get("fps_low_1pct"))))
-	box.add_child(_card_row("Hitches >16 ms", "%.0f" % _number(scene.get("hitches_16ms"))))
-	box.add_child(_card_row("Samples", "%d %s" % [
-		int(_number(scene.get("samples"))),
-		str(scene.get("sample_unit", "runs")),
-	]))
+	box.add_child(_card_row(
+		_t("base.ui.bench_screen.low_1pct"),
+		"%.1f FPS" % _number(scene.get("fps_low_1pct"))
+	))
+	box.add_child(_card_row(
+		_t("base.ui.bench_screen.hitches"),
+		"%.0f" % _number(scene.get("hitches_16ms"))
+	))
+	box.add_child(_card_row(
+		_t("base.ui.bench_screen.samples"),
+		_t("base.ui.bench_screen.sample_value", [
+			int(_number(scene.get("samples"))),
+			str(scene.get("sample_unit", "runs")),
+		])
+	))
 
 	var graph_value: Variant = scene.get("frame_graph", {})
 	if typeof(graph_value) == TYPE_DICTIONARY:
 		box.add_child(_build_frame_graph(graph_value, color))
 
 	var rating_label := Label.new()
-	rating_label.text = "Rating: " + rating.capitalize()
+	rating_label.text = _t("base.ui.bench_screen.rating", [rating.capitalize()])
 	rating_label.add_theme_font_size_override("font_size", 18)
 	rating_label.add_theme_color_override("font_color", color)
+	_ltr(rating_label)
 	box.add_child(rating_label)
 
 	var reason := Label.new()
@@ -2192,19 +2364,24 @@ func _build_scene_card(scene: Dictionary) -> PanelContainer:
 	reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	reason.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	reason.add_theme_font_size_override("font_size", 13)
+	_ltr(reason)
 	box.add_child(reason)
 
 	var source := Label.new()
-	var source_kind := "Embedded fixture"
+	var source_key := "base.ui.bench_screen.source_fixture"
 	match str(scene.get("source", "")):
 		"summary":
-			source_kind = "Summary"
+			source_key = "base.ui.bench_screen.source_summary"
 		"live":
-			source_kind = "Live run"
-	source.text = "%s: %s" % [source_kind, str(scene.get("source_file", ""))]
+			source_key = "base.ui.bench_screen.source_live"
+	source.text = _t("base.ui.bench_screen.source_line", [
+		_t(source_key),
+		str(scene.get("source_file", "")),
+	])
 	source.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	source.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	source.add_theme_font_size_override("font_size", 12)
+	_ltr(source)
 	box.add_child(source)
 	return card
 
@@ -2258,12 +2435,12 @@ func _build_reference_gate_panel(report: Dictionary) -> PanelContainer:
 	box.add_child(header)
 
 	var title := Label.new()
-	title.text = "Reference gate"
+	title.text = _t("base.ui.bench_screen.gate_title")
 	title.add_theme_font_size_override("font_size", 20)
 	header.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Read-only report over recorded gate JSON (late_metropolis_v1 / cohort_1m_v1). Not a run."
+	subtitle.text = _t("base.ui.bench_screen.gate_subtitle")
 	subtitle.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	subtitle.add_theme_font_size_override("font_size", 13)
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2311,6 +2488,7 @@ func _build_reference_gate_card(record: Dictionary) -> PanelContainer:
 	style.content_margin_bottom = 10.0
 	card.add_theme_stylebox_override("panel", style)
 
+	_gate_cards.append(card)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 3)
 	card.add_child(box)
@@ -2323,12 +2501,14 @@ func _build_reference_gate_card(record: Dictionary) -> PanelContainer:
 	title.text = str(record.get("label", ""))
 	title.add_theme_font_size_override("font_size", 16)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ltr(title)
 	header.add_child(title)
 
 	var status_label := Label.new()
 	status_label.text = status.to_upper()
 	status_label.add_theme_font_size_override("font_size", 14)
 	status_label.add_theme_color_override("font_color", color)
+	_ltr(status_label)
 	header.add_child(status_label)
 
 	var source := Label.new()
@@ -2336,39 +2516,48 @@ func _build_reference_gate_card(record: Dictionary) -> PanelContainer:
 	source.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	source.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	source.add_theme_font_size_override("font_size", 11)
+	_ltr(source)
 	box.add_child(source)
 
 	var metric_value: Variant = record.get("key_metric", {})
 	var metric: Dictionary = metric_value if typeof(metric_value) == TYPE_DICTIONARY else {}
 	var metric_label := Label.new()
 	if metric.is_empty():
-		metric_label.text = "No recorded metric" if status == "missing" else "Key metric not recorded"
+		metric_label.text = _t(
+			"base.ui.bench_screen.no_recorded_metric" if status == "missing"
+			else "base.ui.bench_screen.key_metric_not_recorded"
+		)
 	else:
 		metric_label.text = str(metric.get("text", ""))
+		_ltr(metric_label)
 	metric_label.add_theme_font_size_override("font_size", 22)
 	metric_label.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
 	box.add_child(metric_label)
 
 	var hardware := str(record.get("hardware", ""))
 	var hardware_label := Label.new()
-	hardware_label.text = "Hardware: " + (hardware if not hardware.is_empty() else "not recorded")
+	hardware_label.text = _t("base.ui.bench_screen.hardware", [
+		hardware if not hardware.is_empty() else _t("base.ui.bench_screen.not_recorded"),
+	])
 	hardware_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hardware_label.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	hardware_label.add_theme_font_size_override("font_size", 12)
+	_ltr(hardware_label)
 	box.add_child(hardware_label)
 
 	var runs := int(_number(record.get("runs"), 0.0))
 	var duration := _number(record.get("duration_s"))
 	var run_parts := PackedStringArray()
 	if runs > 0:
-		run_parts.append("%d runs" % runs)
+		run_parts.append(_t("base.ui.bench_screen.runs_count", [runs]))
 	if duration > 0.0:
-		run_parts.append("%.0f s" % duration)
+		run_parts.append(_t("base.ui.bench_screen.duration_s", ["%.0f" % duration]))
 	if not run_parts.is_empty():
 		var run_label := Label.new()
 		run_label.text = " · ".join(run_parts)
 		run_label.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 		run_label.add_theme_font_size_override("font_size", 12)
+		_ltr(run_label)
 		box.add_child(run_label)
 
 	var evaluation_value: Variant = record.get("evaluation", {})
@@ -2379,12 +2568,13 @@ func _build_reference_gate_card(record: Dictionary) -> PanelContainer:
 	if not line.is_empty():
 		evaluator_label.text = line
 	elif not reason.is_empty():
-		evaluator_label.text = "Evaluator: " + reason
+		evaluator_label.text = _t("base.ui.bench_screen.evaluator", [reason])
 	else:
-		evaluator_label.text = "Evaluator: not run"
+		evaluator_label.text = _t("base.ui.bench_screen.evaluator_not_run")
 	evaluator_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	evaluator_label.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	evaluator_label.add_theme_font_size_override("font_size", 10)
+	_ltr(evaluator_label)
 	box.add_child(evaluator_label)
 
 	var note := Label.new()
@@ -2392,6 +2582,7 @@ func _build_reference_gate_card(record: Dictionary) -> PanelContainer:
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_color_override("font_color", Color(0.72, 0.58, 0.38))
 	note.add_theme_font_size_override("font_size", 10)
+	_ltr(note)
 	box.add_child(note)
 	return card
 
@@ -2401,14 +2592,19 @@ func _build_frame_graph(graph: Dictionary, tint: Color) -> VBoxContainer:
 
 	var source := str(graph.get("source", ""))
 	var caption := Label.new()
-	caption.text = "Frame time · %s · %s" % [source, _frame_graph_note(graph)]
+	caption.text = _t("base.ui.bench_screen.frame_time", [
+		source,
+		_frame_graph_note(graph),
+	])
 	caption.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	caption.add_theme_font_size_override("font_size", 12)
+	_ltr(caption)
 	container.add_child(caption)
 
 	var plot := FrameGraph.new()
 	plot.name = "FrameGraph"
 	plot.tint = tint
+	_ltr(plot)
 	var axis_value: Variant = graph.get("axis", {})
 	var axis: Dictionary = axis_value if typeof(axis_value) == TYPE_DICTIONARY else {}
 	plot.y_max_ms = _number(axis.get("y_max_ms"), 33.3)
@@ -2432,13 +2628,14 @@ func _build_frame_graph(graph: Dictionary, tint: Color) -> VBoxContainer:
 	]
 	stats.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	stats.add_theme_font_size_override("font_size", 12)
+	_ltr(stats)
 	container.add_child(stats)
 	return container
 
 func _frame_graph_note(graph: Dictionary) -> String:
 	if bool(graph.get("synthetic", false)):
-		return "synthetic from p50/p95/p99, not raw frames"
-	return "%d frames" % int(_number(graph.get("sample_count")))
+		return _t("base.ui.bench_screen.synthetic_note")
+	return _t("base.ui.bench_screen.frames_count", [int(_number(graph.get("sample_count")))])
 
 func _card_row(key: String, value: String) -> HBoxContainer:
 	var row := HBoxContainer.new()
@@ -2447,10 +2644,12 @@ func _card_row(key: String, value: String) -> HBoxContainer:
 	key_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	key_label.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	key_label.add_theme_font_size_override("font_size", 15)
+	_ltr(key_label)
 	row.add_child(key_label)
 	var value_label := Label.new()
 	value_label.text = value
 	value_label.add_theme_font_size_override("font_size", 15)
+	_ltr(value_label)
 	row.add_child(value_label)
 	return row
 

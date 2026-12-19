@@ -190,6 +190,7 @@ const UiDirection = preload("res://ui_direction.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const SoundCues = preload("res://sound_cues.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
+const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -219,6 +220,11 @@ const SMOKE_RECOVERY_DIR := "menu_save_recovery_smoke"
 ## `--profile menu_settings_smoke` so the proof writes only
 ## `user://profiles/menu_settings_smoke/` and never the real settings file.
 const SMOKE_SETTINGS_PROFILE := "menu_settings_smoke"
+## Dedicated profile for `--settings-search-smoke`; the script passes
+## `--profile settings_search_smoke` so every read/write stays isolated.
+const SMOKE_SETTINGS_SEARCH_PROFILE := "settings_search_smoke"
+## Bound for the live settings search query; mirrors the slots picker budget.
+const SETTINGS_SEARCH_MAX_LENGTH := 64
 ## Dedicated profile for `--keybind-conflicts-smoke`; the script passes
 ## `--profile keybind_conflicts_smoke` so the global catalog proof reads and
 ## writes only `user://profiles/keybind_conflicts_smoke/`.
@@ -306,6 +312,7 @@ const SETTINGS_WIDTH := 440.0
 ## Every row in the Settings column, in focus order. The 150% long-text pass
 ## checks all of them, not only the display/input subset.
 const LAYOUT_150_ROWS := [
+	"SettingsSearchRow",
 	"LanguageRow",
 	"VolumeRow",
 	"SoundCuesRow",
@@ -363,6 +370,22 @@ var _settings_overlay: Control
 var _settings_panel: PanelContainer
 var _settings_title: Label
 var _settings_body: Label
+var _settings_search_label: Label
+var _settings_search: LineEdit
+var _settings_search_clear: Button
+var _settings_search_status: Label
+var _settings_search_no_match: Label
+var _settings_search_live: Label
+var _settings_search_query := ""
+var _settings_search_active := false
+var _settings_search_shown := 0
+var _settings_search_total := 0
+var _settings_search_entries: Array = []
+var _settings_search_matched: Dictionary = {}
+var _settings_focus_baseline: Dictionary = {}
+var _settings_actions_panel_open := false
+var _settings_pad_actions_panel_open := false
+var _settings_conflicts_available := false
 var _settings_volume_label: Label
 var _settings_volume_value: Label
 var _settings_slider: HSlider
@@ -629,6 +652,9 @@ var _profile_locked_source := ""
 var _profile_names := PackedStringArray([Profile.DEFAULT_PROFILE])
 var _profile_status_key := ""
 var _profile_status_args: Dictionary = {}
+## Read-only local-save content refusal overlay, built lazily from an
+## `AppState.menu_content_failure` hand-off. Never writes saves or content.
+var _content_mismatch_screen
 
 
 func _ready() -> void:
@@ -694,6 +720,8 @@ func _ready() -> void:
 		# Start from a clean profile; `_load_settings()` below then reads
 		# built-in defaults. Never touches the default profile.
 		_remove_menu_settings_fixture()
+	if args.has("--settings-search-smoke"):
+		_remove_settings_search_fixture()
 	if args.has("--keybind-conflicts-smoke"):
 		# Isolated profile so boot reads an empty binding file and the startup
 		# line is deterministic. Never touches a real profile.
@@ -713,8 +741,12 @@ func _ready() -> void:
 	set_process(false)
 	var startup_error := AppState.menu_load_error
 	AppState.menu_load_error = ""
+	var startup_content_failure: Dictionary = AppState.menu_content_failure
+	AppState.menu_content_failure = {}
 	if not startup_error.is_empty():
 		_set_footer_message(startup_error)
+	if not startup_content_failure.is_empty():
+		_show_local_content_mismatch(startup_content_failure)
 	resized.connect(_update_focus_ring)
 
 	if forward_target(args) != "":
@@ -786,6 +818,10 @@ func _ready() -> void:
 		_smoke_mode = true
 		_run_menu_settings_smoke()
 		return
+	if args.has("--settings-search-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_settings_search_smoke")
+		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
 		_run_smoke()
@@ -808,6 +844,9 @@ func _ready() -> void:
 		return
 
 	_set_focus(0)
+	if _content_mismatch_screen != null and _content_mismatch_screen.visible:
+		_set_menu_focusable(false)
+		_content_mismatch_screen.focus_default()
 	_update_focus_ring()
 	call_deferred("_update_focus_ring")
 
@@ -1458,6 +1497,16 @@ func _remove_slots_fixture(dir_name := SMOKE_SLOTS_DIR) -> void:
 ## player's named profile.
 func _remove_menu_settings_fixture() -> void:
 	var paths := MenuSettings.profile_paths(SMOKE_SETTINGS_PROFILE)
+	var dir := str(paths["settings"]).get_base_dir()
+	var absolute := ProjectSettings.globalize_path(dir)
+	if DirAccess.dir_exists_absolute(absolute):
+		_remove_dir_tree(absolute)
+
+
+## Remove `user://profiles/settings_search_smoke/` before and after the search
+## smoke; the fixed id keeps real profiles and the default settings untouched.
+func _remove_settings_search_fixture() -> void:
+	var paths := MenuSettings.profile_paths(SMOKE_SETTINGS_SEARCH_PROFILE)
 	var dir := str(paths["settings"]).get_base_dir()
 	var absolute := ProjectSettings.globalize_path(dir)
 	if DirAccess.dir_exists_absolute(absolute):
@@ -2516,6 +2565,87 @@ func _build_settings_overlay() -> void:
 	_settings_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_body)
 
+	# Live settings search (docs/102). It filters the rows below without
+	# changing any staged value; empty query restores the exact layout.
+	var search_row := VBoxContainer.new()
+	search_row.name = "SettingsSearchRow"
+	search_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	search_row.add_theme_constant_override("separation", 6)
+	column.add_child(search_row)
+	_settings_search_label = Label.new()
+	_settings_search_label.name = "SettingsSearchLabel"
+	_settings_search_label.add_theme_font_size_override("font_size", 14)
+	_settings_search_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_settings_search_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	search_row.add_child(_settings_search_label)
+	var search_bar := HBoxContainer.new()
+	search_bar.name = "SettingsSearchBar"
+	search_bar.add_theme_constant_override("separation", 8)
+	search_row.add_child(search_bar)
+	_settings_search = LineEdit.new()
+	_settings_search.name = "SettingsSearch"
+	_settings_search.custom_minimum_size = Vector2(0, 34)
+	_settings_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_search.focus_mode = Control.FOCUS_ALL
+	_settings_search.max_length = SETTINGS_SEARCH_MAX_LENGTH
+	_settings_search.add_theme_font_size_override("font_size", 14)
+	_settings_search.add_theme_color_override(
+		"font_color", ContrastAudit.CONTROL_TEXT_COLOR
+	)
+	_settings_search.add_theme_color_override(
+		"font_placeholder_color", MUTED_COLOR
+	)
+	var search_normal := StyleBoxFlat.new()
+	search_normal.bg_color = ContrastAudit.PANEL_BG
+	search_normal.border_color = ContrastAudit.PANEL_BORDER
+	search_normal.set_border_width_all(1)
+	search_normal.set_corner_radius_all(4)
+	search_normal.set_content_margin_all(6)
+	_settings_search.add_theme_stylebox_override("normal", search_normal)
+	var search_focus := search_normal.duplicate() as StyleBoxFlat
+	search_focus.border_color = ContrastAudit.ACCENT_COLOR
+	search_focus.set_border_width_all(2)
+	_settings_search.add_theme_stylebox_override("focus", search_focus)
+	_settings_search.text_changed.connect(_on_settings_search_changed)
+	_settings_search.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_search)
+	)
+	search_bar.add_child(_settings_search)
+	_settings_search_clear = _settings_button("SettingsSearchClear")
+	_settings_search_clear.custom_minimum_size = Vector2(96, 34)
+	_settings_search_clear.add_theme_font_size_override("font_size", 14)
+	_settings_search_clear.pressed.connect(_on_settings_search_clear_pressed)
+	search_bar.add_child(_settings_search_clear)
+
+	_settings_search_status = Label.new()
+	_settings_search_status.name = "SettingsSearchStatus"
+	_settings_search_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_search_status.add_theme_font_size_override("font_size", 13)
+	_settings_search_status.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_settings_search_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_search_status.visible = false
+	column.add_child(_settings_search_status)
+
+	_settings_search_no_match = Label.new()
+	_settings_search_no_match.name = "SettingsSearchNoMatch"
+	_settings_search_no_match.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_search_no_match.add_theme_font_size_override("font_size", 13)
+	_settings_search_no_match.add_theme_color_override("font_color", MUTED_COLOR)
+	_settings_search_no_match.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_search_no_match.visible = false
+	column.add_child(_settings_search_no_match)
+
+	_settings_search_live = Label.new()
+	_settings_search_live.name = "SettingsSearchLive"
+	_settings_search_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_settings_search_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_settings_search_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_settings_search_live.focus_mode = Control.FOCUS_NONE
+	_settings_search_live.accessibility_live = A11Y_LIVE_POLITE
+	_settings_overlay.add_child(_settings_search_live)
+
 	var language_row := HBoxContainer.new()
 	language_row.name = "LanguageRow"
 	language_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -3471,9 +3601,18 @@ func _build_settings_overlay() -> void:
 	_settings_cancel.focus_neighbor_left = _settings_reset.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
 	_settings_save.focus_neighbor_top = _settings_cancel.get_path()
-	_settings_save.focus_neighbor_bottom = _settings_slider.get_path()
+	_settings_save.focus_neighbor_bottom = _settings_search.get_path()
 	_settings_save.focus_neighbor_left = _settings_reset.get_path()
 	_settings_save.focus_neighbor_right = _settings_cancel.get_path()
+	# Search sits above LanguageRow; both join the closed focus loop so
+	# keyboard and D-pad reach them from the bottom buttons and wrap back.
+	_settings_search.focus_neighbor_top = _settings_save.get_path()
+	_settings_search.focus_neighbor_bottom = _settings_search_clear.get_path()
+	_settings_search_clear.focus_neighbor_top = _settings_search.get_path()
+	_settings_search_clear.focus_neighbor_bottom = _settings_language.get_path()
+	_settings_language.focus_neighbor_top = _settings_search_clear.get_path()
+	_settings_language.focus_neighbor_bottom = _settings_slider.get_path()
+	_settings_slider.focus_neighbor_top = _settings_language.get_path()
 	var previous_action_control: Control = _settings_actions
 	for index in InputBindings.ACTION_SET.size():
 		var action := str(InputBindings.ACTION_SET[index])
@@ -3540,7 +3679,600 @@ func _build_settings_overlay() -> void:
 		)
 		notification_option.add_theme_color_override("font_hover_color", TITLE_COLOR)
 		notification_option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	# Original slider top points at cancel in the shipped wiring; the search
+	# loop above now enters the slider through LanguageRow. Keep the cancel
+	# top neighbor unchanged so the reset/cancel/save row behaves as before.
+	_build_settings_search_entries()
 	_build_import_picker_overlay()
+
+
+## Register every searchable settings row in column order. Each entry owns the
+## controls that hide together and the raw ids/group aliases that complement
+## the live localized labels, option texts, and accessibility descriptions.
+func _build_settings_search_entries() -> void:
+	_settings_search_entries.clear()
+	_register_settings_search_entry(
+		"language", ["LanguageRow"],
+		["language", "locale", "sprache", "language row"], "language"
+	)
+	_register_settings_search_entry(
+		"volume", ["VolumeRow", "VolumeSlider"],
+		["audio", "sound", "volume", "master", "loudness", "volume slider"],
+		"audio"
+	)
+	_register_settings_search_entry(
+		"mute", ["Mute"],
+		["audio", "sound", "mute", "silent", "stumm"], "audio"
+	)
+	_register_settings_search_entry(
+		"sound_cues", ["SoundCuesRow"],
+		["audio", "sound cues", "sound_cues", "cue", "effects", "sfx"],
+		"audio"
+	)
+	_register_settings_search_entry(
+		"sound_cue_volume", ["SoundCueVolumeRow", "SoundCueVolumeSlider"],
+		["audio", "sound cue volume", "sound_cue_volume", "cue volume", "sfx volume"],
+		"audio"
+	)
+	_register_settings_search_entry(
+		"window", ["WindowRow"],
+		["display", "video", "window", "window mode", "window_mode", "fullscreen", "borderless"],
+		"display"
+	)
+	_register_settings_search_entry(
+		"vsync", ["VsyncRow"],
+		["display", "video", "vsync", "vertical sync", "sync"], "display"
+	)
+	_register_settings_search_entry(
+		"fps", ["FpsRow"],
+		["display", "video", "fps", "fps cap", "fps_cap", "frame rate", "framerate"],
+		"display"
+	)
+	_register_settings_search_entry(
+		"ui_scale", ["UiScaleRow"],
+		["display", "ui", "scale", "ui_scale", "interface scale", "hud scale"],
+		"display"
+	)
+	_register_settings_search_entry(
+		"sensitivity", ["SensitivityRow"],
+		["input", "camera", "mouse", "sensitivity", "look", "aim"], "camera"
+	)
+	_register_settings_search_entry(
+		"invert_y", ["InvertYRow"],
+		["input", "camera", "invert", "invert_y", "y axis", "mouse"], "camera"
+	)
+	_register_settings_search_entry(
+		"camera_edge_scroll", ["CameraEdgeScrollRow"],
+		["input", "camera", "edge scroll", "camera_edge_scroll", "pan", "pointer"],
+		"camera"
+	)
+	_register_settings_search_entry(
+		"camera_zoom_to_cursor", ["CameraZoomCursorRow"],
+		["input", "camera", "zoom to cursor", "camera_zoom_to_cursor", "zoom", "pointer"],
+		"camera"
+	)
+	_register_settings_search_entry(
+		"color_mode", ["ColorModeRow"],
+		["accessibility", "color", "colour", "contrast", "colorblind", "color mode", "color_mode"],
+		"accessibility"
+	)
+	_register_settings_search_entry(
+		"autosave", ["AutosaveRow", "AutosaveNote"],
+		["gameplay", "save", "autosave", "auto save", "autosave_seconds", "world only"],
+		"gameplay"
+	)
+	_register_settings_search_entry(
+		"reduced_motion", ["ReducedMotionRow"],
+		["accessibility", "motion", "animation", "reduced motion", "reduced_motion", "camera"],
+		"accessibility"
+	)
+	_register_settings_search_entry(
+		"day_night", ["DayNightRow"],
+		["gameplay", "visual", "day night", "day_night", "sun", "cycle"],
+		"gameplay"
+	)
+	_register_settings_search_entry(
+		"weather_visuals", ["WeatherVisualsRow"],
+		["gameplay", "weather", "rain", "snow", "visuals", "weather_visuals"],
+		"gameplay"
+	)
+	_register_settings_search_entry(
+		"weather_affects_sim", ["WeatherAffectsSimRow"],
+		["gameplay", "weather", "simulation", "weather_affects_sim", "rain", "snow", "winter"],
+		"gameplay"
+	)
+	_register_settings_search_entry(
+		"toast_announcements", ["ToastAnnouncementsRow"],
+		["accessibility", "toast", "announcements", "screen reader", "toast_announcements", "reader"],
+		"accessibility"
+	)
+	_register_settings_search_entry(
+		"toast_verbosity", ["ToastVerbosityRow"],
+		["accessibility", "toast", "verbosity", "toast_verbosity", "announcements"],
+		"accessibility"
+	)
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		_register_settings_search_entry(
+			"notification_" + str(category),
+			["Notification" + str(category).capitalize() + "Row"],
+			["notifications", "notification", "category", str(category)],
+			"notifications"
+		)
+	_register_settings_search_entry(
+		"privacy", ["PrivacyRow", "PrivacyNotice"],
+		["privacy", "crash reports", "crash_reports", "crash", "consent", "reports", "telemetry"],
+		"privacy"
+	)
+	_register_settings_search_entry(
+		"movement", ["MovementRow"],
+		["controls", "movement", "keys", "scheme", "movement keys", "wasd", "arrows"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"rebind", ["RebindRow"],
+		["controls", "movement", "rebind", "bind", "keys", "rebind movement", "RebindMovement"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"rebind_actions", ["RebindActionsRow"],
+		["controls", "rebind", "actions", "keybinds", "key bindings", "RebindActions"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"rebind_pad_actions", ["RebindPadActionsRow"],
+		["controls", "rebind", "gamepad", "pad", "controller", "actions", "buttons", "RebindPadActions"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"keybind_profiles", ["KeybindProfilesRow"],
+		["controls", "keybinds", "profiles", "export", "import", "backup", "restore",
+			"KeybindExport", "KeybindImport", "profile"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"conflicts", ["KeybindConflictsRow"],
+		["controls", "conflicts", "keybind", "conflict", "reset", "KeybindConflicts"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"controls_reference", ["ControlsReferenceRow"],
+		["controls", "reference", "help", "keys", "controls reference", "ControlsReference", "shortcuts"],
+		"controls"
+	)
+	_register_settings_search_entry(
+		"clear_thumbs", ["SettingsMaintenance"],
+		["maintenance", "clear", "thumbnails", "previews", "cache", "SettingsClearThumbs", "clear thumbs"],
+		"maintenance"
+	)
+
+
+func _register_settings_search_entry(
+	entry_id: String, control_names: Array, keywords: Array, group: String
+) -> void:
+	var controls: Array = []
+	for node_name in control_names:
+		var node := _settings_overlay.find_child(str(node_name), true, false)
+		if node is Control:
+			controls.append(node)
+	_settings_search_entries.append({
+		"id": entry_id,
+		"controls": controls,
+		"keywords": PackedStringArray(keywords),
+		"group": group,
+		"counted": true,
+		"available": true,
+	})
+
+
+func _settings_search_entry_available(entry: Dictionary) -> bool:
+	if str(entry.get("id", "")) == "conflicts":
+		return _settings_conflicts_available
+	return bool(entry.get("available", true))
+
+
+func _settings_search_entry_matches(entry: Dictionary, query: String) -> bool:
+	return _settings_search_haystack(entry).contains(query)
+
+
+## Everything a player can see or hear for a row: live localized labels,
+## option names, button labels, accessibility names/descriptions, raw ids, and
+## the localized group heading aliases.
+func _settings_search_haystack(entry: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for keyword in entry.get("keywords", PackedStringArray()):
+		parts.append(str(keyword))
+	var group_id := str(entry.get("group", ""))
+	if not group_id.is_empty():
+		parts.append(group_id)
+		var group_key := "base.ui.menu.settings.search.group." + group_id
+		if _i18n.has_key(group_key, _i18n.locale()):
+			parts.append(_i18n.t(group_key))
+	var entry_id := str(entry.get("id", ""))
+	if entry_id == "rebind_actions":
+		for action in InputBindings.ACTION_SET:
+			parts.append(str(action))
+			parts.append(_action_label(str(action)))
+	elif entry_id == "rebind_pad_actions":
+		for action in InputBindings.PAD_ACTION_SET:
+			parts.append(str(action))
+			parts.append(_pad_action_label(str(action)))
+	for control in entry.get("controls", []):
+		_collect_settings_search_text(control, parts)
+	return "\n".join(parts).to_lower()
+
+
+func _collect_settings_search_text(node, parts: PackedStringArray) -> void:
+	if node == null:
+		return
+	if node is Control:
+		var control := node as Control
+		parts.append(str(control.name))
+		if control is Label:
+			parts.append((control as Label).text)
+		if control is Button:
+			parts.append((control as Button).text)
+			if control is OptionButton:
+				var option := control as OptionButton
+				for index in option.item_count:
+					parts.append(option.get_item_text(index))
+		parts.append(control.accessibility_name)
+		parts.append(control.accessibility_description)
+	for child in node.get_children():
+		_collect_settings_search_text(child, parts)
+
+
+func _on_settings_search_changed(text: String) -> void:
+	_settings_search_query = text
+	_apply_settings_search()
+	if _settings_search != null and _settings_search.has_focus():
+		_ring_target = _settings_search
+		_update_focus_ring()
+
+
+func _on_settings_search_clear_pressed() -> void:
+	if _settings_search != null:
+		_settings_search.text = ""
+	_settings_search_query = ""
+	_apply_settings_search()
+	_focus_settings_search()
+
+
+func _focus_settings_search(grab := true) -> void:
+	if _settings_search == null:
+		return
+	if grab:
+		_settings_search.grab_focus()
+	_ring_target = _settings_search
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _reset_settings_search_state() -> void:
+	_settings_search_query = ""
+	_settings_search_active = false
+	_settings_search_shown = 0
+	_settings_search_total = 0
+	if _settings_search != null:
+		_settings_search.text = ""
+	if not _settings_focus_baseline.is_empty():
+		_restore_settings_focus_baseline()
+	if _settings_search_status != null:
+		_settings_search_status.visible = false
+		_settings_search_status.text = ""
+	if _settings_search_no_match != null:
+		_settings_search_no_match.visible = false
+		_settings_search_no_match.text = ""
+	if _settings_overlay != null:
+		_apply_settings_search()
+
+
+func _refresh_settings_search_locale() -> void:
+	if _settings_search == null or _i18n == null:
+		return
+	_settings_search_label.text = _i18n.t("base.ui.menu.settings.search.label")
+	_settings_search.placeholder_text = _i18n.t(
+		"base.ui.menu.settings.search.placeholder"
+	)
+	_settings_search_clear.text = _i18n.t("base.ui.menu.settings.search.clear")
+	_apply_settings_search()
+
+
+func _settings_search_announcement_text() -> String:
+	if _settings_search_active:
+		if _settings_search_shown == 0:
+			return _i18n.t(
+				"base.ui.menu.settings.search.a11y.no_match",
+				{"query": _settings_search_query.strip_edges()}
+			)
+		return _i18n.t(
+			"base.ui.menu.settings.search.a11y.count",
+			{
+				"shown": _i18n.format_int(_settings_search_shown),
+				"total": _i18n.format_int(_settings_search_total),
+			}
+		)
+	return _i18n.t(
+		"base.ui.menu.settings.search.a11y.count",
+		{
+			"shown": _i18n.format_int(_settings_search_total),
+			"total": _i18n.format_int(_settings_search_total),
+		}
+	)
+
+
+func _refresh_settings_search_a11y() -> void:
+	if _settings_search == null or _i18n == null:
+		return
+	var live_name: String = _i18n.t("base.ui.menu.settings.search.a11y.live")
+	var announcement := _settings_search_announcement_text()
+	_a11y_set(
+		_settings_search_label,
+		_i18n.t("base.ui.menu.settings.search.a11y.label"),
+		_i18n.t("base.ui.menu.settings.search.a11y.hint")
+	)
+	_a11y_set(
+		_settings_search,
+		_i18n.t("base.ui.menu.settings.search.a11y.label"),
+		_i18n.t("base.ui.menu.settings.search.a11y.hint")
+	)
+	_a11y_set(
+		_settings_search_clear,
+		_i18n.t("base.ui.menu.settings.search.clear"),
+		_i18n.t("base.ui.menu.settings.search.a11y.clear_hint")
+	)
+	_a11y_set(_settings_search_live, live_name, announcement)
+	if _settings_search_live != null:
+		_settings_search_live.accessibility_live = A11Y_LIVE_POLITE
+	_a11y_set(
+		_settings_search_status,
+		live_name,
+		_settings_search_status.text
+			if _settings_search_active
+			else announcement
+	)
+	_a11y_set(
+		_settings_search_no_match,
+		live_name,
+		_settings_search_no_match.text
+			if _settings_search_active and _settings_search_shown == 0
+			else announcement
+	)
+
+
+## Recompute row visibility and the closed focus loop for the trimmed query.
+## It only reads control state and localized metadata: no setting is applied,
+## saved, or reset.
+func _apply_settings_search() -> void:
+	if _settings_overlay == null or _settings_search == null:
+		return
+	var query := _settings_search_query.strip_edges().to_lower()
+	var active := not query.is_empty()
+	var was_active := _settings_search_active
+	if active and not was_active:
+		_capture_settings_focus_baseline()
+	var shown := 0
+	var total := 0
+	var notification_matched := false
+	_settings_search_matched.clear()
+	for entry in _settings_search_entries:
+		var entry_id := str(entry.get("id", ""))
+		var available := _settings_search_entry_available(entry)
+		var counted := bool(entry.get("counted", true))
+		if counted and available:
+			total += 1
+		var matched := true
+		if active:
+			matched = available and _settings_search_entry_matches(entry, query)
+		_settings_search_matched[entry_id] = matched
+		if counted and available and matched:
+			shown += 1
+		if active and available and matched \
+				and str(entry.get("group", "")) == "notifications":
+			notification_matched = true
+		for control in entry.get("controls", []):
+			if control == null or not is_instance_valid(control):
+				continue
+			var row_control := control as Control
+			row_control.visible = (available and matched) if active else available
+	if _settings_notifications_section != null:
+		_settings_notifications_section.visible = (not active) or notification_matched
+	var actions_matched := bool(_settings_search_matched.get("rebind_actions", true))
+	var pad_matched := bool(_settings_search_matched.get("rebind_pad_actions", true))
+	var conflicts_matched := bool(_settings_search_matched.get("conflicts", true))
+	if _actions_panel != null:
+		_actions_panel.visible = _settings_actions_panel_open and (
+			not active or actions_matched
+		)
+	if _pad_actions_panel != null:
+		_pad_actions_panel.visible = _settings_pad_actions_panel_open and (
+			not active or pad_matched
+		)
+	if _conflicts_panel != null:
+		_conflicts_panel.visible = (
+			_conflicts_open
+			and _settings_conflicts_available
+			and (not active or conflicts_matched)
+		)
+	_settings_search_active = active
+	_settings_search_shown = shown
+	_settings_search_total = total
+	if _settings_search_status != null:
+		_settings_search_status.visible = active
+		if active:
+			_settings_search_status.text = _i18n.t(
+				"base.ui.menu.settings.search.count",
+				{
+					"shown": _i18n.format_int(shown),
+					"total": _i18n.format_int(total),
+				}
+			)
+		else:
+			_settings_search_status.text = ""
+	if _settings_search_no_match != null:
+		var empty := active and shown == 0
+		_settings_search_no_match.visible = empty
+		if empty:
+			_settings_search_no_match.text = _i18n.t(
+				"base.ui.menu.settings.search.no_match",
+				{"query": _settings_search_query.strip_edges()}
+			)
+		else:
+			_settings_search_no_match.text = ""
+	_refresh_settings_search_a11y()
+	if active:
+		_wire_settings_search_focus()
+	elif was_active:
+		_restore_settings_focus_baseline()
+	_ensure_settings_search_focus()
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _ensure_settings_search_focus() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	if _settings_panel == null:
+		return
+	var owner := get_viewport().gui_get_focus_owner()
+	var owner_visible := (
+		owner is Control
+		and _settings_panel.is_ancestor_of(owner as Node)
+		and (owner as Control).is_visible_in_tree()
+	)
+	if not owner_visible:
+		if _settings_search != null and _settings_search.is_visible_in_tree():
+			_ring_target = _settings_search
+			_settings_search.grab_focus()
+		elif _settings_slider != null and _settings_slider.is_visible_in_tree():
+			_ring_target = _settings_slider
+			_settings_slider.grab_focus()
+		_update_focus_ring()
+		return
+	if _ring_target == null or not is_instance_valid(_ring_target) \
+			or not _ring_target.is_visible_in_tree():
+		_ring_target = owner as Control
+		_update_focus_ring()
+
+
+func _collect_settings_focusable(node: Node, out: Array) -> void:
+	if node is Control:
+		var control := node as Control
+		if control.focus_mode == Control.FOCUS_ALL:
+			out.append(control)
+	for child in node.get_children():
+		_collect_settings_focusable(child, out)
+
+
+func _collect_visible_settings_focusable(node: Node, out: Array) -> void:
+	if node is Control:
+		var control := node as Control
+		if control.focus_mode == Control.FOCUS_ALL \
+				and control.is_visible_in_tree() \
+				and not (control is BaseButton and (control as BaseButton).disabled):
+			out.append(control)
+	for child in node.get_children():
+		_collect_visible_settings_focusable(child, out)
+
+
+func _capture_settings_focus_baseline() -> void:
+	if _settings_panel == null:
+		return
+	_settings_focus_baseline.clear()
+	var controls: Array = []
+	_collect_settings_focusable(_settings_panel, controls)
+	for control in controls:
+		var node := control as Control
+		_settings_focus_baseline[node] = {
+			"top": str(node.focus_neighbor_top),
+			"bottom": str(node.focus_neighbor_bottom),
+			"left": str(node.focus_neighbor_left),
+			"right": str(node.focus_neighbor_right),
+			"next": str(node.focus_next),
+			"previous": str(node.focus_previous),
+		}
+
+
+func _restore_settings_focus_baseline() -> void:
+	for node in _settings_focus_baseline.keys():
+		if not is_instance_valid(node):
+			continue
+		var control := node as Control
+		var paths: Dictionary = _settings_focus_baseline[node]
+		control.focus_neighbor_top = NodePath(str(paths["top"]))
+		control.focus_neighbor_bottom = NodePath(str(paths["bottom"]))
+		control.focus_neighbor_left = NodePath(str(paths["left"]))
+		control.focus_neighbor_right = NodePath(str(paths["right"]))
+		control.focus_next = NodePath(str(paths["next"]))
+		control.focus_previous = NodePath(str(paths["previous"]))
+	_settings_focus_baseline.clear()
+
+
+func _wire_settings_search_focus() -> void:
+	if _settings_panel == null:
+		return
+	var controls: Array = []
+	_collect_visible_settings_focusable(_settings_panel, controls)
+	var count := controls.size()
+	if count == 0:
+		return
+	for index in count:
+		var control := controls[index] as Control
+		var previous := controls[(index - 1 + count) % count] as Control
+		var next := controls[(index + 1) % count] as Control
+		control.focus_neighbor_top = previous.get_path()
+		control.focus_neighbor_bottom = next.get_path()
+		control.focus_next = next.get_path()
+		control.focus_previous = previous.get_path()
+		for prop in ["focus_neighbor_left", "focus_neighbor_right"]:
+			var path_text := str(control.get(prop))
+			if path_text.is_empty():
+				continue
+			var target := control.get_node_or_null(NodePath(path_text))
+			if not (target is Control) or not controls.has(target):
+				control.set(prop, control.get_path())
+
+
+## Deterministic model for `--settings-search-smoke`.
+func _settings_search_visible_ids() -> Array:
+	var ids: Array = []
+	for entry in _settings_search_entries:
+		if not _settings_search_entry_available(entry):
+			continue
+		if not bool(entry.get("counted", true)):
+			continue
+		var visible := false
+		for control in entry.get("controls", []):
+			if control != null and is_instance_valid(control) \
+					and (control as Control).visible:
+				visible = true
+				break
+		if visible:
+			ids.append(str(entry.get("id", "")))
+	return ids
+
+
+func settings_search_snapshot() -> Dictionary:
+	return {
+		"query": _settings_search_query,
+		"active": _settings_search_active,
+		"shown": _settings_search_shown,
+		"total": _settings_search_total,
+		"status": _settings_search_status.text if _settings_search_status != null else "",
+		"status_visible": _settings_search_status != null and _settings_search_status.visible,
+		"no_match": _settings_search_no_match.text if _settings_search_no_match != null else "",
+		"no_match_visible": _settings_search_no_match != null and _settings_search_no_match.visible,
+		"live": _settings_search_live.accessibility_description if _settings_search_live != null else "",
+		"live_mode": _a11y_live_name(_settings_search_live),
+		"clear_text": _settings_search_clear.text if _settings_search_clear != null else "",
+		"focus": _settings_search.has_focus() if _settings_search != null else false,
+		"visible_ids": _settings_search_visible_ids(),
+		"notifications_heading": _settings_notifications_section != null \
+			and _settings_notifications_section.visible,
+		"search_a11y_name": _settings_search.accessibility_name if _settings_search != null else "",
+		"search_a11y_desc": _settings_search.accessibility_description if _settings_search != null else "",
+		"clear_a11y_name": _settings_search_clear.accessibility_name if _settings_search_clear != null else "",
+		"clear_a11y_desc": _settings_search_clear.accessibility_description if _settings_search_clear != null else "",
+	}
 
 
 ## Modal picker layered over the Settings overlay. It lives inside the
@@ -3902,6 +4634,7 @@ func _apply_locale(locale: String) -> String:
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
+	_refresh_settings_search_locale()
 	_update_volume_value()
 	_update_sound_cue_volume_value()
 	_footer_label.text = (
@@ -3914,6 +4647,8 @@ func _apply_locale(locale: String) -> String:
 	_refresh_slot_summary()
 	_refresh_import_picker_locale()
 	_refresh_hint()
+	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen.configure(true, resolved)
 	_apply_direction()
 	return resolved
 
@@ -3932,6 +4667,8 @@ func _apply_direction() -> void:
 	UiDirection.apply_root(_profile_overlay, direction)
 	UiDirection.apply_root(_slots_overlay, direction)
 	UiDirection.apply_root(_recover_overlay, direction)
+	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
+		UiDirection.apply_root(_content_mismatch_screen, direction)
 
 
 ## Pack `fonts.display` role for the title. The body role is already global
@@ -4344,6 +5081,7 @@ func _refresh_accessibility() -> void:
 		)
 	)
 	_settings_status.accessibility_live = A11Y_LIVE_ASSERTIVE
+	_refresh_settings_search_a11y()
 	_refresh_import_picker_a11y()
 
 
@@ -4402,6 +5140,11 @@ func accessibility_snapshot() -> Dictionary:
 		"settings": {
 			"title": _a11y_entry(_settings_title, "heading"),
 			"body": _a11y_entry(_settings_body, "group"),
+			"search": _a11y_entry(_settings_search, "text"),
+			"search_clear": _a11y_entry(_settings_search_clear, "button"),
+			"search_status": _a11y_entry(_settings_search_status, "status"),
+			"search_no_match": _a11y_entry(_settings_search_no_match, "status"),
+			"search_live": _a11y_entry(_settings_search_live, "status"),
 			"volume_label": _a11y_entry(_settings_volume_label, "label"),
 			"volume_value": _a11y_entry(_settings_volume_value, "status"),
 			"slider": _a11y_entry(_settings_slider, "slider"),
@@ -4463,6 +5206,7 @@ func accessibility_snapshot() -> Dictionary:
 		"live": {
 			"hint": _a11y_live_name(_hint_label),
 			"settings_status": _a11y_live_name(_settings_status),
+			"settings_search": _a11y_live_name(_settings_search_live),
 			"profile_status": _a11y_live_name(_profile_status),
 		},
 		"menu_order": _ids.duplicate(),
@@ -5551,6 +6295,40 @@ func _resume_slot(slot: int) -> void:
 		push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
 
 
+## Show the read-only local content refusal carried back from the world scene.
+## The old save is never opened for write; retry hands the same slot back to the
+## world scene for a fresh strict load, and close simply returns to the menu.
+func _show_local_content_mismatch(failure: Dictionary) -> void:
+	if _content_mismatch_screen == null or not is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen = ContentMismatchScene.instantiate()
+		_content_mismatch_screen.name = "ContentMismatch"
+		_content_mismatch_screen.configure(true, _i18n.locale() if _i18n != null else "")
+		add_child(_content_mismatch_screen)
+		_content_mismatch_screen.retry_requested.connect(_on_content_mismatch_retry)
+		_content_mismatch_screen.quit_requested.connect(_on_content_mismatch_close)
+	_content_mismatch_screen.configure(true, _i18n.locale() if _i18n != null else "")
+	_content_mismatch_screen.set_local_failure(
+		str(failure.get("code", "")),
+		str(failure.get("message", "")),
+		str(failure.get("detail", ""))
+	)
+	_set_menu_focusable(false)
+
+
+func _on_content_mismatch_retry() -> void:
+	if _content_mismatch_screen == null or not _content_mismatch_screen.visible:
+		return
+	# Hand the same slot to the world scene for another strict, no-write load.
+	_resume_slot(AppState.selected_slot)
+
+
+func _on_content_mismatch_close() -> void:
+	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
+		_content_mismatch_screen.visible = false
+	_set_menu_focusable(true)
+	_set_focus(0)
+
+
 func _run_slot_rename_smoke() -> void:
 	var checks := 0
 	var failures: PackedStringArray = []
@@ -6411,7 +7189,8 @@ func _apply_menu_colors() -> void:
 	var accent := ContrastAudit.menu_accent(_color_mode)
 	for label in [
 		_settings_volume_value, _settings_sensitivity_value,
-		_settings_capture, _settings_status, _profile_status,
+		_settings_capture, _settings_status, _settings_search_status,
+		_profile_status,
 	]:
 		if label != null:
 			label.add_theme_color_override("font_color", accent)
@@ -6912,6 +7691,7 @@ func _on_actions_pressed() -> void:
 func _set_actions_open(open: bool) -> void:
 	if _actions_panel == null:
 		return
+	_settings_actions_panel_open = open
 	_actions_panel.visible = open
 	_settings_actions.focus_neighbor_bottom = (
 		(_action_buttons[InputBindings.ACTION_SET[0]] as Button).get_path()
@@ -6920,7 +7700,11 @@ func _set_actions_open(open: bool) -> void:
 	_settings_cancel.focus_neighbor_top = (
 		_actions_reset.get_path() if open else _settings_reference.get_path()
 	)
+	if _settings_search_active:
+		_apply_settings_search()
 	if open:
+		if not _actions_panel.visible:
+			return
 		var first: Button = _action_buttons[InputBindings.ACTION_SET[0]]
 		_ring_target = first
 		first.grab_focus()
@@ -6971,6 +7755,7 @@ func _on_pad_actions_pressed() -> void:
 func _set_pad_actions_open(open: bool) -> void:
 	if _pad_actions_panel == null:
 		return
+	_settings_pad_actions_panel_open = open
 	_pad_actions_panel.visible = open
 	_settings_pad_actions.focus_neighbor_bottom = (
 		(_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]] as Button).get_path()
@@ -6979,7 +7764,11 @@ func _set_pad_actions_open(open: bool) -> void:
 	_settings_cancel.focus_neighbor_top = (
 		_pad_actions_reset.get_path() if open else _settings_reference.get_path()
 	)
+	if _settings_search_active:
+		_apply_settings_search()
 	if open:
+		if not _pad_actions_panel.visible:
+			return
 		var first: Button = _pad_action_buttons[InputBindings.PAD_ACTION_SET[0]]
 		_ring_target = first
 		first.grab_focus()
@@ -7097,6 +7886,8 @@ func _set_conflicts_open(open: bool) -> void:
 		return
 	_conflicts_open = open and not KeybindConflicts.scan().is_empty()
 	_conflicts_panel.visible = _conflicts_open
+	if _settings_search_active:
+		_apply_settings_search()
 	if _conflicts_open:
 		_rebuild_conflict_rows(KeybindConflicts.scan())
 		var first := _first_conflict_reset()
@@ -7113,7 +7904,8 @@ func _refresh_conflicts() -> void:
 	if _settings_conflicts == null:
 		return
 	var conflicts := KeybindConflicts.scan()
-	_settings_conflicts.visible = not conflicts.is_empty()
+	_settings_conflicts_available = not conflicts.is_empty()
+	_settings_conflicts.visible = _settings_conflicts_available
 	_settings_conflicts.text = (
 		"%s (%d)" % [_i18n.t("base.ui.menu.settings.conflicts"), conflicts.size()]
 		if _settings_conflicts.visible
@@ -7132,12 +7924,14 @@ func _refresh_conflicts() -> void:
 			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_reference.focus_neighbor_top = _settings_export.get_path()
-			if _actions_panel == null or not _actions_panel.visible:
+			if _actions_panel == null or not _settings_actions_panel_open:
 				_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
 		if not _settings_conflicts.visible:
 			_set_conflicts_open(false)
 		elif _conflicts_open:
 			_rebuild_conflict_rows(conflicts)
+	if _settings_search != null:
+		_apply_settings_search()
 
 
 ## One row per conflict: "Forward conflicts with Rotate" plus a Reset that
@@ -7377,6 +8171,7 @@ func _select_notification_prefs() -> void:
 func _open_settings() -> void:
 	if _settings_overlay == null:
 		return
+	_reset_settings_search_state()
 	_open_volume = _volume
 	_open_muted = _muted
 	_open_sound_cues = _sound_cues
@@ -7442,6 +8237,7 @@ func _open_settings() -> void:
 	_settings_status.text = ""
 	_refresh_capture_row()
 	_refresh_conflicts()
+	_refresh_settings_search_locale()
 	_update_volume_value()
 	_update_sound_cue_volume_value()
 	_update_sensitivity_value()
@@ -7460,6 +8256,7 @@ func _open_settings() -> void:
 func _close_settings() -> void:
 	if _settings_overlay == null:
 		return
+	_reset_settings_search_state()
 	if _clear_thumbs_dialog != null:
 		_clear_thumbs_dialog.hide()
 	InputBindings.cancel_pad_capture()
@@ -7746,6 +8543,9 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# The read-only local content-mismatch overlay owns keyboard/pad while open.
+	if _content_mismatch_screen != null and _content_mismatch_screen.visible:
+		return
 	# Pad-button capture owns the next button press: B/Esc cancel, stick
 	# motion is not a button and never binds, other keys are swallowed so a
 	# stray shortcut cannot move focus while the prompt is live.
@@ -9975,6 +10775,702 @@ func _run_save_recovery_smoke() -> void:
 		1,
 	])
 	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+## Deterministic proof for the live settings search (docs/102). Runs against
+## `--profile settings_search_smoke` with isolated settings/bindings paths and
+## never touches the default profile's files.
+func _settings_search_set_for_smoke(text: String) -> void:
+	if _settings_search == null:
+		return
+	_settings_search.text = text
+	_on_settings_search_changed(text)
+
+
+func _smoke_focus_cycle_ok(
+	start: Control, required: Array, forbidden: Array
+) -> bool:
+	if start == null:
+		return false
+	var current: Control = start
+	var seen: Array = []
+	for step in 64:
+		seen.append(current)
+		var next := current.get_node_or_null(current.focus_neighbor_bottom)
+		if not (next is Control):
+			return false
+		current = next as Control
+		if current == start:
+			for item in required:
+				if not seen.has(item):
+					return false
+			for item in forbidden:
+				if seen.has(item):
+					return false
+			return seen.size() >= required.size()
+	return false
+
+
+func _settings_search_layout_problem(scroll: Control, phase: String) -> String:
+	if scroll == null:
+		return phase + "_no_scroll"
+	var rows: Array = []
+	var search_row := _settings_overlay.find_child("SettingsSearchRow", true, false)
+	if search_row is Control:
+		rows.append(search_row)
+	var problem := _layout_row_problem(rows, scroll, phase)
+	if problem != "":
+		return problem
+	var scroll_rect := scroll.get_global_rect()
+	for control in [
+		_settings_search_label, _settings_search, _settings_search_clear,
+		_settings_search_status, _settings_search_no_match,
+	]:
+		if control == null or not is_instance_valid(control):
+			continue
+		var node := control as Control
+		if not node.is_visible_in_tree():
+			continue
+		if node.get_combined_minimum_size().x > node.size.x + 0.5:
+			return phase + "_width_" + str(node.name)
+		var rect := node.get_global_rect()
+		if rect.position.x < scroll_rect.position.x - 0.5 \
+				or rect.end.x > scroll_rect.end.x + 0.5:
+			return phase + "_outside_" + str(node.name)
+	return ""
+
+
+func _run_settings_search_smoke() -> void:
+	var checks := 0
+	var failures := PackedStringArray()
+	var profile := MenuSettings.active_profile()
+	checks += _smoke_check(profile == SMOKE_SETTINGS_SEARCH_PROFILE, "profile", failures)
+	var expected_path := str(
+		MenuSettings.profile_paths(SMOKE_SETTINGS_SEARCH_PROFILE)["settings"]
+	)
+	checks += _smoke_check(
+		_settings_path == expected_path
+		and _settings_path.contains("/profiles/" + SMOKE_SETTINGS_SEARCH_PROFILE + "/"),
+		"profile_path",
+		failures
+	)
+	if not failures.is_empty():
+		print("SETTINGS_SEARCH status=error checks=%d problem=%s" % [
+			checks, str(failures[0]),
+		])
+		push_error(
+			"Settings search smoke needs --profile " + SMOKE_SETTINGS_SEARCH_PROFILE
+		)
+		get_tree().quit(1)
+		return
+	var default_path := str(MenuSettings.profile_paths(Profile.DEFAULT_PROFILE)["settings"])
+	var default_existed := FileAccess.file_exists(default_path)
+	var default_text := FileAccess.get_file_as_string(default_path) \
+		if default_existed else ""
+	checks += _smoke_check(not FileAccess.file_exists(_settings_path), "clean_profile", failures)
+	await get_tree().process_frame
+
+	# --- open with empty query preserves the complete layout and open focus --
+	_open_settings()
+	await get_tree().process_frame
+	var open_snap := settings_search_snapshot()
+	var baseline_ids: Array = open_snap["visible_ids"].duplicate()
+	checks += _smoke_check(
+		_settings_search != null
+		and _settings_search.focus_mode == Control.FOCUS_ALL
+		and _settings_search_clear != null
+		and _settings_search_clear.focus_mode == Control.FOCUS_ALL
+		and not _settings_search.placeholder_text.is_empty()
+		and not _settings_search_clear.text.is_empty(),
+		"search_controls",
+		failures
+	)
+	checks += _smoke_check(
+		not bool(open_snap["active"])
+		and not bool(open_snap["status_visible"])
+		and not bool(open_snap["no_match_visible"])
+		and open_snap["visible_ids"] == baseline_ids
+		and int(open_snap["total"]) == baseline_ids.size()
+		and int(open_snap["total"]) >= 30
+		and _settings_slider.is_visible_in_tree()
+		and _settings_window.is_visible_in_tree()
+		and _settings_notifications_section.is_visible_in_tree(),
+		"empty_layout",
+		failures
+	)
+	checks += _smoke_check(
+		_ring_target == _settings_slider and _settings_slider.has_focus(),
+		"open_focus",
+		failures
+	)
+	checks += _smoke_check(
+		_a11y_no_leak(accessibility_snapshot())
+		and _a11y_descriptions_bounded(accessibility_snapshot()),
+		"a11y_bounds",
+		failures
+	)
+
+	# Stage pending values, then prove every search path leaves them intact.
+	var pre_volume := _volume
+	var pre_muted := _muted
+	var pre_window := _window_mode
+	var pre_language := _language
+	var fullscreen := MenuSettings.WINDOW_MODES.find("fullscreen")
+	_settings_slider.value = 37.0
+	_settings_mute.button_pressed = not _muted
+	_settings_window.select(fullscreen)
+	_on_window_mode_selected(fullscreen)
+	var staged_volume := _volume
+	var staged_muted := _muted
+	var staged_window := _window_mode
+	var staged_bindings := str(InputBindings.snapshot())
+	var staged_live_volume := MenuSettings.live_volume
+	var staged_live_muted := MenuSettings.live_muted
+	checks += _smoke_check(
+		staged_volume == 37
+		and staged_window == "fullscreen"
+		and staged_muted != pre_muted,
+		"pending_staged",
+		failures
+	)
+	_settings_search.grab_focus()
+	_ring_target = _settings_search
+	_update_focus_ring()
+	await get_tree().process_frame
+
+	# --- localized label, case/trim, option name, description, group, action --
+	_settings_search_set_for_smoke("  LANGUAGE  ")
+	var snap := settings_search_snapshot()
+	checks += _smoke_check(
+		bool(snap["active"])
+		and snap["visible_ids"] == ["language"]
+		and int(snap["shown"]) == 1
+		and bool(snap["status_visible"])
+		and snap["status"] == _i18n.t(
+			"base.ui.menu.settings.search.count",
+			{"shown": "1", "total": str(int(snap["total"]))}
+		)
+		and not bool(snap["no_match_visible"])
+		and not _settings_slider.is_visible_in_tree()
+		and _settings_language.is_visible_in_tree(),
+		"query_label",
+		failures
+	)
+	_settings_search_set_for_smoke("synthesized")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["sound_cues"]
+		and int(snap["shown"]) == 1,
+		"query_description",
+		failures
+	)
+	_settings_search_set_for_smoke("borderless")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["window"]
+		and int(snap["shown"]) == 1
+		and _settings_window.is_visible_in_tree(),
+		"query_option",
+		failures
+	)
+	_settings_search_set_for_smoke("  DiSpLaY  ")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["window", "vsync", "fps", "ui_scale"]
+		and int(snap["shown"]) == 4,
+		"query_group_display",
+		failures
+	)
+	_settings_search_set_for_smoke("audio")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["volume", "mute", "sound_cues", "sound_cue_volume"]
+		and int(snap["shown"]) == 4
+		and _settings_slider.is_visible_in_tree(),
+		"query_group_audio",
+		failures
+	)
+	_settings_search_set_for_smoke("export")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["keybind_profiles"]
+		and _settings_export.is_visible_in_tree()
+		and _settings_import.is_visible_in_tree(),
+		"query_action_export",
+		failures
+	)
+	_settings_search_set_for_smoke("import")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["keybind_profiles"],
+		"query_action_import",
+		failures
+	)
+	_settings_search_set_for_smoke("reference")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["controls_reference"]
+		and _settings_reference.is_visible_in_tree(),
+		"query_action_reference",
+		failures
+	)
+	_settings_search_set_for_smoke("rebind")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["rebind", "rebind_actions", "rebind_pad_actions"],
+		"query_action_rebind",
+		failures
+	)
+	_settings_search_set_for_smoke("camera_preset_1")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["rebind_actions"],
+		"query_action_id",
+		failures
+	)
+	_settings_search_set_for_smoke("bulldoze")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["rebind_pad_actions"],
+		"query_pad_action_id",
+		failures
+	)
+	_settings_search_set_for_smoke("notifications")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == [
+			"notification_construction", "notification_economy",
+			"notification_citizens", "notification_multiplayer",
+			"notification_system",
+		]
+		and int(snap["shown"]) == 5
+		and bool(snap["notifications_heading"])
+		and _settings_notifications_section.is_visible_in_tree(),
+		"query_group_notifications",
+		failures
+	)
+	_settings_search_set_for_smoke("accessibility")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == [
+			"color_mode", "reduced_motion", "toast_announcements", "toast_verbosity",
+		],
+		"query_group_accessibility",
+		failures
+	)
+	_settings_search_set_for_smoke("privacy")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["privacy"]
+		and _settings_privacy_notice.is_visible_in_tree(),
+		"query_group_privacy",
+		failures
+	)
+	checks += _smoke_check(
+		_volume == staged_volume
+		and _muted == staged_muted
+		and _window_mode == staged_window
+		and is_equal_approx(_settings_slider.value, float(staged_volume))
+		and _settings_window.selected == fullscreen
+		and _settings_mute.button_pressed == staged_muted
+		and MenuSettings.live_volume == staged_live_volume
+		and MenuSettings.live_muted == staged_live_muted
+		and str(InputBindings.snapshot()) == staged_bindings
+		and _language == pre_language,
+		"query_preserves_pending",
+		failures
+	)
+	checks += _smoke_check(
+		not FileAccess.file_exists(_settings_path),
+		"query_no_write",
+		failures
+	)
+
+	# --- distinct no-match state, live region, and always-visible actions ----
+	_settings_search_set_for_smoke("zzzz-no-match")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		bool(snap["active"])
+		and int(snap["shown"]) == 0
+		and int(snap["total"]) == baseline_ids.size()
+		and snap["visible_ids"].is_empty()
+		and bool(snap["status_visible"])
+		and snap["status"] == _i18n.t(
+			"base.ui.menu.settings.search.count",
+			{"shown": "0", "total": str(int(snap["total"]))}
+		)
+		and bool(snap["no_match_visible"])
+		and snap["no_match"].contains("zzzz-no-match")
+		and snap["no_match"] != snap["status"]
+		and not bool(snap["notifications_heading"])
+		and _settings_save.is_visible_in_tree()
+		and _settings_cancel.is_visible_in_tree()
+		and _settings_reset.is_visible_in_tree()
+		and _settings_search_clear.is_visible_in_tree()
+		and _settings_status.text.is_empty(),
+		"no_match",
+		failures
+	)
+	checks += _smoke_check(
+		snap["live_mode"] == "polite"
+		and not str(snap["live"]).is_empty()
+		and str(snap["live"]).length() <= A11Y_DESCRIPTION_MAX
+		and str(snap["search_a11y_name"]).length() <= A11Y_DESCRIPTION_MAX
+		and str(snap["search_a11y_desc"]).length() <= A11Y_DESCRIPTION_MAX
+		and str(snap["clear_a11y_name"]).length() <= A11Y_DESCRIPTION_MAX
+		and str(snap["clear_a11y_desc"]).length() <= A11Y_DESCRIPTION_MAX
+		and _a11y_no_leak(accessibility_snapshot())
+		and _a11y_descriptions_bounded(accessibility_snapshot()),
+		"no_match_a11y",
+		failures
+	)
+
+	# --- Clear restores every row and keeps focus on the search field --------
+	_on_settings_search_clear_pressed()
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		not bool(snap["active"])
+		and snap["query"] == ""
+		and _settings_search.text == ""
+		and snap["visible_ids"] == baseline_ids
+		and not bool(snap["status_visible"])
+		and not bool(snap["no_match_visible"])
+		and _settings_search.has_focus()
+		and _ring_target == _settings_search
+		and _volume == staged_volume
+		and _window_mode == staged_window,
+		"clear",
+		failures
+	)
+	checks += _smoke_check(
+		not FileAccess.file_exists(_settings_path),
+		"clear_no_write",
+		failures
+	)
+
+	# --- filtered focus loop includes search/clear and only visible rows -----
+	_settings_search_set_for_smoke("language")
+	await get_tree().process_frame
+	checks += _smoke_check(
+		_smoke_focus_cycle_ok(
+			_settings_search,
+			[_settings_search, _settings_search_clear, _settings_language,
+				_settings_save, _settings_cancel, _settings_reset],
+			[_settings_slider, _settings_window, _settings_volume_label]
+		),
+		"focus_cycle",
+		failures
+	)
+	# A focused row that gets hidden falls back to the search field.
+	_on_settings_search_clear_pressed()
+	_settings_slider.grab_focus()
+	_ring_target = _settings_slider
+	_update_focus_ring()
+	_settings_search_set_for_smoke("language")
+	await get_tree().process_frame
+	checks += _smoke_check(
+		not _settings_slider.is_visible_in_tree()
+		and _settings_search.has_focus()
+		and _ring_target == _settings_search
+		and _focus_ring.visible,
+		"hidden_focus_fallback",
+		failures
+	)
+
+	# --- typed keys do not leak to menu hotkeys; Esc still cancels -----------
+	var key_c := InputEventKey.new()
+	key_c.pressed = true
+	key_c.keycode = KEY_C
+	key_c.physical_keycode = KEY_C
+	var focus_before := _focus_index
+	_unhandled_input(key_c)
+	var key_b := InputEventKey.new()
+	key_b.pressed = true
+	key_b.keycode = KEY_B
+	key_b.physical_keycode = KEY_B
+	_unhandled_input(key_b)
+	checks += _smoke_check(
+		_settings_overlay.visible
+		and _settings_search.has_focus()
+		and _focus_index == focus_before
+		and not InputBindings.is_capturing()
+		and not InputBindings.is_pad_capturing()
+		and _settings_search.text == "language",
+		"typed_key_isolation",
+		failures
+	)
+	var cancel_event := InputEventAction.new()
+	cancel_event.action = "ui_cancel"
+	cancel_event.pressed = true
+	_unhandled_input(cancel_event)
+	await get_tree().process_frame
+	checks += _smoke_check(
+		not _settings_overlay.visible
+		and _volume == pre_volume
+		and _muted == pre_muted
+		and _window_mode == pre_window
+		and _language == pre_language
+		and _settings_search.text == ""
+		and _settings_search_query == ""
+		and not _settings_search_active
+		and _focus_index == _index_of("settings")
+		and _buttons[_index_of("settings")].focus_mode == Control.FOCUS_ALL,
+		"cancel_unaffected",
+		failures
+	)
+	checks += _smoke_check(
+		not FileAccess.file_exists(_settings_path),
+		"cancel_no_write",
+		failures
+	)
+
+	# --- reopen resets the query and restores the complete layout ------------
+	_open_settings()
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		_settings_overlay.visible
+		and _settings_search.text == ""
+		and not bool(snap["active"])
+		and snap["visible_ids"] == baseline_ids
+		and not bool(snap["status_visible"])
+		and not bool(snap["no_match_visible"])
+		and _ring_target == _settings_slider,
+		"reopen_clean",
+		failures
+	)
+
+	# --- Reset leaves search query/layout alone and writes nothing -----------
+	_settings_slider.value = 33.0
+	_settings_window.select(fullscreen)
+	_on_window_mode_selected(fullscreen)
+	_settings_search_set_for_smoke("zzzz-no-match")
+	await get_tree().process_frame
+	_on_settings_reset()
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	var defaults := MenuSettings.defaults()
+	checks += _smoke_check(
+		_volume == int(defaults["volume"])
+		and _window_mode == str(defaults["window_mode"])
+		and _muted == bool(defaults["muted"])
+		and _settings_status.text == _i18n.t("base.ui.menu.settings.reset_done")
+		and bool(snap["active"])
+		and snap["query"] == "zzzz-no-match"
+		and bool(snap["no_match_visible"])
+		and snap["visible_ids"].is_empty()
+		and not FileAccess.file_exists(_settings_path),
+		"reset_unaffected",
+		failures
+	)
+	_on_settings_search_clear_pressed()
+	_on_settings_cancel()
+	await get_tree().process_frame
+
+	# --- Save writes only the isolated profile and keeps existing behavior ---
+	_open_settings()
+	await get_tree().process_frame
+	_settings_slider.value = 44.0
+	_settings_window.select(fullscreen)
+	_on_window_mode_selected(fullscreen)
+	_settings_search_set_for_smoke("language")
+	await get_tree().process_frame
+	_on_settings_save()
+	await get_tree().process_frame
+	var saved := MenuSettings.load_from(_settings_path)
+	checks += _smoke_check(
+		not _settings_overlay.visible
+		and FileAccess.file_exists(_settings_path)
+		and _settings_path.contains("/profiles/" + SMOKE_SETTINGS_SEARCH_PROFILE + "/")
+		and int(saved["volume"]) == 44
+		and str(saved["window_mode"]) == "fullscreen"
+		and _settings_search.text == ""
+		and not _settings_search_active,
+		"save_unaffected",
+		failures
+	)
+
+	# --- conflicts action row is searchable when a conflict exists -----------
+	var bindings_path := str(
+		MenuSettings.profile_paths(SMOKE_SETTINGS_SEARCH_PROFILE)["input_bindings"]
+	)
+	_write_keybind_conflict_fixture(bindings_path)
+	InputBindings.load_bindings(bindings_path)
+	_movement_scheme = InputBindings.scheme()
+	_open_settings()
+	await get_tree().process_frame
+	_settings_search_set_for_smoke("conflicts")
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		_settings_conflicts_available
+		and snap["visible_ids"] == ["conflicts"]
+		and _settings_conflicts.is_visible_in_tree(),
+		"query_action_conflicts",
+		failures
+	)
+	_on_settings_cancel()
+	if FileAccess.file_exists(bindings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(bindings_path))
+	InputBindings.load_bindings(bindings_path)
+	_movement_scheme = InputBindings.scheme()
+	_refresh_conflicts()
+
+	# --- EN / DE / pseudo / 150% bounds --------------------------------------
+	var window := get_window()
+	var original_size := window.size
+	var original_scale := float(window.content_scale_factor)
+	window.size = Vector2i(1280, 720)
+	MenuSettings.apply_ui_scale(1.5)
+	await get_tree().process_frame
+	_open_settings()
+	await get_tree().process_frame
+	var scroll: Control = _settings_overlay.find_child("SettingsScroll", true, false)
+	checks += _smoke_check(
+		_settings_search_layout_problem(scroll, "en") == "",
+		"layout_en",
+		failures
+	)
+	_settings_search_set_for_smoke("zzzz-no-match")
+	await get_tree().process_frame
+	checks += _smoke_check(
+		_settings_search_layout_problem(scroll, "en_nomatch") == "",
+		"layout_en_no_match",
+		failures
+	)
+	_on_settings_search_clear_pressed()
+	await get_tree().process_frame
+
+	var pseudo_path := ""
+	for arg in _cli_args:
+		if arg.begins_with("--pseudo-locale="):
+			pseudo_path = arg.trim_prefix("--pseudo-locale=")
+	checks += _smoke_check(not pseudo_path.is_empty(), "pseudo_path", failures)
+	if not pseudo_path.is_empty():
+		var table = JSON.parse_string(FileAccess.get_file_as_string(pseudo_path))
+		if not (table is Dictionary):
+			checks += _smoke_check(false, "pseudo_table", failures)
+		else:
+			var pseudo_longest := 0
+			for key in table.keys():
+				if str(key).begins_with("base.ui.menu.settings.search."):
+					pseudo_longest = maxi(pseudo_longest, str(table[key]).length())
+			checks += _smoke_check(
+				pseudo_longest <= LAYOUT_LONG_TEXT_BOUND,
+				"pseudo_long_text",
+				failures
+			)
+			_i18n.set_override_table(table)
+			_apply_locale("en")
+			await get_tree().process_frame
+			_settings_search_set_for_smoke("zzzz-no-match")
+			await get_tree().process_frame
+			checks += _smoke_check(
+				_settings_search_label.text.begins_with("«")
+				and _settings_search_clear.text.begins_with("«")
+				and _settings_search_no_match.text.begins_with("«")
+				and _settings_search_layout_problem(scroll, "pseudo") == ""
+				and _a11y_no_leak(accessibility_snapshot())
+				and _a11y_descriptions_bounded(accessibility_snapshot()),
+				"pseudo_layout",
+				failures
+			)
+			_i18n.set_override_table({})
+			_apply_locale("en")
+			await get_tree().process_frame
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	await get_tree().process_frame
+	checks += _smoke_check(
+		_settings_search_label.text == _i18n.t("base.ui.menu.settings.search.label")
+		and _settings_search_clear.text == _i18n.t("base.ui.menu.settings.search.clear")
+		and _settings_search_layout_problem(scroll, "de") == "",
+		"i18n_de_ui",
+		failures
+	)
+	_settings_search_set_for_smoke("Anzeige")
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["window", "vsync", "fps", "ui_scale"]
+		and snap["status"].contains("Einstellungen"),
+		"i18n_de_display",
+		failures
+	)
+	_settings_search_set_for_smoke("Sprache")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["language"],
+		"i18n_de_language",
+		failures
+	)
+	_settings_search_set_for_smoke("Barrierefreiheit")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == [
+			"color_mode", "reduced_motion", "toast_announcements", "toast_verbosity",
+		],
+		"i18n_de_accessibility",
+		failures
+	)
+	_settings_search_set_for_smoke("Datenschutz")
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		snap["visible_ids"] == ["privacy"],
+		"i18n_de_privacy",
+		failures
+	)
+	_settings_search_set_for_smoke("zzzz-no-match")
+	await get_tree().process_frame
+	snap = settings_search_snapshot()
+	checks += _smoke_check(
+		bool(snap["no_match_visible"])
+		and snap["no_match"].contains("Keine Einstellungen")
+		and _settings_search_layout_problem(scroll, "de_nomatch") == ""
+		and _a11y_no_leak(accessibility_snapshot())
+		and _a11y_descriptions_bounded(accessibility_snapshot()),
+		"i18n_de_no_match",
+		failures
+	)
+	_on_settings_search_clear_pressed()
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	await get_tree().process_frame
+	_close_settings()
+	MenuSettings.apply_ui_scale(original_scale)
+	window.size = original_size
+	await get_tree().process_frame
+
+	# --- no real settings writes and cleanup ---------------------------------
+	var default_after_exists := FileAccess.file_exists(default_path)
+	var default_after := FileAccess.get_file_as_string(default_path) \
+		if default_after_exists else ""
+	checks += _smoke_check(
+		default_after_exists == default_existed and default_after == default_text,
+		"default_profile_untouched",
+		failures
+	)
+	_remove_settings_search_fixture()
+	checks += _smoke_check(
+		not FileAccess.file_exists(_settings_path)
+		and not DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(str(expected_path).get_base_dir())
+		),
+		"cleanup",
+		failures
+	)
+
+	var ok := failures.is_empty()
+	print((
+		"SETTINGS_SEARCH status=%s checks=%d label=1 desc=1 option=1 action=1 "
+		+ "pending=1 nomatch=1 reopen=1 reset=1 clear=1 keys=1 focus=1 pad=1 "
+		+ "save=1 cancel=1 i18n=1 layout=1 nowrite=1"
+	) % ["ok" if ok else "error", checks])
+	for failure in failures:
+		print("SETTINGS_SEARCH_FAIL ", failure)
+	get_tree().quit(0 if ok else 1)
 
 
 ## Independent proof that Settings is reachable from the main menu before any

@@ -27,6 +27,9 @@ extends Control
 ## `partial`; it never blocks the write. Only I/O or schema failures fail.
 
 const SUITE := "q101_playtest_capture"
+const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
+const DEFAULT_LOCALE := "en"
 const SCHEMA_VERSION := 1
 const ROUTE_ID := "q101"
 const ROUTE_TOTAL_MINUTES := 30
@@ -153,6 +156,9 @@ var route_id := ROUTE_ID
 var route_total_minutes := ROUTE_TOTAL_MINUTES
 var _stages: Array = STAGES
 var locale := "en"
+var _i18n
+var _ltr_controls: Array = []
+var _mark_button: Button
 
 var _started := false
 var _running := false
@@ -192,6 +198,18 @@ var _timer_state_label: Label
 var _start_button: Button
 var _status_label: Label
 var _validation_label: Label
+var _title_label: Label
+var _subtitle_box: VBoxContainer
+var _columns: HBoxContainer
+var _route_scroll: ScrollContainer
+var _capture_scroll: ScrollContainer
+var _route_panel: PanelContainer
+var _capture_panel: PanelContainer
+var _footer_row: HBoxContainer
+var _export_button: Button
+var _copy_button: Button
+var _stage_rows: Array = []
+var _issue_panels: Array = []
 
 
 func _ready() -> void:
@@ -199,6 +217,7 @@ func _ready() -> void:
 	smoke_mode = args.has("--smoke")
 	output_path = _arg(args, "--output", "")
 	_apply_profile(_arg(args, "--profile", DEFAULT_PROFILE))
+	_i18n = WorldI18n.new(DEFAULT_LOCALE)
 	_apply_locale(_arg(args, "--locale", ""))
 
 	for _spec in _stages:
@@ -214,6 +233,9 @@ func _ready() -> void:
 	_build_ui()
 	_refresh_timer()
 	_refresh_validation()
+	_apply_direction()
+	if not _i18n.locale_changed.is_connected(_on_locale_changed):
+		_i18n.locale_changed.connect(_on_locale_changed)
 
 	if smoke_mode:
 		set_process(false)
@@ -281,17 +303,135 @@ func _apply_profile(value: String) -> void:
 	_stages = STAGES
 
 
-## Friction labels are the only localized strings in this standalone form.
-## `--locale de` (or a German OS locale) switches the three labels; the report
-## always stores the stable `smooth`/`ok`/`stuck` ids.
+## Friction labels, chrome, and direction resolve through `WorldI18n`. The
+## report always stores the stable `smooth`/`ok`/`stuck` ids and English data.
 func _apply_locale(value: String) -> void:
 	var requested := value.strip_edges().to_lower()
 	if requested.is_empty():
 		requested = OS.get_locale_language()
-	locale = "de" if requested.begins_with("de") else "en"
+	if _i18n == null:
+		_i18n = WorldI18n.new(DEFAULT_LOCALE)
+	_i18n.set_locale(requested)
+	locale = _i18n.locale()
+
+
+func _t(key: String, params = []) -> String:
+	if _i18n == null:
+		return key
+	return _i18n.t(key, params)
+
+
+## Active layout direction ("ltr"/"rtl") for observer form mirroring (docs/16 §11c).
+func ui_direction() -> String:
+	if _i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(_i18n.direction())
+
+
+## Mirror/unmirror the full-rect observer form. Columns, panels, rows,
+## checkboxes, dropdowns, buttons, and the footer inherit RTL; inputs, timer
+## digits, notes, values, and popups stay LTR-readable.
+func apply_direction(direction: String) -> void:
+	var normalized := UiDirection.normalize(direction)
+	UiDirection.apply_root(self, normalized)
+	for select in _all_option_buttons():
+		UiDirection.apply_window(select.get_popup(), normalized)
+	_apply_value_direction()
+
+
+func _apply_direction() -> void:
+	if _i18n != null:
+		apply_direction(ui_direction())
+
+
+func _on_locale_changed(_locale: String) -> void:
+	locale = _i18n.locale() if _i18n != null else DEFAULT_LOCALE
+	if _timer_label != null:
+		_refresh_locale_ui()
+	_apply_direction()
+
+
+func _apply_value_direction() -> void:
+	for control in _ltr_controls:
+		if control != null and is_instance_valid(control) and control is Control:
+			UiDirection.apply_ltr_value(control as Control)
+
+
+func _ltr(control):
+	if control is Control:
+		if not _ltr_controls.has(control):
+			_ltr_controls.append(control)
+		UiDirection.apply_ltr_value(control as Control)
+	return control
+
+
+func _all_option_buttons() -> Array:
+	var selects: Array = []
+	for select in _friction_select:
+		selects.append(select)
+	for select in _issue_area:
+		selects.append(select)
+	for select in _issue_severity:
+		selects.append(select)
+	if _experience_select != null:
+		selects.append(_experience_select)
+	return selects
+
+
+func _set_i18n(control, key: String, params = [], prop: String = "text"):
+	if control == null:
+		return control
+	control.set_meta("i18n_key", key)
+	control.set_meta("i18n_params", params)
+	control.set_meta("i18n_prop", prop)
+	_refresh_i18n_control(control)
+	return control
+
+
+func _refresh_i18n_control(control) -> void:
+	if control == null or not is_instance_valid(control) or not control.has_meta("i18n_key"):
+		return
+	var key := str(control.get_meta("i18n_key"))
+	var params = control.get_meta("i18n_params")
+	var text := _t(key, params)
+	match str(control.get_meta("i18n_prop", "text")):
+		"placeholder_text":
+			control.placeholder_text = text
+		"tooltip_text":
+			control.tooltip_text = text
+		"accessibility_name":
+			control.accessibility_name = text
+		_:
+			control.text = text
+
+
+func _refresh_i18n_tree(node: Node) -> void:
+	if node is Control:
+		_refresh_i18n_control(node)
+	for child in node.get_children():
+		_refresh_i18n_tree(child)
+
+
+func _refresh_locale_ui() -> void:
+	_refresh_i18n_tree(self)
+	_refresh_option_items()
+	for select in _friction_select:
+		var tooltip := _friction_tooltip()
+		select.tooltip_text = tooltip
+		select.accessibility_name = tooltip
+	if _mark_button != null:
+		_mark_button.accessibility_name = _mark_tooltip()
+		_mark_button.tooltip_text = _mark_tooltip()
+	_refresh_timer()
+	_refresh_mark_label()
+	_refresh_validation()
+	for counter_value in HELP_COUNTERS:
+		_refresh_help_label(str((counter_value as Dictionary)["id"]))
 
 
 func _friction_label(id: String) -> String:
+	if _i18n != null and (locale == _i18n.locale() or _i18n.has_override_table()):
+		return _i18n.t("base.ui.playtest_capture.friction_" + id)
 	for option_value in FRICTION_OPTIONS:
 		var option: Dictionary = option_value
 		if str(option["id"]) == id:
@@ -358,27 +498,27 @@ func _refresh_timer() -> void:
 		_timer_label.text = _format_time(_elapsed_s)
 	if _timer_state_label != null:
 		if _running:
-			_timer_state_label.text = "Running · %d/%d stages complete" % [
+			_set_i18n(_timer_state_label, "base.ui.playtest_capture.timer_running", [
 				_completed_count(),
 				_stages.size(),
-			]
+			])
 			_timer_state_label.add_theme_color_override("font_color", Color(0.42, 0.78, 0.96))
 		elif _started:
-			_timer_state_label.text = "Paused · %d/%d stages complete" % [
+			_set_i18n(_timer_state_label, "base.ui.playtest_capture.timer_paused", [
 				_completed_count(),
 				_stages.size(),
-			]
+			])
 			_timer_state_label.add_theme_color_override("font_color", Color(0.96, 0.75, 0.30))
 		else:
-			_timer_state_label.text = "Not started · tick a stage when the tester finishes it"
+			_set_i18n(_timer_state_label, "base.ui.playtest_capture.timer_not_started")
 			_timer_state_label.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	if _start_button != null:
 		if _running:
-			_start_button.text = "Pause (F5)"
+			_set_i18n(_start_button, "base.ui.playtest_capture.pause")
 		elif _started:
-			_start_button.text = "Resume (F5)"
+			_set_i18n(_start_button, "base.ui.playtest_capture.resume")
 		else:
-			_start_button.text = "Start (F5)"
+			_set_i18n(_start_button, "base.ui.playtest_capture.start")
 
 
 func _format_time(seconds: float) -> String:
@@ -473,10 +613,15 @@ func _refresh_help_label(id: String) -> void:
 	var label := _help_label_for(id)
 	if label == null:
 		return
-	var first := "not yet"
+	var first := _t("base.ui.playtest_capture.help_not_yet")
 	if float(_help_first_at.get(id, -1.0)) >= 0.0:
-		first = "first %s" % _format_time(float(_help_first_at[id]))
-	label.text = "%d · %s" % [int(_help_count.get(id, 0)), first]
+		first = _t("base.ui.playtest_capture.help_first", [
+			_format_time(float(_help_first_at[id])),
+		])
+	label.text = _t("base.ui.playtest_capture.help_value", [
+		int(_help_count.get(id, 0)),
+		first,
+	])
 	label.add_theme_color_override(
 		"font_color",
 		Color(0.42, 0.78, 0.96) if int(_help_count.get(id, 0)) > 0 else Color(0.55, 0.60, 0.68)
@@ -496,7 +641,7 @@ func _refresh_mark_label() -> void:
 	if _mark_count_label == null:
 		return
 	var count := _friction_marks.size()
-	_mark_count_label.text = "live marks: %d" % count
+	_set_i18n(_mark_count_label, "base.ui.playtest_capture.live_marks", [count])
 	_mark_count_label.add_theme_color_override(
 		"font_color",
 		Color(0.96, 0.75, 0.30) if count > 0 else Color(0.55, 0.60, 0.68)
@@ -637,10 +782,12 @@ func _refresh_validation() -> void:
 		return
 	var warnings := _warnings_for(_tester_name.text, _completed_count())
 	if warnings.is_empty():
-		_validation_label.text = "Report complete: tester name and at least one completed stage."
+		_set_i18n(_validation_label, "base.ui.playtest_capture.validation_complete")
 		_validation_label.add_theme_color_override("font_color", Color(0.36, 0.86, 0.55))
 	else:
-		_validation_label.text = "Partial report: %s. Export still writes the report." % _join_warnings(warnings)
+		_set_i18n(_validation_label, "base.ui.playtest_capture.validation_partial", [
+			_join_warnings(warnings),
+		])
 		_validation_label.add_theme_color_override("font_color", Color(0.96, 0.75, 0.30))
 
 
@@ -903,10 +1050,13 @@ func _export_to(path: String) -> Dictionary:
 	var exported := problem.is_empty()
 	if _status_label != null:
 		if exported:
-			_status_label.text = "Exported %s (%s)" % [_absolute(target), str(payload.get("status", ""))]
+			_set_i18n(_status_label, "base.ui.playtest_capture.exported", [
+				_absolute(target),
+				str(payload.get("status", "")),
+			])
 			_status_label.add_theme_color_override("font_color", Color(0.36, 0.86, 0.55))
 		else:
-			_status_label.text = "Export failed: %s" % problem
+			_set_i18n(_status_label, "base.ui.playtest_capture.export_failed", [problem])
 			_status_label.add_theme_color_override("font_color", Color(0.96, 0.42, 0.38))
 	return {
 		"ok": exported,
@@ -995,11 +1145,11 @@ func _on_copy_pressed() -> void:
 	var text := _summary_text()
 	if DisplayServer.get_name() == "headless":
 		if _status_label != null:
-			_status_label.text = "Summary ready (%d chars); clipboard is disabled headless." % text.length()
+			_set_i18n(_status_label, "base.ui.playtest_capture.summary_ready_headless", [text.length()])
 		return
 	DisplayServer.clipboard_set(text)
 	if _status_label != null:
-		_status_label.text = "Summary copied (%d chars)." % text.length()
+		_set_i18n(_status_label, "base.ui.playtest_capture.summary_copied", [text.length()])
 
 
 func _print_marker(status: String, path: String, payload: Dictionary, problem: String = "") -> void:
@@ -1035,6 +1185,17 @@ func _print_marker(status: String, path: String, payload: Dictionary, problem: S
 
 func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ltr_controls = []
+	_stage_rows = []
+	_help_labels = []
+	_stage_checks = []
+	_friction_select = []
+	_stage_note = []
+	_issue_area = []
+	_issue_severity = []
+	_issue_description = []
+	_issue_repro = []
+	_issue_panels = []
 
 	var background := ColorRect.new()
 	background.color = Color(0.055, 0.065, 0.08)
@@ -1043,6 +1204,7 @@ func _build_ui() -> void:
 	add_child(background)
 
 	var margin := MarginContainer.new()
+	margin.name = "CaptureMargin"
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 34)
 	margin.add_theme_constant_override("margin_top", 26)
@@ -1051,85 +1213,104 @@ func _build_ui() -> void:
 	add_child(margin)
 
 	var root := VBoxContainer.new()
+	root.name = "CaptureContent"
 	root.add_theme_constant_override("separation", 12)
 	margin.add_child(root)
 
-	var title := Label.new()
-	title.text = _capture_title()
-	title.add_theme_font_size_override("font_size", 32)
-	root.add_child(title)
+	_title_label = Label.new()
+	_title_label.name = "CaptureTitle"
+	_set_i18n(
+		_title_label,
+		"base.ui.playtest_capture.title_m0" if profile == "m0"
+		else "base.ui.playtest_capture.title_q101"
+	)
+	_title_label.add_theme_font_size_override("font_size", 32)
+	root.add_child(_title_label)
 
-	var subtitle := Label.new()
-	if profile == "m0":
-		subtitle.text = (
-			"Observer tool for the 40-minute M0 First Settlement route in docs/94 §5. "
-			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary · F11 mark friction. "
-			+ "This form does not play the game or score the tester."
-		)
-	else:
-		subtitle.text = (
-			"Observer tool for the 30-minute route in docs/66 §2. "
-			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary · F11 mark friction. "
-			+ "This form does not play the game or score the tester."
-		)
-	subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
-	subtitle.add_theme_font_size_override("font_size", 15)
-	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	root.add_child(subtitle)
+	_subtitle_box = VBoxContainer.new()
+	_subtitle_box.name = "CaptureSubtitle"
+	_subtitle_box.add_theme_constant_override("separation", 2)
+	root.add_child(_subtitle_box)
 
-	var columns := HBoxContainer.new()
-	columns.add_theme_constant_override("separation", 18)
-	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(columns)
-	columns.add_child(_build_route_panel())
-	columns.add_child(_build_capture_panel())
+	var subtitle_keys := [
+		"base.ui.playtest_capture.subtitle_m0" if profile == "m0"
+		else "base.ui.playtest_capture.subtitle_q101",
+		"base.ui.playtest_capture.keys_help",
+		"base.ui.playtest_capture.observer_note",
+	]
+	for subtitle_index in range(subtitle_keys.size()):
+		var subtitle := Label.new()
+		_set_i18n(subtitle, subtitle_keys[subtitle_index])
+		subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
+		subtitle.add_theme_font_size_override("font_size", 15 if subtitle_index == 0 else 13)
+		subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_subtitle_box.add_child(subtitle)
 
-	var footer := HBoxContainer.new()
-	footer.add_theme_constant_override("separation", 12)
-	root.add_child(footer)
+	_columns = HBoxContainer.new()
+	_columns.name = "CaptureColumns"
+	_columns.add_theme_constant_override("separation", 18)
+	_columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(_columns)
+	_columns.add_child(_build_route_panel())
+	_columns.add_child(_build_capture_panel())
 
-	var export_button := Button.new()
-	export_button.text = "Export JSON (F7)"
-	export_button.pressed.connect(_on_export_pressed)
-	footer.add_child(export_button)
+	_footer_row = HBoxContainer.new()
+	_footer_row.name = "CaptureFooter"
+	_footer_row.add_theme_constant_override("separation", 12)
+	root.add_child(_footer_row)
 
-	var copy_button := Button.new()
-	copy_button.text = "Copy summary (F8)"
-	copy_button.pressed.connect(_on_copy_pressed)
-	footer.add_child(copy_button)
+	_export_button = Button.new()
+	_export_button.name = "ExportButton"
+	_set_i18n(_export_button, "base.ui.playtest_capture.export_json")
+	_export_button.pressed.connect(_on_export_pressed)
+	_footer_row.add_child(_export_button)
+
+	_copy_button = Button.new()
+	_copy_button.name = "CopyButton"
+	_set_i18n(_copy_button, "base.ui.playtest_capture.copy_summary")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_footer_row.add_child(_copy_button)
 
 	_status_label = Label.new()
-	_status_label.text = "Ready. Export writes %s<timestamp>.json" % DEFAULT_OUTPUT_PREFIX
+	_status_label.name = "CaptureStatus"
+	_set_i18n(_status_label, "base.ui.playtest_capture.status_ready", [DEFAULT_OUTPUT_PREFIX])
 	_status_label.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	_status_label.add_theme_font_size_override("font_size", 14)
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	footer.add_child(_status_label)
+	_ltr(_status_label)
+	_footer_row.add_child(_status_label)
 
 
 func _build_route_panel() -> Control:
 	var scroll := ScrollContainer.new()
+	scroll.name = "RouteScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size = Vector2(520.0, 0.0)
+	_route_scroll = scroll
 
 	var panel := PanelContainer.new()
+	panel.name = "RoutePanel"
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_theme_stylebox_override("panel", _panel_style())
 	scroll.add_child(panel)
+	_route_panel = panel
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
 	panel.add_child(box)
 
 	var timer_row := HBoxContainer.new()
+	timer_row.name = "TimerRow"
 	timer_row.add_theme_constant_override("separation", 14)
 	box.add_child(timer_row)
 
 	_timer_label = Label.new()
 	_timer_label.text = "00:00"
 	_timer_label.add_theme_font_size_override("font_size", 46)
+	_ltr(_timer_label)
 	timer_row.add_child(_timer_label)
 
 	var timer_detail := VBoxContainer.new()
@@ -1138,31 +1319,36 @@ func _build_route_panel() -> Control:
 	timer_row.add_child(timer_detail)
 
 	var timer_caption := Label.new()
-	timer_caption.text = "Elapsed route time (target %02d:00)" % route_total_minutes
+	_set_i18n(timer_caption, "base.ui.playtest_capture.timer_caption", [
+		"%02d:00" % route_total_minutes,
+	])
 	timer_caption.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	timer_caption.add_theme_font_size_override("font_size", 13)
+	_ltr(timer_caption)
 	timer_detail.add_child(timer_caption)
 
 	_timer_state_label = Label.new()
 	_timer_state_label.add_theme_font_size_override("font_size", 14)
+	_ltr(_timer_state_label)
 	timer_detail.add_child(_timer_state_label)
 
 	var controls := HBoxContainer.new()
+	controls.name = "TimerControls"
 	controls.add_theme_constant_override("separation", 8)
 	box.add_child(controls)
 
 	_start_button = Button.new()
-	_start_button.text = "Start (F5)"
+	_set_i18n(_start_button, "base.ui.playtest_capture.start")
 	_start_button.pressed.connect(_on_start_pause)
 	controls.add_child(_start_button)
 
 	var reset_button := Button.new()
-	reset_button.text = "Reset timer"
+	_set_i18n(reset_button, "base.ui.playtest_capture.reset_timer")
 	reset_button.pressed.connect(_on_reset_timer)
 	controls.add_child(reset_button)
 
 	var next_button := Button.new()
-	next_button.text = "Next stage (F6)"
+	_set_i18n(next_button, "base.ui.playtest_capture.next_stage")
 	next_button.pressed.connect(_advance_stage)
 	controls.add_child(next_button)
 
@@ -1170,15 +1356,12 @@ func _build_route_panel() -> Control:
 	box.add_child(separator)
 
 	var route_title := Label.new()
-	route_title.text = "Route stages"
+	_set_i18n(route_title, "base.ui.playtest_capture.route_title")
 	route_title.add_theme_font_size_override("font_size", 20)
 	box.add_child(route_title)
 
 	var route_hint := Label.new()
-	route_hint.text = (
-		"Tick a segment when the tester finishes it. Ticks record the current elapsed time. "
-		+ "Set friction (smooth / OK / stuck) and an optional 160-character note per stage."
-	)
+	_set_i18n(route_hint, "base.ui.playtest_capture.route_hint")
 	route_hint.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	route_hint.add_theme_font_size_override("font_size", 13)
 	route_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1187,23 +1370,27 @@ func _build_route_panel() -> Control:
 	for index in range(_stages.size()):
 		var spec: Dictionary = _stages[index]
 		var row := HBoxContainer.new()
+		row.name = "StageRow_%d" % (index + 1)
 		row.add_theme_constant_override("separation", 8)
 		box.add_child(row)
+		_stage_rows.append(row)
 
 		var check := CheckBox.new()
-		check.text = "%d. %s  ·  %d–%d min" % [
+		_set_i18n(check, "base.ui.playtest_capture.stage_row", [
 			index + 1,
 			str(spec["label"]),
 			int(spec["start_min"]),
 			int(spec["end_min"]),
-		]
+		])
 		check.add_theme_font_size_override("font_size", 16)
 		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		check.toggled.connect(_on_stage_toggled.bind(index))
+		_ltr(check)
 		row.add_child(check)
 		_stage_checks.append(check)
 
 		var friction := OptionButton.new()
+		friction.name = "Friction_%d" % (index + 1)
 		friction.custom_minimum_size = Vector2(124.0, 0.0)
 		friction.tooltip_text = _friction_tooltip()
 		friction.accessibility_name = _friction_tooltip()
@@ -1213,19 +1400,18 @@ func _build_route_panel() -> Control:
 		_friction_select.append(friction)
 
 		var note := LineEdit.new()
+		note.name = "StageNote_%d" % (index + 1)
 		note.custom_minimum_size = Vector2(150.0, 0.0)
 		note.max_length = STAGE_NOTE_MAX
-		note.placeholder_text = _stage_note_placeholder()
+		_set_i18n(note, "base.ui.playtest_capture.stage_note_placeholder", [], "placeholder_text")
 		note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		note.text_changed.connect(_on_field_changed)
+		_ltr(note)
 		row.add_child(note)
 		_stage_note.append(note)
 
 	var notes_hint := Label.new()
-	notes_hint.text = (
-		"Tip: log the stuck moment even when the tester recovers. "
-		+ "Reset clears the timer only; it does not clear stage ticks or fields."
-	)
+	_set_i18n(notes_hint, "base.ui.playtest_capture.notes_hint")
 	notes_hint.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
 	notes_hint.add_theme_font_size_override("font_size", 12)
 	notes_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1235,15 +1421,12 @@ func _build_route_panel() -> Control:
 	box.add_child(help_separator)
 
 	var help_title := Label.new()
-	help_title.text = "Help use (observed)"
+	_set_i18n(help_title, "base.ui.playtest_capture.help_title")
 	help_title.add_theme_font_size_override("font_size", 20)
 	box.add_child(help_title)
 
 	var help_hint := Label.new()
-	help_hint.text = (
-		"Press +1 when the tester is shown a hint, opens controls help (? or F12), "
-		+ "or switches save slot. −1 corrects a misclick; the first use records the capture clock."
-	)
+	_set_i18n(help_hint, "base.ui.playtest_capture.help_hint")
 	help_hint.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	help_hint.add_theme_font_size_override("font_size", 13)
 	help_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1253,18 +1436,22 @@ func _build_route_panel() -> Control:
 		box.add_child(_build_help_row(str((counter_value as Dictionary)["id"])))
 
 	var mark_row := HBoxContainer.new()
+	mark_row.name = "MarkRow"
 	mark_row.add_theme_constant_override("separation", 8)
 	box.add_child(mark_row)
 
-	var mark_button := Button.new()
-	mark_button.text = "Mark friction (F11)"
-	mark_button.tooltip_text = _mark_tooltip()
-	mark_button.accessibility_name = _mark_tooltip()
-	mark_button.pressed.connect(_mark_friction_live)
-	mark_row.add_child(mark_button)
+	_mark_button = Button.new()
+	_mark_button.name = "MarkFrictionButton"
+	_set_i18n(_mark_button, "base.ui.playtest_capture.mark_friction")
+	_mark_button.tooltip_text = _mark_tooltip()
+	_mark_button.accessibility_name = _mark_tooltip()
+	_mark_button.pressed.connect(_mark_friction_live)
+	_ltr(_mark_button)
+	mark_row.add_child(_mark_button)
 
 	_mark_count_label = Label.new()
 	_mark_count_label.add_theme_font_size_override("font_size", 13)
+	_ltr(_mark_count_label)
 	mark_row.add_child(_mark_count_label)
 	_refresh_mark_label()
 	return scroll
@@ -1274,10 +1461,12 @@ func _build_route_panel() -> Control:
 ## +1/−1 buttons. The ids stay machine-readable in the report.
 func _build_help_row(id: String) -> HBoxContainer:
 	var row := HBoxContainer.new()
+	row.name = "HelpRow_%s" % id
 	row.add_theme_constant_override("separation", 8)
+	var help_key := "base.ui.playtest_capture.help_" + id
 
 	var name_label := Label.new()
-	name_label.text = _help_counter_label(id)
+	_set_i18n(name_label, help_key)
 	name_label.add_theme_font_size_override("font_size", 15)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
@@ -1285,18 +1474,21 @@ func _build_help_row(id: String) -> HBoxContainer:
 	var value_label := Label.new()
 	value_label.custom_minimum_size = Vector2(160.0, 0.0)
 	value_label.add_theme_font_size_override("font_size", 14)
+	_ltr(value_label)
 	row.add_child(value_label)
 	_help_labels.append(value_label)
 
 	var plus := Button.new()
 	plus.text = "+1"
-	plus.tooltip_text = name_label.text
+	_set_i18n(plus, help_key, [], "tooltip_text")
 	plus.pressed.connect(_bump_help.bind(id, 1))
+	_ltr(plus)
 	row.add_child(plus)
 
 	var minus := Button.new()
 	minus.text = "−1"
 	minus.pressed.connect(_bump_help.bind(id, -1))
+	_ltr(minus)
 	row.add_child(minus)
 
 	_refresh_help_label(id)
@@ -1304,6 +1496,10 @@ func _build_help_row(id: String) -> HBoxContainer:
 
 
 func _help_counter_label(id: String) -> String:
+	if _i18n != null:
+		var key := "base.ui.playtest_capture.help_" + id
+		if _i18n.has_key(key) or _i18n.has_key(key, "en") or _i18n.has_override_table():
+			return _t(key)
 	for counter_value in HELP_COUNTERS:
 		var option: Dictionary = counter_value
 		if str(option["id"]) == id:
@@ -1312,6 +1508,8 @@ func _help_counter_label(id: String) -> String:
 
 
 func _mark_tooltip() -> String:
+	if _i18n != null:
+		return _t("base.ui.playtest_capture.mark_tooltip")
 	if locale == "de":
 		return "Diese Etappe als festgefahren markieren; das Notizfeld erhält den Fokus."
 	return "Mark this stage stuck at the current capture time; focuses its note field."
@@ -1319,21 +1517,25 @@ func _mark_tooltip() -> String:
 
 func _build_capture_panel() -> Control:
 	var scroll := ScrollContainer.new()
+	scroll.name = "CaptureScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_capture_scroll = scroll
 
 	var panel := PanelContainer.new()
+	panel.name = "CapturePanel"
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_theme_stylebox_override("panel", _panel_style())
 	scroll.add_child(panel)
+	_capture_panel = panel
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
 	panel.add_child(box)
 
 	var meta_title := Label.new()
-	meta_title.text = "Tester and build"
+	_set_i18n(meta_title, "base.ui.playtest_capture.tester_title")
 	meta_title.add_theme_font_size_override("font_size", 20)
 	box.add_child(meta_title)
 
@@ -1343,33 +1545,58 @@ func _build_capture_panel() -> Control:
 	grid.add_theme_constant_override("v_separation", 6)
 	box.add_child(grid)
 
-	_tester_name = _add_field(grid, "Tester name / ID", "required for a complete report")
+	_tester_name = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_tester_name",
+		"base.ui.playtest_capture.placeholder_tester_name"
+	)
 	var experience_label := Label.new()
-	experience_label.text = "Prior experience"
+	_set_i18n(experience_label, "base.ui.playtest_capture.field_experience")
 	grid.add_child(experience_label)
 	_experience_select = OptionButton.new()
-	_populate_options(_experience_select, EXPERIENCE_OPTIONS)
+	_populate_options(
+		_experience_select,
+		EXPERIENCE_OPTIONS,
+		"base.ui.playtest_capture.experience_"
+	)
 	_experience_select.item_selected.connect(_on_option_changed)
 	grid.add_child(_experience_select)
-	_tester_build = _add_field(grid, "Build commit", "git rev-parse --short HEAD")
-	_tester_seed = _add_field(grid, "World seed", "2026")
-	_tester_hardware = _add_field(grid, "Hardware", "CPU / GPU / RAM")
-	_tester_display = _add_field(grid, "Display", "resolution / window mode / vsync")
-	_tester_fps_notes = _add_field(grid, "FPS notes", "hitches, stalls, placement count")
+	_tester_build = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_build",
+		"base.ui.playtest_capture.placeholder_build"
+	)
+	_tester_seed = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_seed",
+		"base.ui.playtest_capture.placeholder_seed"
+	)
+	_tester_hardware = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_hardware",
+		"base.ui.playtest_capture.placeholder_hardware"
+	)
+	_tester_display = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_display",
+		"base.ui.playtest_capture.placeholder_display"
+	)
+	_tester_fps_notes = _add_field(
+		grid,
+		"base.ui.playtest_capture.field_fps_notes",
+		"base.ui.playtest_capture.placeholder_fps_notes"
+	)
 
 	var separator := HSeparator.new()
 	box.add_child(separator)
 
 	var issues_title := Label.new()
-	issues_title.text = "Top issues"
+	_set_i18n(issues_title, "base.ui.playtest_capture.issues_title")
 	issues_title.add_theme_font_size_override("font_size", 20)
 	box.add_child(issues_title)
 
 	var issues_hint := Label.new()
-	issues_hint.text = (
-		"Three rows, ranked by severity and frequency. "
-		+ "A row with an empty description is ignored on export; high severity is valid."
-	)
+	_set_i18n(issues_hint, "base.ui.playtest_capture.issues_hint")
 	issues_hint.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	issues_hint.add_theme_font_size_override("font_size", 13)
 	issues_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1379,15 +1606,17 @@ func _build_capture_panel() -> Control:
 		box.add_child(_build_issue_row(row))
 
 	var notes_title := Label.new()
-	notes_title.text = "Free notes"
+	_set_i18n(notes_title, "base.ui.playtest_capture.notes_title")
 	notes_title.add_theme_font_size_override("font_size", 20)
 	box.add_child(notes_title)
 
 	_notes = TextEdit.new()
+	_notes.name = "FreeNotes"
 	_notes.custom_minimum_size = Vector2(0.0, 120.0)
-	_notes.placeholder_text = "Quotes in the tester's own words, time lost, UI overlap, modal text."
+	_set_i18n(_notes, "base.ui.playtest_capture.notes_placeholder", [], "placeholder_text")
 	_notes.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	_notes.text_changed.connect(_on_notes_changed)
+	_ltr(_notes)
 	box.add_child(_notes)
 
 	var separator_two := HSeparator.new()
@@ -1396,12 +1625,14 @@ func _build_capture_panel() -> Control:
 	_validation_label = Label.new()
 	_validation_label.add_theme_font_size_override("font_size", 14)
 	_validation_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ltr(_validation_label)
 	box.add_child(_validation_label)
 	return scroll
 
 
 func _build_issue_row(row: int) -> PanelContainer:
 	var panel := PanelContainer.new()
+	panel.name = "IssueRow_%d" % (row + 1)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.075, 0.088, 0.108)
 	style.border_color = Color(0.17, 0.20, 0.25)
@@ -1412,6 +1643,7 @@ func _build_issue_row(row: int) -> PanelContainer:
 	style.content_margin_right = 10.0
 	style.content_margin_bottom = 8.0
 	panel.add_theme_stylebox_override("panel", style)
+	_issue_panels.append(panel)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
@@ -1422,19 +1654,23 @@ func _build_issue_row(row: int) -> PanelContainer:
 	box.add_child(top)
 
 	var rank := Label.new()
-	rank.text = "#%d" % (row + 1)
+	rank.name = "IssueRank_%d" % (row + 1)
+	_set_i18n(rank, "base.ui.playtest_capture.issue_rank", [row + 1])
 	rank.add_theme_font_size_override("font_size", 16)
+	_ltr(rank)
 	top.add_child(rank)
 
 	var area := OptionButton.new()
-	_populate_options(area, _area_options())
+	area.name = "IssueArea_%d" % (row + 1)
+	_populate_options(area, _area_options(), "base.ui.playtest_capture.area_")
 	area.item_selected.connect(_on_option_changed)
 	area.custom_minimum_size = Vector2(150.0, 0.0)
 	top.add_child(area)
 	_issue_area.append(area)
 
 	var severity := OptionButton.new()
-	_populate_options(severity, SEVERITY_OPTIONS)
+	severity.name = "IssueSeverity_%d" % (row + 1)
+	_populate_options(severity, SEVERITY_OPTIONS, "base.ui.playtest_capture.severity_")
 	severity.select(SEVERITY_OPTIONS.size() - 1)
 	severity.item_selected.connect(_on_option_changed)
 	severity.custom_minimum_size = Vector2(96.0, 0.0)
@@ -1442,16 +1678,23 @@ func _build_issue_row(row: int) -> PanelContainer:
 	_issue_severity.append(severity)
 
 	var reproducible := CheckBox.new()
-	reproducible.text = "Reproducible"
+	_set_i18n(reproducible, "base.ui.playtest_capture.reproducible")
 	reproducible.add_theme_font_size_override("font_size", 13)
 	reproducible.toggled.connect(_on_repro_toggled)
 	top.add_child(reproducible)
 	_issue_repro.append(reproducible)
 
 	var description := LineEdit.new()
-	description.placeholder_text = "One-line description (required for this row to export)"
+	description.name = "IssueDescription_%d" % (row + 1)
+	_set_i18n(
+		description,
+		"base.ui.playtest_capture.issue_description_placeholder",
+		[],
+		"placeholder_text"
+	)
 	description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	description.text_changed.connect(_on_field_changed)
+	_ltr(description)
 	box.add_child(description)
 	_issue_description.append(description)
 	return panel
@@ -1461,43 +1704,80 @@ func _on_repro_toggled(_pressed: bool) -> void:
 	_refresh_validation()
 
 
-func _add_field(grid: GridContainer, label_text: String, placeholder: String) -> LineEdit:
+func _add_field(grid: GridContainer, label_key: String, placeholder_key: String) -> LineEdit:
 	var label := Label.new()
-	label.text = label_text
+	_set_i18n(label, label_key)
 	grid.add_child(label)
 	var edit := LineEdit.new()
-	edit.placeholder_text = placeholder
+	_set_i18n(edit, placeholder_key, [], "placeholder_text")
 	edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	edit.text_changed.connect(_on_field_changed)
+	_ltr(edit)
 	grid.add_child(edit)
 	return edit
 
 
-func _populate_options(select: OptionButton, options: Array) -> void:
+func _populate_options(select: OptionButton, options: Array, key_prefix: String = "") -> void:
+	_fill_options(select, options, key_prefix)
+
+
+func _fill_options(select: OptionButton, options: Array, key_prefix: String) -> void:
 	select.clear()
 	for option_value in options:
 		var option: Dictionary = option_value
-		select.add_item(str(option["label"]))
-		select.set_item_metadata(select.item_count - 1, str(option["id"]))
+		var option_id := str(option["id"])
+		var label := str(option["label"])
+		if not key_prefix.is_empty():
+			if option_id.is_empty():
+				label = _t("base.ui.playtest_capture.option_unset")
+			else:
+				label = _t(key_prefix + option_id)
+		select.add_item(label)
+		select.set_item_metadata(select.item_count - 1, option_id)
 	select.select(0)
 
 
-func _populate_friction(select: OptionButton) -> void:
+func _populate_friction(select: OptionButton, selected_id: String = FRICTION_DEFAULT) -> void:
 	select.clear()
 	for option_value in FRICTION_OPTIONS:
 		var option: Dictionary = option_value
 		select.add_item(_friction_label(str(option["id"])))
 		select.set_item_metadata(select.item_count - 1, str(option["id"]))
-	select.select(_friction_ids().find(FRICTION_DEFAULT))
+	_select_by_metadata(select, selected_id)
+	if select.selected < 0:
+		select.select(_friction_ids().find(FRICTION_DEFAULT))
+
+
+func _refresh_option_items() -> void:
+	if _experience_select != null:
+		var keep_experience := _selected_id(_experience_select)
+		_fill_options(_experience_select, EXPERIENCE_OPTIONS, "base.ui.playtest_capture.experience_")
+		_select_by_metadata(_experience_select, keep_experience)
+	for select in _issue_area:
+		var keep_area := _selected_id(select)
+		_fill_options(select, _area_options(), "base.ui.playtest_capture.area_")
+		_select_by_metadata(select, keep_area)
+	for select in _issue_severity:
+		var keep_severity := _selected_id(select)
+		_fill_options(select, SEVERITY_OPTIONS, "base.ui.playtest_capture.severity_")
+		_select_by_metadata(select, keep_severity)
+	for index in range(_friction_select.size()):
+		var select: OptionButton = _friction_select[index]
+		var keep := str(_friction_value[index]) if index < _friction_value.size() else FRICTION_DEFAULT
+		_populate_friction(select, keep)
 
 
 func _friction_tooltip() -> String:
+	if _i18n != null:
+		return _t("base.ui.playtest_capture.friction_tooltip")
 	if locale == "de":
 		return "Reibung dieser Etappe: flüssig, OK oder festgefahren"
 	return "Friction for this stage: smooth, OK, or stuck"
 
 
 func _stage_note_placeholder() -> String:
+	if _i18n != null:
+		return _t("base.ui.playtest_capture.stage_note_placeholder")
 	if locale == "de":
 		return "Notiz (optional, 160 Zeichen)"
 	return "Note (optional, 160 chars)"

@@ -18,6 +18,7 @@ extends Node3D
 
 const LandValuePanel = preload("res://land_value_panel.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const OverlayPalette = preload("res://overlay_palette.gd")
 
 const MODE_BAND := "band"
 const MODE_RENT := "rent"
@@ -65,6 +66,7 @@ var _colors: Array[Color] = []
 var _last_announcement := ""
 var _last_announcement_kind := ""
 var _announce_count := 0
+var _palette_mode := "off"
 
 
 func _init() -> void:
@@ -222,9 +224,19 @@ func _set_label_text(label: Label, text: String) -> void:
 	label.accessibility_description = _bounded(text)
 
 
+func _apply_level_colors() -> void:
+	if _low_label == null:
+		return
+	var levels := OverlayPalette.land_value_levels(_palette_mode)
+	_low_label.add_theme_color_override("font_color", levels["low"])
+	_fair_label.add_theme_color_override("font_color", levels["fair"])
+	_high_label.add_theme_color_override("font_color", levels["high"])
+
+
 func _refresh_legend() -> void:
 	if _summary == null:
 		return
+	_apply_level_colors()
 	var state_code := str(_state.get("state", STATE_OFF))
 	var count := int(_state.get("count", 0))
 	var summary_text := ""
@@ -297,6 +309,28 @@ func _refresh_legend() -> void:
 
 
 # --- visibility and mode ---------------------------------------------------
+
+## Re-skin existing markers and legend for a colour mode without re-reading
+## the bridge; `off` restores the shipped constants exactly.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	var levels := OverlayPalette.land_value_levels(_palette_mode)
+	_colors.clear()
+	for index in _markers.size():
+		var marker: Dictionary = _markers[index]
+		var color: Color = levels.get(
+			str(marker.get("level", "fair")), levels["fair"]
+		)
+		marker["color"] = color
+		_colors.append(color)
+	_apply_level_colors()
+	_apply_pool()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
+
 
 func overlay_visible() -> bool:
 	return _enabled
@@ -488,7 +522,8 @@ func refresh(land_state: Dictionary, placements: Dictionary) -> Dictionary:
 		var level := str(candidate.get("band", "fair"))
 		if _mode == MODE_RENT:
 			level = rent_level
-		var color: Color = LEVEL_COLORS.get(level, LEVEL_COLORS["fair"])
+		var levels := OverlayPalette.land_value_levels(_palette_mode)
+		var color: Color = levels.get(level, levels["fair"])
 		match level:
 			"low":
 				low_count += 1
@@ -537,8 +572,9 @@ func _apply_pool() -> void:
 				)
 			)
 		)
+		var levels := OverlayPalette.land_value_levels(_palette_mode)
 		mesh.set_instance_color(
-			index, marker.get("color", LEVEL_COLORS["fair"]) as Color
+			index, marker.get("color", levels["fair"]) as Color
 		)
 	_mesh_instance.visible = _enabled and count > 0
 

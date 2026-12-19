@@ -103,6 +103,22 @@ SMOKES=(
   smoke_pedestrian_undo
   smoke_keybind_import_picker
   smoke_notification_unread
+  smoke_rtl_mod_manager
+  smoke_local_content_mismatch
+  smoke_rtl_benchmark_screens
+  smoke_overlay_palette
+  smoke_achievements_filter
+  smoke_locate_sort
+  smoke_notification_search
+  smoke_data_table_filter
+  smoke_research_search
+  smoke_events_kind_filter
+  smoke_photo_gallery_sort
+  smoke_settings_search
+  smoke_catalog_sort
+  smoke_night_lights_expanded
+  smoke_bus_line_delete
+  smoke_land_value_sort
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"

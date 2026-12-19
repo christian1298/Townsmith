@@ -21,8 +21,12 @@ extends RefCounted
 ##   objectives modal roots, and dialog windows (`apply_window()`) on every
 ##   locale change; the 3D volume, grid, camera, and mirror-plane tools are
 ##   untouched.
-## - The benchmark/report screens and 3D labels remain LTR-only until their
-##   layouts are audited.
+## - The benchmark report screen (`bench_screen.gd`) and Q-101 playtest capture
+##   form (`playtest_capture.gd`) apply direction to their full-rect roots on
+##   startup and on `WorldI18n.locale_changed`; mirrored cards, rows, panels,
+##   buttons, dropdowns, and graphs inherit RTL while measurement/data fields,
+##   inputs, graph axes, paths, and numeric values stay LTR-readable.
+## - 3D labels remain LTR-only until their layouts are audited.
 ## - `settlement_editor.gd` and `policy_editor.gd` apply it to their full-rect
 ##   root on startup and on locale change; mirrored columns, rows, panels, and
 ##   buttons inherit RTL while `apply_ltr_value()` keeps numeric/coordinate
@@ -174,6 +178,10 @@ static func apply_ltr_value(control: Control) -> void:
 		(control as Button).text_direction = Control.TEXT_DIRECTION_LTR
 	elif control is LineEdit:
 		(control as LineEdit).text_direction = Control.TEXT_DIRECTION_LTR
+	elif control is TextEdit:
+		(control as TextEdit).text_direction = Control.TEXT_DIRECTION_LTR
+	elif control is RichTextLabel:
+		(control as RichTextLabel).text_direction = Control.TEXT_DIRECTION_LTR
 	elif control is SpinBox:
 		var line_edit := (control as SpinBox).get_line_edit()
 		if line_edit != null:

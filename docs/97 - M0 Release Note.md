@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-30
+updated: 2026-12-31
 tags: [release, m0, vertical-slice]
 ---
 
@@ -509,3 +509,12 @@ The Wave 90 integration train merged twenty further slices; details, markers, an
 - **Persistence and accessibility** — per-profile advisor acknowledgements/history (`ADVISOR_HISTORY checks=177`, B-163), persisted notification unread/acks (`NOTIFICATION_UNREAD checks=144`, `NOTIFICATION_ACK checks=144`, B-164), save slot metadata rows (`SLOT_METADATA checks=27`, `SLOT_METADATA_WRITE checks=24`, B-171), persisted editor recent materials (`EDITOR_RECENT_PERSIST`, B-174), live controls filter (`CONTROLS_FILTER checks=251`, B-172), and locate kind/age filters (`LOCATE_FILTER checks=360`, B-173).
 - **Simulation tools and rendering** — bus line name/service editor (`TRANSIT_LINE_EDIT checks=54`, B-168), deterministic wet-surface shading (`WET_SURFACE checks=35`, B-169), bounded terraform undo stack (`TERRAFORM_UNDO_STACK checks=47`, B-175), bounded pedestrian undo (`PEDESTRIAN_UNDO_STACK checks=158`, B-176), selectable road width (`ROAD_WIDTH checks=111`, B-178), and construction queue status filter (`CONSTRUCTION_FILTER checks=42`, B-179).
 - **Server, data, and multiplayer** — ban `created_by` attribution (B-170), overlay data-table Copy/Export TSV (`DATA_TABLE_EXPORT checks=182`, B-165), photo gallery preview slideshow (`PHOTO_GALLERY_SLIDESHOW checks=54`, B-166), and multiplayer debug client `move_building` wiring (`MP_MOVE_SMOKE status=ok ...`, B-177).
+
+### Wave 91 integration wave (2026-12-31)
+
+The Wave 91 integration train merged twenty further slices; details, markers, and follow-ups stay in [[101 - Phase 8 Release Readiness]] and manual routes B-180–B-199 in [[100 - Manual Test Checklist]].
+
+- **Server and content safety** — bounded per-IP failed handshake/auth attempt budget (10 per 60 s, canonical IPv4-mapped keying, `auth.rate_limited`; D-054/Q-132, B-180), opt-in `--accept-missing-content` read-only world load with `content_read_only` save/mutation refusal (`SERVER_CONTENT_READ_ONLY`; B-181), read-only local content-mismatch screen (`LOCAL_CONTENT_MISMATCH checks=104`; B-183), and offline `save diff` CLI (`SAVE_DIFF`; B-182).
+- **Accessibility and RTL** — color-mode-aware world overlay/marker palettes with Off exact (`OVERLAY_PALETTE checks=497`, B-186), RTL benchmark/report screens (`RTL_BENCHMARK_SCREENS checks=2218`, B-184), and RTL mod manager (`RTL_MOD_MANAGER checks=1182`, B-185).
+- **Search, filters, and sorting** — achievements status filters (`ACHIEVEMENTS_FILTER checks=226`, B-187), locate sort modes (`LOCATE_SORT checks=188`, B-188), notification text search (`NOTIFICATION_SEARCH checks=183`, B-189), overlay data-table row filter with filtered TSV export (`DATA_TABLE_FILTER checks=205`, B-190), research tree search (`RESEARCH_SEARCH checks=266`, B-191), events kind filter (`EVENTS_KIND_FILTER checks=282`, B-192), photo gallery sort (`PHOTO_GALLERY_SORT checks=92`, B-193), settings live search (`SETTINGS_SEARCH checks=50`, B-194), catalog sort (`CATALOG_SORT checks=237`, B-195), and land value sort (`LAND_VALUE_SORT checks=211`, B-199).
+- **World and operations** — civic/industrial night lights (`NIGHT_LIGHTS_EXPANDED checks=40`, B-196), bus line editor delete with Cancel-first confirmation (`BUS_LINE_DELETE checks=45`, B-197), and `--status` save-storage footprint (`SERVER_STATUS_SMOKE`, B-198).

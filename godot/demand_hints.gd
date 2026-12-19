@@ -31,6 +31,8 @@ extends Node3D
 ## needs no extra branch, and the markers cannot draw attention away from the
 ## build ghost.
 
+const OverlayPalette = preload("res://overlay_palette.gd")
+
 const RAMP_STOPS: Array[Color] = [
 	Color(0.267, 0.004, 0.329, 0.66),
 	Color(0.255, 0.267, 0.529, 0.68),
@@ -81,11 +83,34 @@ var _ground_cache: Dictionary = {}
 var _housing_pool: MultiMeshInstance3D
 var _jobs_pool: MultiMeshInstance3D
 var _material: StandardMaterial3D
+var _palette_mode := "off"
+var _ramp_stops: Array[Color] = []
+
+
+func _init() -> void:
+	_ramp_stops = OverlayPalette.demand_ramp(_palette_mode)
 
 
 func configure(i18n, height_source := Callable()) -> void:
 	_i18n = i18n
 	_height_source = height_source
+
+
+## Re-skin the marker ramp without touching geometry or stores.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	_ramp_stops = OverlayPalette.demand_ramp(_palette_mode)
+	_apply_pools()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
+
+
+## Current six-stop ramp (exact off table by default).
+func ramp_stops() -> Array[Color]:
+	return _ramp_stops.duplicate()
 
 
 func is_enabled() -> bool:
@@ -438,11 +463,9 @@ func _ground_at(x: float, z: float) -> float:
 
 
 func _ramp_color(intensity: float) -> Color:
-	var value := clampf(intensity, 0.0, 1.0)
-	var last := RAMP_STOPS.size() - 1
-	var scaled := value * float(last)
-	var index := clampi(floori(scaled), 0, last - 1)
-	return RAMP_STOPS[index].lerp(RAMP_STOPS[index + 1], scaled - float(index))
+	if _ramp_stops.is_empty():
+		_ramp_stops = OverlayPalette.demand_ramp(_palette_mode)
+	return OverlayPalette.sample_ramp(_ramp_stops, intensity)
 
 
 func _ensure_material() -> void:

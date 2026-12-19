@@ -533,6 +533,34 @@ impl RateBucket {
     }
 }
 
+/// Whether a command can mutate authoritative world state in read-only content
+/// inspection mode (D-035). Read-only queries and session lifecycle commands
+/// stay available so an operator or client can inspect the loaded world.
+fn command_mutates_read_only_world(command: &ClientCommand) -> bool {
+    matches!(
+        command,
+        ClientCommand::TimeControl { .. }
+            | ClientCommand::TimeVote { .. }
+            | ClientCommand::SetTax { .. }
+            | ClientCommand::PlaceRoad { .. }
+            | ClientCommand::PlaceBlueprint { .. }
+            | ClientCommand::MoveBuilding { .. }
+            | ClientCommand::FoundSettlement { .. }
+            | ClientCommand::SettlementInvite { .. }
+            | ClientCommand::SettlementSetRole { .. }
+            | ClientCommand::SettlementRemoveMember { .. }
+            | ClientCommand::SettlementClaim { .. }
+            | ClientCommand::SettlementRename { .. }
+            | ClientCommand::SettlementTransfer { .. }
+            | ClientCommand::SettlementSetTax { .. }
+            | ClientCommand::SettlementRelease { .. }
+            | ClientCommand::BlueprintLock { .. }
+            | ClientCommand::BlueprintUnlock { .. }
+            | ClientCommand::EditPlacementVoxels { .. }
+            | ClientCommand::JournalRollbackApply { .. }
+    )
+}
+
 /// One entry in the bounded per-session audit ring.
 ///
 /// Accepted commands use [`AUDIT_ACCEPTED`] as their code. The ring is
@@ -927,6 +955,13 @@ pub struct ServerWorld {
     pub content_hash: Option<String>,
     /// Saved identity of the one live content pack (D-045), if any.
     pub content: Option<crate::save::ContentIdentity>,
+    /// Whether the world was opened read-only because its recorded live pack
+    /// is missing or different (D-035, `--accept-missing-content`).
+    ///
+    /// Process state only: never saved and excluded from [`Self::checksum`].
+    /// A read-only world retains `content` for diagnostics, refuses saves with
+    /// `content_read_only`, and rejects content-mutating commands.
+    pub content_read_only: bool,
     /// Process-only runtime content resolved from the live pack (D-045).
     ///
     /// Not saved and excluded from [`Self::checksum`].
@@ -1076,6 +1111,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             content: None,
+            content_read_only: false,
             runtime_content: None,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
@@ -1602,6 +1638,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             content: save.content,
+            content_read_only: false,
             runtime_content: None,
             active_content_ids,
             active_content_registry: None,
@@ -2382,6 +2419,20 @@ impl ServerWorld {
         self.rollback_epoch
     }
 
+    /// Whether this world is in D-035 read-only content inspection mode.
+    #[must_use]
+    pub const fn is_content_read_only(&self) -> bool {
+        self.content_read_only
+    }
+
+    /// Set or clear the D-035 read-only content inspection flag.
+    ///
+    /// Process state only; it is never persisted and does not alter the
+    /// recorded [`Self::content`] identity.
+    pub fn set_content_read_only(&mut self, read_only: bool) {
+        self.content_read_only = read_only;
+    }
+
     /// Install or clear the process-only runtime content (D-045).
     pub fn set_runtime_content(
         &mut self,
@@ -2756,6 +2807,16 @@ impl ServerWorld {
                     "command rate exceeded (nominal {RATE_CREDITS_PER_SECOND} credits/s, \
                      burst {RATE_BURST_CREDITS}); wait for the next tick"
                 ),
+            );
+        }
+
+        // D-035: a world opened without its required pack is inspection-only.
+        // Refuse commands that would mutate or reinterpret content/state before
+        // any handler runs; session lifecycle and read-only queries still work.
+        if self.content_read_only && command_mutates_read_only_world(command) {
+            return reject_with(
+                crate::protocol::codes::CONTENT_READ_ONLY,
+                "this world was opened without its required content pack; restore the pack and load it again before mutating",
             );
         }
 
@@ -5214,7 +5275,7 @@ impl ServerWorld {
     /// Every call increments the tick, including a zero-length step. While
     /// paused this is a no-op that returns the current ledger.
     pub fn advance_day(&mut self, dt_s: f64) -> EconomyTick {
-        if self.paused {
+        if self.paused || self.content_read_only {
             return self.idle_tick();
         }
         self.advance_unpaused(dt_s)

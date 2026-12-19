@@ -6,14 +6,34 @@ extends Control
 ## stable age/cost/id order, with a localized name, cost, prerequisites,
 ## unlocks, and one explicit status: Completed, Available, Age locked,
 ## Prerequisites missing, or Not enough points. The panel is presentation
-## only: opening, browsing, refreshing, and cancelling a confirmation never
-## call the bridge or write a store. Only an explicit confirmation emits
-## `unlock_requested(id)` for the world to call `research_unlock(seed, id)`
-## and refresh from the bridge.
+## only: opening, browsing, refreshing, searching, and cancelling a
+## confirmation never call the bridge or write a store. Only an explicit
+## confirmation emits `unlock_requested(id)` for the world to call
+## `research_unlock(seed, id)` and refresh from the bridge.
+##
+## Search:
+##   - A focusable LineEdit and Clear search button filter visible rows live,
+##     trimmed and case-insensitively, across localized node name, raw name,
+##     node id, localized and raw unlock names/ids, localized and raw
+##     prerequisite names/ids, age id/label, cost text/value, and status
+##     label/code/key. Empty or whitespace-only queries show every node
+##     exactly as before. Groups with no matches are hidden and headers show
+##     honest visible/total counts; a true empty tree/unavailable state is
+##     distinct from a search with no matches. Search is session-only
+##     presentation state (reset on open) and never mutates the bridge.
 ##
 ## Interaction:
 ##   - Ctrl+R or the focusable Research HUD button toggles the modal; pad
 ##     MISC3 opens/closes it too, and photo mode hides and blocks it.
+##   - On open focus starts on the first row as before. Up from the first row
+##     (or Ctrl+F / Shift+Tab) focuses Search; Down from Search/clear enters
+##     the rows, Left/Right mirror between Search and an enabled Clear, and
+##     Tab cycles rows and Close with the previous focus ring order.
+##   - While the search field owns focus, typed characters, Space, Backspace,
+##     Left/Right, Home/End, and B stay with the LineEdit and never leak to
+##     world hotkeys; Esc closes the modal, Tab leaves the field, Up/Down enter
+##     rows, Page Up/Page Down and the wheel scroll, and Enter focuses the
+##     first matching row.
 ##   - Up/Down or the D-pad move the gold focus ring between rows, Tab cycles
 ##     rows and Close, Home/End jump to the ends, Page Up/Page Down and the
 ##     wheel scroll with clamping at both ends, Enter/Space/A activates an
@@ -23,9 +43,9 @@ extends Control
 ##     exact point cost, with focus defaulting to Cancel.
 ##   - Completed, age-locked, prerequisite-missing, and unaffordable rows
 ##     refuse locally with a named reason and never emit an unlock request.
-##   - Every focused row/control, confirmation, refusal, unlock, and close
-##     announces through a zero-alpha 1x1 polite live region. Accessibility
-##     names and descriptions are bounded to 120 characters.
+##   - Every focused row/control, confirmation, search result, refusal, unlock,
+##     and close announces through a zero-alpha 1x1 polite live region.
+##     Accessibility names and descriptions are bounded to 120 characters.
 ##   - Reduced motion reveals the panel immediately with no tween.
 
 signal unlock_requested(id: String)
@@ -41,6 +61,7 @@ const PANEL_MIN_W := 860.0
 const SCROLL_MIN_H := 360.0
 const SCROLL_STEP := 48
 const SCROLL_PAGE := 240
+const SEARCH_MAX_LENGTH := 64
 const DAY_SECONDS := 86_400.0
 
 const AGE_ORDER: Array[String] = [
@@ -112,6 +133,11 @@ var _i18n
 var _open := false
 var _last_reveal_instant := true
 var _state: Dictionary = {}
+var _search_text := ""
+var _filter_updating := false
+var _all_order: Array[String] = []
+var _group_totals: Dictionary = {}
+var _no_match := false
 var _row_order: Array[String] = []
 var _rows_by_id: Dictionary = {}
 var _row_widgets: Dictionary = {}
@@ -138,6 +164,11 @@ var _content: Control
 var _panel: PanelContainer
 var _title: Label
 var _subtitle: Label
+var _filter_bar: VBoxContainer
+var _search_label: Label
+var _search_edit: LineEdit
+var _clear_button: Button
+var _search_result: Label
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -164,9 +195,11 @@ func configure(p_i18n = null) -> void:
 		_i18n = p_i18n
 	if _panel == null:
 		return
-	_apply_labels()
 	if _open:
+		_apply_search_change(false)
 		_refresh_a11y_descriptions()
+	else:
+		_apply_labels()
 
 
 func dispose() -> void:
@@ -193,6 +226,42 @@ func panel_node() -> PanelContainer:
 
 func close_button() -> Button:
 	return _close_button
+
+
+func search_node() -> LineEdit:
+	return _search_edit
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func search_text() -> String:
+	return _search_text
+
+
+func search_active() -> bool:
+	return not _search_text.strip_edges().is_empty()
+
+
+func filter_bar_visible() -> bool:
+	return _filter_bar != null and _filter_bar.visible
+
+
+func search_status_text() -> String:
+	return _search_result.text if _search_result != null else ""
+
+
+func search_status_visible() -> bool:
+	return _search_result != null and _search_result.visible
+
+
+func is_no_match() -> bool:
+	return _no_match
+
+
+func total_count() -> int:
+	return _all_order.size()
 
 
 func title_text() -> String:
@@ -370,9 +439,11 @@ func announce_count() -> int:
 
 
 func focus_ring_style_ok() -> bool:
-	for button in [_close_button, _cancel_button, _confirm_button]:
+	for button in [_close_button, _cancel_button, _confirm_button, _clear_button]:
 		if button == null or not button.has_theme_stylebox_override("focus"):
 			return false
+	if _search_edit == null or not _search_edit.has_theme_stylebox_override("focus"):
+		return false
 	for id in _row_order:
 		var row_button := _row_button(str(id))
 		if row_button == null or not row_button.has_theme_stylebox_override("focus"):
@@ -437,6 +508,19 @@ func accessibility_snapshot() -> Dictionary:
 		"status": _bounded(_status_text),
 		"live": _bounded(_a11y.accessibility_name) if _a11y != null else "",
 		"close": _bounded(_close_button.accessibility_name) if _close_button != null else "",
+		"search": _bounded(_search_edit.accessibility_name) if _search_edit != null else "",
+		"search_placeholder": _bounded(_search_edit.placeholder_text) \
+			if _search_edit != null else "",
+		"search_desc": _bounded(_search_edit.accessibility_description) \
+			if _search_edit != null else "",
+		"clear": _bounded(_clear_button.accessibility_name) if _clear_button != null else "",
+		"clear_desc": _bounded(_clear_button.accessibility_description) \
+			if _clear_button != null else "",
+		"search_status": _bounded(_search_result.text) if _search_result != null else "",
+		"filtered": search_active(),
+		"no_match": _no_match,
+		"shown": _row_order.size(),
+		"total": _all_order.size(),
 		"groups": groups,
 		"rows": rows,
 		"confirm": {
@@ -475,6 +559,10 @@ func open(state: Dictionary = {}) -> bool:
 	_last_result = {}
 	_last_announcement = ""
 	_last_announcement_kind = ""
+	_search_text = ""
+	_filter_updating = false
+	_no_match = false
+	_sync_search_field()
 	_row_signature_value = _row_signature()
 	_rebuild_rows()
 	_apply_labels()
@@ -516,13 +604,14 @@ func refresh(state: Dictionary = {}) -> int:
 		return 0
 	_state = state.duplicate(true)
 	var signature := _row_signature()
-	if signature != _row_signature_value or _row_order.is_empty():
+	if signature != _row_signature_value or _all_order.is_empty():
 		_row_signature_value = signature
 		_rebuild_rows()
 	_apply_labels()
 	if _open:
 		if _confirming_id != "":
 			if not _rows_by_id.has(_confirming_id) \
+					or not _row_order.has(_confirming_id) \
 					or not bool((_rows_by_id[_confirming_id] as Dictionary).get("available", false)):
 				_cancel_confirm(false)
 			else:
@@ -569,7 +658,7 @@ func confirm_unlock() -> bool:
 
 # --- input -----------------------------------------------------------------
 
-func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
 	if _confirming_id != "":
@@ -588,6 +677,67 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 				return true
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				_activate_confirm()
+				return true
+		return false
+	if ctrl and code == KEY_F:
+		if filter_bar_visible():
+			_focus_search(true)
+			return true
+		return false
+	# While the search field owns focus, typed characters, Space, Backspace,
+	# Left/Right cursor keys, Home/End, and B stay with the LineEdit (return
+	# false so the GUI field receives them and they never leak to world
+	# hotkeys). Only modal navigation keys are claimed here.
+	if _focused_kind == "search":
+		match code:
+			KEY_ESCAPE:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_PAGEUP:
+				_scroll_by(-SCROLL_PAGE)
+				return true
+			KEY_PAGEDOWN:
+				_scroll_by(SCROLL_PAGE)
+				return true
+			KEY_ENTER, KEY_KP_ENTER:
+				if not _row_order.is_empty():
+					_focus_row(_row_order[0], true)
+				return true
+		return false
+	if _focused_kind == "clear":
+		match code:
+			KEY_ESCAPE, KEY_B:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_LEFT, KEY_RIGHT:
+				_move_search_controls(-1 if code == KEY_LEFT else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_PAGEUP:
+				_scroll_by(-SCROLL_PAGE)
+				return true
+			KEY_PAGEDOWN:
+				_scroll_by(SCROLL_PAGE)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_clear()
 				return true
 		return false
 	match code:
@@ -639,6 +789,30 @@ func handle_pad(action: String) -> bool:
 				_move_confirm_focus(1)
 				return true
 		return false
+	if _focused_kind == "search" or _focused_kind == "clear":
+		match action:
+			"ui_cancel":
+				close()
+				return true
+			"ui_up":
+				_move_rows(-1)
+				return true
+			"ui_down":
+				_move_rows(1)
+				return true
+			"ui_left":
+				_move_search_controls(-1)
+				return true
+			"ui_right":
+				_move_search_controls(1)
+				return true
+			"ui_accept":
+				if _focused_kind == "clear":
+					_activate_clear()
+				elif not _row_order.is_empty():
+					_focus_row(_row_order[0], true)
+				return true
+		return false
 	match action:
 		"ui_up":
 			_move_rows(-1)
@@ -686,7 +860,17 @@ func handle_wheel(button: int) -> bool:
 
 func _move_rows(step: int) -> void:
 	if _row_order.is_empty():
-		_focus_close(true)
+		if _focused_kind == "search" or _focused_kind == "clear":
+			if filter_bar_visible():
+				_focus_search(true)
+			else:
+				_focus_close(true)
+		else:
+			_focus_close(true)
+		return
+	if _focused_kind == "search" or _focused_kind == "clear":
+		var target := _row_order[0] if step >= 0 else _row_order[_row_order.size() - 1]
+		_focus_row(target, true)
 		return
 	if _focused_kind == "close":
 		var edge := _row_order[0] if step >= 0 else _row_order[_row_order.size() - 1]
@@ -695,13 +879,48 @@ func _move_rows(step: int) -> void:
 	var index := _row_order.find(_focused_id)
 	if index < 0:
 		index = 0 if step >= 0 else _row_order.size() - 1
+	if step < 0 and index == 0 and filter_bar_visible():
+		_focus_search(true)
+		return
 	var next := posmod(index + step, _row_order.size())
 	_focus_row(_row_order[next], true)
 
 
 func _cycle_focus(step: int) -> void:
+	if _focused_kind == "search":
+		if step > 0:
+			if _clear_enabled():
+				_focus_clear(true)
+				return
+			_cycle_rows_ring(step)
+		else:
+			_focus_close(true)
+		return
+	if _focused_kind == "clear":
+		if step < 0:
+			_focus_search(true)
+		else:
+			_cycle_rows_ring(step)
+		return
+	if _focused_kind == "row" and step < 0 and not _row_order.is_empty() \
+			and _focused_id == _row_order[0] and filter_bar_visible():
+		_focus_search(true)
+		return
+	_cycle_rows_ring(step)
+
+
+func _cycle_rows_ring(step: int) -> void:
 	if _row_order.is_empty():
-		_focus_close(true)
+		if filter_bar_visible() and _focused_kind != "close":
+			_focus_search(true)
+		else:
+			_focus_close(true)
+		return
+	if _focused_kind != "row" and _focused_kind != "close":
+		if step >= 0:
+			_focus_row(_row_order[0], true)
+		else:
+			_focus_row(_row_order[_row_order.size() - 1], true)
 		return
 	var ring: Array[String] = _row_order.duplicate()
 	ring.append("__close__")
@@ -717,6 +936,21 @@ func _cycle_focus(step: int) -> void:
 		_focus_row(str(ring[index]), true)
 
 
+func _move_search_controls(step: int) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var effective := -step if is_layout_rtl() else step
+	if _focused_kind == "search":
+		if effective > 0 and _clear_enabled():
+			return _focus_clear(true)
+		return false
+	if _focused_kind == "clear":
+		if effective < 0:
+			return _focus_search(true)
+		return false
+	return false
+
+
 func _focus_edge(first: bool) -> void:
 	if _row_order.is_empty():
 		_focus_close(true)
@@ -730,6 +964,13 @@ func _focus_edge(first: bool) -> void:
 func _activate_focused() -> void:
 	if _focused_kind == "close":
 		close()
+		return
+	if _focused_kind == "search":
+		if not _row_order.is_empty():
+			_focus_row(_row_order[0], true)
+		return
+	if _focused_kind == "clear":
+		_activate_clear()
 		return
 	var id := _focused_id
 	if id == "" and not _row_order.is_empty():
@@ -762,6 +1003,7 @@ func _on_row_focus_entered(id: String) -> void:
 		return
 	_focused_kind = "row"
 	_focused_id = id
+	_apply_hint()
 	var button := _row_button(id)
 	if button != null:
 		_announce(_bounded(str(button.accessibility_name)), "focus")
@@ -772,8 +1014,29 @@ func _on_close_focus_entered() -> void:
 		return
 	_focused_kind = "close"
 	_focused_id = ""
+	_apply_hint()
 	if _close_button != null:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
+
+
+func _on_search_focus_entered() -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "search"
+	_focused_id = ""
+	_apply_hint()
+	if _search_edit != null:
+		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
+
+
+func _on_clear_focus_entered() -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "clear"
+	_focused_id = ""
+	_apply_hint()
+	if _clear_button != null:
+		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
 
 
 func _on_cancel_focus_entered() -> void:
@@ -793,7 +1056,7 @@ func _on_confirm_button_focus_entered() -> void:
 
 
 func _open_confirm(id: String) -> void:
-	if not _rows_by_id.has(id):
+	if not _rows_by_id.has(id) or not _row_order.has(id):
 		return
 	if not bool((_rows_by_id[id] as Dictionary).get("available", false)):
 		_refuse_row(id)
@@ -947,8 +1210,45 @@ func _focus_close(announce: bool = true) -> void:
 	_suppress_focus_announce = true
 	_close_button.grab_focus()
 	_suppress_focus_announce = false
+	_apply_hint()
 	if announce:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
+
+
+func _clear_enabled() -> bool:
+	return filter_bar_visible() and _clear_button != null \
+		and not _clear_button.disabled
+
+
+func _focus_search(announce: bool = true) -> bool:
+	if not _open or _confirming_id != "" or not filter_bar_visible() \
+			or _search_edit == null or not is_instance_valid(_search_edit):
+		return false
+	_focused_kind = "search"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_search_edit.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
+	return true
+
+
+func _focus_clear(announce: bool = true) -> bool:
+	if not _open or _confirming_id != "" or not filter_bar_visible() \
+			or _clear_button == null or not is_instance_valid(_clear_button) \
+			or _clear_button.disabled:
+		return false
+	_focused_kind = "clear"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_clear_button.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+	return true
 
 
 func _focus_confirm(which: String, announce: bool) -> void:
@@ -975,16 +1275,26 @@ func _initial_focus(announce: bool) -> void:
 func _restore_focus() -> void:
 	if _confirming_id != "":
 		return
-	if _row_order.is_empty():
+	if _focused_kind == "search":
+		if _focus_search(false):
+			return
+	elif _focused_kind == "clear":
+		if _focus_clear(false):
+			return
+		if _focus_search(false):
+			return
+	elif _focused_kind == "close":
 		_focus_close(false)
 		return
-	if _focused_kind == "close":
-		_focus_close(false)
-		return
-	if _focused_kind == "row" and _focused_id != "" \
+	elif _focused_kind == "row" and _focused_id != "" \
 			and _row_order.has(_focused_id) and _focus_row(_focused_id, false):
 		return
-	_initial_focus(false)
+	if not _row_order.is_empty():
+		_focus_row(_row_order[0], false)
+		return
+	if filter_bar_visible() and _focus_search(false):
+		return
+	_focus_close(false)
 
 
 # --- ui --------------------------------------------------------------------
@@ -1050,6 +1360,66 @@ func _build_ui() -> void:
 	_subtitle.add_theme_font_size_override("font_size", 13)
 	_subtitle.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
 	column.add_child(_subtitle)
+
+	_filter_bar = VBoxContainer.new()
+	_filter_bar.name = "FilterBar"
+	_filter_bar.add_theme_constant_override("separation", 4)
+	_filter_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_filter_bar.visible = false
+	column.add_child(_filter_bar)
+
+	var search_row := HBoxContainer.new()
+	search_row.name = "SearchRow"
+	search_row.add_theme_constant_override("separation", 8)
+	_filter_bar.add_child(search_row)
+
+	_search_label = Label.new()
+	_search_label.name = "SearchLabel"
+	_search_label.add_theme_font_size_override("font_size", 13)
+	_search_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.90))
+	search_row.add_child(_search_label)
+
+	_search_edit = LineEdit.new()
+	_search_edit.name = "Search"
+	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_edit.custom_minimum_size = Vector2(0.0, 30.0)
+	_search_edit.focus_mode = Control.FOCUS_ALL
+	_search_edit.max_length = SEARCH_MAX_LENGTH
+	_search_edit.add_theme_font_size_override("font_size", 13)
+	_search_edit.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	_search_edit.add_theme_color_override("font_placeholder_color", Color(0.56, 0.62, 0.70))
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	edit_normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	_search_edit.add_theme_stylebox_override("normal", edit_normal)
+	_search_edit.add_theme_stylebox_override("focus", _focus_style())
+	_search_edit.text_changed.connect(_on_search_changed)
+	_search_edit.text_submitted.connect(_on_search_submitted)
+	_search_edit.gui_input.connect(_on_search_gui_input)
+	_search_edit.focus_entered.connect(_on_search_focus_entered)
+	search_row.add_child(_search_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "ClearSearch"
+	_clear_button.custom_minimum_size = Vector2(120.0, 30.0)
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.disabled = true
+	_style_action_button(_clear_button)
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_clear_button.focus_entered.connect(_on_clear_focus_entered)
+	search_row.add_child(_clear_button)
+
+	_search_result = Label.new()
+	_search_result.name = "SearchResult"
+	_search_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_search_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_search_result.add_theme_font_size_override("font_size", 12)
+	_search_result.add_theme_color_override("font_color", Color(0.66, 0.78, 0.88))
+	_search_result.visible = false
+	_filter_bar.add_child(_search_result)
 
 	_scroll = ScrollContainer.new()
 	_scroll.name = "RowsScroll"
@@ -1177,6 +1547,10 @@ func _style_action_button(button: Button) -> void:
 	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
 	button.add_theme_stylebox_override("hover", hover)
 	button.add_theme_stylebox_override("pressed", hover)
+	var disabled := normal.duplicate() as StyleBoxFlat
+	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
+	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
+	button.add_theme_stylebox_override("disabled", disabled)
 	button.add_theme_stylebox_override("focus", _focus_style())
 
 
@@ -1234,6 +1608,205 @@ func _on_confirm_pressed() -> void:
 	_confirm_unlock()
 
 
+# --- search ----------------------------------------------------------------
+
+## Programmatic search setter (same live rebuild/announce path as typing).
+## Bounded to the field max length; an empty or whitespace-only query restores
+## the full unfiltered tree.
+func set_search_text(text: String, announce: bool = true) -> void:
+	if not _open:
+		return
+	var bounded := str(text)
+	if bounded.length() > SEARCH_MAX_LENGTH:
+		bounded = bounded.substr(0, SEARCH_MAX_LENGTH)
+	_search_text = bounded
+	_sync_search_field()
+	_apply_search_change(announce)
+
+
+## Reset the query to empty and show every node as before.
+func clear_search(announce: bool = true) -> void:
+	if not _open:
+		return
+	_search_text = ""
+	_sync_search_field()
+	_apply_search_change(announce)
+
+
+func _clear_search() -> void:
+	if not _open:
+		return
+	if _search_text.is_empty():
+		if filter_bar_visible():
+			_focus_search(true)
+		return
+	clear_search(true)
+
+
+func _sync_search_field() -> void:
+	if _search_edit == null:
+		return
+	if _search_edit.text == _search_text:
+		return
+	_filter_updating = true
+	_search_edit.text = _search_text
+	_filter_updating = false
+
+
+func _on_search_changed(text: String) -> void:
+	if _filter_updating or not _open:
+		return
+	_search_text = text
+	_apply_search_change(true)
+
+
+func _on_search_submitted(_text: String) -> void:
+	if not _open or _focused_kind != "search":
+		return
+	if not _row_order.is_empty():
+		_focus_row(_row_order[0], true)
+
+
+func _on_search_gui_input(event: InputEvent) -> void:
+	if not _open or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.keycode if key.keycode != 0 else key.physical_keycode
+	if not (code in [
+		KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN,
+		KEY_ENTER, KEY_KP_ENTER,
+	]):
+		return
+	if handle_key(code, key.shift_pressed, key.ctrl_pressed):
+		get_viewport().set_input_as_handled()
+
+
+func _on_clear_pressed() -> void:
+	if not _open:
+		return
+	_clear_search()
+
+
+func _activate_clear() -> void:
+	_clear_search()
+
+
+func _apply_search_change(announce: bool) -> void:
+	_rebuild_rows()
+	_apply_labels()
+	if not _open:
+		return
+	if _confirming_id != "":
+		if _rows_by_id.has(_confirming_id) and _row_order.has(_confirming_id) \
+				and bool((_rows_by_id[_confirming_id] as Dictionary).get("available", false)):
+			_apply_confirm()
+			_focus_confirm(_confirm_focus if _confirm_focus != "" else "cancel", false)
+		else:
+			_cancel_confirm(false)
+			_restore_focus()
+	else:
+		_restore_focus()
+	if announce:
+		_announce_search_result()
+
+
+func _announce_search_result() -> void:
+	if _all_order.is_empty():
+		var reason := _empty_label.text if _empty_label != null else ""
+		if not reason.is_empty():
+			_announce(reason, "search")
+		return
+	if _row_order.is_empty():
+		_announce(_t(
+			"base.ui.research.search.announce_empty",
+			"No matches. Showing 0 of {total} technologies.",
+			{"total": _fmt_int(_all_order.size())}
+		), "search")
+		return
+	_announce(_t(
+		"base.ui.research.search.announce",
+		"Showing {shown} of {total} technologies.",
+		{
+			"shown": _fmt_int(_row_order.size()),
+			"total": _fmt_int(_all_order.size()),
+		}
+	), "search")
+
+
+func _node_before(left: Dictionary, right: Dictionary) -> bool:
+	var left_age := str(left.get("age", ""))
+	var right_age := str(right.get("age", ""))
+	var left_rank := _age_rank(left_age)
+	var right_rank := _age_rank(right_age)
+	if left_rank != right_rank:
+		return left_rank < right_rank
+	if left_rank >= AGE_ORDER.size() and left_age != right_age:
+		return left_age < right_age
+	var left_cost := float(left.get("cost", 0.0))
+	var right_cost := float(right.get("cost", 0.0))
+	if not is_equal_approx(left_cost, right_cost):
+		return left_cost < right_cost
+	return str(left.get("id", "")) < str(right.get("id", ""))
+
+
+func _age_rank(age: String) -> int:
+	var index := AGE_ORDER.find(age)
+	return index if index >= 0 else AGE_ORDER.size()
+
+
+func _row_matches_search(info: Dictionary, needle: String) -> bool:
+	if needle.is_empty():
+		return true
+	for field in _search_fields(info):
+		if str(field).to_lower().contains(needle):
+			return true
+	return false
+
+
+func _search_fields(info: Dictionary) -> Array:
+	var id := str(info.get("id", ""))
+	var fields: Array = [id, str(info.get("name", "")), _node_name(info)]
+	var age := str(info.get("age", ""))
+	fields.append(age)
+	fields.append(_age_text(age))
+	fields.append(str(AGE_FALLBACKS.get(age, "")))
+	var prerequisites = info.get("prerequisites", [])
+	if prerequisites is Array:
+		fields.append(_prerequisites_text(info))
+		for raw in prerequisites:
+			var prereq_id := str(raw)
+			fields.append(prereq_id)
+			var prereq_info: Dictionary = _rows_by_id.get(prereq_id, {})
+			if not prereq_info.is_empty():
+				fields.append(_node_name(prereq_info))
+				fields.append(str(prereq_info.get("name", "")))
+			else:
+				fields.append(_node_name_for_id(prereq_id))
+				fields.append(str(NODE_FALLBACKS.get(prereq_id, prereq_id)))
+	var unlocks = info.get("unlocks", [])
+	if unlocks is Array:
+		fields.append(_unlocks_text(info))
+		for raw in unlocks:
+			var unlock_id := str(raw)
+			fields.append(unlock_id)
+			fields.append(_unlock_text(unlock_id))
+			fields.append(str(UNLOCK_FALLBACKS.get(unlock_id, unlock_id)))
+	var cost := float(info.get("cost", 0.0))
+	fields.append(str(cost))
+	fields.append(str(roundi(cost)))
+	fields.append(_format_points(cost))
+	var code := _status_code(info)
+	fields.append(code)
+	fields.append(_status_label(code))
+	var spec: Array = STATUS_KEYS.get(code, [])
+	if spec.size() == 2:
+		fields.append(str(spec[0]))
+		fields.append(str(spec[1]))
+	return fields
+
+
 func _row_signature() -> String:
 	var parts := PackedStringArray()
 	parts.append(str(_state.get("ok", false)))
@@ -1271,14 +1844,17 @@ func _rebuild_rows() -> void:
 		_rows_box.remove_child(child)
 		child.queue_free()
 	_row_order.clear()
+	_all_order.clear()
 	_rows_by_id.clear()
 	_row_widgets.clear()
 	_group_nodes.clear()
+	_group_totals.clear()
 	_row_scroll_cache.clear()
+	_no_match = false
 	var nodes = _state.get("nodes", [])
 	if not (nodes is Array):
 		nodes = []
-	var grouped: Dictionary = {}
+	var normalized: Array = []
 	for raw in nodes:
 		if not (raw is Dictionary):
 			continue
@@ -1306,25 +1882,39 @@ func _rebuild_rows() -> void:
 			"available": bool(item.get("available", false)),
 		}
 		_rows_by_id[id] = info
-		var age := str(item.get("age", ""))
-		if not grouped.has(age):
-			grouped[age] = []
-		(grouped[age] as Array).append(id)
+		normalized.append(info)
+	normalized.sort_custom(_node_before)
+	for info in normalized:
+		var id := str((info as Dictionary).get("id", ""))
+		_all_order.append(id)
+		var age := str((info as Dictionary).get("age", ""))
+		_group_totals[age] = int(_group_totals.get(age, 0)) + 1
+	var needle := _search_text.strip_edges().to_lower()
+	var visible_by_age: Dictionary = {}
+	for info in normalized:
+		var entry: Dictionary = info
+		var id := str(entry.get("id", ""))
+		if not needle.is_empty() and not _row_matches_search(entry, needle):
+			continue
+		var age := str(entry.get("age", ""))
+		if not visible_by_age.has(age):
+			visible_by_age[age] = []
+		(visible_by_age[age] as Array).append(id)
 	var ages: Array[String] = []
 	for age in AGE_ORDER:
-		if grouped.has(age):
+		if visible_by_age.has(age):
 			ages.append(age)
-		else:
-			grouped.erase(age)
 	var extras: Array = []
-	for age in grouped.keys():
+	for age in visible_by_age.keys():
 		if not AGE_ORDER.has(str(age)):
 			extras.append(str(age))
 	extras.sort()
 	for age in extras:
 		ages.append(str(age))
 	for age in ages:
-		var ages_items: Array = grouped.get(age, [])
+		var ages_items: Array = visible_by_age.get(age, [])
+		if ages_items.is_empty():
+			continue
 		var heading := Label.new()
 		heading.name = "Group_%s" % age
 		heading.add_theme_font_size_override("font_size", 15)
@@ -1334,6 +1924,7 @@ func _rebuild_rows() -> void:
 			"id": age,
 			"heading": heading,
 			"count": ages_items.size(),
+			"total": int(_group_totals.get(age, ages_items.size())),
 		})
 		for raw_id in ages_items:
 			var id := str(raw_id)
@@ -1352,6 +1943,25 @@ func _rebuild_rows() -> void:
 			_rows_box.add_child(button)
 			_row_order.append(id)
 			_row_widgets[id] = {"button": button, "age": info.get("age", "")}
+	_no_match = not _all_order.is_empty() and _row_order.is_empty()
+	_scroll.visible = not _row_order.is_empty()
+	_empty_label.visible = _row_order.is_empty()
+
+func _apply_hint() -> void:
+	if _hint == null:
+		return
+	var hint_key := "base.ui.research.hint"
+	var hint_fallback := "Up/Down move · Enter/A select · Esc/B close"
+	if _confirming_id != "":
+		hint_key = "base.ui.research.hint_confirm"
+		hint_fallback = "Left/Right choose · Enter/A confirm · Esc/B cancel"
+	elif _focused_kind == "search" or _focused_kind == "clear":
+		hint_key = "base.ui.research.hint_search"
+		hint_fallback = "Type to filter · Up/Down leave field · Esc/B close"
+	var hint := _t(hint_key, hint_fallback)
+	_hint.text = _bounded(hint)
+	_hint.accessibility_name = _bounded(hint)
+	_hint.accessibility_description = _bounded(hint)
 
 
 func _apply_labels() -> void:
@@ -1374,11 +1984,12 @@ func _apply_labels() -> void:
 
 	var ok := bool(_state.get("ok", false))
 	var has_rows := not _row_order.is_empty()
-	if ok and has_rows:
+	var has_tree := ok and not _all_order.is_empty()
+	if has_tree:
 		var points := _fmt_int(roundi(float(_state.get("points", 0.0))))
 		var rate := _fmt_float(float(_state.get("rate_per_day", 0.0)), 1)
 		var completed := _fmt_int(int(_state.get("completed_count", 0)))
-		var total := _fmt_int(int(_state.get("node_count", _row_order.size())))
+		var total := _fmt_int(int(_state.get("node_count", _all_order.size())))
 		var age := _age_text(str(_state.get("age", "")))
 		_subtitle.text = _bounded(_t(
 			"base.ui.research.subtitle",
@@ -1396,19 +2007,85 @@ func _apply_labels() -> void:
 	_subtitle.accessibility_name = _bounded(_subtitle.text)
 	_subtitle.accessibility_description = _bounded(_subtitle.text)
 
+	if _filter_bar != null:
+		_filter_bar.visible = has_tree
+	if _search_label != null:
+		var search_label_text := _t("base.ui.research.search.label", "Search")
+		_search_label.text = _bounded(search_label_text)
+		_search_label.accessibility_name = _bounded(_t(
+			"base.ui.research.search.a11y_name",
+			"Search technologies"
+		))
+		_search_label.accessibility_description = _bounded(_t(
+			"base.ui.research.search.a11y_desc",
+			"Type to filter technologies by name, id, unlock, prerequisite, age, cost, or status."
+		))
+	if _search_edit != null:
+		_search_edit.placeholder_text = _bounded(_t(
+			"base.ui.research.search.placeholder",
+			"Name, id, unlock, prerequisite, age, cost, or status"
+		))
+		_search_edit.accessibility_name = _bounded(_t(
+			"base.ui.research.search.a11y_name",
+			"Search technologies"
+		))
+		_search_edit.accessibility_description = _bounded(_t(
+			"base.ui.research.search.a11y_desc",
+			"Type to filter technologies by name, id, unlock, prerequisite, age, cost, or status."
+		))
+		if _search_edit.text != _search_text:
+			_filter_updating = true
+			_search_edit.text = _search_text
+			_filter_updating = false
+	if _clear_button != null:
+		var clear_text := _t("base.ui.research.search.clear", "Clear search")
+		_clear_button.text = _bounded(clear_text)
+		_clear_button.accessibility_name = _bounded(clear_text)
+		_clear_button.accessibility_description = _bounded(_t(
+			"base.ui.research.search.clear_desc",
+			"Clear the research search query and show all technologies."
+		))
+		_clear_button.disabled = not has_tree or _search_text.is_empty()
+	if _search_result != null:
+		_search_result.visible = has_tree and search_active()
+		if _search_result.visible:
+			_search_result.text = _bounded(_t(
+				"base.ui.research.search.result",
+				"{shown} of {total} technologies",
+				{
+					"shown": _fmt_int(_row_order.size()),
+					"total": _fmt_int(_all_order.size()),
+				}
+			))
+		else:
+			_search_result.text = ""
+		_search_result.accessibility_name = _bounded(_search_result.text)
+		_search_result.accessibility_description = _bounded(_search_result.text)
+
 	for entry in _group_nodes:
 		var heading: Label = (entry as Dictionary).get("heading", null)
 		if heading == null:
 			continue
 		var age_id := str((entry as Dictionary).get("id", ""))
-		heading.text = _bounded(_t(
-			"base.ui.research.group_count",
-			"{age} ({count})",
-			{
-				"age": _age_text(age_id),
-				"count": _fmt_int(int((entry as Dictionary).get("count", 0))),
-			}
-		))
+		if search_active():
+			heading.text = _bounded(_t(
+				"base.ui.research.group_count_filtered",
+				"{age} ({shown} of {total})",
+				{
+					"age": _age_text(age_id),
+					"shown": _fmt_int(int((entry as Dictionary).get("count", 0))),
+					"total": _fmt_int(int((entry as Dictionary).get("total", 0))),
+				}
+			))
+		else:
+			heading.text = _bounded(_t(
+				"base.ui.research.group_count",
+				"{age} ({count})",
+				{
+					"age": _age_text(age_id),
+					"count": _fmt_int(int((entry as Dictionary).get("count", 0))),
+				}
+			))
 		heading.accessibility_name = _bounded(heading.text)
 		heading.accessibility_description = _bounded(_t(
 			"base.ui.research.a11y.group",
@@ -1467,10 +2144,15 @@ func _apply_labels() -> void:
 				"Research unavailable: {code}",
 				{"code": code}
 			))
-		else:
+		elif _all_order.is_empty():
 			_empty_label.text = _bounded(_t(
 				"base.ui.research.empty",
 				"No technologies in the research tree."
+			))
+		else:
+			_empty_label.text = _bounded(_t(
+				"base.ui.research.no_match",
+				"No technologies match this search."
 			))
 	else:
 		_empty_label.text = ""
@@ -1482,17 +2164,7 @@ func _apply_labels() -> void:
 	elif _confirm_box != null:
 		_confirm_box.visible = false
 
-	var hint_key := "base.ui.research.hint_confirm" if _confirming_id != "" \
-		else "base.ui.research.hint"
-	var hint_fallback := (
-		"Left/Right choose · Enter/A confirm · Esc/B cancel"
-		if _confirming_id != "" else
-		"Up/Down move · Enter/A select · Esc/B close"
-	)
-	var hint := _t(hint_key, hint_fallback)
-	_hint.text = _bounded(hint)
-	_hint.accessibility_name = _bounded(hint)
-	_hint.accessibility_description = _bounded(hint)
+	_apply_hint()
 
 	var close_text := _t("base.ui.research.close", "Close")
 	_close_button.text = _bounded(close_text)

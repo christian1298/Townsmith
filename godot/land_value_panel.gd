@@ -13,17 +13,49 @@ extends Control
 ## drivers match the bridge's own score; the bridge payload is unchanged.
 ##
 ## Keyboard: Ctrl+V opens/closes (owned by the world), Tab / arrows move the
-## row ring, Esc or B closes. Pad: D-pad moves, B closes. While closed the root
-## stays in the tree so the polite live region is always available; photo mode
-## hides the root through the world's HUD item list.
+## focus ring (sort chips, rows, Close), Left/Right move horizontally (mirrored
+## in RTL), Enter/Space/A activates a sort chip or announces a row, Home/End
+## jump to the first row/Close, Esc or B closes. Pad: D-pad moves, A accepts,
+## B closes. Sorting is presentation-only over the already-built model rows:
+## Default preserves the exact existing row order (including outside/city
+## grouping), Value sorts average land value descending, Rent sorts total
+## monthly rent descending, and Name sorts the localized settlement name
+## ascending case-insensitively. Missing/invalid values sort last, ties break
+## by stable settlement id/name. Sort is session-only and resets to Default on
+## open; refresh preserves it. The panel never calls the bridge or mutates a
+## store/save. While closed the root stays in the tree so the polite live
+## region is always available; photo mode hides the root through the world's
+## HUD item list.
 
 signal closed
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiMotion = preload("res://ui_motion.gd")
 
 const A11Y_LIVE_POLITE := 1
 ## Bound for every accessibility name and description (docs/86 §5).
 const A11Y_DESC_MAX := 200
+const OPEN_SECONDS := 0.10
+
+const SORT_DEFAULT := "default"
+const SORT_VALUE := "value"
+const SORT_RENT := "rent"
+const SORT_NAME := "name"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_VALUE, SORT_RENT, SORT_NAME,
+]
+const SORT_KEYS := {
+	"default": "base.ui.land_value.sort.default",
+	"value": "base.ui.land_value.sort.value",
+	"rent": "base.ui.land_value.sort.rent",
+	"name": "base.ui.land_value.sort.name",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"value": "Value",
+	"rent": "Rent",
+	"name": "Name",
+}
 
 ## Land value bands on the bridge's 0..3 scale (`1.0` is neutral).
 const BAND_LOW_BELOW := 0.85
@@ -93,9 +125,12 @@ var _i18n = null
 var _open := false
 var _state: Dictionary = {}
 var _rows: Array = []
+var _sort_mode := SORT_DEFAULT
+var _last_reveal_instant := true
 var _signature := ""
 var _action_ids: Array = []
 var _action_controls: Dictionary = {}
+var _sort_buttons: Dictionary = {}
 var _close_button: Button
 var _focus_index := 0
 var _suppress_focus_announce := false
@@ -108,6 +143,9 @@ var _modal: Control
 var _panel: PanelContainer
 var _title: Label
 var _summary: Label
+var _sort_bar: VBoxContainer
+var _sort_label: Label
+var _sort_chips_row: HBoxContainer
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -194,6 +232,28 @@ func _build_ui() -> void:
 	_summary.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
 	column.add_child(_summary)
 
+	_sort_bar = VBoxContainer.new()
+	_sort_bar.name = "SortBar"
+	_sort_bar.add_theme_constant_override("separation", 4)
+	column.add_child(_sort_bar)
+
+	_sort_label = Label.new()
+	_sort_label.name = "SortLabel"
+	_sort_label.add_theme_font_size_override("font_size", 12)
+	_sort_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_sort_bar.add_child(_sort_label)
+
+	_sort_chips_row = HBoxContainer.new()
+	_sort_chips_row.name = "SortChipsRow"
+	_sort_chips_row.add_theme_constant_override("separation", 6)
+	_sort_bar.add_child(_sort_chips_row)
+	for code in SORT_ORDER:
+		var sort_chip := _make_sort_chip("SortChip_%s" % code)
+		sort_chip.pressed.connect(_on_sort_chip_pressed.bind(code))
+		sort_chip.focus_entered.connect(_on_sort_chip_focus_entered.bind(code))
+		_sort_chips_row.add_child(sort_chip)
+		_sort_buttons[code] = sort_chip
+
 	_scroll = ScrollContainer.new()
 	_scroll.name = "Scroll"
 	_scroll.custom_minimum_size = Vector2(660.0, 210.0)
@@ -258,41 +318,106 @@ func _make_button(button_name: String) -> Button:
 	return button
 
 
+func _make_sort_chip(node_name: String) -> Button:
+	var button := _make_button(node_name)
+	button.toggle_mode = true
+	button.custom_minimum_size = Vector2(0.0, 30.0)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.add_theme_font_size_override("font_size", 12)
+	_style_sort_chip(button, false)
+	return button
+
+
+func _style_sort_chip(button: Button, selected: bool) -> void:
+	if button == null:
+		return
+	var normal := StyleBoxFlat.new()
+	if selected:
+		normal.bg_color = Color(0.28, 0.24, 0.10, 0.96)
+		normal.border_color = Color(0.98, 0.78, 0.25, 0.95)
+		button.add_theme_color_override("font_color", Color(1.0, 0.94, 0.72))
+	else:
+		normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+		normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+		button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+
+
 func _apply_labels() -> void:
 	if _title == null:
 		return
 	var title := _t("base.ui.land_value.title", "Land value & rent")
 	var description := _bounded(_t(
 		"base.ui.land_value.a11y.description",
-		"Read-only land value panel. Arrows move, Esc closes."
+		"Read-only land value panel. Arrows move, Enter selects, Esc closes."
 	))
 	_title.text = title
-	_title.accessibility_name = title
+	_title.accessibility_name = _bounded(title)
 	_title.accessibility_description = description
 	_close_button.text = _t("base.ui.land_value.close", "Close")
-	_close_button.accessibility_name = _close_button.text
+	_close_button.accessibility_name = _bounded(_close_button.text)
 	_close_button.accessibility_description = _bounded(_t(
 		"base.ui.land_value.close_desc",
 		"Close the land value panel and return to the world."
 	))
 	_hint.text = _t(
 		"base.ui.land_value.hint",
-		"Arrows/Tab move · Esc/B closes"
+		"Arrows/Tab move · Enter/A select · Esc/B closes"
 	)
-	_hint.accessibility_name = _hint.text
+	_hint.accessibility_name = _bounded(_hint.text)
 	_hint.accessibility_description = _bounded(_hint.text)
-	accessibility_name = _t("base.ui.land_value.a11y.title", "Land value and rent")
+	accessibility_name = _bounded(_t(
+		"base.ui.land_value.a11y.title", "Land value and rent"
+	))
 	accessibility_description = description
 	_panel.accessibility_name = accessibility_name
 	_panel.accessibility_description = description
 	if _last_announcement.is_empty():
-		_a11y.accessibility_name = _t(
+		_a11y.accessibility_name = _bounded(_t(
 			"base.ui.land_value.a11y.live", "Land value announcements"
-		)
+		))
 	_a11y.accessibility_description = _bounded(
 		_t("base.ui.land_value.a11y.live", "Land value announcements")
 	)
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
+
+	if _sort_label != null:
+		var sort_label_text := _t("base.ui.land_value.sort.label", "Sort")
+		var sort_group_desc := _t(
+			"base.ui.land_value.sort.a11y_group", "Sort land value rows"
+		)
+		_sort_label.text = sort_label_text
+		_sort_label.accessibility_name = _bounded(sort_label_text)
+		_sort_label.accessibility_description = _bounded(sort_group_desc)
+	if _sort_buttons.is_empty():
+		return
+	var chip_desc := _t(
+		"base.ui.land_value.sort.chip_desc",
+		"Press Enter, Space, or A to sort rows."
+	)
+	for code in SORT_ORDER:
+		var chip = _sort_buttons.get(code, null)
+		if chip == null or not is_instance_valid(chip):
+			continue
+		var mode_text := _sort_mode_text(code)
+		var chip_a11y := _t(
+			"base.ui.land_value.sort.chip",
+			"Sort: {mode}",
+			{"mode": mode_text}
+		)
+		(chip as Button).text = mode_text
+		(chip as Button).set_pressed_no_signal(code == _sort_mode)
+		(chip as Button).accessibility_name = _bounded(chip_a11y)
+		(chip as Button).accessibility_description = _bounded(chip_desc)
+		_style_sort_chip(chip as Button, code == _sort_mode)
 
 
 # --- model -----------------------------------------------------------------
@@ -470,6 +595,77 @@ static func _band(average: float) -> String:
 	return "fair"
 
 
+static func _is_valid_number(value) -> bool:
+	if value is int or value is float:
+		return is_finite(float(value))
+	return false
+
+
+func _apply_sort(rows: Array) -> void:
+	match _sort_mode:
+		SORT_VALUE:
+			rows.sort_custom(_sort_less_value)
+		SORT_RENT:
+			rows.sort_custom(_sort_less_rent)
+		SORT_NAME:
+			rows.sort_custom(_sort_less_name)
+
+
+func _sort_tie_less(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("settlement_id", -1))
+	var id_b := int(b.get("settlement_id", -1))
+	if id_a != id_b:
+		return id_a < id_b
+	var name_a := str(a.get("name", "")).strip_edges().to_lower()
+	var name_b := str(b.get("name", "")).strip_edges().to_lower()
+	if name_a != name_b:
+		return name_a < name_b
+	return str(a.get("key", "")) < str(b.get("key", ""))
+
+
+func _sort_less_value(a: Dictionary, b: Dictionary) -> bool:
+	var valid_a := bool(a.get("value_valid", true))
+	var valid_b := bool(b.get("value_valid", true))
+	if valid_a != valid_b:
+		return valid_a
+	if valid_a:
+		var value_a := float(a.get("average", 0.0))
+		var value_b := float(b.get("average", 0.0))
+		if value_a != value_b:
+			return value_a > value_b
+	return _sort_tie_less(a, b)
+
+
+func _sort_less_rent(a: Dictionary, b: Dictionary) -> bool:
+	var valid_a := bool(a.get("rent_valid", true))
+	var valid_b := bool(b.get("rent_valid", true))
+	if valid_a != valid_b:
+		return valid_a
+	if valid_a:
+		var rent_a := float(a.get("rent_total", 0.0))
+		var rent_b := float(b.get("rent_total", 0.0))
+		if rent_a != rent_b:
+			return rent_a > rent_b
+	return _sort_tie_less(a, b)
+
+
+func _sort_less_name(a: Dictionary, b: Dictionary) -> bool:
+	var name_a := str(a.get("name", "")).strip_edges().to_lower()
+	var name_b := str(b.get("name", "")).strip_edges().to_lower()
+	if name_a != name_b:
+		return name_a < name_b
+	return _sort_tie_less(a, b)
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(
+			str(SORT_KEYS[mode]),
+			str(SORT_FALLBACKS.get(mode, mode.capitalize()))
+		)
+	return _t("base.ui.land_value.sort.default", "Default")
+
+
 # --- state and rendering ---------------------------------------------------
 
 ## Update the model. Rebuilds row widgets only when the content, locale, or
@@ -488,15 +684,21 @@ func open(model: Dictionary = {}) -> bool:
 	if not model.is_empty():
 		_state = model.duplicate(true)
 	_open = true
+	_sort_mode = SORT_DEFAULT
 	_status_text = ""
 	_modal.visible = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	_apply_labels()
 	_render(true)
-	var ring := _focusable_ids()
-	if not ring.is_empty():
-		focus_action(str(ring[0]))
+	var target := _default_focus_id()
+	if not target.is_empty():
+		focus_action(target)
+	_last_reveal_instant = UiMotion.duration(OPEN_SECONDS) <= 0.0
+	if _last_reveal_instant:
+		_panel.modulate.a = 1.0
+	else:
+		UiMotion.fade_in(_panel, OPEN_SECONDS)
 	_announce(_t(
 		"base.ui.land_value.opened",
 		"Land value panel opened. {count} buildings assessed.",
@@ -522,6 +724,7 @@ func _render(force: bool) -> void:
 		return
 	_apply_labels()
 	var model := _formatted_model()
+	_sync_sort_controls(not (model.get("rows", []) as Array).is_empty())
 	var signature := _build_signature(model)
 	var rebuild := force or signature != _signature
 	if rebuild:
@@ -530,13 +733,25 @@ func _render(force: bool) -> void:
 		_rebuild_rows(model)
 		if _open:
 			if focused_id == "" or not focus_action(focused_id):
-				var ring := _focusable_ids()
-				if not ring.is_empty():
-					focus_action(str(ring[0]))
+				var target := _default_focus_id()
+				if not target.is_empty():
+					focus_action(target)
 	else:
 		_rows = model["rows"]
 	_update_summary(model)
 	_update_empty_visibility()
+
+
+func _sync_sort_controls(has_rows: bool) -> void:
+	if _sort_bar != null:
+		_sort_bar.visible = has_rows
+	if _sort_chips_row != null:
+		_sort_chips_row.visible = has_rows
+	for code in SORT_ORDER:
+		var chip = _sort_buttons.get(code, null)
+		if chip == null or not is_instance_valid(chip):
+			continue
+		(chip as Button).disabled = not has_rows
 
 
 func _formatted_model() -> Dictionary:
@@ -562,11 +777,16 @@ func _formatted_model() -> Dictionary:
 					display_name = _t(name_key, "Outside settlements")
 				else:
 					display_name = _t(name_key, "City")
-			var average := float(row.get("average", 0.0))
+			var raw_average = row.get("average", null)
+			var value_valid := _is_valid_number(raw_average)
+			var average := float(raw_average) if value_valid else 0.0
 			var band := str(row.get("band", "fair"))
 			var band_text := _band_text(band)
 			var average_text := _float(average, 2)
-			var rent_text := _int(roundi(float(row.get("rent_total", 0.0))))
+			var raw_rent = row.get("rent_total", null)
+			var rent_valid := _is_valid_number(raw_rent)
+			var rent_total := float(raw_rent) if rent_valid else 0.0
+			var rent_text := _int(roundi(rent_total))
 			var count_text := _int(int(row.get("count", 0)))
 			var contributions: Dictionary = row.get("contributions", {})
 			var drivers: Array = row.get("drivers", []) if row.get("drivers", []) is Array else []
@@ -615,9 +835,11 @@ func _formatted_model() -> Dictionary:
 				"average": average,
 				"band": band,
 				"band_text": band_text,
-				"rent_total": float(row.get("rent_total", 0.0)),
+				"rent_total": rent_total,
 				"rent_text": rent_text,
 				"count_text": count_text,
+				"value_valid": value_valid,
+				"rent_valid": rent_valid,
 				"signals": (row.get("signals", {}) as Dictionary).duplicate(true),
 				"contributions": contributions.duplicate(true),
 				"drivers": drivers.duplicate(),
@@ -626,6 +848,7 @@ func _formatted_model() -> Dictionary:
 				"a11y_name": a11y_name,
 				"a11y_description": a11y_description,
 			})
+	_apply_sort(rows)
 	var count := int(_state.get("count", 0))
 	var average := float(_state.get("average", 0.0))
 	var band := str(_state.get("band", "fair"))
@@ -644,17 +867,20 @@ func _formatted_model() -> Dictionary:
 func _build_signature(model: Dictionary) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	parts.append(str(_locale()))
+	parts.append(str(_sort_mode))
 	parts.append(str(model.get("has_data", false)))
 	parts.append(str(model.get("count", 0)))
 	parts.append(str(model.get("average", 0.0)))
 	parts.append(str(model.get("band", "")))
 	parts.append(str(model.get("rent_total", 0.0)))
 	for row in model.get("rows", []):
-		parts.append("%s|%s|%s|%s|%s" % [
+		parts.append("%s|%s|%s|%s|%s|%s|%s" % [
 			str(row.get("key", "")),
 			str(row.get("name", "")),
 			str(row.get("average", "")),
 			str(row.get("band", "")),
+			str(row.get("value_valid", "")),
+			str(row.get("rent_valid", "")),
 			str(row.get("text", "")),
 		])
 	return "\n".join(parts)
@@ -666,6 +892,14 @@ func _rebuild_rows(model: Dictionary) -> void:
 		child.free()
 	_action_ids.clear()
 	_action_controls.clear()
+
+	for code in SORT_ORDER:
+		var chip = _sort_buttons.get(code, null)
+		if chip == null or not is_instance_valid(chip):
+			continue
+		var sort_id := _sort_action_id(code)
+		_action_ids.append(sort_id)
+		_action_controls[sort_id] = chip
 
 	_rows = model.get("rows", [])
 	for row in _rows:
@@ -685,6 +919,10 @@ func _rebuild_rows(model: Dictionary) -> void:
 
 	_action_ids.append("close")
 	_action_controls["close"] = _close_button
+
+
+static func _sort_action_id(code: String) -> String:
+	return "sort:%s" % code
 
 
 func _update_summary(model: Dictionary) -> void:
@@ -737,25 +975,33 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 			return true
 		KEY_TAB:
 			return _move_focus(-1 if shift else 1)
-		KEY_UP, KEY_LEFT:
+		KEY_UP:
 			return _move_focus(-1)
-		KEY_DOWN, KEY_RIGHT:
+		KEY_DOWN:
 			return _move_focus(1)
+		KEY_LEFT:
+			return _move_focus(_horizontal_step(-1))
+		KEY_RIGHT:
+			return _move_focus(_horizontal_step(1))
 		KEY_HOME:
-			var ring_home := _focusable_ids()
-			if ring_home.is_empty():
-				return false
-			focus_action(str(ring_home[0]))
-			_announce(_action_control(str(ring_home[0])), "focus")
+			var home_id := _first_row_id()
+			if home_id.is_empty():
+				var ring_home := _focusable_ids()
+				if ring_home.is_empty():
+					return false
+				home_id = str(ring_home[0])
+			focus_action(home_id)
+			_announce(_action_control(home_id), "focus")
 			return true
 		KEY_END:
 			var ring_end := _focusable_ids()
 			if ring_end.is_empty():
 				return false
-			focus_action(str(ring_end[ring_end.size() - 1]))
-			_announce(_action_control(str(ring_end[ring_end.size() - 1])), "focus")
+			var end_id := str(ring_end[ring_end.size() - 1])
+			focus_action(end_id)
+			_announce(_action_control(end_id), "focus")
 			return true
-		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			return _activate_focused()
 	return false
 
@@ -764,10 +1010,14 @@ func handle_pad(action: String) -> bool:
 	if not _open:
 		return false
 	match action:
-		"ui_up", "ui_left":
+		"ui_up":
 			return _move_focus(-1)
-		"ui_down", "ui_right":
+		"ui_down":
 			return _move_focus(1)
+		"ui_left":
+			return _move_focus(_horizontal_step(-1))
+		"ui_right":
+			return _move_focus(_horizontal_step(1))
 		"ui_accept":
 			return _activate_focused()
 		"ui_cancel":
@@ -776,16 +1026,44 @@ func handle_pad(action: String) -> bool:
 	return false
 
 
+func _horizontal_step(step: int) -> int:
+	return -step if is_layout_rtl() else step
+
+
 func _focusable_ids() -> Array:
 	var result: Array = []
 	for id in _action_ids:
 		var control = _action_controls.get(id, null)
 		if control == null or not is_instance_valid(control):
 			continue
-		if not (control as Control).visible or (control as Button).disabled:
+		if not (control as Control).is_visible_in_tree() or (control as Button).disabled:
 			continue
 		result.append(id)
 	return result
+
+
+func _first_row_id() -> String:
+	for id in _action_ids:
+		var sid := str(id)
+		if sid == "close" or sid.begins_with("sort:"):
+			continue
+		var control = _action_controls.get(sid, null)
+		if control == null or not is_instance_valid(control):
+			continue
+		if not (control as Control).is_visible_in_tree() or (control as Button).disabled:
+			continue
+		return sid
+	return ""
+
+
+func _default_focus_id() -> String:
+	var row_id := _first_row_id()
+	if not row_id.is_empty():
+		return row_id
+	var ring := _focusable_ids()
+	if ring.is_empty():
+		return ""
+	return str(ring[0])
 
 
 func _move_focus(step: int) -> bool:
@@ -812,9 +1090,29 @@ func _activate_focused() -> bool:
 		return false
 	if id == "close":
 		return close()
+	if id.begins_with("sort:"):
+		var code := id.substr(5)
+		if not set_sort_mode(code, true):
+			return false
+		focus_action(id)
+		return true
 	# Row buttons are read-only: activating keeps focus and announces the row.
 	_announce(_action_control(id), "focus")
 	return true
+
+
+func _on_sort_chip_pressed(code: String) -> void:
+	if not _open:
+		return
+	_focus_sort_chip(code, false)
+	set_sort_mode(code, true)
+
+
+func _on_sort_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	var id := _sort_action_id(code)
+	_announce(_bounded(_action_control(id)), "focus")
 
 
 func _on_close_pressed() -> void:
@@ -835,13 +1133,122 @@ func focus_action(id: String) -> bool:
 	var control = _action_controls.get(id, null)
 	if control == null or not is_instance_valid(control):
 		return false
-	if not (control as Control).visible or (control as Button).disabled:
+	if not (control as Control).is_visible_in_tree() or (control as Button).disabled:
 		return false
 	_suppress_focus_announce = true
 	(control as Control).grab_focus()
 	_suppress_focus_announce = false
 	_focus_index = maxi(_action_ids.find(id), 0)
 	return (control as Control).has_focus()
+
+
+func _focus_sort_chip(code: String, announce_focus: bool = true) -> bool:
+	if not _open:
+		return false
+	var chip = _sort_buttons.get(code, null)
+	if chip == null or not is_instance_valid(chip):
+		return false
+	if not (chip as Control).is_visible_in_tree() or (chip as Button).disabled:
+		return false
+	var id := _sort_action_id(code)
+	var ok := focus_action(id)
+	if ok and announce_focus:
+		_announce(_bounded(_action_control(id)), "focus")
+	return ok
+
+
+## Select the deterministic row sort mode. Session-only; resets on open.
+## Unknown codes are ignored. Never touches the bridge or any store/save.
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_render(true)
+	var focus_id := focused_sort_code()
+	if not focus_id.is_empty():
+		focus_action(_sort_action_id(focus_id))
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _rows.is_empty():
+		return _t(
+			"base.ui.land_value.sort.announce_empty",
+			"Sorted by {mode}. No rows.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.land_value.sort.announce",
+		"Sorted by {mode}. {count} rows.",
+		{"mode": mode_text, "count": _int(_rows.size())}
+	)
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func focused_sort_code() -> String:
+	var id := focused_action_id()
+	if id.begins_with("sort:"):
+		return id.substr(5)
+	return ""
+
+
+func sort_chip_node(code: String) -> Button:
+	if not _sort_buttons.has(code):
+		return null
+	var chip = _sort_buttons[code]
+	if chip != null and is_instance_valid(chip):
+		return chip as Button
+	return null
+
+
+func sort_chip_text(code: String) -> String:
+	var chip := sort_chip_node(code)
+	return chip.text if chip != null else ""
+
+
+func sort_label_text() -> String:
+	return _sort_label.text if _sort_label != null else ""
+
+
+func sort_bar_visible() -> bool:
+	return _sort_bar != null and _sort_bar.visible
+
+
+func last_reveal_instant() -> bool:
+	return _last_reveal_instant
+
+
+func panel_node() -> PanelContainer:
+	return _panel
+
+
+func focus_ring_style_ok() -> bool:
+	if _close_button == null or not _close_button.has_theme_stylebox_override("focus"):
+		return false
+	for code in SORT_ORDER:
+		var chip := sort_chip_node(code)
+		if chip == null or not chip.has_theme_stylebox_override("focus"):
+			return false
+	for id in _action_ids:
+		if str(id).begins_with("sort:") or str(id) == "close":
+			continue
+		var control = _action_controls.get(id, null)
+		if control == null or not is_instance_valid(control):
+			continue
+		if not (control as Control).has_theme_stylebox_override("focus"):
+			return false
+	return true
 
 
 func focused_action_id() -> String:
@@ -938,9 +1345,10 @@ func action_accessibility(id: String) -> Dictionary:
 		return {}
 	var button := control as Button
 	return {
-		"name": str(button.accessibility_name),
-		"description": str(button.accessibility_description),
+		"name": _bounded(str(button.accessibility_name)),
+		"description": _bounded(str(button.accessibility_description)),
 		"focus_mode": button.focus_mode,
+		"selected": button.button_pressed,
 	}
 
 
@@ -980,16 +1388,29 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _bounded(str((row as Dictionary).get("a11y_name", ""))),
 			"description": _bounded(str((row as Dictionary).get("a11y_description", ""))),
 		})
+	var sort_chips: Array = []
+	for code in SORT_ORDER:
+		var chip := sort_chip_node(code)
+		sort_chips.append({
+			"code": code,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(str(chip.accessibility_name)) if chip != null else "",
+			"description": _bounded(str(chip.accessibility_description)) if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+			"disabled": chip.disabled if chip != null else true,
+		})
 	return {
-		"title": accessibility_name,
-		"description": accessibility_description,
-		"summary": str(_summary.accessibility_name) if _summary != null else "",
-		"summary_description": str(_summary.accessibility_description) if _summary != null else "",
-		"hint": str(_hint.accessibility_name) if _hint != null else "",
+		"title": _bounded(accessibility_name),
+		"description": _bounded(accessibility_description),
+		"summary": _bounded(str(_summary.accessibility_name)) if _summary != null else "",
+		"summary_description": _bounded(str(_summary.accessibility_description)) if _summary != null else "",
+		"hint": _bounded(str(_hint.accessibility_name)) if _hint != null else "",
+		"sort_label": _bounded(str(_sort_label.accessibility_name)) if _sort_label != null else "",
+		"sort_chips": sort_chips,
 		"close": action_accessibility("close"),
 		"actions": actions,
 		"rows": rows,
-		"live": str(_a11y.accessibility_name) if _a11y != null else "",
+		"live": _bounded(str(_a11y.accessibility_name)) if _a11y != null else "",
 		"live_level": int(_a11y.accessibility_live) if _a11y != null else 0,
 	}
 

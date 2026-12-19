@@ -4,22 +4,29 @@ extends Control
 ## (docs/02 transit lines, docs/56, docs/101 follow-up).
 ##
 ## The host opens the modal from the **Edit lines** HUD button or `Ctrl+L`, and
-## connects `apply_requested` to the bridge's `transit_update_line`. This panel
-## never touches a store, treasury, save, or simulation tick: it stages the
-## four fields, validates local numeric parsing and no-op edits, and announces
-## refusals with a polite live region. A successful bridge update closes the
-## modal and returns focus to the control that opened it.
+## connects `apply_requested` to the bridge's `transit_update_line` and
+## `delete_requested` to `transit_remove_line`. This panel never touches a
+## store, treasury, save, or simulation tick: it stages the four fields,
+## validates local numeric parsing and no-op edits, asks for Cancel-first
+## confirmation before emitting a delete request, and announces refusals with a
+## polite live region. A successful bridge update closes the modal and returns
+## focus to the control that opened it; a deletion refreshes the open list.
 ##
 ## Interaction:
-##   - Up/Down/Tab or the D-pad move across line rows, fields, Apply, Cancel.
+##   - Up/Down/Tab or the D-pad move across line rows, fields, Apply, Delete,
+##     Cancel, and the confirmation buttons.
 ##   - Enter/A on a line row selects it; on a numeric field Left/Right step
-##     headway (+60 s), capacity (+5), and fare (+0.5); on Apply/Cancel activates.
+##     headway (+60 s), capacity (+5), and fare (+0.5); on Apply/Delete/Cancel
+##     or the confirmation buttons activates. Left/Right also move between
+##     confirmation buttons.
 ##   - Typed LineEdit values are sent as-is (trimmed for the name) to the
 ##     bridge so its stable bounds/error codes drive refusal feedback.
-##   - Esc/B cancels without writing. There is no Tween: Reduced motion and
+##   - Esc/B cancels the confirmation first (restoring focus to Delete), then
+##     closes the editor without writing. There is no Tween: Reduced motion and
 ##     photo mode are inherently safe.
 
 signal apply_requested(payload: Dictionary)
+signal delete_requested(payload: Dictionary)
 signal closed
 
 const A11Y_LIVE_POLITE := 1
@@ -36,6 +43,8 @@ const MIN_FARE := 0.0
 const MAX_FARE := 1000.0
 const FARE_STEP := 0.5
 const FIELD_IDS: Array[String] = ["name", "headway", "capacity", "fare"]
+const DEFAULT_REMOVE_REFUND := 2500.0
+const DEFAULT_REMOVE_REFUND_PERCENT := 50
 
 const TEXT_COLOR := Color(0.9, 0.93, 0.97)
 const DETAIL_COLOR := Color(0.72, 0.76, 0.82)
@@ -74,7 +83,16 @@ var _headway_input: LineEdit
 var _capacity_input: LineEdit
 var _fare_input: LineEdit
 var _apply_button: Button
+var _delete_button: Button
 var _cancel_button: Button
+var _confirm_box: VBoxContainer
+var _confirm_label: Label
+var _confirm_delete_button: Button
+var _confirm_cancel_button: Button
+var _confirm_open := false
+var _confirm_id := -1
+var _remove_refund := DEFAULT_REMOVE_REFUND
+var _remove_refund_percent := DEFAULT_REMOVE_REFUND_PERCENT
 var _status_label: Label
 var _hint_label: Label
 var _a11y: Label
@@ -187,6 +205,42 @@ func cancel_button() -> Button:
 	return _cancel_button
 
 
+func delete_button() -> Button:
+	return _delete_button
+
+
+func delete_text() -> String:
+	return _delete_button.text if _delete_button != null else ""
+
+
+func confirm_visible() -> bool:
+	return _confirm_open and _confirm_box != null and _confirm_box.visible
+
+
+func confirm_text() -> String:
+	return _confirm_label.text if _confirm_label != null else ""
+
+
+func confirm_line_id() -> int:
+	return _confirm_id if _confirm_open else -1
+
+
+func confirm_delete_button() -> Button:
+	return _confirm_delete_button
+
+
+func confirm_cancel_button() -> Button:
+	return _confirm_cancel_button
+
+
+func confirm_delete_text() -> String:
+	return _confirm_delete_button.text if _confirm_delete_button != null else ""
+
+
+func confirm_cancel_text() -> String:
+	return _confirm_cancel_button.text if _confirm_cancel_button != null else ""
+
+
 func empty_visible() -> bool:
 	return _empty_label != null and _empty_label.visible
 
@@ -251,6 +305,11 @@ func line_text(line_id: int) -> String:
 func open_panel(payload: Dictionary) -> bool:
 	if _title == null:
 		return false
+	_remove_refund = float(payload.get("remove_refund", DEFAULT_REMOVE_REFUND))
+	_remove_refund_percent = int(payload.get(
+		"remove_refund_percent", DEFAULT_REMOVE_REFUND_PERCENT
+	))
+	_reset_confirm_state()
 	_load_lines(payload)
 	_open = true
 	_modal.visible = true
@@ -300,6 +359,9 @@ func cancel() -> void:
 func show_error(code: String, message := "") -> void:
 	if not _open:
 		return
+	var was_confirm := _confirm_open
+	if was_confirm:
+		_reset_confirm_state()
 	_last_error_code = code
 	_last_result = {"ok": false, "error_code": code}
 	var text := message
@@ -308,6 +370,8 @@ func show_error(code: String, message := "") -> void:
 	_set_status(text, "error")
 	_announce(text, "error")
 	_refresh_controls(false)
+	if was_confirm:
+		_restore_after_confirm_focus()
 
 
 func note_applied(announcement: String, result: Dictionary) -> void:
@@ -325,7 +389,10 @@ func handle_key(code: int, shift := false, _ctrl := false) -> bool:
 		return false
 	match code:
 		KEY_ESCAPE, KEY_B:
-			cancel()
+			if _confirm_open:
+				_cancel_delete_confirm()
+			else:
+				cancel()
 			return true
 		KEY_TAB:
 			return _move_focus(-1 if shift else 1)
@@ -357,7 +424,10 @@ func handle_pad(action: String) -> bool:
 		"ui_accept":
 			return _activate_focused()
 		"ui_cancel":
-			cancel()
+			if _confirm_open:
+				_cancel_delete_confirm()
+			else:
+				cancel()
 			return true
 	return false
 
@@ -379,6 +449,10 @@ func _focusable_ids() -> Array[String]:
 	var ids: Array[String] = []
 	if not _open:
 		return ids
+	if _confirm_open:
+		ids.append("confirm_cancel")
+		ids.append("confirm_delete")
+		return ids
 	for line in _lines:
 		var id := int(line.get("id", -1))
 		if _line_buttons.has(id):
@@ -387,6 +461,7 @@ func _focusable_ids() -> Array[String]:
 		for field in FIELD_IDS:
 			ids.append(field)
 		ids.append("apply")
+		ids.append("delete")
 	ids.append("cancel")
 	return ids
 
@@ -406,8 +481,14 @@ func _control_for(id: String) -> Control:
 		return _fare_input
 	if id == "apply":
 		return _apply_button
+	if id == "delete":
+		return _delete_button
 	if id == "cancel":
 		return _cancel_button
+	if id == "confirm_delete":
+		return _confirm_delete_button
+	if id == "confirm_cancel":
+		return _confirm_cancel_button
 	if id.begins_with("line_"):
 		var line_id := int(id.substr(5))
 		return _line_buttons.get(line_id, null)
@@ -447,8 +528,17 @@ func _activate_focused() -> bool:
 	if id == "apply":
 		_on_apply_pressed()
 		return true
+	if id == "delete":
+		_open_delete_confirm()
+		return true
 	if id == "cancel":
 		cancel()
+		return true
+	if id == "confirm_delete":
+		_confirm_delete()
+		return true
+	if id == "confirm_cancel":
+		_cancel_delete_confirm()
 		return true
 	if id.begins_with("line_"):
 		return _select_line(int(id.substr(5)), true)
@@ -470,6 +560,9 @@ func _step_focused(delta: int) -> bool:
 		return _step_numeric("capacity", delta)
 	if id == "fare":
 		return _step_numeric("fare", delta)
+	if id == "apply" or id == "delete" or id == "cancel" \
+			or id == "confirm_cancel" or id == "confirm_delete":
+		return _move_focus(delta)
 	if FIELD_IDS.has(id):
 		return false
 	return false
@@ -540,6 +633,8 @@ func _clamped_text(field: String, min_value: int, max_value: int) -> String:
 
 
 func _on_line_pressed(line_id: int) -> void:
+	if _confirm_open:
+		return
 	_focus_control(_line_control_id(line_id), false)
 	_select_line(line_id, true)
 
@@ -577,7 +672,7 @@ func _on_text_submitted(_text: String) -> void:
 
 
 func _on_apply_pressed() -> void:
-	if not _open:
+	if not _open or _confirm_open:
 		return
 	if _selected_id < 0 or _lines.is_empty():
 		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
@@ -630,6 +725,184 @@ func _on_apply_pressed() -> void:
 		"capacity": capacity,
 		"fare": fare,
 	})
+
+
+func _on_delete_pressed() -> void:
+	_open_delete_confirm()
+
+
+func _open_delete_confirm() -> bool:
+	if not _open:
+		return false
+	if _confirm_open:
+		return true
+	if _selected_id < 0 or _lines.is_empty():
+		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
+		return false
+	var line := _line_by_id(_selected_id)
+	if line.is_empty():
+		show_error("stale_id", _t("base.ui.bus.editor.delete_stale", {
+			"id": _i18n.format_int(_selected_id),
+		}))
+		return false
+	_confirm_id = _selected_id
+	_confirm_open = true
+	_confirm_box.visible = true
+	_last_error_code = ""
+	_last_result = {
+		"ok": false,
+		"pending": true,
+		"id": _confirm_id,
+		"action": "delete",
+	}
+	_refresh_controls(false)
+	_focus_control("confirm_cancel", false)
+	var prompt := _confirmation_prompt(line)
+	_set_status(prompt, "warning")
+	_announce(prompt, "confirm")
+	return true
+
+
+func cancel_delete_confirm() -> bool:
+	if not _open or not _confirm_open:
+		return false
+	return _cancel_delete_confirm()
+
+
+func _cancel_delete_confirm() -> bool:
+	if not _open or not _confirm_open:
+		return false
+	_confirm_open = false
+	_confirm_id = -1
+	if _confirm_box != null:
+		_confirm_box.visible = false
+	_last_error_code = ""
+	_last_result = {"ok": false, "cancelled": true, "action": "delete"}
+	var message := _t("base.ui.bus.editor.delete_cancelled")
+	_set_status(message, "info")
+	_announce(message, "cancel")
+	_refresh_controls(false)
+	_restore_after_confirm_focus()
+	return true
+
+
+func _confirm_delete() -> bool:
+	if not _open or not _confirm_open:
+		return false
+	var id := _confirm_id
+	var line := _line_by_id(id)
+	if id < 0 or line.is_empty():
+		show_error("unknown_id", _t("base.ui.bus.editor.no_selection"))
+		return false
+	_last_error_code = ""
+	_last_result = {
+		"ok": false,
+		"pending": true,
+		"id": id,
+		"name": _line_display_name(line),
+		"action": "delete",
+	}
+	delete_requested.emit({
+		"id": id,
+		"name": _line_display_name(line),
+		"action": "delete",
+	})
+	return true
+
+
+func _reset_confirm_state() -> void:
+	_confirm_open = false
+	_confirm_id = -1
+	if _confirm_box != null:
+		_confirm_box.visible = false
+
+
+func _restore_after_confirm_focus() -> bool:
+	if _selected_id >= 0 and not _lines.is_empty() \
+			and _delete_button != null and not _delete_button.disabled:
+		if _focus_control("delete", false):
+			return true
+	if _selected_id >= 0 and not _line_by_id(_selected_id).is_empty():
+		if _focus_control(_line_control_id(_selected_id), false):
+			return true
+	return _focus_control("cancel", false)
+
+
+func _focus_selected_row_or_cancel() -> bool:
+	if _selected_id >= 0 and not _line_by_id(_selected_id).is_empty():
+		if _focus_control(_line_control_id(_selected_id), false):
+			return true
+	return _focus_control("cancel", false)
+
+
+func note_deleted(announcement: String, result: Dictionary, payload: Dictionary) -> void:
+	if not _open:
+		return
+	var deleted_id := int(result.get("id", _confirm_id))
+	var previous_index := 0
+	for index in _lines.size():
+		if int(_lines[index].get("id", -1)) == deleted_id:
+			previous_index = index
+			break
+	_remove_refund = float(payload.get("remove_refund", _remove_refund))
+	_remove_refund_percent = int(payload.get(
+		"remove_refund_percent", _remove_refund_percent
+	))
+	_reset_confirm_state()
+	_load_lines(payload)
+	_last_error_code = ""
+	_last_result = result.duplicate(true)
+	_last_result["ok"] = true
+	_last_result["deleted_id"] = deleted_id
+	if _lines.is_empty():
+		_selected_id = -1
+		_clear_fields()
+		_set_status(announcement, "ok")
+		_announce(announcement, "deleted")
+		_refresh_controls(false)
+		if _cancel_button != null:
+			_cancel_button.grab_focus()
+		return
+	var next_index := clampi(previous_index, 0, _lines.size() - 1)
+	var next_id := int(_lines[next_index].get("id", -1))
+	_select_line(next_id, false)
+	_set_status(announcement, "ok")
+	_announce(announcement, "deleted")
+	_refresh_controls(false)
+	var row: Button = _line_buttons.get(next_id, null)
+	if row != null and row.visible:
+		row.grab_focus()
+	else:
+		_name_input.grab_focus()
+
+
+func refresh_from_payload(payload: Dictionary, focus_selection := false) -> void:
+	if not _open:
+		return
+	var previous_id := _selected_id
+	var previous_index := 0
+	for index in _lines.size():
+		if int(_lines[index].get("id", -1)) == previous_id:
+			previous_index = index
+			break
+	_remove_refund = float(payload.get("remove_refund", _remove_refund))
+	_remove_refund_percent = int(payload.get(
+		"remove_refund_percent", _remove_refund_percent
+	))
+	_reset_confirm_state()
+	_load_lines(payload)
+	if _lines.is_empty():
+		_selected_id = -1
+		_clear_fields()
+	else:
+		var target_id := previous_id
+		if _line_by_id(target_id).is_empty():
+			var next_index := clampi(previous_index, 0, _lines.size() - 1)
+			target_id = int(_lines[next_index].get("id", -1))
+		_select_line(target_id, false)
+	_refresh_controls(false)
+	if focus_selection:
+		_focus_selected_row_or_cancel()
 
 
 func _release_panel_focus() -> void:
@@ -807,11 +1080,42 @@ func _refresh_controls(announce_focus := false) -> void:
 			continue
 		control.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_%s" % field))
 		control.accessibility_description = _field_description(field)
-	_apply_button.disabled = not has_selection
+	if _confirm_open:
+		var confirm_line := _line_by_id(_confirm_id)
+		if confirm_line.is_empty() or _selected_id != _confirm_id:
+			_reset_confirm_state()
+	_apply_button.disabled = not has_selection or _confirm_open
 	_apply_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_apply_name"))
 	_apply_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	_delete_button.disabled = not has_selection or _confirm_open
+	_delete_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_delete_name"))
+	_delete_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_delete_desc"))
 	_cancel_button.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_cancel_name"))
 	_cancel_button.accessibility_description = _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
+	var confirm_line_now := _line_by_id(_confirm_id)
+	var confirm_prompt := ""
+	if _confirm_open and not confirm_line_now.is_empty():
+		confirm_prompt = _confirmation_prompt(confirm_line_now)
+	_confirm_box.visible = _confirm_open
+	_confirm_label.text = confirm_prompt
+	_confirm_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_confirm_name"))
+	_confirm_label.accessibility_description = _clip(
+		confirm_prompt if _confirm_open
+		else _t("base.ui.bus.editor.a11y_confirm_idle")
+	)
+	_confirm_delete_button.accessibility_name = _clip(
+		_t("base.ui.bus.editor.a11y_confirm_delete_name")
+	)
+	_confirm_delete_button.accessibility_description = _clip(
+		_confirm_delete_description(confirm_line_now) if _confirm_open
+		else _t("base.ui.bus.editor.a11y_confirm_delete_idle")
+	)
+	_confirm_cancel_button.accessibility_name = _clip(
+		_t("base.ui.bus.editor.a11y_confirm_cancel_name")
+	)
+	_confirm_cancel_button.accessibility_description = _clip(
+		_t("base.ui.bus.editor.a11y_confirm_cancel_desc")
+	)
 	_overflow_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_overflow"))
 	_overflow_label.accessibility_description = _clip(_overflow_label.text if _overflow_label.visible else _t("base.ui.bus.editor.a11y_overflow_idle"))
 	_empty_label.accessibility_name = _clip(_t("base.ui.bus.editor.a11y_empty"))
@@ -869,7 +1173,29 @@ func _apply_labels() -> void:
 	_empty_label.text = _t("base.ui.bus.editor.empty")
 	_name_input.placeholder_text = _t("base.ui.bus.editor.placeholder_name")
 	_apply_button.text = _t("base.ui.bus.editor.apply")
+	_delete_button.text = _t("base.ui.bus.editor.delete")
 	_cancel_button.text = _t("base.ui.bus.editor.cancel")
+	_confirm_cancel_button.text = _t("base.ui.bus.editor.confirm_cancel")
+	_confirm_delete_button.text = _t("base.ui.bus.editor.confirm_delete")
+
+
+func _confirmation_prompt(line: Dictionary) -> String:
+	return _t("base.ui.bus.editor.delete_confirm", {
+		"id": _i18n.format_int(int(line.get("id", -1))),
+		"name": _line_display_name(line),
+		"refund": _i18n.format_float(_remove_refund, 0),
+		"percent": _i18n.format_int(_remove_refund_percent),
+	})
+
+
+func _confirm_delete_description(line: Dictionary) -> String:
+	if line.is_empty():
+		return _t("base.ui.bus.editor.a11y_confirm_delete_idle")
+	return _t("base.ui.bus.editor.a11y_confirm_delete_desc", {
+		"id": _i18n.format_int(int(line.get("id", -1))),
+		"name": _line_display_name(line),
+		"refund": _i18n.format_float(_remove_refund, 0),
+	})
 
 
 func _field_label(field: String) -> String:
@@ -903,8 +1229,17 @@ func _field_description(field: String) -> String:
 func _control_a11y_description(id: String) -> String:
 	if id == "apply":
 		return _clip(_t("base.ui.bus.editor.a11y_apply_desc"))
+	if id == "delete":
+		return _clip(_t("base.ui.bus.editor.a11y_delete_desc"))
 	if id == "cancel":
 		return _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
+	if id == "confirm_cancel":
+		return _clip(_t("base.ui.bus.editor.a11y_confirm_cancel_desc"))
+	if id == "confirm_delete":
+		var line := _line_by_id(_confirm_id)
+		if not line.is_empty():
+			return _clip(_confirm_delete_description(line))
+		return _clip(_t("base.ui.bus.editor.a11y_confirm_delete_idle"))
 	if id.begins_with("line_"):
 		var line := _line_by_id(int(id.substr(5)))
 		return _line_a11y_description(line) if not line.is_empty() else ""
@@ -929,6 +1264,9 @@ func _wire_focus_ring() -> void:
 		if next != null:
 			control.focus_neighbor_bottom = next.get_path()
 			control.focus_neighbor_right = next.get_path()
+		if _confirm_open:
+			control.focus_next = next.get_path() if next != null else NodePath()
+			control.focus_previous = previous.get_path() if previous != null else NodePath()
 
 
 func _set_status(text: String, kind: String) -> void:
@@ -977,7 +1315,11 @@ func accessibility_snapshot() -> Dictionary:
 		"capacity": _capacity_input,
 		"fare": _fare_input,
 		"apply": _apply_button,
+		"delete": _delete_button,
 		"cancel": _cancel_button,
+		"confirm": _confirm_label,
+		"confirm_delete": _confirm_delete_button,
+		"confirm_cancel": _confirm_cancel_button,
 		"hint": _hint_label,
 		"status": _status_label,
 		"live": _a11y,
@@ -1135,6 +1477,42 @@ func _build_ui() -> void:
 	_bounds_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_bounds_label)
 
+	_confirm_box = VBoxContainer.new()
+	_confirm_box.name = "DeleteConfirm"
+	_confirm_box.visible = false
+	_confirm_box.add_theme_constant_override("separation", 6)
+	column.add_child(_confirm_box)
+
+	_confirm_label = Label.new()
+	_confirm_label.name = "DeleteConfirmLabel"
+	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_label.add_theme_font_size_override("font_size", 13)
+	_confirm_label.add_theme_color_override("font_color", WARN_COLOR)
+	_confirm_box.add_child(_confirm_label)
+
+	var confirm_buttons := HBoxContainer.new()
+	confirm_buttons.name = "DeleteConfirmButtons"
+	confirm_buttons.alignment = BoxContainer.ALIGNMENT_END
+	confirm_buttons.add_theme_constant_override("separation", 8)
+	_confirm_box.add_child(confirm_buttons)
+
+	_confirm_cancel_button = Button.new()
+	_confirm_cancel_button.name = "ConfirmCancelButton"
+	_confirm_cancel_button.focus_mode = Control.FOCUS_ALL
+	_confirm_cancel_button.custom_minimum_size = Vector2(120.0, 34.0)
+	_confirm_cancel_button.add_theme_stylebox_override("focus", _focus_ring())
+	_confirm_cancel_button.pressed.connect(_cancel_delete_confirm)
+	confirm_buttons.add_child(_confirm_cancel_button)
+
+	_confirm_delete_button = Button.new()
+	_confirm_delete_button.name = "ConfirmDeleteButton"
+	_confirm_delete_button.focus_mode = Control.FOCUS_ALL
+	_confirm_delete_button.custom_minimum_size = Vector2(160.0, 34.0)
+	_confirm_delete_button.add_theme_color_override("font_color", ERROR_COLOR)
+	_confirm_delete_button.add_theme_stylebox_override("focus", _focus_ring())
+	_confirm_delete_button.pressed.connect(_confirm_delete)
+	confirm_buttons.add_child(_confirm_delete_button)
+
 	_status_label = Label.new()
 	_status_label.name = "Status"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1155,6 +1533,15 @@ func _build_ui() -> void:
 	_apply_button.add_theme_stylebox_override("focus", _focus_ring())
 	_apply_button.pressed.connect(_on_apply_pressed)
 	buttons.add_child(_apply_button)
+
+	_delete_button = Button.new()
+	_delete_button.name = "DeleteButton"
+	_delete_button.focus_mode = Control.FOCUS_ALL
+	_delete_button.custom_minimum_size = Vector2(140.0, 34.0)
+	_delete_button.add_theme_color_override("font_color", ERROR_COLOR)
+	_delete_button.add_theme_stylebox_override("focus", _focus_ring())
+	_delete_button.pressed.connect(_on_delete_pressed)
+	buttons.add_child(_delete_button)
 
 	_cancel_button = Button.new()
 	_cancel_button.name = "CancelButton"

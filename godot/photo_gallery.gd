@@ -3,8 +3,19 @@ extends RefCounted
 ## Photo-mode gallery: a read-only browser over the local screenshot folder.
 ##
 ## Contract (docs/102 §4, docs/101, docs/100 B-32):
-## - Lists the newest `MAX_ENTRIES` (24) PNGs in `user://screenshots/`, newest
-##   first (modified time, then name), each as a focusable thumbnail button.
+## - Lists the newest `MAX_ENTRIES` (24) readable PNGs in `user://screenshots/`,
+##   each as a focusable thumbnail button. The candidate set is always selected
+##   with the existing newest-first order (capture stamp, modified time, `-N`
+##   collision sequence, filename) before applying the session sort mode:
+##   Newest (default), Oldest (exact reverse of newest with its deterministic
+##   tie-break), or Name A-Z (case-insensitive filename, raw filename then
+##   newest-first tie-break). Sorting only reorders the capped candidate set,
+##   never decodes or recaches; opening resets the mode to Newest.
+## - The Sort control is a focusable cycle button above the grid (focus ring,
+##   Tab/Shift+Tab or Up at the top row). Enter/Space/A cycles forward,
+##   Left/Right while Sort owns focus cycles backward/forward, and Down returns
+##   to the grid. Every sort swap is immediate (no tween, so reduced motion has
+##   nothing to shorten) and announces a bounded polite update.
 ## - Owns no input: the world scene routes keys and pads here, so the module
 ##   stays testable headless. Arrows move the selection, Enter previews, Delete
 ##   asks for a confirmation whose default is Cancel, Back closes the preview
@@ -43,6 +54,11 @@ const A11Y_LIVE_POLITE := 1
 const CACHE_THUMB_WIDTH := 224
 const CACHE_THUMB_HEIGHT := 126
 const CACHE_LOAD_KEY := "v1:png:224x126:bilinear"
+const SORT_NEWEST := "newest"
+const SORT_OLDEST := "oldest"
+const SORT_NAME := "name"
+const SORT_MODES: Array[String] = [SORT_NEWEST, SORT_OLDEST, SORT_NAME]
+const A11Y_MAX := 120
 ## One cache slot per grid entry, plus an approximate-memory ceiling. Each
 ## entry's bytes are its pixel data plus a small texture/metadata overhead.
 const CACHE_MAX_ENTRIES := MAX_ENTRIES
@@ -57,6 +73,8 @@ var _root: Control
 var _title: Label
 var _count_label: Label
 var _empty_label: Label
+var _sort_row: HBoxContainer
+var _sort_button: Button
 var _grid: GridContainer
 var _hint: Label
 var _a11y: Label
@@ -72,6 +90,8 @@ var _delete_button: Button
 var _buttons: Array = []
 var _entries: Array = []
 var _index := 0
+var _sort_mode := SORT_NEWEST
+var _focus_area := "grid"
 var _preview_index := -1
 var _confirm := false
 var _confirm_focus := "cancel"
@@ -204,6 +224,45 @@ func live_region() -> Label:
 	return _a11y
 
 
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_modes() -> Array:
+	return SORT_MODES.duplicate()
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_label_text() -> String:
+	return str(_sort_button.text) if _sort_button != null else ""
+
+
+func sort_focused() -> bool:
+	return _open and _focus_area == "sort" and not _confirm and _preview_index < 0
+
+
+func focus_area() -> String:
+	if _confirm:
+		return "confirm"
+	if _preview_index >= 0:
+		return "preview"
+	if _entries.is_empty() or not _open:
+		return "root"
+	return _focus_area
+
+
+func focus_ring_style_ok() -> bool:
+	if _sort_button == null or not _sort_button.has_theme_stylebox_override("focus"):
+		return false
+	for button in _buttons:
+		if button == null or not button.has_theme_stylebox_override("focus"):
+			return false
+	return true
+
+
 ## Read-only thumbnail cache diagnostics for tests.
 func cache_hits() -> int:
 	return _cache_hits
@@ -297,8 +356,11 @@ func refresh() -> int:
 		entry.erase("_cache_bytes")
 		entry.erase("_cache_size")
 	_entries = pending
+	_sort_entries_for_mode()
 	_build_buttons()
 	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
+	if _entries.is_empty() and _focus_area == "sort":
+		_focus_area = "grid"
 	_apply_labels()
 	_sync_empty_state()
 	return _entries.size()
@@ -309,6 +371,8 @@ func open() -> bool:
 	if _open or _root == null:
 		return false
 	_index = 0
+	_sort_mode = SORT_NEWEST
+	_focus_area = "grid"
 	refresh()
 	_open = true
 	_root.visible = true
@@ -355,6 +419,7 @@ func move_selection(step: int) -> int:
 		return focused_index()
 	if _preview_index >= 0 or _entries.is_empty() or step == 0:
 		return focused_index()
+	_focus_area = "grid"
 	_index = posmod(_index + step, _entries.size())
 	_sync_focus()
 	return _index
@@ -368,6 +433,8 @@ func activate() -> bool:
 	if _preview_index >= 0:
 		close_preview()
 		return true
+	if sort_focused():
+		return cycle_sort(1, true) != ""
 	return preview()
 
 
@@ -479,6 +546,7 @@ func _show_preview_entry(index: int, image: Image, announce: bool) -> bool:
 		return false
 	var entry: Dictionary = _entries[index]
 	_index = index
+	_focus_area = "grid"
 	_preview_index = index
 	_preview_rect.texture = ImageTexture.create_from_image(image)
 	_preview_caption.text = str(entry["name"])
@@ -602,6 +670,147 @@ func back() -> String:
 	return ""
 
 
+## Cycle the session sort mode by `step` (Newest -> Oldest -> Name A-Z),
+## wrapping. Unknown modes are rejected; the default is Newest.
+func set_sort_mode(mode: String, announce: bool = true) -> bool:
+	if not _open or _root == null:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_NEWEST
+	if not SORT_MODES.has(normalized):
+		return false
+	if normalized == _sort_mode:
+		return true
+	var selected_path_before := selected_path()
+	var preview_path_before := ""
+	if _preview_index >= 0 and _preview_index < _entries.size():
+		preview_path_before = str(_entries[_preview_index]["path"])
+	_sort_mode = normalized
+	_sort_entries_for_mode()
+	_restore_selection_after_sort(selected_path_before, preview_path_before)
+	if not _entries.is_empty():
+		_free_buttons()
+		_build_buttons()
+	_apply_labels()
+	_sync_empty_state()
+	_sync_focus()
+	if announce:
+		_announce_sort_change()
+	return true
+
+
+func cycle_sort(step: int = 1, announce: bool = true) -> String:
+	if not _open or _root == null or step == 0:
+		return ""
+	var index := SORT_MODES.find(_sort_mode)
+	if index < 0:
+		index = 0
+	var next_mode := str(SORT_MODES[posmod(index + step, SORT_MODES.size())])
+	if not set_sort_mode(next_mode, announce):
+		return ""
+	return _sort_mode
+
+
+func focus_sort() -> bool:
+	if not _open or _confirm or _preview_index >= 0 or _entries.is_empty():
+		return false
+	_focus_area = "sort"
+	_sync_focus()
+	return true
+
+
+func focus_grid() -> bool:
+	if not _open or _confirm or _preview_index >= 0 or _entries.is_empty():
+		return false
+	_focus_area = "grid"
+	_sync_focus()
+	return true
+
+
+## Tab/Shift+Tab focus ring stop toggling between Sort and the selected grid thumb.
+func cycle_focus(step: int = 1) -> String:
+	if not _open or step == 0 or _confirm or _preview_index >= 0 or _entries.is_empty():
+		return ""
+	if _focus_area == "sort":
+		focus_grid()
+	else:
+		focus_sort()
+	return _focus_area
+
+
+func _restore_selection_after_sort(
+		selected_path_before: String, preview_path_before: String) -> void:
+	var restored := -1
+	if not selected_path_before.is_empty():
+		for index in _entries.size():
+			if str(_entries[index]["path"]) == selected_path_before:
+				restored = index
+				break
+	if restored < 0 and not _entries.is_empty():
+		restored = clampi(_index, 0, _entries.size() - 1)
+	_index = restored if restored >= 0 else 0
+	if _preview_index >= 0:
+		var preview_index := -1
+		if not preview_path_before.is_empty():
+			for index in _entries.size():
+				if str(_entries[index]["path"]) == preview_path_before:
+					preview_index = index
+					break
+		if preview_index >= 0:
+			_index = preview_index
+			_preview_index = preview_index
+			var preview_name := str(_entries[preview_index]["name"])
+			if _preview_caption != null:
+				_preview_caption.text = preview_name
+				_preview_caption.accessibility_name = preview_name
+		else:
+			_close_preview_state()
+
+
+func _sort_entries_for_mode() -> void:
+	match _sort_mode:
+		SORT_OLDEST:
+			_entries.sort_custom(_oldest_first)
+		SORT_NAME:
+			_entries.sort_custom(_name_ascending)
+		_:
+			_entries.sort_custom(_newest_first)
+
+
+func _announce_sort_change() -> void:
+	var message := _t(
+		"base.ui.photo.gallery.sort.announce",
+		"Sorted by {mode}. Showing {count} photos.",
+		{"mode": _sort_mode_label(), "count": _entries.size()}
+	)
+	_announce(_bounded(message))
+
+
+func _on_sort_focus_entered() -> void:
+	if not _open or _sort_button == null:
+		return
+	_focus_area = "sort"
+
+
+func _on_sort_pressed() -> void:
+	if not _open:
+		return
+	if not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1, true)
+
+
+func _sort_mode_label() -> String:
+	match _sort_mode:
+		SORT_OLDEST:
+			return _t("base.ui.photo.gallery.sort.oldest", "Oldest")
+		SORT_NAME:
+			return _t("base.ui.photo.gallery.sort.name", "Name A-Z")
+		_:
+			return _t("base.ui.photo.gallery.sort.newest", "Newest")
+
+
 ## Everything the smoke needs in one place.
 func snapshot() -> Dictionary:
 	return {
@@ -611,6 +820,12 @@ func snapshot() -> Dictionary:
 		"index": focused_index(),
 		"selected_name": selected_name(),
 		"selected_path": selected_path(),
+		"sort": _sort_mode,
+		"sort_label": sort_label_text(),
+		"sort_focused": sort_focused(),
+		"sort_visible": _sort_row != null and _sort_row.visible,
+		"focus_area": focus_area(),
+		"count_text": str(_count_label.text) if _count_label != null else "",
 		"preview": preview_visible(),
 		"preview_index": preview_index(),
 		"preview_name": preview_name(),
@@ -685,6 +900,21 @@ func _build_ui() -> void:
 	_count_label.add_theme_font_size_override("font_size", 13)
 	_count_label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_count_label)
+
+	_sort_row = HBoxContainer.new()
+	_sort_row.name = "SortRow"
+	_sort_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_sort_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_sort_row)
+	_sort_button = Button.new()
+	_sort_button.name = "SortMode"
+	_sort_button.focus_mode = Control.FOCUS_ALL
+	_sort_button.custom_minimum_size = Vector2(220.0, 34.0)
+	_sort_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_sort_button(_sort_button)
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_sort_button.focus_entered.connect(_on_sort_focus_entered)
+	_sort_row.add_child(_sort_button)
 
 	_empty_label = Label.new()
 	_empty_label.name = "Empty"
@@ -847,10 +1077,34 @@ func _apply_labels() -> void:
 	_title.text = title
 	_root.accessibility_name = title
 	_title.accessibility_name = title
-	_count_label.text = "" if _entries.is_empty() else _t(
-		"base.ui.photo.gallery.count", "{count} photos · newest first",
-		{"count": _entries.size()}
-	)
+	if _entries.is_empty():
+		_count_label.text = ""
+	elif _sort_mode == SORT_NEWEST:
+		_count_label.text = _t(
+			"base.ui.photo.gallery.count", "{count} photos · newest first",
+			{"count": _entries.size()}
+		)
+	else:
+		_count_label.text = _t(
+			"base.ui.photo.gallery.count_sorted", "{count} photos · {mode}",
+			{"count": _entries.size(), "mode": _sort_mode_label()}
+		)
+	_count_label.accessibility_name = _bounded(_count_label.text)
+	if _sort_button != null:
+		var sort_mode_label := _sort_mode_label()
+		_sort_button.text = _t(
+			"base.ui.photo.gallery.sort.button", "Sort: {mode}",
+			{"mode": sort_mode_label}
+		)
+		_sort_button.tooltip_text = _sort_button.text
+		_sort_button.accessibility_name = _bounded(_t(
+			"base.ui.photo.gallery.sort.a11y", "Sort photos: {mode}",
+			{"mode": sort_mode_label}
+		))
+		_sort_button.accessibility_description = _bounded(_t(
+			"base.ui.photo.gallery.sort.a11y_desc",
+			"Press Enter, Space, or A to cycle sort. Left/Right change the order."
+		))
 	_empty_label.text = _t("base.ui.photo.gallery.empty", "No photos yet")
 	_empty_label.accessibility_name = _empty_label.text
 	_hint.text = _t(
@@ -902,6 +1156,7 @@ func _build_buttons() -> void:
 		button.expand_icon = true
 		button.icon = entry["texture"]
 		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_stylebox_override("focus", _focus_style())
 		# Keyboard and pad own this overlay; a pointer click would fight the
 		# camera behind it, so thumbnails never take mouse input.
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -915,8 +1170,13 @@ func _build_buttons() -> void:
 		button.focus_neighbor_right = _buttons[(index + 1) % count].get_path()
 		if index - GRID_COLUMNS >= 0:
 			button.focus_neighbor_top = _buttons[index - GRID_COLUMNS].get_path()
+		elif _sort_button != null:
+			button.focus_neighbor_top = _sort_button.get_path()
 		if index + GRID_COLUMNS < count:
 			button.focus_neighbor_bottom = _buttons[index + GRID_COLUMNS].get_path()
+	if _sort_button != null and count > 0:
+		_sort_button.focus_neighbor_bottom = _buttons[0].get_path()
+		_sort_button.focus_neighbor_top = _buttons[count - 1].get_path()
 
 
 func _free_buttons() -> void:
@@ -940,6 +1200,14 @@ func _sync_focus() -> void:
 	if _preview_index >= 0:
 		_preview_close.grab_focus()
 		return
+	if _entries.is_empty():
+		if _root != null:
+			_root.grab_focus()
+		return
+	if _focus_area == "sort" and _sort_button != null and _sort_button.visible:
+		_sort_button.grab_focus()
+		return
+	_focus_area = "grid"
 	var button := focused_button()
 	if button != null:
 		button.grab_focus()
@@ -952,6 +1220,8 @@ func _sync_empty_state() -> void:
 		return
 	_empty_label.visible = _entries.is_empty()
 	_grid.visible = not _entries.is_empty()
+	if _sort_row != null:
+		_sort_row.visible = not _entries.is_empty()
 
 
 func _close_preview_state() -> void:
@@ -967,6 +1237,73 @@ func _close_confirm_state() -> void:
 	_confirm_focus = "cancel"
 	if _confirm_root != null:
 		_confirm_root.visible = false
+
+
+func _oldest_first(a: Dictionary, b: Dictionary) -> bool:
+	var left_name := str(a["name"])
+	var right_name := str(b["name"])
+	# Exact reverse of `_newest_first`: oldest stamp, mtime, collision sequence,
+	# and filename first, so the order is the deterministic newest reversal.
+	var left_stamp := _effective_stamp(left_name)
+	var right_stamp := _effective_stamp(right_name)
+	if left_stamp != right_stamp:
+		return left_stamp < right_stamp
+	var left_modified := int(a["modified"])
+	var right_modified := int(b["modified"])
+	if left_modified != right_modified:
+		return left_modified < right_modified
+	var left_sequence := _sequence_of(left_name)
+	var right_sequence := _sequence_of(right_name)
+	if left_sequence != right_sequence:
+		return left_sequence < right_sequence
+	return left_name < right_name
+
+
+func _name_ascending(a: Dictionary, b: Dictionary) -> bool:
+	var left_raw := str(a["name"])
+	var right_raw := str(b["name"])
+	var left_name := left_raw.to_lower()
+	var right_name := right_raw.to_lower()
+	if left_name != right_name:
+		return left_name < right_name
+	# Case-insensitive ties fall back to the raw filename, then the existing
+	# newest-first order, keeping the comparator total and deterministic.
+	if left_raw != right_raw:
+		return left_raw < right_raw
+	return _newest_first(a, b)
+
+
+func _style_sort_button(button: Button) -> void:
+	if button == null:
+		return
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(5)
+	normal.set_content_margin_all(6)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _focus_style())
+
+
+func _focus_style() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.16, 0.20, 0.24, 0.98)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	ring.set_content_margin_all(6)
+	return ring
 
 
 func _newest_first(a: Dictionary, b: Dictionary) -> bool:
@@ -1211,8 +1548,15 @@ func _announce(text: String) -> void:
 	if _a11y == null:
 		return
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
-	_a11y.text = text
+	_a11y.text = _bounded(text)
 	_announce_count += 1
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_MAX:
+		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
 
 
 func _t(key: String, fallback: String, params := {}) -> String:

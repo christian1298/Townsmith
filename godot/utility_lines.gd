@@ -26,6 +26,7 @@ extends Node3D
 ## static: no pulse, no fade, so Reduced motion (docs/102) needs no branch and
 ## the overlay never pulls attention from the build ghost.
 
+const OverlayPalette = preload("res://overlay_palette.gd")
 const COLOR_WATER := Color(0.25, 0.65, 0.95)
 const COLOR_POWER := Color(0.95, 0.8, 0.25)
 
@@ -64,10 +65,24 @@ var _colors: Array[Color] = []
 var _pool: MultiMeshInstance3D
 var _material: StandardMaterial3D
 var _mesh: BoxMesh
+var _palette_mode := "off"
 
 
 func configure(i18n) -> void:
 	_i18n = i18n
+
+
+## Re-skin existing line instances and legend for a colour mode without
+## reading or writing any bridge store.
+func set_palette_mode(mode) -> String:
+	_palette_mode = OverlayPalette.sanitize_mode(mode)
+	if not _segments.is_empty():
+		_apply_pool()
+	return _palette_mode
+
+
+func palette_mode() -> String:
+	return _palette_mode
 
 
 func is_enabled() -> bool:
@@ -310,7 +325,8 @@ func _is_finite(value: Vector3) -> bool:
 
 
 func _color_for(kind: String) -> Color:
-	return COLOR_POWER if kind == "power" else COLOR_WATER
+	var colors := OverlayPalette.utility_lines(_palette_mode)
+	return colors["power"] if kind == "power" else colors["water"]
 
 
 func _ensure_material() -> void:

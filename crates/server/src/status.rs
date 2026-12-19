@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::save::{backup_path, numbered_backup_path, MAX_SAVE_BACKUPS};
 use serde_json::{json, Value};
 
 /// Current heartbeat document version.
@@ -321,6 +323,338 @@ fn appended(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Maximum path length (bytes) accepted for a save-footprint scan.
+///
+/// A heartbeat is bounded to [`MAX_STATUS_BYTES`], but a hostile or corrupt
+/// `save_path` could still be long. Names above this limit are reported as
+/// `path_too_long` instead of touching the filesystem.
+pub const MAX_SAVE_FOOTPRINT_PATH_BYTES: usize = 4096;
+
+/// Maximum file-name length (bytes) accepted before deriving backup names.
+pub const MAX_SAVE_FOOTPRINT_NAME_BYTES: usize = 255;
+
+/// Maximum per-file rows in one footprint: primary, `.bak`, and each numbered
+/// rotation inside the server's [`MAX_SAVE_BACKUPS`] window.
+pub const MAX_SAVE_FOOTPRINT_FILES: usize = MAX_SAVE_BACKUPS + 2;
+
+/// Stable reasons for a footprint field that cannot be known.
+pub mod footprint_reasons {
+    pub const HEARTBEAT_UNAVAILABLE: &str = "heartbeat_unavailable";
+    pub const SAVE_UNSET: &str = "save_unset";
+    pub const PATH_TOO_LONG: &str = "path_too_long";
+    pub const SAVE_NAME_UNAVAILABLE: &str = "save_name_unavailable";
+    pub const DIRECTORY_MISSING: &str = "directory_missing";
+    pub const DIRECTORY_UNREADABLE: &str = "directory_unreadable";
+    pub const DIRECTORY_NOT_DIRECTORY: &str = "directory_not_directory";
+    pub const PRIMARY_MISSING: &str = "primary_missing";
+    pub const PRIMARY_SYMLINK: &str = "primary_symlink";
+    pub const PRIMARY_NOT_REGULAR: &str = "primary_not_regular";
+    pub const PRIMARY_UNREADABLE: &str = "primary_unreadable";
+    pub const BACKUP_UNREADABLE: &str = "backup_unreadable";
+}
+
+/// Overall availability of the save-storage footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveFootprintStatus {
+    /// Primary and backup window were inspected successfully.
+    Ok,
+    /// Some part of the footprint is unknown (for example the primary is
+    /// missing or one backup entry is unreadable).
+    Partial,
+    /// No save path is recorded in the heartbeat.
+    Unset,
+    /// The save path or its directory cannot be scanned at all.
+    Unavailable,
+}
+
+impl SaveFootprintStatus {
+    /// Lowercase marker/JSON spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Partial => "partial",
+            Self::Unset => "unset",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// One filesystem entry in the bounded save footprint.
+///
+/// Only metadata is inspected; save contents are never opened or parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SaveFootprintFile {
+    /// `primary`, `backup`, or `backup.N`.
+    pub role: String,
+    /// Final path component.
+    pub name: String,
+    /// Path as derived from the heartbeat's recorded `save_path`.
+    pub path: String,
+    /// Size in bytes when the entry is a regular file; `null` otherwise.
+    pub bytes: Option<u64>,
+    /// Stable error reason when `bytes` is `null`.
+    pub error: Option<String>,
+}
+
+/// Read-only metadata summary of the primary save and its backup chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SaveFootprint {
+    /// Overall availability.
+    pub status: String,
+    /// Stable reason when the footprint is partial/unset/unavailable.
+    pub reason: Option<String>,
+    /// Recorded `save_path` string, matching the status display.
+    pub save_path: Option<String>,
+    /// Parent directory used for the scan (`"."` for a bare file name).
+    pub directory: Option<String>,
+    /// Primary save size in bytes; `null` when missing/unreadable.
+    pub primary_bytes: Option<u64>,
+    /// Number of readable backup files in the bounded window.
+    pub backup_count: Option<u64>,
+    /// Sum of readable backup sizes in bytes.
+    pub backup_bytes: Option<u64>,
+    /// Primary plus readable backups; `null` when any part is unknown.
+    pub total_bytes: Option<u64>,
+    /// Bounded rows sorted by name and path.
+    pub files: Vec<SaveFootprintFile>,
+}
+
+impl SaveFootprint {
+    fn unavailable(reason: &str, save_path: Option<String>, directory: Option<String>) -> Self {
+        Self {
+            status: SaveFootprintStatus::Unavailable.as_str().to_string(),
+            reason: Some(reason.to_string()),
+            save_path,
+            directory,
+            primary_bytes: None,
+            backup_count: None,
+            backup_bytes: None,
+            total_bytes: None,
+            files: Vec::new(),
+        }
+    }
+
+    fn unset(reason: &str, save_path: Option<String>) -> Self {
+        Self {
+            status: SaveFootprintStatus::Unset.as_str().to_string(),
+            reason: Some(reason.to_string()),
+            save_path,
+            directory: None,
+            primary_bytes: None,
+            backup_count: None,
+            backup_bytes: None,
+            total_bytes: None,
+            files: Vec::new(),
+        }
+    }
+}
+
+enum FootprintEntry {
+    File(u64),
+    Missing,
+    Problem(&'static str),
+}
+
+fn inspect_entry(path: &Path) -> FootprintEntry {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                FootprintEntry::Problem("symlink")
+            } else if !metadata.is_file() {
+                FootprintEntry::Problem("not_regular")
+            } else {
+                FootprintEntry::File(metadata.len())
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => FootprintEntry::Missing,
+        Err(_) => FootprintEntry::Problem("unreadable"),
+    }
+}
+
+fn sibling_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn footprint_file(
+    path: &Path,
+    role: &str,
+    bytes: Option<u64>,
+    error: Option<&str>,
+) -> SaveFootprintFile {
+    SaveFootprintFile {
+        role: role.to_string(),
+        name: path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        path: path.to_string_lossy().into_owned(),
+        bytes,
+        error: error.map(str::to_string),
+    }
+}
+
+fn primary_problem_reason(problem: &str) -> &'static str {
+    match problem {
+        "symlink" => footprint_reasons::PRIMARY_SYMLINK,
+        "not_regular" => footprint_reasons::PRIMARY_NOT_REGULAR,
+        _ => footprint_reasons::PRIMARY_UNREADABLE,
+    }
+}
+
+/// Compute the bounded save-storage footprint for a recorded save path.
+///
+/// This only calls metadata APIs (never opens save files, never follows a
+/// candidate symlink, and never creates or removes anything). Candidate names
+/// match save rotation: the primary, `<name>.bak`, and `.bak.1` …
+/// `.bak.MAX_SAVE_BACKUPS`; everything else beside them is ignored.
+#[must_use]
+pub fn scan_save_footprint(save_path: Option<&str>) -> SaveFootprint {
+    let Some(raw) = save_path else {
+        return SaveFootprint::unset(footprint_reasons::SAVE_UNSET, None);
+    };
+    if raw.is_empty() {
+        return SaveFootprint::unset(footprint_reasons::SAVE_UNSET, None);
+    }
+    let raw_owned = Some(raw.to_string());
+    if raw.len() > MAX_SAVE_FOOTPRINT_PATH_BYTES {
+        return SaveFootprint::unavailable(footprint_reasons::PATH_TOO_LONG, raw_owned, None);
+    }
+    let path = Path::new(raw);
+    let Some(file_name) = path.file_name() else {
+        return SaveFootprint::unavailable(
+            footprint_reasons::SAVE_NAME_UNAVAILABLE,
+            raw_owned,
+            None,
+        );
+    };
+    if file_name.as_encoded_bytes().len() > MAX_SAVE_FOOTPRINT_NAME_BYTES {
+        return SaveFootprint::unavailable(footprint_reasons::PATH_TOO_LONG, raw_owned, None);
+    }
+    let directory = sibling_directory(path);
+    let directory_text = Some(directory.to_string_lossy().into_owned());
+    match fs::metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => {
+            // Probe directory readability without reading any file contents or
+            // walking entries; an unreadable parent is reported explicitly
+            // instead of turning each expected file into a permission error.
+            if let Err(error) = fs::read_dir(directory) {
+                let reason = if error.kind() == io::ErrorKind::NotFound {
+                    footprint_reasons::DIRECTORY_MISSING
+                } else {
+                    footprint_reasons::DIRECTORY_UNREADABLE
+                };
+                return SaveFootprint::unavailable(reason, raw_owned, directory_text);
+            }
+        }
+        Ok(_) => {
+            return SaveFootprint::unavailable(
+                footprint_reasons::DIRECTORY_NOT_DIRECTORY,
+                raw_owned,
+                directory_text,
+            );
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return SaveFootprint::unavailable(
+                footprint_reasons::DIRECTORY_MISSING,
+                raw_owned,
+                directory_text,
+            );
+        }
+        Err(_) => {
+            return SaveFootprint::unavailable(
+                footprint_reasons::DIRECTORY_UNREADABLE,
+                raw_owned,
+                directory_text,
+            );
+        }
+    }
+
+    let mut files = Vec::with_capacity(MAX_SAVE_FOOTPRINT_FILES);
+    let mut reason: Option<&'static str> = None;
+    let mut primary_bytes = None;
+    match inspect_entry(path) {
+        FootprintEntry::File(bytes) => {
+            primary_bytes = Some(bytes);
+            files.push(footprint_file(path, "primary", Some(bytes), None));
+        }
+        FootprintEntry::Missing => {
+            reason = Some(footprint_reasons::PRIMARY_MISSING);
+        }
+        FootprintEntry::Problem(problem) => {
+            reason = Some(primary_problem_reason(problem));
+            files.push(footprint_file(path, "primary", None, Some(problem)));
+        }
+    }
+
+    let mut backup_count = 0u64;
+    let mut backup_bytes = 0u64;
+    let mut backups_incomplete = false;
+    for index in 0..=MAX_SAVE_BACKUPS {
+        let (candidate, role) = if index == 0 {
+            (backup_path(path), "backup".to_string())
+        } else {
+            (numbered_backup_path(path, index), format!("backup.{index}"))
+        };
+        match inspect_entry(&candidate) {
+            FootprintEntry::File(bytes) => {
+                backup_count += 1;
+                backup_bytes = backup_bytes.saturating_add(bytes);
+                files.push(footprint_file(&candidate, &role, Some(bytes), None));
+            }
+            FootprintEntry::Missing => {}
+            FootprintEntry::Problem(problem) => {
+                backups_incomplete = true;
+                if reason.is_none() {
+                    reason = Some(footprint_reasons::BACKUP_UNREADABLE);
+                }
+                files.push(footprint_file(&candidate, &role, None, Some(problem)));
+            }
+        }
+    }
+
+    files.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.role.cmp(&right.role))
+    });
+    files.truncate(MAX_SAVE_FOOTPRINT_FILES);
+
+    let backup_count_field = if backups_incomplete {
+        None
+    } else {
+        Some(backup_count)
+    };
+    let backup_bytes_field = if backups_incomplete {
+        None
+    } else {
+        Some(backup_bytes)
+    };
+    let total_bytes = match (primary_bytes, backups_incomplete) {
+        (Some(primary), false) => Some(primary.saturating_add(backup_bytes)),
+        _ => None,
+    };
+    let status = match (primary_bytes, backups_incomplete) {
+        (Some(_), false) if reason.is_none() => SaveFootprintStatus::Ok,
+        _ => SaveFootprintStatus::Partial,
+    };
+
+    SaveFootprint {
+        status: status.as_str().to_string(),
+        reason: reason.map(str::to_string),
+        save_path: raw_owned,
+        directory: directory_text,
+        primary_bytes,
+        backup_count: backup_count_field,
+        backup_bytes: backup_bytes_field,
+        total_bytes,
+        files,
+    }
+}
+
 /// One listener heartbeat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Heartbeat {
@@ -504,6 +838,7 @@ pub struct Snapshot {
     pub stale: bool,
     pub heartbeat_path: PathBuf,
     pub heartbeat_error: Option<String>,
+    pub save_footprint: SaveFootprint,
 }
 
 impl Snapshot {
@@ -535,6 +870,11 @@ impl Snapshot {
             stale: false,
             heartbeat_path: path.to_path_buf(),
             heartbeat_error: None,
+            save_footprint: SaveFootprint::unavailable(
+                footprint_reasons::HEARTBEAT_UNAVAILABLE,
+                None,
+                None,
+            ),
         }
     }
 
@@ -578,6 +918,7 @@ impl Snapshot {
         self.updated_unix = Some(heartbeat.updated_unix);
         self.pid = Some(heartbeat.pid);
         self.pid_alive = pid_alive(heartbeat.pid);
+        self.save_footprint = scan_save_footprint(heartbeat.save_path.as_deref());
     }
 
     /// The exact one-line text marker.
@@ -601,7 +942,7 @@ impl Snapshot {
             None => "-",
         };
         format!(
-            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={} pid={} pid_alive={} tps_window_size={} tps_samples={} tps_avg={} tps_min={} tps_max={}",
+            "SERVER_STATUS status={} version={} commit={} tick={} day={} clients={} agents={} cohorts={} population={} tps={} save={} pid={} pid_alive={} tps_window_size={} tps_samples={} tps_avg={} tps_min={} tps_max={} save_footprint={} save_primary_bytes={} save_backup_count={} save_backup_bytes={} save_total_bytes={} save_footprint_reason={} save_footprint_files={}",
             self.status.as_str(),
             self.version,
             self.commit,
@@ -619,7 +960,14 @@ impl Snapshot {
             number(self.tps_samples.map(u64::from)),
             decimal(self.tps_avg),
             decimal(self.tps_min),
-            decimal(self.tps_max)
+            decimal(self.tps_max),
+            self.save_footprint.status,
+            number(self.save_footprint.primary_bytes),
+            number(self.save_footprint.backup_count),
+            number(self.save_footprint.backup_bytes),
+            number(self.save_footprint.total_bytes),
+            self.save_footprint.reason.as_deref().unwrap_or("-"),
+            self.save_footprint.files.len()
         )
     }
 
@@ -653,6 +1001,7 @@ impl Snapshot {
             "stale": self.stale,
             "heartbeat": self.heartbeat_path.to_string_lossy(),
             "heartbeat_error": self.heartbeat_error,
+            "save_footprint": serde_json::to_value(&self.save_footprint).unwrap_or(Value::Null),
         })
     }
 }
@@ -826,9 +1175,23 @@ mod tests {
         assert_eq!(json["commit"], "abc1234");
         assert_eq!(json["status"], "partial");
         assert!(snapshot.marker().contains(" tick=- day=- clients=- "));
-        assert!(snapshot
-            .marker()
-            .ends_with(" tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=-"));
+        assert!(snapshot.marker().ends_with(
+            " tps=- save=- pid=- pid_alive=- tps_window_size=- tps_samples=- tps_avg=- tps_min=- tps_max=- save_footprint=unavailable save_primary_bytes=- save_backup_count=- save_backup_bytes=- save_total_bytes=- save_footprint_reason=heartbeat_unavailable save_footprint_files=0"
+        ));
+        let footprint = &json["save_footprint"];
+        assert_eq!(footprint["status"], "unavailable");
+        assert_eq!(footprint["reason"], "heartbeat_unavailable");
+        for key in [
+            "primary_bytes",
+            "backup_count",
+            "backup_bytes",
+            "total_bytes",
+            "save_path",
+            "directory",
+        ] {
+            assert!(footprint[key].is_null(), "footprint {key} must be null");
+        }
+        assert_eq!(footprint["files"], json!([]));
     }
 
     #[test]
@@ -851,7 +1214,10 @@ mod tests {
         let dir = TempDir::new("schema");
         let path = dir.file("world.status.json");
         let now = 1_796_000_048;
-        heartbeat().write_atomic(&path).expect("write heartbeat");
+        fs::write(dir.file("world.json"), vec![b' '; 576]).expect("write primary save");
+        let mut hb = heartbeat();
+        hb.save_path = Some(dir.file("world.json").to_string_lossy().into_owned());
+        hb.write_atomic(&path).expect("write heartbeat");
         let snapshot = read_snapshot(&path, &identity(), now);
         let json = snapshot.json();
 
@@ -909,11 +1275,20 @@ mod tests {
         assert_eq!(
             snapshot.marker(),
             format!(
-                "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json pid={} pid_alive={} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500",
+                "SERVER_STATUS status=ok version=0.1.0 commit=abc1234 tick=17 day=3 clients=2 agents=0 cohorts=0 population=3277 tps=1.5 save=world.json pid={} pid_alive={} tps_window_size=12 tps_samples=3 tps_avg=1.667 tps_min=1.000 tps_max=2.500 save_footprint=ok save_primary_bytes=576 save_backup_count=0 save_backup_bytes=0 save_total_bytes=576 save_footprint_reason=- save_footprint_files=1",
                 std::process::id(),
                 alive
             )
         );
+        let footprint = &json["save_footprint"];
+        assert_eq!(footprint["status"], "ok");
+        assert!(footprint["reason"].is_null());
+        assert_eq!(footprint["primary_bytes"], 576);
+        assert_eq!(footprint["backup_count"], 0);
+        assert_eq!(footprint["backup_bytes"], 0);
+        assert_eq!(footprint["total_bytes"], 576);
+        assert_eq!(footprint["files"].as_array().map(Vec::len), Some(1));
+        assert_eq!(footprint["files"][0]["role"], "primary");
     }
 
     #[test]
@@ -1063,6 +1438,213 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "status must not wait on a listener"
         );
+    }
+
+    #[test]
+    fn footprint_primary_only_reports_exact_bytes_without_reading_contents() {
+        let dir = TempDir::new("footprint-primary");
+        let save = dir.file("world.json");
+        fs::write(&save, b"not json at all").expect("write primary");
+        let footprint = scan_save_footprint(Some(save.to_str().unwrap()));
+        assert_eq!(footprint.status, "ok");
+        assert_eq!(footprint.reason, None);
+        assert_eq!(footprint.primary_bytes, Some(15));
+        assert_eq!(footprint.backup_count, Some(0));
+        assert_eq!(footprint.backup_bytes, Some(0));
+        assert_eq!(footprint.total_bytes, Some(15));
+        assert_eq!(footprint.files.len(), 1);
+        assert_eq!(footprint.files[0].role, "primary");
+        assert_eq!(footprint.files[0].name, "world.json");
+        assert_eq!(footprint.files[0].bytes, Some(15));
+        assert_eq!(footprint.files[0].error, None);
+    }
+
+    #[test]
+    fn footprint_counts_bak_and_bounded_rotations_and_ignores_extras() {
+        let dir = TempDir::new("footprint-rotations");
+        let save = dir.file("world.json");
+        fs::write(&save, vec![0u8; 10]).expect("primary");
+        fs::write(dir.file("world.json.bak"), vec![0u8; 20]).expect("bak");
+        fs::write(dir.file("world.json.bak.1"), vec![0u8; 30]).expect("bak.1");
+        fs::write(dir.file("world.json.bak.2"), vec![0u8; 40]).expect("bak.2");
+        fs::write(dir.file("world.json.bak.10"), vec![0u8; 50]).expect("bak.10");
+        // Outside the rotation window or unrelated names: ignored, not errors.
+        fs::write(dir.file("world.json.bak.0"), vec![0u8; 1]).expect("bak.0");
+        fs::write(dir.file("world.json.bak.11"), vec![0u8; 1]).expect("bak.11");
+        fs::write(dir.file("world.json.bak.x"), vec![0u8; 1]).expect("bak.x");
+        fs::write(dir.file("world.json.tmp"), vec![0u8; 1]).expect("tmp");
+        fs::write(dir.file("other.json"), vec![0u8; 1]).expect("other");
+        fs::create_dir(dir.file("world.json.bak.dir")).expect("dir extra");
+
+        let footprint = scan_save_footprint(Some(save.to_str().unwrap()));
+        assert_eq!(footprint.status, "ok");
+        assert_eq!(footprint.reason, None);
+        assert_eq!(footprint.primary_bytes, Some(10));
+        assert_eq!(footprint.backup_count, Some(4));
+        assert_eq!(footprint.backup_bytes, Some(140));
+        assert_eq!(footprint.total_bytes, Some(150));
+        assert_eq!(footprint.files.len(), 5);
+        let names: Vec<&str> = footprint
+            .files
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "world.json",
+                "world.json.bak",
+                "world.json.bak.1",
+                "world.json.bak.10",
+                "world.json.bak.2",
+            ],
+            "rows sorted deterministically by name"
+        );
+        assert_eq!(footprint.files[2].role, "backup.1");
+        assert_eq!(footprint.files[3].role, "backup.10");
+    }
+
+    #[test]
+    fn footprint_missing_primary_is_partial_with_nulls_and_keeps_backups() {
+        let dir = TempDir::new("footprint-missing-primary");
+        let save = dir.file("world.json");
+        fs::write(dir.file("world.json.bak"), vec![0u8; 9]).expect("bak");
+        let footprint = scan_save_footprint(Some(save.to_str().unwrap()));
+        assert_eq!(footprint.status, "partial");
+        assert_eq!(footprint.reason.as_deref(), Some("primary_missing"));
+        assert_eq!(footprint.primary_bytes, None);
+        assert_eq!(footprint.backup_count, Some(1));
+        assert_eq!(footprint.backup_bytes, Some(9));
+        assert_eq!(footprint.total_bytes, None);
+        assert_eq!(footprint.files.len(), 1);
+        assert_eq!(footprint.files[0].role, "backup");
+
+        let empty = TempDir::new("footprint-empty-dir");
+        let empty_save = empty.file("world.json");
+        let footprint = scan_save_footprint(Some(empty_save.to_str().unwrap()));
+        assert_eq!(footprint.status, "partial");
+        assert_eq!(footprint.reason.as_deref(), Some("primary_missing"));
+        assert_eq!(footprint.backup_count, Some(0));
+        assert_eq!(footprint.backup_bytes, Some(0));
+        assert_eq!(footprint.total_bytes, None);
+        assert!(footprint.files.is_empty());
+    }
+
+    #[test]
+    fn footprint_reports_missing_unreadable_and_oversized_paths_without_zeroes() {
+        let dir = TempDir::new("footprint-bad-paths");
+        let missing_dir_save = dir.file("absent").join("world.json");
+        let missing = scan_save_footprint(Some(missing_dir_save.to_str().unwrap()));
+        assert_eq!(missing.status, "unavailable");
+        assert_eq!(missing.reason.as_deref(), Some("directory_missing"));
+        assert_eq!(missing.primary_bytes, None);
+        assert_eq!(missing.backup_count, None);
+        assert_eq!(missing.backup_bytes, None);
+        assert_eq!(missing.total_bytes, None);
+
+        let not_dir = dir.file("plain-file");
+        fs::write(&not_dir, b"x").expect("plain file");
+        let not_dir_save = not_dir.join("world.json");
+        let not_dir = scan_save_footprint(Some(not_dir_save.to_str().unwrap()));
+        assert_eq!(not_dir.status, "unavailable");
+        assert_eq!(not_dir.reason.as_deref(), Some("directory_not_directory"));
+        assert_eq!(not_dir.total_bytes, None);
+
+        let too_long = format!("/tmp/{}", "a".repeat(MAX_SAVE_FOOTPRINT_PATH_BYTES + 1));
+        let long = scan_save_footprint(Some(&too_long));
+        assert_eq!(long.status, "unavailable");
+        assert_eq!(long.reason.as_deref(), Some("path_too_long"));
+        assert_eq!(long.total_bytes, None);
+
+        let long_name = dir.file(&"n".repeat(MAX_SAVE_FOOTPRINT_NAME_BYTES + 1));
+        let long_name = scan_save_footprint(Some(long_name.to_str().unwrap()));
+        assert_eq!(long_name.status, "unavailable");
+        assert_eq!(long_name.reason.as_deref(), Some("path_too_long"));
+        assert_eq!(long_name.primary_bytes, None);
+
+        let unset = scan_save_footprint(None);
+        assert_eq!(unset.status, "unset");
+        assert_eq!(unset.reason.as_deref(), Some("save_unset"));
+        assert_eq!(unset.backup_count, None);
+        let empty = scan_save_footprint(Some(""));
+        assert_eq!(empty.status, "unset");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn footprint_does_not_traverse_symlink_saves() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("footprint-symlink");
+        let target = dir.file("target.json");
+        fs::write(&target, vec![0u8; 33]).expect("target");
+        let link = dir.file("world.json");
+        symlink(&target, &link).expect("symlink");
+        let footprint = scan_save_footprint(Some(link.to_str().unwrap()));
+        assert_eq!(footprint.status, "partial");
+        assert_eq!(footprint.reason.as_deref(), Some("primary_symlink"));
+        assert_eq!(footprint.primary_bytes, None);
+        assert_eq!(footprint.total_bytes, None);
+        assert_eq!(footprint.files.len(), 1);
+        assert_eq!(footprint.files[0].bytes, None);
+        assert_eq!(footprint.files[0].error.as_deref(), Some("symlink"));
+    }
+
+    #[test]
+    fn footprint_json_shape_is_stable_and_relative_paths_match_status_display() {
+        let dir = TempDir::new("footprint-json");
+        let save = dir.file("world.json");
+        fs::write(&save, vec![0u8; 7]).expect("primary");
+        let value = serde_json::to_value(scan_save_footprint(Some(save.to_str().unwrap())))
+            .expect("footprint json");
+        for key in [
+            "status",
+            "reason",
+            "save_path",
+            "directory",
+            "primary_bytes",
+            "backup_count",
+            "backup_bytes",
+            "total_bytes",
+            "files",
+        ] {
+            assert!(value.get(key).is_some(), "missing footprint key {key}");
+        }
+        let row = &value["files"][0];
+        for key in ["role", "name", "path", "bytes", "error"] {
+            assert!(row.get(key).is_some(), "missing row key {key}");
+        }
+        assert!(row["error"].is_null());
+
+        let relative_name = format!("townsmith-footprint-absent-{}.json", std::process::id());
+        let relative = scan_save_footprint(Some(&relative_name));
+        assert_eq!(relative.save_path.as_deref(), Some(relative_name.as_str()));
+        assert_eq!(relative.directory.as_deref(), Some("."));
+        assert_eq!(relative.status, "partial");
+        assert_eq!(relative.reason.as_deref(), Some("primary_missing"));
+        assert!(relative.files.is_empty());
+    }
+
+    #[test]
+    fn stale_and_partial_status_keep_footprint_additive() {
+        let dir = TempDir::new("footprint-stale");
+        let save = dir.file("world.json");
+        fs::write(&save, vec![0u8; 12]).expect("primary");
+        let path = dir.file("world.status.json");
+        let mut hb = heartbeat();
+        hb.save_path = Some(save.to_string_lossy().into_owned());
+        hb.write_atomic(&path).expect("write heartbeat");
+        let now = clock_secs();
+        set_mtime(&path, now.saturating_sub(STATUS_STALE_AFTER_SECS + 5));
+        let snapshot = read_snapshot(&path, &identity(), now);
+        assert_eq!(snapshot.status, Status::Partial);
+        assert!(snapshot.stale);
+        assert_eq!(snapshot.tick, Some(17));
+        assert_eq!(snapshot.save_footprint.status, "ok");
+        assert_eq!(snapshot.save_footprint.primary_bytes, Some(12));
+        assert!(snapshot.marker().contains(
+            " save_footprint=ok save_primary_bytes=12 save_backup_count=0 save_backup_bytes=0 save_total_bytes=12 save_footprint_reason=- save_footprint_files=1"
+        ));
     }
 
     fn set_mtime(path: &Path, unix_seconds: u64) {

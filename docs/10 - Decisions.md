@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-31
 tags:
   - townsmith
   - adr
@@ -71,6 +71,7 @@ tags:
 | D-051 | Building condition scales tax income and industry output on a linear 25–100% band | Proposed | 2026-12-27 | [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]] |
 | D-052 | Early loan repayment caps at outstanding principal and carries no interest penalty | Proposed | 2026-12-27 | [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]] |
 | D-053 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
+| D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
 
 ---
 
@@ -3003,10 +3004,41 @@ Revisit when staffing starts affecting coverage, research, upkeep, or service qu
 
 ---
 
+## D-054 — Per-IP failed handshake and authentication attempt budget rejects with `auth.rate_limited`
+
+**Status:** Accepted · **Date:** 2026-12-31 · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]]
+
+### Context
+
+D-041 calls for per-IP and per-account handshake budgets. AUTH-02 shipped a bounded per-name failed-login cooldown (5 failures in 60 s, escalating to 15 min), a 16-per-IP / 256-global concurrent pre-auth cap, and a 10 s authentication deadline. Those bound sockets and sequential failures for one name, but a peer opening one connection at a time can still make repeated cheap failed attempts across names or malformed handshakes. Q-132 asked whether a separate per-IP attempt budget should ship before public exposure.
+
+### Decision
+
+- The listener owns a process-local bounded per-IP failed-attempt budget: **10 charged failures per rolling 60 s window**, tracked for at most **4,096 canonical peer IPs**. IPv4-mapped IPv6 addresses canonicalize to IPv4 keys. Entries expire after the window and are pruned on lookup and at capacity; active blocked entries are retained while unblocked entries may be evicted.
+- Charge a failure on: failed TLS handshakes, rejected pre-auth `hello` handshakes, rejected pre-auth `auth_join`/`resume` commands, and pre-auth deadline expiry. Do not charge successful authentication, the normal `auth.required` transition, `not_hello` probes, or already-authenticated traffic.
+- Check the budget before acquiring the existing pre-auth slots and before applying a pre-auth frame on a held permit. Exhaustion rejects with the stable code `auth.rate_limited`: new connections are refused at accept, and a held pre-auth frame receives a closed rate-limited step without reaching the world. Existing concurrent caps and per-name cooldown stay unchanged and remain enforced.
+- The budget is process-local and deterministic, never persisted in a save, checksum, heartbeat, or protocol transcript. Methods accept an explicit monotonic timestamp for deterministic unit tests; no wall-clock sleeps are required.
+
+### Consequences
+
+- **Positive:** sequential cheap handshake/auth failures from one IP are bounded in addition to concurrency caps; IPv4-mapped peers cannot bypass the keying; normal sessions and successful auth are unaffected.
+- **Negative:** NAT/proxy/reverse-proxy deployments share an effective budget and routed IPv6 prefixes can rotate addresses; thresholds and proxy-aware keying are not operator-configurable yet. A failed-attempt burst can deny a legitimate peer behind the same address for up to 60 s.
+- **Neutral:** no protocol, save, checksum, heartbeat, or account-store format changes. Existing `auth.rate_limited` remains the rejection code.
+
+### Alternatives considered
+
+- **Rely on concurrent caps and per-name cooldown only.** Rejected: a sequential peer can fail cheap attempts across names or malformed handshakes without tripping a per-name threshold.
+- **Persist attempt counters in the account store.** Rejected: the budget is an ephemeral transport defense; persistence would add privacy/cardinality and restart semantics.
+- **Make thresholds CLI-configurable immediately.** Rejected for v1: process constants keep the listener deterministic; revisit after soak/proxy testing.
+
+### Review trigger
+
+Revisit when public dedicated-server deployments, reverse-proxy/NAT operations, or recorded abuse metrics require configurable thresholds or proxy-aware peer keying.
+
 ## How to add a decision
 
 1. Copy the format above.
-2. Use the next ID (`D-052`, …).
+2. Use the next ID (`D-055`, …).
 3. Set status to `Proposed` until the team accepts it.
 4. Record the context, the decision, the consequences (positive, negative, neutral), alternatives, and a review trigger.
 5. Link the affected docs and questions.
