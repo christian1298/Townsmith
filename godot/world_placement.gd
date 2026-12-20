@@ -220,8 +220,11 @@ const BUDGET_ACTION_PAD_ACTIONS := [
 ]
 ## Pad actions the dashboard's Happiness breakdown rows own while focused.
 const HAPPINESS_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
-## Pad actions the dashboard's read-only Zone mix rows own while focused.
-const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Zone mix rows and Copy/Export
+## controls own while focused.
+const ZONE_MIX_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Zone growth section owns while focused.
 const ZONE_GROWTH_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -2525,6 +2528,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				if event.physical_keycode == KEY_LEFT \
 						or event.physical_keycode == KEY_RIGHT:
 					budget_panel.handle_key(event.physical_keycode)
+					return
+		# F1 Zone mix Copy/Export controls: Ctrl+C copies while the section owns
+		# focus; focused actions activate on Enter/Space/A and Left/Right
+		# switch the pair. Row arrows keep their existing focus-ring behavior.
+		if dashboard_visible and zone_mix_panel != null \
+				and zone_mix_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				zone_mix_panel.copy_zone_mix()
+				return
+			if zone_mix_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if zone_mix_panel.handle_key(event.physical_keycode):
 					return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
@@ -8206,17 +8224,21 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = happiness_panel.handle_pad(action)
 		else:
 			handled = happiness_panel.handle_pad(action)
-	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
+	elif dashboard_visible and zone_mix_panel != null \
+			and zone_mix_panel.has_control_focus() \
 			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and zone_mix_panel.focused_index() == 0:
+		elif action == "ui_up" and zone_mix_panel.has_row_focus() \
+				and zone_mix_panel.focused_index() == 0:
 			if production_panel != null and production_panel.focus_last():
 				handled = true
 			elif demand_panel != null:
 				handled = demand_panel.focus_last()
-		elif action == "ui_down" \
-				and zone_mix_panel.focused_index() == zone_mix_panel.rows().size() - 1:
+		elif action == "ui_down" and (zone_mix_panel.has_action_focus() \
+				or (zone_mix_panel.has_row_focus() \
+				and zone_mix_panel.focused_index() \
+					== zone_mix_panel.rows().size() - 1)):
 			if district_budget_panel != null \
 					and district_budget_panel.row_count() > 0:
 				handled = district_budget_panel.focus_first()
