@@ -2921,6 +2921,34 @@ func _unhandled_input(event: InputEvent) -> void:
 					]:
 				if loans_panel.handle_key(event.physical_keycode):
 					return
+		# The F1 Advisor actions Copy/Export controls: Ctrl+C copies while the
+		# section owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch the pair, ahead of the time-pause key so Space never
+		# toggles pause. Row/history/muted controls and Esc/B stay unchanged.
+		if dashboard_visible and advisor_panel != null \
+				and not _editing_blocked() \
+				and advisor_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				advisor_panel.copy_advisor()
+				return
+			if advisor_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT
+					]:
+				if advisor_panel.handle_key(event.physical_keycode):
+					return
+			if advisor_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [KEY_UP, KEY_DOWN]:
+				_dispatch_gamepad(
+					"ui_up" if event.physical_keycode == KEY_UP else "ui_down")
+				return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
 		# the LineEdit before unhandled input) and any leftover keys are
@@ -8533,6 +8561,32 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = maintenance_panel.focus_first()
 		else:
 			handled = maintenance_panel.handle_pad(action)
+	elif dashboard_visible and advisor_panel != null \
+			and advisor_panel.has_action_focus() \
+			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_down":
+			if loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null \
+					and service_staffing_panel.focus_first():
+				handled = true
+			elif age_roadmap_panel != null \
+					and age_roadmap_panel.focus_first():
+				handled = true
+			elif events_summary_panel != null \
+					and events_summary_panel.focus_first():
+				handled = true
+			elif construction_queue_panel != null \
+					and construction_queue_panel.focus_first():
+				handled = true
+			else:
+				handled = advisor_panel.handle_pad(action)
+		else:
+			handled = advisor_panel.handle_pad(action)
 	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
 			and action == "library":
 		# Pad Y (the library action) dismisses the focused advisor warning;
@@ -8591,6 +8645,8 @@ func _dispatch_gamepad(action: String) -> bool:
 					== advisor_panel.history_visible_count():
 			if advisor_panel.muted_count() > 0 and advisor_panel.focus_muted_first():
 				handled = true
+			elif advisor_panel.actions_visible() and advisor_panel.focus_copy():
+				handled = true
 			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
@@ -8616,7 +8672,9 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_down" \
 				and advisor_panel.muted_control_position() \
 					== advisor_panel.muted_visible_count():
-			if loans_panel != null and loans_panel.focus_first():
+			if advisor_panel.actions_visible() and advisor_panel.focus_copy():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
 				handled = true
@@ -8673,8 +8731,7 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_up" and season_panel.focused_index() == 0:
 			if loans_panel != null and loans_panel.focus_last():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
+			elif _focus_advisor_bottom():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
@@ -8706,8 +8763,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif loans_panel != null and loans_panel.focus_last():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
+			elif _focus_advisor_bottom():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
@@ -8756,8 +8812,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif loans_panel != null and loans_panel.focus_last():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
+			elif _focus_advisor_bottom():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
@@ -8791,8 +8846,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif loans_panel != null and loans_panel.focus_last():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
+			elif _focus_advisor_bottom():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
@@ -8832,8 +8886,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif loans_panel != null and loans_panel.focus_last():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
+			elif _focus_advisor_bottom():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
@@ -19126,6 +19179,21 @@ func _dismiss_focused_advisor() -> bool:
 	if advisor_panel.count() <= 0:
 		_focus_after_advisor_dismissal()
 	return true
+
+
+## Focus the bottom-most focusable advisor control (Export when actions are
+## visible, otherwise the last row, muted/clear controls) for upward section
+## transitions into Advisor actions.
+func _focus_advisor_bottom() -> bool:
+	if advisor_panel == null:
+		return false
+	if advisor_panel.actions_visible() and advisor_panel.focus_export():
+		return true
+	if advisor_panel.count() > 0 and advisor_panel.focus_last():
+		return true
+	if advisor_panel.muted_count() > 0 and advisor_panel.focus_muted_first():
+		return true
+	return advisor_panel.focus_clear()
 
 
 func _focus_after_advisor_dismissal() -> bool:
