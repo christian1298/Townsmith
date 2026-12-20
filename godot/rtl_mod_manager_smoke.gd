@@ -565,7 +565,7 @@ func _check_a11y(phase: String, compare_baseline: bool) -> void:
 	_check(_panel._a11y_no_leak(snap), phase + ".no_leak")
 	var entries: Dictionary = snap["entries"]
 	var counts: Dictionary = snap["counts"]
-	_check(int(counts["total"]) == 22, phase + ".entry_count")
+	_check(int(counts["total"]) == 26, phase + ".entry_count")
 	_check((counts["unlabelled"] as Array).is_empty(), phase + ".all_labelled")
 	_check(int(counts["max_description"]) <= 200, phase + ".bound")
 	if compare_baseline:
@@ -629,10 +629,10 @@ func _check_focus_and_pad() -> void:
 	pad = _panel.gamepad_action("ui_up")
 	_check(int(pad["selected"]) == 0, "focus.pad_up")
 	pad = _panel.gamepad_action("ui_left")
-	_check(str(pad["focus"]) == "reload", "focus.pad_left_reload")
-	_check(_panel._focus_label.text == "Focus: Reload file", "focus.label_reload")
-	_check(_panel.get_viewport().gui_get_focus_owner() == _panel._reload_button,
-		"focus.reload_owner")
+	_check(str(pad["focus"]) == "clear", "focus.pad_left_clear")
+	_check(_panel._focus_label.text == "Focus: Clear filter", "focus.label_clear")
+	_check(_panel.get_viewport().gui_get_focus_owner() == _panel._clear_button,
+		"focus.clear_owner")
 	pad = _panel.gamepad_action("ui_right")
 	_check(str(pad["focus"]) == "list", "focus.pad_right_list")
 	_check(_panel.get_viewport().gui_get_focus_owner() == _panel._rows[0],

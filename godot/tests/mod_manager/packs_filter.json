@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "order": ["alpha:core", "bravo:lib", "charlie:app", "delta:base_ok"],
+  "packs": [
+    {
+      "id": "alpha:core",
+      "name": "Alpha Core",
+      "version": "1.0.0",
+      "namespace": "alpha",
+      "requires": [],
+      "provides": ["alpha:api"],
+      "path": "mods/alpha"
+    },
+    {
+      "id": "bravo:lib",
+      "name": "Bravo Library",
+      "version": "1.2.0",
+      "namespace": "bravo",
+      "requires": ["alpha:core@1.0.0"],
+      "provides": [],
+      "path": "mods/bravo"
+    },
+    {
+      "id": "charlie:app",
+      "name": "Charlie App",
+      "version": "1.0.0",
+      "namespace": "charlie",
+      "requires": ["bravo:lib@1.2.0"],
+      "provides": [],
+      "path": "mods/charlie"
+    },
+    {
+      "id": "delta:base_ok",
+      "name": "Delta Base",
+      "version": "1.0.0",
+      "namespace": "delta",
+      "requires": ["base"],
+      "provides": [],
+      "path": "mods/delta"
+    }
+  ],
+  "errors": []
+}
