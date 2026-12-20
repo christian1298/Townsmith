@@ -122,6 +122,7 @@ jobs:
       - name: Tool self-tests
         run: |
           set -euo pipefail
+          bash scripts/smoke_repo_tooling.sh
           python3 scripts/compare_bench.py --self-test
           python3 scripts/check_metropolis_gate.py --self-test
           bash scripts/assemble_gate_result.sh --self-test

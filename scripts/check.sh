@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 "$ROOT/scripts/check_content_schema.py"
 
 # Tool self-tests: keep these in step with the ci.yml self-test steps.
+bash "$ROOT/scripts/smoke_repo_tooling.sh"
 python3 "$ROOT/scripts/compare_bench.py" --self-test
 python3 "$ROOT/scripts/check_metropolis_gate.py" --self-test
 bash "$ROOT/scripts/assemble_gate_result.sh" --self-test

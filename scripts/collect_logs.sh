@@ -83,8 +83,11 @@ for pattern in "$ROOT/playtest_sessions" "$ROOT/editor_playtest_sessions" "$ROOT
 	[[ -n "$latest" ]] || continue
 	name="$(basename "$pattern")"
 	mkdir -p "$OUT/$name"
-	find "$latest" -maxdepth 3 -type f \( -name '*.md' -o -name 'godot.log' -o -name 'editor_metrics.json' \) \
-		-exec cp --parents {} "$OUT/$name/" \; 2>/dev/null || true
+	(
+		cd "$pattern"
+		find "$(basename "$latest")" -maxdepth 3 -type f \( -name '*.md' -o -name 'godot.log' -o -name 'editor_metrics.json' \) \
+			-exec cp --parents {} "$OUT/$name/" \;
+	) 2>/dev/null || true
 done
 
 for log in "${LOG_ARGS[@]}"; do

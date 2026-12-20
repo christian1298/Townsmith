@@ -2,7 +2,7 @@
 title: Troubleshooting and Support Bundles
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-20
 tags:
   - townsmith
   - support
@@ -64,11 +64,39 @@ Override it with `TOWNSMITH_USER_DIR=/path` for a portable or test install.
 |---|---|
 | `Godot not found` | Set `GODOT=/path/to/godot`; `./run.sh` builds the extension for you |
 | Extension fails to load | `./scripts/build_godot_ext.sh debug`, then restart |
+| `./run.sh` fails with `E0463`, `SIGBUS`, or `failed to map segment` | A corrupt Cargo `target/` cache; remove it and rebuild (see [Corrupted Cargo target cache](#corrupted-cargo-target-cache)) |
 | Missing strings or `!key!` | `./scripts/check_locale.sh`; attach the output |
 | Save fails | `AUTOSAVE_ASYNC` / save status line; `saves.txt` checksums; disk space |
 | Editor thumbnail missing | Library **Repair** (`EDITOR_THUMBNAIL_REPAIR`) |
 | Browser empty | Confirm the library root and `--root`/`--thumbnails` arguments |
 | Performance complaint | Attach the route, resolution, GPU, and a benchmark or frame probe result |
+
+### Corrupted Cargo target cache
+
+If `./run.sh` or `./scripts/build_godot_ext.sh` fails with `error[E0463]`
+(missing crates), `SIGBUS`, `failed to map segment from shared object`, or
+`Invalid argument` on a generated file under `target/`, the source tree is
+usually fine. An ignored Cargo cache artifact was left invalid, for example
+after an interrupted build or a full disk. Clear the cache and rerun:
+
+```bash
+rm -rf target
+# or: cargo clean --manifest-path Cargo.toml
+./run.sh
+```
+
+`scripts/build_godot_ext.sh` honors `CARGO_TARGET_DIR` (relative or absolute),
+so a fresh target directory is also a safe workaround when the default cache
+cannot be removed yet:
+
+```bash
+CARGO_TARGET_DIR=/tmp/townsmith-target ./run.sh
+```
+
+Check `df -h` first when the disk is full; the build needs free space for the
+Rust target directory and the Godot import cache. After the cache is rebuilt,
+`./run.sh` should launch normally. Include the exact compiler error and the
+`environment.txt` support bundle when reporting a repeat failure.
 
 ## 5. Crash wrapper
 
