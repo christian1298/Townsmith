@@ -99,6 +99,54 @@ done
 echo "Townsmith support bundle" > "$OUT/README.txt"
 echo "Start with environment.txt and saves.txt; attach godot.log if present." >> "$OUT/README.txt"
 echo "Do not share settings.cfg or saves publicly without review." >> "$OUT/README.txt"
+echo "manifest.json lists every bundled file with its byte size and SHA-256." >> "$OUT/README.txt"
+
+# Deterministic inventory of the completed bundle. Regular files only (symlinks
+# are neither followed nor listed), manifest.json excludes itself, and only
+# relative paths/sizes/hashes are recorded: no absolute paths or timestamps.
+python3 - "$OUT" <<'PY'
+import hashlib
+import json
+import os
+import stat
+import sys
+
+root = sys.argv[1]
+entries = []
+for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+    dirnames[:] = sorted(
+        name for name in dirnames
+        if not os.path.islink(os.path.join(dirpath, name))
+    )
+    for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        if rel == "manifest.json":
+            continue
+        digest = hashlib.sha256()
+        with open(full, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        entries.append({
+            "path": rel,
+            "bytes": st.st_size,
+            "sha256": digest.hexdigest(),
+        })
+entries.sort(key=lambda entry: entry["path"])
+manifest = {
+    "format": "townsmith.log_bundle.manifest",
+    "version": 1,
+    "files": entries,
+}
+with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8", newline="\n") as handle:
+    handle.write(json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
+PY
 
 if [[ $ARCHIVE -eq 1 ]]; then
 	tar -czf "$OUT.tar.gz" -C "$(dirname "$OUT")" "$(basename "$OUT")"
