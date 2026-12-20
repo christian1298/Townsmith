@@ -244,6 +244,154 @@ fn run_verify_all(args: &[String]) -> ! {
     std::process::exit(report.status.exit_code());
 }
 
+/// Stable CLI code for an unusable `--verify-save` argument list.
+const VERIFY_SAVE_USAGE: &str = "verify_save.usage";
+
+/// Single-line success JSON for `--verify-save --json`.
+#[derive(serde::Serialize)]
+struct VerifySaveJson<'a> {
+    status: &'static str,
+    version: u16,
+    content: &'static str,
+    placements: usize,
+    roads: usize,
+    citizens: u32,
+    buildings: u32,
+    tick: u64,
+    checksum: &'a str,
+    bytes: u64,
+}
+
+/// Single-line error JSON for `--verify-save --json`.
+#[derive(serde::Serialize)]
+struct VerifySaveErrorJson<'a> {
+    status: &'static str,
+    path: &'a str,
+    code: &'a str,
+    error: &'a str,
+}
+
+/// Parse strict `--verify-save PATH [--json]` arguments.
+fn verify_save_options(args: &[String]) -> Result<(PathBuf, bool), String> {
+    let mut path = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--verify-save" => {
+                if path.is_some() {
+                    return Err("--verify-save may only be given once".to_string());
+                }
+                let Some(value) = iter.next() else {
+                    return Err("--verify-save requires PATH".to_string());
+                };
+                if value.starts_with("--") {
+                    return Err(format!("--verify-save requires PATH, got `{value}`"));
+                }
+                path = Some(PathBuf::from(value));
+            }
+            "--json" => json = true,
+            value if value.starts_with("--verify-save=") => {
+                return Err(format!(
+                    "--verify-save does not accept `=`, pass `--verify-save PATH` instead of `{value}`"
+                ));
+            }
+            value => return Err(format!("unexpected argument `{value}`")),
+        }
+    }
+    let Some(path) = path else {
+        return Err("--verify-save PATH is required".to_string());
+    };
+    Ok((path, json))
+}
+
+fn exit_verify_save_error(path: &str, code: &str, message: &str, json: bool) -> ! {
+    let bounded = bounded_verify_all_error(message);
+    eprintln!("SERVER_VERIFY status=error path={path} code={code} error={bounded}");
+    if json {
+        let payload = VerifySaveErrorJson {
+            status: "error",
+            path,
+            code,
+            error: &bounded,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("verify-save error JSON is serializable")
+        );
+    }
+    std::process::exit(if code == VERIFY_SAVE_USAGE { 2 } else { 1 });
+}
+
+/// Run `--verify-save PATH [--json]` and exit 0 (ok), 1 (invalid file), or 2 (usage).
+fn run_verify_save(args: &[String]) -> ! {
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
+    let (path, json) = match verify_save_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            if json_requested {
+                let bounded = bounded_verify_all_error(&message);
+                eprintln!(
+                    "SERVER_VERIFY status=error path=- code={VERIFY_SAVE_USAGE} error={bounded}"
+                );
+                let payload = VerifySaveErrorJson {
+                    status: "error",
+                    path: "-",
+                    code: VERIFY_SAVE_USAGE,
+                    error: &bounded,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload)
+                        .expect("verify-save error JSON is serializable")
+                );
+                std::process::exit(2);
+            }
+            eprintln!("SERVER_VERIFY status=error path=- code={VERIFY_SAVE_USAGE} error={message}");
+            std::process::exit(2);
+        }
+    };
+    let path_text = path.to_string_lossy().into_owned();
+    match townsmith_server::save::verify_save(&path) {
+        Ok(report) => {
+            if json {
+                let payload = VerifySaveJson {
+                    status: "ok",
+                    version: report.version,
+                    content: report.content,
+                    placements: report.placements,
+                    roads: report.roads,
+                    citizens: report.citizens,
+                    buildings: report.buildings,
+                    tick: report.tick,
+                    checksum: &report.checksum,
+                    bytes: report.bytes,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload)
+                        .expect("verify-save success JSON is serializable")
+                );
+            } else {
+                println!(
+                    "SERVER_VERIFY status=ok version={} content={} placements={} roads={} citizens={} buildings={} tick={} checksum={} bytes={}",
+                    report.version,
+                    report.content,
+                    report.placements,
+                    report.roads,
+                    report.citizens,
+                    report.buildings,
+                    report.tick,
+                    report.checksum,
+                    report.bytes
+                );
+            }
+            std::process::exit(0);
+        }
+        Err(error) => exit_verify_save_error(&path_text, error.code(), &error.to_string(), json),
+    }
+}
+
 /// Stable CLI code for an unusable `--lock-lease-ticks` value.
 const LOCK_LEASE_INVALID: &str = "lock_lease.invalid";
 
@@ -2862,33 +3010,15 @@ fn main() {
         return;
     }
 
-    if let Some(path) = arg_value("--verify-save") {
-        let path = PathBuf::from(path);
-        match townsmith_server::save::verify_save(&path) {
-            Ok(report) => {
-                println!(
-                    "SERVER_VERIFY status=ok version={} content={} placements={} roads={} citizens={} buildings={} tick={} checksum={} bytes={}",
-                    report.version,
-                    report.content,
-                    report.placements,
-                    report.roads,
-                    report.citizens,
-                    report.buildings,
-                    report.tick,
-                    report.checksum,
-                    report.bytes
-                );
-            }
-            Err(error) => {
-                eprintln!(
-                    "SERVER_VERIFY status=error path={} code={} error={error}",
-                    path.display(),
-                    error.code()
-                );
-                std::process::exit(1);
-            }
+    {
+        let raw_args: Vec<String> = std::env::args().collect();
+        if raw_args
+            .iter()
+            .skip(1)
+            .any(|argument| argument == "--verify-save" || argument.starts_with("--verify-save="))
+        {
+            run_verify_save(&raw_args);
         }
-        return;
     }
 
     if let Some(path) = arg_value("--load") {

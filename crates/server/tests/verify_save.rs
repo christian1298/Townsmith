@@ -129,3 +129,97 @@ fn future_version_is_refused() {
     assert_eq!(code, 1);
     assert!(stderr.contains("code=save."), "{stderr}");
 }
+
+fn run_args(args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_townsmith-server"))
+        .args(args)
+        .output()
+        .expect("run server");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn verify_save_json_is_deterministic_and_read_only() {
+    let dir = TempDir::new("json-ok");
+    let (path, world) = saved_world(&dir);
+    let before = fs::metadata(&path).expect("metadata").modified().ok();
+
+    let (code, stdout, stderr) =
+        run_args(&["--verify-save", path.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["version"], SERVER_SAVE_FORMAT_VERSION);
+    assert_eq!(value["content"], "base");
+    assert_eq!(value["placements"], 0);
+    assert_eq!(value["roads"], 0);
+    assert_eq!(value["citizens"], world.population);
+    assert_eq!(value["buildings"], world.buildings);
+    assert_eq!(value["tick"], 0);
+    assert_eq!(value["checksum"], world.checksum());
+    assert!(value["bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let (code2, stdout2, stderr2) =
+        run_args(&["--verify-save", path.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code2, 0, "stderr: {stderr2}");
+    assert_eq!(stdout, stdout2, "JSON output must be byte-identical");
+    let after = fs::metadata(&path).expect("metadata").modified().ok();
+    assert_eq!(before, after, "verification must not touch the file");
+}
+
+#[test]
+fn verify_save_json_missing_file_is_structured_error() {
+    let dir = TempDir::new("json-missing");
+    let path = dir.path().join("nope.json");
+    let (code, stdout, stderr) =
+        run_args(&["--verify-save", path.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 1);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["path"], path.to_str().expect("utf8"));
+    assert_eq!(value["code"], "save.not_found");
+    assert!(value["error"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(stderr.contains("SERVER_VERIFY status=error"), "{stderr}");
+    assert!(stderr.contains("code=save.not_found"), "{stderr}");
+}
+
+#[test]
+fn verify_save_json_corrupt_file_is_bounded_error() {
+    let dir = TempDir::new("json-corrupt");
+    let path = dir.path().join("corrupt.json");
+    fs::write(&path, vec![b'{'; 4096]).expect("write");
+    let (code, stdout, stderr) =
+        run_args(&["--verify-save", path.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 1);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "error");
+    assert!(value["code"]
+        .as_str()
+        .is_some_and(|code| code.starts_with("save.")));
+    let error = value["error"].as_str().expect("error text");
+    assert!(error.chars().count() <= 512, "{}", error.len());
+    assert!(stderr.contains("SERVER_VERIFY status=error"), "{stderr}");
+}
+
+#[test]
+fn verify_save_json_usage_errors_exit_2() {
+    let (code, stdout, stderr) = run_args(&["--verify-save", "--json"]);
+    assert_eq!(code, 2);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["code"], "verify_save.usage");
+    assert_eq!(value["path"], "-");
+    assert!(stderr.contains("code=verify_save.usage"), "{stderr}");
+
+    let (code, stdout, stderr) = run_args(&["--verify-save=world.json"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("code=verify_save.usage"), "{stderr}");
+}

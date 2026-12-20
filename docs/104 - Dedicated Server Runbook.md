@@ -265,11 +265,13 @@ world.json.bak.N    up to N
 | Command | Role | Effect |
 |---|---|---|
 | `--verify-save PATH` | single file | Reads the named file **directly** (no `.bak` fallback), runs every loader check, recomputes the world checksum, and writes nothing. |
+| `--verify-save PATH --json` | single file | Same report as one deterministic single-line JSON object: `status`, `version`, `content`, `placements`, `roads`, `citizens`, `buildings`, `tick`, `checksum`, and `bytes`. |
 | `--verify-all --save PATH` | primary + chain | Inventories the primary, `.bak`, and `.bak.1`…`.bak.10` that exist, prints a SHA-256 and verify status per file, and classifies the chain. |
 | `--verify-all --save PATH --json` | primary + chain | Same report as one JSON object: `status`, `files`, `verified`, `unverified`, `primary`, `newest`, `checksum`, and a newest-first `chain` array. |
 
 ```bash
 ./townsmith-server --verify-save /srv/townsmith/world.json.bak.1
+./townsmith-server --verify-save /srv/townsmith/world.json.bak.1 --json
 ./townsmith-server --verify-all --save /srv/townsmith/world.json
 ```
 
@@ -280,7 +282,12 @@ SERVER_VERIFY status=ok version=1 content=base placements=0 roads=0 citizens=327
 ```
 
 An invalid file prints `SERVER_VERIFY status=error path=… code=save.* error=…`
-and exits 1. Because saves do not store a checksum field, the printed checksum
+and exits 1; with `--json`, stdout carries one bounded error object
+`{status:"error", path, code, error}` (detail capped at 512 characters) while
+the human marker stays on stderr. Unusable arguments (`--verify-save` with no
+PATH, duplicate flag, `--verify-save=PATH`, or an unexpected argument) exit 2
+with `code=verify_save.usage` (JSON error on stdout when `--json` was
+requested). Because saves do not store a checksum field, the printed checksum
 is recomputed from the restored state: compare it with the checksum the server
 logged when that save was written. Verification also accepts any file in the
 rotation chain (same format) and stops before any listener is opened.
