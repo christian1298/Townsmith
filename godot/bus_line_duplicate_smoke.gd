@@ -83,8 +83,8 @@ func _run() -> void:
 		SEED, PackedFloat32Array([182.0, 125.0, 190.0, 125.0, 198.0, 125.0]),
 		40, 600, 2.0
 	)
-	var named: Dictionary = _world.core.transit_update_line(
-		SEED, 2, "Riverside Express", 55, 300, 3.25
+	var named: Dictionary = _world.core.transit_update_line_with_schedule(
+		SEED, 2, "Riverside Express", 55, 300, 3.25, 360, 1200
 	)
 	if not _check(
 		bool(add_one.get("ok", false)) and bool(add_two.get("ok", false))
@@ -128,6 +128,8 @@ func _run() -> void:
 		and _panel.field_text("headway") == "300"
 		and _panel.field_text("capacity") == "55"
 		and absf(float(_panel.field_text("fare")) - 3.25) <= 1e-9
+		and _panel.field_text("service_start") == "360"
+		and _panel.field_text("service_end") == "1200"
 		and _panel.duplicate_preview_name() == "Riverside Express (copy)",
 		"select.line2"
 	) and focus_ok
@@ -268,6 +270,8 @@ func _run() -> void:
 		and _panel.field_text("headway") == "300"
 		and _panel.field_text("capacity") == "55"
 		and absf(float(_panel.field_text("fare")) - 3.25) <= 1e-9
+		and _panel.field_text("service_start") == "360"
+		and _panel.field_text("service_end") == "1200"
 		and _panel.last_error_code() == ""
 		and _panel.status_kind() == "ok"
 		and _panel.status_text() == _panel.last_announcement()
@@ -294,6 +298,9 @@ func _run() -> void:
 		and int(dup_row.get("capacity", 0)) == 55
 		and int(dup_row.get("headway_s", 0)) == 300
 		and absf(float(dup_row.get("fare", 0.0)) - 3.25) <= 1e-9
+		and int(dup_row.get("service_start_min", 0)) == 360
+		and int(dup_row.get("service_end_min", 0)) == 1200
+		and str(dup_row.get("service_hours", "")) == "06:00-20:00"
 		and str(source_after.get("checksum", "")) == str(line2_initial.get("checksum", "")),
 		"copy.fields_stops_source_unchanged"
 	)

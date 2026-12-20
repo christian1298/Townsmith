@@ -112,7 +112,10 @@ func _run() -> void:
 		str(initial_line1.get("name", "x")) == ""
 		and str(initial_line1.get("label", "")) == "Line 1"
 		and str(initial_line2.get("name", "x")) == ""
-		and str(initial_line2.get("label", "")) == "Line 2",
+		and str(initial_line2.get("label", "")) == "Line 2"
+		and int(initial_line1.get("service_start_min", 0)) == -1
+		and int(initial_line1.get("service_end_min", 0)) == -1
+		and str(initial_line1.get("service_hours", "")) == "24h",
 		"fixture.bridge_fields"
 	)
 	var initial_checksum := str(initial.get("checksum", ""))
@@ -145,7 +148,9 @@ func _run() -> void:
 		and _panel.field_text("headway") == "600"
 		and _panel.field_text("capacity") == "40"
 		and _panel.field_text("fare").is_valid_float()
-		and absf(float(_panel.field_text("fare")) - 2.0) <= 1e-9,
+		and absf(float(_panel.field_text("fare")) - 2.0) <= 1e-9
+		and _panel.field_text("service_start") == ""
+		and _panel.field_text("service_end") == "",
 		"select.line2_fields"
 	)
 
@@ -154,6 +159,8 @@ func _run() -> void:
 	_panel.set_field_text("headway", "300")
 	_panel.set_field_text("capacity", "60")
 	_panel.set_field_text("fare", "2.5")
+	_panel.set_field_text("service_start", "360")
+	_panel.set_field_text("service_end", "1200")
 	_check(_panel.focus_control("apply") and _panel.focused_id() == "apply", "apply.focus")
 	_key(KEY_ENTER)
 	var after_edit: Dictionary = _world.core.transit_lines()
@@ -181,6 +188,13 @@ func _run() -> void:
 	var fare_ok := _check(
 		absf(float(edited_line2.get("fare", 0.0)) - 2.5) <= 1e-9,
 		"fare.applied"
+	)
+	_check(
+		int(edited_line2.get("service_start_min", 0)) == 360
+		and int(edited_line2.get("service_end_min", 0)) == 1200
+		and int(edited_line2.get("service_window_min", 0)) == 840
+		and str(edited_line2.get("service_hours", "")) == "06:00-20:00",
+		"schedule.applied"
 	)
 	var edit_checksum := str(after_edit.get("checksum", ""))
 	_check(
@@ -212,7 +226,9 @@ func _run() -> void:
 		saved_ok
 		and saved_text.contains("\"name\": \"Riverside Express\"")
 		and saved_text.contains("\"headway_s\": 300")
-		and saved_text.contains("\"vehicle_capacity\": 60"),
+		and saved_text.contains("\"vehicle_capacity\": 60")
+		and saved_text.contains("\"service_start_min\": 360")
+		and saved_text.contains("\"service_end_min\": 1200"),
 		"persist.saved_fields"
 	)
 	var fresh = TownsmithCore.new()
@@ -225,6 +241,9 @@ func _run() -> void:
 		and int(fresh_line2.get("headway_s", 0)) == 300
 		and int(fresh_line2.get("capacity", 0)) == 60
 		and absf(float(fresh_line2.get("fare", 0.0)) - 2.5) <= 1e-9
+		and int(fresh_line2.get("service_start_min", 0)) == 360
+		and int(fresh_line2.get("service_end_min", 0)) == 1200
+		and str(fresh_line2.get("service_hours", "")) == "06:00-20:00"
 		and str(fresh_lines.get("checksum", "")) == edit_checksum,
 		"persist.fresh_reload"
 	)
@@ -238,7 +257,9 @@ func _run() -> void:
 		and str(reloaded_line2.get("name", "")) == "Riverside Express"
 		and int(reloaded_line2.get("headway_s", 0)) == 300
 		and int(reloaded_line2.get("capacity", 0)) == 60
-		and absf(float(reloaded_line2.get("fare", 0.0)) - 2.5) <= 1e-9,
+		and absf(float(reloaded_line2.get("fare", 0.0)) - 2.5) <= 1e-9
+		and int(reloaded_line2.get("service_start_min", 0)) == 360
+		and int(reloaded_line2.get("service_end_min", 0)) == 1200,
 		"persist.live_reload"
 	)
 
@@ -259,11 +280,39 @@ func _run() -> void:
 	refuse_ok = _try_refusal("capacity", "", 600, 0, 2.0, "invalid_capacity") and refuse_ok
 	refuse_ok = _try_refusal("headway", "", 1, 40, 2.0, "invalid_headway") and refuse_ok
 	refuse_ok = _try_refusal("fare", "", 600, 40, -1.0, "invalid_fare") and refuse_ok
+	_panel.set_field_text("name", "")
+	_panel.set_field_text("headway", "600")
+	_panel.set_field_text("capacity", "40")
+	_panel.set_field_text("fare", "2.0")
+	_panel.set_field_text("service_start", "600")
+	_panel.set_field_text("service_end", "300")
+	_panel.focus_control("apply")
+	_key(KEY_ENTER)
+	refuse_ok = _check(
+		_panel.is_open()
+		and _panel.last_error_code() == "invalid_service_window"
+		and str(_world.core.transit_lines().get("checksum", "")) == refusal_baseline,
+		"refuse.invalid_service_window"
+	) and refuse_ok
+	_panel.set_field_text("service_start", "600")
+	_panel.set_field_text("service_end", "")
+	_panel.focus_control("apply")
+	_key(KEY_ENTER)
+	refuse_ok = _check(
+		_panel.is_open()
+		and _panel.last_error_code() == "incomplete_service_window"
+		and str(_world.core.transit_lines().get("checksum", "")) == refusal_baseline,
+		"refuse.incomplete_service_window"
+	) and refuse_ok
+	_panel.set_field_text("service_start", "")
+	_panel.set_field_text("service_end", "")
 	# Local parse errors and no-op edits never reach the bridge either.
 	_panel.set_field_text("name", "")
 	_panel.set_field_text("headway", "abc")
 	_panel.set_field_text("capacity", "40")
 	_panel.set_field_text("fare", "2.0")
+	_panel.set_field_text("service_start", "")
+	_panel.set_field_text("service_end", "")
 	_panel.focus_control("apply")
 	_key(KEY_ENTER)
 	refuse_ok = _check(
@@ -288,6 +337,8 @@ func _run() -> void:
 	# --- cancel discards pending edits, restores focus ----------------------
 	_panel.set_field_text("name", "Discarded Name")
 	_panel.set_field_text("headway", "120")
+	_panel.set_field_text("service_start", "60")
+	_panel.set_field_text("service_end", "180")
 	_key(KEY_ESCAPE)
 	_check(
 		not _panel.is_open()
@@ -301,7 +352,9 @@ func _run() -> void:
 	_check(
 		_panel.is_open()
 		and _panel.field_text("name") == ""
-		and _panel.field_text("headway") == "600",
+		and _panel.field_text("headway") == "600"
+		and _panel.field_text("service_start") == ""
+		and _panel.field_text("service_end") == "",
 		"cancel.fields_restored"
 	)
 	_key(KEY_ESCAPE)
@@ -325,6 +378,14 @@ func _run() -> void:
 	pad_ok = _world._dispatch_gamepad("ui_down") and pad_ok  # fare
 	pad_ok = _world._dispatch_gamepad("ui_right") and pad_ok
 	pad_ok = _check(absf(float(_panel.field_text("fare")) - 2.5) <= 1e-9, "pad.fare_step") and pad_ok
+	pad_ok = _world._dispatch_gamepad("ui_down") and pad_ok  # service_start
+	pad_ok = _check(_panel.focused_id() == "service_start", "pad.start_focus") and pad_ok
+	pad_ok = _world._dispatch_gamepad("ui_right") and pad_ok
+	pad_ok = _check(_panel.field_text("service_start") == "30", "pad.start_step") and pad_ok
+	pad_ok = _world._dispatch_gamepad("ui_down") and pad_ok  # service_end
+	pad_ok = _check(_panel.focused_id() == "service_end", "pad.end_focus") and pad_ok
+	pad_ok = _world._dispatch_gamepad("ui_left") and pad_ok
+	pad_ok = _check(_panel.field_text("service_end") == "1410", "pad.end_step") and pad_ok
 	pad_ok = _world._dispatch_gamepad("ui_down") and pad_ok  # apply
 	pad_ok = _check(_panel.focused_id() == "apply", "pad.apply_focus") and pad_ok
 	pad_ok = _world._dispatch_gamepad("ui_accept") and pad_ok
@@ -334,6 +395,9 @@ func _run() -> void:
 		and int(pad_line1.get("headway_s", 0)) == 660
 		and int(pad_line1.get("capacity", 0)) == 45
 		and absf(float(pad_line1.get("fare", 0.0)) - 2.5) <= 1e-9
+		and int(pad_line1.get("service_start_min", 0)) == 30
+		and int(pad_line1.get("service_end_min", 0)) == 1410
+		and int(pad_line1.get("service_window_min", 0)) == 1380
 		and _world.get_viewport().gui_get_focus_owner() == _world.bus_edit_button,
 		"pad.applied_focus"
 	) and pad_ok
@@ -459,6 +523,8 @@ func _snapshot_ok() -> bool:
 		and int(row.get("headway_s", 0)) == 600
 		and int(row.get("capacity", 0)) == 40
 		and absf(float(row.get("fare", 0.0)) - 2.0) <= 1e-9
+		and int(row.get("service_start_min", 0)) == -1
+		and int(row.get("service_end_min", 0)) == -1
 	)
 
 

@@ -2,9 +2,10 @@
 # Headless contract for committed bus line editing (docs/02, docs/56, docs/101).
 #
 # Boots the real `world_placement.tscn` inside `bus_line_editor_smoke.tscn`,
-# drives the empty state, line selection, name/headway/capacity/fare edits,
-# save/load persistence, stable refusals with no mutation, cancel/focus restore,
-# pad stepping/apply/cancel, photo/reduced-motion safety, a11y, and EN/DE.
+# drives the empty state, line selection, name/headway/capacity/fare and
+# operating-hours edits, save/load persistence, stable refusals with no
+# mutation, cancel/focus restore, pad stepping/apply/cancel,
+# photo/reduced-motion safety, a11y, and EN/DE.
 #
 # Success:
 #   TRANSIT_LINE_EDIT status=ok checks=<n> name=1 headway=1 capacity=1 fare=1 persist=1 refuse=1 pad=1 i18n=1
