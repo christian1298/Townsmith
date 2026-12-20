@@ -2,7 +2,7 @@
 title: Bug Hunt Findings
 project: Townsmith
 status: audit-report
-updated: 2026-12-19
+updated: 2026-12-20
 tags:
   - townsmith
   - audit
@@ -27,6 +27,41 @@ tags:
 | Core Rust crates (CORE-01..07) | 7 | 0 | 3 | 4 |
 | **Total** | **25** | **3** | **13** | **9** |
 
+## Fix session status (2026-12-20)
+
+> [!success] All 25 confirmed findings fixed
+> The read-only audit above is the historical record at `07147c4a`. The follow-up fix session landed every finding in five squash-merged PRs: **#1084** tooling (`c5fad826`, `TOOL-01..04`), **#1085** core Rust (`7e5bf2c8`, `CORE-01..07`), **#1086** Godot UI (`a953db46`, `UI-01..07`), **#1087** server (`6370048d`, `SRV-01/02/03/06/07`), and **#1088** bridge (`fc7bee71`, `SRV-04/05`). Each finding below is marked fixed with its regression evidence; no accepted ADR was changed.
+
+| Finding | Status | PR / regression evidence |
+|---|---|---|
+| TOOL-01 | Fixed | #1084 — docs/103 target-cache recovery + `run.sh` failure hint; `scripts/smoke_repo_tooling.sh` |
+| TOOL-02 | Fixed | #1084 — `build_godot_ext.sh` resolves `cargo metadata` target directory; self-test absolute/relative `CARGO_TARGET_DIR` + real build |
+| TOOL-03 | Fixed | #1084 — temp copy + atomic `mv`; self-test proves old inode bytes remain readable and destination replaced |
+| TOOL-04 | Fixed | #1084 — `collect_logs.sh` copies relative to session root; self-test asserts direct bundle paths |
+| UI-01 | Fixed | #1086 — `Profile.delete_profile` unlinks nested symlinks; `smoke_profile_picker.sh` nested-symlink case |
+| UI-02 | Fixed | #1086 — unavailable locale rejected and failed import restores exact file bytes; `smoke_settings_export_import.sh` |
+| UI-03 | Fixed | #1086 — normalized regional pack resolution (`pt_BR`/`pt_br`); `smoke_language_pack.sh` |
+| UI-04 | Fixed | #1086 — Show-me toasts use `base.ui.first_hour.next.show.*`; `smoke_first_hour.sh` EN/DE |
+| UI-05 | Fixed | #1086 — locale refresh clears unrelated status; `smoke_settings_export_import.sh` |
+| UI-06 | Fixed | #1086 — signed negative `net_contribution`; `smoke_district_budget.sh` checks=314 |
+| UI-07 | Fixed | #1086 — structural `version` in version failure; `smoke_settings_export_import.sh` |
+| SRV-01 | Fixed | #1087 — rollback transplants `account`/`auth_family`/`peer_ip`/`save_rotate`; world unit tests for preservation, ban eviction, logout revocation |
+| SRV-02 | Fixed | #1087 — rollback preserves `content_read_only`/`runtime_content` and rejects read-only rollback; world + listener tests |
+| SRV-03 | Fixed | #1087 — rollback requires `session_hello`; `journal_rollback_listen.rs` no-hello rejection test |
+| SRV-04 | Fixed | #1088 — bridge `PedestrianUndoProvenance` generation + records invalidated on economy clear/load/path clear; Rust provenance test + `pedestrian_undo_smoke.tscn` checks=164 |
+| SRV-05 | Fixed | #1088 — `ProductionInput.now_s` + live `condition_at` + `condition_factor` output/payload; core and bridge regression tests; `production_panel_smoke.tscn` checks=158 |
+| SRV-06 | Fixed | #1087 — heartbeat reports `kind=read_only` for read-only content worlds; `status_identity.rs` listener test |
+| SRV-07 | Fixed | #1087 — derived backup names over 255 bytes treated absent; `status.rs` max-length footprint test |
+| CORE-01 | Fixed | #1085 — painted-zone tax multipliers apply zone rates; `core_city` regression test |
+| CORE-02 | Fixed | #1085 — zero-day `WasteStore::advance` no-op; `core_city` empty/populated test |
+| CORE-03 | Fixed | #1085 — zero/non-finite industry tick preserves supply/checksum; `core_city` regression test |
+| CORE-04 | Fixed | #1085 — empty road graph yields `NoRoad`; `core_city` frontage test |
+| CORE-05 | Fixed | #1085 — district budget report returns clamped `month_days`; `core_city` test for 0/1/366/1000 |
+| CORE-06 | Fixed | #1085 — non-finite condition (including `-inf`) fails open; `core_city` derived-helper test |
+| CORE-07 | Fixed | #1085 — complete-site requirement in planners + `ConstructionStore::validate`; `core_city` invalid complete-stamp test |
+
+Fix-session verification: all five PRs passed 33/33 CI checks. Locally `./scripts/check.sh` passed on final `master`, including fmt, workspace Clippy/tests, locale/content schema, and tool self-tests; affected server tests/smokes (full `townsmith-server` suite, status identity, accept-missing-content, rollback listener) and Godot smokes (`pedestrian_undo_smoke.tscn` checks=164, `pedestrian_ui_smoke.tscn` checks=85, `pedestrian_overlay_smoke.tscn` checks=72, `production_panel_smoke.tscn` checks=158, plus UI profile/settings/language/first-hour/district-budget/menu/locale smokes) passed green. The human Q-101 M0 playtest remains the only open M0 acceptance blocker.
+
 ## Audit method and baseline
 
 - Baseline: `master` at `07147c4a` (`feat: wave 92 integration train`), clean checkout.
@@ -49,6 +84,8 @@ tags:
 
 ### TOOL-01 — Corrupted `target/` cache produces a misleading `./run.sh` build failure (P2)
 
+**Status: Fixed** (PR #1084; `scripts/smoke_repo_tooling.sh` + docs/103).
+
 - **Where:** `scripts/build_godot_ext.sh` (invoked by `run.sh`); user-facing diagnosis missing from `docs/103 - Troubleshooting and Support Bundles.md` §4.
 - **Problem:** When ignored build artifacts under `target/debug` are corrupted/invalid, `cargo build` fails with confusing missing-crate/`SIGBUS`/shared-object errors. `run.sh` does not detect or recover from a broken cache, and the troubleshooting guide only suggests rerunning `build_godot_ext.sh`, which repeats the same failure.
 - **Evidence:** `stat target/debug/deps/libzeroize_derive-eba9166313a2d986.so` → `Invalid argument`; fresh target build succeeded; main target rebuild + `./run.sh --headless --quit-after 2` succeeded afterward.
@@ -56,6 +93,8 @@ tags:
 - **Regression/doc check:** Troubleshooting note includes the recovery command; a smoke script could assert the hint appears on a simulated build failure.
 
 ### TOOL-02 — `scripts/build_godot_ext.sh` ignores `CARGO_TARGET_DIR` (P2)
+
+**Status: Fixed** (PR #1084; `scripts/smoke_repo_tooling.sh` (`CARGO_TARGET_DIR` absolute/relative) + real build).
 
 - **Where:** `scripts/build_godot_ext.sh:7-16`.
 - **Problem:** Cargo honours `CARGO_TARGET_DIR`, but the script always copies from `$ROOT/target/{debug,release}/libtownsmith_core.so`. If `CARGO_TARGET_DIR` is set, the newly built library lands elsewhere and the script either copies a **stale** root `target` library or fails with a missing-file error. This breaks the natural workaround for TOOL-01.
@@ -65,6 +104,8 @@ tags:
 
 ### TOOL-03 — In-place GDExtension overwrite can crash a running Godot or concurrent smoke (P3)
 
+**Status: Fixed** (PR #1084; `scripts/smoke_repo_tooling.sh` old-inode atomic replacement test).
+
 - **Where:** `scripts/build_godot_ext.sh:15-16`; smoke scripts that unconditionally call `build_godot_ext.sh` (e.g. `scripts/smoke_district_panel.sh:25`).
 - **Problem:** `cp "$SOURCE" "$ROOT/godot/bin/libtownsmith_core.so"` truncates and rewrites the destination in place. A running Godot process (or a parallel smoke shard) that has mapped the old shared library can receive `SIGBUS`/`SIGSEGV` or load a mixed binary. Rebuilding while the game is open is a normal user action.
 - **Evidence:** Running four standalone smoke shards in parallel in one checkout (some scripts rebuild/copy the `.so`) crashed `smoke_time_rebind` (signal 11) and the second run of `smoke_sound_cues` (status 134); both passed when rerun sequentially. The `.so` mtime/size changed during the parallel run.
@@ -72,6 +113,8 @@ tags:
 - **Regression test:** Build a fake `GODOT`/smoke harness that holds the `.so` open while `build_godot_ext.sh` runs and assert the old inode remains unchanged and the new destination is complete.
 
 ### TOOL-04 — `scripts/collect_logs.sh` nests playtest bundles under the absolute checkout path (P3)
+
+**Status: Fixed** (PR #1084; `scripts/smoke_repo_tooling.sh` support-bundle path test).
 
 - **Where:** `scripts/collect_logs.sh:80-87`.
 - **Problem:** `cp --parents` is given absolute paths (`$latest` comes from a find on `$ROOT/...`), so GNU `cp --parents` reproduces the leading absolute path under the destination instead of the promised `playtest_sessions/<latest>/...` layout. `docs/103` §2 promises `playtest_sessions/**`.
@@ -85,6 +128,8 @@ tags:
 
 ### UI-01 — `Profile.delete_profile` follows nested symlinks and deletes external files (P1)
 
+**Status: Fixed** (PR #1086; `smoke_profile_picker.sh` nested-symlink regression).
+
 - **Where:** `godot/profile.gd:521` (`delete_profile`), `:539` (only top-level symlink check), `:560` (`_remove_profile_dir_recursive`), `:570-579`.
 - **Problem:** `delete_profile` rejects the profile root itself being a symlink, but `_remove_profile_dir_recursive` recurses into any descendant where `DirAccess.current_is_dir()` is true without checking `is_link()`. A symlinked subdirectory inside a stored profile is traversed and files in its external target are deleted.
 - **Evidence:** Temporary probe created `profiles/foo/linkout -> /tmp/.../victimdir/` with `important.txt`; `Profile.delete_profile("foo")` returned `removed` and deleted `victimdir/important.txt`.
@@ -92,6 +137,8 @@ tags:
 - **Regression test:** Profile with symlink to external directory containing a sentinel file; delete profile; assert sentinel and target directory remain, symlink/profile root removed.
 
 ### UI-02 — Failed settings import restores memory but leaves imported values persisted on disk (P2)
+
+**Status: Fixed** (PR #1086; `smoke_settings_export_import.sh` unavailable-locale + rollback regression).
 
 - **Where:** `godot/settings_profiles.gd:736-742` (`_check_language`), `godot/main_menu.gd:9440-9458` (confirm handler), `:9334` (`_menu_state_matches`).
 - **Problem:** `_check_language` checks only syntax (`MenuSettings.sanitize_language(value) == value`), not whether the locale is built-in or installed. A document with a syntactically valid unsupported locale such as `fr` passes validation. Confirmation applies settings, saves them to disk, then `_menu_state_matches` fails because the locale resolves to `en`; the failure path restores only live values with `_apply_menu_settings_state(before)` and never rewrites the pre-import state to disk.
@@ -101,6 +148,8 @@ tags:
 
 ### UI-03 — Regional language-pack codes are never selected (P2)
 
+**Status: Fixed** (PR #1086; `smoke_language_pack.sh` `pt_BR`/`pt_br` regression).
+
 - **Where:** `godot/world_i18n.gd:8979-8990` (`set_locale`), `:9041-9048` (`available_locales`), `:9082-9088` (`_pack_for`), `:9303-9316` (`_resolve_locale`).
 - **Problem:** Language packs can carry uppercase region codes such as `pt_BR`, and `available_locales()` exposes that exact code. `set_locale` lowercases the requested code to `pt_br` and checks it against `_pack_codes` (which stores `pt_BR`); `_resolve_locale` lowercases and checks only the language prefix `pt` against `_pack_codes`; `_pack_for` compares case-sensitively. Regional packs therefore never resolve.
 - **Evidence:** Probe with pack `pt_BR.json`: `available=["en","de","pt_BR"]`, but both `set_locale("pt_BR")` and `set_locale("pt_br")` resolved to `en`; menu title stayed `Townsmith` instead of `Cidade Forja`.
@@ -109,12 +158,16 @@ tags:
 
 ### UI-04 — Next-steps “Show me” toasts emit missing i18n keys (P2)
 
+**Status: Fixed** (PR #1086; `smoke_first_hour.sh` EN/DE Show-me toast regression).
+
 - **Where:** `godot/world_placement.gd:13252,13266,13274,13282,13288`; key tables `godot/world_i18n.gd:614-618` (EN), `:5064-5068` (DE).
 - **Problem:** `_on_first_hour_show_me` asks for `base.ui.first_hour.show.services`, `.show.upgrade`, `.show.one_way`, `.show.terraform`, `.show.bus`. The tables only define `base.ui.first_hour.next.show.*`; `WorldI18n.t` returns `!key!` for missing keys, so players see raw placeholders in the toast.
 - **Fix:** Use the existing `base.ui.first_hour.next.show.<id>` keys (or add matching aliases) consistently for all five branches.
 - **Regression test:** Drive the next-page `show_me_requested` signal for every next-step ID in EN and DE; assert toast text contains no `!base.ui.` and equals the localized key.
 
 ### UI-05 — Changing locale overwrites unrelated settings status with `Could not save settings.` (P2)
+
+**Status: Fixed** (PR #1086; `smoke_settings_export_import.sh` locale status regression).
 
 - **Where:** `godot/main_menu.gd:5193-5194` (`_apply_locale`), shared `_settings_status` used by export/import/reset/keybind flows.
 - **Problem:** Every locale refresh replaces any non-empty `_settings_status` with `base.ui.menu.settings.save_failed`, so a successful export/import/reset/keybind message becomes a false save-failure message merely because the language changed.
@@ -123,12 +176,16 @@ tags:
 
 ### UI-06 — Negative district net contribution is displayed as positive (P2)
 
+**Status: Fixed** (PR #1086; `smoke_district_budget.sh` negative/positive net-contribution regression).
+
 - **Where:** `godot/district_budget_panel.gd:778-790` (`_signed_or_dash`), calls at `:600`, `:775`; coloring at `:583-591`.
 - **Problem:** `_signed_or_dash(row, key, negative=false)` always applies `absf(amount)` and `_fmt_amount` adds `+`, but `net_contribution` is passed with `negative=false` for both row summary and detail. A negative net contribution renders as `+1,500` while row coloring still treats the original negative value as an expense.
 - **Fix:** Preserve the sign for net contribution (only use `absf`/forced sign for genuine magnitude rows), and keep coloring/prefix consistent.
 - **Regression test:** District row with negative `net_contribution`: assert row/detail strings contain `-` and not `+`; positive still shows `+`.
 
 ### UI-07 — Unsupported settings version message drops the actual version number (P3)
+
+**Status: Fixed** (PR #1086; `smoke_settings_export_import.sh` version message regression).
 
 - **Where:** `godot/settings_profiles.gd:442` (`_fail(CODE_VERSION, ...)`), `:749-756` (`_fail`), `:791-796` (`message_args`), `godot/main_menu.gd:9087-9091`; key `godot/world_i18n.gd:3885`.
 - **Problem:** `_fail` stores the version only inside free-text `detail` and does not add a `"version"` field. `message_args` reads `result.get("version", "")`, so `Unsupported settings version {version}; expected {expected}.` renders an empty version (`Unsupported settings version ; expected 1.`).
@@ -141,6 +198,8 @@ tags:
 
 ### SRV-01 — Journal rollback drops active session account, token family, peer IP, and `save_rotate` (P1)
 
+**Status: Fixed** (PR #1087; world rollback preservation/ban/logout tests).
+
 - **Where:** `crates/server/src/world.rs:2543-2593` (`apply_rollback_save`); defaults at `:1657,1666-1667,1681`; session fields at `:2527-2533,1853-1872`.
 - **Problem:** `apply_rollback_save` rebuilds via `Self::restore(save)` and transplants many process fields but omits `account`, `auth_family`, `peer_ip`, and `save_rotate`, despite documenting that session/auth/token/process state survives.
 - **Trigger/evidence:** Authenticated Admin connection (`hello=true`, account + token family + role Admin) applies `journal_rollback_apply`. Afterward role/hello survive but `account=None`, `auth_family=None`, `peer_ip=None`; the ban-eviction check (`world.rs:2719-2737`) no longer sees the account/IP, `Logout` (`world.rs:2979-2981`) cannot revoke the token family, and listener save rotation (`listen.rs:2595-2599`) silently reverts to single `.bak`.
@@ -149,6 +208,8 @@ tags:
 
 ### SRV-02 — Journal rollback clears D-035 read-only content mode and drops runtime content (P1)
 
+**Status: Fixed** (PR #1087; world and listener read-only rollback tests).
+
 - **Where:** `crates/server/src/world.rs:1641-1642` (`restore` sets `content_read_only: false`, `runtime_content: None`), `:2553-2593` (not transplanted); read-only gate `:2816-2821`; listener rollback interception `listen.rs:956-964,1084-1090`.
 - **Problem:** `apply_rollback_save` does not preserve `content_read_only` or process-only `runtime_content`; `handle_rollback` never checks the read-only flag. A rollback on a `--accept-missing-content` world can succeed (including through the startup boundary at `last_seq: 0`) and then `content_read_only` becomes false, so content-mutating commands pass the gate and saves no longer report `content_read_only`; live-pack worlds also lose `runtime_content`.
 - **Fix:** Transplant `content_read_only` and `runtime_content`, and reject rollback preview/apply in a read-only world (or guarantee the flag survives and commands stay blocked).
@@ -156,12 +217,16 @@ tags:
 
 ### SRV-03 — Rollback skips the session-hello check required by other Admin listener commands (P2)
 
+**Status: Fixed** (PR #1087; `journal_rollback_listen.rs` no-hello rejection test).
+
 - **Where:** `crates/server/src/listen.rs:1084-1090` (`handle_rollback`) vs `:1205-1217` (`kick`), `:1293-1305` (`ban`), `:1431-1443` (`ban_ip`), `:1554-1560` (`list_bans`); routing `:956-964`.
 - **Problem:** `handle_rollback` checks only `world.session_role(connection_id) == Admin`, never `world.session_hello(connection_id)`. With `--role admin` (or any harness defaulting to Admin), a freshly opened unauthenticated connection can call `journal_rollback_preview` to read boundary metadata/checksums or `journal_rollback_apply` to roll back the world before hello/auth.
 - **Fix:** Require `session_hello(connection_id)` (returning `auth.required`, matching the other Admin handlers) before role/preview/apply handling.
 - **Regression test:** Listener with default Admin role and no hello: both rollback commands are rejected until `session_hello` is true.
 
 ### SRV-04 — Pedestrian undo refunds/debits whichever treasury is currently open (P2)
+
+**Status: Fixed** (PR #1088; Rust provenance test + `pedestrian_undo_smoke.tscn` economy-clear regression).
 
 - **Where:** `crates/godot_ext/src/lib.rs:21102-21186` (`undo_pedestrian_add_in_stores`), `:21194-21278` (`undo_pedestrian_remove_in_stores`), `:11526-11536` (`economy_clear`); entry points `:3674-3724,3736-3808`.
 - **Problem:** Undo helpers verify only path-store checksums/id and `treasury.seed == seed`; they do not record or verify the treasury instance that paid/received the original charge. `economy_clear` clears economy/road-charge provenance but leaves pedestrian paths and shell undo entries alive.
@@ -171,6 +236,8 @@ tags:
 
 ### SRV-05 — `production_state` reports stale stored condition and ignores condition output efficiency (P2)
 
+**Status: Fixed** (PR #1088; `core_city`/`godot_ext` live-condition vs `industry_tick` regression + `production_panel_smoke.tscn`).
+
 - **Where:** `crates/core_city/src/production.rs:431-434,461-466`; live industry path `crates/core_city/src/industry.rs:263-286`; bridge report `crates/godot_ext/src/lib.rs:11756-11786,11909-11991`.
 - **Problem:** `production_overview` reports stored `placement.condition` instead of live `condition_at(completed_at_s, now_s)` and computes `output_per_day = output_per_worker_day * workers * power` without `condition_factor`. The live industry tick multiplies output by condition efficiency, so the dashboard disagrees with actual production and aging.
 - **Trigger:** Completed building aged ~10 simulated years has live condition ≈0.8 and 85% output efficiency; `production_state` reports condition `1.0` and 100% output. Stored `condition=0.0` reports full output while tick produces 25%.
@@ -179,12 +246,16 @@ tags:
 
 ### SRV-06 — Heartbeat reports `content=live` for read-only missing/mismatched-pack worlds (P3)
 
+**Status: Fixed** (PR #1087; `status_identity.rs` read-only heartbeat test).
+
 - **Where:** `crates/server/src/listen.rs:352-371`; contract `crates/server/src/status.rs:658-678`; read-only setup `crates/server/src/main.rs:742-753,2533-2536`.
 - **Problem:** Heartbeat derives `ContentStatus` solely from `world.content.as_ref()`, ignoring `content_read_only` and `runtime_content`. A world opened with `--accept-missing-content` keeps saved content identity for diagnostics but has `content_read_only=true` and no runtime content; heartbeat emits `kind="live"` with the saved pack, contradicting startup/read-only truth.
 - **Fix:** Derive from `content_read_only`/`runtime_content` so read-only worlds report an explicit read-only/unavailable state (or `base`) rather than `live`.
 - **Regression test:** Start a base-only listener with `--accept-missing-content` loading a content-bound save; assert heartbeat/status marker does not report `content=live` with the unserved pack.
 
 ### SRV-07 — `scan_save_footprint` accepts 255-byte names then falsely reports `partial`/`backup_unreadable` (P3)
+
+**Status: Fixed** (PR #1087; `status.rs` max-length primary footprint test).
 
 - **Where:** `crates/server/src/status.rs:333-334,533-535,595-615,459-471,626-642`.
 - **Problem:** The name bound allows a 255-byte basename, but derived backup names append `.bak`/`.bak.N`, exceeding the 255-byte filesystem component limit. `symlink_metadata` on the non-existent derived path fails with `ENAMETOOLONG`, mapped to `Problem("unreadable")`, marking the whole footprint `partial` with `backup_unreadable` and a fake null backup row.
@@ -198,6 +269,8 @@ tags:
 
 ### CORE-01 — Painted-zone tax weights ignore district per-zone tax rates (P2)
 
+**Status: Fixed** (PR #1085; `zone.rs` painted-zone rate regression).
+
 - **Where:** `crates/core_city/src/zone.rs:664-666`; contrast `crates/core_city/src/policy.rs:273-292` and `crates/core_city/src/policy_effect.rs:147-164`.
 - **Problem:** `zone_tax_multipliers` reads raw `policy.tax_multiplier` instead of `resident_tax_multiplier()` / `business_tax_multiplier()`. Because `policy_tax_weights` prefers painted-zone weights over the building-weighted path (which does apply zone rates), any painted cell silently disables per-zone `zone_rates` for actual treasury income.
 - **Trigger:** Policy `tax_multiplier=1.0`, `zone_rates.residential=150`, one painted residential cell → `zone_tax_multipliers` returns resident `1.0` instead of `1.5`; with no painted cells, `weighted_tax_multiplier` returns `1.5`. Same for commercial/industrial `150`.
@@ -205,6 +278,8 @@ tags:
 - **Regression test:** Non-neutral zone-rate policy over painted resident/work cells returns `(1.5, 1.5)` and treasury income scales 1.5× neutral baseline.
 
 ### CORE-02 — `WasteStore::advance(..., 0.0)` mutates state and can erase building hygiene state (P2)
+
+**Status: Fixed** (PR #1085; `waste.rs` zero-day no-op regression).
 
 - **Where:** `crates/core_city/src/waste.rs:475-510`.
 - **Problem:** No zero-day early return: even `days == 0.0` re-derives `self.buildings` from supplied consumers, dropping buildings absent from consumers and creating clean entries for new consumers. This changes `has_state()`, save bytes, and checksum on a zero-duration tick, unlike `HealthStore`/`LandValueStore`/`ServiceStore`, which no-op at zero.
@@ -214,6 +289,8 @@ tags:
 
 ### CORE-03 — Zero/non-finite industry tick resets cached `food_supply` (P2)
 
+**Status: Fixed** (PR #1085; `industry.rs` zero/non-finite tick regression).
+
 - **Where:** `crates/core_city/src/industry.rs:253-258,300-309`; bridge accepts `0.0..=3600`.
 - **Problem:** `dt_s == 0.0` or non-finite clamps to `days=0`, but the method unconditionally recomputes `food_supply` from `demand=0` and current stockpile, overwriting the previous supply ratio and changing checksum on a zero-duration tick.
 - **Trigger:** Partial-supply tick leaves `food_supply=0.25` and empty stockpile; subsequent `tick(0.0, ...)` sets `food_supply=0.0` and changes checksum, changing population behavior after a zero tick.
@@ -221,6 +298,8 @@ tags:
 - **Regression test:** After partial-supply tick, snapshot state/checksum; `tick(0.0, ...)` leaves both unchanged.
 
 ### CORE-04 — Road-access classifier contradicts empty-graph contract and labels frontage buildings `isolated_road` (P3)
+
+**Status: Fixed** (PR #1085; `road_access.rs` empty-graph regression).
 
 - **Where:** `crates/core_city/src/road_access.rs:131-133,176-186,292-309`.
 - **Problem:** Contract says missing/empty graph means "no usable road" and all buildings `NoRoad`. With a non-empty `RoadStore` and `RoadGraph::default()`, `main_index` is `None`; every road counts as isolated and `classify_placement` returns `IsolatedRoad` for frontage buildings instead of `NoRoad`.
@@ -230,6 +309,8 @@ tags:
 
 ### CORE-05 — `DistrictBudgetReport.month_days` reports unclamped input while amounts use the clamped month (P3)
 
+**Status: Fixed** (PR #1085; `district_budget.rs` clamped-month regression).
+
 - **Where:** `crates/core_city/src/district_budget.rs:624-626,676-677,699`; contrast `crates/core_city/src/budget.rs:310-312`.
 - **Problem:** `monthly_budget` clamps `month_days` to `1..=366`, but the report returns raw `rates.month_days`; callers scaling/displaying by `report.month_days` disagree with amounts actually computed.
 - **Trigger:** `rates.month_days=0` reports `month_days=0` while amounts use 1 day; `1000` reports `1000` while amounts use 366 days.
@@ -238,12 +319,16 @@ tags:
 
 ### CORE-06 — `clamp_condition` treats `-inf` as `0.0`, violating non-finite fail-open contract (P3)
 
+**Status: Fixed** (PR #1085; `repair.rs` non-finite condition regression).
+
 - **Where:** `crates/core_city/src/repair.rs:51-62,114-119,185-191`.
 - **Problem:** Doc says non-finite condition reads as `FULL_CONDITION`, but code only handles `is_nan()`; `f32::NEG_INFINITY.clamp(0.0,1.0)` returns `0.0`. Thus `condition_factor(-inf)=0.25`, `weighted_condition_factor([(-inf,1)])=0.25`, `condition_warning_due(-inf)=true`, and `monthly_income_gain(..., -inf)` invents a positive repair gain. (`+inf` happens to clamp to 1.0.)
 - **Fix:** Check `!condition.is_finite()` (not just `is_nan()`) and return `FULL_CONDITION`.
 - **Regression test:** Assert `clamp_condition(-inf)==1.0`, `condition_factor(-inf)==1.0`, `weighted_condition_factor([(-inf,1)])==1.0`, `condition_warning_due(-inf)==false`.
 
 ### CORE-07 — `upgrade_plan_in` treats incomplete construction with `completed_at_s` as complete; validation accepts state (P3)
+
+**Status: Fixed** (PR #1085; `upgrade.rs`/`construction.rs` complete-site validation regression).
 
 - **Where:** `crates/core_city/src/upgrade.rs:493-504`; `crates/core_city/src/construction.rs:1171-1176`; bridge duplicate predicate `crates/godot_ext/src/lib.rs:21519`.
 - **Problem:** `upgrade_plan_in` accepts `site.completed_at_s.is_some()` even when `site.is_complete()` is false, contradicting its doc ("site still under construction rejects"). `ConstructionStore::validate` does not reject `completed_at_s = Some(...)` on a non-complete phase, so loaded saves can carry the inconsistent state and pass upgrade planning.

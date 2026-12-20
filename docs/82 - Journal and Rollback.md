@@ -2,7 +2,7 @@
 title: Journal and Rollback
 project: Townsmith
 status: accepted
-updated: 2026-12-31
+updated: 2026-12-20
 tags:
   - townsmith
   - multiplayer
@@ -195,18 +195,18 @@ A rollback target is therefore an **existing boundary at or before `through_seq`
 - a deterministic `checksum` over the boundary save;
 - the current in-memory `epoch`.
 
-The query is read-only: it does not advance the tick, restore a save, write the journal, or change the world checksum. A server without an enabled ring answers `journal.unavailable`; a sequence below the retained floor answers `journal.boundary_missing`.
+The query is read-only: it does not advance the tick, restore a save, write the journal, or change the world checksum. A server without an enabled ring answers `journal.unavailable`; a sequence below the retained floor answers `journal.boundary_missing`. Both preview and apply require a hello-complete session (`auth.required` before role checks) and an Admin role; a D-035 read-only content world rejects both with `content_read_only` before reading the boundary ring.
 
 ### 5.3 Apply
 
 `journal_rollback_apply { through_seq, expected_checksum, confirm }` is a two-step operation:
 
-1. The caller is Admin. Otherwise `role.forbidden`.
+1. The caller has completed `hello` and is Admin. Otherwise `auth.required` or `role.forbidden`.
 2. `expected_checksum` equals the preview checksum. Otherwise `journal.checksum_mismatch`.
 3. More than one player is online requires `confirm: true`. Otherwise `journal.confirm_required`.
-4. The boundary save's content identity matches the live world. Otherwise `journal.content_mismatch`.
+4. The world is not read-only content mode, and the boundary save's content identity matches the live world. Otherwise `content_read_only` or `journal.content_mismatch`.
 5. The boundary is restored into a scratch world, its checksum verified, and only then swapped in. The live world is never left half-rolled-back; a failed validation keeps the pre-rollback world and answers `journal.rollback_failed`.
-6. Sessions, rates, audit rings, locks, libraries, chat, vote, auth, and the in-memory rollback epoch are transplanted; the epoch increments.
+6. Sessions (including account, auth family, and peer IP), rates, audit rings, locks, libraries, chat, vote, auth, save rotation, read-only content mode, runtime content, and the in-memory rollback epoch are transplanted; the epoch increments.
 7. The operation is audited as `journal_rollback_apply` with result code `journal.rollback_applied`.
 8. Every hello-complete connection receives a fresh snapshot at the rollback tick. The journal itself is untouched: entries stay for audit, and the next append keeps the monotonic sequence.
 

@@ -2,7 +2,7 @@
 title: Content Registry Modes
 project: Townsmith
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-20
 tags:
   - townsmith
   - modding
@@ -203,7 +203,7 @@ All codes are stable API names; messages are human-readable and may include the 
 ## 7. Compatibility
 
 - D-034 content-bound saves keep their `content { pack_id, pack_checksum, registry_checksum }` object. The server registry is not written into the save and does not change outer v1/v2.
-- D-035 read-only missing-pack inspection is unchanged; it never invents registry entries.
+- D-035 read-only missing-pack inspection is unchanged; it never invents registry entries. The read-only world rejects journal rollback preview/apply with `content_read_only`, and heartbeat content identity reports `kind=read_only` (never `live`) while retaining the saved identity for diagnostics.
 - D-036 prior-checksum compatibility and D-037 ID migrations apply before this registry check: a migrated ID must resolve in the active registry, and an unmapped ID still fails.
 - Base-only servers and packages with no dependencies behave exactly as today.
 - The short form alone keeps #386 semantics and output. The manifest form is additive and opt-in; both flags together treat the short form as a subset selector.

@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-31
+updated: 2026-12-20
 tags:
   - townsmith
   - server
@@ -177,15 +177,19 @@ sorted `files[]` rows and reports `status` (`ok|partial|unset|unavailable`),
 `reason`, `primary_bytes`, `backup_count`, `backup_bytes`, `total_bytes`, and
 per-file `role/name/path/bytes/error`; missing or unreadable values stay
 `null`, and a missing primary is `partial`/`primary_missing` rather than a fake
-zero. Human output appends `save_footprint=… save_primary_bytes=… save_backup_count=… save_backup_bytes=… save_total_bytes=… save_footprint_reason=… save_footprint_files=…`; existing heartbeat fields, exit codes and stale/partial behavior are unchanged.
+zero. A valid 255-byte primary basename still scans `ok`: derived `.bak`/`.bak.N`
+candidates that would exceed the 255-byte component limit are treated as absent
+rather than unreadable. Human output appends `save_footprint=… save_primary_bytes=… save_backup_count=… save_backup_bytes=… save_total_bytes=… save_footprint_reason=… save_footprint_files=…`; existing heartbeat fields, exit codes and stale/partial behavior are unchanged.
 
 **Content and auth identity (2026-12-19).** The listener records privacy-safe
 identity from its in-memory world and process configuration only: `content`
-(`{"kind":"base"|"live","pack":…,"version":…,"checksum":…}`), `auth`
+(`{"kind":"base"|"live"|"read_only","pack":…,"version":…,"checksum":…}`), `auth`
 (`--accounts` enabled), `bans_configured` (`--bans` installed), and
 `tls_enabled` (`--tls-cert`/`--tls-key`). A base-only world reports
 `kind=base` with null pack/version/checksum; a live pack reports the exact
-`SERVER_CONTENT_LIVE` pack id, version, and `blake3:<hex>` checksum. No save
+`SERVER_CONTENT_LIVE` pack id, version, and `blake3:<hex>` checksum. A D-035
+read-only world reports `kind=read_only` with its retained saved identity for
+diagnostics only; it is never reported as served `live` content. No save
 file is loaded, no secret or account fact is printed, and `--status` never
 writes. Human output appends
 `content=… content_pack=… content_version=… content_checksum=… auth=… bans_configured=… tls_enabled=…`
@@ -464,7 +468,7 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 
 ## 5c. Wave 91 server additions (2026-12-31)
 
-- **Missing-content read-only load (`--accept-missing-content`).** Pass this opt-in flag to load a content-bound save whose recorded live pack is missing or mismatched from the configured pack. The server retains the recorded identity, resolves no mismatched runtime content, prints `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`, and refuses every save or mutating command with stable code `content_read_only`. Strict loads remain fail-closed (`save.content_missing`/`save.content_mismatch`/`save.content_identity_missing`), base-only saves stay byte-identical, and no pack is downloaded, installed, remapped or substituted. The exact content-dependent simulation freeze list remains Q-129.
+- **Missing-content read-only load (`--accept-missing-content`).** Pass this opt-in flag to load a content-bound save whose recorded live pack is missing or mismatched from the configured pack. The server retains the recorded identity, resolves no mismatched runtime content, prints `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`, and refuses every save or mutating command with stable code `content_read_only`; journal rollback preview/apply also return `content_read_only`, and the heartbeat reports `kind=read_only` with the retained saved identity. Strict loads remain fail-closed (`save.content_missing`/`save.content_mismatch`/`save.content_identity_missing`), base-only saves stay byte-identical, and no pack is downloaded, installed, remapped or substituted. The exact content-dependent simulation freeze list remains Q-129.
 - **Offline save comparison.** `townsmith-content save diff <save-a> <save-b> [--json]` compares two existing saves read-only without writing either file. Text prints `SAVE_DIFF status=ok changed=<0|1> …` with bounded `SAVE_DIFF_STORE` and `SAVE_DIFF_CHANGE` details; JSON includes deterministic `a`, `b`, changed flags, all eight store summaries and a bounded `changes[]` list (64 entries, paths capped at 256 chars). Inputs are capped at 512 MiB; malformed/missing inputs fail with stable `save.*` codes and exit 1, usage exits 2, and a successful comparison with differences still exits 0.
 - **Per-IP failed-attempt budget.** Failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume` and pre-auth deadline expiries are charged per canonical peer IP (IPv4-mapped IPv6 collapses to IPv4) at 10 failures per 60 s window with a 4,096-entry bounded map. Exhaustion rejects new connections or the next pre-auth frame with `auth.rate_limited`; successful auth, `not_hello` probes and already-authenticated sessions are unaffected, and existing 16/IP + 256-global pre-auth caps and per-name cooldown stay unchanged. Details and tests are in [[83 - Remote Transport and Authentication]] and D-054.
 

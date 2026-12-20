@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-31
+updated: 2026-12-20
 tags:
   - townsmith
   - localization
@@ -253,13 +253,14 @@ file). `en` and `de` are reserved and always win.
   a directory change. Discovery is guarded once per process; scene changes
   reuse the table, explicit reloads replace it (never append), and removing a
   file restores the English fallback.
+- Pack codes resolve case-insensitively while preserving the advertised casing (`available_locales()` keeps e.g. `pt_BR`; `set_locale("pt_BR")` and `set_locale("pt_br")` both select it, with language-prefix fallback).
 - Packs are data only: no scripts. Layout direction is one optional
   `direction` field (`ltr` / `rtl`, §11c); per-pack fonts are optional
   `font` / `fonts` / `fallbacks` fields (§11d); number separators and grouping
   come from an optional `number_format` object (§11f); date/clock token
   patterns and the shared formatter come from an optional `formats` object
   (§11g). RTL translations remain open.
-- `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
+- `LANGUAGE_PACK status=ok checks=14 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
   `PACK_DISCOVERY status=ok startup=1 idempotent=1 fallback=1 removed=1`
