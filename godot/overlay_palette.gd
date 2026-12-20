@@ -858,6 +858,15 @@ const MINIMAP_KINDS_RGB := {
 	},
 }
 
+const MINIMAP_CONSTRUCTION_RGB := {
+	"off": Color(0.98, 0.42, 0.82),
+	"high_contrast": Color(1.0, 0.0, 1.0),
+	"protanopia": Color(0.98, 0.62, 0.90),
+	"deuteranopia": Color(0.95, 0.55, 0.75),
+	"tritanopia": Color(0.85, 0.30, 0.55),
+}
+const MINIMAP_CONSTRUCTION_ALPHA := 0.95
+
 const MINIMAP_HOME_STATE_ALPHA := {
 	"served": 0.95, "unserved": 0.95, "no_coverage": 0.70,
 }
@@ -1088,6 +1097,7 @@ static func minimap(mode) -> Dictionary:
 	var camera: Dictionary = MINIMAP_CAMERA_RGB[key]
 	var traffic: Dictionary = MINIMAP_TRAFFIC_RGB[key]
 	var transit: Dictionary = MINIMAP_TRANSIT_RGB[key]
+	var construction: Color = MINIMAP_CONSTRUCTION_RGB[key]
 	var kinds_out := {}
 	for kind in kinds.keys():
 		kinds_out[kind] = _with_alpha(kinds[kind], 1.0)
@@ -1116,6 +1126,7 @@ static func minimap(mode) -> Dictionary:
 		"road_context_regions": _with_alpha(roads["regions_context"], 0.38),
 		"one_way": _with_alpha(roads["one_way"], MINIMAP_ONEWAY_ALPHA),
 		"kinds": kinds_out,
+		"construction": _with_alpha(construction, MINIMAP_CONSTRUCTION_ALPHA),
 		"sites": sites_out,
 		"home_states": _alpha_table(
 			SERVICE_HOMES_RGB[key], MINIMAP_HOME_STATE_ALPHA

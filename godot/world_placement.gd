@@ -3467,6 +3467,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("minimap_districts_smoke")
 	elif args.has("--minimap-transit-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_transit_smoke")
+	elif args.has("--minimap-construction-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_construction_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	elif args.has("--one-way-recalc-smoke"):
@@ -10140,7 +10142,8 @@ func _setup_minimap() -> void:
 		Callable(self, "_minimap_traffic_state"),
 		Callable(self, "_minimap_zone_state"),
 		Callable(self, "_minimap_districts_state"),
-		Callable(self, "_minimap_transit_state")
+		Callable(self, "_minimap_transit_state"),
+		Callable(core, "construction_sites")
 	)
 	minimap.set_palette_mode(_overlay_palette_mode)
 	minimap.set_open(false)

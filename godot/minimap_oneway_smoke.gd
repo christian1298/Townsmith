@@ -264,7 +264,10 @@ func _fixture_checks() -> bool:
 	# --- Arrows: forward/reverse/vertical, short/missing/malformed ---------
 	var arrows_ok := true
 	arrows_ok = _check(panel.layer() == "base", "base.layer") and arrows_ok
-	arrows_ok = _check(panel.layer_legend_text() == "9 roads · 0 buildings", "base.legend_text") and arrows_ok
+	arrows_ok = _check(
+		panel.layer_legend_text() == "9 roads · 0 buildings · no construction sites",
+		"base.legend_text"
+	) and arrows_ok
 	var arrows: Array = panel.one_way_arrows()
 	var stats: Dictionary = panel.one_way_stats()
 	arrows_ok = _check(arrows.size() == 3, "arrows.count") and arrows_ok

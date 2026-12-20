@@ -385,6 +385,7 @@ func _expected_off_palette() -> Dictionary:
 			"work": Minimap.WORK_COLOR,
 			"civic": Minimap.CIVIC_COLOR,
 		},
+		"construction": Minimap.CONSTRUCTION_COLOR,
 		"sites": Minimap.SITE_COLORS,
 		"home_states": Minimap.HOME_STATE_COLORS,
 		"zones": Minimap.ZONE_COLORS,
@@ -416,6 +417,7 @@ func _off_exact_checks() -> bool:
 		ok = _check(_color_exact(palette["road_context_zones"] as Color, expected["road_context_zones"] as Color), "off.road_context_zones") and ok
 		ok = _check(_color_exact(palette["road_context_regions"] as Color, expected["road_context_regions"] as Color), "off.road_context_regions") and ok
 		ok = _check(_dict_exact(palette["kinds"], expected["kinds"]), "off.kinds") and ok
+		ok = _check(_color_exact(palette["construction"] as Color, expected["construction"] as Color), "off.construction") and ok
 		ok = _check(_dict_exact(palette["sites"], expected["sites"]), "off.sites") and ok
 		ok = _check(_dict_exact(palette["home_states"], expected["home_states"]), "off.home_states") and ok
 		ok = _check(_dict_exact(palette["zones"], expected["zones"]), "off.zones") and ok
@@ -449,6 +451,7 @@ func _mode_categories(mode: String) -> Dictionary:
 			_color_sig(palette["road_context_regions"] as Color),
 		],
 		"kinds": _dict_sig(palette["kinds"]),
+		"construction": [_color_sig(palette["construction"] as Color)],
 		"sites": _dict_sig(palette["sites"]),
 		"home_states": _dict_sig(palette["home_states"]),
 		"zones": _dict_sig(palette["zones"]),
@@ -571,6 +574,12 @@ func _invariants_ok() -> bool:
 				and is_equal_approx((palette["one_way"] as Color).a, 0.90),
 			"%s.one_way_contrast" % mode
 		) and ok
+		ok = _check(
+			_rgb_distance(palette["construction"] as Color, MAP_BG) >= 0.30
+				and _rgb_distance(palette["construction"] as Color, palette["road"] as Color) >= 0.20
+				and is_equal_approx((palette["construction"] as Color).a, 0.95),
+			"%s.construction_contrast" % mode
+		) and ok
 	# Every mode changes every minimap palette category.
 	for category in _mode_categories("off").keys():
 		var signatures := {}
@@ -604,6 +613,7 @@ func _layer_signature(panel, layer: String) -> String:
 		Minimap.LAYER_BASE:
 			parts.append("road=" + _color_sig(panel._palette["road"]))
 			parts.append("one_way=" + _color_sig(panel._palette["one_way"]))
+			parts.append("construction=" + _color_sig(panel._palette["construction"]))
 			parts.append("camera=" + _color_sig(panel._palette["camera"]))
 			parts.append("cone=" + _color_sig(panel._palette["cone"]))
 			parts.append("focus=" + _color_sig(panel._palette["focus"]))
@@ -684,6 +694,7 @@ func _check_layer_palette(panel, mode: String, layer: String) -> bool:
 				"%s.%s.kind_colors" % [mode, layer]) and ok
 			ok = _check(_color_exact(panel._palette["road"], palette["road"])
 				and _color_exact(panel._palette["one_way"], palette["one_way"])
+				and _color_exact(panel._palette["construction"], palette["construction"])
 				and _color_exact(panel._palette["camera"], palette["camera"])
 				and _color_exact(panel._palette["cone"], palette["cone"])
 				and _color_exact(panel._palette["focus"], palette["focus"])

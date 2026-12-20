@@ -27,6 +27,10 @@ const Minimap = preload("res://minimap.gd")
 
 const NEW_KEYS := [
 	"base.ui.minimap.hint",
+	"base.ui.minimap.hint_base",
+	"base.ui.minimap.construction_count",
+	"base.ui.minimap.construction_empty",
+	"base.ui.minimap.legend.construction",
 	"base.ui.minimap.layer_button",
 	"base.ui.minimap.layer_button_a11y",
 	"base.ui.minimap.live_a11y",
@@ -116,7 +120,10 @@ func _run_all() -> void:
 	base_ok = _expect(bool(base_state.get("available", false)), "base.available") and base_ok
 	base_ok = _expect(int(base_state.get("roads", 0)) == 2, "base.roads") and base_ok
 	base_ok = _expect(int(base_state.get("placements", 0)) == 4, "base.placements") and base_ok
-	base_ok = _expect(panel.layer_legend_text() == "2 roads · 4 buildings", "base.legend") and base_ok
+	base_ok = _expect(
+		panel.layer_legend_text() == "2 roads · 4 buildings · no construction sites",
+		"base.legend"
+	) and base_ok
 	base_ok = _expect(panel.hint_text().contains("L: layer"), "base.hint") and base_ok
 	base_ok = _expect(_service_calls == 0 and _utility_calls == 0, "base.lazy_services") and base_ok
 	base_ok = _expect(_traffic_calls == 0 and _zone_calls == 0, "base.lazy_layers") and base_ok
@@ -443,7 +450,8 @@ func _run_all() -> void:
 		world_ok = _expect(
 			w_minimap._services_source.is_valid() and w_minimap._utilities_source.is_valid()
 				and w_minimap._traffic_source.is_valid() and w_minimap._zones_source.is_valid()
-				and w_minimap._transit_source.is_valid(),
+				and w_minimap._transit_source.is_valid()
+				and w_minimap._construction_source.is_valid(),
 			"world.sources"
 		) and world_ok
 		var before_placements := int(world.core.world_placement_count())
