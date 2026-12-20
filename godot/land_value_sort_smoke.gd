@@ -150,7 +150,8 @@ func _run_synthetic_checks() -> void:
 	var summary_baseline := panel.summary_text()
 	_check(summary_baseline.contains("6 buildings"), "default.summary")
 	_check(
-		panel.focusable_action_ids() == SORT_ACTION_IDS + expected_default + ["close"],
+		panel.focusable_action_ids()
+			== SORT_ACTION_IDS + expected_default + ["copy", "export", "close"],
 		"default.focus_ring_order"
 	)
 	_check(_a11y_bounded(panel.accessibility_snapshot()), "default.a11y_bounded")
@@ -347,7 +348,8 @@ func _run_synthetic_checks() -> void:
 	_check(panel.open(model), "focus.open")
 	_check(panel.focused_action_id() == "s1", "focus.open_first_row")
 	_check(
-		panel.focusable_action_ids() == SORT_ACTION_IDS + expected_default + ["close"],
+		panel.focusable_action_ids()
+			== SORT_ACTION_IDS + expected_default + ["copy", "export", "close"],
 		"focus.ring_order"
 	)
 	_check(panel.focus_action("sort:default"), "focus.focus_default")
