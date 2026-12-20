@@ -600,3 +600,830 @@ fn ban_list_json_strict_arguments_reject_typos_and_conflicts() {
     }
     assert!(!path.exists(), "rejected arguments never create the file");
 }
+
+#[test]
+fn ban_mutation_json_identity_add_remove_and_noop_match_semantics() {
+    let dir = TempDir::new("mut-json-identity");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let missing = dir.join("missing.json");
+    let missing_arg = missing.to_str().expect("utf-8 temp path");
+
+    // Removing an absent account from a missing file is a JSON no-op that never
+    // creates the file.
+    let removed = run(&[
+        "--ban-remove",
+        "local:aaaa1111",
+        "--bans",
+        missing_arg,
+        "--json",
+    ]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(stderr(&removed).is_empty(), "{}", stderr(&removed));
+    assert_eq!(stdout(&removed).lines().count(), 1, "{}", stdout(&removed));
+    assert_eq!(
+        json_stdout(&removed),
+        serde_json::json!({
+            "status": "ok",
+            "account_id": "local:aaaa1111",
+            "removed": false,
+            "bans": 0,
+            "path": missing_arg
+        })
+    );
+    assert!(
+        !missing.exists(),
+        "JSON remove no-op must not create the file"
+    );
+
+    // --json may appear before or after the mode and other flags.
+    let added = run(&[
+        "--json",
+        "--ban-add",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--ban-reason",
+        "griefing \"spawn\"",
+        "--for",
+        "never",
+    ]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(stderr(&added).is_empty(), "{}", stderr(&added));
+    let add_text = stdout(&added);
+    assert_eq!(add_text.lines().count(), 1, "one JSON line: {add_text}");
+    assert!(
+        !add_text.contains("SERVER_BAN_"),
+        "JSON success must not include human markers: {add_text}"
+    );
+    let add_doc = json_stdout(&added);
+    assert_eq!(
+        add_doc,
+        serde_json::json!({
+            "status": "ok",
+            "account_id": "local:aaaa1111",
+            "expires_at": null,
+            "bans": 1,
+            "path": path_arg
+        })
+    );
+    let file_text = std::fs::read_to_string(&path).expect("read ban file");
+    assert!(file_text.contains("created_by"), "{file_text}");
+    assert!(file_text.contains("cli"), "{file_text}");
+    assert!(file_text.contains("griefing"), "{file_text}");
+
+    let removed = run(&[
+        "--bans",
+        path_arg,
+        "--ban-remove",
+        "local:aaaa1111",
+        "--json",
+    ]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(stderr(&removed).is_empty(), "{}", stderr(&removed));
+    assert_eq!(stdout(&removed).lines().count(), 1);
+    assert_eq!(
+        json_stdout(&removed),
+        serde_json::json!({
+            "status": "ok",
+            "account_id": "local:aaaa1111",
+            "removed": true,
+            "bans": 0,
+            "path": path_arg
+        })
+    );
+    let after_remove = std::fs::read(&path).expect("read ban file");
+    assert!(
+        !String::from_utf8_lossy(&after_remove).contains("local:aaaa1111"),
+        "removed account is gone"
+    );
+
+    let again = run(&[
+        "--ban-remove",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--json",
+    ]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(
+        json_stdout(&again),
+        serde_json::json!({
+            "status": "ok",
+            "account_id": "local:aaaa1111",
+            "removed": false,
+            "bans": 0,
+            "path": path_arg
+        })
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("read ban file"),
+        after_remove,
+        "an absent JSON removal must not rewrite the file"
+    );
+
+    // A permanent add on the same path emits the same deterministic object
+    // regardless of flag order or the human-only reason spelling.
+    let readded = run(&["--ban-add", "local:aaaa1111", "--json", "--bans", path_arg]);
+    assert!(readded.status.success(), "{}", stderr(&readded));
+    assert_eq!(json_stdout(&readded), add_doc);
+}
+
+#[test]
+fn ban_mutation_json_ip_commands_normalize_expire_and_noop() {
+    let dir = TempDir::new("mut-json-ip");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let missing = dir.join("missing-ip.json");
+    let missing_arg = missing.to_str().expect("utf-8 temp path");
+
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs();
+    let added = run(&[
+        "--json",
+        "--ban-ip",
+        "::ffff:203.0.113.7",
+        "--bans",
+        path_arg,
+        "--reason",
+        "connection flood",
+        "--for",
+        "24h",
+    ]);
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs();
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(stderr(&added).is_empty(), "{}", stderr(&added));
+    assert_eq!(stdout(&added).lines().count(), 1, "{}", stdout(&added));
+    assert!(
+        !stdout(&added).contains("SERVER_BAN_IP"),
+        "JSON success must not include human markers: {}",
+        stdout(&added)
+    );
+    let doc = json_stdout(&added);
+    assert_eq!(doc["status"], "ok");
+    assert_eq!(doc["kind"], "ip");
+    assert_eq!(doc["address"], "203.0.113.7");
+    assert_eq!(doc["ip_bans"], 1);
+    assert_eq!(doc["path"], path_arg);
+    let expires = doc["expires_at"].as_u64().expect("expiring IP ban");
+    assert!(
+        expires >= before + 86_400 && expires <= after + 86_400,
+        "expiry {expires} outside [{}, {}]",
+        before + 86_400,
+        after + 86_400
+    );
+    let file_text = std::fs::read_to_string(&path).expect("read ban file");
+    assert!(file_text.contains("203.0.113.7"), "{file_text}");
+    assert!(file_text.contains("created_by"), "{file_text}");
+    assert!(file_text.contains("cli"), "{file_text}");
+
+    let cidr = run(&[
+        "--bans",
+        path_arg,
+        "--ban-ip",
+        "192.0.2.0/24",
+        "--for",
+        "never",
+        "--json",
+    ]);
+    assert!(cidr.status.success(), "{}", stderr(&cidr));
+    assert_eq!(
+        json_stdout(&cidr),
+        serde_json::json!({
+            "status": "ok",
+            "kind": "cidr",
+            "address": "192.0.2.0/24",
+            "expires_at": null,
+            "ip_bans": 2,
+            "path": path_arg
+        })
+    );
+
+    let removed = run(&[
+        "--ban-remove-ip",
+        "::ffff:203.0.113.7",
+        "--bans",
+        path_arg,
+        "--json",
+    ]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(stdout(&removed).lines().count(), 1);
+    assert_eq!(
+        json_stdout(&removed),
+        serde_json::json!({
+            "status": "ok",
+            "kind": "ip",
+            "address": "203.0.113.7",
+            "removed": true,
+            "ip_bans": 1,
+            "path": path_arg
+        })
+    );
+
+    let removed_range = run(&[
+        "--json",
+        "--ban-remove-ip",
+        "192.0.2.0/24",
+        "--bans",
+        path_arg,
+    ]);
+    assert!(removed_range.status.success(), "{}", stderr(&removed_range));
+    assert_eq!(
+        json_stdout(&removed_range),
+        serde_json::json!({
+            "status": "ok",
+            "kind": "cidr",
+            "address": "192.0.2.0/24",
+            "removed": true,
+            "ip_bans": 0,
+            "path": path_arg
+        })
+    );
+    let empty_file = std::fs::read(&path).expect("read ban file");
+
+    let again = run(&[
+        "--ban-remove-ip",
+        "192.0.2.0/24",
+        "--bans",
+        path_arg,
+        "--json",
+    ]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(
+        json_stdout(&again),
+        serde_json::json!({
+            "status": "ok",
+            "kind": "cidr",
+            "address": "192.0.2.0/24",
+            "removed": false,
+            "ip_bans": 0,
+            "path": path_arg
+        })
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("read ban file"),
+        empty_file,
+        "an absent JSON range removal must not rewrite the file"
+    );
+
+    let missing_removed = run(&[
+        "--ban-remove-ip",
+        "198.51.100.7",
+        "--bans",
+        missing_arg,
+        "--json",
+    ]);
+    assert!(
+        missing_removed.status.success(),
+        "{}",
+        stderr(&missing_removed)
+    );
+    assert_eq!(
+        json_stdout(&missing_removed),
+        serde_json::json!({
+            "status": "ok",
+            "kind": "ip",
+            "address": "198.51.100.7",
+            "removed": false,
+            "ip_bans": 0,
+            "path": missing_arg
+        })
+    );
+    assert!(!missing.exists(), "JSON no-op must not create the file");
+
+    // Invalid address/prefix with --json reports the stable code and one
+    // bounded error object, leaving the file untouched.
+    let extra = run(&["--ban-ip", "not-an-ip", "--bans", path_arg, "--json"]);
+    assert_eq!(extra.status.code(), Some(2));
+    assert!(
+        stderr(&extra).contains("SERVER_BAN_IP status=error code=ban.ip_invalid"),
+        "{}",
+        stderr(&extra)
+    );
+    let doc = json_stdout(&extra);
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "ban.ip_invalid");
+    assert_eq!(
+        std::fs::read(&path).expect("read ban file"),
+        empty_file,
+        "invalid IP must not rewrite the file"
+    );
+
+    let bad_cidr = run(&[
+        "--ban-remove-ip",
+        "192.0.2.5/24",
+        "--bans",
+        path_arg,
+        "--json",
+    ]);
+    assert_eq!(bad_cidr.status.code(), Some(2));
+    assert!(
+        stderr(&bad_cidr).contains("SERVER_BAN_IP_REMOVE status=error code=ban.cidr_invalid"),
+        "{}",
+        stderr(&bad_cidr)
+    );
+    let doc = json_stdout(&bad_cidr);
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "ban.cidr_invalid");
+    assert_eq!(std::fs::read(&path).expect("read ban file"), empty_file);
+}
+
+#[test]
+fn ban_mutation_text_outputs_stay_byte_identical() {
+    let dir = TempDir::new("mut-text");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+
+    let added = run(&["--ban-add", "local:aaaa1111", "--bans", path_arg]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(stderr(&added).is_empty(), "{}", stderr(&added));
+    assert_eq!(
+        stdout(&added).trim_end(),
+        format!("SERVER_BAN_ADD status=ok account=local:aaaa1111 bans=1 path={path_arg}")
+    );
+
+    let removed = run(&["--ban-remove", "local:aaaa1111", "--bans", path_arg]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(
+        stdout(&removed).trim_end(),
+        "SERVER_BAN_REMOVE status=ok removed=1 bans=0"
+    );
+
+    let added_ip = run(&[
+        "--ban-ip",
+        "203.0.113.7",
+        "--bans",
+        path_arg,
+        "--for",
+        "never",
+    ]);
+    assert!(added_ip.status.success(), "{}", stderr(&added_ip));
+    assert_eq!(
+        stdout(&added_ip).trim_end(),
+        format!("SERVER_BAN_IP status=ok ip=203.0.113.7 expires=never ip_bans=1 path={path_arg}")
+    );
+
+    let removed_ip = run(&["--ban-remove-ip", "203.0.113.7", "--bans", path_arg]);
+    assert!(removed_ip.status.success(), "{}", stderr(&removed_ip));
+    assert_eq!(
+        stdout(&removed_ip).trim_end(),
+        "SERVER_BAN_IP_REMOVE status=ok removed=1 ip_bans=0"
+    );
+}
+
+#[test]
+fn ban_mutation_json_strict_arguments_reject_invalid_forms() {
+    let dir = TempDir::new("mut-json-args");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let other = dir.join("other.json");
+    let other_arg = other.to_str().expect("utf-8 temp path");
+
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            vec![
+                "--ban-add=local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--bans".into(),
+                other_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                format!("--bans={path_arg}"),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--reason".into(),
+                "a".into(),
+                "--reason".into(),
+                "b".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--for".into(),
+                "30m".into(),
+                "--for".into(),
+                "1h".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--ban-remove".into(),
+                "local:bbbb2222".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-remove".into(),
+                "local:aaaa1111".into(),
+                "--ban-ip".into(),
+                "203.0.113.7".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_REMOVE",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--frobnicate".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec!["--ban-add".into(), "local:aaaa1111".into(), "--json".into()],
+            "SERVER_BAN_ADD",
+        ),
+        (vec!["--json".into(), "--ban-add".into()], "SERVER_BAN_ADD"),
+        (
+            vec![
+                "--ban-remove".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--reason".into(),
+                "nope".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_REMOVE",
+        ),
+        (
+            vec![
+                "--ban-remove-ip".into(),
+                "203.0.113.7".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--for".into(),
+                "30m".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_IP_REMOVE",
+        ),
+        (
+            vec![
+                "--ban-remove=local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_REMOVE",
+        ),
+        (
+            vec![
+                "--ban-ip=203.0.113.7".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_IP",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--for".into(),
+                "30m".into(),
+                "--ban-minutes".into(),
+                "2".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-add".into(),
+                "local:aaaa1111".into(),
+                "--bans".into(),
+                path_arg.into(),
+                "--reason".into(),
+                "a".into(),
+                "--ban-reason".into(),
+                "b".into(),
+                "--json".into(),
+            ],
+            "SERVER_BAN_ADD",
+        ),
+    ];
+
+    for (args, marker) in cases {
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run(&borrowed);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!(
+                "{marker} status=error code=account.argument_invalid"
+            )),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            stdout(&output).lines().count(),
+            1,
+            "args {args:?}: {}",
+            stdout(&output)
+        );
+        let doc = json_stdout(&output);
+        assert_eq!(doc["status"], "error", "args {args:?}");
+        assert_eq!(doc["code"], "account.argument_invalid", "args {args:?}");
+        let error = doc["error"].as_str().expect("error text");
+        assert!(!error.is_empty(), "args {args:?}");
+        assert!(error.chars().count() <= 512, "args {args:?}: {error}");
+        assert!(!path.exists(), "args {args:?} must not create the file");
+    }
+
+    // A `--json=VALUE` spelling is rejected like ban-list, without a JSON
+    // object because the presence flag was not validly requested.
+    let equals_json = run(&[
+        "--ban-add",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--json=1",
+    ]);
+    assert_eq!(equals_json.status.code(), Some(2));
+    assert!(
+        stderr(&equals_json).contains("SERVER_BAN_ADD status=error code=account.argument_invalid"),
+        "{}",
+        stderr(&equals_json)
+    );
+    assert!(stdout(&equals_json).is_empty(), "{}", stdout(&equals_json));
+
+    // Invalid account ids still fail with their stable code and emit JSON.
+    let bad_id = run(&["--ban-remove", "admin", "--bans", path_arg, "--json"]);
+    assert_eq!(bad_id.status.code(), Some(2));
+    assert!(
+        stderr(&bad_id).contains("SERVER_BAN_REMOVE status=error code=account.id_invalid"),
+        "{}",
+        stderr(&bad_id)
+    );
+    let doc = json_stdout(&bad_id);
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "account.id_invalid");
+    assert!(!path.exists());
+
+    // Text mode errors keep stdout empty and the existing stderr marker.
+    let text_error = run(&[
+        "--ban-add",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--frobnicate",
+    ]);
+    assert_eq!(text_error.status.code(), Some(2));
+    assert!(
+        stderr(&text_error).contains("SERVER_BAN_ADD status=error code=account.argument_invalid"),
+        "{}",
+        stderr(&text_error)
+    );
+    assert!(stdout(&text_error).is_empty());
+    assert!(!path.exists());
+
+    // Long/escaped error text is bounded to 512 characters and JSON-escaped.
+    let long = format!("bad\"arg\n{}", "x".repeat(700));
+    let bounded = run(&[
+        "--ban-add",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--json",
+        &long,
+    ]);
+    assert_eq!(bounded.status.code(), Some(2));
+    let text = stdout(&bounded);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "escaped error stays one line: {text}"
+    );
+    let doc = json_stdout(&bounded);
+    let error = doc["error"].as_str().expect("error text");
+    assert_eq!(error.chars().count(), 512, "{error}");
+    assert!(error.ends_with("..."), "{error}");
+    assert!(error.contains("bad\"arg\n"), "{error}");
+}
+
+#[test]
+fn ban_mutation_json_corrupt_insecure_and_write_errors_leave_file_unchanged() {
+    let dir = TempDir::new("mut-json-errors");
+    let corrupt = dir.join("corrupt.json");
+    let corrupt_arg = corrupt.to_str().expect("utf-8 temp path");
+    create_private(&corrupt, b"not json");
+
+    let commands: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec![
+                "--ban-add",
+                "local:aaaa1111",
+                "--bans",
+                corrupt_arg,
+                "--json",
+            ],
+            "SERVER_BAN_ADD",
+        ),
+        (
+            vec![
+                "--ban-remove",
+                "local:aaaa1111",
+                "--bans",
+                corrupt_arg,
+                "--json",
+            ],
+            "SERVER_BAN_REMOVE",
+        ),
+        (
+            vec!["--ban-ip", "203.0.113.7", "--bans", corrupt_arg, "--json"],
+            "SERVER_BAN_IP",
+        ),
+        (
+            vec![
+                "--ban-remove-ip",
+                "203.0.113.7",
+                "--bans",
+                corrupt_arg,
+                "--json",
+            ],
+            "SERVER_BAN_IP_REMOVE",
+        ),
+    ];
+    for (args, marker) in &commands {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "args {args:?}");
+        assert!(
+            stderr(&output).contains(&format!("{marker} status=error code=")),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output).lines().count(), 1, "args {args:?}");
+        let doc = json_stdout(&output);
+        assert_eq!(doc["status"], "error", "args {args:?}");
+        assert!(
+            doc["code"].as_str().is_some_and(|code| !code.is_empty()),
+            "args {args:?}: {doc}"
+        );
+        assert!(
+            doc["error"].as_str().is_some_and(|error| !error.is_empty()),
+            "args {args:?}: {doc}"
+        );
+        assert_eq!(
+            std::fs::read(&corrupt).expect("read corrupt fixture"),
+            b"not json",
+            "a rejected file is never rewritten"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let insecure = dir.join("insecure.json");
+        let insecure_arg = insecure.to_str().expect("utf-8 temp path");
+        create_mode(&insecure, br#"{"format_version":1,"bans":[]}"#, 0o644);
+        for (template, marker) in [
+            (
+                &["--ban-add", "local:aaaa1111", "--bans", "@", "--json"],
+                "SERVER_BAN_ADD",
+            ),
+            (
+                &["--ban-remove", "local:aaaa1111", "--bans", "@", "--json"],
+                "SERVER_BAN_REMOVE",
+            ),
+            (
+                &["--ban-ip", "203.0.113.7", "--bans", "@", "--json"],
+                "SERVER_BAN_IP",
+            ),
+            (
+                &["--ban-remove-ip", "203.0.113.7", "--bans", "@", "--json"],
+                "SERVER_BAN_IP_REMOVE",
+            ),
+        ] {
+            let args: Vec<&str> = template
+                .iter()
+                .map(|argument| {
+                    if *argument == "@" {
+                        insecure_arg
+                    } else {
+                        *argument
+                    }
+                })
+                .collect();
+            let output = run(&args);
+            assert_eq!(output.status.code(), Some(2), "args {args:?}");
+            assert!(
+                stderr(&output).contains(&format!("{marker} status=error code=ban.file_insecure")),
+                "args {args:?}: {}",
+                stderr(&output)
+            );
+            let doc = json_stdout(&output);
+            assert_eq!(doc["status"], "error");
+            assert_eq!(doc["code"], "ban.file_insecure");
+            assert_eq!(
+                std::fs::read(&insecure).expect("read insecure fixture"),
+                br#"{"format_version":1,"bans":[]}"#,
+                "an insecure file is never rewritten"
+            );
+        }
+    }
+
+    // A duplicate add fails with the existing file-invalid code and leaves the
+    // valid file byte-identical.
+    let valid = dir.join("valid.json");
+    let valid_arg = valid.to_str().expect("utf-8 temp path");
+    let first = run(&["--ban-add", "local:aaaa1111", "--bans", valid_arg]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let before = std::fs::read(&valid).expect("read valid fixture");
+    let duplicate = run(&["--ban-add", "local:aaaa1111", "--bans", valid_arg, "--json"]);
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(
+        stderr(&duplicate).contains("SERVER_BAN_ADD status=error code=account.file_invalid"),
+        "{}",
+        stderr(&duplicate)
+    );
+    let doc = json_stdout(&duplicate);
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "account.file_invalid");
+    assert_eq!(
+        std::fs::read(&valid).expect("read valid fixture"),
+        before,
+        "a duplicate add must not rewrite the file"
+    );
+
+    // A failed write emits one JSON error object and leaves no target file.
+    let bad = dir.join("missing-parent").join("bans.json");
+    let bad_arg = bad.to_str().expect("utf-8 temp path");
+    let write_error = run(&["--ban-add", "local:aaaa1111", "--bans", bad_arg, "--json"]);
+    assert_eq!(write_error.status.code(), Some(2));
+    assert!(
+        stderr(&write_error).contains("SERVER_BAN_ADD status=error code="),
+        "{}",
+        stderr(&write_error)
+    );
+    assert_eq!(stdout(&write_error).lines().count(), 1);
+    let doc = json_stdout(&write_error);
+    assert_eq!(doc["status"], "error");
+    assert!(doc["code"].as_str().is_some_and(|code| !code.is_empty()));
+    assert!(!bad.exists(), "a failed write leaves no target file");
+}
