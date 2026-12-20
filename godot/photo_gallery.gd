@@ -16,6 +16,22 @@ extends RefCounted
 ##   Left/Right while Sort owns focus cycles backward/forward, and Down returns
 ##   to the grid. Every sort swap is immediate (no tween, so reduced motion has
 ##   nothing to shorten) and announces a bounded polite update.
+## - The focus ring is `grid → Sort → Copy path → Delete all → grid`
+##   (`FOCUS_RING`). **Copy path** is a focusable action in the same action bar
+##   between Sort and Delete all, visible/enabled/focusable only while the
+##   gallery is open on a readable selected entry (hidden/disabled when empty,
+##   missing, or with no selection; focus falls back to the grid or root). It
+##   writes nothing: activating it (click, Enter/Space/A, or Ctrl+C while the
+##   gallery owns input) copies the selected photo's exact absolute OS
+##   filesystem path (`ProjectSettings.globalize_path(selected_path())`, no
+##   quotes or trailing newline) to the OS clipboard through a headless/
+##   injectable seam that records the exact text, request count, and result.
+##   Headless/no-clipboard runs report the unavailable clipboard honestly in
+##   localized bounded status/live copy while still recording the exact text.
+##   The button lives in the gallery action bar (covered by the preview
+##   overlay); Ctrl+C during a preview copies the active preview photo's path
+##   because the grid selection stays synced with the slideshow, and Enter/A
+##   in a preview still closes it.
 ## - Owns no input: the world scene routes keys and pads here, so the module
 ##   stays testable headless. Arrows move the selection, Enter previews, Delete
 ##   asks for a confirmation whose default is Cancel, Back closes the preview
@@ -63,8 +79,9 @@ const SORT_NAME := "name"
 const SORT_MODES: Array[String] = [SORT_NEWEST, SORT_OLDEST, SORT_NAME]
 const CONFIRM_ACTION_DELETE := "delete"
 const CONFIRM_ACTION_DELETE_ALL := "delete_all"
-const FOCUS_RING: Array[String] = ["grid", "sort", "delete_all"]
+const FOCUS_RING: Array[String] = ["grid", "sort", "copy_path", "delete_all"]
 const A11Y_MAX := 120
+const A11Y_DESC_MAX := 240
 ## One cache slot per grid entry, plus an approximate-memory ceiling. Each
 ## entry's bytes are its pixel data plus a small texture/metadata overhead.
 const CACHE_MAX_ENTRIES := MAX_ENTRIES
@@ -81,6 +98,7 @@ var _count_label: Label
 var _empty_label: Label
 var _sort_row: HBoxContainer
 var _sort_button: Button
+var _copy_path_button: Button
 var _grid: GridContainer
 var _hint: Label
 var _a11y: Label
@@ -111,6 +129,10 @@ var _corrupt := 0
 var _last_deleted := ""
 var _announce_count := 0
 var _open := false
+var _last_copied_text := ""
+var _copy_requests := 0
+var _last_copy_result: Dictionary = {}
+var _clipboard_writer: Callable
 ## path -> {key, modified, size, bytes, texture}; _cache_order is LRU -> MRU.
 var _cache: Dictionary = {}
 var _cache_order: Array = []
@@ -294,6 +316,45 @@ func sort_focused() -> bool:
 	return _open and _focus_area == "sort" and not _confirm and _preview_index < 0
 
 
+func copy_path_button() -> Button:
+	return _copy_path_button
+
+
+func copy_path_label_text() -> String:
+	return str(_copy_path_button.text) if _copy_path_button != null else ""
+
+
+## True only while the gallery is open on a readable selected entry; the
+## button is enabled/focusable only then (hidden/disabled otherwise).
+func copy_path_enabled() -> bool:
+	return _open and _root != null and not _entries.is_empty() \
+		and _selected_entry_readable()
+
+
+func copy_path_focused() -> bool:
+	return _open and _focus_area == "copy_path" and not _confirm \
+		and _preview_index < 0 and copy_path_enabled()
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+## Injectable clipboard seam for tests: `writer` receives the exact text and
+## returns a Dictionary `{clipboard, written, reason}` or a bool (written).
+## Pass an invalid Callable to restore the real DisplayServer behavior.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
 func focus_area() -> String:
 	if _confirm:
 		return "confirm"
@@ -306,6 +367,9 @@ func focus_area() -> String:
 
 func focus_ring_style_ok() -> bool:
 	if _sort_button == null or not _sort_button.has_theme_stylebox_override("focus"):
+		return false
+	if _copy_path_button == null \
+			or not _copy_path_button.has_theme_stylebox_override("focus"):
 		return false
 	if _delete_all_button == null \
 			or not _delete_all_button.has_theme_stylebox_override("focus"):
@@ -413,6 +477,7 @@ func refresh() -> int:
 	_build_buttons()
 	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
 	if _entries.is_empty() and (_focus_area == "sort" \
+			or _focus_area == "copy_path" \
 			or _focus_area == "delete_all"):
 		_focus_area = "grid"
 	_apply_labels()
@@ -432,6 +497,7 @@ func open() -> bool:
 	refresh()
 	_open = true
 	_root.visible = true
+	_sync_empty_state()
 	_sync_focus()
 	_announce(_t("base.ui.photo.gallery.a11y", "Photo gallery"))
 	return true
@@ -445,6 +511,7 @@ func close() -> bool:
 	_close_confirm_state()
 	_root.visible = false
 	_open = false
+	_sync_copy_path_state()
 	var owner := _host.get_viewport().gui_get_focus_owner() if _host != null else null
 	if owner != null and _root.is_ancestor_of(owner):
 		owner.release_focus()
@@ -491,9 +558,175 @@ func activate() -> bool:
 		return true
 	if sort_focused():
 		return cycle_sort(1, true) != ""
+	if copy_path_focused():
+		copy_selected_path()
+		return true
 	if delete_all_focused():
 		return request_delete_all()
 	return preview()
+
+
+## Copy the selected photo's exact absolute OS filesystem path
+## (`ProjectSettings.globalize_path(selected_path())`) to the clipboard. The
+## gallery stays read-only: nothing is written, renamed, or deleted, and the
+## path always comes from the screened `_entries` snapshot inside the gallery
+## directory. Works for the grid selection and, because the slideshow keeps
+## `_index` synced, the active preview photo. Empty/missing/closed calls
+## refuse with localized bounded status/live copy and no clipboard write.
+## Headless/no-clipboard runs record the exact text in `_last_copied_text`/
+## result but report `status=unavailable` honestly. An injectable writer
+## (`set_clipboard_writer`) overrides the DisplayServer seam for tests.
+func copy_selected_path() -> Dictionary:
+	_copy_requests += 1
+	_sync_copy_path_state()
+	var result := {
+		"ok": false,
+		"status": "closed",
+		"reason": "closed",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"name": "",
+		"path": "",
+		"message": "",
+	}
+	var reason := ""
+	var name := selected_name()
+	if _root == null or not _open:
+		reason = "closed"
+	elif _entries.is_empty():
+		reason = "unavailable" if _directory_unavailable() else "empty"
+	elif _index < 0 or _index >= _entries.size():
+		reason = "no_selection"
+	elif not _selected_entry_readable():
+		reason = "missing"
+	if not reason.is_empty():
+		var refusal := _bounded(_copy_refusal_message(reason, name))
+		result["status"] = reason
+		result["reason"] = reason
+		result["name"] = name
+		result["message"] = refusal
+		_last_copy_result = result
+		_set_status(refusal)
+		_announce(refusal)
+		if _open and _focus_area == "copy_path" and not copy_path_focused():
+			_sync_focus()
+		return result
+	var entry: Dictionary = _entries[_index]
+	var path := str(entry["path"])
+	name = str(entry["name"])
+	var absolute := ProjectSettings.globalize_path(path)
+	if absolute.is_empty():
+		var refusal := _bounded(_copy_refusal_message("missing", name))
+		result["status"] = "missing"
+		result["reason"] = "missing"
+		result["name"] = name
+		result["message"] = refusal
+		_last_copy_result = result
+		_set_status(refusal)
+		_announce(refusal)
+		if _open and _focus_area == "copy_path" and not copy_path_focused():
+			_sync_focus()
+		return result
+	result["ok"] = true
+	result["name"] = name
+	result["path"] = path
+	result["text"] = absolute
+	var clip := _write_clipboard(absolute)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = absolute
+	var msg: String
+	if str(result["status"]) == "copied":
+		msg = _t(
+			"base.ui.photo.gallery.copied",
+			"Copied path for {name}",
+			{"name": name}
+		)
+	else:
+		msg = _t(
+			"base.ui.photo.gallery.copy_clipboard_unavailable",
+			"Clipboard unavailable; path for {name} recorded",
+			{"name": name}
+		)
+	msg = _bounded(msg)
+	result["message"] = msg
+	_last_copy_result = result
+	_set_status(msg)
+	_announce(msg)
+	return result
+
+
+func _selected_entry_readable() -> bool:
+	if _entries.is_empty() or _index < 0 or _index >= _entries.size():
+		return false
+	var entry: Dictionary = _entries[_index]
+	if not _is_allowed_gallery_entry(entry):
+		return false
+	return FileAccess.file_exists(str(entry["path"]))
+
+
+func _copy_refusal_message(reason: String, name: String) -> String:
+	match reason:
+		"closed":
+			return _t(
+				"base.ui.photo.gallery.copy_closed",
+				"Photo gallery is closed"
+			)
+		"unavailable":
+			return _t(
+				"base.ui.photo.gallery.copy_folder_unavailable",
+				"Photo folder unavailable"
+			)
+		"missing":
+			return _t(
+				"base.ui.photo.gallery.copy_missing",
+				"Photo not found: {name}",
+				{"name": name}
+			)
+		_:
+			return _t(
+				"base.ui.photo.gallery.copy_empty",
+				"No photo to copy"
+			)
+
+
+## Headless/injectable clipboard seam. In normal play this writes through
+## `DisplayServer.clipboard_set`; headless (and no-clipboard) runs report the
+## unavailable outcome without pretending the OS clipboard was written.
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var injected_dict: Dictionary = injected
+			var written := bool(injected_dict.get(
+				"written", injected_dict.get("clipboard", false)
+			))
+			return {
+				"clipboard": bool(injected_dict.get("clipboard", written)),
+				"written": written,
+				"reason": str(injected_dict.get(
+					"reason", "" if written else "no_clipboard"
+				)),
+			}
+		var accepted := bool(injected)
+		return {
+			"clipboard": accepted,
+			"written": accepted,
+			"reason": "" if accepted else "no_clipboard",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
 
 
 ## Show the selected photo full-frame. A file that vanished or turned corrupt
@@ -915,6 +1148,15 @@ func focus_sort() -> bool:
 	return true
 
 
+func focus_copy_path() -> bool:
+	if not _open or _confirm or _preview_index >= 0 \
+			or not copy_path_enabled():
+		return false
+	_focus_area = "copy_path"
+	_sync_focus()
+	return true
+
+
 func focus_delete_all() -> bool:
 	if not _open or _confirm or _preview_index >= 0 \
 			or not delete_all_enabled():
@@ -932,8 +1174,8 @@ func focus_grid() -> bool:
 	return true
 
 
-## Tab/Shift+Tab focus ring stop over Sort, Delete all, and the selected grid
-## thumbnail in that deterministic order.
+## Tab/Shift+Tab focus ring stop over Sort, Copy path, Delete all, and the
+## selected grid thumbnail in that deterministic order.
 func cycle_focus(step: int = 1) -> String:
 	if not _open or step == 0 or _confirm or _preview_index >= 0 or _entries.is_empty():
 		return ""
@@ -945,6 +1187,9 @@ func cycle_focus(step: int = 1) -> String:
 	match next:
 		"sort":
 			focus_sort()
+		"copy_path":
+			if not focus_copy_path():
+				focus_grid()
 		"delete_all":
 			if not focus_delete_all():
 				focus_grid()
@@ -1015,6 +1260,21 @@ func _on_sort_pressed() -> void:
 	cycle_sort(1, true)
 
 
+func _on_copy_path_focus_entered() -> void:
+	if not _open or _copy_path_button == null or _copy_path_button.disabled:
+		return
+	_focus_area = "copy_path"
+
+
+func _on_copy_path_pressed() -> void:
+	if not _open or _copy_path_button == null or _copy_path_button.disabled:
+		return
+	_focus_area = "copy_path"
+	if not _copy_path_button.has_focus():
+		_copy_path_button.grab_focus()
+	copy_selected_path()
+
+
 func _on_delete_all_focus_entered() -> void:
 	if not _open or _delete_all_button == null or _delete_all_button.disabled:
 		return
@@ -1052,6 +1312,13 @@ func snapshot() -> Dictionary:
 		"sort_label": sort_label_text(),
 		"sort_focused": sort_focused(),
 		"sort_visible": _sort_row != null and _sort_row.visible,
+		"copy_path_enabled": copy_path_enabled(),
+		"copy_path_focused": copy_path_focused(),
+		"copy_path_visible": _copy_path_button != null and _copy_path_button.visible,
+		"copy_path_label": copy_path_label_text(),
+		"last_copied_text": _last_copied_text,
+		"last_copy_result": _last_copy_result.duplicate(true),
+		"copy_requests": _copy_requests,
 		"focus_area": focus_area(),
 		"count_text": str(_count_label.text) if _count_label != null else "",
 		"preview": preview_visible(),
@@ -1150,6 +1417,17 @@ func _build_ui() -> void:
 	_sort_button.pressed.connect(_on_sort_pressed)
 	_sort_button.focus_entered.connect(_on_sort_focus_entered)
 	_sort_row.add_child(_sort_button)
+	_copy_path_button = Button.new()
+	_copy_path_button.name = "CopyPath"
+	_copy_path_button.focus_mode = Control.FOCUS_NONE
+	_copy_path_button.disabled = true
+	_copy_path_button.visible = false
+	_copy_path_button.custom_minimum_size = Vector2(170.0, 34.0)
+	_copy_path_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_sort_button(_copy_path_button)
+	_copy_path_button.pressed.connect(_on_copy_path_pressed)
+	_copy_path_button.focus_entered.connect(_on_copy_path_focus_entered)
+	_sort_row.add_child(_copy_path_button)
 	_delete_all_button = Button.new()
 	_delete_all_button.name = "DeleteAll"
 	_delete_all_button.focus_mode = Control.FOCUS_NONE
@@ -1369,6 +1647,18 @@ func _apply_labels() -> void:
 			"base.ui.photo.gallery.sort.a11y_desc",
 			"Press Enter, Space, or A to cycle sort. Left/Right change the order."
 		))
+	if _copy_path_button != null:
+		_copy_path_button.text = _t(
+			"base.ui.photo.gallery.copy_path", "Copy path"
+		)
+		_copy_path_button.tooltip_text = _copy_path_button.text
+		_copy_path_button.accessibility_name = _bounded(_t(
+			"base.ui.photo.gallery.copy_path_a11y", "Copy photo path"
+		))
+		_copy_path_button.accessibility_description = _bounded_desc(_t(
+			"base.ui.photo.gallery.copy_path_a11y_desc",
+			"Copies the selected photo's full file path. Never changes files."
+		))
 	_empty_label.text = _t("base.ui.photo.gallery.empty", "No photos yet")
 	_empty_label.accessibility_name = _empty_label.text
 	_hint.text = _t(
@@ -1473,18 +1763,24 @@ func _build_buttons() -> void:
 			button.focus_neighbor_top = _sort_button.get_path()
 		if index + GRID_COLUMNS < count:
 			button.focus_neighbor_bottom = _buttons[index + GRID_COLUMNS].get_path()
-	if _sort_button != null and count > 0:
-		_sort_button.focus_neighbor_bottom = _buttons[0].get_path()
-		_sort_button.focus_neighbor_top = _buttons[count - 1].get_path()
-		if _delete_all_button != null:
-			_sort_button.focus_neighbor_left = _delete_all_button.get_path()
-			_sort_button.focus_neighbor_right = _delete_all_button.get_path()
-	if _delete_all_button != null and count > 0:
-		_delete_all_button.focus_neighbor_bottom = _buttons[0].get_path()
-		_delete_all_button.focus_neighbor_top = _buttons[count - 1].get_path()
-		if _sort_button != null:
-			_delete_all_button.focus_neighbor_left = _sort_button.get_path()
-			_delete_all_button.focus_neighbor_right = _sort_button.get_path()
+	var actions: Array = []
+	if _sort_button != null:
+		actions.append(_sort_button)
+	if _copy_path_button != null:
+		actions.append(_copy_path_button)
+	if _delete_all_button != null:
+		actions.append(_delete_all_button)
+	for index in actions.size():
+		var action: Button = actions[index]
+		action.focus_neighbor_left = actions[
+			posmod(index - 1, actions.size())
+		].get_path()
+		action.focus_neighbor_right = actions[
+			posmod(index + 1, actions.size())
+		].get_path()
+		if count > 0:
+			action.focus_neighbor_bottom = _buttons[0].get_path()
+			action.focus_neighbor_top = _buttons[count - 1].get_path()
 
 
 func _free_buttons() -> void:
@@ -1502,6 +1798,7 @@ func _on_thumb_pressed(index: int) -> void:
 
 
 func _sync_focus() -> void:
+	_sync_copy_path_state()
 	if _confirm:
 		(_cancel_button if _confirm_focus == "cancel" else _delete_button).grab_focus()
 		return
@@ -1515,6 +1812,12 @@ func _sync_focus() -> void:
 	if _focus_area == "sort" and _sort_button != null and _sort_button.visible:
 		_sort_button.grab_focus()
 		return
+	if _focus_area == "copy_path":
+		if copy_path_enabled() and _copy_path_button != null \
+				and _copy_path_button.visible:
+			_copy_path_button.grab_focus()
+			return
+		_focus_area = "grid"
 	if _focus_area == "delete_all" and delete_all_enabled() \
 			and _delete_all_button != null and _delete_all_button.visible:
 		_delete_all_button.grab_focus()
@@ -1527,11 +1830,24 @@ func _sync_focus() -> void:
 		_root.grab_focus()
 
 
+func _sync_copy_path_state() -> void:
+	if _copy_path_button == null:
+		return
+	var can_copy := copy_path_enabled()
+	_copy_path_button.visible = can_copy
+	_copy_path_button.disabled = not can_copy
+	_copy_path_button.focus_mode = (
+		Control.FOCUS_ALL if can_copy else Control.FOCUS_NONE
+	)
+
+
 func _sync_empty_state() -> void:
 	if _empty_label == null:
 		return
 	var has_entries := not _entries.is_empty()
-	if not has_entries and _focus_area == "delete_all":
+	if not has_entries and (_focus_area == "sort" \
+			or _focus_area == "copy_path" \
+			or _focus_area == "delete_all"):
 		_focus_area = "grid"
 	_empty_label.visible = not has_entries
 	_grid.visible = has_entries
@@ -1542,6 +1858,7 @@ func _sync_empty_state() -> void:
 		_delete_all_button.focus_mode = (
 			Control.FOCUS_ALL if has_entries else Control.FOCUS_NONE
 		)
+	_sync_copy_path_state()
 
 
 func _close_preview_state() -> void:
@@ -1943,6 +2260,13 @@ func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_MAX:
 		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_desc(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_DESC_MAX:
+		return trimmed.substr(0, A11Y_DESC_MAX).strip_edges()
 	return trimmed
 
 

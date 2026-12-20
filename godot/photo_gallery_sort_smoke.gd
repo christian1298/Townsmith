@@ -404,6 +404,10 @@ func _run_reuse_focus_slideshow_delete() -> void:
 		and gallery.cycle_sort(1) == PhotoGallery.SORT_NEWEST \
 		and _names(gallery) == _reuse_newest_expected(), "keys.cycle_wrap")
 	_check("cache", _snapshot_equal(cache_before, gallery.cache_snapshot()), "cache.cycle_no_decode")
+	_check(["focus", "keys"], gallery.cycle_focus(1) == "copy_path" \
+		and gallery.copy_path_focused() \
+		and gallery.copy_path_button().has_focus() \
+		and gallery.focus_area() == "copy_path", "keys.tab_to_copy_path")
 	_check(["focus", "keys"], gallery.cycle_focus(1) == "delete_all" \
 		and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus() \
@@ -414,6 +418,8 @@ func _run_reuse_focus_slideshow_delete() -> void:
 		and gallery.focused_button().has_focus(), "keys.tab_back_grid")
 	_check("focus", gallery.focus_sort() and gallery.sort_focused() \
 		and gallery.sort_button().has_focus() \
+		and gallery.focus_copy_path() and gallery.copy_path_focused() \
+		and gallery.copy_path_button().has_focus() \
 		and gallery.focus_delete_all() and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus() \
 		and gallery.focus_grid() and gallery.focused_button().has_focus(), "focus.ring_toggle")
