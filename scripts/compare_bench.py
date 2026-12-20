@@ -23,7 +23,9 @@ Exit status: 0 on success, 1 on a benchmark mismatch, 2 on usage/input errors.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
+import io
 import json
 import math
 import sys
@@ -273,6 +275,23 @@ class CompareError(RuntimeError):
     """A bad input pair, not a benchmark regression."""
 
 
+class _UsageError(RuntimeError):
+    """A CLI usage error captured so --json can report it on stdout."""
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def __init__(
+        self, *args: Any, json_errors: bool = False, **kwargs: Any
+    ) -> None:
+        self.json_errors = json_errors
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        if self.json_errors:
+            raise _UsageError(message)
+        super().error(message)
+
+
 @dataclass
 class CompareResult:
     checks: int = 0
@@ -309,6 +328,21 @@ def _compact(value: Any, limit: int = 140) -> str:
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return text
+
+
+def _bounded_text(value: Any, limit: int = 240) -> str:
+    text = " ".join(str(value).split())
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return text
+
+
+def _emit_json(payload: dict[str, Any]) -> None:
+    print(
+        json.dumps(
+            payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+        )
+    )
 
 
 def _is_checksum_key(key: str, path: str, extra: Sequence[str]) -> bool:
@@ -912,6 +946,253 @@ def run_self_test() -> int:
             candidate_name="phase3_city_loop_matrix.json",
         )
 
+        def run_cli(args: Sequence[str]) -> tuple[int, str, str]:
+            out = io.StringIO()
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = main(list(args))
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 1
+            return code, out.getvalue(), err.getvalue()
+
+        def cli_case(
+            name: str, args: Sequence[str], check: Any
+        ) -> None:
+            nonlocal cases
+            cases += 1
+            try:
+                code, out, err = run_cli(args)
+                failure = check(code, out, err)
+            except Exception as error:
+                failure = f"unexpected exception: {error!r}"
+            if failure:
+                failures.append(f"cli:{name}: {failure}")
+
+        cli_baseline = directory / "cli_baseline.json"
+        cli_candidate = directory / "cli_candidate.json"
+        cli_baseline.write_text(json.dumps({"a": 1}), encoding="utf-8")
+        cli_candidate.write_text(json.dumps({"a": 1}), encoding="utf-8")
+
+        def check_json_report(code: int, out: str, err: str) -> dict[str, Any]:
+            if err:
+                raise AssertionError(f"unexpected stderr {err!r}")
+            if out.count("\n") != 1:
+                raise AssertionError(f"expected one JSON line, got {out!r}")
+            report = json.loads(out)
+            if not isinstance(report, dict):
+                raise AssertionError("JSON report is not an object")
+            canonical = json.dumps(
+                report, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            )
+            if out != canonical + "\n":
+                raise AssertionError("JSON output is not compact and sorted")
+            return report
+
+        def check_json_pass(code: int, out: str, err: str) -> str | None:
+            report = check_json_report(code, out, err)
+            if code != 0 or report.get("status") != "ok":
+                return f"expected 0/ok, got {code}/{report.get('status')}"
+            if (
+                report.get("pairs") != 1
+                or report.get("checks") != 1
+                or report.get("mismatches") != 0
+            ):
+                return f"unexpected summary {report}"
+            detail = report.get("details", [{}])[0]
+            if (
+                detail.get("baseline") != str(cli_baseline)
+                or detail.get("candidate") != str(cli_candidate)
+                or detail.get("profile") != "generic"
+                or detail.get("checks") != 1
+                or detail.get("mismatches") != []
+                or detail.get("mismatch_count") != 0
+                or detail.get("status") != "ok"
+            ):
+                return f"unexpected detail {detail}"
+            return None
+
+        cli_case(
+            "json_pass",
+            ["--json", str(cli_baseline), str(cli_candidate)],
+            check_json_pass,
+        )
+
+        cli_candidate.write_text(json.dumps({"a": 2}), encoding="utf-8")
+
+        def check_json_fail(code: int, out: str, err: str) -> str | None:
+            report = check_json_report(code, out, err)
+            if code != 1 or report.get("status") != "failed":
+                return f"expected 1/failed, got {code}/{report.get('status')}"
+            if report.get("pairs") != 1 or report.get("checks") != 1:
+                return f"unexpected summary {report}"
+            if report.get("mismatches") != 1:
+                return f"expected one mismatch, got {report.get('mismatches')}"
+            detail = report.get("details", [{}])[0]
+            if (
+                detail.get("status") != "failed"
+                or detail.get("mismatch_count") != 1
+                or len(detail.get("mismatches", [])) != 1
+                or not detail["mismatches"][0].startswith("a: numeric mismatch:")
+            ):
+                return f"unexpected detail {detail}"
+            return None
+
+        cli_case(
+            "json_fail",
+            ["--json", "--pair", str(cli_baseline), str(cli_candidate)],
+            check_json_fail,
+        )
+
+        order_baseline = directory / "cli_order_baseline.json"
+        order_candidate = directory / "cli_order_candidate.json"
+        order_baseline.write_text(json.dumps({"z": 1, "a": 1}), encoding="utf-8")
+        order_candidate.write_text(json.dumps({"z": 2, "a": 2}), encoding="utf-8")
+        order_first = run_cli(
+            ["--json", str(order_baseline), str(order_candidate)]
+        )
+        order_baseline.write_text(json.dumps({"a": 1, "z": 1}), encoding="utf-8")
+        order_candidate.write_text(json.dumps({"a": 2, "z": 2}), encoding="utf-8")
+        order_second = run_cli(
+            ["--json", str(order_baseline), str(order_candidate)]
+        )
+
+        def check_json_order(code: int, out: str, err: str) -> str | None:
+            if code != 1 or err:
+                return f"unexpected status code={code} err={err!r}"
+            if order_first != order_second:
+                return "JSON output depends on input key order or run timing"
+            report = check_json_report(code, out, err)
+            mismatches = report["details"][0]["mismatches"]
+            if mismatches != sorted(mismatches) or len(mismatches) != 2:
+                return f"mismatches not stably sorted: {mismatches}"
+            if list(report) != sorted(report):
+                return f"top-level keys not sorted: {list(report)}"
+            return None
+
+        cli_case(
+            "json_determinism_ordering",
+            ["--json", str(order_baseline), str(order_candidate)],
+            check_json_order,
+        )
+
+        missing_path = directory / "cli_missing.json"
+        missing_first = run_cli(
+            ["--json", str(missing_path), str(cli_baseline)]
+        )
+        missing_second = run_cli(
+            ["--json", str(missing_path), str(cli_baseline)]
+        )
+
+        def check_json_input_error(code: int, out: str, err: str) -> str | None:
+            if code != 1 or err:
+                return f"unexpected status code={code} err={err!r}"
+            if missing_first != missing_second:
+                return "input error JSON is not deterministic"
+            report = check_json_report(code, out, err)
+            if report.get("status") != "failed" or report.get("mismatches") != 0:
+                return f"unexpected summary {report}"
+            detail = report["details"][0]
+            if (
+                detail.get("status") != "error"
+                or detail.get("mismatches") != []
+                or not detail.get("error", "").startswith("file not found:")
+                or len(detail.get("error", "")) > 240
+            ):
+                return f"unexpected error detail {detail}"
+            return None
+
+        cli_case(
+            "json_input_error",
+            ["--json", str(missing_path), str(cli_baseline)],
+            check_json_input_error,
+        )
+
+        def check_usage_error(fragment: str) -> Any:
+            def check(code: int, out: str, err: str) -> str | None:
+                if code != 2:
+                    return f"expected exit 2, got {code}"
+                if err:
+                    return f"expected no stderr, got {err!r}"
+                report = check_json_report(code, out, err)
+                if (
+                    report.get("status") != "error"
+                    or report.get("pairs") != 0
+                    or report.get("checks") != 0
+                    or report.get("mismatches") != 0
+                    or report.get("details") != []
+                    or fragment not in report.get("error", "")
+                    or len(report.get("error", "")) > 240
+                ):
+                    return f"unexpected usage error report {report}"
+                return None
+
+            return check
+
+        cli_case(
+            "json_duplicate_flag",
+            ["--json", "--json", str(cli_baseline), str(cli_candidate)],
+            check_usage_error("only be given once"),
+        )
+        cli_case(
+            "json_value_flag",
+            ["--json=true", str(cli_baseline), str(cli_candidate)],
+            check_usage_error("does not take a value"),
+        )
+        cli_case(
+            "json_unknown_option",
+            ["--json", "--bogus", str(cli_baseline), str(cli_candidate)],
+            check_usage_error("unrecognized arguments"),
+        )
+        cli_case(
+            "json_stray_positional",
+            ["--json", str(cli_baseline)],
+            check_usage_error("BASELINE CANDIDATE pairs"),
+        )
+        cli_case(
+            "json_selftest_conflict",
+            ["--json", "--self-test"],
+            check_usage_error("cannot be combined"),
+        )
+
+        text_baseline = directory / "cli_text_baseline.json"
+        text_candidate = directory / "cli_text_candidate.json"
+        text_baseline.write_text(json.dumps({"a": 1}), encoding="utf-8")
+        text_candidate.write_text(json.dumps({"a": 1}), encoding="utf-8")
+
+        def check_text_pass(code: int, out: str, err: str) -> str | None:
+            expected = "BENCH_COMPARE pairs=1 checks=1 mismatches=0 status=ok\n"
+            if code != 0 or out != expected or err:
+                return f"text mode changed: code={code} out={out!r} err={err!r}"
+            return None
+
+        cli_case(
+            "text_pass_unchanged",
+            [str(text_baseline), str(text_candidate)],
+            check_text_pass,
+        )
+
+        text_candidate.write_text(json.dumps({"a": 2}), encoding="utf-8")
+
+        def check_text_fail(code: int, out: str, err: str) -> str | None:
+            expected = (
+                "MISMATCH a: numeric mismatch: baseline=1 candidate=2 "
+                "(100.00% > 5%)\n"
+                f"BENCH_COMPARE_PAIR baseline={text_baseline} "
+                f"candidate={text_candidate} profile=generic checks=1 "
+                "mismatches=1 status=failed\n"
+                "BENCH_COMPARE pairs=1 checks=1 mismatches=1 status=failed\n"
+            )
+            if code != 1 or out != expected or err:
+                return f"text mode changed: code={code} out={out!r} err={err!r}"
+            return None
+
+        cli_case(
+            "text_fail_unchanged",
+            [str(text_baseline), str(text_candidate)],
+            check_text_fail,
+        )
+
     if failures:
         for failure in failures:
             print(f"BENCH_COMPARE_SELFTEST_FAIL {failure}")
@@ -924,8 +1205,8 @@ def run_self_test() -> int:
     return 0
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def _build_parser(json_errors: bool = False) -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
         description=(
             "Compare benchmark baseline and candidate JSON with exact checksums, "
             "numeric tolerances, and profile-aware required metrics (D-020)."
@@ -935,6 +1216,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "phase3_city_loop.json --candidate benchmarks/results/"
             "phase3_city_loop_matrix.json"
         ),
+        allow_abbrev=False,
+        json_errors=json_errors,
     )
     parser.add_argument(
         "--baseline",
@@ -993,6 +1276,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="dotted path or glob to ignore (e.g. hardware.display_server)",
     )
     parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit a deterministic compact/sorted JSON report on stdout",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="run built-in fixtures in the system temp directory and exit",
@@ -1006,19 +1294,78 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _scan_json_flags(argv: Sequence[str]) -> tuple[bool, str | None]:
+    """Return (json_requested, strict_flag_error)."""
+    requested = False
+    seen = 0
+    for token in argv:
+        if token == "--":
+            break
+        if token.startswith("--json="):
+            return True, "--json does not take a value"
+        if token == "--json":
+            requested = True
+            seen += 1
+            if seen > 1:
+                return True, "--json may only be given once"
+    return requested, None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    json_requested, flag_error = _scan_json_flags(raw_args)
+    parser = _build_parser(json_errors=json_requested)
 
-    if args.self_test:
-        return run_self_test()
+    if flag_error is not None:
+        _emit_json(
+            {
+                "status": "error",
+                "pairs": 0,
+                "checks": 0,
+                "mismatches": 0,
+                "details": [],
+                "error": _bounded_text(flag_error),
+            }
+        )
+        return 2
 
-    if not math.isfinite(args.tolerance) or args.tolerance < 0:
-        parser.error("--tolerance must be a finite number >= 0")
-    if not math.isfinite(args.abs_tolerance) or args.abs_tolerance < 0:
-        parser.error("--abs-tolerance must be a finite number >= 0")
+    try:
+        args = parser.parse_args(raw_args)
 
-    pairs = _pairs_from_args(args, parser)
+        if args.self_test:
+            if (
+                args.json
+                or args.baseline
+                or args.candidate
+                or args.pair
+                or args.paths
+                or args.checksum_key
+                or args.ignore
+            ):
+                parser.error(
+                    "--self-test cannot be combined with comparison arguments"
+                )
+            return run_self_test()
+
+        if not math.isfinite(args.tolerance) or args.tolerance < 0:
+            parser.error("--tolerance must be a finite number >= 0")
+        if not math.isfinite(args.abs_tolerance) or args.abs_tolerance < 0:
+            parser.error("--abs-tolerance must be a finite number >= 0")
+
+        pairs = _pairs_from_args(args, parser)
+    except _UsageError as error:
+        _emit_json(
+            {
+                "status": "error",
+                "pairs": 0,
+                "checks": 0,
+                "mismatches": 0,
+                "details": [],
+                "error": _bounded_text(error),
+            }
+        )
+        return 2
+
     options = CompareOptions(
         tolerance=args.tolerance,
         abs_tolerance=args.abs_tolerance,
@@ -1029,6 +1376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     total_checks = 0
     total_mismatches = 0
     failed = False
+    details: list[dict[str, Any]] = []
     for baseline_path, candidate_path in pairs:
         try:
             baseline = _load_json(baseline_path)
@@ -1037,30 +1385,70 @@ def main(argv: Sequence[str] | None = None) -> int:
                 baseline, candidate, baseline_path, candidate_path, options
             )
         except CompareError as error:
-            print(
-                f"BENCH_COMPARE_ERROR baseline={baseline_path} "
-                f"candidate={candidate_path} error={error}"
-            )
+            if args.json:
+                details.append(
+                    {
+                        "baseline": str(baseline_path),
+                        "candidate": str(candidate_path),
+                        "profile": None,
+                        "checks": 0,
+                        "mismatches": [],
+                        "mismatch_count": 0,
+                        "status": "error",
+                        "error": _bounded_text(error),
+                    }
+                )
+            else:
+                print(
+                    f"BENCH_COMPARE_ERROR baseline={baseline_path} "
+                    f"candidate={candidate_path} error={error}"
+                )
             failed = True
             continue
 
-        for mismatch in result.mismatches:
-            print(f"MISMATCH {mismatch}")
+        if args.json:
+            mismatches = sorted(result.mismatches)
+            details.append(
+                {
+                    "baseline": str(baseline_path),
+                    "candidate": str(candidate_path),
+                    "profile": result.profile or "generic",
+                    "checks": result.checks,
+                    "mismatches": mismatches,
+                    "mismatch_count": len(mismatches),
+                    "status": "ok" if result.ok else "failed",
+                }
+            )
+        else:
+            for mismatch in result.mismatches:
+                print(f"MISMATCH {mismatch}")
         total_checks += result.checks
         total_mismatches += len(result.mismatches)
         if not result.ok:
             failed = True
-            print(
-                f"BENCH_COMPARE_PAIR baseline={baseline_path} "
-                f"candidate={candidate_path} profile={result.profile or 'generic'} "
-                f"checks={result.checks} mismatches={len(result.mismatches)} "
-                "status=failed"
-            )
+            if not args.json:
+                print(
+                    f"BENCH_COMPARE_PAIR baseline={baseline_path} "
+                    f"candidate={candidate_path} profile={result.profile or 'generic'} "
+                    f"checks={result.checks} mismatches={len(result.mismatches)} "
+                    "status=failed"
+                )
 
-    print(
-        f"BENCH_COMPARE pairs={len(pairs)} checks={total_checks} "
-        f"mismatches={total_mismatches} status={'failed' if failed else 'ok'}"
-    )
+    if args.json:
+        _emit_json(
+            {
+                "status": "failed" if failed else "ok",
+                "pairs": len(pairs),
+                "checks": total_checks,
+                "mismatches": total_mismatches,
+                "details": details,
+            }
+        )
+    else:
+        print(
+            f"BENCH_COMPARE pairs={len(pairs)} checks={total_checks} "
+            f"mismatches={total_mismatches} status={'failed' if failed else 'ok'}"
+        )
     return 1 if failed else 0
 
 
