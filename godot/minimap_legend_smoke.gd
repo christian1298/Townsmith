@@ -25,7 +25,7 @@ const BusLines = preload("res://bus_lines.gd")
 const SEED := 2026
 const A11Y_MAX := 120
 const LAYER_IDS := {
-	"base": ["road", "one_way", "home", "work", "civic"],
+	"base": ["road", "one_way", "home", "work", "civic", "construction"],
 	"services": [
 		"water", "power", "school", "clinic", "fire", "police",
 		"served", "unserved", "none",
@@ -481,25 +481,29 @@ func _check_legend_colors(panel, mode: String, layer: String) -> bool:
 					and _color_exact(_entry(panel, "one_way")["color"], palette["one_way"])
 					and _color_exact(_entry(panel, "home")["color"], kinds["home"])
 					and _color_exact(_entry(panel, "work")["color"], kinds["work"])
-					and _color_exact(_entry(panel, "civic")["color"], kinds["civic"]),
+					and _color_exact(_entry(panel, "civic")["color"], kinds["civic"])
+					and _color_exact(_entry(panel, "construction")["color"], palette["construction"]),
 				"%s.base.entries" % mode) and ok
 			ok = _check(
 				str(_entry(panel, "one_way").get("kind", "")) == "arrow"
-					and _entry(panel, "one_way").get("palette_keys", []) == ["one_way"],
+					and _entry(panel, "one_way").get("palette_keys", []) == ["one_way"]
+					and _entry(panel, "construction").get("palette_keys", []) == ["construction"],
 				"%s.base.one_way_style" % mode) and ok
 			ok = _check(
 				_color_exact(panel._kind_color("home"), _entry(panel, "home")["color"])
 					and _color_exact(panel._kind_color("work"), _entry(panel, "work")["color"])
 					and _color_exact(panel._kind_color("civic"), _entry(panel, "civic")["color"])
 					and _color_exact(panel._palette["road"], _entry(panel, "road")["color"])
-					and _color_exact(panel._palette["one_way"], _entry(panel, "one_way")["color"]),
+					and _color_exact(panel._palette["one_way"], _entry(panel, "one_way")["color"])
+					and _color_exact(panel._palette["construction"], _entry(panel, "construction")["color"]),
 				"%s.base.markers" % mode) and ok
 			ok = _check(
 				_colors_exact(_swatch_colors(panel, "road"), [palette["road"]])
 					and _colors_exact(_swatch_colors(panel, "one_way"), [palette["one_way"]])
 					and _colors_exact(_swatch_colors(panel, "home"), [kinds["home"]])
 					and _colors_exact(_swatch_colors(panel, "work"), [kinds["work"]])
-					and _colors_exact(_swatch_colors(panel, "civic"), [kinds["civic"]]),
+					and _colors_exact(_swatch_colors(panel, "civic"), [kinds["civic"]])
+					and _colors_exact(_swatch_colors(panel, "construction"), [palette["construction"]]),
 				"%s.base.swatches" % mode) and ok
 		"services":
 			var sites: Dictionary = palette["sites"]

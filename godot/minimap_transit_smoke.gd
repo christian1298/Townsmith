@@ -104,7 +104,7 @@ func _run_all() -> void:
 	var base_ok := _expect(
 		panel.layer() == "base"
 			and bool(panel.layer_state().get("available", false))
-			and panel.layer_legend_text() == "2 roads · 4 buildings",
+			and panel.layer_legend_text() == "2 roads · 4 buildings · no construction sites",
 		"existing.base"
 	)
 	panel.set_layer("services")

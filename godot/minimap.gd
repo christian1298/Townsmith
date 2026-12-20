@@ -8,7 +8,8 @@ const MinimapLegendControl = preload("res://minimap_legend.gd")
 ## and six data layers: Base, Services, Traffic, Zones, Districts, and Transit.
 ##
 ## A small top-down view of the city. Base shows road segments, placement
-## footprints coloured by kind, and the Mayor camera's target plus a view cone.
+## footprints coloured by kind, active construction sites (joined to their
+## placement footprint), and the Mayor camera's target plus a view cone.
 ## Services overlays operational utility/civic coverage radii and tinted homes
 ## from `services_state()` / `utilities_state()` / `world_placements()`. Traffic
 ## colours road edges by the live `traffic_congestion` load/capacity metric with
@@ -53,6 +54,9 @@ const REFRESH_SECONDS := 0.5
 ## Bounded read budgets. A 250k-placement save must not stall the panel.
 const MAX_ROADS := 512
 const MAX_PLACEMENTS := 4096
+## Deterministic cap for active construction markers on Base (ascending placement
+## id; overflow is reported as `+N more`), matching the service-site budget.
+const MAX_CONSTRUCTION_SITES := 256
 ## Deterministic one-way arrow budget on the minimap: one arrow per eligible
 ## segment (centre, along `start -> end`), short segments are skipped to avoid
 ## clutter, and a dense graph is sampled evenly after a stable id/geometry sort.
@@ -74,6 +78,8 @@ const MAX_TRANSIT_STOPS := 512
 const MAX_TRANSIT_SEGMENTS := 512
 ## A11y copy stays inside the shared 120-character pseudo-locale bound.
 const A11Y_MAX := 120
+## Actual-character cap that keeps 1.3x pseudo expansion under A11Y_MAX.
+const A11Y_BOUND_CHARS := 90
 ## `Control.accessibility_live` polite value (Godot 4.7 exposes the property but
 ## no named enum constants).
 const A11Y_LIVE_POLITE := 1
@@ -124,6 +130,11 @@ const ONE_WAY_COLOR := Color(1.0, 0.78, 0.20, 0.90)
 const HOME_COLOR := Color(0.45, 0.82, 0.50)
 const WORK_COLOR := Color(0.45, 0.65, 0.95)
 const CIVIC_COLOR := Color(0.95, 0.78, 0.35)
+## High-visibility magenta, distinct from roads/kinds and the palette modes.
+const CONSTRUCTION_COLOR := Color(0.98, 0.42, 0.82, 0.95)
+const CONSTRUCTION_FILL_ALPHA := 0.26
+const CONSTRUCTION_OUTLINE_WIDTH := 1.5
+const CONSTRUCTION_MARKER_RADIUS := 2.0
 const CAMERA_COLOR := Color(0.98, 0.32, 0.26)
 const CONE_COLOR := Color(0.98, 0.32, 0.26, 0.22)
 const ROAD_CONTEXT_COLOR := Color(0.55, 0.60, 0.66, 0.55)
@@ -204,6 +215,7 @@ var _traffic_source := Callable()
 var _zones_source := Callable()
 var _districts_source := Callable()
 var _transit_source := Callable()
+var _construction_source := Callable()
 var _title: Label
 var _layer_button: Button
 var _live_label: Label
@@ -224,6 +236,11 @@ var _one_way_stats: Dictionary = {
 	"malformed": 0, "truncated": 0,
 }
 var _placements: Array = []
+var _construction_sites: Array = []
+var _construction_stats: Dictionary = {
+	"total": 0, "completed": 0, "skipped": 0, "active": 0,
+	"drawn": 0, "truncated": 0,
+}
 var _camera := {}
 var _fit := Rect2()
 var _view := Rect2()
@@ -322,6 +339,8 @@ func _recolor_cached() -> void:
 		segment["color"] = transit_line_color(int(segment.get("line_id", -1)))
 	for arrow in _one_way_arrows:
 		arrow["color"] = _palette["one_way"]
+	for site in _construction_sites:
+		site["color"] = _palette["construction"]
 
 
 func _apply_focus_style() -> void:
@@ -472,7 +491,8 @@ func configure(
 	traffic_source: Callable = Callable(),
 	zones_source: Callable = Callable(),
 	districts_source: Callable = Callable(),
-	transit_source: Callable = Callable()
+	transit_source: Callable = Callable(),
+	construction_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
@@ -485,6 +505,7 @@ func configure(
 	_zones_source = zones_source
 	_districts_source = districts_source
 	_transit_source = transit_source
+	_construction_source = construction_source
 	if _i18n != null and _i18n.has_signal("locale_changed"):
 		var locale_callback := Callable(self, "_on_locale_changed")
 		if not _i18n.is_connected("locale_changed", locale_callback):
@@ -707,13 +728,19 @@ func title_text() -> String:
 
 
 func hint_text() -> String:
+	if _layer == LAYER_BASE:
+		return _tr("base.ui.minimap.hint_base")
 	return _tr("base.ui.minimap.hint")
 
 
 func marker_counts() -> Dictionary:
-	if _camera.is_empty():
-		return {"roads": _roads.size(), "placements": _placements.size(), "camera": 0}
-	return {"roads": _roads.size(), "placements": _placements.size(), "camera": 1}
+	var counts := {
+		"roads": _roads.size(),
+		"placements": _placements.size(),
+		"construction": _construction_sites.size(),
+	}
+	counts["camera"] = 0 if _camera.is_empty() else 1
+	return counts
 
 
 func kind_counts() -> Dictionary:
@@ -751,6 +778,39 @@ func footprint_polygon(index: int) -> PackedVector2Array:
 	if index < 0 or index >= _placements.size():
 		return PackedVector2Array()
 	return _placement_panel_polygon(_placements[index])
+
+
+## Cached active construction marker records (ascending placement id, capped to
+## `MAX_CONSTRUCTION_SITES`), with world centre/size/rotation and palette colour.
+## Empty on every non-Base layer and whenever no active site has geometry.
+func construction_markers() -> Array:
+	return _construction_sites.duplicate(true)
+
+
+## Parsed construction-site statistics for the last Base refresh: `total`,
+## `completed`, `skipped`, `active`, `drawn`, `truncated`.
+func construction_stats() -> Dictionary:
+	return _construction_stats.duplicate(true)
+
+
+## Clipped, panel-space footprint polygon for a cached construction marker.
+## Empty on non-Base layers or for an out-of-range/clipped-away index.
+func construction_marker_polygon(index: int) -> PackedVector2Array:
+	if _layer != LAYER_BASE or index < 0 or index >= _construction_sites.size():
+		return PackedVector2Array()
+	return _placement_panel_polygon(_construction_sites[index])
+
+
+## Topmost construction marker under a panel-space point on the open Base layer,
+## or -1 when the panel is closed, another layer is active, or no marker hits.
+func construction_marker_at(panel_point: Vector2) -> int:
+	if not _open or _layer != LAYER_BASE or _construction_sites.is_empty():
+		return -1
+	for i in range(_construction_sites.size() - 1, -1, -1):
+		var polygon := _placement_panel_polygon(_construction_sites[i])
+		if polygon.size() >= 3 and Geometry2D.is_point_in_polygon(panel_point, polygon):
+			return i
+	return -1
 
 
 ## Panel-space point for a world-space XZ point. Roads, footprints, the camera
@@ -1019,6 +1079,11 @@ func refresh() -> Dictionary:
 		"malformed": 0, "truncated": 0,
 	}
 	_placements = []
+	_construction_sites = []
+	_construction_stats = {
+		"total": 0, "completed": 0, "skipped": 0, "active": 0,
+		"drawn": 0, "truncated": 0,
+	}
 	_kind_counts = {KIND_HOME: 0, KIND_WORK: 0, KIND_CIVIC: 0}
 	var min_point := Vector2(INF, INF)
 	var max_point := Vector2(-INF, -INF)
@@ -1064,11 +1129,14 @@ func refresh() -> Dictionary:
 		if not _is_vec3(center):
 			continue
 		var point := Vector2(float(center[0]), float(center[2]))
+		if not is_finite(point.x) or not is_finite(point.y):
+			continue
 		var extent := _placement_size(placement)
 		var rotation := _placement_rotation_deg(placement)
 		var kind := _placement_kind(placement)
 		_kind_counts[kind] = int(_kind_counts.get(kind, 0)) + 1
 		_placements.append({
+			"id": _parse_road_id(placement.get("id", -1)),
 			"center": point,
 			"size": extent,
 			"rotation": rotation,
@@ -1077,6 +1145,9 @@ func refresh() -> Dictionary:
 		for corner in _world_corners(point, extent, rotation):
 			min_point = min_point.min(corner)
 			max_point = max_point.max(corner)
+
+	if _layer == LAYER_BASE:
+		_refresh_construction_sites()
 
 	_camera = _call_source(_camera_source)
 	if not _camera.is_empty():
@@ -1098,10 +1169,12 @@ func refresh() -> Dictionary:
 	var roads_total := int(roads_state.get("count", road_rows.size()))
 	var placements_total := int(placement_state.get("count", placement_rows.size()))
 	var base_truncated := maxi(0, roads_total - _roads.size()) \
-		+ maxi(0, placements_total - _placements.size())
+		+ maxi(0, placements_total - _placements.size()) \
+		+ int(_construction_stats.get("truncated", 0))
 	_refresh_layer(base_truncated)
 
 	_refresh_text()
+	_refresh_hint()
 	_refresh_layer_button()
 	_refresh_legend()
 	queue_redraw()
@@ -1142,6 +1215,12 @@ func _base_legend(truncated: int) -> String:
 		"roads": _format_int(roads),
 		"placements": _format_int(placements),
 	})
+	if _construction_sites.is_empty():
+		text += " · " + _tr("base.ui.minimap.construction_empty")
+	else:
+		text += " · " + _tr("base.ui.minimap.construction_count", {
+			"sites": _format_int(_construction_sites.size()),
+		})
 	if truncated > 0:
 		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
 	return text
@@ -1157,6 +1236,15 @@ func _refresh_base_layer_state(truncated: int) -> void:
 		"truncated": truncated,
 		"roads": _roads.size(),
 		"placements": _placements.size(),
+		"construction": _construction_sites.size(),
+		"construction_total": int(_construction_stats.get("total", 0)),
+		"construction_completed": int(_construction_stats.get("completed", 0)),
+		"construction_skipped": int(_construction_stats.get("skipped", 0)),
+		"construction_active": int(_construction_stats.get("active", 0)),
+		"construction_drawn": int(_construction_stats.get("drawn", 0)),
+		"construction_truncated": int(_construction_stats.get("truncated", 0)),
+		"construction_state": "empty" if _construction_sites.is_empty() else "active",
+		"construction_empty": _construction_sites.is_empty(),
 		"one_way_segments": int(_one_way_stats.get("segments", 0)),
 		"one_way_arrows": int(_one_way_stats.get("arrows", 0)),
 		"one_way_short": int(_one_way_stats.get("short", 0)),
@@ -1830,6 +1918,96 @@ func _build_one_way_arrows(malformed: int) -> void:
 	}
 
 
+func _construction_candidate_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return a_id < b_id
+	return int(a.get("index", 0)) < int(b.get("index", 0))
+
+
+## Join active `construction_sites()` rows with the already-parsed
+## `world_placements()` geometry by placement id. Completed sites are excluded,
+## malformed/missing-geometry rows are counted as skipped, and remaining rows
+## sort by ascending placement id before the deterministic cap.
+func _refresh_construction_sites() -> void:
+	_construction_sites = []
+	_construction_stats = {
+		"total": 0, "completed": 0, "skipped": 0, "active": 0,
+		"drawn": 0, "truncated": 0,
+	}
+	if not _construction_source.is_valid():
+		return
+	var state: Dictionary = _call_source(_construction_source)
+	if not bool(state.get("ok", false)):
+		return
+	var raw_rows = state.get("sites", [])
+	if not (raw_rows is Array):
+		return
+	var rows: Array = raw_rows
+	var by_id := {}
+	for placement in _placements:
+		var pid := int(placement.get("id", -1))
+		if pid >= 0 and not by_id.has(pid):
+			by_id[pid] = placement
+	var total: int = rows.size()
+	var completed := 0
+	var skipped := 0
+	var candidates: Array = []
+	for index in total:
+		var site = rows[index]
+		if typeof(site) != TYPE_DICTIONARY:
+			skipped += 1
+			continue
+		var id := _parse_road_id(site.get("id", -1))
+		if id < 0:
+			skipped += 1
+			continue
+		var complete = site.get("complete", false)
+		if typeof(complete) != TYPE_BOOL:
+			skipped += 1
+			continue
+		if bool(complete):
+			completed += 1
+			continue
+		if not by_id.has(id):
+			skipped += 1
+			continue
+		var placement: Dictionary = by_id[id]
+		var center: Vector2 = placement["center"]
+		var size: Vector2 = placement["size"]
+		var rotation := float(placement["rotation"])
+		if not is_finite(center.x) or not is_finite(center.y) \
+				or not is_finite(size.x) or not is_finite(size.y) \
+				or not is_finite(rotation):
+			skipped += 1
+			continue
+		candidates.append({
+			"id": id,
+			"index": index,
+			"center": center,
+			"size": size,
+			"rotation": rotation,
+			"phase": str(site.get("phase", "")),
+			"color": _palette["construction"],
+		})
+	candidates.sort_custom(_construction_candidate_before)
+	var active := candidates.size()
+	var drawn := mini(active, MAX_CONSTRUCTION_SITES)
+	for i in drawn:
+		var item: Dictionary = candidates[i].duplicate()
+		item.erase("index")
+		_construction_sites.append(item)
+	_construction_stats = {
+		"total": total,
+		"completed": completed,
+		"skipped": skipped,
+		"active": active,
+		"drawn": drawn,
+		"truncated": maxi(0, active - drawn),
+	}
+
+
 func _call_source(source: Callable) -> Dictionary:
 	if not source.is_valid():
 		return {}
@@ -1853,9 +2031,7 @@ func _apply_text() -> void:
 	_title.text = title_text()
 	_title.accessibility_name = _tr("base.ui.minimap.title")
 	_zoom_label.accessibility_name = _tr("base.ui.minimap.zoom", {"zoom": _format_float(_zoom, 1)})
-	_hint_label.text = _tr("base.ui.minimap.hint")
-	_hint_label.accessibility_name = _tr("base.ui.minimap.hint")
-	_hint_label.accessibility_description = _bounded(_tr("base.ui.minimap.hint"))
+	_refresh_hint()
 	if _live_label != null:
 		_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
 	accessibility_name = _tr("base.ui.minimap.title")
@@ -1866,6 +2042,15 @@ func _apply_text() -> void:
 	_refresh_layer_button()
 	_refresh_text()
 	_refresh_legend()
+
+
+func _refresh_hint() -> void:
+	if _hint_label == null:
+		return
+	var text := hint_text()
+	_hint_label.text = text
+	_hint_label.accessibility_name = _bounded(text)
+	_hint_label.accessibility_description = _bounded(text)
 
 
 func _refresh_text() -> void:
@@ -1982,6 +2167,10 @@ func _build_legend_entries() -> Array:
 					kind, key, "rect",
 					[kinds.get(kind, Color.WHITE)], null, ["kinds.%s" % kind]
 				))
+			out.append(_legend_entry(
+				"construction", "base.ui.minimap.legend.construction", "rect",
+				[_palette["construction"]], null, ["construction"]
+			))
 		LAYER_SERVICES:
 			var sites: Dictionary = _palette["sites"]
 			for kind in ["water", "power", "school", "clinic", "fire", "police"]:
@@ -2182,8 +2371,8 @@ func _tr(key: String, params := {}) -> String:
 
 func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
-	if trimmed.length() > A11Y_MAX:
-		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	if trimmed.length() > A11Y_BOUND_CHARS:
+		return trimmed.substr(0, A11Y_BOUND_CHARS).strip_edges()
 	return trimmed
 
 
@@ -2263,6 +2452,8 @@ func _draw_base(map: Rect2, scale: float) -> void:
 		_draw_one_way_arrows(map)
 	for placement in _placements:
 		_draw_placement(placement, map, scale, 1.0)
+	for site in _construction_sites:
+		_draw_construction_marker(site, map)
 
 
 func _draw_placement(placement: Dictionary, map: Rect2, scale: float, alpha: float) -> void:
@@ -2272,6 +2463,24 @@ func _draw_placement(placement: Dictionary, map: Rect2, scale: float, alpha: flo
 	var color := _kind_color(str(placement["kind"]))
 	color.a *= alpha
 	draw_colored_polygon(polygon, color)
+
+
+## Active construction sites use a distinct hollow/outlined footprint plus a
+## centre pip so they read apart from solid completed-building footprints.
+func _draw_construction_marker(site: Dictionary, map: Rect2) -> void:
+	var polygon := _placement_panel_polygon(site)
+	if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
+		return
+	var color: Color = site.get("color", _palette["construction"])
+	var fill := Color(color.r, color.g, color.b, CONSTRUCTION_FILL_ALPHA)
+	draw_colored_polygon(polygon, fill)
+	var loop := polygon.duplicate()
+	loop.append(polygon[0])
+	draw_polyline(loop, color, CONSTRUCTION_OUTLINE_WIDTH, true)
+	var center_world: Vector2 = site["center"]
+	var center := _to_panel(center_world)
+	if map.has_point(center):
+		draw_circle(center, CONSTRUCTION_MARKER_RADIUS, color)
 
 
 func _draw_roads_context(map: Rect2, scale: float, color: Color) -> void:
