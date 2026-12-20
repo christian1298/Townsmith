@@ -14,19 +14,36 @@ extends CanvasLayer
 ## (Shift+/) or F12. Those keys are not bound to anything else in the editor:
 ## F5/F9 are save/load and F1 is not used here.
 ##
-## Scroll: Up/Down, Page Up/Page Down, Home/End, or the wheel. Esc closes.
-## `_input` consumes the keys while open so editor hotkeys never see them.
+## Filter: a focusable LineEdit and Clear button above the list filter rows
+## live (trimmed case-insensitive substring) over the localized action label,
+## the literal key tokens, and the localized group title. Groups and rows keep
+## their deterministic order; groups with zero matches hide, a visible count
+## reads `Showing X of Y shortcuts`, and a localized no-match state is shown
+## separately from an empty list. Clear restores the full list. Opening the
+## overlay resets the filter to empty and focuses the filter field. `/` while
+## the filter is not focused, Ctrl+F anywhere, or Ctrl+F from the editor opens
+## or focuses the filter without colliding with an editor binding.
+##
+## Scroll: Up/Down, Page Up/Page Down, Home/End, or the wheel. Esc clears a
+## non-empty filter first and closes on the next press (or immediately when
+## empty). `_input` consumes the keys while open so editor hotkeys never see
+## them; while the filter field owns focus, printable keys and text editing
+## shortcuts are left to the LineEdit so typing never triggers a hotkey or
+## closes the overlay.
 ##
 ## The footer actions mirror the objectives card: **Show objectives** reopens
 ## it and **Reset objectives** asks the editor to clear the per-profile card
 ## state (with a confirmation when a step was already completed). Tab and
-## Left/Right reach the two buttons; Enter/Space or `ui_accept` activates the
-## focused one.
+## Shift+Tab cycle the modal ring through the filter, Clear (when enabled),
+## and the two footer buttons; D-pad Left/Right cycles the same ring. Enter,
+## Space, or gamepad A activates the focused control; B mirrors Esc.
 ##
-## Screen-reader semantics: the title, hint, each group heading, and every row
-## (`<action>` name, `Keys: <keys>` description) carry a localized name and a
-## bounded description (≤160 chars). The panel takes focus on open and releases
-## it on close, so no other control is left focused.
+## Screen-reader semantics: the title, hint, filter field/button, status,
+## no-match label, each group heading, and every visible row (`<action>` name,
+## `Keys: <keys>` description) carry a localized name and a bounded
+## description (≤160 chars). Filter changes announce through a zero-alpha
+## polite live region at the root. The panel takes focus on open and restores
+## the previous focus on close.
 
 const EditorI18n = preload("res://editor_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
@@ -35,6 +52,8 @@ signal show_objectives_requested
 signal reset_objectives_requested
 
 const A11Y_DESCRIPTION_MAX := 160
+const A11Y_LIVE_POLITE := 1
+const FILTER_MAX_LENGTH := 64
 ## One wheel notch or one line key scrolls this many pixels.
 const SCROLL_STEP := 48
 ## One Page Up / Page Down press scrolls this many pixels.
@@ -91,18 +110,31 @@ const GROUPS := [
 
 var _i18n
 var _open := false
+var _filter_text := ""
+var _filter_updating := false
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _previous_focus: Control = null
 
 var _root: Control
 var _panel: PanelContainer
 var _title: Label
+var _filter_bar: HBoxContainer
+var _filter_label: Label
+var _filter_edit: LineEdit
+var _clear_button: Button
+var _filter_status: Label
 var _hint: Label
 var _scroll: ScrollContainer
 var _columns: VBoxContainer
+var _empty_label: Label
 var _group_nodes: Array = []
 var _row_nodes: Array = []
 var _actions: HBoxContainer
 var _show_objectives: Button
 var _reset_objectives: Button
+var _a11y: Label
 
 
 func _ready() -> void:
@@ -144,6 +176,7 @@ func _build_ui() -> void:
 	# Focusable so the panel is a real focus stop: opening it moves focus into
 	# the overlay, closing releases it.
 	_root.focus_mode = Control.FOCUS_ALL
+	_root.gui_input.connect(_on_root_gui_input)
 	add_child(_root)
 
 	var dim := ColorRect.new()
@@ -155,8 +188,8 @@ func _build_ui() -> void:
 
 	var center := CenterContainer.new()
 	center.name = "Center"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(center)
 
 	_panel = PanelContainer.new()
@@ -183,6 +216,8 @@ func _build_ui() -> void:
 	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
 	column.add_child(_title)
 
+	_build_filter_bar(column)
+
 	_scroll = ScrollContainer.new()
 	_scroll.name = "Scroll"
 	_scroll.custom_minimum_size = Vector2(660.0, 430.0)
@@ -198,6 +233,15 @@ func _build_ui() -> void:
 
 	for group in GROUPS:
 		_build_group(group)
+
+	_empty_label = Label.new()
+	_empty_label.name = "Empty"
+	_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_label.add_theme_font_size_override("font_size", 15)
+	_empty_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+	_empty_label.visible = false
+	_columns.add_child(_empty_label)
 
 	_hint = Label.new()
 	_hint.name = "Hint"
@@ -218,16 +262,127 @@ func _build_ui() -> void:
 	_reset_objectives = _add_action_button("ResetObjectives")
 	_reset_objectives.pressed.connect(reset_objectives_requested.emit)
 
-	_show_objectives.focus_next = _reset_objectives.get_path()
-	_show_objectives.focus_previous = _root.get_path()
-	_show_objectives.focus_neighbor_left = _root.get_path()
-	_show_objectives.focus_neighbor_right = _reset_objectives.get_path()
-	_reset_objectives.focus_next = _root.get_path()
-	_reset_objectives.focus_previous = _show_objectives.get_path()
-	_reset_objectives.focus_neighbor_left = _show_objectives.get_path()
-	_reset_objectives.focus_neighbor_right = _root.get_path()
-	_root.focus_next = _show_objectives.get_path()
-	_root.focus_previous = _reset_objectives.get_path()
+	_build_a11y_region()
+	_wire_focus_neighbors()
+
+
+func _build_filter_bar(column: VBoxContainer) -> void:
+	_filter_bar = HBoxContainer.new()
+	_filter_bar.name = "FilterBar"
+	_filter_bar.add_theme_constant_override("separation", 8)
+	column.add_child(_filter_bar)
+
+	_filter_label = Label.new()
+	_filter_label.name = "FilterLabel"
+	_filter_label.add_theme_font_size_override("font_size", 14)
+	_filter_label.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_filter_bar.add_child(_filter_label)
+
+	_filter_edit = LineEdit.new()
+	_filter_edit.name = "Filter"
+	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_filter_edit.custom_minimum_size = Vector2(0.0, 32.0)
+	_filter_edit.focus_mode = Control.FOCUS_ALL
+	_filter_edit.max_length = FILTER_MAX_LENGTH
+	_filter_edit.add_theme_font_size_override("font_size", 14)
+	_filter_edit.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_filter_edit.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.76))
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = Color(0.05, 0.07, 0.10, 0.95)
+	edit_normal.border_color = Color(0.45, 0.50, 0.58, 0.75)
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	_filter_edit.add_theme_stylebox_override("normal", edit_normal)
+	_filter_edit.add_theme_stylebox_override("focus", _focus_style())
+	_filter_edit.text_changed.connect(_on_filter_changed)
+	_filter_bar.add_child(_filter_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "ClearFilter"
+	_clear_button.custom_minimum_size = Vector2(140.0, 32.0)
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.add_theme_font_size_override("font_size", 13)
+	_clear_button.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	var button_normal := StyleBoxFlat.new()
+	button_normal.bg_color = Color(0.12, 0.15, 0.20, 0.98)
+	button_normal.border_color = Color(0.45, 0.50, 0.58, 0.75)
+	button_normal.set_border_width_all(1)
+	button_normal.set_corner_radius_all(4)
+	button_normal.set_content_margin_all(5)
+	_clear_button.add_theme_stylebox_override("normal", button_normal)
+	var button_hover := button_normal.duplicate() as StyleBoxFlat
+	button_hover.bg_color = Color(0.17, 0.21, 0.27, 0.98)
+	button_hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	_clear_button.add_theme_stylebox_override("hover", button_hover)
+	_clear_button.add_theme_stylebox_override("pressed", button_hover)
+	var button_disabled := button_normal.duplicate() as StyleBoxFlat
+	button_disabled.bg_color = Color(0.08, 0.10, 0.13, 0.75)
+	_clear_button.add_theme_stylebox_override("disabled", button_disabled)
+	_clear_button.add_theme_stylebox_override("focus", _focus_style())
+	_clear_button.disabled = true
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_filter_bar.add_child(_clear_button)
+
+	_filter_status = Label.new()
+	_filter_status.name = "FilterStatus"
+	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.add_theme_font_size_override("font_size", 13)
+	_filter_status.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_filter_status.visible = false
+	column.add_child(_filter_status)
+
+
+func _focus_style() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.15, 0.19, 0.25, 0.98)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(4)
+	ring.set_content_margin_all(4)
+	return ring
+
+
+func _build_a11y_region() -> void:
+	# Zero-alpha polite live region at the always-visible root so filter counts
+	# and no-match announcements reach a screen reader after rows hide.
+	_a11y = Label.new()
+	_a11y.name = "EditorHelpA11y"
+	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_a11y.focus_mode = Control.FOCUS_NONE
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	_root.add_child(_a11y)
+
+
+func _wire_focus_neighbors() -> void:
+	var filter_path := _filter_edit.get_path()
+	var clear_path := _clear_button.get_path()
+	var show_path := _show_objectives.get_path()
+	var reset_path := _reset_objectives.get_path()
+	var root_path := _root.get_path()
+	_filter_edit.focus_next = clear_path
+	_filter_edit.focus_previous = root_path
+	_filter_edit.focus_neighbor_left = root_path
+	_filter_edit.focus_neighbor_right = clear_path
+	_clear_button.focus_next = show_path
+	_clear_button.focus_previous = filter_path
+	_clear_button.focus_neighbor_left = filter_path
+	_clear_button.focus_neighbor_right = show_path
+	_show_objectives.focus_next = reset_path
+	_show_objectives.focus_previous = clear_path
+	_show_objectives.focus_neighbor_left = clear_path
+	_show_objectives.focus_neighbor_right = reset_path
+	_reset_objectives.focus_next = root_path
+	_reset_objectives.focus_previous = show_path
+	_reset_objectives.focus_neighbor_left = show_path
+	_reset_objectives.focus_neighbor_right = root_path
+	_root.focus_next = filter_path
+	_root.focus_previous = reset_path
+	_root.focus_neighbor_left = reset_path
+	_root.focus_neighbor_right = filter_path
 
 
 func _add_action_button(node_name: String) -> Button:
@@ -250,7 +405,12 @@ func _build_group(group: Dictionary) -> void:
 	heading.add_theme_font_size_override("font_size", 17)
 	heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
 	box.add_child(heading)
-	_group_nodes.append({"id": str(group.get("id", "")), "node": heading})
+	_group_nodes.append({
+		"id": str(group.get("id", "")),
+		"title_key": str(group.get("title_key", "")),
+		"node": heading,
+		"box": box,
+	})
 
 	var grid := GridContainer.new()
 	grid.name = "Rows"
@@ -277,6 +437,7 @@ func _build_group(group: Dictionary) -> void:
 			"action": action_label,
 			"keys_text": str(row[0]),
 			"action_key": str(row[1]),
+			"group_id": str(group.get("id", "")),
 		})
 
 
@@ -292,9 +453,30 @@ func _apply_labels() -> void:
 		"Editor controls"
 	))
 
+	var filter_name := _t(
+		"base.editor.controls.filter.a11y_name", "Filter shortcuts")
+	var filter_desc := _t(
+		"base.editor.controls.filter.a11y_desc",
+		"Type to filter shortcuts by action, key, or group.")
+	_filter_label.text = _t("base.editor.controls.filter.label", "Filter")
+	_filter_label.accessibility_name = _bounded(filter_name)
+	_filter_label.accessibility_description = _bounded(filter_desc)
+	_filter_edit.placeholder_text = _t(
+		"base.editor.controls.filter.placeholder", "Action, key, or group")
+	_sync_filter_field()
+	_filter_edit.accessibility_name = _bounded(filter_name)
+	_filter_edit.accessibility_description = _bounded(filter_desc)
+	var clear_text := _t("base.editor.controls.filter.clear", "Clear filter")
+	_clear_button.text = clear_text
+	_clear_button.accessibility_name = _bounded(clear_text)
+	_clear_button.accessibility_description = _bounded(_t(
+		"base.editor.controls.filter.clear_desc",
+		"Clear the filter and show every shortcut."))
+
 	for entry in _group_nodes:
 		var node: Label = entry["node"]
-		var group_title := _t(str(_group_title_key(str(entry["id"]))), "")
+		var group_title := _t(
+			str(entry.get("title_key", _group_title_key(str(entry["id"])))), "")
 		node.text = group_title
 		node.accessibility_name = group_title
 		node.accessibility_description = _bounded(_t(
@@ -320,13 +502,13 @@ func _apply_labels() -> void:
 
 	var hint := _t(
 		"base.editor.controls.hint",
-		"Up/Down or Page Up/Down: scroll · Esc: close"
+		"Tab: focus · Up/Down: scroll · / or Ctrl+F: filter · Esc: clear/close"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _t("base.editor.controls.a11y.hint", "Editor controls help")
 	_hint.accessibility_description = _bounded(_t(
 		"base.editor.controls.a11y.hint",
-		"Scroll with the arrow keys or Page Up and Page Down. Escape closes it."
+		"Type to filter. Arrows or Page Up/Down scroll. Esc clears the filter or closes."
 	))
 
 	var show_text := _t("base.editor.objectives.show", "Show objectives")
@@ -343,6 +525,80 @@ func _apply_labels() -> void:
 		"base.editor.objectives.a11y.reset",
 		"Clear completed objective steps and show the card again"))
 
+	_apply_filter_visibility()
+
+
+func _apply_filter_visibility() -> void:
+	if _root == null:
+		return
+	var query := _normalized_query()
+	var active := not query.is_empty()
+	var shown := 0
+	for entry in _group_nodes:
+		var box: VBoxContainer = entry["box"]
+		var group_id := str(entry["id"])
+		var matched := 0
+		for row_entry in _row_nodes:
+			if str(row_entry["group_id"]) != group_id:
+				continue
+			var row_matches := not active or _row_matches(row_entry, query)
+			(row_entry["keys"] as Label).visible = row_matches
+			(row_entry["action"] as Label).visible = row_matches
+			if row_matches:
+				matched += 1
+		box.visible = matched > 0
+		shown += matched
+	if _filter_status != null:
+		_filter_status.visible = active
+		if active:
+			_filter_status.text = _t(
+				"base.editor.controls.filter.showing",
+				"Showing {shown} of {total} shortcuts",
+				{"shown": _fmt_int(shown), "total": _fmt_int(_row_nodes.size())}
+			)
+		else:
+			_filter_status.text = ""
+		_filter_status.accessibility_name = _bounded(_filter_status.text)
+		_filter_status.accessibility_description = _bounded(_filter_status.text)
+	if _empty_label != null:
+		var no_match := active and shown == 0
+		_empty_label.visible = no_match
+		if no_match:
+			_empty_label.text = _t(
+				"base.editor.controls.filter.empty",
+				"No shortcuts match. Clear the filter to show all.")
+		else:
+			_empty_label.text = ""
+		_empty_label.accessibility_name = _bounded(_empty_label.text)
+		_empty_label.accessibility_description = _bounded(_empty_label.text)
+	if _clear_button != null:
+		_clear_button.disabled = _filter_text.is_empty()
+	if _a11y != null:
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+		var live_desc := _t(
+			"base.editor.controls.filter.a11y_live", "Shortcut filter announcements")
+		_a11y.accessibility_description = _bounded(live_desc)
+		if _last_announcement.is_empty():
+			_a11y.accessibility_name = _bounded(live_desc)
+
+
+func _row_matches(entry: Dictionary, query: String) -> bool:
+	var group_id := str(entry.get("group_id", ""))
+	var group_title := ""
+	for group_entry in _group_nodes:
+		if str(group_entry["id"]) == group_id:
+			group_title = (group_entry["node"] as Label).text
+			break
+	var fields := [
+		(entry["action"] as Label).text,
+		str(entry["keys_text"]),
+		group_title,
+	]
+	for raw in fields:
+		if str(raw).to_lower().contains(query):
+			return true
+	return false
+
 
 func _group_title_key(id: String) -> String:
 	for group in GROUPS:
@@ -357,11 +613,116 @@ func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
 	return str(_i18n.t(key, values))
 
 
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
 func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_DESCRIPTION_MAX:
 		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
 	return trimmed
+
+
+# --- filter ----------------------------------------------------------------
+
+func _normalized_query() -> String:
+	return _filter_text.strip_edges().to_lower()
+
+
+func _sync_filter_field() -> void:
+	if _filter_edit == null:
+		return
+	if _filter_edit.text == _filter_text:
+		return
+	_filter_updating = true
+	_filter_edit.text = _filter_text
+	_filter_updating = false
+
+
+func _on_filter_changed(text: String) -> void:
+	if _filter_updating or not _open:
+		return
+	_filter_text = text
+	_apply_filter_change(true)
+
+
+func _on_clear_pressed() -> void:
+	if not _open:
+		return
+	clear_filter(true)
+
+
+func _apply_filter_change(announce: bool) -> void:
+	if _root == null:
+		return
+	_apply_labels()
+	if not _open:
+		return
+	if _scroll != null:
+		_scroll.scroll_vertical = 0
+	_clamp_scroll()
+	_restore_focus_after_filter()
+	if announce:
+		_announce_filter_result()
+
+
+func _clamp_scroll() -> void:
+	if _scroll != null:
+		_scroll.scroll_vertical = clampi(
+			_scroll.scroll_vertical, 0, scroll_limit())
+
+
+func _restore_focus_after_filter() -> void:
+	if _clear_button != null and _clear_button.disabled \
+			and _clear_button.has_focus():
+		focus_filter_field()
+		return
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	var in_overlay := owner != null and (
+		owner == _root or _root.is_ancestor_of(owner))
+	if not in_overlay:
+		focus_filter_field()
+
+
+func _announce_filter_result() -> void:
+	var total := _row_nodes.size()
+	var shown := visible_row_count()
+	if _normalized_query().is_empty():
+		_announce(_t(
+			"base.editor.controls.filter.announce_all",
+			"Showing all {total} shortcuts.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	if shown == 0:
+		_announce(_t(
+			"base.editor.controls.filter.announce_empty",
+			"No shortcuts match. Showing 0 of {total} shortcuts.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	_announce(_t(
+		"base.editor.controls.filter.announce",
+		"Showing {shown} of {total} shortcuts.",
+		{"shown": _fmt_int(shown), "total": _fmt_int(total)}
+	), "filter")
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := text.strip_edges()
+	if message.is_empty():
+		return
+	if _a11y != null:
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+		_a11y.text = message
+		_a11y.accessibility_name = _bounded(message)
+		_a11y.accessibility_description = _bounded(message)
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
 
 
 # --- open/close ------------------------------------------------------------
@@ -372,37 +733,76 @@ func is_open() -> bool:
 
 ## Show the reference. Returns false when it was already open. The tree is not
 ## paused: the editor keeps its volume, history, and remesh loop; only its
-## input and the fly camera are held back by the caller.
+## input and the fly camera are held back by the caller. Every open resets the
+## filter to empty and focuses the filter field so typing filters immediately.
 func open() -> bool:
 	if _open:
 		return false
+	_previous_focus = null
+	if is_inside_tree():
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner is Control and owner != _root and not _root.is_ancestor_of(owner):
+			_previous_focus = owner as Control
+	_filter_text = ""
+	_sync_filter_field()
+	_last_announcement = ""
+	_last_announcement_kind = ""
+	if _a11y != null:
+		_a11y.text = ""
 	_apply_labels()
 	_open = true
 	_root.visible = true
 	_scroll.scroll_vertical = 0
-	_root.grab_focus()
+	focus_filter_field()
 	return true
 
 
-## Hide the reference and release focus. Returns false when it was already
-## closed.
+## Hide the reference and release/restore focus. Returns false when it was
+## already closed.
 func close() -> bool:
 	if not _open:
 		return false
 	_open = false
+	if is_inside_tree():
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner != null and (owner == _root or _root.is_ancestor_of(owner)):
+			owner.release_focus()
 	_root.visible = false
-	_root.release_focus()
+	_restore_previous_focus()
 	return true
+
+
+func _restore_previous_focus() -> void:
+	var target := _previous_focus
+	_previous_focus = null
+	if target != null and is_instance_valid(target) \
+			and target.is_inside_tree() and target.is_visible_in_tree() \
+			and target.focus_mode != Control.FOCUS_NONE:
+		target.grab_focus()
+
+
+func focus_filter_field() -> void:
+	if _filter_edit != null and is_instance_valid(_filter_edit):
+		_filter_edit.grab_focus()
 
 
 # --- input -----------------------------------------------------------------
 
-## Keyboard path for the smoke and `_input`. Esc, F12, and Shift+/ close, so
-## the two documented open keys toggle the overlay too.
-func handle_key(code: int, shift := false) -> bool:
+## Keyboard path for the smoke and `_input`. Esc clears a non-empty filter
+## first and closes on the next press; F12 closes; Shift+/ toggles the help
+## when the filter is not focused; `/` focuses the filter; Ctrl+F focuses the
+## filter from anywhere. While the filter field owns focus, printable keys and
+## editing keys return false so the LineEdit receives them.
+func handle_key(code: int, shift := false, ctrl := false) -> bool:
 	if not _open:
 		return false
+	if ctrl and code == KEY_F:
+		focus_filter_field()
+		return true
 	match code:
+		KEY_TAB:
+			_cycle_focus(-1 if shift else 1)
+			return true
 		KEY_UP:
 			_scroll_by(-SCROLL_STEP)
 			return true
@@ -419,22 +819,60 @@ func handle_key(code: int, shift := false) -> bool:
 			_scroll.scroll_vertical = 0
 			return true
 		KEY_END:
-			_scroll.scroll_vertical = int(_scroll.get_v_scroll_bar().max_value)
+			_scroll.scroll_vertical = scroll_limit()
 			return true
-		KEY_ESCAPE, KEY_F12, KEY_QUESTION:
+		KEY_ESCAPE:
+			_handle_escape()
+			return true
+		KEY_F12:
 			close()
 			return true
 		KEY_SLASH:
+			if filter_has_focus():
+				return false
 			if shift:
 				close()
+				return true
+			focus_filter_field()
+			return true
+		KEY_QUESTION:
+			if filter_has_focus():
+				return false
+			close()
+			return true
+	if not filter_has_focus():
+		match code:
+			KEY_LEFT:
+				_cycle_focus(-1)
+				return true
+			KEY_RIGHT:
+				_cycle_focus(1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_focus()
 				return true
 	return false
 
 
+func _handle_escape() -> bool:
+	if not _filter_text.is_empty():
+		clear_filter(true)
+		return true
+	return close()
+
+
 func _scroll_by(amount: int) -> void:
+	if _scroll == null:
+		return
+	_scroll.scroll_vertical = clampi(
+		_scroll.scroll_vertical + amount, 0, scroll_limit())
+
+
+func scroll_limit() -> int:
+	if _scroll == null:
+		return 0
 	var bar := _scroll.get_v_scroll_bar()
-	var limit := int(maxf(0.0, bar.max_value - bar.page))
-	_scroll.scroll_vertical = clampi(_scroll.scroll_vertical + amount, 0, limit)
+	return int(maxf(0.0, bar.max_value - bar.page))
 
 
 func _input(event: InputEvent) -> void:
@@ -442,92 +880,357 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
-		if handle_key(code, event.shift_pressed):
+		if handle_key(code, event.shift_pressed, event.ctrl_pressed):
 			get_viewport().set_input_as_handled()
+		elif filter_has_focus():
+			# Leave printable keys and editing shortcuts to the LineEdit; the
+			# editor's `_unhandled_input` also short-circuits while help is open.
+			return
 		elif event.keycode == KEY_QUESTION or event.keycode == KEY_F12:
 			# Layout-aware fallback: on a QWERTZ board `?` is not Shift+/.
 			close()
+			get_viewport().set_input_as_handled()
+		else:
+			# Modal swallows unhandled keys so editor hotkeys never see them.
+			get_viewport().set_input_as_handled()
+		return
+	if event is InputEventJoypadButton and event.pressed:
+		if handle_joy_button(event.button_index):
 			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_scroll_by(-SCROLL_STEP)
+			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_scroll_by(SCROLL_STEP)
-		# Swallow clicks so the volume and HUD never see them.
-		get_viewport().set_input_as_handled()
+			get_viewport().set_input_as_handled()
+		# Non-wheel clicks reach the filter/Clear/footer controls normally;
+		# the full-rect STOP root swallows clicks outside the panel.
 		return
 	if event.is_action_pressed("ui_right"):
-		_focus_action(1)
+		handle_action("ui_right")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
-		_focus_action(-1)
+		handle_action("ui_left")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
 		if handle_action("ui_accept"):
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_up"):
-		_scroll_by(-SCROLL_STEP)
+		handle_action("ui_up")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
-		_scroll_by(SCROLL_STEP)
+		handle_action("ui_down")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_page_up"):
-		_scroll_by(-SCROLL_PAGE)
+		handle_action("ui_page_up")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_page_down"):
-		_scroll_by(SCROLL_PAGE)
+		handle_action("ui_page_down")
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
-		close()
+		handle_action("ui_cancel")
 		get_viewport().set_input_as_handled()
+
+
+func _on_root_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		_root.accept_event()
+
+
+func _focus_order() -> Array:
+	var order: Array = ["filter"]
+	if _clear_button != null and not _clear_button.disabled:
+		order.append("clear")
+	order.append("show")
+	order.append("reset")
+	order.append("root")
+	return order
+
+
+func _current_focus_target() -> String:
+	if filter_has_focus():
+		return "filter"
+	if clear_has_focus():
+		return "clear"
+	if show_has_focus():
+		return "show"
+	if reset_has_focus():
+		return "reset"
+	if root_has_focus():
+		return "root"
+	var owner := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner != null and (owner == _root or _root.is_ancestor_of(owner)):
+		return "root"
+	return ""
+
+
+func _cycle_focus(step: int) -> void:
+	var order := _focus_order()
+	if order.is_empty():
+		return
+	var current := order.find(_current_focus_target())
+	if current < 0:
+		current = 0 if step > 0 else order.size() - 1
+	var next := wrapi(current + step, 0, order.size())
+	_focus_target(str(order[next]))
+
+
+func _focus_target(target: String) -> void:
+	match target:
+		"filter":
+			focus_filter_field()
+		"clear":
+			if _clear_button != null and is_instance_valid(_clear_button) \
+					and not _clear_button.disabled:
+				_clear_button.grab_focus()
+			else:
+				focus_filter_field()
+		"show":
+			if _show_objectives != null and is_instance_valid(_show_objectives):
+				_show_objectives.grab_focus()
+			else:
+				focus_filter_field()
+		"reset":
+			if _reset_objectives != null and is_instance_valid(_reset_objectives):
+				_reset_objectives.grab_focus()
+			else:
+				focus_filter_field()
+		_:
+			_root.grab_focus()
+
+
+func _activate_focus() -> bool:
+	if clear_has_focus():
+		if _clear_button != null and not _clear_button.disabled:
+			clear_filter(true)
+		return true
+	if show_has_focus():
+		show_objectives_requested.emit()
+		return true
+	if reset_has_focus():
+		reset_objectives_requested.emit()
+		return true
+	if filter_has_focus():
+		return true
+	if root_has_focus():
+		focus_filter_field()
+		return true
+	focus_filter_field()
+	return true
 
 
 ## Focus the first action when neither button has focus; otherwise step through
-## the two-button ring. Used by Left/Right and the smoke.
+## the ring. Used by Left/Right and the smoke.
 func _focus_action(direction: int) -> void:
-	if _show_objectives.has_focus():
-		if direction > 0:
-			_reset_objectives.grab_focus()
-		else:
-			_show_objectives.grab_focus()
-	elif _reset_objectives.has_focus():
-		if direction > 0:
-			_show_objectives.grab_focus()
-		else:
-			_reset_objectives.grab_focus()
-	else:
-		_show_objectives.grab_focus()
+	_cycle_focus(1 if direction > 0 else -1)
+
+
+## Gamepad button path shared by `_input` and the smoke. D-pad follows the
+## focus/scroll ring; A activates the focused control; B mirrors Esc.
+func handle_joy_button(button: int) -> bool:
+	if not _open:
+		return false
+	match button:
+		JOY_BUTTON_DPAD_UP:
+			_scroll_by(-SCROLL_STEP)
+			return true
+		JOY_BUTTON_DPAD_DOWN:
+			_scroll_by(SCROLL_STEP)
+			return true
+		JOY_BUTTON_DPAD_LEFT:
+			_cycle_focus(-1)
+			return true
+		JOY_BUTTON_DPAD_RIGHT:
+			_cycle_focus(1)
+			return true
+		JOY_BUTTON_A:
+			_activate_focus()
+			return true
+		JOY_BUTTON_B:
+			_handle_escape()
+			return true
+	return false
 
 
 ## Gamepad/action path shared by `_input` and the smoke. A activates the
-## focused footer button; B closes.
+## focused filter/clear/footer control; B mirrors Esc.
 func handle_action(action: String) -> bool:
 	if not _open:
 		return false
 	match action:
 		"ui_cancel":
-			close()
+			_handle_escape()
 			return true
 		"ui_left":
-			_focus_action(-1)
+			_cycle_focus(-1)
 			return true
 		"ui_right":
-			_focus_action(1)
+			_cycle_focus(1)
+			return true
+		"ui_up":
+			_scroll_by(-SCROLL_STEP)
+			return true
+		"ui_down":
+			_scroll_by(SCROLL_STEP)
+			return true
+		"ui_page_up":
+			_scroll_by(-SCROLL_PAGE)
+			return true
+		"ui_page_down":
+			_scroll_by(SCROLL_PAGE)
 			return true
 		"ui_accept":
-			if _show_objectives.has_focus():
-				show_objectives_requested.emit()
-				return true
-			if _reset_objectives.has_focus():
-				reset_objectives_requested.emit()
-				return true
+			return _activate_focus()
 	return false
+
+
+# --- filter public interface / smoke helpers -------------------------------
+
+## Programmatic filter setter (smoke and tests). Uses the same rebuild and
+## announcement path as typing into the field.
+func set_filter_text(text: String, announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = text
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+	elif _root != null:
+		_apply_labels()
+
+
+## Reset the filter field and restore the full list.
+func clear_filter(announce: bool = true) -> void:
+	if _filter_edit == null:
+		return
+	_filter_text = ""
+	_sync_filter_field()
+	if _open:
+		_apply_filter_change(announce)
+	elif _root != null:
+		_apply_labels()
+
+
+func is_filter_active() -> bool:
+	return not _normalized_query().is_empty()
+
+
+func filter_text() -> String:
+	return _filter_text
+
+
+func filter_node() -> LineEdit:
+	return _filter_edit
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func filter_status_text() -> String:
+	return _filter_status.text if _filter_status != null else ""
+
+
+func filter_status_visible() -> bool:
+	return _filter_status != null and _filter_status.visible
+
+
+func empty_text() -> String:
+	return _empty_label.text if _empty_label != null else ""
+
+
+func empty_visible() -> bool:
+	return _empty_label != null and _empty_label.visible
+
+
+func filter_placeholder() -> String:
+	return _filter_edit.placeholder_text if _filter_edit != null else ""
+
+
+func filter_has_focus() -> bool:
+	return _filter_edit != null and is_instance_valid(_filter_edit) \
+		and _filter_edit.has_focus()
+
+
+func clear_has_focus() -> bool:
+	return _clear_button != null and is_instance_valid(_clear_button) \
+		and _clear_button.has_focus()
+
+
+func show_has_focus() -> bool:
+	return _show_objectives != null and is_instance_valid(_show_objectives) \
+		and _show_objectives.has_focus()
+
+
+func reset_has_focus() -> bool:
+	return _reset_objectives != null and is_instance_valid(_reset_objectives) \
+		and _reset_objectives.has_focus()
+
+
+func root_has_focus() -> bool:
+	return _root != null and _root.has_focus()
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func focused_target() -> String:
+	return _current_focus_target()
+
+
+func is_no_match() -> bool:
+	return is_filter_active() and visible_row_count() == 0
+
+
+func visible_row_count() -> int:
+	if _row_nodes.is_empty():
+		return 0
+	var count := 0
+	for entry in _row_nodes:
+		if (entry["action"] as Label).visible:
+			count += 1
+	return count
+
+
+func visible_group_ids() -> Array:
+	var ids: Array = []
+	for entry in _group_nodes:
+		if (entry["box"] as VBoxContainer).visible:
+			ids.append(str(entry["id"]))
+	return ids
+
+
+func group_visible(id: String) -> bool:
+	for entry in _group_nodes:
+		if str(entry["id"]) == id:
+			return (entry["box"] as VBoxContainer).visible
+	return false
+
+
+func row_visible(row: int) -> bool:
+	if row < 0 or row >= _row_nodes.size():
+		return false
+	return (_row_nodes[row]["action"] as Label).visible
 
 
 # --- smoke interface -------------------------------------------------------
 
 func row_count() -> int:
+	return _row_nodes.size()
+
+
+func total_row_count() -> int:
 	return _row_nodes.size()
 
 
@@ -550,11 +1253,12 @@ func group_ids() -> Array:
 	return ids
 
 
-## Every key column the player sees, in render order.
+## Every visible key column the player sees, in render order.
 func key_tokens() -> Array:
 	var tokens: Array = []
 	for entry in _row_nodes:
-		tokens.append(str(entry["keys_text"]))
+		if (entry["action"] as Label).visible:
+			tokens.append(str(entry["keys_text"]))
 	return tokens
 
 
@@ -588,10 +1292,13 @@ func accessibility_snapshot() -> Dictionary:
 			"id": str(entry["id"]),
 			"name": heading.accessibility_name,
 			"description": heading.accessibility_description,
+			"visible": (entry["box"] as VBoxContainer).visible,
 		})
 	var rows: Array = []
 	for entry in _row_nodes:
 		var action: Label = entry["action"]
+		if not action.visible:
+			continue
 		var keys: Label = entry["keys"]
 		rows.append({
 			"keys": keys.text,
@@ -608,6 +1315,27 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _hint.accessibility_name,
 			"description": _hint.accessibility_description,
 		},
+		"filter_active": is_filter_active(),
+		"filter_text": _bounded(_filter_text),
+		"filter_has_focus": filter_has_focus(),
+		"filter_label": _bounded(_filter_label.text),
+		"filter_placeholder": _bounded(_filter_edit.placeholder_text),
+		"filter_name": _bounded(str(_filter_edit.accessibility_name)),
+		"filter_desc": _bounded(str(_filter_edit.accessibility_description)),
+		"filter_status": _bounded(_filter_status.text),
+		"filter_status_visible": _filter_status.visible,
+		"filter_visible_count": visible_row_count(),
+		"filter_total_count": _row_nodes.size(),
+		"no_match": is_no_match(),
+		"empty": _bounded(_empty_label.text),
+		"empty_visible": _empty_label.visible,
+		"clear": _bounded(str(_clear_button.accessibility_name)),
+		"clear_desc": _bounded(str(_clear_button.accessibility_description)),
+		"clear_disabled": _clear_button.disabled,
+		"live": _bounded(str(_a11y.accessibility_name)),
+		"live_desc": _bounded(str(_a11y.accessibility_description)),
+		"live_kind": _last_announcement_kind,
+		"live_mode": "polite" if _a11y.accessibility_live == A11Y_LIVE_POLITE else "assertive",
 		"groups": groups,
 		"rows": rows,
 	}

@@ -24,9 +24,11 @@ extends Node3D
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
-## The in-editor controls overlay is `godot/editor_help.gd`; the first-run
-## onboarding card is `godot/editor_onboarding.gd`, and the first-run objective
-## card is `godot/objective_card.gd`.
+## In-editor controls reference (`editor_help.gd`): shown by `?` (Shift+/) or
+## F12, or with the filter focused from Ctrl+F. Escape clears a non-empty
+## filter before closing. The first-run onboarding card is
+## `godot/editor_onboarding.gd`; the first-run objective card is
+## `godot/objective_card.gd`.
 
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorInputBindings = preload("res://input_bindings.gd")
@@ -1229,11 +1231,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if _help != null and _help.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
-			_help.handle_key(_event_key(event), event.shift_pressed)
+			_help.handle_key(_event_key(event), event.shift_pressed, event.ctrl_pressed)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key := _event_key(event)
 		if key == KEY_F12 or key == KEY_QUESTION or (key == KEY_SLASH and event.shift_pressed):
+			_open_help()
+			return
+		if key == KEY_F and event.ctrl_pressed \
+				and not event.shift_pressed and not event.alt_pressed:
 			_open_help()
 			return
 		if key == KEY_ESCAPE:
