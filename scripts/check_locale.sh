@@ -18,10 +18,10 @@
 #   scripts/check_locale.sh --self-test
 #
 # Default success prints one line per table plus a summary:
-#   LOCALE_CHECK file=godot/editor_i18n.gd keys=338 min=338 missing_de=0 missing_en=0 status=ok
-#   LOCALE_CHECK file=godot/world_i18n.gd keys=4317 min=4317 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK file=godot/editor_i18n.gd keys=345 min=345 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK file=godot/world_i18n.gd keys=4579 min=4579 missing_de=0 missing_en=0 status=ok
 #   LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 missing_de=0 missing_en=0 status=ok
-#   LOCALE_CHECK editor=338 world=4317 content=34 missing_de=0 status=ok
+#   LOCALE_CHECK editor=345 world=4579 content=34 missing_de=0 status=ok
 #
 # Single-file success keeps the original contract:
 #   LOCALE_CHECK keys=111 status=ok
@@ -35,8 +35,8 @@ SCRIPT="$ROOT/scripts/$(basename "${BASH_SOURCE[0]}")"
 EDITOR_FILE="$ROOT/godot/editor_i18n.gd"
 WORLD_FILE="$ROOT/godot/world_i18n.gd"
 CONTENT_FILE="$ROOT/godot/content_i18n.gd"
-EDITOR_MIN_KEYS=338
-WORLD_MIN_KEYS=4317
+EDITOR_MIN_KEYS=345
+WORLD_MIN_KEYS=4579
 CONTENT_MIN_KEYS=34
 LOCALES=(en de)
 

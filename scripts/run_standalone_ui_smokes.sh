@@ -136,6 +136,14 @@ SMOKES=(
   smoke_loan_borrow
   smoke_bus_line_duplicate
   smoke_weather_wind_row
+  smoke_district_budget_export
+  smoke_events_summary_export
+  smoke_land_value_export
+  smoke_research_export
+  smoke_construction_queue_export
+  smoke_photo_delete_all
+  smoke_minimap_construction
+  smoke_minimap_events
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"
