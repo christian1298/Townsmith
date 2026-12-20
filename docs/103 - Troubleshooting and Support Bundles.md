@@ -40,6 +40,7 @@ By default the bundle contains:
 | `saves.txt` | Slot names, byte sizes and SHA-256 checksums only |
 | `playtest_sessions/**` | Latest world/editor/full session markdown, log and editor metrics |
 | `README.txt` | What to attach and the privacy reminder |
+| `manifest.json` | Deterministic inventory of every bundled regular file (path, bytes, SHA-256) |
 
 Save JSON is copied only with `--include-saves`, which writes `PRIVACY.txt`. The script never uploads anything.
 
@@ -50,6 +51,63 @@ On Linux the default user directory is:
 ```
 
 Override it with `TOWNSMITH_USER_DIR=/path` for a portable or test install.
+
+### Bundle manifest
+
+After all bundle content is collected and before archiving, the script writes
+`manifest.json` at the bundle root in every bundle, both archived and with
+`--no-archive`:
+
+```json
+{
+  "files": [
+    {
+      "bytes": 227,
+      "path": "README.txt",
+      "sha256": "71c15c9fafeaf645b9837ba3ba4a18c3a7f05be9cea73cd65c54e83db5932107"
+    }
+  ],
+  "format": "townsmith.log_bundle.manifest",
+  "version": 1
+}
+```
+
+- `files` lists every regular file under the bundle root except `manifest.json`
+  itself, including collected playtest sessions and opt-in saves, sorted by
+  relative path.
+- Each entry has the relative POSIX `path`, byte size `bytes`, and lowercase
+  SHA-256. JSON keys are sorted, indentation is fixed, encoding is UTF-8, and
+  the file ends with a newline.
+- Only relative paths, sizes, and hashes of files already in the bundle are
+  recorded: there are no absolute temp paths or timestamps in the manifest
+  (timestamps stay in `environment.txt`). Symlinks are neither followed nor
+  listed. The manifest does not add secrets beyond the files already bundled;
+  review `settings.cfg` and opt-in saves as before.
+- Because nothing volatile is embedded, two bundles with identical file content
+  have byte-identical `manifest.json` even when written to different output
+  directories.
+
+Inspect or verify a bundle manifest:
+
+```bash
+python3 -m json.tool /tmp/my-bug/manifest.json
+tar -xOzf log_bundles/<UTC>.tar.gz <basename>/manifest.json
+python3 - /tmp/my-bug <<'PY'
+import hashlib, json, os, sys
+root = sys.argv[1]
+manifest = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
+assert manifest["format"] == "townsmith.log_bundle.manifest" and manifest["version"] == 1
+for entry in manifest["files"]:
+    data = open(os.path.join(root, entry["path"]), "rb").read()
+    assert len(data) == entry["bytes"]
+    assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+print(f"manifest ok: {len(manifest['files'])} files")
+PY
+```
+
+Run `bash scripts/smoke_repo_tooling.sh` for the TOOL-05 manifest regression
+check (valid JSON, sorted relative paths, exact sizes/checksums, no symlink
+following, deterministic bytes, archive inclusion).
 
 ## 3. What to attach
 
