@@ -64,6 +64,16 @@ extends Control
 ##   - Every focused control announces a bounded (<=120 char) polite live
 ##     message; open, filter result count, jump, failure, and close announce
 ##     through the zero-alpha 1x1 live region.
+##   - Focusable **Copy** and **Export TSV** actions sit in the focus ring and
+##     are visible/enabled only while the modal is open with modeled rows.
+##     They activate on Enter/Space/A/click, Ctrl+C copies while open, Left/
+##     Right switch the pair, and Esc/B still close. Copy uses the same full
+##     deterministic TSV text via the clipboard seam; Export writes an atomic
+##     `.tmp` + rename to `user://exports/locate.tsv` (injectable directory and
+##     row/byte bounds). Both cover every modeled placement in ascending
+##     placement id order (independent of filter, sort, scroll, and the 32-row
+##     UI cap), refuse empty/unavailable/closed/oversized/write-failed states
+##     with localized status and announced reasons, and never mutate the model.
 ##   - Reduced motion skips the short fade and reveals the panel immediately.
 
 signal jump_requested(id: int)
@@ -75,12 +85,23 @@ const UiMotion = preload("res://ui_motion.gd")
 
 const A11Y_LIVE_POLITE := 1
 const A11Y_MAX := 120
+const A11Y_DESCRIPTION_MAX := 240
+const A11Y_STATUS_MAX := 160
+const DASH := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "locate.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 const OPEN_SECONDS := 0.10
 const PANEL_MIN_W := 880.0
 const SCROLL_MIN_H := 360.0
 const MAX_RESULTS := 32
 const PAGE_STEP := 8
 const SEARCH_MAX_LENGTH := 64
+const TIER_SLUGS: Array[String] = [
+	"tent_shed", "timber", "stone", "half_timber",
+	"brick", "concrete", "steel_glass",
+]
 const FILTER_ALL := "all"
 const DISTRICT_NONE_CODE := "none"
 const SETTLEMENT_OUTSIDE_CODE := "outside"
@@ -211,6 +232,16 @@ var _last_announcement_kind := ""
 var _announce_count := 0
 var _status_text := ""
 var _status_is_error := false
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 var _content: Control
 var _panel: PanelContainer
@@ -242,6 +273,9 @@ var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
 var _status: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
 var _hint: Label
 var _close_button: Button
 var _a11y: Label
@@ -611,6 +645,10 @@ func focus_ring_style_ok() -> bool:
 		var sort_chip := sort_chip_node(code)
 		if sort_chip == null or not sort_chip.has_theme_stylebox_override("focus"):
 			return false
+	if _copy_button == null or not _copy_button.has_theme_stylebox_override("focus"):
+		return false
+	if _export_button == null or not _export_button.has_theme_stylebox_override("focus"):
+		return false
 	for id in _row_order:
 		var button := _row_button(int(id))
 		if button == null or not button.has_theme_stylebox_override("focus"):
@@ -709,8 +747,735 @@ func accessibility_snapshot() -> Dictionary:
 		"settlement_overflow": _bounded(str(settlement_overflow_node().accessibility_name)) \
 			if settlement_overflow_node() != null else "",
 		"sort_chips": sort_chips,
+		"copy": _bounded(str(_copy_button.accessibility_name)) if _copy_button != null else "",
+		"copy_desc": _clip(str(_copy_button.accessibility_description), A11Y_DESCRIPTION_MAX) if _copy_button != null else "",
+		"export": _bounded(str(_export_button.accessibility_name)) if _export_button != null else "",
+		"export_desc": _clip(str(_export_button.accessibility_description), A11Y_DESCRIPTION_MAX) if _export_button != null else "",
+		"status_desc": _clip(str(_status.accessibility_description), A11Y_DESCRIPTION_MAX) if _status != null else "",
+		"live_desc": _clip(str(_a11y.accessibility_description), A11Y_DESCRIPTION_MAX) if _a11y != null else "",
 		"rows": rows,
 	}
+
+
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _open and _action_bar != null and _action_bar.visible \
+		and _action_bar.is_visible_in_tree() \
+		and _copy_button != null and _copy_button.visible \
+		and not _copy_button.disabled \
+		and _export_button != null and _export_button.visible \
+		and not _export_button.disabled
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible and not _status_text.is_empty()
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled or not _open:
+		return false
+	return _focus_copy(true)
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled or not _open:
+		return false
+	return _focus_export(true)
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable; non-positive
+## values restore the shipped 1,024-row / 1 MiB limits.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _model_populated() -> bool:
+	return _store_ok and _store_open and _total > 0 and not _items.is_empty()
+
+
+func _missing_status() -> String:
+	if not _store_ok or not _store_open:
+		return "unavailable"
+	if _total <= 0 or _items.is_empty():
+		return "empty"
+	if not _open or not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.locate.copy_empty" if is_copy else "base.ui.locate.export_empty",
+			"No buildings to copy." if is_copy else "No buildings to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.locate.copy_closed" if is_copy else "base.ui.locate.export_closed",
+			"Locate panel closed; nothing to copy." if is_copy
+				else "Locate panel closed; nothing to export."
+		)
+	return _t(
+		"base.ui.locate.copy_unavailable" if is_copy else "base.ui.locate.export_unavailable",
+		"Placements unavailable; nothing to copy." if is_copy
+			else "Placements unavailable; nothing to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.locate.export.column.id", "ID"),
+		_t("base.ui.locate.export.column.name", "Name"),
+		_t("base.ui.locate.export.column.blueprint", "Blueprint"),
+		_t("base.ui.locate.export.column.kind", "Kind"),
+		_t("base.ui.locate.export.column.age", "Age"),
+		_t("base.ui.locate.export.column.district", "District"),
+		_t("base.ui.locate.export.column.settlement", "Settlement"),
+		_t("base.ui.locate.export.column.rotation", "Rotation"),
+		_t("base.ui.locate.export.column.center", "Center (m)"),
+		_t("base.ui.locate.export.column.footprint", "Footprint (m)"),
+		_t("base.ui.locate.export.column.bounds", "Bounds (m)"),
+		_t("base.ui.locate.export.column.foundation", "Foundation (m)"),
+		_t("base.ui.locate.export.column.material_cost", "Material cost"),
+		_t("base.ui.locate.export.column.solid_voxels", "Solid voxels"),
+		_t("base.ui.locate.export.column.resident_capacity", "Resident capacity"),
+		_t("base.ui.locate.export.column.job_slots", "Job slots"),
+		_t("base.ui.locate.export.column.tier", "Upgrade tier"),
+		_t("base.ui.locate.export.column.condition", "Condition"),
+		_t("base.ui.locate.export.column.efficiency", "Efficiency"),
+		_t("base.ui.locate.export.column.condition_status", "Condition status"),
+		_t("base.ui.locate.export.column.distance", "Distance (m)"),
+		_t("base.ui.locate.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled placement in deterministic placement-id ascending order
+## (matching the ID default order), independent of the active kind/age/text/
+## district/settlement filters, selected sort mode, scroll position, and the
+## 32-row UI cap. Absent or non-finite fields stay `—` and a localized reason
+## joins the trailing Missing cell.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _model_populated():
+		return rows
+	for raw in _items:
+		if not (raw is Dictionary):
+			continue
+		rows.append(_export_row(raw))
+	return rows
+
+
+func _add_export_reason(reasons: Array, text: String) -> void:
+	if text.is_empty() or reasons.has(text):
+		return
+	reasons.append(text)
+
+
+func _export_finite_values(raw, expected: int) -> Array:
+	var result: Array = []
+	if not (raw is Array or raw is PackedFloat32Array \
+			or raw is PackedFloat64Array or raw is PackedInt32Array):
+		return result
+	if raw.size() != expected:
+		return result
+	for axis in raw:
+		if typeof(axis) != TYPE_INT and typeof(axis) != TYPE_FLOAT:
+			return []
+		var value := float(axis)
+		if not is_finite(value):
+			return []
+		result.append(value)
+	return result
+
+
+func _localized_tier_text(canonical: String) -> String:
+	var text := canonical.strip_edges()
+	if text.is_empty():
+		return ""
+	var slug := text.to_lower().replace("/", "_").replace("-", "_").replace(" ", "_")
+	return _t("base.ui.tier.%s" % slug, text)
+
+
+func _export_row(info: Dictionary) -> Array:
+	var reasons: Array = []
+	var id := int(info.get("id", -1))
+	var name_text := _display_name(info)
+	var blueprint_id := str(info.get("blueprint_id", "")).strip_edges()
+	var blueprint_text := blueprint_id if not blueprint_id.is_empty() else DASH
+	if blueprint_text == DASH:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.blueprint",
+			"Blueprint id unavailable."
+		))
+	var kind_text := _kind_text(str(info.get("kind", "other")))
+	var age_text := _age_text(str(info.get("age", "other")))
+	var district := str(info.get("district", "")).strip_edges()
+	var district_text := district if not district.is_empty() \
+		else _t("base.ui.locate.no_district", "No district")
+	var settlement := str(info.get("settlement", "")).strip_edges()
+	var settlement_id := int(info.get("settlement_id", -1))
+	var settlement_text := settlement
+	if settlement_text.is_empty():
+		if settlement_id >= 0:
+			settlement_text = _t(
+				"base.ui.locate.settlement_fallback",
+				"Settlement #{id}",
+				{"id": _fmt_int(settlement_id)}
+			)
+		else:
+			settlement_text = _t(
+				"base.ui.locate.outside_settlements",
+				"Outside settlements"
+			)
+
+	var rotation_text := DASH
+	if bool(info.get("rotation_valid", false)):
+		rotation_text = _fmt_int(roundi(float(info.get("rotation_deg", 0.0)))) + "°"
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.rotation",
+			"Rotation unavailable."
+		))
+
+	var center_values := _export_finite_values(info.get("center", []), 3)
+	var center_text := DASH
+	if not center_values.is_empty():
+		center_text = _t(
+			"base.ui.locate.export.center_value",
+			"{x}, {y}, {z} m",
+			{
+				"x": _fmt_float(float(center_values[0]), 1),
+				"y": _fmt_float(float(center_values[1]), 1),
+				"z": _fmt_float(float(center_values[2]), 1),
+			}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.center",
+			"Center unavailable."
+		))
+
+	var footprint_values := _export_finite_values(info.get("footprint", []), 2)
+	var footprint_text := DASH
+	if not footprint_values.is_empty():
+		footprint_text = _t(
+			"base.ui.locate.export.footprint_value",
+			"{width} × {depth} m",
+			{
+				"width": _fmt_float(float(footprint_values[0]), 1),
+				"depth": _fmt_float(float(footprint_values[1]), 1),
+			}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.footprint",
+			"Footprint unavailable."
+		))
+
+	var bounds_values := _export_finite_values(info.get("bounds", []), 3)
+	var bounds_text := DASH
+	if not bounds_values.is_empty():
+		bounds_text = _t(
+			"base.ui.locate.export.bounds_value",
+			"{width} × {height} × {depth} m",
+			{
+				"width": _fmt_float(float(bounds_values[0]), 1),
+				"height": _fmt_float(float(bounds_values[1]), 1),
+				"depth": _fmt_float(float(bounds_values[2]), 1),
+			}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.bounds",
+			"Bounds unavailable."
+		))
+
+	var foundation_text := DASH
+	if info.has("foundation_m"):
+		foundation_text = _t(
+			"base.ui.locate.export.foundation_value",
+			"{value} m",
+			{"value": _fmt_float(float(info.get("foundation_m", 0.0)), 1)}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.foundation",
+			"Foundation unavailable."
+		))
+
+	var material_cost_text := DASH
+	if info.has("material_cost"):
+		var cost := float(info.get("material_cost", 0.0))
+		if absf(cost - roundf(cost)) < 0.0001:
+			material_cost_text = _fmt_int(roundi(cost))
+		else:
+			material_cost_text = _fmt_float(cost, 2)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.material_cost",
+			"Material cost unavailable."
+		))
+
+	var solid_voxels_text := DASH
+	if info.has("solid_voxels"):
+		solid_voxels_text = _fmt_int(roundi(float(info.get("solid_voxels", 0.0))))
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.solid_voxels",
+			"Solid voxels unavailable."
+		))
+
+	var resident_capacity_text := DASH
+	if info.has("resident_capacity"):
+		resident_capacity_text = _fmt_int(
+			roundi(float(info.get("resident_capacity", 0.0))))
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.resident_capacity",
+			"Resident capacity unavailable."
+		))
+
+	var job_slots_text := DASH
+	if info.has("job_slots"):
+		job_slots_text = _fmt_int(roundi(float(info.get("job_slots", 0.0))))
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.job_slots",
+			"Job slots unavailable."
+		))
+
+	var tier_text := DASH
+	var tier_label := ""
+	if info.has("tier_name"):
+		tier_label = _localized_tier_text(str(info.get("tier_name", "")))
+	elif info.has("upgrade_tier"):
+		var tier_index := int(info.get("upgrade_tier", -1))
+		if tier_index >= 0 and tier_index < TIER_SLUGS.size():
+			tier_label = _localized_tier_text(TIER_SLUGS[tier_index])
+	if not tier_label.is_empty():
+		tier_text = tier_label
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.tier",
+			"Upgrade tier unavailable."
+		))
+
+	var condition_text := DASH
+	if info.has("condition"):
+		condition_text = _t(
+			"base.ui.locate.export.percent_value",
+			"{value}%",
+			{
+				"value": _fmt_int(roundi(
+					clampf(float(info.get("condition", 0.0)), 0.0, 1.0) * 100.0))
+			}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.condition",
+			"Condition unavailable."
+		))
+
+	var efficiency_text := DASH
+	if info.has("efficiency"):
+		efficiency_text = _t(
+			"base.ui.locate.export.percent_value",
+			"{value}%",
+			{
+				"value": _fmt_int(roundi(
+					clampf(float(info.get("efficiency", 0.0)), 0.0, 1.0) * 100.0))
+			}
+		)
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.efficiency",
+			"Efficiency unavailable."
+		))
+
+	var condition_status_text := DASH
+	if info.has("condition_warning"):
+		condition_status_text = _t(
+			"base.ui.locate.export.condition.warning", "Warning") \
+			if bool(info.get("condition_warning", false)) else _t(
+				"base.ui.locate.export.condition.ok", "OK")
+	else:
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.condition_status",
+			"Condition status unavailable."
+		))
+
+	var distance_text := DASH
+	if not _sort_origin_valid or center_values.is_empty():
+		_add_export_reason(reasons, _t(
+			"base.ui.locate.export.reason.distance",
+			"Distance unavailable."
+		))
+	else:
+		var dx := float(center_values[0]) - _sort_origin_x
+		var dz := float(center_values[2]) - _sort_origin_z
+		var distance := sqrt(dx * dx + dz * dz)
+		if is_finite(distance):
+			distance_text = _t(
+				"base.ui.locate.export.distance_value",
+				"{value} m",
+				{"value": _fmt_float(distance, 1)}
+			)
+		else:
+			_add_export_reason(reasons, _t(
+				"base.ui.locate.export.reason.distance",
+				"Distance unavailable."
+			))
+
+	var missing_text := DASH
+	if not reasons.is_empty():
+		var parts := PackedStringArray()
+		for reason in reasons:
+			parts.append(str(reason))
+		missing_text = " ".join(parts)
+
+	return [
+		_fmt_int(maxi(id, 0)) if id >= 0 else DASH,
+		name_text,
+		blueprint_text,
+		kind_text,
+		age_text,
+		district_text,
+		settlement_text,
+		rotation_text,
+		center_text,
+		footprint_text,
+		bounds_text,
+		foundation_text,
+		material_cost_text,
+		solid_voxels_text,
+		resident_capacity_text,
+		job_slots_text,
+		tier_text,
+		condition_text,
+		efficiency_text,
+		condition_status_text,
+		distance_text,
+		missing_text,
+	]
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (value.contains("\t") or value.contains("\n")
+			or value.contains("\r") or value.contains("\"")):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _model_populated():
+		return ""
+	var rows := export_rows()
+	var summary_line := _t(
+		"base.ui.locate.export.summary",
+		"{title} — {count} buildings",
+		{
+			"title": _title.text if _title != null else _t(
+				"base.ui.locate.title", "Locate building"),
+			"count": _fmt_int(rows.size()),
+		}
+	)
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "# " + summary_line.replace("\n", " ") + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _model_populated():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record every modeled placement as TSV in the clipboard (headless reports the
+## unavailable clipboard instead of pretending it wrote). Unavailable, closed,
+## and empty states refuse with explicit status and no text.
+func copy_locate() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg, false)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var row_count := export_rows().size()
+	result["ok"] = true
+	result["rows"] = row_count
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.locate.copied",
+			"Copied {rows} building rows.",
+			{"rows": _fmt_int(row_count)}
+		)
+	else:
+		msg = _t(
+			"base.ui.locate.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} building rows recorded.",
+			{"rows": _fmt_int(row_count)}
+		)
+	_set_status(msg, false)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled placement set as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Unavailable/closed/empty/oversized states refuse before touching any
+## file. `path` overrides `user://exports/locate.tsv`.
+func export_locate(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg, false)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.locate.export_too_large",
+			"Locate building export too large."
+		)
+		_set_status(large_msg, false)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.locate.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg, false)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.locate.exported",
+		"Exported {rows} building rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg, false)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_locate()
+
+
+func _on_export_pressed() -> void:
+	export_locate()
 
 
 ## Open the modal with a fresh placement snapshot. Empty or unavailable stores
@@ -766,6 +1531,12 @@ func close() -> bool:
 	_status_is_error = false
 	if _status != null:
 		_status.text = ""
+	if _action_bar != null:
+		_action_bar.visible = false
+	if _copy_button != null:
+		_copy_button.disabled = true
+	if _export_button != null:
+		_export_button.disabled = true
 	_announce(_t("base.ui.locate.closed", "Locate closed."), "close")
 	closed.emit()
 	return true
@@ -932,6 +1703,9 @@ func report_jump(name: String) -> void:
 func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if _ctrl and not shift and code == KEY_C:
+		copy_locate()
+		return true
 	# While the search field owns focus, text-entry keys belong to the field;
 	# only modal navigation keys are claimed here.
 	if _focused_kind == "search":
@@ -966,10 +1740,16 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 			_cycle_focus(-1 if shift else 1)
 			return true
 		KEY_LEFT:
-			_cycle_focus(1 if is_layout_rtl() else -1)
+			if has_action_focus():
+				_switch_action(1 if is_layout_rtl() else -1)
+			else:
+				_cycle_focus(1 if is_layout_rtl() else -1)
 			return true
 		KEY_RIGHT:
-			_cycle_focus(-1 if is_layout_rtl() else 1)
+			if has_action_focus():
+				_switch_action(-1 if is_layout_rtl() else 1)
+			else:
+				_cycle_focus(-1 if is_layout_rtl() else 1)
 			return true
 		KEY_UP:
 			_move_rows(-1)
@@ -1006,10 +1786,16 @@ func handle_pad(action: String) -> bool:
 			_move_rows(1)
 			return true
 		"ui_left":
-			_cycle_focus(1 if is_layout_rtl() else -1)
+			if has_action_focus():
+				_switch_action(1 if is_layout_rtl() else -1)
+			else:
+				_cycle_focus(1 if is_layout_rtl() else -1)
 			return true
 		"ui_right":
-			_cycle_focus(-1 if is_layout_rtl() else 1)
+			if has_action_focus():
+				_switch_action(-1 if is_layout_rtl() else 1)
+			else:
+				_cycle_focus(-1 if is_layout_rtl() else 1)
 			return true
 		"ui_accept":
 			_activate_focused()
@@ -1130,6 +1916,11 @@ func _focus_tokens() -> Array[String]:
 			ring.append("clear")
 	for raw_id in _row_order:
 		ring.append("row:%d" % int(raw_id))
+	if actions_visible():
+		if _copy_button != null and not _copy_button.disabled:
+			ring.append("copy")
+		if _export_button != null and not _export_button.disabled:
+			ring.append("export")
 	ring.append("close")
 	return ring
 
@@ -1156,6 +1947,10 @@ func _current_focus_token() -> String:
 			return "clear"
 		"row":
 			return "row:%d" % _focused_id
+		"copy":
+			return "copy"
+		"export":
+			return "export"
 		"close":
 			return "close"
 	return ""
@@ -1169,6 +1964,10 @@ func _focus_token(token: String, announce: bool) -> bool:
 		return _focus_search(announce)
 	if token == "clear":
 		return _focus_clear(announce)
+	if token == "copy":
+		return _focus_copy(announce)
+	if token == "export":
+		return _focus_export(announce)
 	if token.begins_with("row:"):
 		return _focus_row(int(token.substr(4)), announce)
 	if token.begins_with("kind:"):
@@ -1219,6 +2018,12 @@ func _activate_focused() -> void:
 			return
 		"clear":
 			clear_filters(true)
+			return
+		"copy":
+			copy_locate()
+			return
+		"export":
+			export_locate()
 			return
 	var id := _focused_id
 	if id < 0 and not _row_order.is_empty():
@@ -1281,6 +2086,26 @@ func _on_clear_focus_entered() -> void:
 	_focused_code = ""
 	if _clear_button != null:
 		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+
+
+func _on_copy_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "copy"
+	_focused_id = -1
+	_focused_code = ""
+	if _copy_button != null:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+
+
+func _on_export_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "export"
+	_focused_id = -1
+	_focused_code = ""
+	if _export_button != null:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
 
 
 func _on_kind_chip_focus_entered(code: String) -> void:
@@ -1396,7 +2221,7 @@ func _on_search_gui_input(event: InputEvent) -> void:
 	var code := key.keycode if key.keycode != 0 else key.physical_keycode
 	if not (code in [
 		KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN,
-		KEY_ENTER, KEY_KP_ENTER,
+		KEY_ENTER, KEY_KP_ENTER, KEY_C,
 	]):
 		return
 	if handle_key(code, key.shift_pressed, key.ctrl_pressed):
@@ -1551,6 +2376,55 @@ func _focus_close(announce: bool = true) -> void:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
 
 
+func _focus_copy(announce: bool = true) -> bool:
+	if not _open or _copy_button == null or not is_instance_valid(_copy_button):
+		return false
+	if _copy_button.disabled or not _copy_button.is_visible_in_tree():
+		return false
+	_focused_kind = "copy"
+	_focused_id = -1
+	_focused_code = ""
+	_suppress_focus_announce = true
+	_copy_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_export(announce: bool = true) -> bool:
+	if not _open or _export_button == null or not is_instance_valid(_export_button):
+		return false
+	if _export_button.disabled or not _export_button.is_visible_in_tree():
+		return false
+	_focused_kind = "export"
+	_focused_id = -1
+	_focused_code = ""
+	_suppress_focus_announce = true
+	_export_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
+	return true
+
+
+func _switch_action(step: int) -> void:
+	if _copy_button == null or _export_button == null:
+		return
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	if _export_button.has_focus():
+		index = 1
+	var next := posmod(index + step, actions.size())
+	var button: Button = actions[next]
+	if button == null or not is_instance_valid(button) or button.disabled:
+		return
+	if next == 0:
+		_focus_copy(true)
+	else:
+		_focus_export(true)
+
+
 func _initial_focus(announce: bool) -> void:
 	if _row_order.is_empty():
 		_focus_close(announce)
@@ -1593,6 +2467,16 @@ func _restore_focus() -> void:
 				return
 		"clear":
 			if _focus_clear(false):
+				return
+			if _focus_search(false):
+				return
+		"copy":
+			if _focus_copy(false):
+				return
+			if _focus_search(false):
+				return
+		"export":
+			if _focus_export(false):
 				return
 			if _focus_search(false):
 				return
@@ -1819,6 +2703,35 @@ func _build_ui() -> void:
 	_status.custom_minimum_size = Vector2(0.0, 18.0)
 	column.add_child(_status)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "ExportActions"
+	_action_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_action_bar.add_theme_constant_override("separation", 8)
+	_action_bar.visible = false
+	column.add_child(_action_bar)
+
+	_copy_button = Button.new()
+	_copy_button.name = "LocateCopy"
+	_copy_button.text = "Copy"
+	_copy_button.custom_minimum_size = Vector2(112.0, 28.0)
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_action_button(_copy_button)
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "LocateExport"
+	_export_button.text = "Export TSV"
+	_export_button.custom_minimum_size = Vector2(112.0, 28.0)
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_action_button(_export_button)
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	_action_bar.add_child(_export_button)
+
 	_hint = Label.new()
 	_hint.name = "Hint"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1852,6 +2765,34 @@ func _build_ui() -> void:
 	_a11y.focus_mode = Control.FOCUS_NONE
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_a11y)
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var first_row: Control = null
+	var last_row: Control = null
+	if not _row_order.is_empty():
+		first_row = _row_button(int(_row_order[0]))
+		last_row = _row_button(int(_row_order[_row_order.size() - 1]))
+	if first_row != null and last_row != null:
+		_copy_button.focus_neighbor_top = last_row.get_path()
+		_export_button.focus_neighbor_top = last_row.get_path()
+		_copy_button.focus_neighbor_bottom = first_row.get_path()
+		_export_button.focus_neighbor_bottom = first_row.get_path()
+		return
+	var fallback: Control = _close_button
+	if _clear_button != null and _clear_button.visible:
+		fallback = _clear_button
+	if fallback != null:
+		_copy_button.focus_neighbor_top = fallback.get_path()
+		_export_button.focus_neighbor_top = fallback.get_path()
+		_copy_button.focus_neighbor_bottom = fallback.get_path()
+		_export_button.focus_neighbor_bottom = fallback.get_path()
 
 
 func _style_action_button(button: Button) -> void:
@@ -2005,6 +2946,8 @@ func _rebuild_model() -> void:
 		center_value = center_value if center_value is Array or center_value is PackedFloat32Array else []
 		for axis in center_value:
 			center.append(float(axis))
+		var rotation_raw = _optional_number(item, "rotation_deg")
+		var rotation_deg := float(rotation_raw) if rotation_raw != null else 0.0
 		var normalized := {
 			"id": id,
 			"name": str(item.get("name", "")).strip_edges(),
@@ -2014,9 +2957,39 @@ func _rebuild_model() -> void:
 			"district": district,
 			"settlement": settlement,
 			"settlement_id": settlement_id,
-			"rotation_deg": float(item.get("rotation_deg", 0.0)),
+			"rotation_deg": rotation_deg,
+			"rotation_valid": rotation_raw != null,
 			"center": center,
+			"footprint": _normalize_float_array(item.get("footprint", null)),
+			"bounds": _normalize_float_array(item.get("bounds", null)),
 		}
+		for key in ["foundation_m", "material_cost", "solid_voxels",
+				"resident_capacity", "job_slots"]:
+			var number = _optional_number(item, key)
+			if number != null and float(number) >= 0.0:
+				normalized[key] = float(number)
+		var upgrade_raw = _optional_number(item, "upgrade_tier")
+		if upgrade_raw != null and float(upgrade_raw) >= 0.0 \
+				and float(upgrade_raw) <= float(TIER_SLUGS.size() - 1) \
+				and float(upgrade_raw) == floorf(float(upgrade_raw)):
+			normalized["upgrade_tier"] = int(round(float(upgrade_raw)))
+		if typeof(item.get("tier_name", null)) == TYPE_STRING:
+			var tier_name := str(item.get("tier_name", "")).strip_edges()
+			if not tier_name.is_empty():
+				normalized["tier_name"] = tier_name
+		var condition_raw = _optional_number(item, "condition")
+		if condition_raw != null and float(condition_raw) >= 0.0 \
+				and float(condition_raw) <= 1.0:
+			normalized["condition"] = float(condition_raw)
+		var efficiency_raw = _optional_number(item, "efficiency")
+		if efficiency_raw == null:
+			efficiency_raw = _optional_number(item, "condition_factor")
+		if efficiency_raw != null and float(efficiency_raw) >= 0.0 \
+				and float(efficiency_raw) <= 1.0:
+			normalized["efficiency"] = float(efficiency_raw)
+		if item.has("condition_warning") \
+				and typeof(item.get("condition_warning")) == TYPE_BOOL:
+			normalized["condition_warning"] = bool(item.get("condition_warning"))
 		var center_x := 0.0
 		var center_z := 0.0
 		var center_valid := false
@@ -2201,6 +3174,32 @@ func _normalize_kind(raw) -> String:
 	if kind == "residential" or kind == "industry" or kind == "civic":
 		return kind
 	return "other"
+
+
+func _optional_number(item: Dictionary, key: String):
+	if not item.has(key):
+		return null
+	var raw = item.get(key, null)
+	var raw_type := typeof(raw)
+	if raw_type != TYPE_INT and raw_type != TYPE_FLOAT:
+		return null
+	var value := float(raw)
+	if not is_finite(value):
+		return null
+	return value
+
+
+func _normalize_float_array(raw) -> Array:
+	var result: Array = []
+	if not (raw is Array or raw is PackedFloat32Array \
+			or raw is PackedFloat64Array or raw is PackedInt32Array):
+		return result
+	for value in raw:
+		var value_type := typeof(value)
+		if value_type != TYPE_INT and value_type != TYPE_FLOAT:
+			return []
+		result.append(float(value))
+	return result
 
 
 func _normalize_age(raw) -> String:
@@ -2841,6 +3840,33 @@ func _apply_labels() -> void:
 	_subtitle.accessibility_name = _bounded(_subtitle.text)
 	_subtitle.accessibility_description = _bounded(_subtitle.text)
 
+	var actions_active := _open and has_items
+	if _action_bar != null:
+		_action_bar.visible = actions_active
+	if _copy_button != null:
+		var copy_label := _t("base.ui.locate.copy", "Copy")
+		_copy_button.text = copy_label
+		_copy_button.disabled = not actions_active
+		_copy_button.accessibility_name = _bounded(copy_label)
+		_copy_button.accessibility_description = _clip(_t(
+			"base.ui.locate.copy_desc",
+			"Copy all buildings as TSV."
+		), A11Y_DESCRIPTION_MAX)
+	if _export_button != null:
+		var export_label := _t("base.ui.locate.export", "Export TSV")
+		_export_button.text = export_label
+		_export_button.disabled = not actions_active
+		_export_button.accessibility_name = _bounded(export_label)
+		_export_button.accessibility_description = _clip(_t(
+			"base.ui.locate.export_desc",
+			"Save all buildings as a TSV file."
+		), A11Y_DESCRIPTION_MAX)
+	if not actions_active and has_action_focus():
+		if _copy_button != null:
+			_copy_button.release_focus()
+		if _export_button != null:
+			_export_button.release_focus()
+
 	if _filter_bar != null:
 		_filter_bar.visible = has_items
 	if _kind_label != null:
@@ -3080,16 +4106,17 @@ func _apply_labels() -> void:
 		Color(1.0, 0.55, 0.42) if _status_is_error else Color(0.75, 1.0, 0.75)
 	)
 	_status.accessibility_name = _bounded(_status_text)
-	_status.accessibility_description = _bounded(_status_text)
+	_status.accessibility_description = _clip(_status_text, A11Y_DESCRIPTION_MAX)
 
 	if _a11y != null:
 		_a11y.accessibility_live = A11Y_LIVE_POLITE
-		_a11y.accessibility_description = _bounded(_t(
+		_a11y.accessibility_description = _clip(_t(
 			"base.ui.locate.a11y.live",
 			"Locate building announcements"
-		))
+		), A11Y_DESCRIPTION_MAX)
 		if _last_announcement.is_empty():
-			_a11y.accessibility_name = _a11y.accessibility_description
+			_a11y.accessibility_name = _bounded(_a11y.accessibility_description)
+	_wire_action_neighbors()
 
 
 func _row_text(info: Dictionary) -> String:
@@ -3143,9 +4170,13 @@ func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
 
 
 func _bounded(text: String) -> String:
+	return _clip(text, A11Y_MAX)
+
+
+func _clip(text: String, limit: int) -> String:
 	var trimmed := text.strip_edges()
-	if trimmed.length() > A11Y_MAX:
-		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	if trimmed.length() > limit:
+		return trimmed.substr(0, limit).strip_edges()
 	return trimmed
 
 
@@ -3161,8 +4192,14 @@ func _fmt_int(value: int) -> String:
 	return str(value)
 
 
+func _fmt_float(value: float, decimals: int = 1) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return ("%." + str(decimals) + "f") % value
+
+
 func _set_status(text: String, is_error: bool = false) -> void:
-	_status_text = text.strip_edges()
+	_status_text = _clip(text, A11Y_STATUS_MAX)
 	_status_is_error = is_error
 	if _status != null:
 		_status.text = _status_text
@@ -3172,19 +4209,21 @@ func _set_status(text: String, is_error: bool = false) -> void:
 			Color(1.0, 0.55, 0.42) if is_error else Color(0.75, 1.0, 0.75)
 		)
 		_status.accessibility_name = _bounded(_status_text)
-		_status.accessibility_description = _bounded(_status_text)
+		_status.accessibility_description = _clip(_status_text, A11Y_DESCRIPTION_MAX)
 
 
 func _announce(text: String, kind: String) -> void:
 	var message := text.strip_edges()
 	if message.is_empty():
 		return
+	var bounded_name := _clip(message, A11Y_MAX)
+	var bounded_desc := _clip(message, A11Y_DESCRIPTION_MAX)
 	if _a11y != null:
 		_a11y.accessibility_live = A11Y_LIVE_POLITE
-		_a11y.text = message
-		_a11y.accessibility_name = _bounded(message)
-		_a11y.accessibility_description = _bounded(message)
-	_last_announcement = message
+		_a11y.text = bounded_name
+		_a11y.accessibility_name = bounded_name
+		_a11y.accessibility_description = bounded_desc
+	_last_announcement = bounded_desc
 	_last_announcement_kind = kind
 	_announce_count += 1
 
