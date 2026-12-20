@@ -1425,6 +1425,94 @@ impl WeatherSummary {
     }
 }
 
+const PEDESTRIAN_UNDO_PROVENANCE_LIMIT: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PedestrianUndoAction {
+    Add,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PedestrianUndoRecord {
+    action: PedestrianUndoAction,
+    seed: u64,
+    id: u64,
+    after_checksum: String,
+    before_checksum: String,
+    before_flag: bool,
+    generation: u64,
+}
+
+/// Bridge-local provenance for pedestrian undo entries.
+///
+/// A path add/remove records the exact before/after checksums and its treasury
+/// generation. `economy_clear`, a successful load, and `pedestrian_clear`
+/// invalidate every record, so a captured client undo can never refund into a
+/// fresh treasury that did not pay the original charge (or debit a fresh
+/// treasury that never received the refund).
+#[derive(Debug, Default)]
+struct PedestrianUndoProvenance {
+    generation: u64,
+    records: VecDeque<PedestrianUndoRecord>,
+}
+
+impl PedestrianUndoProvenance {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.records.clear();
+    }
+
+    fn record(
+        &mut self,
+        action: PedestrianUndoAction,
+        seed: u64,
+        id: u64,
+        after_checksum: &str,
+        before_checksum: &str,
+        before_flag: bool,
+    ) {
+        while self.records.len() >= PEDESTRIAN_UNDO_PROVENANCE_LIMIT {
+            self.records.pop_front();
+        }
+        self.records.push_back(PedestrianUndoRecord {
+            action,
+            seed,
+            id,
+            after_checksum: normalize_pedestrian_checksum(after_checksum),
+            before_checksum: normalize_pedestrian_checksum(before_checksum),
+            before_flag,
+            generation: self.generation,
+        });
+    }
+
+    fn take_matching(
+        &mut self,
+        action: PedestrianUndoAction,
+        seed: u64,
+        id: u64,
+        after_checksum: &str,
+        before_checksum: &str,
+        before_flag: bool,
+    ) -> bool {
+        let after = normalize_pedestrian_checksum(after_checksum);
+        let before = normalize_pedestrian_checksum(before_checksum);
+        let Some(index) = self.records.iter().rposition(|record| {
+            record.generation == self.generation
+                && record.action == action
+                && record.seed == seed
+                && record.id == id
+                && record.after_checksum == after
+                && record.before_checksum == before
+                && record.before_flag == before_flag
+        }) else {
+            return false;
+        };
+        self.records.remove(index);
+        true
+    }
+}
+
 /// Coarse bridge object used by the Godot shell.
 #[derive(GodotClass)]
 #[class(init, base=RefCounted)]
@@ -1458,6 +1546,8 @@ struct TownsmithCore {
     /// Footpaths and shortcuts. A save attaches the store only when non-empty
     /// and a neutral store adds no `pedestrians` key.
     pedestrians: Mutex<Option<PedestrianStore>>,
+    /// Bridge-local pedestrian undo provenance (never serialized).
+    pedestrian_undo: Mutex<PedestrianUndoProvenance>,
     /// Charges recorded by [`TownsmithCore::road_add`], keyed by segment id.
     /// Bridge-only: never serialized and cleared by a load, a road clear, or
     /// an economy clear so an old segment cannot refund into a new treasury.
@@ -1552,6 +1642,7 @@ impl Default for TownsmithCore {
             weather_sim: Mutex::new(WeatherSimClock::default()),
             roads: Mutex::new(None),
             pedestrians: Mutex::new(None),
+            pedestrian_undo: Mutex::new(PedestrianUndoProvenance::default()),
             road_charges: Mutex::new(BTreeMap::new()),
             bulldoze_snapshot: Mutex::new(None),
             lots: Mutex::new(None),
@@ -3557,7 +3648,7 @@ impl TownsmithCore {
             Ok(request) => request,
             Err(error) => return error,
         };
-        let (added, cost, balance) = {
+        let (added, cost, balance, before_checksum, before_open) = {
             let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
             let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
@@ -3599,6 +3690,8 @@ impl TownsmithCore {
                 |x: i32, z: i32| pedestrian_public_cell(road_store, &[], lot_store, x, z);
             let height = |x: i64, z: i64| self.terrain_height_for_seed(seed, TerrainPos::new(x, z));
             let created_world = world.is_none();
+            let before_open = pedestrians.is_some();
+            let before_checksum = current_pedestrian_checksum(&pedestrians);
             let (path, cost, balance) = match add_pedestrian_path_to_stores(
                 seed,
                 &request,
@@ -3613,8 +3706,23 @@ impl TownsmithCore {
             if created_world {
                 *world = Some(PlacementStore::new(seed));
             }
-            (path, cost, balance)
+            (path, cost, balance, before_checksum, before_open)
         };
+        let after_checksum = {
+            let pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            current_pedestrian_checksum(&pedestrians)
+        };
+        self.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            added.id,
+            &after_checksum,
+            &before_checksum,
+            before_open,
+        );
         let mut result = self.pedestrian_state();
         result.set("cost", cost);
         result.set("balance", balance);
@@ -3631,7 +3739,7 @@ impl TownsmithCore {
         let Ok(id) = u64::try_from(id) else {
             return placement_simple_error("unknown_id", "path id must be non-negative");
         };
-        let (refund, balance) = {
+        let (refund, balance, before_checksum, before_economy_open) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             if world.as_ref().is_some_and(|store| store.seed != seed) {
                 return placement_simple_error(
@@ -3647,11 +3755,34 @@ impl TownsmithCore {
                 .pedestrians
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            match remove_pedestrian_path_from_stores(seed, id, &mut pedestrians, &mut economy) {
+            let before_checksum = current_pedestrian_checksum(&pedestrians);
+            let before_economy_open = economy.is_some();
+            let (refund, balance) = match remove_pedestrian_path_from_stores(
+                seed,
+                id,
+                &mut pedestrians,
+                &mut economy,
+            ) {
                 Ok(values) => values,
                 Err((code, message)) => return placement_simple_error(code, message),
-            }
+            };
+            (refund, balance, before_checksum, before_economy_open)
         };
+        let after_checksum = {
+            let pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            current_pedestrian_checksum(&pedestrians)
+        };
+        self.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            id,
+            &after_checksum,
+            &before_checksum,
+            before_economy_open,
+        );
         let mut result = self.pedestrian_state();
         result.set("removed", true);
         result.set("id", id as i64);
@@ -3685,6 +3816,21 @@ impl TownsmithCore {
         let Ok(id) = u64::try_from(id) else {
             return placement_simple_error("unknown_id", "path id must be non-negative");
         };
+        let expected_after = expected_after_checksum.to_string();
+        let expected_before = expected_before_checksum.to_string();
+        if !self.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            id,
+            &expected_after,
+            &expected_before,
+            before_open,
+        ) {
+            return placement_simple_error(
+                "stale_undo",
+                "the treasury or path state no longer matches this add undo",
+            );
+        }
         let (path, refund, balance) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             if world.as_ref().is_some_and(|store| store.seed != seed) {
@@ -3704,8 +3850,8 @@ impl TownsmithCore {
             match undo_pedestrian_add_in_stores(
                 seed,
                 id,
-                &expected_after_checksum.to_string(),
-                &expected_before_checksum.to_string(),
+                &expected_after,
+                &expected_before,
                 before_open,
                 &mut pedestrians,
                 &mut economy,
@@ -3769,6 +3915,21 @@ impl TownsmithCore {
             width_m: request.width_m,
             kind: request.kind,
         };
+        let expected_after = expected_after_checksum.to_string();
+        let expected_before = expected_before_checksum.to_string();
+        if !self.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            id,
+            &expected_after,
+            &expected_before,
+            before_economy_open,
+        ) {
+            return placement_simple_error(
+                "stale_undo",
+                "the treasury or path state no longer matches this remove undo",
+            );
+        }
         let (restored, debit, balance) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             if world.as_ref().is_some_and(|store| store.seed != seed) {
@@ -3788,8 +3949,8 @@ impl TownsmithCore {
             match undo_pedestrian_remove_in_stores(
                 seed,
                 &segment,
-                &expected_after_checksum.to_string(),
-                &expected_before_checksum.to_string(),
+                &expected_after,
+                &expected_before,
                 before_economy_open,
                 &mut pedestrians,
                 &mut economy,
@@ -3849,7 +4010,62 @@ impl TownsmithCore {
             .pedestrians
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.invalidate_pedestrian_undo_provenance();
         true
+    }
+
+    fn record_pedestrian_undo_provenance(
+        &self,
+        action: PedestrianUndoAction,
+        seed: u64,
+        id: u64,
+        after_checksum: &str,
+        before_checksum: &str,
+        before_flag: bool,
+    ) {
+        let mut provenance = self
+            .pedestrian_undo
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        provenance.record(
+            action,
+            seed,
+            id,
+            after_checksum,
+            before_checksum,
+            before_flag,
+        );
+    }
+
+    fn take_pedestrian_undo_provenance(
+        &self,
+        action: PedestrianUndoAction,
+        seed: u64,
+        id: u64,
+        after_checksum: &str,
+        before_checksum: &str,
+        before_flag: bool,
+    ) -> bool {
+        let mut provenance = self
+            .pedestrian_undo
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        provenance.take_matching(
+            action,
+            seed,
+            id,
+            after_checksum,
+            before_checksum,
+            before_flag,
+        )
+    }
+
+    fn invalidate_pedestrian_undo_provenance(&self) {
+        let mut provenance = self
+            .pedestrian_undo
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        provenance.invalidate();
     }
 
     /// Validate a straight road without mutating the world.
@@ -11533,6 +11749,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .clear();
         self.clear_terraform_undo();
+        self.invalidate_pedestrian_undo_provenance();
         true
     }
 
@@ -11934,6 +12151,16 @@ impl TownsmithCore {
                 "the population runtime belongs to a different seed",
             ));
         }
+        let now_s = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            economy
+                .as_ref()
+                .filter(|economy| economy.seed == seed)
+                .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS)
+        };
         let utilities = self
             .utilities
             .lock()
@@ -11983,6 +12210,7 @@ impl TownsmithCore {
             industry: industry_store,
             placements: world_store,
             construction: Some(&construction),
+            now_s,
             population: runtime,
             water_supply,
             power_supply,
@@ -17524,6 +17752,7 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        self.invalidate_pedestrian_undo_provenance();
         *self
             .bulldoze_snapshot
             .lock()
@@ -21091,6 +21320,12 @@ fn normalize_pedestrian_checksum(value: &str) -> String {
 
 fn pedestrian_checksum_hex(store: &PedestrianStore) -> String {
     format!("{:016x}", store.checksum())
+}
+
+fn current_pedestrian_checksum(store: &Option<PedestrianStore>) -> String {
+    store
+        .as_ref()
+        .map_or_else(|| "0000000000000000".to_string(), pedestrian_checksum_hex)
 }
 
 /// Shared exact-inverse helper for `pedestrian_undo_add`.
@@ -27549,6 +27784,7 @@ fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary
         } else {
             item.set("condition", &Variant::nil());
         }
+        item.set("condition_factor", f64::from(site.condition_factor));
         item.set("status", &GString::from(site.status.as_str()));
         if let Some(reason) = site.reason {
             item.set("reason", &GString::from(reason));
@@ -33350,6 +33586,92 @@ mod tests {
     }
 
     #[test]
+    fn production_state_uses_live_condition_and_matches_industry_tick() {
+        let core = production_harness(2026);
+        {
+            let mut economy = core.economy.lock().expect("economy");
+            let mut store = Economy::new(2026);
+            store.days_elapsed = 3650.0;
+            *economy = Some(store);
+        }
+        let overview = core.production_overview_report(2026).expect("overview");
+        let farm = overview
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 1)
+            .expect("farm");
+        let lumber = overview
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 2)
+            .expect("lumberjack");
+        assert!(
+            (farm.condition.expect("condition") - 0.8).abs() < 0.001,
+            "10-year-old farm reads live condition 0.8"
+        );
+        assert!((farm.condition_factor - 0.85).abs() < 0.001);
+        assert!((farm.output_per_day.food - 20.4).abs() < 1e-6);
+        assert!((lumber.output_per_day.wood - 6.8).abs() < 1e-6);
+
+        // One simulated day as 24 maximum-length ticks must match the overview.
+        // Call the pure core tick with the same live conditions/staffing/power
+        // the bridge collects (Godot containers are unavailable in unit tests).
+        let (mut industry, conditions, staffing, population, power) = {
+            let world = core.world.lock().expect("world");
+            let construction = core.construction.lock().expect("construction");
+            let runtime = core.population.lock().expect("population");
+            let runtime = runtime.as_ref().expect("runtime");
+            let power = core
+                .utilities
+                .lock()
+                .expect("utilities")
+                .as_ref()
+                .expect("utilities")
+                .power_supply;
+            let now_s = 3650.0 * DAY_SECONDS;
+            let conditions: BTreeMap<u64, f32> = world
+                .as_ref()
+                .expect("world")
+                .placements
+                .iter()
+                .filter_map(|placement| {
+                    completed_condition_at(placement, &construction, now_s)
+                        .map(|condition| (placement.id, condition))
+                })
+                .collect();
+            let industry = core
+                .industry
+                .lock()
+                .expect("industry")
+                .as_ref()
+                .expect("industry")
+                .clone();
+            (
+                industry,
+                conditions,
+                runtime.staffing.clone(),
+                runtime.population(),
+                power,
+            )
+        };
+        let mut tick_wood = 0.0;
+        let mut tick_food = 0.0;
+        for _ in 0..24 {
+            let tick = industry.tick_with_power_and_conditions(
+                3600.0,
+                &staffing,
+                population,
+                power,
+                &conditions,
+            );
+            tick_wood += tick.wood;
+            tick_food += tick.food;
+        }
+        assert!((tick_wood - lumber.output_per_day.wood).abs() < 1e-6);
+        assert!((tick_food - farm.output_per_day.food).abs() < 1e-6);
+    }
+
+    #[test]
     fn zone_growth_readiness_empty_and_invalid_seed_are_structured() {
         let core = TownsmithCore::default();
         let empty = core.zone_growth_report(2026).expect("empty report");
@@ -38734,6 +39056,115 @@ mod tests {
             checksum
         );
         assert!((economy.as_ref().expect("treasury").balance - balance).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pedestrian_undo_provenance_is_invalidated_by_economy_clear() {
+        let seed = 2026;
+        let core = TownsmithCore::default();
+        core.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            1,
+            "00000000000000aa",
+            "0000000000000000",
+            false,
+        );
+        // A matching record is consumed exactly once for the same generation.
+        assert!(core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            1,
+            "00000000000000AA",
+            "0000000000000000",
+            false,
+        ));
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            1,
+            "00000000000000aa",
+            "0000000000000000",
+            false,
+        ));
+
+        // Clearing the treasury invalidates captured add/remove undo records,
+        // so a fresh treasury opened afterwards cannot be refunded/debited.
+        core.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            2,
+            "after-add",
+            "before-add",
+            true,
+        );
+        core.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            2,
+            "after-remove",
+            "before-remove",
+            true,
+        );
+        assert!(core.economy_clear());
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            2,
+            "after-add",
+            "before-add",
+            true,
+        ));
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            2,
+            "after-remove",
+            "before-remove",
+            true,
+        ));
+
+        // Wrong action/checksum/flag never matches a live record.
+        core.record_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            3,
+            "after",
+            "before",
+            false,
+        );
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Add,
+            seed,
+            3,
+            "after",
+            "before",
+            false,
+        ));
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            3,
+            "after",
+            "other-before",
+            false,
+        ));
+        assert!(!core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            3,
+            "after",
+            "before",
+            true,
+        ));
+        assert!(core.take_pedestrian_undo_provenance(
+            PedestrianUndoAction::Remove,
+            seed,
+            3,
+            "after",
+            "before",
+            false,
+        ));
     }
 
     #[test]

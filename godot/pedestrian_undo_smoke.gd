@@ -549,6 +549,25 @@ func _run() -> void:
 	tool.clear()
 	_check(tool.undo_depth() == 0, "stale_clear_resets")
 
+	# --- economy clear invalidates bridge undo provenance ----------------
+	_reset_pedestrian(origin)
+	var econ_start := origin + Vector2i(0, 3)
+	var econ_end := origin + Vector2i(CAP_LENGTH, 3)
+	_check(_add_path_click(econ_start, econ_end), "econ_clear_add")
+	_check(tool.undo_depth() == 1, "econ_clear_pre_depth")
+	var econ_checksum := _ped_checksum()
+	var econ_count := _path_count()
+	_world.core.economy_clear()
+	_world.core.economy_borrow(SEED, 1.0)
+	var econ_balance := _balance()
+	_world._unhandled_input(_key(KEY_Z, false, true))
+	_check(tool.undo_depth() == 1, "econ_clear_stack_kept")
+	_check(_ped_checksum() == econ_checksum and _path_count() == econ_count
+		and absf(_balance() - econ_balance) < 0.001, "econ_clear_no_refund")
+	_check(str(tool.last_undo_error()) == "stale_undo", "econ_clear_stale_error")
+	tool.clear()
+	_check(tool.undo_depth() == 0, "econ_clear_stack_cleared")
+
 	# --- cap: depth 8 evicts the oldest add safely ------------------------
 	_reset_pedestrian(origin)
 	var cap_checksums: Array = []
