@@ -523,7 +523,8 @@ var _pad_capture_elapsed := 0.0
 var _settings_export: Button
 var _settings_import: Button
 ## Versioned settings export/import (docs/102). The export path is injectable
-## for deterministic smokes; the default is user://exports/settings_profile.json.
+## for deterministic smokes; the default follows the active profile (named
+## profiles export inside their profile folder, default keeps the legacy path).
 var _settings_transfer_row: HBoxContainer
 var _settings_transfer_export: Button
 var _settings_transfer_import: Button
@@ -708,6 +709,7 @@ func _ready() -> void:
 	_cli_args = args
 	_items = _menu_items()
 	_refresh_profile_state()
+	_settings_export_path = SettingsProfiles.export_path_for(Profile.active_profile())
 	_settings_path = MenuSettings.active_settings_path()
 	if args.has("--menu-slots-smoke"):
 		_settings_path = "user://settings_slots_smoke.cfg"
@@ -2859,6 +2861,7 @@ func _apply_profile_selection(profile_id: String, status_key: String) -> bool:
 	_profile_locked = false
 	_profile_names = Profile.list_profiles(_profile_active_id)
 	_settings_path = MenuSettings.active_settings_path()
+	_settings_export_path = SettingsProfiles.export_path_for(target)
 	_load_settings()
 	_apply_locale(_language)
 	_apply_menu_colors()
