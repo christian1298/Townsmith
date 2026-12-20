@@ -6,9 +6,9 @@ extends SceneTree
 ## so no save is fabricated and no server is loaded. It covers:
 ##   * `off` exact equality with the shipped minimap literals/alphas and exact
 ##     baseline restore after cycling every mode;
-##   * all five modes across all six layers (Base, Services, Traffic, Zones,
-##     Districts, Transit), including cached marker/site/home/zone/district/
-##     settlement/transit colors and traffic ramp/overload colors;
+##   * all five modes across all seven layers (Base, Services, Traffic, Zones,
+##     Districts, Transit, Events), including cached marker/site/home/zone/
+##     district/settlement/transit/event colors and traffic ramp/overload;
 ##   * live switching through `MenuSettings.apply_color_mode` + the world's
 ##     existing sync path without source reads, reload, layer loss, or
 ##     save/checksum/simulation changes;
@@ -54,6 +54,7 @@ var _traffic: Dictionary = {}
 var _zones: Dictionary = {}
 var _districts: Dictionary = {}
 var _transit: Dictionary = {}
+var _events: Dictionary = {}
 var _camera_x := 180.0
 var _camera_z := 130.0
 var _camera_yaw := 35.0
@@ -65,7 +66,7 @@ func _initialize() -> void:
 	await _run()
 	if _failures.is_empty():
 		print(
-			"MINIMAP_COLOR_MODE status=ok checks=%d modes=5 off=1 live=1 layers=6 invariants=1 photo=1 readonly=1 i18n=1"
+			"MINIMAP_COLOR_MODE status=ok checks=%d modes=5 off=1 live=1 layers=7 invariants=1 photo=1 readonly=1 i18n=1"
 			% _checks
 		)
 		quit(0)
@@ -293,9 +294,20 @@ func _build_fixtures() -> void:
 			},
 		],
 	}
+	_events = {
+		"ok": true,
+		"open": true,
+		"day": 3,
+		"active": [
+			{"id": 1, "kind": "market", "x": 170.0, "z": 125.0, "start_day": 1, "end_day": 4},
+		],
+		"upcoming": [
+			{"id": 2, "kind": "festival", "cell": [190.0, 125.0], "start_day": 5, "end_day": 7},
+		],
+	}
 	_calls = {
 		"roads": 0, "placements": 0, "services": 0, "utilities": 0,
-		"traffic": 0, "zones": 0, "districts": 0, "transit": 0,
+		"traffic": 0, "zones": 0, "districts": 0, "transit": 0, "events": 0,
 	}
 
 
@@ -351,6 +363,15 @@ func _transit_state() -> Dictionary:
 	return _transit
 
 
+func _events_state() -> Dictionary:
+	_calls["events"] = int(_calls.get("events", 0)) + 1
+	return _events
+
+
+func _zero_state() -> Dictionary:
+	return {"ok": false, "open": false}
+
+
 func _camera_state() -> Dictionary:
 	return {"x": _camera_x, "z": _camera_z, "yaw_deg": _camera_yaw}
 
@@ -362,7 +383,7 @@ func _recentre_target(_point: Vector2) -> void:
 func _digest() -> String:
 	return JSON.stringify([
 		_roads, _placements, _services, _utilities, _traffic, _zones,
-		_districts, _transit,
+		_districts, _transit, _events,
 	])
 
 
@@ -386,6 +407,8 @@ func _expected_off_palette() -> Dictionary:
 			"civic": Minimap.CIVIC_COLOR,
 		},
 		"construction": Minimap.CONSTRUCTION_COLOR,
+		"event_active": Minimap.EVENT_ACTIVE_COLOR,
+		"event_upcoming": Minimap.EVENT_UPCOMING_COLOR,
 		"sites": Minimap.SITE_COLORS,
 		"home_states": Minimap.HOME_STATE_COLORS,
 		"zones": Minimap.ZONE_COLORS,
@@ -418,6 +441,8 @@ func _off_exact_checks() -> bool:
 		ok = _check(_color_exact(palette["road_context_regions"] as Color, expected["road_context_regions"] as Color), "off.road_context_regions") and ok
 		ok = _check(_dict_exact(palette["kinds"], expected["kinds"]), "off.kinds") and ok
 		ok = _check(_color_exact(palette["construction"] as Color, expected["construction"] as Color), "off.construction") and ok
+		ok = _check(_color_exact(palette["event_active"] as Color, expected["event_active"] as Color), "off.event_active") and ok
+		ok = _check(_color_exact(palette["event_upcoming"] as Color, expected["event_upcoming"] as Color), "off.event_upcoming") and ok
 		ok = _check(_dict_exact(palette["sites"], expected["sites"]), "off.sites") and ok
 		ok = _check(_dict_exact(palette["home_states"], expected["home_states"]), "off.home_states") and ok
 		ok = _check(_dict_exact(palette["zones"], expected["zones"]), "off.zones") and ok
@@ -452,6 +477,10 @@ func _mode_categories(mode: String) -> Dictionary:
 		],
 		"kinds": _dict_sig(palette["kinds"]),
 		"construction": [_color_sig(palette["construction"] as Color)],
+		"events": [
+			_color_sig(palette["event_active"] as Color),
+			_color_sig(palette["event_upcoming"] as Color),
+		],
 		"sites": _dict_sig(palette["sites"]),
 		"home_states": _dict_sig(palette["home_states"]),
 		"zones": _dict_sig(palette["zones"]),
@@ -544,6 +573,8 @@ func _invariants_ok() -> bool:
 		readable.append(over)
 		readable += palette["transit_lines"]
 		readable.append(palette["transit_stop_outline"])
+		readable.append(palette["event_active"])
+		readable.append(palette["event_upcoming"])
 		var contrast := _min_contrast(readable)
 		ok = _check(
 			contrast >= TEXT_MIN_CONTRAST,
@@ -579,6 +610,19 @@ func _invariants_ok() -> bool:
 				and _rgb_distance(palette["construction"] as Color, palette["road"] as Color) >= 0.20
 				and is_equal_approx((palette["construction"] as Color).a, 0.95),
 			"%s.construction_contrast" % mode
+		) and ok
+		ok = _check(
+			_rgb_distance(palette["event_active"] as Color, MAP_BG) >= 0.30
+				and _rgb_distance(palette["event_upcoming"] as Color, MAP_BG) >= 0.30
+				and _rgb_distance(palette["event_active"] as Color,
+					palette["event_upcoming"] as Color) >= 0.30
+				and _rgb_distance(palette["event_active"] as Color,
+					palette["road"] as Color) >= 0.20
+				and _rgb_distance(palette["event_upcoming"] as Color,
+					palette["road"] as Color) >= 0.20
+				and is_equal_approx((palette["event_active"] as Color).a, 0.98)
+				and is_equal_approx((palette["event_upcoming"] as Color).a, 0.95),
+			"%s.event_contrast" % mode
 		) and ok
 	# Every mode changes every minimap palette category.
 	for category in _mode_categories("off").keys():
@@ -673,6 +717,13 @@ func _layer_signature(panel, layer: String) -> String:
 			for segment in panel._transit_segments:
 				parts.append("segment.%d=%s" % [
 					int(segment["line_id"]), _color_sig(segment["color"] as Color)
+				])
+		Minimap.LAYER_EVENTS:
+			parts.append("context=" + _color_sig(panel._palette["road_context_regions"]))
+			for marker in panel._event_markers:
+				parts.append("event.%d=%s/%s/%s" % [
+					int(marker["id"]), str(marker["status"]),
+					_color_sig(marker["color"] as Color),
 				])
 	return "\n".join(parts)
 
@@ -786,6 +837,22 @@ func _check_layer_palette(panel, mode: String, layer: String) -> bool:
 					and _color_exact(panel.transit_line_color(0), lines[0]),
 				"%s.%s.transit_line_wrap" % [mode, layer]
 			) and ok
+		Minimap.LAYER_EVENTS:
+			var event_ok: bool = panel._event_markers.size() == 2 \
+				and panel._event_markers[0]["status"] == "active" \
+				and panel._event_markers[1]["status"] == "upcoming"
+			if event_ok:
+				event_ok = _color_exact(
+					panel._event_markers[0]["color"], palette["event_active"]
+				) and _color_exact(
+					panel._event_markers[1]["color"], palette["event_upcoming"]
+				)
+			ok = _check(
+				event_ok
+					and _color_exact(panel._palette["event_active"], palette["event_active"])
+					and _color_exact(panel._palette["event_upcoming"], palette["event_upcoming"]),
+				"%s.%s.event_colors" % [mode, layer]
+			) and ok
 	return ok
 
 
@@ -810,14 +877,16 @@ func _fixture_panel_checks() -> bool:
 		Callable(self, "_traffic_state"),
 		Callable(self, "_zones_state"),
 		Callable(self, "_districts_state"),
-		Callable(self, "_transit_state")
+		Callable(self, "_transit_state"),
+		Callable(self, "_zero_state"),
+		Callable(self, "_events_state")
 	)
 	panel.set_open(true)
 	ok = _check(panel.palette_mode() == "off", "panel.initial_off") and ok
 	ok = _check(panel.set_palette_mode("bogus") == "off", "panel.sanitize_unknown") and ok
 	ok = _check(panel.set_palette_mode(null) == "off", "panel.sanitize_null") and ok
 
-	# Baseline snapshots for all six layers in `off`.
+	# Baseline snapshots for all seven layers in `off`.
 	var baseline := {}
 	var baseline_states := {}
 	for layer in Minimap.LAYER_ORDER:
@@ -831,7 +900,7 @@ func _fixture_panel_checks() -> bool:
 		and _color_exact(panel._kind_color("civic"), Minimap.CIVIC_COLOR),
 		"panel.off_kind_literals") and ok
 
-	# All five modes across all six layers; non-off changes and preserves state.
+	# All five modes across all seven layers; non-off changes and preserves state.
 	var layer_mode_sigs := {}
 	for layer in Minimap.LAYER_ORDER:
 		layer_mode_sigs[layer] = {}
@@ -1049,7 +1118,7 @@ func _world_checks() -> bool:
 		ok = _check(not FileAccess.file_exists(save_path) or
 			FileAccess.get_file_as_string(save_path) == save_text,
 			"world.%s.save_unchanged" % mode) and ok
-	# Reset off restores exact baseline and all six layers cycle with mode kept.
+	# Reset off restores exact baseline and all seven layers cycle with mode kept.
 	MenuSettings.apply_color_mode("off")
 	paused = true
 	_world._process(0.0)
@@ -1060,10 +1129,10 @@ func _world_checks() -> bool:
 	ok = _check(_checksums() == baseline_checksums, "world.reset_readonly") and ok
 	minimap.set_layer("base")
 	var sequence: Array = []
-	for _index in 6:
+	for _index in 7:
 		sequence.append(minimap.cycle_layer())
 	ok = _check(
-		sequence == ["services", "traffic", "zones", "districts", "transit", "base"],
+		sequence == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
 		"world.cycle_layers"
 	) and ok
 	for mode in ["protanopia", "tritanopia"]:

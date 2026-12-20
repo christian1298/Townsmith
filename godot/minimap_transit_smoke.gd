@@ -2,7 +2,7 @@ extends Control
 
 ## Headless contract for the read-only minimap Transit layer (sixth layer after
 ## Districts) and its place in the local Base -> Services -> Traffic -> Zones ->
-## Districts -> Transit -> Base cycle.
+## Districts -> Transit -> Events -> Base cycle.
 ##
 ## A fixture panel is fed fixed dictionary sources, then the real world scene
 ## is booted in an isolated user dir with a road plus one committed bus line
@@ -17,7 +17,7 @@ extends Control
 ##     transit reads lazy (only while active) on the 0.5 s static cadence;
 ##   * honest empty (`no bus lines yet`) and unavailable (`transit data
 ##     unavailable` / missing source) states with `—`, never invented counts;
-##   * the six-layer cycle via the focusable Layer button, focused `L`, and
+##   * the seven-layer cycle via the focusable Layer button, focused `L`, and
 ##     focused pad `X`/`A`, hide/show retention, closed rejects, and the polite
 ##     bounded live announcement;
 ##   * EN/DE Transit title/legend/reason/a11y keys and bounded a11y copy;
@@ -97,7 +97,7 @@ func _run_all() -> void:
 	# --- Layer order, lazy transit reads, existing layers unchanged --------
 	var order_ok := _expect(
 		Minimap.LAYER_ORDER
-			== ["base", "services", "traffic", "zones", "districts", "transit"],
+			== ["base", "services", "traffic", "zones", "districts", "transit", "events"],
 		"order.constant"
 	)
 	order_ok = _expect(_transit_calls == 0, "order.lazy_base") and order_ok
@@ -486,13 +486,13 @@ func _run_all() -> void:
 	var seq: Array = []
 	var live_texts: Array = []
 	var legends: Array = []
-	for _i in 6:
+	for _i in 7:
 		panel._refresh_accum = 0.0
 		seq.append(panel.cycle_layer())
 		live_texts.append(panel.live_region_text())
 		legends.append(panel.layer_legend_text())
 	cycle_ok = _expect(
-		seq == ["services", "traffic", "zones", "districts", "transit", "base"],
+		seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
 		"cycle.order"
 	) and cycle_ok
 	cycle_ok = _expect(panel.layer() == "base", "cycle.wrap") and cycle_ok
@@ -539,6 +539,8 @@ func _run_all() -> void:
 	var pad_x := _pad_button(JOY_BUTTON_X)
 	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_transit") and pad_ok
 	pad_ok = _expect(panel.layer() == "transit", "pad.x_layer") and pad_ok
+	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_wrap_events") and pad_ok
+	pad_ok = _expect(panel.layer() == "events", "pad.x_events_layer") and pad_ok
 	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_wrap") and pad_ok
 	pad_ok = _expect(panel.layer() == "base", "pad.x_wrap_layer") and pad_ok
 	panel.set_layer("districts")
@@ -550,12 +552,16 @@ func _run_all() -> void:
 	pad_ok = _expect(panel.handle_pad(pad_x), "pad.button_x") and pad_ok
 	pad_ok = _expect(panel.layer() == "transit", "pad.button_x_layer") and pad_ok
 	pad_ok = _expect(panel.handle_pad(_pad_button(JOY_BUTTON_A)), "pad.button_a") and pad_ok
+	pad_ok = _expect(panel.layer() == "events", "pad.button_a_events") and pad_ok
+	pad_ok = _expect(panel.handle_pad(_pad_button(JOY_BUTTON_A)), "pad.button_a_wrap") and pad_ok
 	pad_ok = _expect(panel.layer() == "base", "pad.button_a_cycles") and pad_ok
 	panel.layer_button().release_focus()
 
-	# Focused L wraps from Transit back to Base and hide/show retains Transit.
+	# Focused L goes Transit -> Events -> Base and hide/show retains Transit.
 	panel.set_layer("transit")
 	panel.grab_focus()
+	pad_ok = _expect(panel.handle_key(KEY_L), "pad.key_l_events") and pad_ok
+	pad_ok = _expect(panel.layer() == "events", "pad.key_l_events_layer") and pad_ok
 	pad_ok = _expect(panel.handle_key(KEY_L), "pad.key_l_wrap") and pad_ok
 	pad_ok = _expect(panel.layer() == "base", "pad.key_l_wrap_layer") and pad_ok
 	panel.set_layer("transit")
@@ -792,7 +798,7 @@ func _run_all() -> void:
 
 		w_minimap.set_layer("base")
 		var w_seq: Array = []
-		for _j in 6:
+		for _j in 7:
 			w_seq.append(w_minimap.cycle_layer())
 			await get_tree().process_frame
 			world_ok = _expect(
@@ -801,7 +807,7 @@ func _run_all() -> void:
 				"world.cycle_legend"
 			) and world_ok
 		world_ok = _expect(
-			w_seq == ["services", "traffic", "zones", "districts", "transit", "base"],
+			w_seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
 			"world.cycle"
 		) and world_ok
 		w_minimap.set_layer("transit")

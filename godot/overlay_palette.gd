@@ -867,6 +867,31 @@ const MINIMAP_CONSTRUCTION_RGB := {
 }
 const MINIMAP_CONSTRUCTION_ALPHA := 0.95
 
+const MINIMAP_EVENT_RGB := {
+	"off": {
+		"active": Color(0.98, 0.50, 0.18),
+		"upcoming": Color(0.42, 0.72, 1.0),
+	},
+	"high_contrast": {
+		"active": Color(1.0, 0.55, 0.0),
+		"upcoming": Color(0.0, 1.0, 1.0),
+	},
+	"protanopia": {
+		"active": Color(1.0, 0.80, 0.15),
+		"upcoming": Color(0.35, 0.65, 1.0),
+	},
+	"deuteranopia": {
+		"active": Color(1.0, 0.75, 0.10),
+		"upcoming": Color(0.25, 0.70, 1.0),
+	},
+	"tritanopia": {
+		"active": Color(1.0, 0.45, 0.35),
+		"upcoming": Color(0.55, 0.85, 1.0),
+	},
+}
+const MINIMAP_EVENT_ACTIVE_ALPHA := 0.98
+const MINIMAP_EVENT_UPCOMING_ALPHA := 0.95
+
 const MINIMAP_HOME_STATE_ALPHA := {
 	"served": 0.95, "unserved": 0.95, "no_coverage": 0.70,
 }
@@ -1098,6 +1123,7 @@ static func minimap(mode) -> Dictionary:
 	var traffic: Dictionary = MINIMAP_TRAFFIC_RGB[key]
 	var transit: Dictionary = MINIMAP_TRANSIT_RGB[key]
 	var construction: Color = MINIMAP_CONSTRUCTION_RGB[key]
+	var event_colors: Dictionary = MINIMAP_EVENT_RGB[key]
 	var kinds_out := {}
 	for kind in kinds.keys():
 		kinds_out[kind] = _with_alpha(kinds[kind], 1.0)
@@ -1127,6 +1153,12 @@ static func minimap(mode) -> Dictionary:
 		"one_way": _with_alpha(roads["one_way"], MINIMAP_ONEWAY_ALPHA),
 		"kinds": kinds_out,
 		"construction": _with_alpha(construction, MINIMAP_CONSTRUCTION_ALPHA),
+		"event_active": _with_alpha(
+			event_colors["active"], MINIMAP_EVENT_ACTIVE_ALPHA
+		),
+		"event_upcoming": _with_alpha(
+			event_colors["upcoming"], MINIMAP_EVENT_UPCOMING_ALPHA
+		),
 		"sites": sites_out,
 		"home_states": _alpha_table(
 			SERVICE_HOMES_RGB[key], MINIMAP_HOME_STATE_ALPHA

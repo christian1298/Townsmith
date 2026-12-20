@@ -3480,6 +3480,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("minimap_transit_smoke")
 	elif args.has("--minimap-construction-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_construction_smoke")
+	elif args.has("--minimap-events-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_events_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	elif args.has("--one-way-recalc-smoke"):
@@ -10185,7 +10187,8 @@ func _setup_minimap() -> void:
 		Callable(self, "_minimap_zone_state"),
 		Callable(self, "_minimap_districts_state"),
 		Callable(self, "_minimap_transit_state"),
-		Callable(core, "construction_sites")
+		Callable(core, "construction_sites"),
+		Callable(self, "_minimap_events_state")
 	)
 	minimap.set_palette_mode(_overlay_palette_mode)
 	minimap.set_open(false)
@@ -10256,6 +10259,24 @@ func _minimap_transit_state() -> Dictionary:
 	result["open"] = bool(lines_payload.get("open", false)) and state_open
 	result["riders"] = int(state_payload.get("riders", 0)) if state_open else 0
 	return result
+
+
+## Read-only cached city-event projection for the minimap's Events layer. Reuses
+## the world's existing 1 Hz `events_state_cache` (no new bridge read, store
+## mutation, save, or checksum change); an empty cache reads as the honest empty
+## calendar state. The minimap invokes this only while Events is active and at
+## its cached 0.5 s static cadence.
+func _minimap_events_state() -> Dictionary:
+	if events_state_cache.is_empty():
+		return {
+			"ok": true,
+			"open": false,
+			"active": [],
+			"upcoming": [],
+			"event_count": 0,
+			"checksum": "0000000000000000",
+		}
+	return events_state_cache
 
 
 ## Mayor camera target and yaw for the minimap marker and cone. Empty while

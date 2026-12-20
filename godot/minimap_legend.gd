@@ -295,6 +295,18 @@ func _draw() -> void:
 				Vector2(rect.position.x + 0.4, rect.position.y + 0.7),
 				Vector2(rect.position.x + 0.4, rect.end.y - 0.7),
 			]), color)
+		elif kind == "circle":
+			draw_circle(rect.get_center(), minf(rect.size.x, rect.size.y) * 0.5, color)
+		elif kind == "diamond":
+			var center := rect.get_center()
+			var half := minf(rect.size.x, rect.size.y) * 0.5
+			draw_polyline(PackedVector2Array([
+				center + Vector2(0.0, -half),
+				center + Vector2(half, 0.0),
+				center + Vector2(0.0, half),
+				center + Vector2(-half, 0.0),
+				center + Vector2(0.0, -half),
+			]), color, 1.5, true)
 		else:
 			draw_rect(rect, color, true)
 	for entry_layout in layout.get("entries", []):

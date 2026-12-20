@@ -5,7 +5,8 @@ const OverlayPalette = preload("res://overlay_palette.gd")
 const MinimapLegendControl = preload("res://minimap_legend.gd")
 
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
-## and six data layers: Base, Services, Traffic, Zones, Districts, and Transit.
+## and seven data layers: Base, Services, Traffic, Zones, Districts, Transit,
+## and Events.
 ##
 ## A small top-down view of the city. Base shows road segments, placement
 ## footprints coloured by kind, active construction sites (joined to their
@@ -19,7 +20,10 @@ const MinimapLegendControl = preload("res://minimap_legend.gd")
 ## boundary rings from the read-only `district_policies_state()` and
 ## `settlements()` reads. Transit draws committed bus line ribbons and stop
 ## markers from the read-only `transit_lines()` payload (colour-coded by line id
-## through `bus_lines.gd`'s deterministic palette). Every mode is a pure
+## through `bus_lines.gd`'s deterministic palette). Events draws active and
+## upcoming city-event markers from the cached read-only `events_state()`
+## payload (active soonest end first, then upcoming soonest start, bounded cap).
+## Every mode is a pure
 ## projection of bridge dictionaries, so no new bridge method exists and nothing
 ## mutates the world, simulation, save, or a checksum.
 ##
@@ -57,6 +61,11 @@ const MAX_PLACEMENTS := 4096
 ## Deterministic cap for active construction markers on Base (ascending placement
 ## id; overflow is reported as `+N more`), matching the service-site budget.
 const MAX_CONSTRUCTION_SITES := 256
+## Deterministic cap for active/upcoming event markers on Events (active first,
+## then upcoming; overflow is reported as `+N more`).
+const MAX_EVENT_MARKERS := 256
+## Event coordinates must be finite and within the bridge's ±1,000,000 m pick range.
+const EVENT_COORD_LIMIT_M := 1000000.0
 ## Deterministic one-way arrow budget on the minimap: one arrow per eligible
 ## segment (centre, along `start -> end`), short segments are skipped to avoid
 ## clutter, and a dense graph is sampled evenly after a stable id/geometry sort.
@@ -91,9 +100,10 @@ const LAYER_TRAFFIC := "traffic"
 const LAYER_ZONES := "zones"
 const LAYER_DISTRICTS := "districts"
 const LAYER_TRANSIT := "transit"
+const LAYER_EVENTS := "events"
 const LAYER_ORDER: Array[String] = [
 	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES, LAYER_DISTRICTS,
-	LAYER_TRANSIT,
+	LAYER_TRANSIT, LAYER_EVENTS,
 ]
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
@@ -135,6 +145,14 @@ const CONSTRUCTION_COLOR := Color(0.98, 0.42, 0.82, 0.95)
 const CONSTRUCTION_FILL_ALPHA := 0.26
 const CONSTRUCTION_OUTLINE_WIDTH := 1.5
 const CONSTRUCTION_MARKER_RADIUS := 2.0
+## City-event markers: active events draw as filled warm circles, upcoming
+## events as cool hollow diamonds, so the two states read apart by shape+color.
+const EVENT_ACTIVE_COLOR := Color(0.98, 0.50, 0.18, 0.98)
+const EVENT_UPCOMING_COLOR := Color(0.42, 0.72, 1.0, 0.95)
+const EVENT_ACTIVE_RADIUS_PX := 4.0
+const EVENT_UPCOMING_RADIUS_PX := 5.0
+const EVENT_OUTLINE_WIDTH := 1.5
+const EVENT_UPCOMING_FILL_ALPHA := 0.22
 const CAMERA_COLOR := Color(0.98, 0.32, 0.26)
 const CONE_COLOR := Color(0.98, 0.32, 0.26, 0.22)
 const ROAD_CONTEXT_COLOR := Color(0.55, 0.60, 0.66, 0.55)
@@ -216,6 +234,7 @@ var _zones_source := Callable()
 var _districts_source := Callable()
 var _transit_source := Callable()
 var _construction_source := Callable()
+var _events_source := Callable()
 var _title: Label
 var _layer_button: Button
 var _live_label: Label
@@ -240,6 +259,11 @@ var _construction_sites: Array = []
 var _construction_stats: Dictionary = {
 	"total": 0, "completed": 0, "skipped": 0, "active": 0,
 	"drawn": 0, "truncated": 0,
+}
+var _event_markers: Array = []
+var _event_stats: Dictionary = {
+	"total": 0, "active": 0, "upcoming": 0, "skipped": 0,
+	"drawn": 0, "active_drawn": 0, "upcoming_drawn": 0, "truncated": 0,
 }
 var _camera := {}
 var _fit := Rect2()
@@ -341,6 +365,11 @@ func _recolor_cached() -> void:
 		arrow["color"] = _palette["one_way"]
 	for site in _construction_sites:
 		site["color"] = _palette["construction"]
+	for marker in _event_markers:
+		if str(marker.get("status", "upcoming")) == "active":
+			marker["color"] = _palette["event_active"]
+		else:
+			marker["color"] = _palette["event_upcoming"]
 
 
 func _apply_focus_style() -> void:
@@ -492,7 +521,8 @@ func configure(
 	zones_source: Callable = Callable(),
 	districts_source: Callable = Callable(),
 	transit_source: Callable = Callable(),
-	construction_source: Callable = Callable()
+	construction_source: Callable = Callable(),
+	events_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
@@ -506,6 +536,7 @@ func configure(
 	_districts_source = districts_source
 	_transit_source = transit_source
 	_construction_source = construction_source
+	_events_source = events_source
 	if _i18n != null and _i18n.has_signal("locale_changed"):
 		var locale_callback := Callable(self, "_on_locale_changed")
 		if not _i18n.is_connected("locale_changed", locale_callback):
@@ -520,7 +551,7 @@ func _on_locale_changed(_locale: String) -> void:
 
 
 ## Active minimap layer (`base`, `services`, `traffic`, `zones`, `districts`,
-## or `transit`).
+## `transit`, or `events`).
 func layer() -> String:
 	return _layer
 
@@ -688,9 +719,9 @@ func set_layer(layer_name: String) -> bool:
 	return true
 
 
-## Cycle Base -> Services -> Traffic -> Zones -> Districts -> Transit -> Base
-## while open. Returns the new layer id, or "" while closed (the selection is
-## retained).
+## Cycle Base -> Services -> Traffic -> Zones -> Districts -> Transit -> Events
+## -> Base while open. Returns the new layer id, or "" while closed (the
+## selection is retained).
 func cycle_layer() -> String:
 	if not _open:
 		return ""
@@ -730,6 +761,8 @@ func title_text() -> String:
 func hint_text() -> String:
 	if _layer == LAYER_BASE:
 		return _tr("base.ui.minimap.hint_base")
+	if _layer == LAYER_EVENTS:
+		return _tr("base.ui.minimap.hint_events")
 	return _tr("base.ui.minimap.hint")
 
 
@@ -738,6 +771,7 @@ func marker_counts() -> Dictionary:
 		"roads": _roads.size(),
 		"placements": _placements.size(),
 		"construction": _construction_sites.size(),
+		"events": _event_markers.size(),
 	}
 	counts["camera"] = 0 if _camera.is_empty() else 1
 	return counts
@@ -808,6 +842,39 @@ func construction_marker_at(panel_point: Vector2) -> int:
 		return -1
 	for i in range(_construction_sites.size() - 1, -1, -1):
 		var polygon := _placement_panel_polygon(_construction_sites[i])
+		if polygon.size() >= 3 and Geometry2D.is_point_in_polygon(panel_point, polygon):
+			return i
+	return -1
+
+
+## Cached event marker records (`id`, `kind`, `status`, world `center`, day
+## range, palette `color`) in deterministic active-then-upcoming order, capped
+## to `MAX_EVENT_MARKERS`. Empty on every non-Events layer.
+func event_markers() -> Array:
+	return _event_markers.duplicate(true)
+
+
+## Parsed event statistics for the last Events refresh: `total`, `active`,
+## `upcoming`, `skipped`, `drawn`, `active_drawn`, `upcoming_drawn`, `truncated`.
+func event_stats() -> Dictionary:
+	return _event_stats.duplicate(true)
+
+
+## Clipped, panel-space marker polygon for a cached event marker. Empty on
+## non-Events layers or for an out-of-range/clipped-away index.
+func event_marker_polygon(index: int) -> PackedVector2Array:
+	if _layer != LAYER_EVENTS or index < 0 or index >= _event_markers.size():
+		return PackedVector2Array()
+	return _event_marker_panel_polygon(_event_markers[index])
+
+
+## Topmost event marker under a panel-space point on the open Events layer, or
+## -1 when the panel is closed, another layer is active, or no marker hits.
+func event_marker_at(panel_point: Vector2) -> int:
+	if not _open or _layer != LAYER_EVENTS or _event_markers.is_empty():
+		return -1
+	for i in range(_event_markers.size() - 1, -1, -1):
+		var polygon := _event_marker_panel_polygon(_event_markers[i])
 		if polygon.size() >= 3 and Geometry2D.is_point_in_polygon(panel_point, polygon):
 			return i
 	return -1
@@ -1084,6 +1151,11 @@ func refresh() -> Dictionary:
 		"total": 0, "completed": 0, "skipped": 0, "active": 0,
 		"drawn": 0, "truncated": 0,
 	}
+	_event_markers = []
+	_event_stats = {
+		"total": 0, "active": 0, "upcoming": 0, "skipped": 0,
+		"drawn": 0, "active_drawn": 0, "upcoming_drawn": 0, "truncated": 0,
+	}
 	_kind_counts = {KIND_HOME: 0, KIND_WORK: 0, KIND_CIVIC: 0}
 	var min_point := Vector2(INF, INF)
 	var max_point := Vector2(-INF, -INF)
@@ -1191,6 +1263,11 @@ func _refresh_layer(base_truncated: int) -> void:
 	_transit_lines = []
 	_transit_stops = []
 	_transit_segments = []
+	_event_markers = []
+	_event_stats = {
+		"total": 0, "active": 0, "upcoming": 0, "skipped": 0,
+		"drawn": 0, "active_drawn": 0, "upcoming_drawn": 0, "truncated": 0,
+	}
 	match _layer:
 		LAYER_SERVICES:
 			_refresh_services_layer()
@@ -1202,6 +1279,8 @@ func _refresh_layer(base_truncated: int) -> void:
 			_refresh_districts_layer()
 		LAYER_TRANSIT:
 			_refresh_transit_layer()
+		LAYER_EVENTS:
+			_refresh_events_layer()
 		_:
 			_refresh_base_layer_state(base_truncated)
 
@@ -2008,6 +2087,239 @@ func _refresh_construction_sites() -> void:
 	}
 
 
+func _event_coordinate(row: Dictionary) -> Vector2:
+	var has_x := row.has("x")
+	var has_z := row.has("z")
+	if has_x or has_z:
+		if not has_x or not has_z:
+			return Vector2(INF, INF)
+		var raw_x = row.get("x")
+		var raw_z = row.get("z")
+		if (typeof(raw_x) != TYPE_INT and typeof(raw_x) != TYPE_FLOAT) \
+				or (typeof(raw_z) != TYPE_INT and typeof(raw_z) != TYPE_FLOAT):
+			return Vector2(INF, INF)
+		var x := float(raw_x)
+		var z := float(raw_z)
+		if not is_finite(x) or not is_finite(z) \
+				or absf(x) > EVENT_COORD_LIMIT_M or absf(z) > EVENT_COORD_LIMIT_M:
+			return Vector2(INF, INF)
+		return Vector2(x, z)
+	if not row.has("cell"):
+		return Vector2(INF, INF)
+	var cell = row.get("cell")
+	var px := INF
+	var pz := INF
+	if cell is Vector2:
+		var vec := cell as Vector2
+		px = vec.x
+		pz = vec.y
+	elif cell is PackedFloat32Array or cell is PackedFloat64Array \
+			or cell is PackedInt32Array or cell is Array:
+		if cell.size() >= 2:
+			px = float(cell[0])
+			pz = float(cell[1])
+	if not is_finite(px) or not is_finite(pz) \
+			or absf(px) > EVENT_COORD_LIMIT_M or absf(pz) > EVENT_COORD_LIMIT_M:
+		return Vector2(INF, INF)
+	return Vector2(px, pz)
+
+
+func _event_day_field(row: Dictionary, key: String) -> int:
+	var value = row.get(key, null)
+	if typeof(value) == TYPE_INT:
+		if int(value) < 0:
+			return -1
+		return int(value)
+	if typeof(value) == TYPE_FLOAT:
+		var numeric := float(value)
+		if not is_finite(numeric) or numeric < 0.0:
+			return -1
+		return int(numeric)
+	return -1
+
+
+## Validate one authoritative event row (id, day range, x/z or cell geometry)
+## and return its cached marker record, or {} when malformed (counted skipped).
+func _parse_event_row(row, status: String) -> Dictionary:
+	if typeof(row) != TYPE_DICTIONARY:
+		return {}
+	var source: Dictionary = row
+	var id := _parse_road_id(source.get("id", -1))
+	if id < 0:
+		return {}
+	var center := _event_coordinate(source)
+	if not is_finite(center.x) or not is_finite(center.y):
+		return {}
+	var start_day := _event_day_field(source, "start_day")
+	var end_day := _event_day_field(source, "end_day")
+	if start_day < 0 or end_day < 0:
+		return {}
+	return {
+		"id": id,
+		"kind": str(source.get("kind", "")),
+		"status": status,
+		"center": center,
+		"start_day": start_day,
+		"end_day": end_day,
+		"color": _palette["event_active"] if status == "active" \
+			else _palette["event_upcoming"],
+	}
+
+
+func _event_active_before(a: Dictionary, b: Dictionary) -> bool:
+	return _event_row_before(a, b, "end_day", "start_day")
+
+
+func _event_upcoming_before(a: Dictionary, b: Dictionary) -> bool:
+	return _event_row_before(a, b, "start_day", "end_day")
+
+
+func _event_row_before(a: Dictionary, b: Dictionary, primary: String, secondary: String) -> bool:
+	var a_primary := int(a.get(primary, 0))
+	var b_primary := int(b.get(primary, 0))
+	if a_primary != b_primary:
+		return a_primary < b_primary
+	var a_secondary := int(a.get(secondary, 0))
+	var b_secondary := int(b.get(secondary, 0))
+	if a_secondary != b_secondary:
+		return a_secondary < b_secondary
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return a_id < b_id
+	var a_center: Vector2 = a["center"]
+	var b_center: Vector2 = b["center"]
+	if a_center.x != b_center.x:
+		return a_center.x < b_center.x
+	return a_center.y < b_center.y
+
+
+## Source the cached authoritative `events_state()` payload only while Events is
+## active. Active rows sort first by soonest end, then upcoming rows by soonest
+## start, each deterministically tie-broken by id/cell, before the bounded cap.
+## Rows lacking valid id, day range, or in-range finite x/z/cell geometry are
+## counted as skipped; no coordinate is invented.
+func _refresh_events_layer() -> void:
+	_event_markers = []
+	_event_stats = {
+		"total": 0, "active": 0, "upcoming": 0, "skipped": 0,
+		"drawn": 0, "active_drawn": 0, "upcoming_drawn": 0, "truncated": 0,
+	}
+	if not _events_source.is_valid():
+		_events_unavailable("base.ui.minimap.reason.event_data")
+		return
+	var state: Dictionary = _call_source(_events_source)
+	if not bool(state.get("ok", false)):
+		_events_unavailable("base.ui.minimap.reason.event_data")
+		return
+	var raw_active = state.get("active", [])
+	var raw_upcoming = state.get("upcoming", [])
+	if not (raw_active is Array) or not (raw_upcoming is Array):
+		_events_unavailable("base.ui.minimap.reason.event_data")
+		return
+	var active_rows: Array = raw_active
+	var upcoming_rows: Array = raw_upcoming
+	var total: int = active_rows.size() + upcoming_rows.size()
+	var skipped := 0
+	var active_candidates: Array = []
+	for row in active_rows:
+		var parsed := _parse_event_row(row, "active")
+		if parsed.is_empty():
+			skipped += 1
+			continue
+		active_candidates.append(parsed)
+	var upcoming_candidates: Array = []
+	for row in upcoming_rows:
+		var parsed := _parse_event_row(row, "upcoming")
+		if parsed.is_empty():
+			skipped += 1
+			continue
+		upcoming_candidates.append(parsed)
+	active_candidates.sort_custom(_event_active_before)
+	upcoming_candidates.sort_custom(_event_upcoming_before)
+	var active_total := active_candidates.size()
+	var upcoming_total := upcoming_candidates.size()
+	var active_drawn := 0
+	var upcoming_drawn := 0
+	for item in active_candidates:
+		if _event_markers.size() >= MAX_EVENT_MARKERS:
+			break
+		_event_markers.append(item.duplicate())
+		active_drawn += 1
+	for item in upcoming_candidates:
+		if _event_markers.size() >= MAX_EVENT_MARKERS:
+			break
+		_event_markers.append(item.duplicate())
+		upcoming_drawn += 1
+	var valid_total := active_total + upcoming_total
+	var truncated := maxi(0, valid_total - _event_markers.size())
+	_event_stats = {
+		"total": total,
+		"active": active_total,
+		"upcoming": upcoming_total,
+		"skipped": skipped,
+		"drawn": _event_markers.size(),
+		"active_drawn": active_drawn,
+		"upcoming_drawn": upcoming_drawn,
+		"truncated": truncated,
+	}
+	if _event_markers.is_empty():
+		_layer_state = {
+			"layer": LAYER_EVENTS,
+			"available": true,
+			"empty": true,
+			"reason": "base.ui.minimap.reason.no_events",
+			"truncated": 0,
+			"events": 0,
+			"active": 0,
+			"upcoming": 0,
+			"skipped": skipped,
+			"drawn": 0,
+			"active_drawn": 0,
+			"upcoming_drawn": 0,
+			"events_total": total,
+			"event_state": "empty",
+			"legend": _tr("base.ui.minimap.events_empty"),
+		}
+		return
+	var legend := _tr("base.ui.minimap.layer_events", {
+		"active": _format_int(active_total),
+		"upcoming": _format_int(upcoming_total),
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_EVENTS,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"events": _event_markers.size(),
+		"events_total": valid_total,
+		"active": active_total,
+		"upcoming": upcoming_total,
+		"skipped": skipped,
+		"drawn": _event_markers.size(),
+		"active_drawn": active_drawn,
+		"upcoming_drawn": upcoming_drawn,
+		"event_state": "active",
+		"legend": legend,
+	}
+
+
+func _events_unavailable(reason_key: String) -> void:
+	_unavailable_layer_state(LAYER_EVENTS, reason_key)
+	_layer_state["events"] = 0
+	_layer_state["events_total"] = 0
+	_layer_state["active"] = 0
+	_layer_state["upcoming"] = 0
+	_layer_state["skipped"] = 0
+	_layer_state["drawn"] = 0
+	_layer_state["active_drawn"] = 0
+	_layer_state["upcoming_drawn"] = 0
+	_layer_state["event_state"] = "unavailable"
+
+
 func _call_source(source: Callable) -> Dictionary:
 	if not source.is_valid():
 		return {}
@@ -2116,6 +2428,13 @@ func _format_layer_legend() -> String:
 				"lines": _format_int(int(_layer_state.get("lines", 0))),
 				"stops": _format_int(int(_layer_state.get("stops", 0))),
 				"riders": _format_int(int(_layer_state.get("riders", 0))),
+			})
+		LAYER_EVENTS:
+			if bool(_layer_state.get("empty", false)):
+				return _tr("base.ui.minimap.events_empty")
+			text = _tr("base.ui.minimap.layer_events", {
+				"active": _format_int(int(_layer_state.get("active", 0))),
+				"upcoming": _format_int(int(_layer_state.get("upcoming", 0))),
 			})
 	if truncated > 0:
 		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
@@ -2247,6 +2566,15 @@ func _build_legend_entries() -> Array:
 				_palette["transit_casing"],
 				["transit_stop_outline", "transit_stop_halo", "transit_casing"]
 			))
+		LAYER_EVENTS:
+			out.append(_legend_entry(
+				"event_active", "base.ui.minimap.legend.event_active", "circle",
+				[_palette["event_active"]], null, ["event_active"]
+			))
+			out.append(_legend_entry(
+				"event_upcoming", "base.ui.minimap.legend.event_upcoming", "diamond",
+				[_palette["event_upcoming"]], null, ["event_upcoming"]
+			))
 	return out
 
 
@@ -2274,6 +2602,8 @@ func _refresh_legend() -> void:
 			status_mode = "empty"
 			if layer_name == LAYER_BASE:
 				status_text = _tr("base.ui.minimap.empty")
+			elif layer_name == LAYER_EVENTS:
+				status_text = _tr("base.ui.minimap.events_empty")
 			else:
 				status_text = _tr("base.ui.minimap.layer.unavailable", {
 					"name": _layer_name(layer_name),
@@ -2423,6 +2753,8 @@ func _draw() -> void:
 			_draw_districts(map, scale)
 		LAYER_TRANSIT:
 			_draw_transit(map, scale)
+		LAYER_EVENTS:
+			_draw_events(map, scale)
 		_:
 			_draw_base(map, scale)
 
@@ -2618,6 +2950,57 @@ func _draw_transit(map: Rect2, scale: float) -> void:
 			outline,
 			map
 		)
+
+
+func _draw_events(map: Rect2, scale: float) -> void:
+	_draw_roads_context(map, scale, _palette["road_context_regions"])
+	for marker in _event_markers:
+		_draw_event_marker(marker, map)
+
+
+func _event_marker_panel_polygon(marker: Dictionary) -> PackedVector2Array:
+	if _view.size.x <= 0.0 or _map_rect().size.x <= 0.0:
+		return PackedVector2Array()
+	var map := _map_rect()
+	var center_world: Vector2 = marker["center"]
+	var center := _to_panel(center_world)
+	if not is_finite(center.x) or not is_finite(center.y):
+		return PackedVector2Array()
+	var status := str(marker.get("status", "upcoming"))
+	if status == "active":
+		return _clip_polygon(
+			_circle_points(center, EVENT_ACTIVE_RADIUS_PX, 16), map
+		)
+	var radius := EVENT_UPCOMING_RADIUS_PX
+	return _clip_polygon(PackedVector2Array([
+		center + Vector2(0.0, -radius),
+		center + Vector2(radius, 0.0),
+		center + Vector2(0.0, radius),
+		center + Vector2(-radius, 0.0),
+	]), map)
+
+
+## Active events draw as filled warm circles; upcoming events draw as cool
+## hollow outlined diamonds with a faint fill, both clipped to the map square.
+func _draw_event_marker(marker: Dictionary, map: Rect2) -> void:
+	var polygon := _event_marker_panel_polygon(marker)
+	if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
+		return
+	var color: Color = marker.get("color", _palette["event_upcoming"])
+	var status := str(marker.get("status", "upcoming"))
+	if status == "active":
+		draw_colored_polygon(polygon, color)
+		var loop := polygon.duplicate()
+		loop.append(polygon[0])
+		if loop.size() >= 2:
+			draw_polyline(loop, color, EVENT_OUTLINE_WIDTH, true)
+		return
+	var fill := Color(color.r, color.g, color.b, color.a * EVENT_UPCOMING_FILL_ALPHA)
+	draw_colored_polygon(polygon, fill)
+	var loop := polygon.duplicate()
+	loop.append(polygon[0])
+	if loop.size() >= 2:
+		draw_polyline(loop, color, EVENT_OUTLINE_WIDTH, true)
 
 
 func _draw_district_region(

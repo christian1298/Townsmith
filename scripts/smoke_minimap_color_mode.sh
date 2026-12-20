@@ -7,7 +7,7 @@
 # also runs so missing copy keys cannot hide behind palette checks.
 #
 # Success:
-#   MINIMAP_COLOR_MODE status=ok checks=<n> modes=5 off=1 live=1 layers=6 invariants=1 photo=1 readonly=1 i18n=1
+#   MINIMAP_COLOR_MODE status=ok checks=<n> modes=5 off=1 live=1 layers=7 invariants=1 photo=1 readonly=1 i18n=1
 #   MINIMAP_COLOR_MODE_SMOKE OK
 set -euo pipefail
 
@@ -29,7 +29,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^MINIMAP_COLOR_MODE status=ok checks=[0-9]+ modes=5 off=1 live=1 layers=6 invariants=1 photo=1 readonly=1 i18n=1$'
+CONTRACT='^MINIMAP_COLOR_MODE status=ok checks=[0-9]+ modes=5 off=1 live=1 layers=7 invariants=1 photo=1 readonly=1 i18n=1$'
 
 run_minimap_color_mode() {
 	local log="$1"
