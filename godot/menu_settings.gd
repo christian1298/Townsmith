@@ -177,8 +177,8 @@ extends RefCounted
 ## a reload. Applying is a preview: only `save_to` persists the value.
 ##
 ## `slot_sort` is the save-picker display order: `name` (slot order, default),
-## `population` (highest population first), or `age` (highest simulated day
-## first). It lives in `[gameplay]` and is display-only: the picker never
+## `population` (highest population first), `age` (highest simulated day
+## first), or `saved` (most recently saved file first by modification time). It lives in `[gameplay]` and is display-only: the picker never
 ## rewrites a save or a sidecar because of it. A hand-edited unknown token or
 ## the wrong type falls back to `name`, so a bad file cannot break the picker.
 ## `save_slot_sort` writes only this key so choosing a sort does not disturb
@@ -359,7 +359,7 @@ static var autosave_bus := AutosaveBus.new()
 ## Save-picker sort order. `name` keeps slot order; the other two read the
 ## display-only `slot-N.info.json` sidecars and never touch the save JSON.
 ## Missing values sort last, and ties fall back to slot order.
-const SLOT_SORTS := ["name", "population", "age"]
+const SLOT_SORTS := ["name", "population", "age", "saved"]
 const DEFAULT_SLOT_SORT := "name"
 ## Crash-report consent: one of `CRASH_REPORT_MODES`; `ask` is the default.
 ## `off` writes nothing, `ask` and `always` allow a local report, and no mode
