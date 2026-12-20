@@ -233,3 +233,94 @@ fn listen_content_packs_missing_dir_aborts_before_bind() {
     );
     assert!(stdout(&output).is_empty());
 }
+
+#[test]
+fn check_content_packs_json_reports_merged_report_deterministically() {
+    let dir = content_mods();
+    let args = ["--check-content-packs", &dir.to_string_lossy(), "--json"];
+    let first = run(&args);
+    let second = run(&args);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    assert!(stderr(&first).is_empty(), "{}", stderr(&first));
+    assert_eq!(
+        first.stdout, second.stdout,
+        "JSON output must be deterministic"
+    );
+    let text = stdout(&first);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["packs"], 2);
+    assert_eq!(value["materials"], 6);
+    assert_eq!(value["props"], 6);
+    assert_eq!(value["rooms"], 4);
+    assert_eq!(value["recipes"], 1);
+    assert_eq!(value["buildings"], 1);
+    assert_eq!(value["tech"], 1);
+    assert_eq!(
+        value["order"],
+        serde_json::json!(["copper:age", "example:copper_age"])
+    );
+    assert!(value.get("live").is_none(), "{text}");
+    assert!(!text.contains("SERVER_CONTENT_PACKS"), "{text}");
+}
+
+#[test]
+fn check_content_packs_json_includes_optional_live_identity() {
+    let dir = content_mods();
+    let output = run(&[
+        "--check-content-packs",
+        &dir.to_string_lossy(),
+        "--live-pack",
+        "copper:age",
+        "--json",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    let live = &value["live"];
+    assert_eq!(live["pack"], "copper:age");
+    assert!(live["version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert!(live["definitions"].as_u64().is_some_and(|d| d > 0));
+    assert!(live["checksum"]
+        .as_str()
+        .is_some_and(|c| c.starts_with("blake3:")));
+}
+
+#[test]
+fn check_content_packs_json_errors_and_usage_are_structured() {
+    let root = TempDir::new("json-bad");
+    let missing = root.path.join("absent");
+    let output = run(&[
+        "--check-content-packs",
+        &missing.to_string_lossy(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["code"], "content.directory_missing");
+    assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(stderr(&output).contains("SERVER_CONTENT_PACKS status=error"));
+
+    let usage = run(&["--check-content-packs", "--json"]);
+    assert_eq!(usage.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_str(stdout(&usage).trim()).expect("json");
+    assert_eq!(value["code"], "content.packs_required");
+    assert!(stderr(&usage).contains("code=content.packs_required"));
+
+    let bad_live = run(&[
+        "--check-content-packs",
+        &content_mods().to_string_lossy(),
+        "--live-pack",
+        "missing:pack",
+        "--json",
+    ]);
+    assert_eq!(bad_live.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_str(stdout(&bad_live).trim()).expect("json");
+    assert_eq!(value["code"], "content.live_pack_missing");
+}

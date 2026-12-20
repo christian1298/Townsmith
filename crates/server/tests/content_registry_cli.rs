@@ -263,3 +263,98 @@ fn check_mode_does_not_bind_the_requested_listen_port() {
 
     drop(listener);
 }
+
+#[test]
+fn check_registry_json_reports_same_selection_deterministically() {
+    let dir = TempDir::new("json-ok");
+    let manifest_path = dir.write(
+        "registry.json",
+        &manifest(&[("mymod", "mod"), ("mymod:pack", "resource_pack")]),
+    );
+    let registry = path_arg(&manifest_path);
+    let args = [
+        "--check-content-registry",
+        "--content-registry",
+        &registry,
+        "--json",
+    ];
+
+    let first = server(&args);
+    let second = server(&args);
+    assert_eq!(first.status.code(), Some(0), "stderr: {}", stderr(&first));
+    assert!(stderr(&first).is_empty(), "{}", stderr(&first));
+    assert_eq!(
+        first.stdout, second.stdout,
+        "JSON output must be deterministic"
+    );
+    let text = stdout(&first);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["path"], registry);
+    assert_eq!(value["ids"], 2);
+    assert_eq!(value["selected"], 3);
+    assert_eq!(value["checksum"].as_str().map(str::len), Some(16));
+    assert_eq!(
+        value["active_ids"],
+        serde_json::json!(["base", "mymod", "mymod:pack"])
+    );
+    assert!(!text.contains("SERVER_CONTENT_REGISTRY"), "{text}");
+}
+
+#[test]
+fn check_registry_json_errors_stay_structured() {
+    let dir = TempDir::new("json-error");
+    let manifest_path = dir.write("registry.json", &manifest(&[("mymod", "mod")]));
+    let registry = path_arg(&manifest_path);
+
+    let output = server(&[
+        "--check-content-registry",
+        "--content-registry",
+        &registry,
+        "--content-ids",
+        "missing",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("code=content.unknown_id"),
+        "{}",
+        stderr(&output)
+    );
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["code"], "content.unknown_id");
+    assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+    let missing = server(&["--check-content-registry", "--json"]);
+    assert_eq!(missing.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_str(stdout(&missing).trim()).expect("json");
+    assert_eq!(value["code"], "content.registry_required");
+    assert!(stderr(&missing).contains("code=content.registry_required"));
+}
+
+#[test]
+fn check_registry_json_ignores_listen_flags() {
+    let dir = TempDir::new("json-no-bind");
+    let manifest_path = dir.write("registry.json", &manifest(&[("mymod", "mod")]));
+    let registry = path_arg(&manifest_path);
+    let save = path_arg(&dir.path.join("must-not-save.json"));
+    let output = server(&[
+        "--check-content-registry",
+        "--content-registry",
+        &registry,
+        "--listen",
+        "0",
+        "--once",
+        "--save",
+        &save,
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(stdout(&output).trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert!(!Path::new(&save).exists());
+}
