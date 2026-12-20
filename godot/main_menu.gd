@@ -5190,8 +5190,10 @@ func _apply_locale(locale: String) -> String:
 	_settings_clear_thumbs.text = _i18n.t("base.ui.menu.settings.clear_thumbs")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	_refresh_settings_transfer_locale()
+	# A locale refresh must never relabel an unrelated export/import/reset
+	# status as a save failure; clear it instead of fabricating an error.
 	if not _settings_status.text.is_empty():
-		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
+		_settings_status.text = ""
 	_refresh_settings_search_locale()
 	_update_volume_value()
 	_update_sound_cue_volume_value()
@@ -8773,7 +8775,11 @@ func _refresh_capture_row() -> void:
 func _rebuild_language_options() -> void:
 	if _settings_language == null:
 		return
-	_language_codes = _i18n.available_locales()
+	_language_codes = PackedStringArray()
+	for code in _i18n.available_locales():
+		_language_codes.append(
+			str(code).strip_edges().to_lower().replace("-", "_")
+		)
 	_applying_settings = true
 	_settings_language.clear()
 	for code in _language_codes:
@@ -9446,11 +9452,20 @@ func _on_settings_import_confirm_confirm_pressed() -> void:
 		_close_settings_import_confirm(true)
 		return
 	var before := _menu_settings_state()
+	var before_path := _settings_path
+	var before_existed := FileAccess.file_exists(before_path)
+	var before_bytes := (
+		FileAccess.get_file_as_bytes(before_path)
+		if before_existed else PackedByteArray()
+	)
 	_apply_menu_settings_state(flat)
 	var save_error := _save_menu_settings_state(flat)
 	var applied_ok := _menu_state_matches(flat)
 	if save_error != OK or not applied_ok:
 		_apply_menu_settings_state(before)
+		_restore_settings_file_snapshot(
+			before_path, before_existed, before_bytes
+		)
 		_close_settings_import_confirm(false)
 		_settings_status.text = _i18n.t(
 			"base.ui.menu.settings.transfer.save_failed"
@@ -9486,6 +9501,21 @@ func _on_settings_import_confirm_confirm_pressed() -> void:
 			_update_focus_ring()
 			call_deferred("_update_focus_ring")
 	_refresh_accessibility()
+
+
+## Roll a failed import back to the exact pre-import settings file bytes.
+func _restore_settings_file_snapshot(
+	path: String, existed: bool, bytes: PackedByteArray
+) -> void:
+	if existed:
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file != null:
+			file.store_buffer(bytes)
+			file.close()
+	elif FileAccess.file_exists(path):
+		var absolute := ProjectSettings.globalize_path(path)
+		if DirAccess.dir_exists_absolute(absolute.get_base_dir()):
+			DirAccess.remove_absolute(absolute)
 
 
 func _on_settings_save() -> void:
@@ -10359,6 +10389,33 @@ func _run_language_pack_smoke() -> void:
 	_i18n.set_locale("en")
 	_apply_locale("en")
 
+	# Regional pack codes (pt_BR) resolve for both exact and lowercase requests.
+	var regional := {
+		"code": "pt_BR",
+		"name": "Português (Brasil)",
+		"version": 1,
+		"keys": {"base.ui.menu.title": "Cidade Forja"},
+	}
+	var regional_file := FileAccess.open(
+		base.path_join("pt_BR.json"), FileAccess.WRITE
+	)
+	if regional_file != null:
+		regional_file.store_string(JSON.stringify(regional))
+		regional_file.close()
+	WorldI18n.set_language_pack_dir(base, true)
+	checks += 1
+	if not _i18n.available_locales().has("pt_BR") \
+			or WorldI18n.pack_count() != 2:
+		status = "regional_discover"
+	checks += 1
+	if _i18n.set_locale("pt_BR") != "pt_br" \
+			or _i18n.t("base.ui.menu.title") != "Cidade Forja":
+		status = "regional_upper"
+	checks += 1
+	if _i18n.set_locale("pt_br") != "pt_br" \
+			or _i18n.t("base.ui.menu.title") != "Cidade Forja":
+		status = "regional_lower"
+
 	WorldI18n.set_language_pack_dir("")
 	_i18n.set_locale("en")
 	_apply_locale("en")
@@ -10366,6 +10423,7 @@ func _run_language_pack_smoke() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(base.path_join("fr.json")))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(base.path_join("bad.json")))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(base.path_join("pt_BR.json")))
 	if status == "ok":
 		print("LANGUAGE_PACK status=ok checks=%d packs=1 fallback=1" % checks)
 		get_tree().quit(0)

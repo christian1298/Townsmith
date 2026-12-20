@@ -257,6 +257,29 @@ func _run() -> void:
 			and int(result.get("code", -1)) == expected_code,
 			"refuse_" + label
 		)
+	# Version refusal carries the actual and expected versions structurally.
+	var version_probe := SettingsProfiles.build(all_state)
+	version_probe["version"] = 2
+	var version_result := SettingsProfiles.parse_text(
+		SettingsProfiles.to_text(SettingsProfiles.seal(version_probe))
+	)
+	var version_args := SettingsProfiles.message_args(version_result)
+	var version_key := SettingsProfiles.message_key(
+		int(version_result.get("code", -1))
+	)
+	var version_msg_en := WorldI18n.new("en").t(version_key, version_args)
+	var version_msg_de := WorldI18n.new("de").t(version_key, version_args)
+	_check(
+		str(version_result.get("status", "")) == "error"
+		and int(version_result.get("code", -1)) == SettingsProfiles.CODE_VERSION
+		and str(version_result.get("version", "")) == "2"
+		and str(version_args.get("version", "")) == "2"
+		and str(version_args.get("expected", "")) == str(SettingsProfiles.VERSION)
+		and version_msg_en.contains("2") and version_msg_en.contains("1")
+		and not version_msg_en.contains("version ;")
+		and version_msg_de.contains("2") and version_msg_de.contains("1"),
+		"version_message_args"
+	)
 	# Empty/oversize/malformed/invalid UTF-8 file reads.
 	_check(
 		int(SettingsProfiles.import_file(_missing_path()).get("code", -1))
@@ -446,6 +469,14 @@ func _run() -> void:
 		and menu._settings_transfer_export.has_focus(),
 		"menu_export"
 	)
+	# A locale change must not relabel an unrelated success status as failure.
+	menu._apply_locale("de")
+	var locale_status_cleared: bool = menu._settings_status.text.is_empty()
+	menu._apply_locale("en")
+	_check(
+		locale_status_cleared and menu._settings_status.text.is_empty(),
+		"locale_status_not_save_failed"
+	)
 
 	# Every validation rejection through the real overlay preserves live,
 	# controls, focus, and on-disk settings.
@@ -626,6 +657,33 @@ func _run() -> void:
 		"rollback_on_save_failure"
 	)
 	menu._settings_path = original_path
+
+	# Defensive rollback: even if validation is bypassed and apply/save fails
+	# after the file write, live state and exact on-disk bytes return to before.
+	var bypass_before: Dictionary = menu._menu_settings_state()
+	var bypass_bytes := _bytes(active_path)
+	var bypass_live := _live_snapshot(menu)
+	var bypass_flat := _distinct_state()
+	bypass_flat["language"] = "fr"
+	menu._settings_import_pending = {
+		"flat": bypass_flat,
+		"count": 29,
+		"file": "settings_profile.json",
+		"path": export_default,
+	}
+	menu._settings_import_confirm_open = true
+	menu._on_settings_import_confirm_confirm_pressed()
+	await get_tree().process_frame
+	_check(
+		not menu._settings_import_confirm_open
+		and menu._menu_settings_state() == bypass_before
+		and _same_live(_live_snapshot(menu), bypass_live)
+		and _bytes(active_path) == bypass_bytes
+		and menu._settings_status.text
+			== menu._i18n.t("base.ui.menu.settings.transfer.save_failed")
+		and menu._i18n.locale() == str(bypass_before["language"]),
+		"rollback_unsupported_locale_disk"
+	)
 
 	# --- EN/DE/pseudo copy and bounds ------------------------------------
 	var en_i18n := WorldI18n.new("en")
@@ -920,6 +978,9 @@ func _bad_documents() -> Array:
 	copy = good.duplicate(true)
 	copy["settings"]["ui"]["language"] = "EN"
 	fixtures.append({"label": "range_language", "doc": SettingsProfiles.seal(copy), "code": SettingsProfiles.CODE_RANGE})
+	copy = good.duplicate(true)
+	copy["settings"]["ui"]["language"] = "fr"
+	fixtures.append({"label": "range_language_unavailable", "doc": SettingsProfiles.seal(copy), "code": SettingsProfiles.CODE_RANGE})
 	# malformed JSON / not an object / invalid UTF-8
 	fixtures.append({"label": "malformed_json", "raw": "{not json", "code": SettingsProfiles.CODE_SCHEMA})
 	fixtures.append({"label": "not_object", "raw": "[1, 2, 3]", "code": SettingsProfiles.CODE_SCHEMA})
@@ -940,6 +1001,7 @@ func _ui_bad_payloads() -> Array:
 		["unknown", SettingsProfiles.CODE_UNKNOWN, _doc_payload(good, "unknown")],
 		["type", SettingsProfiles.CODE_TYPE, _doc_payload(good, "type")],
 		["range", SettingsProfiles.CODE_RANGE, _doc_payload(good, "range")],
+		["language", SettingsProfiles.CODE_RANGE, _doc_payload(good, "language")],
 		["malformed", SettingsProfiles.CODE_SCHEMA, "{not json".to_utf8_buffer()],
 		["oversize", SettingsProfiles.CODE_SIZE, (raw_doc + " ".repeat(SettingsProfiles.FILE_LIMIT)).to_utf8_buffer()],
 		["empty", SettingsProfiles.CODE_SIZE, PackedByteArray()],
@@ -982,6 +1044,9 @@ func _doc_payload(good: Dictionary, kind: String) -> PackedByteArray:
 			copy = SettingsProfiles.seal(copy)
 		"range":
 			copy["settings"]["audio"]["master_volume"] = 101
+			copy = SettingsProfiles.seal(copy)
+		"language":
+			copy["settings"]["ui"]["language"] = "fr"
 			copy = SettingsProfiles.seal(copy)
 	return SettingsProfiles.to_text(copy).to_utf8_buffer()
 

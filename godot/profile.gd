@@ -567,7 +567,11 @@ static func _remove_profile_dir_recursive(absolute: String) -> bool:
 	while not entry.is_empty():
 		if entry != "." and entry != "..":
 			var child := absolute.path_join(entry)
-			if dir.current_is_dir():
+			if _is_symlink_path(child) or dir.is_link(child):
+				# Unlink the symlink itself; never recurse into its target.
+				if DirAccess.remove_absolute(child) != OK:
+					ok = false
+			elif dir.current_is_dir():
 				if not _remove_profile_dir_recursive(child):
 					ok = false
 			elif DirAccess.remove_absolute(child) != OK:

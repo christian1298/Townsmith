@@ -355,6 +355,38 @@ func _run() -> void:
 	funding_ok = _check(beta_details.contains("Construction: — · no monthly window"), "funding.panel_construction") and funding_ok
 	panel.toggle(1)
 
+	# Net contribution preserves its sign: negative renders '-', positive '+'.
+	var neg_payload: Dictionary = payload.duplicate(true)
+	for entry in neg_payload.get("rows", []):
+		if entry is Dictionary and str(entry.get("kind", "")) == "district":
+			entry["net_contribution"] = -1500.0
+			break
+	panel.refresh(neg_payload)
+	rows_ok = _check(
+		panel.row_text(0).contains("-1,500")
+			and not panel.row_text(0).contains("+1,500"),
+		"panel.net_negative_row"
+	) and rows_ok
+	panel.toggle(0)
+	var neg_details := " ".join(panel.detail_texts(0))
+	rows_ok = _check(
+		neg_details.contains("Net contribution: -1,500")
+			and not neg_details.contains("Net contribution: +1,500"),
+		"panel.net_negative_detail"
+	) and rows_ok
+	panel.toggle(0)
+	var pos_payload: Dictionary = payload.duplicate(true)
+	for entry in pos_payload.get("rows", []):
+		if entry is Dictionary and str(entry.get("kind", "")) == "district":
+			entry["net_contribution"] = 1500.0
+			break
+	panel.refresh(pos_payload)
+	rows_ok = _check(
+		panel.row_text(0).contains("+1,500"),
+		"panel.net_positive_row"
+	) and rows_ok
+	panel.refresh(payload)
+
 	# Closed treasury payload renders dashes with a visible reason.
 	var closed_payload: Dictionary = payload.duplicate(true)
 	closed_payload["open"] = false

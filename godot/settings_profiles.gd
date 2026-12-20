@@ -48,6 +48,7 @@ extends RefCounted
 
 const MenuSettings = preload("res://menu_settings.gd")
 const ColorMode = preload("res://color_mode.gd")
+const WorldI18n = preload("res://world_i18n.gd")
 
 const FORMAT := "townsmith.settings"
 const VERSION := 1
@@ -439,7 +440,11 @@ static func validate_document(body: Dictionary) -> Dictionary:
 	if not _is_integral(body["version"]):
 		return _fail(CODE_TYPE, "version")
 	if int(body["version"]) != VERSION:
-		return _fail(CODE_VERSION, "version is %s" % str(body["version"]))
+		return _fail(
+			CODE_VERSION,
+			"version is %s" % str(body["version"]),
+			{"version": str(int(body["version"]))}
+		)
 	if typeof(body["checksum"]) != TYPE_STRING:
 		return _fail(CODE_CHECKSUM, "checksum")
 	var checksum := str(body["checksum"])
@@ -739,6 +744,14 @@ static func _check_language(raw, key: String) -> Dictionary:
 	var value := str(checked["value"])
 	if value.is_empty() or MenuSettings.sanitize_language(value) != value:
 		return _fail(CODE_RANGE, key)
+	var available := false
+	for code in WorldI18n.available_locales():
+		var normalized := str(code).strip_edges().to_lower().replace("-", "_")
+		if normalized == value:
+			available = true
+			break
+	if not available:
+		return _fail(CODE_RANGE, key)
 	return _ok(value)
 
 
@@ -746,13 +759,17 @@ static func _ok(value) -> Dictionary:
 	return {"status": "ok", "code": CODE_OK, "detail": "", "value": value}
 
 
-static func _fail(code: int, detail: String) -> Dictionary:
-	return {
+static func _fail(
+	code: int, detail: String, extra: Dictionary = {}
+) -> Dictionary:
+	var result := {
 		"status": "error",
 		"code": code,
 		"detail": detail,
 		"value": null,
 	}
+	result.merge(extra, true)
+	return result
 
 
 static func _is_error(result: Dictionary) -> bool:
