@@ -73,6 +73,10 @@ const SCROLL_STEP := 48
 const SCROLL_PAGE := 240
 const SEARCH_MAX_LENGTH := 64
 const DAY_SECONDS := 86_400.0
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "research.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const AGE_ORDER: Array[String] = [
 	"wood", "masonry", "industrial", "modern", "information",
@@ -184,6 +188,18 @@ var _announce_count := 0
 var _last_requested_id := ""
 var _last_result: Dictionary = {}
 var _row_scroll_cache := {}
+var _copy_button: Button
+var _export_button: Button
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 var _content: Control
 var _panel: PanelContainer
@@ -254,6 +270,34 @@ func panel_node() -> PanelContainer:
 
 func close_button() -> Button:
 	return _close_button
+
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func focused_action() -> String:
+	if _open and _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _open and _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func has_action_focus() -> bool:
+	return not focused_action().is_empty()
+
+
+func focus_copy() -> bool:
+	return _focus_copy(false)
+
+
+func focus_export() -> bool:
+	return _focus_export(false)
 
 
 func search_node() -> LineEdit:
@@ -361,6 +405,10 @@ func hint_text() -> String:
 
 func status_text() -> String:
 	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
 
 
 func empty_text() -> String:
@@ -522,7 +570,8 @@ func announce_count() -> int:
 
 
 func focus_ring_style_ok() -> bool:
-	for button in [_close_button, _cancel_button, _confirm_button, _clear_button]:
+	for button in [_close_button, _cancel_button, _confirm_button, _clear_button, \
+			_copy_button, _export_button]:
 		if button == null or not button.has_theme_stylebox_override("focus"):
 			return false
 	if _search_edit == null or not _search_edit.has_theme_stylebox_override("focus"):
@@ -608,6 +657,16 @@ func accessibility_snapshot() -> Dictionary:
 		"status": _bounded(_status_text),
 		"live": _bounded(_a11y.accessibility_name) if _a11y != null else "",
 		"close": _bounded(_close_button.accessibility_name) if _close_button != null else "",
+		"copy": _bounded(_copy_button.accessibility_name) if _copy_button != null else "",
+		"copy_desc": _bounded(_copy_button.accessibility_description) \
+			if _copy_button != null else "",
+		"export": _bounded(_export_button.accessibility_name) if _export_button != null else "",
+		"export_desc": _bounded(_export_button.accessibility_description) \
+			if _export_button != null else "",
+		"copy_visible": _copy_button != null and _copy_button.visible,
+		"export_visible": _export_button != null and _export_button.visible,
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_enabled": _export_button != null and not _export_button.disabled,
 		"search": _bounded(_search_edit.accessibility_name) if _search_edit != null else "",
 		"search_placeholder": _bounded(_search_edit.placeholder_text) \
 			if _search_edit != null else "",
@@ -772,6 +831,9 @@ func confirm_unlock() -> bool:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_research()
+		return true
 	if _confirming_id != "":
 		match code:
 			KEY_ESCAPE, KEY_B:
@@ -822,6 +884,27 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			KEY_ENTER, KEY_KP_ENTER:
 				if not _row_order.is_empty():
 					_focus_row(_row_order[0], true)
+				return true
+		return false
+	if _focused_kind == "copy" or _focused_kind == "export":
+		match code:
+			KEY_ESCAPE, KEY_B:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_LEFT, KEY_RIGHT:
+				_move_action_controls(-1 if code == KEY_LEFT else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
+				_activate_focused()
 				return true
 		return false
 	if _focused_kind == "clear":
@@ -911,6 +994,10 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 		KEY_END:
 			_focus_edge(false)
 			return true
+		KEY_LEFT, KEY_RIGHT:
+			if _focused_kind == "close":
+				return _move_action_controls(-1 if code == KEY_LEFT else 1)
+			return false
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			_activate_focused()
 			return true
@@ -960,6 +1047,28 @@ func handle_pad(action: String) -> bool:
 					_activate_status_chip()
 				elif not _row_order.is_empty():
 					_focus_row(_row_order[0], true)
+				return true
+		return false
+	if _focused_kind == "copy" or _focused_kind == "export" \
+			or _focused_kind == "close":
+		match action:
+			"ui_cancel":
+				close()
+				return true
+			"ui_left":
+				_move_action_controls(-1)
+				return true
+			"ui_right":
+				_move_action_controls(1)
+				return true
+			"ui_up":
+				_move_rows(-1)
+				return true
+			"ui_down":
+				_move_rows(1)
+				return true
+			"ui_accept":
+				_activate_focused()
 				return true
 		return false
 	match action:
@@ -1025,6 +1134,15 @@ func _move_rows(step: int) -> void:
 		var edge := _row_order[0] if step >= 0 else _row_order[_row_order.size() - 1]
 		_focus_row(edge, true)
 		return
+	if _focused_kind == "copy" or _focused_kind == "export":
+		if step < 0:
+			if not _row_order.is_empty():
+				_focus_row(_row_order[_row_order.size() - 1], true)
+			else:
+				_focus_close(true)
+		else:
+			_focus_close(true)
+		return
 	var index := _row_order.find(_focused_id)
 	if index < 0:
 		index = 0 if step >= 0 else _row_order.size() - 1
@@ -1068,6 +1186,12 @@ func _cycle_focus(step: int) -> void:
 	if _focused_kind == "clear":
 		if step < 0:
 			_focus_search(true)
+		else:
+			_cycle_rows_ring(step)
+		return
+	if _focused_kind == "copy" or _focused_kind == "export":
+		if step > 0:
+			_focus_close(true)
 		else:
 			_cycle_rows_ring(step)
 		return
@@ -1153,6 +1277,12 @@ func _activate_focused() -> void:
 	if _focused_kind == "close":
 		close()
 		return
+	if _focused_kind == "copy":
+		copy_research()
+		return
+	if _focused_kind == "export":
+		export_research()
+		return
 	if _focused_kind == "search":
 		if not _row_order.is_empty():
 			_focus_row(_row_order[0], true)
@@ -1210,6 +1340,28 @@ func _on_close_focus_entered() -> void:
 	_apply_hint()
 	if _close_button != null:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
+
+
+func _on_copy_focus_entered() -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "copy"
+	_focused_id = ""
+	_focused_chip = ""
+	_apply_hint()
+	if _copy_button != null:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+
+
+func _on_export_focus_entered() -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "export"
+	_focused_id = ""
+	_focused_chip = ""
+	_apply_hint()
+	if _export_button != null:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
 
 
 func _on_search_focus_entered() -> void:
@@ -1426,6 +1578,69 @@ func _focus_close(announce: bool = true) -> void:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
 
 
+func _copy_enabled() -> bool:
+	return _open and _copy_button != null and is_instance_valid(_copy_button) \
+		and _copy_button.visible and not _copy_button.disabled
+
+
+func _export_enabled() -> bool:
+	return _open and _export_button != null and is_instance_valid(_export_button) \
+		and _export_button.visible and not _export_button.disabled
+
+
+func _focus_copy(announce: bool = true) -> bool:
+	if not _copy_enabled():
+		return false
+	_focused_kind = "copy"
+	_focused_id = ""
+	_focused_chip = ""
+	_suppress_focus_announce = true
+	_copy_button.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_export(announce: bool = true) -> bool:
+	if not _export_enabled():
+		return false
+	_focused_kind = "export"
+	_focused_id = ""
+	_focused_chip = ""
+	_suppress_focus_announce = true
+	_export_button.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
+	return true
+
+
+func _move_action_controls(step: int) -> bool:
+	if not _open:
+		return false
+	var effective := -step if is_layout_rtl() else step
+	var ring: Array[String] = []
+	if _copy_button != null and _copy_button.visible and not _copy_button.disabled:
+		ring.append("copy")
+	if _export_button != null and _export_button.visible and not _export_button.disabled:
+		ring.append("export")
+	ring.append("close")
+	var current := _focused_kind
+	if not ring.has(current):
+		current = "close"
+	var index := ring.find(current)
+	var token := str(ring[posmod(index + effective, ring.size())])
+	if token == "copy":
+		return _focus_copy(true)
+	if token == "export":
+		return _focus_export(true)
+	_focus_close(true)
+	return true
+
+
 func _clear_enabled() -> bool:
 	return filter_bar_visible() and _clear_button != null \
 		and not _clear_button.disabled
@@ -1519,6 +1734,16 @@ func _restore_focus() -> void:
 			return
 		if filter_bar_visible() and _focus_search(false):
 			return
+	elif _focused_kind == "copy":
+		if _focus_copy(false):
+			return
+		_focus_close(false)
+		return
+	elif _focused_kind == "export":
+		if _focus_export(false):
+			return
+		_focus_close(false)
+		return
 	elif _focused_kind == "close":
 		_focus_close(false)
 		return
@@ -1531,6 +1756,532 @@ func _restore_focus() -> void:
 	if filter_bar_visible() and _focus_search(false):
 		return
 	_focus_close(false)
+
+
+# --- copy / export ---------------------------------------------------------
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _export_has_model() -> bool:
+	return bool(_state.get("ok", false)) and not _all_order.is_empty()
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.research.export.column.node_id", "Node ID"),
+		_t("base.ui.research.export.column.name", "Name"),
+		_t("base.ui.research.export.column.age", "Age"),
+		_t("base.ui.research.export.column.status", "Status"),
+		_t("base.ui.research.export.column.status_code", "Status code"),
+		_t("base.ui.research.export.column.cost", "Cost (points)"),
+		_t("base.ui.research.export.column.prerequisites", "Prerequisites"),
+		_t("base.ui.research.export.column.unlocks", "Unlocks"),
+		_t("base.ui.research.export.column.available", "Available"),
+		_t("base.ui.research.export.column.unlocked", "Unlocked"),
+		_t("base.ui.research.export.column.age_locked", "Age locked"),
+		_t("base.ui.research.export.column.prerequisites_met", "Prerequisites met"),
+		_t("base.ui.research.export.column.affordable", "Affordable"),
+		_t("base.ui.research.export.column.reason", "Reason"),
+	]
+
+
+## Every modeled node in the panel's stable age/cost/id order, independent of
+## the live search query, status filter, or scroll visibility. Absent fields
+## render `—` with a reason; nothing is fabricated.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _export_has_model():
+		return rows
+	for raw_id in _all_order:
+		var id := str(raw_id)
+		if not _rows_by_id.has(id):
+			continue
+		var info: Dictionary = _rows_by_id[id]
+		var present: Dictionary = info.get("present", {})
+		var reasons: PackedStringArray = PackedStringArray()
+		var age_raw := str(info.get("age", ""))
+		var age_ok := bool(present.get("age", true)) and not age_raw.is_empty()
+		if not age_ok:
+			reasons.append(_t(
+				"base.ui.research.export.reason.age", "age unavailable"
+			))
+		var cost_ok := bool(present.get("cost", true)) \
+			and is_finite(float(info.get("cost", 0.0)))
+		if not cost_ok:
+			reasons.append(_t(
+				"base.ui.research.export.reason.cost", "cost unavailable"
+			))
+		var prerequisites_ok := bool(present.get("prerequisites", true))
+		if not prerequisites_ok:
+			reasons.append(_t(
+				"base.ui.research.export.reason.prerequisites",
+				"prerequisites unavailable"
+			))
+		var unlocks_ok := bool(present.get("unlocks", true))
+		if not unlocks_ok:
+			reasons.append(_t(
+				"base.ui.research.export.reason.unlocks", "unlocks unavailable"
+			))
+		var status_ok := cost_ok and prerequisites_ok and unlocks_ok
+		for flag in ["unlocked", "age_locked", "prerequisites_met", "affordable"]:
+			if not bool(present.get(flag, true)):
+				status_ok = false
+		if not status_ok:
+			reasons.append(_t(
+				"base.ui.research.export.reason.status", "status unavailable"
+			))
+		var code := _status_code(info)
+		rows.append([
+			id,
+			_node_name(info),
+			_age_text(age_raw) if age_ok else "—",
+			_status_label(code) if status_ok else "—",
+			code if status_ok else "—",
+			_format_points(float(info.get("cost", 0.0))) if cost_ok else "—",
+			_prerequisites_text(info) if prerequisites_ok else "—",
+			_unlocks_text(info) if unlocks_ok else "—",
+			_export_bool(info, present, "available"),
+			_export_bool(info, present, "unlocked"),
+			_export_bool(info, present, "age_locked"),
+			_export_bool(info, present, "prerequisites_met"),
+			_export_bool(info, present, "affordable"),
+			" · ".join(reasons),
+		])
+	return rows
+
+
+func _export_bool(info: Dictionary, present: Dictionary, key: String) -> String:
+	if not bool(present.get(key, true)):
+		return "—"
+	if bool(info.get(key, false)):
+		return _t("base.ui.research.export.yes", "Yes")
+	return _t("base.ui.research.export.no", "No")
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	var missing: PackedStringArray = PackedStringArray()
+	var age_raw := str(_state.get("age", ""))
+	var age_ok := _state.has("age") and not age_raw.is_empty()
+	if not age_ok:
+		missing.append(_t(
+			"base.ui.research.export.unavailable_item",
+			"{name} — {reason}",
+			{
+				"name": _t("base.ui.research.export.column.age", "Age"),
+				"reason": _t(
+					"base.ui.research.export.reason.age", "age unavailable"
+				),
+			}
+		))
+	var points_ok := _state.has("points") \
+		and (_state.get("points") is float or _state.get("points") is int) \
+		and is_finite(float(_state.get("points", 0.0)))
+	if not points_ok:
+		missing.append(_t(
+			"base.ui.research.export.unavailable_item",
+			"{name} — {reason}",
+			{
+				"name": _t("base.ui.research.export.column.cost", "Cost (points)"),
+				"reason": _t(
+					"base.ui.research.export.reason.points", "points unavailable"
+				),
+			}
+		))
+	var rate_ok := _state.has("rate_per_day") \
+		and (_state.get("rate_per_day") is float \
+			or _state.get("rate_per_day") is int) \
+		and is_finite(float(_state.get("rate_per_day", 0.0)))
+	if not rate_ok:
+		missing.append(_t(
+			"base.ui.research.export.unavailable_item",
+			"{name} — {reason}",
+			{
+				"name": _t("base.ui.research.export.column.rate", "Rate"),
+				"reason": _t(
+					"base.ui.research.export.reason.rate", "rate unavailable"
+				),
+			}
+		))
+	var completed_ok := _state.has("completed_count") \
+		and (_state.get("completed_count") is float \
+			or _state.get("completed_count") is int)
+	if not completed_ok:
+		missing.append(_t(
+			"base.ui.research.export.unavailable_item",
+			"{name} — {reason}",
+			{
+				"name": _t(
+					"base.ui.research.export.column.completed", "Completed"
+				),
+				"reason": _t(
+					"base.ui.research.export.reason.completed",
+					"completed count unavailable"
+				),
+			}
+		))
+	var total_ok := _state.has("node_count") \
+		and (_state.get("node_count") is float or _state.get("node_count") is int)
+	if not total_ok:
+		missing.append(_t(
+			"base.ui.research.export.unavailable_item",
+			"{name} — {reason}",
+			{
+				"name": _t("base.ui.research.export.column.total", "Total"),
+				"reason": _t(
+					"base.ui.research.export.reason.total",
+					"node count unavailable"
+				),
+			}
+		))
+	var age_text := _age_text(age_raw) if age_ok else "—"
+	var points_text := _fmt_int(roundi(float(_state.get("points", 0.0)))) \
+		if points_ok else "—"
+	var rate_text := _fmt_float(float(_state.get("rate_per_day", 0.0)), 1) \
+		if rate_ok else "—"
+	var completed_text := _fmt_int(int(_state.get("completed_count", 0))) \
+		if completed_ok else "—"
+	var total_text := _fmt_int(int(_state.get("node_count", 0))) \
+		if total_ok else "—"
+	lines.append(_t(
+		"base.ui.research.export.summary",
+		"Research tree — Age {age} · {points} points · +{rate}/day · {completed} of {total} completed",
+		{
+			"age": age_text,
+			"points": points_text,
+			"rate": rate_text,
+			"completed": completed_text,
+			"total": total_text,
+		}
+	))
+	var counts := _status_counts()
+	lines.append(_t(
+		"base.ui.research.export.counts",
+		"Statuses: {available} available · {completed} completed · {locked} locked",
+		{
+			"available": _fmt_int(int(counts.get("available", 0))),
+			"completed": _fmt_int(int(counts.get("completed", 0))),
+			"locked": _fmt_int(int(counts.get("locked", 0))),
+		}
+	))
+	if not missing.is_empty():
+		lines.append(_t(
+			"base.ui.research.export.unavailable",
+			"Unavailable: {items}",
+			{"items": " · ".join(missing)}
+		))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _export_refusal_status() -> String:
+	if not _open or not bool(_state.get("ok", false)):
+		return "unavailable"
+	return "empty"
+
+
+func _export_refusal_reason(status: String) -> String:
+	if status == "unavailable":
+		if not _open:
+			return "closed"
+		var code := str(_state.get("error_code", _state.get("error", "")))
+		return code if not code.is_empty() else "unavailable"
+	return "empty"
+
+
+## Record the modeled research tree as TSV in the clipboard (headless reports
+## the unavailable clipboard instead of pretending it wrote). Empty or
+## unavailable trees refuse with explicit status and no text.
+func copy_research() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	if not _export_has_model():
+		var missing_status := _export_refusal_status()
+		result["status"] = missing_status
+		result["reason"] = _export_refusal_reason(missing_status)
+		_last_copy_result = result
+		var missing_msg: String = _t(
+			"base.ui.research.copy_empty" if missing_status == "empty"
+			else "base.ui.research.copy_unavailable",
+			"No research nodes to copy." if missing_status == "empty"
+			else "Research unavailable; nothing to copy."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.research.copied",
+			"Copied {rows} research nodes.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.research.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} research nodes recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled research tree as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Empty/unavailable/oversized trees refuse before any filesystem write.
+## `path` overrides the default `user://exports/research.tsv`.
+func export_research(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if not _export_has_model():
+		var missing_status := _export_refusal_status()
+		result["status"] = missing_status
+		result["error"] = _export_refusal_reason(missing_status)
+		_last_export_result = result
+		var missing_msg: String = _t(
+			"base.ui.research.export_empty" if missing_status == "empty"
+			else "base.ui.research.export_unavailable",
+			"No research nodes to export." if missing_status == "empty"
+			else "Research unavailable; nothing to export."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.research.export_too_large",
+			"Research tree too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.research.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.research.exported",
+		"Exported {rows} research nodes to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	copy_research()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	export_research()
 
 
 # --- ui --------------------------------------------------------------------
@@ -1768,6 +2519,28 @@ func _build_ui() -> void:
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 12)
 	column.add_child(actions)
+
+	_copy_button = Button.new()
+	_copy_button.name = "Copy"
+	_copy_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.visible = false
+	_copy_button.disabled = true
+	_style_action_button(_copy_button)
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	actions.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "ExportTSV"
+	_export_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.visible = false
+	_export_button.disabled = true
+	_style_action_button(_export_button)
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	actions.add_child(_export_button)
 
 	_close_button = Button.new()
 	_close_button.name = "Close"
@@ -2166,6 +2939,9 @@ func _row_signature() -> String:
 	parts.append(str(_state.get("error_code", _state.get("error", ""))))
 	parts.append(str(_state.get("age", "")))
 	parts.append(str(_state.get("node_count", 0)))
+	parts.append(str(_state.get("points", "")))
+	parts.append(str(_state.get("rate_per_day", "")))
+	parts.append(str(_state.get("completed_count", "")))
 	var nodes = _state.get("nodes", [])
 	if not (nodes is Array):
 		nodes = []
@@ -2173,7 +2949,7 @@ func _row_signature() -> String:
 		if not (raw is Dictionary):
 			continue
 		var item: Dictionary = raw
-		parts.append("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+		parts.append("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
 			str(item.get("id", "")),
 			str(item.get("name", "")),
 			str(item.get("age", "")),
@@ -2186,6 +2962,14 @@ func _row_signature() -> String:
 			str(item.get("prerequisites", [])),
 			str(item.get("unlocks", [])),
 			str(item.get("note", "")),
+			str(item.has("age")),
+			str(item.has("cost")),
+			str(item.has("prerequisites")),
+			str(item.has("unlocks")),
+			str(item.has("unlocked")),
+			str(item.has("age_locked")),
+			str(item.has("prerequisites_met")),
+			str(item.has("affordable")),
 		])
 	return "|".join(parts)
 
@@ -2233,6 +3017,20 @@ func _rebuild_rows() -> void:
 			"prerequisites_met": bool(item.get("prerequisites_met", true)),
 			"affordable": bool(item.get("affordable", false)),
 			"available": bool(item.get("available", false)),
+			"present": {
+				"age": item.has("age"),
+				"cost": item.has("cost") \
+					and (item.get("cost") is float or item.get("cost") is int) \
+					and is_finite(float(item.get("cost", 0.0))),
+				"prerequisites": item.has("prerequisites") \
+					and item.get("prerequisites", []) is Array,
+				"unlocks": item.has("unlocks") and item.get("unlocks", []) is Array,
+				"unlocked": item.has("unlocked"),
+				"age_locked": item.has("age_locked"),
+				"prerequisites_met": item.has("prerequisites_met"),
+				"affordable": item.has("affordable"),
+				"available": item.has("available"),
+			},
 		}
 		_rows_by_id[id] = info
 		normalized.append(info)
@@ -2316,6 +3114,9 @@ func _apply_hint() -> void:
 	elif _focused_kind == "status_chip":
 		hint_key = "base.ui.research.hint_filter"
 		hint_fallback = "Left/Right choose filter · Enter/A apply · Esc/B close"
+	elif _focused_kind == "copy" or _focused_kind == "export":
+		hint_key = "base.ui.research.hint_actions"
+		hint_fallback = "Left/Right choose action · Enter/A activate · Esc/B close"
 	var hint := _t(hint_key, hint_fallback)
 	_hint.text = _bounded(hint)
 	_hint.accessibility_name = _bounded(hint)
@@ -2567,6 +3368,27 @@ func _apply_labels() -> void:
 		_confirm_box.visible = false
 
 	_apply_hint()
+
+	if _copy_button != null:
+		var copy_text := _t("base.ui.research.copy_button", "Copy")
+		_copy_button.text = _bounded(copy_text)
+		_copy_button.accessibility_name = _bounded(copy_text)
+		_copy_button.accessibility_description = _bounded(_t(
+			"base.ui.research.copy_desc",
+			"Copy the full research tree as TSV."
+		))
+		_copy_button.visible = has_tree
+		_copy_button.disabled = not has_tree
+	if _export_button != null:
+		var export_text := _t("base.ui.research.export_button", "Export TSV")
+		_export_button.text = _bounded(export_text)
+		_export_button.accessibility_name = _bounded(export_text)
+		_export_button.accessibility_description = _bounded(_t(
+			"base.ui.research.export_desc",
+			"Export the full research tree as a TSV file."
+		))
+		_export_button.visible = has_tree
+		_export_button.disabled = not has_tree
 
 	var close_text := _t("base.ui.research.close", "Close")
 	_close_button.text = _bounded(close_text)
