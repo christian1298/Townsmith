@@ -2712,6 +2712,26 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				construction_queue_panel.handle_accept()
 				return
+		# The F1 Maintenance Copy/Export controls: Ctrl+C copies while the
+		# section owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch the pair without touching Repair all/confirm. Checked
+		# before the time hotkeys so Space does not toggle the D-021 pause.
+		if dashboard_visible and maintenance_panel != null \
+				and maintenance_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				maintenance_panel.copy_maintenance()
+				return
+			if maintenance_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT,
+					]:
+				if maintenance_panel.handle_key(event.physical_keycode):
+					return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
 		# the LineEdit before unhandled input) and any leftover keys are
@@ -8245,18 +8265,27 @@ func _dispatch_gamepad(action: String) -> bool:
 			and MAINTENANCE_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel" and not maintenance_panel.confirm_open():
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and not maintenance_panel.confirm_open():
-			if zone_growth_panel != null and zone_growth_panel.focus_first():
+		elif maintenance_panel.confirm_open():
+			handled = maintenance_panel.handle_pad(action)
+		elif action in ["ui_left", "ui_right"]:
+			handled = maintenance_panel.handle_pad(action)
+		elif action == "ui_accept":
+			handled = maintenance_panel.handle_pad(action)
+		elif action == "ui_up":
+			if maintenance_panel.has_action_focus() \
+					and maintenance_panel.handle_pad("ui_up"):
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
 				handled = true
 			elif happiness_panel != null and happiness_panel.focus_last():
 				handled = true
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
-		elif action in ["ui_left", "ui_right"] \
-				and not maintenance_panel.confirm_open():
-			handled = true
-		elif action == "ui_down" and not maintenance_panel.confirm_open():
-			if advisor_panel != null and advisor_panel.count() > 0 \
+		elif action == "ui_down":
+			if not maintenance_panel.has_action_focus() \
+					and maintenance_panel.focus_actions_first():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
 					and advisor_panel.focus_first():
 				handled = true
 			elif loans_panel != null and loans_panel.focus_first():

@@ -22,7 +22,14 @@ const UiMotion = preload("res://ui_motion.gd")
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_LIMIT := 160
 const NOT_AVAILABLE := "—"
+const DASH := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "maintenance.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const HEADER_COLOR := Color(0.7, 0.76, 0.85)
@@ -44,6 +51,25 @@ var _confirm_label: Label
 var _confirm_row: HBoxContainer
 var _confirm_button: Button
 var _cancel_button: Button
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
+var _live: Label
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 var _state: Dictionary = {}
 var _available := false
@@ -115,6 +141,39 @@ func _init() -> void:
 	_repair_button.pressed.connect(_on_repair_pressed)
 	add_child(_repair_button)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "MaintenanceActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "MaintenanceCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "MaintenanceExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "MaintenanceStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", CONFIRM_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
+	_live = Label.new()
+	_live.name = "MaintenanceA11y"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live)
+
 	_confirm_box = VBoxContainer.new()
 	_confirm_box.name = "MaintenanceConfirm"
 	_confirm_box.visible = false
@@ -149,6 +208,12 @@ func _init() -> void:
 
 func _ready() -> void:
 	_wire_focus_ring()
+	_update_action_availability()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _action_bar != null:
+		_update_action_availability()
 
 
 func configure(i18n) -> void:
@@ -188,6 +253,7 @@ func reveal() -> void:
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
 		modulate.a = 1.0
+	_update_action_availability()
 
 
 func last_reveal_instant() -> bool:
@@ -243,6 +309,12 @@ func cancel_button_text() -> String:
 
 
 func focus_first() -> bool:
+	if focus_repair():
+		return true
+	return focus_actions_first()
+
+
+func focus_repair() -> bool:
 	if _repair_button == null or not _repair_button.is_visible_in_tree():
 		return false
 	if _repair_button.disabled:
@@ -251,8 +323,46 @@ func focus_first() -> bool:
 	return _repair_button.has_focus()
 
 
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func focus_actions_first() -> bool:
+	if focus_copy():
+		return true
+	return focus_export()
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
 func has_control_focus() -> bool:
 	if _repair_button != null and _repair_button.has_focus():
+		return true
+	if has_action_focus():
 		return true
 	if _confirm_open:
 		if _confirm_button != null and _confirm_button.has_focus():
@@ -265,6 +375,10 @@ func has_control_focus() -> bool:
 func focused_control_id() -> String:
 	if _repair_button != null and _repair_button.has_focus():
 		return "repair"
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
 	if _confirm_open:
 		if _confirm_button != null and _confirm_button.has_focus():
 			return "confirm"
@@ -336,6 +450,22 @@ func handle_pad(action: String) -> bool:
 				_on_cancel_pressed()
 				return true
 		return false
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				return focus_repair()
+		return false
+	if action == "ui_left" or action == "ui_right":
+		return _repair_button != null and _repair_button.has_focus()
 	if action == "ui_accept":
 		if _repair_button != null and _repair_button.has_focus():
 			if not _repair_button.disabled:
@@ -344,8 +474,44 @@ func handle_pad(action: String) -> bool:
 	return false
 
 
+## Keyboard path for focused Copy/Export controls and Ctrl+C. Repair all and
+## its confirmation keep their existing Enter/Esc/B/pad semantics.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_maintenance()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
+			return true
+	return false
+
+
 func accessibility_snapshot() -> Dictionary:
 	return {
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": (
+			_copy_button.accessibility_description
+			if _copy_button != null else ""),
+		"export": (
+			_export_button.accessibility_name if _export_button != null else ""),
+		"export_desc": (
+			_export_button.accessibility_description
+			if _export_button != null else ""),
+		"status": (
+			_status.accessibility_name if _status != null else ""),
+		"status_desc": (
+			_status.accessibility_description if _status != null else ""),
+		"live": _live.accessibility_description if _live != null else "",
+		"live_name": (
+			_live.accessibility_name if _live != null else ""),
+		"live_level": int(_live.accessibility_live) if _live != null else 0,
 		"title": {
 			"name": accessibility_name,
 			"description": accessibility_description,
@@ -427,6 +593,33 @@ func _refresh_labels() -> void:
 	if _cancel_button != null:
 		_cancel_button.text = _t(
 			"base.ui.maintenance.cancel_button", "Cancel")
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.maintenance.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(
+			_t(
+				"base.ui.maintenance.copy_desc",
+				"Copy the maintenance repair preview as TSV."),
+			A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		_export_button.text = _t(
+			"base.ui.maintenance.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.maintenance.export_desc",
+				"Save the maintenance repair preview as a TSV file."),
+			A11Y_DESCRIPTION_LIMIT)
+	if _live != null:
+		_live.accessibility_name = _clip(
+			_t(
+				"base.ui.maintenance.a11y.live",
+				"Maintenance announcements"),
+			A11Y_NAME_LIMIT)
+		if _last_announcement.is_empty():
+			_live.accessibility_description = _live.accessibility_name
 
 
 func _apply_state() -> void:
@@ -494,6 +687,7 @@ func _apply_state() -> void:
 		_repair_button.accessibility_description = _clip(
 			description, A11Y_DESCRIPTION_LIMIT)
 
+	_update_action_availability()
 	if _confirm_open:
 		if not _can_repair:
 			_reset_confirm()
@@ -621,6 +815,881 @@ func _snapshot() -> Dictionary:
 	}
 
 
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func state() -> Dictionary:
+	return _snapshot()
+
+
+func actions_visible() -> bool:
+	return _action_bar != null and _action_bar.visible \
+		and is_visible_in_tree() \
+		and _copy_button != null and _copy_button.visible \
+		and not _copy_button.disabled \
+		and _export_button != null and _export_button.visible \
+		and not _export_button.disabled
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func live_region() -> Label:
+	return _live
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_preview_data() -> bool:
+	if not _available:
+		return false
+	var count_value = null
+	if _state.has("count"):
+		count_value = _int_or_null(_state.get("count"))
+	if count_value == null and _state.has("eligible"):
+		count_value = _int_or_null(_state.get("eligible"))
+	if count_value != null:
+		return int(count_value) > 0
+	var items_value = _state.get("items", null)
+	if items_value is Array:
+		return not (items_value as Array).is_empty()
+	return false
+
+
+func _missing_status() -> String:
+	if not _available:
+		return "unavailable"
+	if not _has_preview_data():
+		return "empty"
+	if not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.maintenance.copy_empty" if is_copy
+			else "base.ui.maintenance.export_empty",
+			"No eligible maintenance buildings to copy." if is_copy
+			else "No eligible maintenance buildings to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.maintenance.copy_closed" if is_copy
+			else "base.ui.maintenance.export_closed",
+			"Maintenance panel closed; nothing to copy." if is_copy
+			else "Maintenance panel closed; nothing to export."
+		)
+	return _t(
+		"base.ui.maintenance.copy_unavailable" if is_copy
+		else "base.ui.maintenance.export_unavailable",
+		"Maintenance preview unavailable; nothing to copy." if is_copy
+		else "Maintenance preview unavailable; nothing to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.maintenance.export.column.section", "Section"),
+		_t("base.ui.maintenance.export.column.id", "ID"),
+		_t("base.ui.maintenance.export.column.field", "Field"),
+		_t("base.ui.maintenance.export.column.value", "Value"),
+		_t("base.ui.maintenance.export.column.missing", "Missing"),
+	]
+
+
+func _missing_export(key: String, fallback: String) -> String:
+	if not _available:
+		return _t(
+			"base.ui.maintenance.export.missing.unavailable",
+			"Preview unavailable.")
+	return _t("base.ui.maintenance.export.missing." + key, fallback)
+
+
+func _export_add(
+		rows: Array, section: String, id_text: String, field: String,
+		value: String, missing: String = "") -> void:
+	rows.append([section, id_text, field, value, missing])
+
+
+func _export_flag(
+		field_key: String, value_key: String, value_fallback: String,
+		missing_key: String, missing_fallback: String) -> Dictionary:
+	if not _available:
+		return {
+			"value": DASH,
+			"missing": _missing_export("unavailable", "Preview unavailable."),
+		}
+	if not _state.has(field_key) or _state.get(field_key) == null:
+		return {
+			"value": DASH,
+			"missing": _missing_export(missing_key, missing_fallback),
+		}
+	var value = _bool_or_null(_state.get(field_key))
+	if value == null:
+		return {
+			"value": DASH,
+			"missing": _missing_export(missing_key, missing_fallback),
+		}
+	return {
+		"value": _t(value_key, value_fallback) if bool(value)
+			else _t("base.ui.maintenance.export.value.no", "No"),
+		"missing": "",
+	}
+
+
+func _export_int_value(
+		keys: Array, missing_key: String, missing_fallback: String) -> Dictionary:
+	if not _available:
+		return {
+			"value": DASH,
+			"missing": _missing_export("unavailable", "Preview unavailable."),
+		}
+	for key in keys:
+		if _state.has(key) and _state.get(key) != null:
+			var value = _int_or_null(_state.get(key))
+			if value != null:
+				return {"value": _fmt_int(int(value)), "missing": ""}
+			break
+	return {
+		"value": DASH,
+		"missing": _missing_export(missing_key, missing_fallback),
+	}
+
+
+func _export_float_value(
+		keys: Array, missing_key: String, missing_fallback: String) -> Dictionary:
+	if not _available:
+		return {
+			"value": DASH,
+			"missing": _missing_export("unavailable", "Preview unavailable."),
+		}
+	for key in keys:
+		if _state.has(key) and _state.get(key) != null:
+			var value = _number_or_null(_state.get(key))
+			if value != null:
+				return {"value": _fmt_float(float(value), 2), "missing": ""}
+			break
+	return {
+		"value": DASH,
+		"missing": _missing_export(missing_key, missing_fallback),
+	}
+
+
+func _export_skip_count(key: String) -> Dictionary:
+	if not _available:
+		return {
+			"value": DASH,
+			"missing": _missing_export("unavailable", "Preview unavailable."),
+		}
+	var skips_value = _state.get("skips", null)
+	if not (skips_value is Dictionary):
+		return {
+			"value": DASH,
+			"missing": _missing_export(
+				"skip_count", "Skip count not provided."),
+		}
+	var skips: Dictionary = skips_value
+	if not skips.has(key) or skips.get(key) == null:
+		return {
+			"value": DASH,
+			"missing": _missing_export(
+				"skip_count", "Skip count not provided."),
+		}
+	var value = _int_or_null(skips.get(key))
+	if value == null:
+		return {
+			"value": DASH,
+			"missing": _missing_export(
+				"skip_count", "Skip count not provided."),
+		}
+	return {"value": _fmt_int(int(value)), "missing": ""}
+
+
+func _item_sort_less(a, b) -> bool:
+	var item_a: Dictionary = a.get("item", {})
+	var item_b: Dictionary = b.get("item", {})
+	var id_a = _int_or_null(item_a.get("id", null))
+	var id_b = _int_or_null(item_b.get("id", null))
+	var valid_a := id_a != null
+	var valid_b := id_b != null
+	if valid_a != valid_b:
+		return valid_a
+	if valid_a and int(id_a) != int(id_b):
+		return int(id_a) < int(id_b)
+	return int(a.get("order", 0)) < int(b.get("order", 0))
+
+
+## All modeled maintenance preview fields as deterministic localized TSV rows.
+## Summary metrics come first in a fixed schema order, then every eligible item
+## ascending by placement id (input order tie; missing ids last) as its own
+## Name / condition / cost rows, independent of any UI confirmation state.
+## Missing or non-finite values stay `—` with a localized Missing reason.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_preview_data():
+		return rows
+	var section_summary := _t(
+		"base.ui.maintenance.export.section.summary", "Summary")
+	var section_item := _t(
+		"base.ui.maintenance.export.section.item", "Eligible building")
+
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.availability", "Availability"),
+		_t("base.ui.maintenance.export.value.available", "Available"))
+	var found := _export_flag(
+		"found", "base.ui.maintenance.export.value.yes", "Yes",
+		"found", "Preview found state not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.found", "Preview found"),
+		str(found["value"]), str(found["missing"]))
+	var count_value := _export_int_value(
+		["count", "eligible"], "count",
+		"Eligible count not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.count", "Eligible buildings"),
+		str(count_value["value"]), str(count_value["missing"]))
+	var cost_value := _export_float_value(
+		["cost", "total_cost"], "cost", "Total cost not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.cost", "Total repair cost"),
+		str(cost_value["value"]), str(cost_value["missing"]))
+	var can_repair := _export_flag(
+		"can_repair", "base.ui.maintenance.export.value.yes", "Yes",
+		"can_repair", "Repair eligibility not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t(
+			"base.ui.maintenance.export.field.can_repair",
+			"Repair all available"),
+		str(can_repair["value"]), str(can_repair["missing"]))
+
+	var code_text := DASH
+	var code_missing := ""
+	if not _available:
+		code_missing = _missing_export("unavailable", "Preview unavailable.")
+	elif _state.has("code") or _state.has("error_code"):
+		var raw_code = _state.get("code", _state.get("error_code", null))
+		if raw_code == null:
+			raw_code = ""
+		code_text = str(raw_code)
+		if code_text.strip_edges().is_empty():
+			code_text = DASH
+			if bool(_state.get("can_repair", false)):
+				code_missing = _t(
+					"base.ui.maintenance.export.missing.no_refusal",
+					"No refusal.")
+			else:
+				code_missing = _missing_export(
+					"code", "Refusal code not provided.")
+	else:
+		if not bool(_state.get("can_repair", false)):
+			code_missing = _missing_export(
+				"code", "Refusal code not provided.")
+		else:
+			code_missing = _missing_export("code", "Refusal code not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.code", "Refusal code"),
+		code_text, code_missing)
+
+	var reason_text := DASH
+	var reason_missing := ""
+	if not _available:
+		reason_missing = _missing_export(
+			"unavailable", "Preview unavailable.")
+	elif code_text != DASH:
+		reason_text = _reason_text_for(code_text)
+		if reason_text.is_empty():
+			reason_text = DASH
+			reason_missing = _missing_export(
+				"reason", "Refusal reason not provided.")
+	else:
+		if bool(_state.get("can_repair", false)) \
+				and _state.has("code") \
+				and str(_state.get("code", "")).strip_edges().is_empty():
+			reason_missing = _t(
+				"base.ui.maintenance.export.missing.no_refusal", "No refusal.")
+		else:
+			reason_missing = _missing_export(
+				"reason", "Refusal reason not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.reason", "Refusal reason"),
+		reason_text, reason_missing)
+
+	var skipped_total := _export_int_value(
+		["skipped"], "skipped", "Skip total not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.skipped_total", "Skipped total"),
+		str(skipped_total["value"]), str(skipped_total["missing"]))
+	var skip_full := _export_skip_count("at_full_condition")
+	_export_add(
+		rows, section_summary, DASH,
+		_t(
+			"base.ui.maintenance.export.field.skip_full",
+			"Skipped: full condition"),
+		str(skip_full["value"]), str(skip_full["missing"]))
+	var skip_not_complete := _export_skip_count("not_complete")
+	_export_add(
+		rows, section_summary, DASH,
+		_t(
+			"base.ui.maintenance.export.field.skip_not_complete",
+			"Skipped: under construction"),
+		str(skip_not_complete["value"]), str(skip_not_complete["missing"]))
+	var treasury_open := _export_flag(
+		"treasury_open", "base.ui.maintenance.export.value.yes", "Yes",
+		"treasury_open", "Treasury state not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.treasury_open", "Treasury open"),
+		str(treasury_open["value"]), str(treasury_open["missing"]))
+	var affordable := _export_flag(
+		"affordable", "base.ui.maintenance.export.value.yes", "Yes",
+		"affordable", "Affordability not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.affordable", "Affordable"),
+		str(affordable["value"]), str(affordable["missing"]))
+	var balance := _export_float_value(
+		["balance"], "balance", "Treasury balance not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.maintenance.export.field.balance", "Treasury balance"),
+		str(balance["value"]), str(balance["missing"]))
+	var income := _export_float_value(
+		["monthly_income_gain"], "income_gain",
+		"Monthly income gain not provided.")
+	_export_add(
+		rows, section_summary, DASH,
+		_t(
+			"base.ui.maintenance.export.field.monthly_income_gain",
+			"Monthly income gain"),
+		str(income["value"]), str(income["missing"]))
+
+	var items_value = _state.get("items", null)
+	var entries: Array = []
+	if _available and items_value is Array:
+		var order := 0
+		for raw in items_value:
+			if raw is Dictionary:
+				entries.append({"item": raw, "order": order})
+			order += 1
+		entries.sort_custom(_item_sort_less)
+		var item_count := _fmt_int(entries.size())
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.maintenance.export.field.item_count",
+				"Eligible item count"),
+			item_count)
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.maintenance.export.field.item_count",
+				"Eligible item count"),
+			DASH,
+			_missing_export(
+				"items" if _available else "unavailable",
+				"Eligible items not provided."
+					if _available else "Preview unavailable."))
+
+	for entry in entries:
+		var item: Dictionary = entry["item"]
+		var id_value = _int_or_null(item.get("id", null))
+		var id_text := _fmt_int(int(id_value)) if id_value != null else DASH
+		if id_value == null:
+			_export_add(
+				rows, section_item, DASH,
+				_t("base.ui.maintenance.export.field.id", "Placement ID"),
+				DASH,
+				_missing_export("id", "Placement ID not provided."))
+		var name_text := DASH
+		var name_missing := ""
+		var raw_name = item.get("name", null)
+		if raw_name is String and not str(raw_name).strip_edges().is_empty():
+			name_text = str(raw_name)
+		else:
+			name_missing = _missing_export(
+				"name", "Building name not provided.")
+		_export_add(
+			rows, section_item, id_text,
+			_t("base.ui.maintenance.export.field.item_name", "Name"),
+			name_text, name_missing)
+		var condition_text := DASH
+		var condition_missing := ""
+		var condition_value = null
+		if item.has("condition_before"):
+			condition_value = _number_or_null(item.get("condition_before"))
+		if condition_value == null and item.has("condition"):
+			condition_value = _number_or_null(item.get("condition"))
+		if condition_value != null:
+			condition_text = _fmt_int(int(roundf(float(condition_value) * 100.0))) + "%"
+		else:
+			condition_missing = _missing_export(
+				"condition", "Condition not provided.")
+		_export_add(
+			rows, section_item, id_text,
+			_t(
+				"base.ui.maintenance.export.field.item_condition",
+				"Condition before"),
+			condition_text, condition_missing)
+		var item_cost_text := DASH
+		var item_cost_missing := ""
+		var item_cost = _number_or_null(item.get("cost", null))
+		if item_cost != null:
+			item_cost_text = _fmt_float(float(item_cost), 2)
+		else:
+			item_cost_missing = _missing_export(
+				"item_cost", "Item repair cost not provided.")
+		_export_add(
+			rows, section_item, id_text,
+			_t("base.ui.maintenance.export.field.item_cost", "Repair cost"),
+			item_cost_text, item_cost_missing)
+	return rows
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _has_preview_data():
+		return ""
+	var title := _title.text if _title != null else _t(
+		"base.ui.maintenance.title", "Maintenance")
+	var header := ""
+	if _available:
+		var count_value := _export_int_value(
+			["count", "eligible"], "count",
+			"Eligible count not provided.")
+		var cost_value := _export_float_value(
+			["cost", "total_cost"], "cost", "Total cost not provided.")
+		header = _t(
+			"base.ui.maintenance.export.summary_available",
+			"{title} — Eligible buildings: {count} · Repair cost: {cost}",
+			{
+				"title": title,
+				"count": str(count_value["value"]),
+				"cost": str(cost_value["value"]),
+			}
+		)
+	else:
+		header = _t(
+			"base.ui.maintenance.export.summary_unavailable",
+			"{title} — Unavailable",
+			{"title": title}
+		)
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("# " + header.replace("\n", " "))
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_preview_data():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the full modeled maintenance preview as TSV in the clipboard
+## (headless reports the unavailable clipboard instead of pretending it wrote).
+## Unavailable/empty/closed states refuse with explicit status and no text.
+func copy_maintenance() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.maintenance.copied",
+			"Copied {rows} maintenance rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.maintenance.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} maintenance rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled maintenance preview as deterministic TSV. Writes
+## through a `.tmp` sibling plus rename so a partial file never appears under
+## the final name. Unavailable/empty/closed/oversized panels refuse before any
+## filesystem write. `path` overrides `user://exports/maintenance.tsv`.
+func export_maintenance(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		var large_msg := _t(
+			"base.ui.maintenance.export_too_large",
+			"Maintenance preview too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		var failed_msg := _t(
+			"base.ui.maintenance.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	var msg := _t(
+		"base.ui.maintenance.exported",
+		"Exported {rows} maintenance rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_maintenance()
+
+
+func _on_export_pressed() -> void:
+	export_maintenance()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_maintenance()
+	elif _export_button != null and _export_button.has_focus():
+		export_maintenance()
+
+
+func _update_action_availability() -> void:
+	if _action_bar == null:
+		return
+	var populated := _has_preview_data()
+	_action_bar.visible = populated
+	var open := is_visible_in_tree()
+	if _copy_button != null:
+		_copy_button.disabled = not populated or not open
+	if _export_button != null:
+		_export_button.disabled = not populated or not open
+	if (not populated or not open) and has_action_focus():
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_LIVE_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _announce(text: String, kind: String = "summary") -> void:
+	var clipped := _clip(text, A11Y_NAME_LIMIT)
+	_last_announcement = clipped
+	_last_announcement_kind = kind
+	_announce_count += 1
+	if _live != null:
+		_live.text = clipped
+		_live.accessibility_name = _clip(
+			_t(
+				"base.ui.maintenance.a11y.live",
+				"Maintenance announcements"),
+			A11Y_NAME_LIMIT)
+		_live.accessibility_description = clipped
+		_live.accessibility_live = A11Y_LIVE_POLITE
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 # --- widget helpers --------------------------------------------------------
 
 func _make_detail_label(node_name: String) -> Label:
@@ -649,6 +1718,19 @@ func _wire_focus_ring() -> void:
 	if _repair_button != null:
 		_repair_button.focus_neighbor_top = _repair_button.get_path()
 		_repair_button.focus_neighbor_bottom = _repair_button.get_path()
+	if _copy_button != null and _export_button != null:
+		_copy_button.focus_neighbor_left = _export_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _copy_button.get_path()
+		var action_top := _repair_button.get_path() if _repair_button != null \
+			else _copy_button.get_path()
+		var action_bottom := _repair_button.get_path() if _repair_button != null \
+			else _copy_button.get_path()
+		_copy_button.focus_neighbor_top = action_top
+		_copy_button.focus_neighbor_bottom = action_bottom
+		_export_button.focus_neighbor_top = action_top
+		_export_button.focus_neighbor_bottom = action_bottom
 	if _confirm_button != null and _cancel_button != null:
 		_confirm_button.focus_neighbor_left = _cancel_button.get_path()
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
@@ -671,6 +1753,38 @@ func _reveal_settle_confirm() -> void:
 		_confirm_tween = null
 	if _confirm_box != null:
 		_confirm_box.modulate.a = 1.0
+
+
+func _int_or_null(value) -> Variant:
+	if value is int:
+		return value
+	if value is float and is_finite(value) \
+			and absf(value - roundf(value)) < 0.000001:
+		return int(roundf(value))
+	if value is String and value.strip_edges().is_valid_int():
+		return int(value.strip_edges())
+	return null
+
+
+func _number_or_null(value) -> Variant:
+	if value is bool or value == null:
+		return null
+	if value is int:
+		return float(value)
+	if value is float and is_finite(value):
+		return value
+	if value is String and value.strip_edges().is_valid_float():
+		var parsed := float(value.strip_edges())
+		return parsed if is_finite(parsed) else null
+	return null
+
+
+func _bool_or_null(value) -> Variant:
+	if value is bool:
+		return value
+	if value is int and (value == 0 or value == 1):
+		return value == 1
+	return null
 
 
 func _fmt_int(value: int) -> String:
