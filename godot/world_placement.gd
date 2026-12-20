@@ -223,8 +223,11 @@ const BUDGET_ACTION_PAD_ACTIONS := [
 const BUDGET_SORT_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
-## Pad actions the dashboard's Happiness breakdown rows own while focused.
-const HAPPINESS_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Happiness breakdown rows and Copy/Export
+## controls own while focused.
+const HAPPINESS_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_accept", "ui_left", "ui_right", "ui_cancel",
+]
 ## Pad actions the dashboard's read-only Zone mix rows and Copy/Export
 ## controls own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := [
@@ -2581,7 +2584,25 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.alt_pressed:
 				if zone_mix_panel.handle_key(event.physical_keycode):
 					return
-					return
+		# Happiness breakdown Copy/Export controls: Ctrl+C copies while the
+		# panel owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch between Copy and Export. Row Up/Down/Enter and
+		# Esc/B keep their existing dashboard behavior.
+		if dashboard_visible and happiness_panel != null \
+				and happiness_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				happiness_panel.copy_happiness()
+				return
+			if happiness_panel.has_action_focus() and not event.shift_pressed \
+					and not event.ctrl_pressed and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+					KEY_LEFT, KEY_RIGHT
+				]:
+					if happiness_panel.handle_key(event.physical_keycode):
+						return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
 		# photo mode is handled above.
@@ -8313,27 +8334,40 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = production_panel.handle_pad(action)
 		else:
 			handled = production_panel.handle_pad(action)
-	elif dashboard_visible and happiness_panel != null and happiness_panel.has_row_focus() \
-			and HAPPINESS_PANEL_PAD_ACTIONS.has(action):
+	elif dashboard_visible and happiness_panel != null \
+			and happiness_panel.has_control_focus() \
+			and HAPPINESS_PANEL_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or happiness_panel.has_action_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and happiness_panel.focused_index() == 0:
-			handled = budget_panel != null and budget_panel.focus_last()
-		elif action == "ui_down" \
-				and happiness_panel.focused_index() == happiness_panel.rows().size() - 1:
-			if zone_growth_panel != null and zone_growth_panel.focus_first():
-				handled = true
-			elif maintenance_panel != null and maintenance_panel.focus_first():
-				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_first():
-				handled = true
-			elif loans_panel != null and loans_panel.focus_first():
-				handled = true
-			elif season_panel != null and season_panel.focus_first():
-				handled = true
-			elif service_staffing_panel != null and service_staffing_panel.focus_first():
-				handled = true
+		elif action == "ui_up":
+			if happiness_panel.has_action_focus():
+				handled = happiness_panel.focus_last()
+			elif happiness_panel.focused_index() == 0:
+				handled = budget_panel != null and budget_panel.focus_last()
+			else:
+				handled = happiness_panel.handle_pad(action)
+		elif action == "ui_down":
+			if happiness_panel.has_action_focus() \
+					or happiness_panel.focused_index() == happiness_panel.rows().size() - 1:
+				if zone_growth_panel != null and zone_growth_panel.focus_first():
+					handled = true
+				elif maintenance_panel != null and maintenance_panel.focus_first():
+					handled = true
+				elif advisor_panel != null and advisor_panel.count() > 0 \
+						and advisor_panel.focus_first():
+					handled = true
+				elif loans_panel != null and loans_panel.focus_first():
+					handled = true
+				elif season_panel != null and season_panel.focus_first():
+					handled = true
+				elif service_staffing_panel != null and service_staffing_panel.focus_first():
+					handled = true
+				elif happiness_panel.has_action_focus():
+					handled = happiness_panel.focus_first()
+				else:
+					handled = happiness_panel.handle_pad(action)
 			else:
 				handled = happiness_panel.handle_pad(action)
 		else:
