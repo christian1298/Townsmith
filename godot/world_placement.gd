@@ -2858,6 +2858,28 @@ func _unhandled_input(event: InputEvent) -> void:
 					]:
 				if age_roadmap_panel.handle_key(event.physical_keycode):
 					return
+		# The F1 Zone growth section owns Copy/Export clipboard and action keys
+		# while focused: Ctrl+C copies, focused actions activate on Enter/Space/A
+		# (or click) and Left/Right switch the pair, ahead of the time-pause key
+		# so Space never toggles pause. Grow, Auto-grow, confirmation, and Esc/B
+		# semantics stay unchanged.
+		if dashboard_visible and zone_growth_panel != null \
+				and zone_growth_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				zone_growth_panel.copy_zone_growth()
+				return
+			if zone_growth_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT
+					]:
+				if zone_growth_panel.handle_key(event.physical_keycode):
+					return
+					return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
 		# the LineEdit before unhandled input) and any leftover keys are
@@ -8369,6 +8391,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif zone_growth_panel.confirm_open():
 			handled = zone_growth_panel.handle_pad(action)
+		elif zone_growth_panel.has_action_focus() \
+				and action in ["ui_left", "ui_right", "ui_accept", "ui_up"]:
+			handled = zone_growth_panel.handle_pad(action)
 		elif action == "ui_up":
 			if zone_growth_panel.focused_control_id() == "auto_grow" \
 					and zone_growth_panel.focus_grow():
@@ -8381,6 +8406,26 @@ func _dispatch_gamepad(action: String) -> bool:
 			if zone_growth_panel.focused_control_id() == "grow" \
 					and zone_growth_panel.focus_auto_grow():
 				handled = true
+			elif zone_growth_panel.focused_control_id() == "auto_grow" \
+					and zone_growth_panel.actions_visible() \
+					and zone_growth_panel.focus_copy():
+				handled = true
+			elif zone_growth_panel.focused_control_id() in [
+					"auto_grow", "copy", "export"
+				]:
+				if maintenance_panel != null and maintenance_panel.focus_first():
+					handled = true
+				elif advisor_panel != null and advisor_panel.count() > 0 \
+						and advisor_panel.focus_first():
+					handled = true
+				elif loans_panel != null and loans_panel.focus_first():
+					handled = true
+				elif season_panel != null and season_panel.focus_first():
+					handled = true
+				elif service_staffing_panel != null and service_staffing_panel.focus_first():
+					handled = true
+				else:
+					handled = zone_growth_panel.handle_pad(action)
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
 			elif advisor_panel != null and advisor_panel.count() > 0 \

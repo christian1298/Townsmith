@@ -131,7 +131,7 @@ func _run() -> void:
 		"blocked.panel_reason"
 	) and blocked_ok
 	blocked_ok = _check(not refusal_panel.grow_button_enabled(), "blocked.panel_disabled") and blocked_ok
-	blocked_ok = _check(refusal_panel.focusable_control_count() == 1 and refusal_panel.auto_grow_focusable(), "blocked.panel_not_focusable") and blocked_ok
+	blocked_ok = _check(refusal_panel.focusable_control_count() == 3 and refusal_panel.auto_grow_focusable() and refusal_panel.actions_visible(), "blocked.panel_not_focusable") and blocked_ok
 	blocked_ok = _check(not refusal_panel.press_grow_next() and not refusal_panel.confirm_open(), "blocked.panel_no_confirm") and blocked_ok
 	refusal_panel.queue_free()
 	_check(blocked_ok, "blocked.refusal")
@@ -330,7 +330,7 @@ func _run() -> void:
 	funds_ok = _check(panel.plan_status() == "insufficient_funds", "funds.panel_status") and funds_ok
 	funds_ok = _check(panel.reason_text() == "Not enough funds.", "funds.panel_reason") and funds_ok
 	funds_ok = _check(not panel.grow_button_enabled(), "funds.panel_disabled") and funds_ok
-	funds_ok = _check(panel.focusable_control_count() == 1 and panel.auto_grow_focusable(), "funds.panel_not_focusable") and funds_ok
+	funds_ok = _check(panel.focusable_control_count() == 3 and panel.auto_grow_focusable() and panel.actions_visible(), "funds.panel_not_focusable") and funds_ok
 	funds_ok = _check(not panel.press_grow_next() and not panel.confirm_open(), "funds.no_confirm") and funds_ok
 	var poor_checksum := _checksums(_world.core)
 	var poor_bytes := _write_save("poor_checksums.json")

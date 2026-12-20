@@ -231,6 +231,8 @@ func _run() -> void:
 	_world._dispatch_gamepad("ui_down")
 	pad_ok = _check(_panel.focused_control_id() == "auto_grow", "pad.down_to_auto") and pad_ok
 	_world._dispatch_gamepad("ui_down")
+	pad_ok = _check(_panel.focused_control_id() == "copy", "pad.auto_down_copy") and pad_ok
+	_world._dispatch_gamepad("ui_down")
 	pad_ok = _check(
 		_world.dashboard_visible and not _panel.has_control_focus(),
 		"pad.auto_down_leaves_section"
