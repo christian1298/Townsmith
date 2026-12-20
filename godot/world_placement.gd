@@ -2948,7 +2948,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if maintenance_panel.handle_accept():
 					return
 			if dashboard_visible and advisor_panel != null \
-					and advisor_panel.has_history_control_focus() \
+					and (advisor_panel.has_history_control_focus() \
+						or advisor_panel.has_muted_control_focus()) \
 					and (event.physical_keycode == KEY_ENTER \
 						or event.physical_keycode == KEY_KP_ENTER \
 						or event.physical_keycode == KEY_SPACE) \
@@ -2966,8 +2967,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if advisor_panel.handle_accept():
 					return
-			# Left/Right switch between a warning row and its focusable
-			# per-row Acknowledge control.
+			# Left/Right switch between a warning row, its focusable per-row
+			# Acknowledge control, and its focusable per-row Mute control.
 			if dashboard_visible and advisor_panel != null \
 					and advisor_panel.has_row_focus() \
 					and (event.physical_keycode == KEY_LEFT \
@@ -2986,6 +2987,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed and not event.ctrl_pressed \
 					and not event.alt_pressed:
 				if _acknowledge_focused_advisor():
+					return
+			# M persists a per-warning mute for the focused advisor row
+			# (profile-scoped; never mutates the city). Only when an advisor
+			# row/control is focused, so plain M keeps its minimap binding.
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_row_focus() \
+					and event.physical_keycode == KEY_M \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if _mute_focused_advisor():
 					return
 			# X dismisses the focused advisor warning for this session/city
 			# (docs/57 §5.14). Shift+X stays the settlement release chord, and
@@ -8188,6 +8199,10 @@ func _dispatch_gamepad(action: String) -> bool:
 		# Pad X acknowledges the focused warning persistently for this profile.
 		handled = _acknowledge_focused_advisor()
 	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
+			and action == "bulldoze":
+		# Pad delete/MISC5 (bindable) persists a per-warning mute for this profile.
+		handled = _mute_focused_advisor()
+	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
 			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
@@ -8230,6 +8245,33 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_down" \
 				and advisor_panel.history_control_position() \
 					== advisor_panel.history_visible_count():
+			if advisor_panel.muted_count() > 0 and advisor_panel.focus_muted_first():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
+			else:
+				handled = advisor_panel.handle_pad(action)
+		else:
+			handled = advisor_panel.handle_pad(action)
+	elif dashboard_visible and advisor_panel != null \
+			and advisor_panel.has_muted_control_focus() \
+			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_accept":
+			handled = advisor_panel.handle_accept()
+		elif action == "ui_up" and advisor_panel.muted_control_position() == 0:
+			if advisor_panel.focus_clear():
+				handled = true
+			else:
+				handled = true
+		elif action == "ui_down" \
+				and advisor_panel.muted_control_position() \
+					== advisor_panel.muted_visible_count():
 			if loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
@@ -18407,7 +18449,10 @@ func _dashboard_index_entries() -> Array:
 		var advice_ok: bool = advisor_panel.count() > 0
 		var advice_reason := ""
 		if not advice_ok:
-			advice_reason = str(i18n.t("base.ui.dashboard.body.no_advice"))
+			if advisor_panel.is_muted_empty_state():
+				advice_reason = str(i18n.t("base.ui.advisor.mute_all_empty"))
+			else:
+				advice_reason = str(i18n.t("base.ui.dashboard.body.no_advice"))
 		_dashboard_index_entry(
 			entries, "advisor", "base.ui.advisor.title",
 			advice_ok, advice_reason
@@ -18650,6 +18695,10 @@ func _dismiss_focused_advisor() -> bool:
 
 
 func _focus_after_advisor_dismissal() -> bool:
+	if advisor_panel != null and advisor_panel.count() <= 0 \
+			and advisor_panel.muted_count() > 0 \
+			and advisor_panel.focus_muted_first():
+		return true
 	if loans_panel != null and loans_panel.focus_first():
 		return true
 	if season_panel != null and season_panel.focus_first():
@@ -18706,8 +18755,31 @@ func _acknowledge_focused_advisor() -> bool:
 	return true
 
 
-## Clear the active profile's persisted advisor history and session dismissals.
-## Photo mode refuses before touching the file.
+## Persist a per-warning mute for the focused advisor warning via M or pad
+## delete/MISC5. View-only toward the city: photo mode refuses and no bridge or
+## simulation/checksum state changes; only the profile history file is written.
+func _mute_focused_advisor() -> bool:
+	if _editing_blocked() or advisor_panel == null \
+			or not advisor_panel.has_row_focus():
+		return false
+	if not advisor_panel.handle_mute():
+		return false
+	if advisor_panel.count() <= 0:
+		_focus_after_advisor_dismissal()
+	return true
+
+
+## Explicitly unmute every persisted advisor warning for the profile without
+## clearing saved acknowledgements, history, or session dismissals. Photo mode
+## refuses before touching the file.
+func _unmute_all_advisor() -> bool:
+	if _editing_blocked() or advisor_panel == null:
+		return false
+	return advisor_panel.unmute_all()
+
+
+## Clear the active profile's persisted advisor history, mutes, and session
+## dismissals. Photo mode refuses before touching the file.
 func _clear_advisor_history() -> bool:
 	if _editing_blocked() or advisor_panel == null:
 		return false
@@ -18720,6 +18792,14 @@ func last_advisor_dismissal() -> Dictionary:
 
 func last_advisor_acknowledgement() -> Dictionary:
 	return advisor_panel.last_acknowledgement() if advisor_panel != null else {}
+
+
+func last_advisor_mute() -> Dictionary:
+	return advisor_panel.last_mute() if advisor_panel != null else {}
+
+
+func last_advisor_unmute_all() -> Dictionary:
+	return advisor_panel.last_unmute_all() if advisor_panel != null else {}
 
 
 func _advisor_placement_for_focus(id: int) -> Dictionary:

@@ -18,22 +18,31 @@ extends VBoxContainer
 ##
 ## X or pad Y dismisses the focused warning for this session/city only. A or
 ## pad X (and the focusable per-row acknowledge control) records an explicit
-## persisted acknowledgement for the active profile. Both use the same stable
-## suppression key (advisor code + severity + resolved target identity, never
-## display text or a localized row index). Session dismissal is never persisted
-## as suppression; acknowledgements are stored in the bounded per-profile
-## `advisor_history.cfg` and pruned as soon as the warning leaves the report
-## so it re-arms when it re-triggers. New City clears the profile history/acks.
+## persisted acknowledgement for the active profile. M or pad MISC5 (the
+## bindable `delete`/`bulldoze` pad action) and the per-row Mute control
+## persist a per-warning mute that hides the warning from the active list
+## until Unmute/Unmute all/Clear history. All use the same stable suppression
+## key (advisor code + severity + resolved target identity, never display text
+## or a localized row index). Session dismissal is never persisted as
+## suppression; acknowledgements and mutes are stored separately in the bounded
+## per-profile `advisor_history.cfg`. Acknowledgements are pruned as soon as the
+## warning leaves the report so they re-arm; mutes survive report refreshes and
+## absence until explicitly cleared. A visible Muted warnings block lists
+## bounded muted entries with per-row Unmute and Unmute all (which preserves
+## acknowledgements/history). Clear history and New City reset both acks/history
+## and mutes.
 
 signal action_requested(target: Dictionary)
 signal dismissed(key: String, index: int, remaining: int)
 signal acknowledged(key: String, index: int, remaining: int)
+signal muted(key: String, index: int, remaining: int)
 signal history_changed
 
 const AdvisorHistory = preload("res://advisor_history.gd")
 const Profile = preload("res://profile.gd")
 const MAX_ADVISOR_MESSAGES := 12
 const MAX_HISTORY_ROWS := 4
+const MAX_MUTED_ROWS := 4
 const A11Y_NAME_LIMIT := 80
 const A11Y_DESCRIPTION_LIMIT := 160
 const A11Y_LIVE_LIMIT := 80
@@ -61,8 +70,10 @@ var _hint: Label
 var _row_boxes: Array[HBoxContainer] = []
 var _rows: Array[Button] = []
 var _ack_buttons: Array[Button] = []
+var _mute_buttons: Array[Button] = []
 var _infos: Array[Dictionary] = []
 var _visible_count := 0
+var _empty_label: Label
 var _history_title: Label
 var _history_summary: Label
 var _history_empty: Label
@@ -70,11 +81,19 @@ var _history_buttons: Array[Button] = []
 var _history_infos: Array[Dictionary] = []
 var _history_visible_count := 0
 var _clear_button: Button
+var _muted_title: Label
+var _muted_summary: Label
+var _muted_empty: Label
+var _muted_buttons: Array[Button] = []
+var _muted_infos: Array[Dictionary] = []
+var _muted_visible_count := 0
+var _unmute_all_button: Button
 var _live: Label
 var _refresh_serial := 0
 var _scan_cache: Dictionary = {}
 var _dismissed_keys: Dictionary = {}
 var _acknowledged_keys: Dictionary = {}
+var _muted_keys: Dictionary = {}
 var _history_entries: Array = []
 var _history_path := ""
 var _history_load_status := "missing"
@@ -83,8 +102,12 @@ var _last_persist: Dictionary = {}
 var _last_messages: Array = []
 var _last_context: Dictionary = {}
 var _hidden_count := 0
+var _muted_active_count := 0
+var _muted_empty_state := false
 var _last_dismissal: Dictionary = {}
 var _last_acknowledgement: Dictionary = {}
+var _last_mute: Dictionary = {}
+var _last_unmute_all: Dictionary = {}
 
 
 func _init() -> void:
@@ -153,13 +176,42 @@ func _init() -> void:
 		ack.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
 		ack.visible = false
 		ack.pressed.connect(_on_ack_pressed.bind(index))
+		var mute_button := Button.new()
+		mute_button.name = "AdvisorMute%d" % (index + 1)
+		mute_button.focus_mode = Control.FOCUS_ALL
+		mute_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		mute_button.clip_text = true
+		mute_button.mouse_filter = Control.MOUSE_FILTER_STOP
+		mute_button.custom_minimum_size = Vector2(82.0, 26.0)
+		mute_button.add_theme_font_size_override("font_size", 11)
+		mute_button.add_theme_color_override("font_color", TEXT_COLOR)
+		mute_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		mute_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		mute_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+		mute_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
+		mute_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+		mute_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+		mute_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		mute_button.visible = false
+		mute_button.pressed.connect(_on_mute_pressed.bind(index))
 		row_box.add_child(button)
 		row_box.add_child(ack)
+		row_box.add_child(mute_button)
 		add_child(row_box)
 		_row_boxes.append(row_box)
 		_rows.append(button)
 		_ack_buttons.append(ack)
+		_mute_buttons.append(mute_button)
 		_infos.append({})
+
+	_empty_label = Label.new()
+	_empty_label.name = "AdvisorEmpty"
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_label.add_theme_font_size_override("font_size", 11)
+	_empty_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	_empty_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_empty_label.focus_mode = Control.FOCUS_NONE
+	add_child(_empty_label)
 
 	_history_title = Label.new()
 	_history_title.name = "AdvisorHistoryTitle"
@@ -229,6 +281,74 @@ func _init() -> void:
 	_clear_button.pressed.connect(_on_clear_pressed)
 	add_child(_clear_button)
 
+	_muted_title = Label.new()
+	_muted_title.name = "AdvisorMutedTitle"
+	_muted_title.add_theme_font_size_override("font_size", 13)
+	_muted_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_muted_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_muted_title.focus_mode = Control.FOCUS_NONE
+	add_child(_muted_title)
+
+	_muted_summary = Label.new()
+	_muted_summary.name = "AdvisorMutedSummary"
+	_muted_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_muted_summary.add_theme_font_size_override("font_size", 11)
+	_muted_summary.add_theme_color_override("font_color", DETAIL_COLOR)
+	_muted_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_muted_summary.focus_mode = Control.FOCUS_NONE
+	add_child(_muted_summary)
+
+	for index in MAX_MUTED_ROWS:
+		var muted_button := Button.new()
+		muted_button.name = "AdvisorMutedRow%d" % (index + 1)
+		muted_button.focus_mode = Control.FOCUS_ALL
+		muted_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		muted_button.clip_text = true
+		muted_button.mouse_filter = Control.MOUSE_FILTER_STOP
+		muted_button.custom_minimum_size = Vector2(0.0, 24.0)
+		muted_button.add_theme_font_size_override("font_size", 11)
+		muted_button.add_theme_color_override("font_color", TEXT_COLOR)
+		muted_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		muted_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		muted_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+		muted_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.55), 1))
+		muted_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.5), Color(0.35, 0.42, 0.5, 0.8), 1))
+		muted_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+		muted_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		muted_button.visible = false
+		muted_button.pressed.connect(_on_muted_row_pressed.bind(index))
+		add_child(muted_button)
+		_muted_buttons.append(muted_button)
+		_muted_infos.append({})
+
+	_muted_empty = Label.new()
+	_muted_empty.name = "AdvisorMutedEmpty"
+	_muted_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_muted_empty.add_theme_font_size_override("font_size", 11)
+	_muted_empty.add_theme_color_override("font_color", DETAIL_COLOR)
+	_muted_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_muted_empty.focus_mode = Control.FOCUS_NONE
+	add_child(_muted_empty)
+
+	_unmute_all_button = Button.new()
+	_unmute_all_button.name = "AdvisorMutedUnmuteAll"
+	_unmute_all_button.focus_mode = Control.FOCUS_ALL
+	_unmute_all_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_unmute_all_button.clip_text = true
+	_unmute_all_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_unmute_all_button.custom_minimum_size = Vector2(0.0, 26.0)
+	_unmute_all_button.add_theme_font_size_override("font_size", 11)
+	_unmute_all_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_unmute_all_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_unmute_all_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_unmute_all_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_unmute_all_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
+	_unmute_all_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+	_unmute_all_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+	_unmute_all_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_unmute_all_button.pressed.connect(_on_unmute_all_pressed)
+	add_child(_unmute_all_button)
+
 	_live = Label.new()
 	_live.name = "AdvisorActionsA11y"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
@@ -261,13 +381,13 @@ func _refresh_labels() -> void:
 	_title.accessibility_description = _clip(
 		_t(
 			"base.ui.advisor.a11y.description",
-			"Context actions for current advice. Arrows move, Enter acts, A acknowledges, X dismisses, Esc closes."
+			"Advisor actions. Arrows move, Enter acts, A acks, X dismisses, M mutes, Esc closes."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	var hint: String = _t(
 		"base.ui.advisor.hint",
-		"Up/Down · Enter/A acts · A/pad X acknowledges (saved) · X/Y dismisses (session) · Esc/B"
+		"Up/Down · Enter acts · A/pad X ack(saved) · X/Y dismiss(session) · M/pad MISC5 mute(saved) · Esc/B"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _clip(hint, A11Y_NAME_LIMIT)
@@ -275,6 +395,8 @@ func _refresh_labels() -> void:
 	accessibility_name = _clip(title, A11Y_NAME_LIMIT)
 	accessibility_description = _title.accessibility_description
 	_refresh_history_labels()
+	_refresh_muted_labels()
+	_refresh_empty_state()
 
 
 func _refresh_history_labels() -> void:
@@ -295,13 +417,54 @@ func _refresh_history_labels() -> void:
 	_clear_button.accessibility_description = _clip(
 		_t(
 			"base.ui.advisor.history.a11y.clear",
-			"Clear saved acknowledgements, history, and session dismissals."
+			"Clear saved acknowledgements, muted warnings, history, and session dismissals."
 		),
 		A11Y_DESCRIPTION_LIMIT
 	)
 	_history_empty.text = _t("base.ui.advisor.history.empty", "No advisor history yet.")
 	_history_empty.accessibility_name = _clip(_history_empty.text, A11Y_NAME_LIMIT)
 	_history_empty.accessibility_description = _clip(_history_empty.text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _refresh_muted_labels() -> void:
+	if _muted_title == null:
+		return
+	var muted_title: String = _t("base.ui.advisor.muted.title", "Muted warnings")
+	_muted_title.text = muted_title
+	_muted_title.accessibility_name = _clip(muted_title, A11Y_NAME_LIMIT)
+	_muted_title.accessibility_description = _clip(
+		_t(
+			"base.ui.advisor.muted.a11y.description",
+			"Persisted muted advisor warnings for this profile. Activate a row to unmute it."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+	_muted_empty.text = _t("base.ui.advisor.muted.empty", "No muted warnings.")
+	_muted_empty.accessibility_name = _clip(_muted_empty.text, A11Y_NAME_LIMIT)
+	_muted_empty.accessibility_description = _clip(_muted_empty.text, A11Y_DESCRIPTION_LIMIT)
+	_unmute_all_button.text = _t("base.ui.advisor.muted.unmute_all", "Unmute all")
+	_unmute_all_button.accessibility_name = _clip(_unmute_all_button.text, A11Y_NAME_LIMIT)
+	_unmute_all_button.accessibility_description = _clip(
+		_t(
+			"base.ui.advisor.muted.a11y.unmute_all",
+			"Unmute all warnings without clearing saved acknowledgements or history."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _refresh_empty_state() -> void:
+	if _empty_label == null:
+		return
+	_empty_label.visible = _visible_count == 0
+	var text := ""
+	if _muted_empty_state:
+		text = _t("base.ui.advisor.mute_all_empty", "All active advice is muted. Unmute a warning below.")
+	else:
+		text = _t("base.ui.dashboard.body.no_advice", "No advice available.")
+	_empty_label.text = text
+	_empty_label.accessibility_name = _clip(text, A11Y_NAME_LIMIT)
+	_empty_label.accessibility_description = _clip(text, A11Y_DESCRIPTION_LIMIT)
 
 
 ## Rewrite every row from one `city_advisor` message list and the read-only
@@ -355,6 +518,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		_persist_history()
 	_hidden_count = 0
 	_visible_count = 0
+	_muted_active_count = 0
 	var dismiss_label: String = _t("base.ui.advisor.dismiss", "X dismiss")
 	var dismiss_a11y: String = _t(
 		"base.ui.advisor.a11y.dismiss",
@@ -365,9 +529,17 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		"base.ui.advisor.a11y.ack",
 		"Press A or pad X to acknowledge this warning for this profile."
 	)
+	var mute_label: String = _t("base.ui.advisor.mute", "M mute")
+	var mute_a11y: String = _t(
+		"base.ui.advisor.a11y.mute",
+		"Press M or pad MISC5 to mute this warning for this profile."
+	)
 	for candidate in candidates:
 		var candidate_key := str(candidate.get("key", ""))
-		if _dismissed_keys.has(candidate_key) or _acknowledged_keys.has(candidate_key):
+		var is_muted := _muted_keys.has(candidate_key)
+		if is_muted:
+			_muted_active_count += 1
+		if _dismissed_keys.has(candidate_key) or _acknowledged_keys.has(candidate_key) or is_muted:
 			_hidden_count += 1
 			continue
 		if _visible_count >= MAX_ADVISOR_MESSAGES:
@@ -375,6 +547,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		var index := _visible_count
 		var button: Button = _rows[index]
 		var ack_button: Button = _ack_buttons[index]
+		var mute_button: Button = _mute_buttons[index]
 		var code := str(candidate.get("code", ""))
 		var severity := str(candidate.get("severity", "info"))
 		var title := str(candidate.get("title", ""))
@@ -383,7 +556,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		var action_label: String = NOT_AVAILABLE
 		if bool(resolved.get("enabled", false)):
 			action_label = _t(str(resolved.get("action_key", "")), str(resolved.get("action_fallback", "")))
-		var row_text: String = "%s · %s · %s · %s" % [title, action_label, ack_label, dismiss_label]
+		var row_text: String = "%s · %s · %s · %s · %s" % [title, action_label, ack_label, dismiss_label, mute_label]
 		button.visible = true
 		button.text = row_text
 		button.add_theme_color_override(
@@ -403,7 +576,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		)
 		var action_desc: String = action_label if bool(resolved.get("enabled", false)) else NOT_AVAILABLE
 		var a11y_desc: String = _clip(
-			"%s %s %s %s" % [detail, action_desc, ack_a11y, dismiss_a11y],
+			"%s %s %s %s %s" % [detail, action_desc, ack_a11y, dismiss_a11y, mute_a11y],
 			A11Y_DESCRIPTION_LIMIT
 		)
 		button.accessibility_name = a11y_name
@@ -419,6 +592,17 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		)
 		ack_button.accessibility_name = ack_name
 		ack_button.accessibility_description = _clip(ack_a11y, A11Y_DESCRIPTION_LIMIT)
+		mute_button.visible = true
+		mute_button.text = mute_label
+		var mute_name: String = _clip(
+			_t("base.ui.advisor.a11y.mute_row", "{title}: {mute}", {
+				"title": title,
+				"mute": mute_label,
+			}),
+			A11Y_NAME_LIMIT
+		)
+		mute_button.accessibility_name = mute_name
+		mute_button.accessibility_description = _clip(mute_a11y, A11Y_DESCRIPTION_LIMIT)
 		_infos[index] = {
 			"index": index,
 			"key": candidate_key,
@@ -438,6 +622,10 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 			"ack_label": ack_label,
 			"ack_a11y": ack_a11y,
 			"ack_a11y_name": ack_name,
+			"mutable": true,
+			"mute_label": mute_label,
+			"mute_a11y": mute_a11y,
+			"mute_a11y_name": mute_name,
 			"a11y_name": a11y_name,
 			"a11y_description": a11y_desc,
 		}
@@ -445,6 +633,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	for index in range(_visible_count, MAX_ADVISOR_MESSAGES):
 		var button: Button = _rows[index]
 		var ack_button: Button = _ack_buttons[index]
+		var mute_button: Button = _mute_buttons[index]
 		button.visible = false
 		button.text = ""
 		button.accessibility_name = ""
@@ -453,7 +642,14 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 		ack_button.text = ""
 		ack_button.accessibility_name = ""
 		ack_button.accessibility_description = ""
+		mute_button.visible = false
+		mute_button.text = ""
+		mute_button.accessibility_name = ""
+		mute_button.accessibility_description = ""
 		_infos[index] = {}
+	_muted_empty_state = _visible_count == 0 and not candidates.is_empty() \
+		and _muted_active_count == candidates.size()
+	_refresh_empty_state()
 	_refresh_history_ui()
 	_refresh_live_region()
 	return state()
@@ -470,6 +666,10 @@ func state() -> Dictionary:
 		"dismissed_keys": dismissed_keys(),
 		"acknowledged_count": _acknowledged_keys.size(),
 		"acknowledged_keys": acknowledged_keys(),
+		"muted_count": _muted_keys.size(),
+		"muted_keys": muted_keys(),
+		"muted_visible_count": _muted_visible_count,
+		"muted_empty": _muted_empty_state,
 		"history_count": _history_entries.size(),
 		"history_visible_count": _history_visible_count,
 		"history_path": _history_path,
@@ -477,6 +677,8 @@ func state() -> Dictionary:
 		"history_persist_status": _history_persist_status,
 		"last_dismissal": _last_dismissal.duplicate(true),
 		"last_acknowledgement": _last_acknowledgement.duplicate(true),
+		"last_mute": _last_mute.duplicate(true),
+		"last_unmute_all": _last_unmute_all.duplicate(true),
 	}
 
 
@@ -509,6 +711,12 @@ func ack_button(index: int) -> Button:
 	if index < 0 or index >= _visible_count:
 		return null
 	return _ack_buttons[index]
+
+
+func mute_button(index: int) -> Button:
+	if index < 0 or index >= _visible_count:
+		return null
+	return _mute_buttons[index]
 
 
 func row_info(index: int) -> Dictionary:
@@ -554,6 +762,10 @@ func row_dismissible(index: int) -> bool:
 	return bool(row_info(index).get("dismissible", false))
 
 
+func row_mutable(index: int) -> bool:
+	return bool(row_info(index).get("mutable", false))
+
+
 func dismiss_hint() -> String:
 	return _t("base.ui.advisor.dismiss", "X dismiss")
 
@@ -564,6 +776,14 @@ func ack_hint() -> String:
 
 func ack_label() -> String:
 	return _t("base.ui.advisor.ack", "A acknowledge")
+
+
+func mute_hint() -> String:
+	return _t("base.ui.advisor.mute", "M mute")
+
+
+func mute_label() -> String:
+	return _t("base.ui.advisor.mute", "M mute")
 
 
 func dismissed_count() -> int:
@@ -608,6 +828,95 @@ func is_acknowledged_key(key: String) -> bool:
 
 func last_acknowledgement() -> Dictionary:
 	return _last_acknowledgement.duplicate(true)
+
+
+func muted_count() -> int:
+	return _muted_keys.size()
+
+
+func muted_keys() -> Array[String]:
+	var keys: Array[String] = []
+	for key in _muted_keys.keys():
+		keys.append(str(key))
+	keys.sort()
+	return keys
+
+
+func is_muted_key(key: String) -> bool:
+	return _muted_keys.has(key)
+
+
+func is_muted_empty_state() -> bool:
+	return _muted_empty_state
+
+
+func empty_text() -> String:
+	return _empty_label.text if _empty_label != null else ""
+
+
+func empty_label_visible() -> bool:
+	return _empty_label != null and _empty_label.visible
+
+
+func muted_title_text() -> String:
+	return _muted_title.text if _muted_title != null else ""
+
+
+func muted_summary_text() -> String:
+	return _muted_summary.text if _muted_summary != null else ""
+
+
+func muted_empty_text() -> String:
+	return _muted_empty.text if _muted_empty != null else ""
+
+
+func muted_visible_count() -> int:
+	return _muted_visible_count
+
+
+func muted_row_button(index: int) -> Button:
+	if index < 0 or index >= _muted_visible_count:
+		return null
+	return _muted_buttons[index]
+
+
+func muted_row_text(index: int) -> String:
+	var button := muted_row_button(index)
+	return button.text if button != null else ""
+
+
+func muted_row_key(index: int) -> String:
+	if index < 0 or index >= _muted_visible_count:
+		return ""
+	return str((_muted_infos[index] as Dictionary).get("key", ""))
+
+
+func muted_row_a11y_name(index: int) -> String:
+	if index < 0 or index >= _muted_visible_count:
+		return ""
+	return str((_muted_infos[index] as Dictionary).get("a11y_name", ""))
+
+
+func muted_row_a11y_description(index: int) -> String:
+	if index < 0 or index >= _muted_visible_count:
+		return ""
+	return str((_muted_infos[index] as Dictionary).get("a11y_description", ""))
+
+
+func unmute_all_button() -> Button:
+	return _unmute_all_button
+
+
+func unmute_all_button_text() -> String:
+	return _unmute_all_button.text if _unmute_all_button != null else ""
+
+
+func last_mute() -> Dictionary:
+	return _last_mute.duplicate(true)
+
+
+func last_unmute_all() -> Dictionary:
+	return _last_unmute_all.duplicate(true)
 
 
 func history_path() -> String:
@@ -710,9 +1019,17 @@ func focus_ack_index(index: int) -> bool:
 	return _ack_buttons[index].has_focus()
 
 
+func focus_mute_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	_mute_buttons[index].grab_focus()
+	return _mute_buttons[index].has_focus()
+
+
 func has_row_focus() -> bool:
 	for index in _visible_count:
-		if _rows[index].has_focus() or _ack_buttons[index].has_focus():
+		if _rows[index].has_focus() or _ack_buttons[index].has_focus() \
+				or _mute_buttons[index].has_focus():
 			return true
 	return false
 
@@ -724,9 +1041,17 @@ func has_ack_focus() -> bool:
 	return false
 
 
+func has_mute_focus() -> bool:
+	for index in _visible_count:
+		if _mute_buttons[index].has_focus():
+			return true
+	return false
+
+
 func focused_index() -> int:
 	for index in _visible_count:
-		if _rows[index].has_focus() or _ack_buttons[index].has_focus():
+		if _rows[index].has_focus() or _ack_buttons[index].has_focus() \
+				or _mute_buttons[index].has_focus():
 			return index
 	return -1
 
@@ -734,6 +1059,13 @@ func focused_index() -> int:
 func focused_ack_index() -> int:
 	for index in _visible_count:
 		if _ack_buttons[index].has_focus():
+			return index
+	return -1
+
+
+func focused_mute_index() -> int:
+	for index in _visible_count:
+		if _mute_buttons[index].has_focus():
 			return index
 	return -1
 
@@ -781,8 +1113,52 @@ func has_history_control_focus() -> bool:
 	return history_control_position() >= 0
 
 
+func focus_muted_position(position: int) -> bool:
+	if position < 0 or position > _muted_visible_count:
+		return false
+	var target: Button = _unmute_all_button if position == _muted_visible_count \
+		else _muted_buttons[position]
+	if target == null or not target.visible:
+		return false
+	target.grab_focus()
+	return target.has_focus()
+
+
+func focus_muted_first() -> bool:
+	return focus_muted_position(0)
+
+
+func focus_unmute_all() -> bool:
+	return focus_muted_position(_muted_visible_count)
+
+
+func has_unmute_all_focus() -> bool:
+	return _unmute_all_button != null and _unmute_all_button.has_focus()
+
+
+func has_muted_row_focus() -> bool:
+	for index in _muted_visible_count:
+		if _muted_buttons[index].has_focus():
+			return true
+	return false
+
+
+func muted_control_position() -> int:
+	for index in _muted_visible_count:
+		if _muted_buttons[index].has_focus():
+			return index
+	if has_unmute_all_focus():
+		return _muted_visible_count
+	return -1
+
+
+func has_muted_control_focus() -> bool:
+	return muted_control_position() >= 0
+
+
 func has_any_control_focus() -> bool:
-	return has_row_focus() or has_history_control_focus()
+	return has_row_focus() or has_history_control_focus() \
+		or has_muted_control_focus()
 
 
 func move_focus(step: int) -> int:
@@ -797,7 +1173,7 @@ func move_focus(step: int) -> int:
 	return index
 
 
-func _move_focus_column(step: int, use_ack: bool) -> int:
+func _move_focus_column(step: int, column: String = "row") -> int:
 	if _visible_count <= 0:
 		return -1
 	var index := focused_index()
@@ -805,8 +1181,10 @@ func _move_focus_column(step: int, use_ack: bool) -> int:
 		index = 0 if step >= 0 else _visible_count - 1
 	else:
 		index = posmod(index + step, _visible_count)
-	if use_ack or has_ack_focus():
+	if column == "ack":
 		_ack_buttons[index].grab_focus()
+	elif column == "mute":
+		_mute_buttons[index].grab_focus()
 	else:
 		_rows[index].grab_focus()
 	return index
@@ -820,6 +1198,17 @@ func _move_history_focus(step: int) -> int:
 	else:
 		position = posmod(position + step, count)
 	focus_history_position(position)
+	return position
+
+
+func _move_muted_focus(step: int) -> int:
+	var count := _muted_visible_count + 1
+	var position := muted_control_position()
+	if position < 0:
+		position = 0 if step >= 0 else count - 1
+	else:
+		position = posmod(position + step, count)
+	focus_muted_position(position)
 	return position
 
 
@@ -839,26 +1228,49 @@ func handle_pad(action: String) -> bool:
 			"ui_left", "ui_right":
 				return true
 		return false
+	if has_muted_control_focus():
+		match action:
+			"ui_up":
+				_move_muted_focus(-1)
+				return true
+			"ui_down":
+				_move_muted_focus(1)
+				return true
+			"ui_accept":
+				return handle_muted_accept()
+			"ui_left", "ui_right":
+				return true
+		return false
 	if not has_row_focus():
 		return false
 	match action:
 		"ui_up":
-			_move_focus_column(-1, false)
+			_move_focus_column(-1, "ack" if has_ack_focus() else ("mute" if has_mute_focus() else "row"))
 			return true
 		"ui_down":
-			_move_focus_column(1, false)
+			_move_focus_column(1, "ack" if has_ack_focus() else ("mute" if has_mute_focus() else "row"))
 			return true
 		"ui_left":
-			if has_ack_focus():
-				var index := focused_index()
-				if index >= 0:
-					_rows[index].grab_focus()
+			var index := focused_index()
+			if index < 0:
+				return true
+			if has_mute_focus():
+				_ack_buttons[index].grab_focus()
+			elif has_ack_focus():
+				_rows[index].grab_focus()
+			else:
+				_mute_buttons[index].grab_focus()
 			return true
 		"ui_right":
-			if not has_ack_focus():
-				var index := focused_index()
-				if index >= 0:
-					_ack_buttons[index].grab_focus()
+			var index := focused_index()
+			if index < 0:
+				return true
+			if has_ack_focus():
+				_mute_buttons[index].grab_focus()
+			elif has_mute_focus():
+				_rows[index].grab_focus()
+			else:
+				_ack_buttons[index].grab_focus()
 			return true
 		"ui_accept":
 			return handle_accept()
@@ -868,8 +1280,12 @@ func handle_pad(action: String) -> bool:
 func handle_accept() -> bool:
 	if has_history_control_focus():
 		return handle_history_accept()
+	if has_muted_control_focus():
+		return handle_muted_accept()
 	if has_ack_focus():
 		return acknowledge_focused()
+	if has_mute_focus():
+		return mute_focused()
 	if not has_row_focus():
 		return false
 	activate_focused()
@@ -882,6 +1298,14 @@ func handle_history_accept() -> bool:
 	if has_history_row_focus():
 		# Read-only history rows swallow activation without mutating anything.
 		return true
+	return false
+
+
+func handle_muted_accept() -> bool:
+	if has_unmute_all_focus():
+		return unmute_all()
+	if has_muted_row_focus():
+		return unmute_index(muted_control_position())
 	return false
 
 
@@ -928,7 +1352,8 @@ func dismiss_index(index: int) -> bool:
 		return false
 	var title := str(info.get("title", ""))
 	var code := str(info.get("code", ""))
-	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus()
+	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus() \
+		or _mute_buttons[index].has_focus()
 	_dismissed_keys[key] = true
 	_record_history("dismiss", key)
 	_persist_history()
@@ -982,7 +1407,8 @@ func acknowledge_index(index: int) -> bool:
 		return false
 	var title := str(info.get("title", ""))
 	var code := str(info.get("code", ""))
-	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus()
+	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus() \
+		or _mute_buttons[index].has_focus()
 	var previous_ack: Dictionary = _acknowledged_keys.duplicate()
 	var previous_history: Array = _history_entries.duplicate(true)
 	_acknowledged_keys[clean_key] = true
@@ -1025,6 +1451,150 @@ func handle_acknowledge() -> bool:
 	return acknowledge_focused()
 
 
+func handle_mute() -> bool:
+	return mute_focused()
+
+
+func mute_focused() -> bool:
+	if not has_row_focus():
+		return false
+	var index := focused_index()
+	if index < 0:
+		return false
+	return mute_index(index)
+
+
+## Persist the focused warning's stable key as muted for this profile and hide
+## it from the active list until Unmute/Unmute all/Clear history. Independent of
+## acknowledgements, session dismissals, and recent history. Photo-mode refusal
+## lives in the world guard.
+func mute_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	var info: Dictionary = _infos[index]
+	var key := str(info.get("key", ""))
+	if key.is_empty():
+		return false
+	var clean_key := AdvisorHistory.sanitize_key(key)
+	if clean_key.is_empty() or not AdvisorHistory.is_known_key(clean_key):
+		return false
+	var title := str(info.get("title", ""))
+	var code := str(info.get("code", ""))
+	if not _muted_keys.has(clean_key) \
+			and _muted_keys.size() >= AdvisorHistory.MAX_MUTED:
+		_last_mute = {
+			"ok": false, "persisted": false, "key": clean_key,
+			"code": code, "title": title, "index": index,
+			"error": "mute_limit",
+		}
+		return false
+	var had_focus := _rows[index].has_focus() or _ack_buttons[index].has_focus() \
+		or _mute_buttons[index].has_focus()
+	var previous_muted: Dictionary = _muted_keys.duplicate()
+	_muted_keys[clean_key] = true
+	_last_mute = {
+		"ok": true, "persisted": false, "key": clean_key,
+		"code": code, "title": title, "index": index,
+	}
+	if not _persist_history():
+		_muted_keys = previous_muted
+		_last_mute = {
+			"ok": false, "persisted": false, "key": clean_key,
+			"code": code, "title": title, "index": index,
+			"error": str(_last_persist.get("status", "")),
+		}
+		return false
+	_last_mute["persisted"] = true
+	_last_mute["path"] = _history_path
+	refresh(_last_messages, _last_context)
+	_last_mute["remaining"] = _visible_count
+	_last_mute["hidden_count"] = _hidden_count
+	if had_focus:
+		if _visible_count > 0:
+			var next_index := mini(index, _visible_count - 1)
+			_rows[next_index].grab_focus()
+		elif _muted_visible_count > 0:
+			focus_muted_first()
+		else:
+			_release_focus()
+	_announce_mute(title)
+	muted.emit(clean_key, index, _visible_count)
+	history_changed.emit()
+	return true
+
+
+## Remove one persisted mute by its position in the visible muted list.
+func unmute_index(index: int) -> bool:
+	if index < 0 or index >= _muted_visible_count:
+		return false
+	var info: Dictionary = _muted_infos[index]
+	var key := str(info.get("key", ""))
+	if key.is_empty() or not _muted_keys.has(key):
+		return false
+	var title := str(info.get("title", ""))
+	var had_focus := _muted_buttons[index].has_focus()
+	var previous_muted: Dictionary = _muted_keys.duplicate()
+	_muted_keys.erase(key)
+	if not _persist_history():
+		_muted_keys = previous_muted
+		return false
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
+		_refresh_history_ui()
+		_refresh_empty_state()
+	else:
+		refresh(_last_messages, _last_context)
+	if had_focus:
+		if _muted_visible_count > 0:
+			focus_muted_position(mini(index, _muted_visible_count - 1))
+		elif not focus_unmute_all():
+			_release_focus()
+	_announce_unmuted(title)
+	history_changed.emit()
+	return true
+
+
+## Clear every persisted mute for the profile without touching acknowledgements,
+## recent history, or session dismissals.
+func unmute_all() -> bool:
+	if _muted_keys.is_empty():
+		return false
+	var had_focus := has_muted_control_focus()
+	var previous_muted: Dictionary = _muted_keys.duplicate()
+	var previous_count := _muted_keys.size()
+	_muted_keys.clear()
+	_last_unmute_all = {"ok": false, "persisted": false, "count": previous_count}
+	if not _persist_history():
+		_muted_keys = previous_muted
+		_last_unmute_all = {
+			"ok": false, "persisted": false, "count": previous_count,
+			"error": str(_last_persist.get("status", "")),
+		}
+		return false
+	_last_unmute_all = {
+		"ok": true, "persisted": true, "count": previous_count,
+		"path": _history_path,
+	}
+	if _last_messages.is_empty():
+		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
+		_refresh_history_ui()
+		_refresh_empty_state()
+		_refresh_live_region()
+	else:
+		refresh(_last_messages, _last_context)
+	_last_unmute_all["remaining"] = _visible_count
+	if had_focus:
+		if not focus_unmute_all():
+			_release_focus()
+	_announce_unmuted_all()
+	history_changed.emit()
+	return true
+
+
 ## Drop every session suppression and re-show rows from the last report.
 ## Session-only; persisted acknowledgements and history are untouched.
 func reset_dismissals() -> void:
@@ -1032,6 +1602,9 @@ func reset_dismissals() -> void:
 	_last_dismissal = {}
 	if _last_messages.is_empty():
 		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
+		_refresh_empty_state()
 		_refresh_live_region()
 		return
 	var had_focus := has_row_focus()
@@ -1046,13 +1619,17 @@ func reset_dismissals() -> void:
 func clear_history() -> bool:
 	var had_clear := has_clear_focus()
 	var had_history := has_history_row_focus()
+	var had_muted := has_muted_control_focus()
 	var had_row := has_row_focus()
 	var focus_index := focused_index()
 	_dismissed_keys.clear()
 	_acknowledged_keys.clear()
+	_muted_keys.clear()
 	_history_entries.clear()
 	_last_dismissal = {}
 	_last_acknowledgement = {}
+	_last_mute = {}
+	_last_unmute_all = {}
 	var cleared := AdvisorHistory.clear(_history_path)
 	_last_persist = cleared.duplicate(true)
 	_history_load_status = "missing"
@@ -1061,13 +1638,16 @@ func clear_history() -> bool:
 		_history_persist_status = "clear_error"
 	if _last_messages.is_empty():
 		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
 		_refresh_history_ui()
+		_refresh_empty_state()
 		_refresh_live_region()
 	else:
 		refresh(_last_messages, _last_context)
 	if had_clear:
 		_clear_button.grab_focus()
-	elif had_history or had_row:
+	elif had_history or had_muted or had_row:
 		if _visible_count > 0:
 			_rows[clampi(maxi(focus_index, 0), 0, _visible_count - 1)].grab_focus()
 		else:
@@ -1083,15 +1663,21 @@ func clear_history() -> bool:
 func reset_history_for_new_city() -> void:
 	_dismissed_keys.clear()
 	_acknowledged_keys.clear()
+	_muted_keys.clear()
 	_history_entries.clear()
 	_last_dismissal = {}
 	_last_acknowledgement = {}
+	_last_mute = {}
+	_last_unmute_all = {}
 	_last_persist = AdvisorHistory.clear(_history_path)
 	_history_load_status = "missing"
 	_history_persist_status = "cleared"
 	if _last_messages.is_empty():
 		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
 		_refresh_history_ui()
+		_refresh_empty_state()
 		_refresh_live_region()
 	else:
 		refresh(_last_messages, _last_context)
@@ -1103,7 +1689,10 @@ func reload_history() -> Dictionary:
 	_load_history_state()
 	if _last_messages.is_empty():
 		_hidden_count = 0
+		_muted_active_count = 0
+		_muted_empty_state = false
 		_refresh_history_ui()
+		_refresh_empty_state()
 		_refresh_live_region()
 	else:
 		refresh(_last_messages, _last_context)
@@ -1119,6 +1708,11 @@ func _load_history_state() -> void:
 		var key := str(raw_key)
 		if not key.is_empty():
 			_acknowledged_keys[key] = true
+	_muted_keys.clear()
+	for raw_key in loaded.get("muted", []):
+		var key := str(raw_key)
+		if not key.is_empty():
+			_muted_keys[key] = true
 	_history_entries.clear()
 	for raw_entry in loaded.get("history", []):
 		if raw_entry is Dictionary:
@@ -1127,7 +1721,7 @@ func _load_history_state() -> void:
 
 func _persist_history() -> bool:
 	var result: Dictionary = AdvisorHistory.save_state(
-		acknowledged_keys(), _history_entries, _history_path
+		acknowledged_keys(), _history_entries, _history_path, muted_keys()
 	)
 	_last_persist = result.duplicate(true)
 	_history_persist_status = str(result.get("status", ""))
@@ -1260,6 +1854,80 @@ func _refresh_history_ui() -> void:
 	if _clear_button != null:
 		_clear_button.visible = true
 	_refresh_history_labels()
+	_refresh_muted_ui()
+
+
+func _refresh_muted_ui() -> void:
+	if _muted_title == null:
+		return
+	var keys := muted_keys()
+	var count := keys.size()
+	var summary_text: String = _t(
+		"base.ui.advisor.muted.summary",
+		"Muted warnings: {muted}/{cap}",
+		{
+			"muted": _i18n.format_int(count) if _i18n != null else str(count),
+			"cap": str(AdvisorHistory.MAX_MUTED),
+		}
+	)
+	_muted_summary.text = summary_text
+	_muted_summary.accessibility_name = _clip(summary_text, A11Y_NAME_LIMIT)
+	_muted_summary.accessibility_description = _clip(summary_text, A11Y_DESCRIPTION_LIMIT)
+	_muted_empty.visible = count == 0
+	_muted_visible_count = mini(count, MAX_MUTED_ROWS)
+	for index in MAX_MUTED_ROWS:
+		var button: Button = _muted_buttons[index]
+		if index < _muted_visible_count:
+			var key := keys[index]
+			var code := AdvisorHistory.key_code(key)
+			var severity := AdvisorHistory.key_severity(key)
+			var title := _history_title_for_code(code)
+			var action_label: String = _t("base.ui.advisor.muted.unmute", "Unmute")
+			var severity_label := _severity_label(severity)
+			var row_text: String = _t(
+				"base.ui.advisor.muted.row",
+				"Unmute · {title} · {severity}",
+				{"title": title, "severity": severity_label}
+			)
+			button.visible = true
+			button.text = row_text
+			var a11y_name: String = _clip(
+				_t("base.ui.advisor.muted.a11y.row", "Unmute warning: {title}, {severity}", {
+					"title": title,
+					"severity": severity_label,
+				}),
+				A11Y_NAME_LIMIT
+			)
+			var a11y_desc: String = _clip(
+				_t(
+					"base.ui.advisor.muted.a11y.row_desc",
+					"Unmute {key} for this profile.",
+					{"key": key}
+				),
+				A11Y_DESCRIPTION_LIMIT
+			)
+			button.accessibility_name = a11y_name
+			button.accessibility_description = a11y_desc
+			_muted_infos[index] = {
+				"index": index,
+				"key": key,
+				"code": code,
+				"severity": severity,
+				"title": title,
+				"action_label": action_label,
+				"severity_label": severity_label,
+				"a11y_name": a11y_name,
+				"a11y_description": a11y_desc,
+			}
+		else:
+			button.visible = false
+			button.text = ""
+			button.accessibility_name = ""
+			button.accessibility_description = ""
+			_muted_infos[index] = {}
+	if _unmute_all_button != null:
+		_unmute_all_button.visible = true
+	_refresh_muted_labels()
 
 
 func _release_focus() -> void:
@@ -1269,6 +1937,19 @@ func _release_focus() -> void:
 	for ack in _ack_buttons:
 		if ack.has_focus():
 			ack.release_focus()
+	for mute_button in _mute_buttons:
+		if mute_button.has_focus():
+			mute_button.release_focus()
+	for history_button in _history_buttons:
+		if history_button.has_focus():
+			history_button.release_focus()
+	for muted_button in _muted_buttons:
+		if muted_button.has_focus():
+			muted_button.release_focus()
+	if _clear_button != null and _clear_button.has_focus():
+		_clear_button.release_focus()
+	if _unmute_all_button != null and _unmute_all_button.has_focus():
+		_unmute_all_button.release_focus()
 
 
 func _announce_dismissal(title: String) -> void:
@@ -1319,6 +2000,64 @@ func _announce_acknowledgement(title: String) -> void:
 	_set_live_announcement(text)
 
 
+func _announce_mute(title: String) -> void:
+	if _live == null:
+		return
+	var text := ""
+	if _visible_count > 0:
+		var first: Dictionary = _infos[0]
+		text = _t(
+			"base.ui.advisor.muted_live",
+			"Muted {title} (saved). {count} active · {first}",
+			{
+				"title": title,
+				"count": _i18n.format_int(_visible_count) if _i18n != null else str(_visible_count),
+				"first": str(first.get("title", "")),
+			}
+		)
+	elif _muted_empty_state:
+		text = _t(
+			"base.ui.advisor.muted_live_all",
+			"Muted {title} (saved). All active advice is muted.",
+			{"title": title}
+		)
+	else:
+		text = _t(
+			"base.ui.advisor.muted_live_empty",
+			"Muted {title} (saved). No active advice.",
+			{"title": title}
+		)
+	_set_live_announcement(text)
+
+
+func _announce_unmuted(title: String) -> void:
+	if _live == null:
+		return
+	var text := ""
+	if _visible_count > 0:
+		var first: Dictionary = _infos[0]
+		text = _t(
+			"base.ui.advisor.unmuted",
+			"Unmuted {title}. {count} active · {first}",
+			{
+				"title": title,
+				"count": _i18n.format_int(_visible_count) if _i18n != null else str(_visible_count),
+				"first": str(first.get("title", "")),
+			}
+		)
+	else:
+		text = _t("base.ui.advisor.unmuted_empty", "Unmuted {title}.", {"title": title})
+	_set_live_announcement(text)
+
+
+func _announce_unmuted_all() -> void:
+	if _live == null:
+		return
+	_set_live_announcement(
+		_t("base.ui.advisor.muted.unmuted_all", "All advisor warnings unmuted.")
+	)
+
+
 func _announce_history_cleared() -> void:
 	if _live == null:
 		return
@@ -1350,6 +2089,13 @@ func _on_ack_pressed(index: int) -> void:
 	acknowledge_index(index)
 
 
+func _on_mute_pressed(index: int) -> void:
+	if index < 0 or index >= _visible_count:
+		return
+	_mute_buttons[index].grab_focus()
+	mute_index(index)
+
+
 func _on_history_row_pressed(index: int) -> void:
 	if index < 0 or index >= _history_visible_count:
 		return
@@ -1359,6 +2105,18 @@ func _on_history_row_pressed(index: int) -> void:
 func _on_clear_pressed() -> void:
 	_clear_button.grab_focus()
 	clear_history()
+
+
+func _on_muted_row_pressed(index: int) -> void:
+	if index < 0 or index >= _muted_visible_count:
+		return
+	_muted_buttons[index].grab_focus()
+	unmute_index(index)
+
+
+func _on_unmute_all_pressed() -> void:
+	_unmute_all_button.grab_focus()
+	unmute_all()
 
 
 func focus_style_present() -> bool:
@@ -1402,6 +2160,22 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _clear_button.accessibility_name,
 			"description": _clear_button.accessibility_description,
 		},
+		"empty": {
+			"name": _empty_label.accessibility_name,
+			"description": _empty_label.accessibility_description,
+		},
+		"muted_title": {
+			"name": _muted_title.accessibility_name,
+			"description": _muted_title.accessibility_description,
+		},
+		"muted_summary": {
+			"name": _muted_summary.accessibility_name,
+			"description": _muted_summary.accessibility_description,
+		},
+		"unmute_all": {
+			"name": _unmute_all_button.accessibility_name,
+			"description": _unmute_all_button.accessibility_description,
+		},
 	}
 	for index in _visible_count:
 		entries["row_%d" % index] = {
@@ -1412,10 +2186,19 @@ func accessibility_snapshot() -> Dictionary:
 			"name": str(_infos[index].get("ack_a11y_name", "")),
 			"description": str(_infos[index].get("ack_a11y", "")),
 		}
+		entries["mute_%d" % index] = {
+			"name": str(_infos[index].get("mute_a11y_name", "")),
+			"description": str(_infos[index].get("mute_a11y", "")),
+		}
 	for index in _history_visible_count:
 		entries["history_row_%d" % index] = {
 			"name": history_row_a11y_name(index),
 			"description": history_row_a11y_description(index),
+		}
+	for index in _muted_visible_count:
+		entries["muted_row_%d" % index] = {
+			"name": muted_row_a11y_name(index),
+			"description": muted_row_a11y_description(index),
 		}
 	return {
 		"entries": entries,
@@ -1429,7 +2212,10 @@ func _refresh_live_region() -> void:
 		return
 	var summary := ""
 	if _visible_count <= 0:
-		summary = _t("base.ui.dashboard.body.no_advice", "No advice available.")
+		if _muted_empty_state:
+			summary = _t("base.ui.advisor.muted.all_live", "All active advice is muted.")
+		else:
+			summary = _t("base.ui.dashboard.body.no_advice", "No advice available.")
 	else:
 		var first: Dictionary = _infos[0]
 		summary = _t("base.ui.advisor.a11y.summary", "{count} active advice · {first}", {
@@ -1466,13 +2252,20 @@ func _wire_focus_ring() -> void:
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
+		_rows[index].focus_neighbor_left = _mute_buttons[index].get_path()
 		_rows[index].focus_neighbor_right = _ack_buttons[index].get_path()
 		var ack_previous := _ack_buttons[(index - 1 + _ack_buttons.size()) % _ack_buttons.size()]
 		var ack_next := _ack_buttons[(index + 1) % _ack_buttons.size()]
 		_ack_buttons[index].focus_neighbor_top = ack_previous.get_path()
 		_ack_buttons[index].focus_neighbor_bottom = ack_next.get_path()
 		_ack_buttons[index].focus_neighbor_left = _rows[index].get_path()
-		_ack_buttons[index].focus_neighbor_right = _rows[index].get_path()
+		_ack_buttons[index].focus_neighbor_right = _mute_buttons[index].get_path()
+		var mute_previous := _mute_buttons[(index - 1 + _mute_buttons.size()) % _mute_buttons.size()]
+		var mute_next := _mute_buttons[(index + 1) % _mute_buttons.size()]
+		_mute_buttons[index].focus_neighbor_top = mute_previous.get_path()
+		_mute_buttons[index].focus_neighbor_bottom = mute_next.get_path()
+		_mute_buttons[index].focus_neighbor_left = _ack_buttons[index].get_path()
+		_mute_buttons[index].focus_neighbor_right = _rows[index].get_path()
 	var history_controls: Array[Button] = []
 	for button in _history_buttons:
 		history_controls.append(button)
@@ -1482,6 +2275,15 @@ func _wire_focus_ring() -> void:
 		var next := history_controls[(index + 1) % history_controls.size()]
 		history_controls[index].focus_neighbor_top = previous.get_path()
 		history_controls[index].focus_neighbor_bottom = next.get_path()
+	var muted_controls: Array[Button] = []
+	for button in _muted_buttons:
+		muted_controls.append(button)
+	muted_controls.append(_unmute_all_button)
+	for index in muted_controls.size():
+		var previous := muted_controls[(index - 1 + muted_controls.size()) % muted_controls.size()]
+		var next := muted_controls[(index + 1) % muted_controls.size()]
+		muted_controls[index].focus_neighbor_top = previous.get_path()
+		muted_controls[index].focus_neighbor_bottom = next.get_path()
 
 
 func _t(key: String, fallback: String, params: Dictionary = {}) -> String:

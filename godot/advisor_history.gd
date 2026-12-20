@@ -12,13 +12,18 @@ extends RefCounted
 ## Schema (`[advisor]`):
 ##   version = 1
 ##   ack_count = N; ack_0.. = "code|severity|target"
+##   mute_count = N; mute_0.. = "code|severity|target" (optional in v1 files)
 ##   history_count = N; history_action_0.. = "ack"|"dismiss";
 ##                       history_key_0.. = "code|severity|target"
 ##
 ## Active acknowledgements suppress a warning across reloads until the warning
-## leaves the report; session dismissals never persist suppression but their
-## key/action is bounded in the recent history. Counts are capped at 32 with
-## newest-first deterministic history order. Writes are atomic (`<path>.tmp`
+## leaves the report; persisted mutes hide a warning until explicitly unmuted
+## (they survive report refreshes and absence) and are capped at 64. Session
+## dismissals never persist suppression but their key/action is bounded in the
+## recent history. Acknowledgements and history are capped at 32 with
+## newest-first deterministic history order. The mute keys are additive within
+## schema version 1: older v1 files without `mute_count` load with no mutes,
+## and older readers ignore the added keys. Writes are atomic (`<path>.tmp`
 ## -> rename), the directory is created lazily by the first save, and a missing,
 ## corrupt, wrong-version, or oversized (>64 KiB) file falls back to an empty
 ## state without creating or deleting anything.
@@ -28,6 +33,7 @@ const Profile = preload("res://profile.gd")
 const SECTION := "advisor"
 const VERSION := 1
 const MAX_ACKNOWLEDGED := 32
+const MAX_MUTED := 64
 const MAX_HISTORY := 32
 const MAX_KEY_LENGTH := 160
 const MAX_CODE_LENGTH := 64
@@ -148,6 +154,7 @@ static func empty_state(path: String) -> Dictionary:
 		"status": "missing",
 		"path": path,
 		"acknowledged": [],
+		"muted": [],
 		"history": [],
 	}
 
@@ -188,6 +195,13 @@ static func load_state(path := "") -> Dictionary:
 		return result
 	var ack_limit := clampi(int(raw_ack_count), 0, MAX_ACKNOWLEDGED)
 	var history_limit := clampi(int(raw_history_count), 0, MAX_HISTORY)
+	# Mutes are additive in v1: absent or malformed count means zero mutes.
+	var mute_limit := 0
+	var raw_mute_count = null
+	if config.has_section_key(SECTION, "mute_count"):
+		raw_mute_count = config.get_value(SECTION, "mute_count", null)
+	if typeof(raw_mute_count) == TYPE_INT or typeof(raw_mute_count) == TYPE_FLOAT:
+		mute_limit = clampi(int(raw_mute_count), 0, MAX_MUTED)
 	var acknowledged: Array = []
 	var seen_ack := {}
 	for index in ack_limit:
@@ -197,6 +211,15 @@ static func load_state(path := "") -> Dictionary:
 			continue
 		seen_ack[key] = true
 		acknowledged.append(key)
+	var muted: Array = []
+	var seen_mute := {}
+	for index in mute_limit:
+		var raw_key = config.get_value(SECTION, "mute_%d" % index, "")
+		var key := sanitize_key(raw_key)
+		if key.is_empty() or not is_known_key(key) or seen_mute.has(key):
+			continue
+		seen_mute[key] = true
+		muted.append(key)
 	var history: Array = []
 	var seen_history := {}
 	for index in history_limit:
@@ -218,6 +241,7 @@ static func load_state(path := "") -> Dictionary:
 	result["ok"] = true
 	result["status"] = "ok"
 	result["acknowledged"] = acknowledged
+	result["muted"] = muted
 	result["history"] = history
 	return result
 
@@ -234,6 +258,22 @@ static func _normalize_ack_list(raw) -> Array:
 		seen[key] = true
 		result.append(key)
 		if result.size() >= MAX_ACKNOWLEDGED:
+			break
+	return result
+
+
+static func _normalize_mute_list(raw) -> Array:
+	var result: Array = []
+	var seen := {}
+	if not (raw is Array):
+		return result
+	for item in raw:
+		var key := sanitize_key(item)
+		if key.is_empty() or not is_known_key(key) or seen.has(key):
+			continue
+		seen[key] = true
+		result.append(key)
+		if result.size() >= MAX_MUTED:
 			break
 	return result
 
@@ -264,10 +304,12 @@ static func _normalize_history_list(raw) -> Array:
 
 
 ## Atomically replace the file with a bounded sanitized snapshot. Returns
-## `{ok, error, status, path, acknowledged_count, history_count}`.
-static func save_state(acknowledged, history, path := "") -> Dictionary:
+## `{ok, error, status, path, acknowledged_count, muted_count, history_count}`.
+## `muted` is an optional fourth argument so existing callers stay compatible.
+static func save_state(acknowledged, history, path := "", muted = []) -> Dictionary:
 	var target := _target_path(path)
 	var ack := _normalize_ack_list(acknowledged)
+	var mutes := _normalize_mute_list(muted)
 	var entries := _normalize_history_list(history)
 	var absolute := ProjectSettings.globalize_path(target)
 	var base_dir := absolute.get_base_dir()
@@ -276,13 +318,17 @@ static func save_state(acknowledged, history, path := "") -> Dictionary:
 		if dir_error != OK and dir_error != ERR_ALREADY_EXISTS:
 			return {
 				"ok": false, "error": dir_error, "status": "directory_error",
-				"path": target, "acknowledged_count": 0, "history_count": 0,
+				"path": target, "acknowledged_count": 0, "muted_count": 0,
+				"history_count": 0,
 			}
 	var config := ConfigFile.new()
 	config.set_value(SECTION, "version", VERSION)
 	config.set_value(SECTION, "ack_count", ack.size())
 	for index in ack.size():
 		config.set_value(SECTION, "ack_%d" % index, str(ack[index]))
+	config.set_value(SECTION, "mute_count", mutes.size())
+	for index in mutes.size():
+		config.set_value(SECTION, "mute_%d" % index, str(mutes[index]))
 	config.set_value(SECTION, "history_count", entries.size())
 	for index in entries.size():
 		var entry: Dictionary = entries[index]
@@ -295,7 +341,8 @@ static func save_state(acknowledged, history, path := "") -> Dictionary:
 			DirAccess.remove_absolute(temp)
 		return {
 			"ok": false, "error": error, "status": "save_error",
-			"path": target, "acknowledged_count": 0, "history_count": 0,
+			"path": target, "acknowledged_count": 0, "muted_count": 0,
+			"history_count": 0,
 		}
 	var renamed := DirAccess.rename_absolute(temp, absolute)
 	if renamed != OK:
@@ -307,11 +354,13 @@ static func save_state(acknowledged, history, path := "") -> Dictionary:
 			DirAccess.remove_absolute(temp)
 		return {
 			"ok": false, "error": renamed, "status": "rename_error",
-			"path": target, "acknowledged_count": 0, "history_count": 0,
+			"path": target, "acknowledged_count": 0, "muted_count": 0,
+			"history_count": 0,
 		}
 	return {
 		"ok": true, "error": OK, "status": "ok", "path": target,
-		"acknowledged_count": ack.size(), "history_count": entries.size(),
+		"acknowledged_count": ack.size(), "muted_count": mutes.size(),
+		"history_count": entries.size(),
 	}
 
 
