@@ -22,8 +22,14 @@ const ContentI18n = preload("res://content_i18n.gd")
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_LIMIT := 160
 const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
+const DASH := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "age_roadmap.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const AGE_ORDER: Array[String] = [
 	"wood", "masonry", "industrial", "modern", "information",
@@ -64,8 +70,26 @@ var _texts: Dictionary = {}
 var _details: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
 var _live: Label
 var _state: Dictionary = {}
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 var _last_reveal_instant := true
 var _reveal_tween = null
 
@@ -144,6 +168,30 @@ func _init() -> void:
 		_a11y_names[age] = ""
 		_a11y_descriptions[age] = ""
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "AgeRoadmapActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "AgeRoadmapCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "AgeRoadmapExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "AgeRoadmapStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", CURRENT_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
 	_live = Label.new()
 	_live.name = "AgeRoadmapLive"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
@@ -159,6 +207,12 @@ func _init() -> void:
 
 func _ready() -> void:
 	_wire_focus_ring()
+	_update_action_availability()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _action_bar != null:
+		_update_action_availability()
 
 
 func configure(i18n) -> void:
@@ -168,6 +222,7 @@ func configure(i18n) -> void:
 		_render_state(_unavailable_state("unavailable"))
 	else:
 		_render_state(_state)
+	_update_action_availability()
 
 
 ## Rewrite the section from one `progression_state(seed)` payload and the
@@ -176,6 +231,7 @@ func refresh(progression: Dictionary, catalog: Dictionary = {}) -> Dictionary:
 	_refresh_titles()
 	var state := _normalize(progression, catalog)
 	_render_state(state)
+	_update_action_availability()
 	return _state.duplicate(true)
 
 
@@ -184,6 +240,7 @@ func reveal() -> void:
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
 		modulate.a = 1.0
+	_update_action_availability()
 
 
 func last_reveal_instant() -> bool:
@@ -258,6 +315,46 @@ func focus_last() -> bool:
 	return has_row_focus()
 
 
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func focus_actions_first() -> bool:
+	if focus_copy():
+		return true
+	return focus_export()
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func has_control_focus() -> bool:
+	return has_row_focus() or has_action_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
 func has_row_focus() -> bool:
 	for row in _rows:
 		if row.has_focus():
@@ -285,6 +382,23 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				if _rows.is_empty():
+					return false
+				_rows[_rows.size() - 1].grab_focus()
+				return true
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -297,6 +411,25 @@ func handle_pad(action: String) -> bool:
 			if index < 0:
 				return false
 			_announce_row(str(AGE_ORDER[index]))
+			return true
+	return false
+
+
+## Keyboard path for focused Copy/Export controls and Ctrl+C. Age row
+## Up/Down/Enter/Esc behavior is unchanged.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_age_roadmap()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
 			return true
 	return false
 
@@ -337,6 +470,18 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _reason.accessibility_description,
 		},
 		"rows": rows,
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": (
+			_copy_button.accessibility_description
+			if _copy_button != null else ""),
+		"export": (
+			_export_button.accessibility_name if _export_button != null else ""),
+		"export_desc": (
+			_export_button.accessibility_description
+			if _export_button != null else ""),
+		"status": _status.accessibility_name if _status != null else "",
+		"status_desc": (
+			_status.accessibility_description if _status != null else ""),
 		"live": {
 			"name": _live.accessibility_name,
 			"description": _live.accessibility_description,
@@ -352,13 +497,16 @@ func _unavailable_state(reason: String) -> Dictionary:
 	return {
 		"available": false,
 		"reason": reason,
+		"seed": null,
 		"population": 0,
 		"current_age": "",
+		"current_age_index": null,
 		"next_age": "",
 		"next_threshold": 0,
 		"progress": 0.0,
 		"remaining": 0,
 		"final_age": false,
+		"current_materials": null,
 		"catalog_available": false,
 		"catalog_reason": "",
 		"ages": [],
@@ -443,29 +591,62 @@ func _normalize(progression: Dictionary, catalog: Dictionary) -> Dictionary:
 				var item_age := str(item.get("age", ""))
 				if not AGE_ORDER.has(item_age):
 					continue
-				var item_id := str(item.get("id", ""))
-				var item_name := str(item.get("name", item_id))
+				var raw_id_value = item.get("id", null)
+				var item_id := ""
+				if raw_id_value is String:
+					item_id = str(raw_id_value)
+				var raw_name_value = item.get("name", null)
+				var raw_name := ""
+				if raw_name_value is String \
+						and not str(raw_name_value).strip_edges().is_empty():
+					raw_name = str(raw_name_value)
+				var item_name := raw_name if not raw_name.is_empty() else item_id
 				if item_id.is_empty() and item_name.is_empty():
 					continue
+				var raw_category_value = item.get("category", null)
+				var category_text := ""
+				if raw_category_value is String:
+					category_text = str(raw_category_value)
 				(starters_by_age[item_age] as Array).append({
 					"id": item_id,
 					"name": item_name,
-					"category": str(item.get("category", "")),
+					"name_raw": null if raw_name.is_empty() else raw_name,
+					"category": category_text,
+					"category_raw": _string_or_null(raw_category_value),
+					"system": _string_or_null(item.get("system", null)),
+					"stories": _nonneg_int_or_null(item.get("stories", null)),
+					"footprint": _footprint_or_null(item.get("footprint", null)),
+					"resident_capacity": _nonneg_int_or_null(
+						item.get("resident_capacity", null)),
+					"job_slots": _nonneg_int_or_null(
+						item.get("job_slots", null)),
+					"material_cost": _nonneg_number_or_null(
+						item.get("material_cost", null)),
+					"available": _bool_or_null(item.get("available", null)),
 				})
 	for entry in ordered:
 		var age := str(entry.get("age", ""))
 		entry["starters"] = (starters_by_age.get(age, []) as Array).duplicate(true)
 
+	var seed_value = _int_value(progression.get("seed", null))
+	var age_index_value = _int_value(progression.get("age_index", null))
+	var current_materials = _string_array_or_null(
+		progression.get("materials", null))
+	if current_materials != null and (current_materials as Array).is_empty():
+		current_materials = null
 	return {
 		"available": true,
 		"reason": "",
+		"seed": seed_value,
 		"population": int(population),
 		"current_age": current_age,
+		"current_age_index": age_index_value,
 		"next_age": next_age,
 		"next_threshold": int(next_threshold),
 		"progress": progress,
 		"remaining": remaining,
 		"final_age": final_age,
+		"current_materials": current_materials,
 		"catalog_available": catalog_ok,
 		"catalog_reason": "" if catalog_ok else catalog_reason,
 		"ages": ordered,
@@ -502,8 +683,8 @@ func _reason_label(code: String) -> String:
 func _render_state(state: Dictionary) -> void:
 	if _title == null:
 		return
-	_refresh_titles()
 	_live.text = ""
+	_refresh_titles()
 	if _live.accessibility_name.is_empty():
 		_live.accessibility_name = _clip(
 			_t("base.ui.age_roadmap.a11y.live", "Age roadmap announcements"),
@@ -545,6 +726,7 @@ func _render_state(state: Dictionary) -> void:
 				age, header, NOT_AVAILABLE, "unavailable", row_name, reason_text
 			)
 		_state = state
+		_update_action_availability()
 		return
 
 	var population := int(state.get("population", 0))
@@ -691,6 +873,7 @@ func _render_state(state: Dictionary) -> void:
 		)
 		_set_row(age, header, detail, status, row_name, detail)
 	_state = state
+	_update_action_availability()
 
 
 func _set_row(
@@ -755,6 +938,25 @@ func _refresh_titles() -> void:
 				_t("base.ui.age_roadmap.a11y.live", "Age roadmap announcements"),
 				A11Y_NAME_LIMIT
 			)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.age_roadmap.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(
+			_t(
+				"base.ui.age_roadmap.copy_desc",
+				"Copy the age roadmap as TSV."),
+			A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		_export_button.text = _t(
+			"base.ui.age_roadmap.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.age_roadmap.export_desc",
+				"Save the age roadmap as a TSV file."),
+			A11Y_DESCRIPTION_LIMIT)
 
 
 func _announce_row(age: String) -> void:
@@ -763,11 +965,7 @@ func _announce_row(age: String) -> void:
 	var header := row_text(age)
 	var detail := row_detail_text(age)
 	var message := "%s. %s" % [header, detail] if not detail.is_empty() else header
-	var bounded := _clip(message, A11Y_NAME_LIMIT)
-	_live.text = bounded
-	_live.accessibility_name = bounded
-	_live.accessibility_description = _clip(message, A11Y_DESCRIPTION_LIMIT)
-	_live.accessibility_live = A11Y_LIVE_POLITE
+	_announce(message, "row")
 
 
 func _on_row_pressed(age: String) -> void:
@@ -777,12 +975,1164 @@ func _on_row_pressed(age: String) -> void:
 		_announce_row(age)
 
 
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _action_bar != null and _action_bar.visible \
+		and is_visible_in_tree() \
+		and _copy_button != null and _copy_button.visible \
+		and not _copy_button.disabled \
+		and _export_button != null and _export_button.visible \
+		and not _export_button.disabled
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_roadmap_data() -> bool:
+	if not bool(_state.get("available", false)):
+		return false
+	var ages_value = _state.get("ages", null)
+	return ages_value is Array and not (ages_value as Array).is_empty()
+
+
+func _missing_status() -> String:
+	if not bool(_state.get("available", false)):
+		return "unavailable"
+	if not _has_roadmap_data():
+		return "empty"
+	if not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.age_roadmap.copy_empty" if is_copy
+			else "base.ui.age_roadmap.export_empty",
+			"No age roadmap data to copy." if is_copy
+			else "No age roadmap data to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.age_roadmap.copy_closed" if is_copy
+			else "base.ui.age_roadmap.export_closed",
+			"Age roadmap panel closed; nothing to copy." if is_copy
+			else "Age roadmap panel closed; nothing to export."
+		)
+	return _t(
+		"base.ui.age_roadmap.copy_unavailable" if is_copy
+		else "base.ui.age_roadmap.export_unavailable",
+		"Age roadmap unavailable; nothing to copy." if is_copy
+		else "Age roadmap unavailable; nothing to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.age_roadmap.export.column.section", "Section"),
+		_t("base.ui.age_roadmap.export.column.id", "ID"),
+		_t("base.ui.age_roadmap.export.column.field", "Field"),
+		_t("base.ui.age_roadmap.export.column.value", "Value"),
+		_t("base.ui.age_roadmap.export.column.missing", "Missing"),
+	]
+
+
+func _missing_export(key: String, fallback: String) -> String:
+	return _t("base.ui.age_roadmap.export.missing." + key, fallback)
+
+
+func _export_add(
+		rows: Array, section: String, id_text: String, field: String,
+		value: String, missing: String = "") -> void:
+	rows.append([section, id_text, field, value, missing])
+
+
+func _starter_sort_less(a: Dictionary, b: Dictionary) -> bool:
+	return _starter_sort_key(a) < _starter_sort_key(b)
+
+
+func _starter_sort_key(starter: Dictionary) -> String:
+	var id_text := str(starter.get("id", ""))
+	var id_prefix := "0" if not id_text.is_empty() else "1"
+	return "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+		id_prefix,
+		id_text,
+		str(starter.get("name_raw", "")),
+		str(starter.get("category_raw", "")),
+		str(starter.get("system", "")),
+		str(starter.get("stories", "")),
+		str(starter.get("footprint", "")),
+		str(starter.get("resident_capacity", "")),
+		str(starter.get("job_slots", "")),
+		str(starter.get("material_cost", "")),
+		str(starter.get("available", "")),
+	]
+
+
+func _sorted_starters(entry: Dictionary) -> Array:
+	var result: Array = []
+	var raw_starters = entry.get("starters", null)
+	if raw_starters is Array:
+		for raw in raw_starters:
+			if raw is Dictionary:
+				result.append(raw)
+	result.sort_custom(_starter_sort_less)
+	return result
+
+
+func _starter_export_name(starter: Dictionary) -> String:
+	var id_text := str(starter.get("id", ""))
+	var fallback := ""
+	var raw_name = starter.get("name_raw", null)
+	if raw_name is String:
+		fallback = str(raw_name)
+	return _starter_label(id_text, fallback)
+
+
+## All modeled age roadmap fields as deterministic localized TSV rows.
+## Summary fields come first, then every age in fixed wood -> information
+## order with each age's unlocked starter blueprints sorted by stable fields,
+## independent of payload order or UI focus/selection/collapse state.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_roadmap_data():
+		return rows
+	var section_summary := _t(
+		"base.ui.age_roadmap.export.section.summary", "Summary")
+	var section_age := _t(
+		"base.ui.age_roadmap.export.section.age", "Age")
+	var section_starter := _t(
+		"base.ui.age_roadmap.export.section.starter", "Starter blueprint")
+	var catalog_ok := bool(_state.get("catalog_available", false))
+	var catalog_reason_text := _reason_label(
+		str(_state.get("catalog_reason", "catalog_unavailable")))
+	var catalog_missing_text := _t(
+		"base.ui.age_roadmap.export.missing.catalog",
+		"Starter catalog unavailable: {reason}.",
+		{"reason": catalog_reason_text})
+	var available_text := _t(
+		"base.ui.age_roadmap.export.value.available", "Available")
+	var unavailable_text := _t(
+		"base.ui.age_roadmap.export.value.unavailable", "Unavailable")
+	var yes_text := _t("base.ui.age_roadmap.export.value.yes", "Yes")
+	var no_text := _t("base.ui.age_roadmap.export.value.no", "No")
+
+	_export_add(
+		rows, section_summary, DASH,
+		_t("base.ui.age_roadmap.export.field.availability", "Availability"),
+		available_text if bool(_state.get("available", false)) \
+			else unavailable_text)
+
+	var seed_value = _int_or_null(_state.get("seed", null))
+	if seed_value != null:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.seed", "Seed"),
+			_fmt_int(int(seed_value)))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.seed", "Seed"),
+			DASH, _missing_export("seed", "Seed not provided."))
+
+	var population_value = _int_or_null(_state.get("population", null))
+	if population_value != null and int(population_value) >= 0:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.population", "Population"),
+			_fmt_int(int(population_value)))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.population", "Population"),
+			DASH, _missing_export("population", "Population not provided."))
+
+	var current_age := str(_state.get("current_age", ""))
+	if AGE_ORDER.has(current_age):
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.current_age", "Current age"),
+			_age_label(current_age))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.current_age", "Current age"),
+			DASH, _missing_export("current_age", "Current age not provided."))
+
+	var age_index_value = _int_or_null(_state.get("current_age_index", null))
+	if age_index_value != null:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.current_age_index",
+				"Current age index"),
+			_fmt_int(int(age_index_value)))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.current_age_index",
+				"Current age index"),
+			DASH,
+			_missing_export(
+				"current_age_index", "Current age index not provided."))
+
+	var next_age := str(_state.get("next_age", ""))
+	if AGE_ORDER.has(next_age):
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.next_age", "Next age"),
+			_age_label(next_age))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.next_age", "Next age"),
+			DASH, _missing_export("next_age", "Final age; no next age."))
+
+	if not next_age.is_empty() and AGE_ORDER.has(next_age):
+		var threshold_value = _int_or_null(_state.get("next_threshold", null))
+		if threshold_value != null:
+			_export_add(
+				rows, section_summary, DASH,
+				_t(
+					"base.ui.age_roadmap.export.field.next_threshold",
+					"Next threshold"),
+				_fmt_int(int(threshold_value)))
+		else:
+			_export_add(
+				rows, section_summary, DASH,
+				_t(
+					"base.ui.age_roadmap.export.field.next_threshold",
+					"Next threshold"),
+				DASH,
+				_missing_export(
+					"next_threshold", "Next threshold not provided."))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.next_threshold",
+				"Next threshold"),
+			DASH,
+			_missing_export(
+				"next_threshold_final",
+				"Final age; no next threshold."))
+
+	var progress_value = _number_or_null(_state.get("progress", null))
+	if progress_value != null:
+		var progress_percent := _fmt_int(
+			roundi(float(progress_value) * 100.0))
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.progress", "Progress"),
+			_t(
+				"base.ui.age_roadmap.export.value.progress", "{value}%",
+				{"value": progress_percent}))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.progress", "Progress"),
+			DASH, _missing_export("progress", "Progress not provided."))
+
+	if not next_age.is_empty() and AGE_ORDER.has(next_age):
+		var remaining_value = _int_or_null(_state.get("remaining", null))
+		if remaining_value != null:
+			_export_add(
+				rows, section_summary, DASH,
+				_t(
+					"base.ui.age_roadmap.export.field.remaining",
+					"Remaining residents"),
+				_fmt_int(int(remaining_value)))
+		else:
+			_export_add(
+				rows, section_summary, DASH,
+				_t(
+					"base.ui.age_roadmap.export.field.remaining",
+					"Remaining residents"),
+				DASH,
+				_missing_export(
+					"remaining", "Remaining residents not provided."))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.remaining",
+				"Remaining residents"),
+			DASH,
+			_missing_export(
+				"remaining_final", "Final age; no remaining residents."))
+
+	var final_age_value = _bool_or_null(_state.get("final_age", null))
+	if final_age_value != null:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.final_age", "Final age"),
+			yes_text if bool(final_age_value) else no_text)
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.final_age", "Final age"),
+			DASH, _missing_export("final_age", "Final age state not provided."))
+
+	var current_materials = _state.get("current_materials", null)
+	if current_materials is Array and not (current_materials as Array).is_empty():
+		var material_names: Array[String] = []
+		for material in current_materials:
+			material_names.append(_material_label(str(material)))
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.current_materials",
+				"Current age materials"),
+			", ".join(material_names))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.current_materials",
+				"Current age materials"),
+			DASH,
+			_missing_export(
+				"current_materials",
+				"No materials listed for the current age."))
+
+	_export_add(
+		rows, section_summary, DASH,
+		_t(
+			"base.ui.age_roadmap.export.field.catalog_available",
+			"Starter catalog"),
+		available_text if catalog_ok else unavailable_text)
+	if catalog_ok:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.catalog_reason",
+				"Starter catalog reason"),
+			DASH,
+			_missing_export("catalog_reason", "No starter catalog issue."))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.catalog_reason",
+				"Starter catalog reason"),
+			catalog_reason_text)
+
+	var ages_value = _state.get("ages", null)
+	if ages_value is Array:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.age_count", "Age count"),
+			_fmt_int((ages_value as Array).size()))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t("base.ui.age_roadmap.export.field.age_count", "Age count"),
+			DASH, _missing_export("age_count", "Age count not provided."))
+
+	var total_starters := 0
+	var total_starters_ok := catalog_ok and ages_value is Array
+	if total_starters_ok:
+		for raw_entry in ages_value:
+			if raw_entry is Dictionary:
+				var entry_starters = raw_entry.get("starters", null)
+				if entry_starters is Array:
+					for raw in entry_starters:
+						if raw is Dictionary:
+							total_starters += 1
+				else:
+					total_starters_ok = false
+	if total_starters_ok:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.starter_total",
+				"Starter blueprint count"),
+			_fmt_int(total_starters))
+	else:
+		_export_add(
+			rows, section_summary, DASH,
+			_t(
+				"base.ui.age_roadmap.export.field.starter_total",
+				"Starter blueprint count"),
+			DASH, catalog_missing_text if not catalog_ok \
+				else _missing_export(
+					"starter_total", "Starter blueprint count not provided."))
+
+	var by_age: Dictionary = {}
+	if ages_value is Array:
+		for raw_entry in ages_value:
+			if raw_entry is Dictionary:
+				var age_key := str(raw_entry.get("age", ""))
+				if AGE_ORDER.has(age_key) and not by_age.has(age_key):
+					by_age[age_key] = raw_entry
+	for age_key in AGE_ORDER:
+		if not by_age.has(age_key):
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.age", "Age"),
+				DASH, _missing_export("age_row", "Age row not provided."))
+			continue
+		var entry: Dictionary = by_age[age_key]
+		var age_label := _age_label(age_key)
+		_export_add(
+			rows, section_age, age_key,
+			_t("base.ui.age_roadmap.export.field.age", "Age"),
+			age_label)
+		var age_threshold = _int_or_null(entry.get("threshold", null))
+		if age_threshold != null:
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.threshold", "Threshold"),
+				_fmt_int(int(age_threshold)))
+		else:
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.threshold", "Threshold"),
+				DASH,
+				_missing_export("threshold", "Threshold not provided."))
+		var status_code := str(entry.get("state", ""))
+		if AGE_STATES.has(status_code):
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.state", "State"),
+				_state_label(status_code))
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.state_code",
+					"State code"),
+				status_code)
+		else:
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.state", "State"),
+				DASH, _missing_export("state", "State not provided."))
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.state_code",
+					"State code"),
+				DASH, _missing_export("state", "State not provided."))
+		var age_materials = entry.get("materials", null)
+		if age_materials is Array and not (age_materials as Array).is_empty():
+			var age_material_names: Array[String] = []
+			for material in age_materials:
+				age_material_names.append(_material_label(str(material)))
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.materials", "Materials"),
+				", ".join(age_material_names))
+		else:
+			_export_add(
+				rows, section_age, age_key,
+				_t("base.ui.age_roadmap.export.field.materials", "Materials"),
+				DASH,
+				_missing_export(
+					"materials", "No materials listed for this age."))
+		var starters_value = entry.get("starters", null)
+		var sorted_starters: Array = _sorted_starters(entry)
+		if not catalog_ok:
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.starter_count",
+					"Starter blueprint count"),
+				DASH, catalog_missing_text)
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.starters",
+					"Starter blueprints"),
+				DASH, catalog_missing_text)
+		elif not (starters_value is Array):
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.starter_count",
+					"Starter blueprint count"),
+				DASH,
+				_missing_export(
+					"starter_count", "Starter blueprint count not provided."))
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.starters",
+					"Starter blueprints"),
+				DASH,
+				_missing_export(
+					"starters_data", "Starter blueprints not provided."))
+		else:
+			_export_add(
+				rows, section_age, age_key,
+				_t(
+					"base.ui.age_roadmap.export.field.starter_count",
+					"Starter blueprint count"),
+				_fmt_int(sorted_starters.size()))
+			if sorted_starters.is_empty():
+				_export_add(
+					rows, section_age, age_key,
+					_t(
+						"base.ui.age_roadmap.export.field.starters",
+						"Starter blueprints"),
+					DASH,
+					_missing_export(
+						"starters", "None unlock at this age."))
+			else:
+				var starter_names: Array[String] = []
+				for raw_starter in sorted_starters:
+					starter_names.append(
+						_starter_export_name(raw_starter as Dictionary))
+				_export_add(
+					rows, section_age, age_key,
+					_t(
+						"base.ui.age_roadmap.export.field.starters",
+						"Starter blueprints"),
+					", ".join(starter_names))
+		if not catalog_ok or not (starters_value is Array):
+			continue
+		for raw_starter in sorted_starters:
+			var starter: Dictionary = raw_starter
+			var starter_id := str(starter.get("id", ""))
+			var starter_id_cell := starter_id if not starter_id.is_empty() else DASH
+			if starter_id.is_empty():
+				_export_add(
+					rows, section_starter, DASH,
+					_t(
+						"base.ui.age_roadmap.export.field.starter_id",
+						"Starter ID"),
+					DASH,
+					_missing_export(
+						"starter_id", "Starter ID not provided."))
+			_export_add(
+				rows, section_starter, starter_id_cell,
+				_t("base.ui.age_roadmap.export.field.age", "Age"),
+				age_label)
+			var starter_name := _starter_export_name(starter)
+			if starter_name.is_empty() or starter_name == NOT_AVAILABLE:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.starter_name",
+						"Name"),
+					DASH,
+					_missing_export(
+						"starter_name", "Starter name not provided."))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.starter_name",
+						"Name"),
+					starter_name)
+			var category_text = _string_or_null(starter.get("category_raw", null))
+			if category_text != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.category", "Category"),
+					str(category_text))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.category", "Category"),
+					DASH,
+					_missing_export("category", "Category not provided."))
+			var system_text = _string_or_null(starter.get("system", null))
+			if system_text != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.system",
+						"Structural system"),
+					str(system_text))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.system",
+						"Structural system"),
+					DASH,
+					_missing_export(
+						"system", "Structural system not provided."))
+			var stories_value = _int_or_null(starter.get("stories", null))
+			if stories_value != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.stories", "Stories"),
+					_fmt_int(int(stories_value)))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.stories", "Stories"),
+					DASH,
+					_missing_export("stories", "Stories not provided."))
+			var footprint = starter.get("footprint", null)
+			if footprint is Array and (footprint as Array).size() == 2:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.footprint",
+						"Footprint"),
+					_t(
+						"base.ui.age_roadmap.export.value.footprint",
+						"{width} × {depth} m",
+						{
+							"width": _fmt_float(float(footprint[0]), 1),
+							"depth": _fmt_float(float(footprint[1]), 1),
+						}))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.footprint",
+						"Footprint"),
+					DASH,
+					_missing_export("footprint", "Footprint not provided."))
+			var capacity_value = _int_or_null(
+				starter.get("resident_capacity", null))
+			if capacity_value != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.resident_capacity",
+						"Resident capacity"),
+					_fmt_int(int(capacity_value)))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.resident_capacity",
+						"Resident capacity"),
+					DASH,
+					_missing_export(
+						"resident_capacity",
+						"Resident capacity not provided."))
+			var job_slots_value = _int_or_null(
+				starter.get("job_slots", null))
+			if job_slots_value != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.job_slots", "Job slots"),
+					_fmt_int(int(job_slots_value)))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.job_slots", "Job slots"),
+					DASH,
+					_missing_export("job_slots", "Job slots not provided."))
+			var cost_value = _number_or_null(
+				starter.get("material_cost", null))
+			if cost_value != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.material_cost",
+						"Material cost"),
+					_fmt_float(float(cost_value), 2))
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t(
+						"base.ui.age_roadmap.export.field.material_cost",
+						"Material cost"),
+					DASH,
+					_missing_export(
+						"material_cost", "Material cost not provided."))
+			var available_value = _bool_or_null(
+				starter.get("available", null))
+			if available_value != null:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.available", "Available"),
+					yes_text if bool(available_value) else no_text)
+			else:
+				_export_add(
+					rows, section_starter, starter_id_cell,
+					_t("base.ui.age_roadmap.export.field.available", "Available"),
+					DASH,
+					_missing_export(
+						"available", "Availability not provided."))
+	return rows
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _has_roadmap_data():
+		return ""
+	var title := _title.text if _title != null else _t(
+		"base.ui.age_roadmap.title", "Age roadmap")
+	var header := ""
+	if bool(_state.get("available", false)):
+		var current_age := str(_state.get("current_age", ""))
+		var current_label := _age_label(current_age) \
+			if AGE_ORDER.has(current_age) else DASH
+		var population_value = _int_or_null(_state.get("population", null))
+		var population_text := _fmt_int(int(population_value)) \
+			if population_value != null else DASH
+		var next_age := str(_state.get("next_age", ""))
+		if not AGE_ORDER.has(next_age):
+			header = _t(
+				"base.ui.age_roadmap.export.summary_final",
+				"{title} — Current: {age} · Population: {population} · final age",
+				{
+					"title": title,
+					"age": current_label,
+					"population": population_text,
+				})
+		else:
+			var progress_value = _number_or_null(
+				_state.get("progress", null))
+			var progress_text := DASH
+			if progress_value != null:
+				progress_text = _fmt_int(
+					roundi(float(progress_value) * 100.0))
+			header = _t(
+				"base.ui.age_roadmap.export.summary_available",
+				"{title} — Current: {age} · Population: {population} · {progress}% to {next}",
+				{
+					"title": title,
+					"age": current_label,
+					"population": population_text,
+					"progress": progress_text,
+					"next": _age_label(next_age),
+				})
+	else:
+		header = _t(
+			"base.ui.age_roadmap.export.summary_unavailable",
+			"{title} — Unavailable",
+			{"title": title})
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("# " + header.replace("\n", " "))
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_roadmap_data():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the full modeled age roadmap as TSV in the clipboard (headless
+## reports the unavailable clipboard instead of pretending it wrote).
+## Unavailable/empty/closed states refuse with explicit status and no text.
+func copy_age_roadmap() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.age_roadmap.copied",
+			"Copied {rows} age roadmap rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.age_roadmap.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} age roadmap rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled age roadmap as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Unavailable/empty/closed/oversized panels refuse before any filesystem
+## write. `path` overrides `user://exports/age_roadmap.tsv`.
+func export_age_roadmap(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		var large_msg := _t(
+			"base.ui.age_roadmap.export_too_large",
+			"Age roadmap too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		var failed_msg := _t(
+			"base.ui.age_roadmap.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	var msg := _t(
+		"base.ui.age_roadmap.exported",
+		"Exported {rows} age roadmap rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_age_roadmap()
+
+
+func _on_export_pressed() -> void:
+	export_age_roadmap()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_age_roadmap()
+	elif _export_button != null and _export_button.has_focus():
+		export_age_roadmap()
+
+
+func _update_action_availability() -> void:
+	if _action_bar == null:
+		return
+	var populated := _has_roadmap_data()
+	_action_bar.visible = populated
+	var open := is_visible_in_tree()
+	if _copy_button != null:
+		_copy_button.disabled = not populated or not open
+	if _export_button != null:
+		_export_button.disabled = not populated or not open
+	if (not populated or not open) and has_action_focus():
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_LIVE_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _announce(text: String, kind: String = "summary") -> void:
+	var clipped := _clip(text, A11Y_NAME_LIMIT)
+	_last_announcement = clipped
+	_last_announcement_kind = kind
+	_announce_count += 1
+	if _live != null:
+		_live.text = clipped
+		_live.accessibility_name = _clip(
+			_t(
+				"base.ui.age_roadmap.a11y.live",
+				"Age roadmap announcements"),
+			A11Y_NAME_LIMIT)
+		_live.accessibility_description = _clip(
+			text, A11Y_DESCRIPTION_LIMIT)
+		_live.accessibility_live = A11Y_LIVE_POLITE
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 func _wire_focus_ring() -> void:
 	for index in _rows.size():
 		var previous := _rows[(index - 1 + _rows.size()) % _rows.size()]
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
+	if _copy_button != null and _export_button != null:
+		_copy_button.focus_neighbor_left = _export_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _copy_button.get_path()
+		var action_top: NodePath = _copy_button.get_path()
+		var action_bottom: NodePath = _export_button.get_path()
+		if not _rows.is_empty():
+			action_top = _rows[_rows.size() - 1].get_path()
+			action_bottom = _rows[0].get_path()
+		_copy_button.focus_neighbor_top = action_top
+		_copy_button.focus_neighbor_bottom = action_bottom
+		_export_button.focus_neighbor_top = action_top
+		_export_button.focus_neighbor_bottom = action_bottom
 
 
 func _make_focus_ring() -> StyleBoxFlat:
@@ -856,6 +2206,99 @@ func _fmt_int(value: int) -> String:
 	if _i18n != null and _i18n.has_method("format_int"):
 		return str(_i18n.format_int(value))
 	return str(value)
+
+
+func _fmt_float(value: float, decimals: int) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return ("%." + str(decimals) + "f") % value
+
+
+func _string_or_null(value):
+	if value is String:
+		var text := str(value).strip_edges()
+		if not text.is_empty():
+			return text
+	return null
+
+
+func _int_or_null(value):
+	if value is bool or value == null:
+		return null
+	if value is int:
+		return value
+	if value is float and is_finite(value) \
+			and absf(value - roundf(value)) < 0.000001:
+		return int(roundf(value))
+	if value is String and value.strip_edges().is_valid_int():
+		return int(value.strip_edges())
+	return null
+
+
+func _nonneg_int_or_null(value):
+	var parsed = _int_or_null(value)
+	if parsed == null or int(parsed) < 0:
+		return null
+	return int(parsed)
+
+
+func _number_or_null(value):
+	if value is bool or value == null:
+		return null
+	if value is int:
+		return float(value)
+	if value is float and is_finite(value):
+		return value
+	if value is String and value.strip_edges().is_valid_float():
+		var parsed := float(value.strip_edges())
+		return parsed if is_finite(parsed) else null
+	return null
+
+
+func _nonneg_number_or_null(value):
+	var parsed = _number_or_null(value)
+	if parsed == null or float(parsed) < 0.0:
+		return null
+	return float(parsed)
+
+
+func _bool_or_null(value):
+	if value is bool:
+		return value
+	if value is int and (value == 0 or value == 1):
+		return value == 1
+	return null
+
+
+func _string_array_or_null(value):
+	if not (value is Array):
+		return null
+	var result: Array[String] = []
+	for item in value:
+		if not (item is String) or str(item).is_empty():
+			return null
+		result.append(str(item))
+	return result
+
+
+func _footprint_or_null(value):
+	var parts: Array = []
+	if value is Array:
+		parts = value
+	elif value is PackedFloat32Array:
+		for item in value:
+			parts.append(item)
+	else:
+		return null
+	if parts.size() != 2:
+		return null
+	var footprint: Array[float] = []
+	for item in parts:
+		var parsed = _number_or_null(item)
+		if parsed == null or float(parsed) <= 0.0:
+			return null
+		footprint.append(float(parsed))
+	return footprint
 
 
 func _t(key: String, fallback: String, params := {}) -> String:

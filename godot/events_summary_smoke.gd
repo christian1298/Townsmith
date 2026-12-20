@@ -812,6 +812,12 @@ func _run() -> void:
 	_world.age_roadmap_panel.focus_last()
 	pad_ok = _check(
 		_world._dispatch_gamepad("ui_down")
+			and _world.age_roadmap_panel.has_action_focus()
+			and _world.age_roadmap_panel.focused_action() == "copy",
+		"pad.chain_age_actions"
+	) and pad_ok
+	pad_ok = _check(
+		_world._dispatch_gamepad("ui_down")
 			and panel.has_row_focus()
 			and panel.focused_index() == 0,
 		"pad.chain_enter"
