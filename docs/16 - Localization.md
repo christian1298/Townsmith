@@ -455,7 +455,7 @@ remains open.
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=345 world=4579 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=357 world=5293 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.
@@ -650,12 +650,16 @@ with warnings and fallback, HUD day/clock integration, RTL/pseudo numeric-run
 preservation, startup discovery, locale switches, reload/removal, and no
 pack/save/settings writes.
 
+### Wave 94 localization additions (2026-12-20)
+
+Wave 94 adds EN/DE strings under `base.ui.production.*`, `base.ui.service_staffing.*`, `base.ui.locate.*`, `base.ui.events.*`, `base.ui.maintenance.*`, `base.ui.budget.sort.*`, `base.ui.happiness.*`, `base.ui.zone_mix.*`, `base.ui.season.*`, `base.ui.age_roadmap.*`, `base.ui.minimap.*`, `base.ui.zone_growth.*`, and `base.ui.photo.gallery.*`, plus 12 `base.editor.controls.filter.*` editor keys (editor table **357** keys) and localized Copy details strings in the blueprint browser's inline EN/DE table. Content stays at 34 keys. The world table holds **5293** keys with EN/DE parity; the Wave 94 locale floors are `editor=357`, `world=5293`, `content=34`. The new labels, status/live-region text, and a11y names/descriptions stay within the 120/240-character pseudo-expansion bounds.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=345 world=4579 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=357 world=5293 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.

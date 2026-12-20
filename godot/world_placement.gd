@@ -2900,7 +2900,6 @@ func _unhandled_input(event: InputEvent) -> void:
 					]:
 				if zone_growth_panel.handle_key(event.physical_keycode):
 					return
-					return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
 		# the LineEdit before unhandled input) and any leftover keys are
