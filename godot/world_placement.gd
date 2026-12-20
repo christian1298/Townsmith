@@ -267,8 +267,11 @@ const ADVISOR_PLACEMENT_CODES := [
 const LOANS_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
-## Pad actions the dashboard's read-only Season & weather rows own while focused.
-const SEASON_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Season & weather rows and Copy/Export
+## actions own while focused.
+const SEASON_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -2628,6 +2631,54 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if events_summary_panel.handle_accept():
 					return
+		# The F1 Season & weather rows and Copy/Export actions own keyboard
+		# Up/Down, Enter/Space/A, Left/Right (edge row entry/action pair), and
+		# Ctrl+C while focused, routed through the same dashboard ring as the
+		# pad so weather copy/export stays read-only and never toggles pause
+		# or placement.
+		if dashboard_visible and season_panel != null \
+				and season_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				season_panel.copy_season()
+				return
+			if season_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT
+					]:
+				if season_panel.handle_key(event.physical_keycode):
+					return
+			if season_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [KEY_UP, KEY_DOWN]:
+				_dispatch_gamepad(
+					"ui_up" if event.physical_keycode == KEY_UP else "ui_down"
+				)
+				return
+			if season_panel.has_row_focus():
+				if event.physical_keycode == KEY_UP:
+					season_panel.handle_pad("ui_up")
+					return
+				if event.physical_keycode == KEY_DOWN:
+					season_panel.handle_pad("ui_down")
+					return
+				if not event.shift_pressed and not event.ctrl_pressed \
+						and not event.alt_pressed \
+						and event.physical_keycode in [KEY_LEFT, KEY_RIGHT]:
+					if season_panel.handle_pad(
+							"ui_left" if event.physical_keycode == KEY_LEFT
+							else "ui_right"):
+						return
+				if not event.shift_pressed and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A
+					]:
+					if season_panel.handle_accept():
+						return
 		# The F1 Service staffing rows, status filter, and Copy/Export actions
 		# own keyboard Up/Down, Enter/Space/A, Left/Right (filter/action pair),
 		# and Ctrl+C while focused, routed through the same dashboard ring as
@@ -8391,8 +8442,13 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = true
 		else:
 			handled = loans_panel.handle_pad(action)
-	elif dashboard_visible and season_panel != null and season_panel.has_row_focus() \
-			and SEASON_PANEL_PAD_ACTIONS.has(action):
+	elif dashboard_visible and season_panel != null \
+			and season_panel.has_control_focus() \
+			and SEASON_PANEL_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or season_panel.has_action_focus() \
+				or season_panel.focused_index() == 0 \
+				or season_panel.focused_index() == season_panel.rows().size() - 1):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and season_panel.focused_index() == 0:
@@ -8410,7 +8466,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" \
-				and season_panel.focused_index() == season_panel.rows().size() - 1:
+				and (season_panel.focused_index() == season_panel.rows().size() - 1 \
+					or season_panel.has_action_focus()):
 			if service_staffing_panel != null and service_staffing_panel.focus_first():
 				handled = true
 			else:
