@@ -30,7 +30,7 @@ tags: [editor, roadmap, phase-7]
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
 | Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
 | Save/load | F5/F9, three slots, metadata, save-to-library |
-| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes); standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview |
+| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes); standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview, with deterministic Copy hash (`Y`/`Ctrl+C`) and Copy details (`Ctrl+Shift+C` or focused click/Enter/Space/A) actions |
 | Thumbnails | 128×128 PNG per saved package under `user://blueprints/thumbnails/<hash>.png`; viewport capture in windowed runs, deterministic volume render headless |
 | New blueprint | **New** / `Ctrl+N` clears voxels, history, selection, name/author/tags after a confirmation (A confirms, B cancels); camera and bounds stay |
 | Stats warnings | The stats readout warns when a non-empty volume has no enclosed room or the structure state is invalid |
@@ -60,6 +60,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
 | `BLUEPRINT_BROWSER status=ok checks=107 rows=2 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1` | Read-only library browser: filter, previews, keyboard |
+| `BLUEPRINT_COPY_DETAILS status=ok checks=74 copy=1 details=1 deps=1 blockers=1 ready=1 empty=1 focus=1 pad=1 i18n=1 readonly=1` | Read-only library browser: deterministic localized Copy details summary; hash copy unchanged |
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
 | `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
