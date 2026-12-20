@@ -23,6 +23,11 @@ extends VBoxContainer
 ## focus ring; Enter/A on a forecast row expands its detail and announces the
 ## detail through a bounded polite live region. Expansion is instant and the
 ## panel reveal goes through `UiMotion`, so Reduced motion is respected.
+## Focusable Copy and Export TSV actions join the same ring (visible/enabled
+## only while the panel is open with modeled weather): Copy uses a clipboard
+## seam and Export writes an atomic `user://exports/season.tsv` with every
+## modeled current + forecast field, localized headers/reasons, TSV escaping,
+## and row/byte caps. Neither action mutates state, stores, or saves.
 
 const Weather = preload("res://weather.gd")
 const UiMotion = preload("res://ui_motion.gd")
@@ -31,7 +36,12 @@ const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_POLITE := 1
+const A11Y_STATUS_LIMIT := 160
 const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "season.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const SEASON_CODES := ["spring", "summer", "autumn", "winter"]
 const CONDITION_CODES := ["clear", "rain", "snow"]
@@ -64,6 +74,7 @@ const WIND_FALLBACK := {
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
 const REASON_COLOR := Color(0.94, 0.78, 0.58)
+const STATUS_COLOR := Color(0.62, 0.86, 0.66)
 const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
 const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 
@@ -77,6 +88,11 @@ var _details: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
 var _expanded: Dictionary = {}
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
 var _live: Label
 var _state: Dictionary = {"available": false, "reason": "unknown"}
 var _available := false
@@ -84,6 +100,22 @@ var _visuals_enabled := true
 var _forecast: Array = []
 var _last_reveal_instant := true
 var _reveal_tween = null
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _export_current: Dictionary = {}
+var _export_forecast: Array = []
+var _refusal_status := ""
 
 
 func _init() -> void:
@@ -151,6 +183,30 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "SeasonActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "SeasonCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "SeasonExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "SeasonStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", STATUS_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
 	_live = Label.new()
 	_live.name = "SeasonPanelLive"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
@@ -160,12 +216,15 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	visibility_changed.connect(_on_visibility_changed)
 	_refresh_titles()
 	_render_unavailable()
 
 
 func _ready() -> void:
 	_wire_focus_ring()
+	_wire_action_neighbors()
+	_sync_actions()
 
 
 func configure(i18n) -> void:
@@ -184,15 +243,30 @@ func configure(i18n) -> void:
 func refresh(data: Dictionary, forecast: Array = [], visuals_enabled := true) -> Dictionary:
 	_refresh_titles()
 	_visuals_enabled = bool(visuals_enabled)
+	_export_current = data.duplicate(true)
+	_export_forecast = []
+	for index in FORECAST_KEYS.size():
+		var raw = forecast[index] if index < forecast.size() else null
+		_export_forecast.append(
+			(raw as Dictionary).duplicate(true) if raw is Dictionary else null
+		)
 	var parsed := _parse_payload(data)
 	if parsed.is_empty():
 		_available = false
 		_forecast = []
 		_state = {"available": false, "reason": _reason_code(data)}
+		_refusal_status = ""
+		if data.is_empty():
+			_refusal_status = "empty"
+		elif _reason_code(data) == "closed":
+			_refusal_status = "closed"
+		else:
+			_refusal_status = "unavailable"
 		_reset_expanded()
 		_render_unavailable()
 		return _snapshot()
 	_available = true
+	_refusal_status = ""
 	_state = parsed.duplicate(true)
 	_state["available"] = true
 	var rows: Array = []
@@ -271,6 +345,119 @@ func live_text() -> String:
 	return _live.text if _live != null else ""
 
 
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible \
+		and is_visible_in_tree()
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func has_control_focus() -> bool:
+	return has_row_focus() or has_action_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
 func toggle(key: String) -> bool:
 	if not _available or not FORECAST_KEYS.has(key):
 		return false
@@ -337,6 +524,24 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				return focus_first()
+		return false
+	if _rows.is_empty():
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -345,12 +550,46 @@ func handle_pad(action: String) -> bool:
 			move_focus(1)
 			return true
 		"ui_accept":
-			var index := focused_index()
-			if index < 0:
-				return false
-			var key := str(FOCUS_ROW_KEYS[index])
-			if FORECAST_KEYS.has(key):
-				toggle(key)
+			return handle_accept()
+		"ui_left":
+			if focused_index() == 0:
+				return focus_export()
+			return false
+		"ui_right":
+			if focused_index() == _rows.size() - 1:
+				return focus_copy()
+			return false
+	return false
+
+
+func handle_accept() -> bool:
+	if has_action_focus():
+		_activate_action()
+		return true
+	if not _available:
+		return false
+	var index := focused_index()
+	if index < 0:
+		return false
+	var key := str(FOCUS_ROW_KEYS[index])
+	if FORECAST_KEYS.has(key):
+		toggle(key)
+	return true
+
+
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_season()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
 			return true
 	return false
 
@@ -406,6 +645,11 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _reason.accessibility_name,
 			"description": _reason.accessibility_description,
 		},
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
+		"export": _export_button.accessibility_name if _export_button != null else "",
+		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"status": _status.accessibility_name if _status != null else "",
 		"rows": rows,
 		"live": {
 			"name": _live.accessibility_name,
@@ -414,6 +658,687 @@ func accessibility_snapshot() -> Dictionary:
 			"level": int(_live.accessibility_live),
 		},
 	}
+
+
+# --- copy / export ---------------------------------------------------------
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.season.export.column.row", "Row"),
+		_t("base.ui.season.export.column.day_offset", "Day offset"),
+		_t("base.ui.season.export.column.day", "Day"),
+		_t("base.ui.season.export.column.day_of_season", "Day of season"),
+		_t("base.ui.season.export.column.season", "Season"),
+		_t("base.ui.season.export.column.next_season", "Next season"),
+		_t("base.ui.season.export.column.progress", "Progress %"),
+		_t("base.ui.season.export.column.days_to_next", "Days to next"),
+		_t("base.ui.season.export.column.condition", "Condition"),
+		_t("base.ui.season.export.column.intensity", "Intensity %"),
+		_t("base.ui.season.export.column.enabled", "Weather affects simulation"),
+		_t("base.ui.season.export.column.construction_speed", "Construction speed %"),
+		_t("base.ui.season.export.column.heating_demand", "Heating demand %"),
+		_t("base.ui.season.export.column.wind_direction", "Wind direction"),
+		_t("base.ui.season.export.column.wind_speed", "Wind speed (m/s)"),
+		_t("base.ui.season.export.column.wind_x", "Wind X (m/s)"),
+		_t("base.ui.season.export.column.wind_z", "Wind Z (m/s)"),
+		_t("base.ui.season.export.column.seed", "Seed"),
+		_t("base.ui.season.export.column.detail", "Detail"),
+		_t("base.ui.season.export.column.missing", "Missing"),
+	]
+
+
+func _populated() -> bool:
+	return _available and bool(_state.get("available", false))
+
+
+func _missing_status() -> String:
+	if _refusal_status != "":
+		return _refusal_status
+	if not bool(_state.get("available", false)):
+		return "unavailable"
+	if not is_inside_tree() or not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.season.copy_empty" if is_copy
+			else "base.ui.season.export_empty",
+			"No season data to copy." if is_copy
+			else "No season data to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.season.copy_closed" if is_copy
+			else "base.ui.season.export_closed",
+			"Season weather closed; nothing to copy." if is_copy
+			else "Season weather closed; nothing to export."
+		)
+	return _t(
+		"base.ui.season.copy_unavailable" if is_copy
+		else "base.ui.season.export_unavailable",
+		"Season weather unavailable; nothing to copy." if is_copy
+		else "Season weather unavailable; nothing to export."
+	)
+
+
+func _export_row_label(offset: int) -> String:
+	if offset <= 0:
+		return _t("base.ui.season.export.row.current", "Current")
+	return _t(
+		"base.ui.season.export.row.forecast",
+		"Forecast +{offset}",
+		{"offset": _fmt_int(offset)}
+	)
+
+
+func _export_missing_reason(code: String) -> String:
+	var fallback := code
+	match code:
+		"day":
+			fallback = "Day unavailable."
+		"season":
+			fallback = "Season unavailable."
+		"condition":
+			fallback = "Condition unavailable."
+		"intensity":
+			fallback = "Intensity unavailable."
+		"enabled":
+			fallback = "Weather affects simulation state unavailable."
+		"construction_speed":
+			fallback = "Construction speed unavailable."
+		"heating_demand":
+			fallback = "Heating demand unavailable."
+		"wind_direction":
+			fallback = "Wind direction unavailable."
+		"wind_speed":
+			fallback = "Wind speed unavailable."
+		"wind_x":
+			fallback = "Wind X unavailable."
+		"wind_z":
+			fallback = "Wind Z unavailable."
+		"seed":
+			fallback = "Seed unavailable."
+		"detail":
+			fallback = "Detail unavailable."
+		"forecast":
+			fallback = "No forecast data."
+	return _t("base.ui.season.export.missing.%s" % code, fallback)
+
+
+func _add_missing(reasons: Array, code: String) -> void:
+	var text := _export_missing_reason(code)
+	if not reasons.has(text):
+		reasons.append(text)
+
+
+func _bool_export(value):
+	if value is bool:
+		return value
+	if value is int and (value == 0 or value == 1):
+		return value != 0
+	return null
+
+
+func _forecast_refusal(raw) -> String:
+	if raw is Dictionary and not (raw as Dictionary).is_empty():
+		var source: Dictionary = raw
+		if not bool(source.get("ok", false)):
+			var raw_reason := str(
+				source.get("reason", source.get("error_code", source.get("code", "")))
+			).strip_edges().to_lower()
+			if raw_reason == "closed":
+				return _reason_label("closed")
+			if raw_reason == "invalid":
+				return _reason_label("invalid")
+			if raw_reason != "":
+				return _t("base.ui.season.forecast_empty", "No forecast data.")
+	return _t("base.ui.season.forecast_empty", "No forecast data.")
+
+
+func _export_row(offset: int, raw, is_current: bool) -> Array:
+	var row_label := _export_row_label(offset)
+	var offset_text := _fmt_int(offset)
+	var cells: Array = [
+		row_label, offset_text, NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE,
+		NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE,
+		NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE,
+		NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE,
+		NOT_AVAILABLE, NOT_AVAILABLE, NOT_AVAILABLE,
+	]
+	if not (raw is Dictionary) or (raw as Dictionary).is_empty():
+		cells[19] = _forecast_refusal(raw)
+		return cells
+	var source: Dictionary = raw
+	if not is_current and not bool(source.get("ok", false)):
+		cells[19] = _forecast_refusal(source)
+		return cells
+	var reasons: Array = []
+	var day_value = _number(source.get("day", null))
+	var day_ok := day_value != null and float(day_value) >= 0.0
+	var day := int(floor(float(day_value))) if day_ok else 0
+	if day_ok:
+		cells[2] = _fmt_int(day)
+		var offset_in_season := posmod(day, int(Weather.DAYS_PER_SEASON))
+		var progress := roundi(
+			float(offset_in_season) / float(Weather.DAYS_PER_SEASON) * 100.0
+		)
+		var days_to_next := int(Weather.DAYS_PER_SEASON) - offset_in_season
+		cells[3] = _fmt_int(offset_in_season + 1)
+		cells[6] = "%s%%" % _fmt_int(progress)
+		cells[7] = _fmt_int(days_to_next)
+	else:
+		_add_missing(reasons, "day")
+
+	var season_raw = source.get("season", null)
+	var season_ok := season_raw is String and SEASON_CODES.has(str(season_raw))
+	var season_code := str(season_raw) if season_ok else ""
+	if season_ok:
+		cells[4] = _season_label(season_code)
+		var season_index := SEASON_CODES.find(season_code)
+		var next_code := str(
+			SEASON_CODES[(season_index + 1) % SEASON_CODES.size()]
+		)
+		cells[5] = _season_label(next_code)
+	else:
+		_add_missing(reasons, "season")
+
+	var condition_raw = source.get("condition", null)
+	var condition_ok := condition_raw is String \
+		and CONDITION_CODES.has(str(condition_raw))
+	var condition_code := str(condition_raw) if condition_ok else ""
+	if condition_ok:
+		cells[8] = _condition_label(condition_code)
+	else:
+		_add_missing(reasons, "condition")
+
+	var intensity_value = _number(source.get("intensity", null))
+	var intensity_ok := intensity_value != null
+	var intensity_percent := 0
+	if intensity_ok:
+		intensity_percent = _percent_value(float(intensity_value))
+		cells[9] = "%s%%" % _fmt_int(intensity_percent)
+	else:
+		_add_missing(reasons, "intensity")
+
+	var enabled_value = _bool_export(source.get("enabled", null))
+	var enabled_ok := enabled_value != null
+	if enabled_ok:
+		cells[10] = _t(
+			"base.ui.season.export.yes" if bool(enabled_value)
+			else "base.ui.season.export.no",
+			"Yes" if bool(enabled_value) else "No"
+		)
+	else:
+		_add_missing(reasons, "enabled")
+
+	var speed_value = _number(source.get("construction_speed", null))
+	var speed_ok := speed_value != null
+	if speed_ok:
+		cells[11] = "%s%%" % _fmt_int(roundi(float(speed_value) * 100.0))
+	else:
+		_add_missing(reasons, "construction_speed")
+
+	var heating_value = _number(source.get("heating_demand", null))
+	var heating_ok := heating_value != null
+	if heating_ok:
+		cells[12] = "%s%%" % _fmt_int(roundi(float(heating_value) * 100.0))
+	else:
+		_add_missing(reasons, "heating_demand")
+
+	var wind_x_value = _number(source.get("wind_x", null))
+	var wind_z_value = _number(source.get("wind_z", null))
+	var wind_speed_value = _number(source.get("wind_speed", null))
+	var wind_x_ok := wind_x_value != null
+	var wind_z_ok := wind_z_value != null
+	var wind_speed_ok := wind_speed_value != null and float(wind_speed_value) >= 0.0
+	if wind_x_ok:
+		cells[15] = _fmt_float(float(wind_x_value), 2)
+	else:
+		_add_missing(reasons, "wind_x")
+	if wind_z_ok:
+		cells[16] = _fmt_float(float(wind_z_value), 2)
+	else:
+		_add_missing(reasons, "wind_z")
+	if wind_speed_ok:
+		cells[14] = _fmt_float(
+			clampf(float(wind_speed_value), 0.0, Weather.WIND_MAX_SPEED), 1
+		)
+	else:
+		_add_missing(reasons, "wind_speed")
+	if wind_x_ok and wind_z_ok:
+		var vector := Vector3(float(wind_x_value), 0.0, float(wind_z_value))
+		if wind_speed_ok:
+			var speed := clampf(float(wind_speed_value), 0.0, Weather.WIND_MAX_SPEED)
+			if vector.length() > 0.0001:
+				vector = vector.normalized() * speed
+			else:
+				vector = Vector3.ZERO
+		elif vector.length() > Weather.WIND_MAX_SPEED:
+			vector = vector.normalized() * Weather.WIND_MAX_SPEED
+		var descriptor := Weather.wind_descriptor(vector)
+		cells[13] = _wind_direction_label(str(descriptor["direction"]))
+	else:
+		_add_missing(reasons, "wind_direction")
+
+	var seed_value = _number(source.get("seed", null))
+	if seed_value != null:
+		cells[17] = _fmt_int(int(floor(float(seed_value))))
+	else:
+		_add_missing(reasons, "seed")
+
+	if is_current:
+		if day_ok and season_ok:
+			var season_index := SEASON_CODES.find(season_code)
+			var next_code := str(
+				SEASON_CODES[(season_index + 1) % SEASON_CODES.size()]
+			)
+			var offset_in_season := posmod(day, int(Weather.DAYS_PER_SEASON))
+			var days_to_next := int(Weather.DAYS_PER_SEASON) - offset_in_season
+			var next_key := (
+				"base.ui.season.season_next_one"
+				if days_to_next == 1
+				else "base.ui.season.season_next_many"
+			)
+			var next_fallback := (
+				"Next: {next} in 1 day"
+				if days_to_next == 1
+				else "Next: {next} in {days} days"
+			)
+			cells[18] = _t(next_key, next_fallback, {
+				"next": _season_label(next_code),
+				"days": _fmt_int(days_to_next),
+			})
+		else:
+			_add_missing(reasons, "detail")
+	elif day_ok and intensity_ok and condition_ok and enabled_ok:
+		var condition_label := _condition_label(condition_code)
+		cells[18] = _t(
+			"base.ui.season.forecast_detail"
+				if bool(enabled_value)
+				else "base.ui.season.forecast_detail_off",
+			"Day {day} · intensity {intensity}% · {condition}"
+				if bool(enabled_value)
+				else "Day {day} · intensity {intensity}% · effects neutral (off)",
+			{
+				"day": _fmt_int(day),
+				"intensity": _fmt_int(intensity_percent),
+				"condition": condition_label,
+			}
+		)
+	else:
+		_add_missing(reasons, "detail")
+	cells[19] = NOT_AVAILABLE if reasons.is_empty() else " ".join(reasons)
+	return cells
+
+
+## All modeled rows in deterministic order: current day then forecast offsets
+## 1-3, independent of UI expansion, payload key order, or display caps. Fields
+## absent or invalid in the payload stay `—` with an explicit localized reason.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _populated():
+		return rows
+	rows.append(_export_row(0, _export_current, true))
+	for index in FORECAST_KEYS.size():
+		var raw = _export_forecast[index] if index < _export_forecast.size() else null
+		rows.append(_export_row(index + 1, raw, false))
+	return rows
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## using standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func _export_summary_text() -> String:
+	var season_code := str(_state.get("season", "spring"))
+	var condition_code := str(_state.get("condition", "clear"))
+	var day := int(_state.get("day", 0))
+	var intensity := _fmt_int(_percent_value(float(_state.get("intensity", 0.0))))
+	return _t(
+		"base.ui.season.export.summary",
+		"{title} — {season} · day {day} · {condition} · {intensity}%",
+		{
+			"title": _title.text,
+			"season": _season_label(season_code),
+			"day": _fmt_int(day),
+			"condition": _condition_label(condition_code),
+			"intensity": intensity,
+		}
+	)
+
+
+func export_text() -> String:
+	if not _populated():
+		return ""
+	var summary_line := _export_summary_text().replace("\n", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "# " + summary_line + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _populated():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the full modeled season/weather table as TSV through the clipboard
+## seam. Headless records the exact text and reports the unavailable clipboard.
+func copy_season() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var row_count := export_rows().size()
+	result["ok"] = true
+	result["rows"] = row_count
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	var msg: String = _t(
+		"base.ui.season.copied", "Copied {rows} season rows.",
+		{"rows": _fmt_int(row_count)}
+	) if result["status"] == "copied" else _t(
+		"base.ui.season.copy_clipboard_unavailable",
+		"Clipboard unavailable; {rows} season rows recorded.",
+		{"rows": _fmt_int(row_count)}
+	)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled season/weather table as deterministic TSV. Writes
+## through a `.tmp` sibling plus rename so a partial file never appears under
+## the final name. Unavailable/closed/empty/oversized panels refuse first.
+## `path` overrides `user://exports/season.tsv`.
+func export_season(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var row_count := export_rows().size()
+	result["rows"] = row_count
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		var large_msg := _t(
+			"base.ui.season.export_too_large",
+			"Season weather data too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		var failed_msg := _t(
+			"base.ui.season.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	var msg := _t(
+		"base.ui.season.exported", "Exported {rows} season rows to {file}.",
+		{"rows": _fmt_int(row_count), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func copy_weather() -> Dictionary:
+	return copy_season()
+
+
+func export_weather(path: String = "") -> Dictionary:
+	return export_season(path)
+
+
+func _on_copy_pressed() -> void:
+	copy_season()
+
+
+func _on_export_pressed() -> void:
+	export_season()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT
+		)
+
+
+func _make_action_button(label: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = label
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = label
+	button.accessibility_description = label
+	return button
+
+
+func _sync_actions() -> void:
+	var enabled := _populated() and is_inside_tree() and is_visible_in_tree()
+	if _action_bar != null:
+		_action_bar.visible = enabled
+	if _copy_button != null:
+		_copy_button.disabled = not enabled
+	if _export_button != null:
+		_export_button.disabled = not enabled
+	if not enabled and has_action_focus():
+		_release_action_focus()
+
+
+func _on_visibility_changed() -> void:
+	if not is_inside_tree():
+		return
+	_sync_actions()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_season()
+	elif _export_button != null and _export_button.has_focus():
+		export_season()
 
 
 # --- parsing and rendering -------------------------------------------------
@@ -528,6 +1453,7 @@ func _render_unavailable() -> void:
 		var label_text := _row_label(key)
 		var plain := "%s · %s" % [label_text, NOT_AVAILABLE]
 		_set_row(key, plain, plain, NOT_AVAILABLE, true)
+	_sync_actions()
 
 
 func _render_available() -> void:
@@ -759,6 +1685,7 @@ func _render_available() -> void:
 	_state["wind_speed"] = wind_speed
 	_state["wind_direction"] = wind_code
 	_state["wind_calm"] = bool(wind_desc["calm"])
+	_sync_actions()
 
 
 func _set_row(
@@ -806,9 +1733,36 @@ func _refresh_titles() -> void:
 				_t("base.ui.season.a11y.live", "Season weather details"),
 				A11Y_NAME_LIMIT
 			)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.season.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(
+			_t(
+				"base.ui.season.copy_desc",
+				"Copy the season and weather data as TSV."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _export_button != null:
+		_export_button.text = _t("base.ui.season.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.season.export_desc",
+				"Save the season and weather data as a TSV file."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
 
 
-func _announce(message: String) -> void:
+func _announce(message: String, kind: String = "summary", set_status := false) -> void:
+	if set_status:
+		_set_status(message)
+	_last_announcement = _clip(message, A11Y_DESCRIPTION_LIMIT)
+	_last_announcement_kind = kind
+	_announce_count += 1
 	if _live == null:
 		return
 	var bounded := _clip(message, A11Y_NAME_LIMIT)
@@ -833,6 +1787,25 @@ func _wire_focus_ring() -> void:
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
+	_wire_action_neighbors()
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null \
+			or _rows.is_empty() or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var first_row: Button = _rows[0]
+	var last_row: Button = _rows[_rows.size() - 1]
+	_copy_button.focus_neighbor_top = last_row.get_path()
+	_export_button.focus_neighbor_top = last_row.get_path()
+	_copy_button.focus_neighbor_bottom = first_row.get_path()
+	_export_button.focus_neighbor_bottom = first_row.get_path()
+	first_row.focus_neighbor_left = _export_button.get_path()
+	last_row.focus_neighbor_right = _copy_button.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
