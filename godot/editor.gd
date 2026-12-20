@@ -336,6 +336,13 @@ var _new_dialog: ConfirmationDialog
 var _library_popup: PanelContainer
 var _library_popup_list: VBoxContainer
 var _library_popup_status: Label
+var _library_copy_button: Button
+## Copy-hash contract state: exact last copied hash/result and request count.
+## Copying only touches the clipboard, status line, and this record, never
+## library files, thumbnails, selection, volume, history, or config.
+var _copy_requests := 0
+var _last_copied_hash := ""
+var _last_copy_result: Dictionary = {}
 var _library_popup_open := false
 ## Per-row catalog facts for the visible popup rows: package hash →
 ## `{unresolved: bool, deps: PackedStringArray}`. Rebuilt on every refresh, so
@@ -912,6 +919,26 @@ func _dispatch_gamepad(action: String) -> bool:
 ## Cancel closes the popup. Left/Right are consumed as no-ops so the main ring
 ## cannot move while the popup is up.
 func _gamepad_library_dialog(action: String) -> bool:
+	var action_focus := _library_action_focused()
+	if action_focus != null:
+		match action:
+			"ui_accept":
+				if action_focus == _library_copy_button:
+					copy_library_hash()
+				else:
+					action_focus.pressed.emit()
+				return true
+			"ui_cancel":
+				_close_library_popup()
+				return true
+			"ui_left":
+				return _library_focus_action_step(-1)
+			"ui_right":
+				return _library_focus_action_step(1)
+			"ui_up", "ui_down":
+				_highlight_library_row()
+				return true
+		return true
 	match action:
 		"ui_up":
 			return _library_move(-1)
@@ -996,6 +1023,7 @@ func _highlight_library_row() -> void:
 		row.add_theme_color_override("font_color", _palette_active_color())
 		if not row.has_focus():
 			row.grab_focus()
+	_update_library_copy_button()
 
 
 ## Up/Down own the palette material, matching the number keys. Stepping past
@@ -1234,6 +1262,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			_help.handle_key(_event_key(event), event.shift_pressed, event.ctrl_pressed)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		var popup_key := _event_key(event)
+		if _library_popup_open and _library_copy_button != null \
+				and _library_copy_button.has_focus() \
+				and not _library_copy_button.disabled \
+				and not event.ctrl_pressed and not event.alt_pressed \
+				and not event.meta_pressed \
+				and (popup_key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]):
+			copy_library_hash()
+			return
+	if event is InputEventKey and event.pressed and not event.echo:
 		var key := _event_key(event)
 		if key == KEY_F12 or key == KEY_QUESTION or (key == KEY_SLASH and event.shift_pressed):
 			_open_help()
@@ -1256,6 +1294,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			# Ctrl+A marks every visible library row; elsewhere it stays unused.
 			if event.keycode == KEY_A and _library_popup_open:
 				_library_mark_all()
+				return
+			if event.keycode == KEY_C and not event.shift_pressed \
+					and _library_popup_open:
+				copy_library_hash()
 				return
 			if event.keycode == KEY_M:
 				_open_back_confirm()
@@ -4496,6 +4538,8 @@ func _build_library_popup(parent: Control) -> void:
 	_library_popup_status.name = "LibraryStatus"
 	_library_popup_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_library_popup_status)
+	_library_popup_status.accessibility_live = A11Y_LIVE_POLITE
+	_refresh_library_status_a11y()
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0.0, 220.0)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -4510,6 +4554,14 @@ func _build_library_popup(parent: Control) -> void:
 	repair.name = "LibraryRepair"
 	repair.pressed.connect(_repair_library_thumbnails)
 	actions.add_child(repair)
+	var copy_hash := Button.new()
+	copy_hash.name = "LibraryCopyHash"
+	copy_hash.focus_mode = Control.FOCUS_ALL
+	copy_hash.disabled = true
+	copy_hash.visible = false
+	copy_hash.pressed.connect(copy_library_hash)
+	actions.add_child(copy_hash)
+	_library_copy_button = copy_hash
 	var export := Button.new()
 	export.name = "LibraryExport"
 	export.pressed.connect(_open_library_export)
@@ -4532,6 +4584,14 @@ func _build_library_popup(parent: Control) -> void:
 	_library_popup.set_meta("delete", delete)
 	_library_popup.set_meta("export", export)
 	_library_popup.set_meta("title", title)
+	_library_popup.set_meta("copy", copy_hash)
+	var action_ring: Array[Button] = [repair, copy_hash, export, delete, refresh, close]
+	for index in action_ring.size():
+		var button := action_ring[index]
+		button.focus_neighbor_left = button.get_path_to(
+			action_ring[posmod(index - 1, action_ring.size())])
+		button.focus_neighbor_right = button.get_path_to(
+			action_ring[posmod(index + 1, action_ring.size())])
 
 func _toggle_library_popup() -> void:
 	if _library_popup_open:
@@ -4551,6 +4611,7 @@ func _open_library_popup() -> void:
 	_library_anchor = ""
 	_library_popup_message = ""
 	_refresh_library_popup()
+	_update_library_copy_button()
 
 func _close_library_popup() -> void:
 	_library_popup_open = false
@@ -4560,6 +4621,7 @@ func _close_library_popup() -> void:
 	_library_popup_message = ""
 	if _library_popup != null:
 		_library_popup.visible = false
+	_update_library_copy_button()
 
 ## Populate the list newest-first. The bridge returns packages sorted by hash,
 ## so resolve each one for its modified time before displaying the first
@@ -4596,6 +4658,7 @@ func _refresh_library_popup() -> void:
 		_set_library_status(_i18n.t("base.editor.library.error", [
 			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))]))
 		_highlight_library_row()
+		_update_library_copy_button()
 		return
 	var entries: Array = catalog.get("entries", [])
 	if entries.is_empty():
@@ -4603,6 +4666,7 @@ func _refresh_library_popup() -> void:
 		_set_library_status(_i18n.t("base.editor.library.empty"))
 		_update_library_delete_button()
 		_highlight_library_row()
+		_update_library_copy_button()
 		return
 	var rows: Array = []
 	for entry in entries:
@@ -4664,10 +4728,15 @@ func _refresh_library_popup() -> void:
 	_library_marked = pruned
 	_update_library_delete_button()
 	_highlight_library_row()
+	_update_library_copy_button()
 
 
 func _select_library_row(hash: String) -> void:
 	_library_selected_hash = hash
+	var visible := _library_visible_hashes()
+	if visible.has(hash):
+		_library_selection = visible.find(hash)
+	_update_library_copy_button()
 
 
 ## Declared dependency ids for one catalog entry: mods first, then resource
@@ -4799,6 +4868,7 @@ func _library_toggle_mark(hash: String) -> void:
 	_library_anchor = hash
 	_library_selected_hash = hash
 	_library_apply_marks()
+	_update_library_copy_button()
 
 
 func _library_mark_all() -> void:
@@ -4888,9 +4958,195 @@ func _set_library_status(base: String) -> void:
 		return
 	if _library_popup_message.is_empty():
 		_library_popup_status.text = base
+	else:
+		_library_popup_status.text = "%s\n%s" % [_library_popup_message, base]
+		_library_popup_message = ""
+	_refresh_library_status_a11y()
+
+
+func _refresh_library_status_a11y() -> void:
+	if _library_popup_status == null:
 		return
-	_library_popup_status.text = "%s\n%s" % [_library_popup_message, base]
+	_library_popup_status.accessibility_live = A11Y_LIVE_POLITE
+	_library_popup_status.accessibility_name = _bounded_to(
+		_i18n.t("base.editor.library.status_a11y"), 120)
+	_library_popup_status.accessibility_description = _bounded_to(
+		_library_popup_status.text, 160)
+
+
+## A valid focus target when Copy hash becomes disabled or the popup closes.
+func _library_focus_fallback() -> Control:
+	if _library_popup_open:
+		if _library_popup_list != null:
+			var rows := _library_popup_list.get_child_count()
+			if rows > 0:
+				var row := _library_popup_list.get_child(
+					clampi(_library_selection, 0, rows - 1)) as Control
+				if row != null and row.visible and not row.is_queued_for_deletion():
+					return row
+		if _library_popup != null:
+			var close := _library_popup.get_meta("close") as Control
+			if close != null and close.visible:
+				return close
+	if _library_button != null and _library_button.visible:
+		return _library_button
+	return null
+
+
+## Full hash of the highlighted library package, or "" when the popup is
+## closed, the library is empty, or the highlighted row has no hash.
+func _library_copy_target_hash() -> String:
+	if not _library_popup_open:
+		return ""
+	var visible := _library_visible_hashes()
+	if visible.is_empty():
+		return ""
+	var hash := ""
+	if not _library_selected_hash.is_empty() and visible.has(_library_selected_hash):
+		hash = _library_selected_hash
+	else:
+		hash = str(visible[clampi(_library_selection, 0, visible.size() - 1)])
+	return hash if not hash.strip_edges().is_empty() else ""
+
+
+## Localized label/a11y and enabled state for the popup's Copy hash action.
+## Visible only while the popup is open; disabled (with a valid focus fallback)
+## on empty or missing selection.
+func _update_library_copy_button() -> void:
+	if _library_copy_button == null:
+		return
+	_library_copy_button.text = _i18n.t("base.editor.library.copy_hash")
+	_library_copy_button.tooltip_text = _i18n.t(
+		"base.editor.library.copy_hash_tooltip")
+	_library_copy_button.accessibility_name = _bounded_to(
+		_library_copy_button.text, 120)
+	_library_copy_button.accessibility_description = _bounded_to(
+		_i18n.t("base.editor.library.copy_hash_a11y"), 240)
+	var target := _library_copy_target_hash()
+	var valid := _library_popup_open and not target.is_empty()
+	_library_copy_button.visible = _library_popup_open
+	_library_copy_button.disabled = not valid
+	_library_copy_button.focus_mode = Control.FOCUS_ALL
+	if not valid and _library_copy_button.has_focus():
+		var fallback := _library_focus_fallback()
+		if fallback != null and fallback.is_inside_tree():
+			fallback.grab_focus()
+		else:
+			_library_copy_button.release_focus()
+
+
+## Status line + polite bounded live announcement for Copy hash outcomes.
+func _set_library_copy_message(text: String) -> void:
+	if _library_popup_status == null:
+		return
 	_library_popup_message = ""
+	_library_popup_status.text = _bounded_to(text, 160)
+	_refresh_library_status_a11y()
+
+
+## Write text to the OS clipboard or report the explicit unavailable reason.
+## Headless/clipboard-less display servers never pretend a write happened.
+func _write_clipboard_text(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the highlighted package's exact full content hash (e.g. blake3:...)
+## as the clipboard text, with no name, path, or extra prose. Read-only over
+## the library, thumbnails, volume, history, selection, and config. Headless
+## or clipboard-less display servers record the exact value in
+## `_last_copied_hash` / `_last_copy_result` and report the honest localized
+## unavailable status instead of claiming a write. Empty/missing/closed
+## states refuse without erasing an earlier recorded hash.
+func copy_library_hash() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "none",
+		"hash": "",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"reason": "none",
+	}
+	if not _library_popup_open:
+		result["status"] = "closed"
+		result["reason"] = "closed"
+		_last_copy_result = result
+		return result
+	var visible := _library_visible_hashes()
+	if visible.is_empty():
+		result["status"] = "empty"
+		result["reason"] = "empty"
+		_last_copy_result = result
+		_set_library_copy_message(_i18n.t("base.editor.library.copy_hash_empty"))
+		return result
+	var hash := _library_copy_target_hash()
+	if hash.is_empty():
+		result["status"] = "none"
+		result["reason"] = "none"
+		_last_copy_result = result
+		_set_library_copy_message(_i18n.t("base.editor.library.copy_hash_none"))
+		return result
+	var clip := _write_clipboard_text(hash)
+	result["ok"] = true
+	result["hash"] = hash
+	result["text"] = hash
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["reason"] = str(clip.get("reason", ""))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	_last_copied_hash = hash
+	_last_copy_result = result
+	_set_library_copy_message(_i18n.t(
+		"base.editor.library.copy_hash_copied" if bool(result["written"])
+		else "base.editor.library.copy_hash_recorded"))
+	return result
+
+
+## The popup action button currently holding focus, if any.
+func _library_action_focused() -> BaseButton:
+	if _library_popup == null:
+		return null
+	if _library_copy_button != null and _library_copy_button.has_focus():
+		return _library_copy_button
+	for key in ["repair", "export", "delete", "refresh", "close"]:
+		var button := _library_popup.get_meta(key) as BaseButton
+		if button != null and button.has_focus():
+			return button
+	return null
+
+
+## Left/Right move through the enabled popup action buttons with wrap.
+func _library_focus_action_step(step: int) -> bool:
+	if _library_popup == null:
+		return true
+	var buttons: Array[BaseButton] = []
+	for key in ["repair", "copy", "export", "delete", "refresh", "close"]:
+		var button: BaseButton = (
+			_library_copy_button if key == "copy"
+			else _library_popup.get_meta(key) as BaseButton)
+		if button != null and button.is_inside_tree() and button.visible \
+				and not button.disabled:
+			buttons.append(button)
+	if buttons.is_empty():
+		return true
+	var current := _library_action_focused()
+	var index := buttons.find(current)
+	if index >= 0:
+		index = posmod(index + step, buttons.size())
+	else:
+		index = 0 if step > 0 else buttons.size() - 1
+	buttons[index].grab_focus()
+	return true
 
 
 ## Opens the confirmation for the marked rows (or the highlighted row). The
