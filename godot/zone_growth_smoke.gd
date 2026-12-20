@@ -118,7 +118,7 @@ func _run() -> void:
 	for _index in 20:
 		panel.refresh(fixture_payload)
 	panel_ok = _check(panel.get_child_count() == child_count, "panel.no_new_nodes") and panel_ok
-	panel_ok = _check(panel.focusable_control_count() == 1 and panel.auto_grow_focusable(), "panel.non_focusable") and panel_ok
+	panel_ok = _check(panel.focusable_control_count() == 3 and panel.auto_grow_focusable() and panel.actions_visible(), "panel.non_focusable") and panel_ok
 	panel_ok = _check(not panel.is_empty_state(), "panel.populated") and panel_ok
 	var summary_en: String = panel.summary_text()
 	var reasons_en: String = panel.reasons_text()
