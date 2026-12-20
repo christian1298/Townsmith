@@ -144,8 +144,21 @@ fn start(
     thread::JoinHandle<std::io::Result<townsmith_server::listen::ListenReport>>,
 ) {
     let seed = townsmith_server::protocol::LOOPBACK_SEED;
-    let opened = journal_cli::open_or_create(journal_dir, seed, CONTENT_HASH).expect("journal");
     let world = ServerWorld::with_role(seed, role);
+    start_world(world, journal_dir, boundary_entries, max_sessions)
+}
+
+fn start_world(
+    world: ServerWorld,
+    journal_dir: &Path,
+    boundary_entries: u64,
+    max_sessions: u64,
+) -> (
+    SocketAddr,
+    thread::JoinHandle<std::io::Result<townsmith_server::listen::ListenReport>>,
+) {
+    let seed = townsmith_server::protocol::LOOPBACK_SEED;
+    let opened = journal_cli::open_or_create(journal_dir, seed, CONTENT_HASH).expect("journal");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let address = listener.local_addr().expect("local address");
     let config = ListenConfig {
@@ -338,6 +351,70 @@ fn rollback_requires_admin_and_confirmation_with_two_players() {
 
     alice.disconnect();
     bob.disconnect();
+    let _ = stop(handle);
+}
+
+#[test]
+fn rollback_requires_hello_before_exposing_boundary_or_admin_behavior() {
+    let dir = TempDir::new("no-hello");
+    let (address, handle) = start(ClientRole::Admin, dir.path(), 1, 1);
+    let stream = TcpStream::connect(address).expect("connect");
+    stream
+        .set_read_timeout(Some(townsmith_server::protocol::SESSION_IO_TIMEOUT))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(townsmith_server::protocol::SESSION_IO_TIMEOUT))
+        .expect("write timeout");
+    let mut unauthenticated = Client { stream };
+    unauthenticated.send(&ClientCommand::JournalRollbackPreview { through_seq: 1 });
+    match unauthenticated.recv_skip_chat() {
+        ServerMessage::Reject { code, .. } => {
+            assert_eq!(code, townsmith_server::auth::codes::AUTH_REQUIRED);
+        }
+        other => panic!("expected auth.required for preview, got {other:?}"),
+    }
+    unauthenticated.send(&ClientCommand::JournalRollbackApply {
+        through_seq: 1,
+        expected_checksum: "0000000000000000".to_string(),
+        confirm: true,
+    });
+    match unauthenticated.recv_skip_chat() {
+        ServerMessage::Reject { code, .. } => {
+            assert_eq!(code, townsmith_server::auth::codes::AUTH_REQUIRED);
+        }
+        other => panic!("expected auth.required for apply, got {other:?}"),
+    }
+    unauthenticated.disconnect();
+    let _ = stop(handle);
+}
+
+#[test]
+fn rollback_is_rejected_in_a_content_read_only_world() {
+    let dir = TempDir::new("read-only");
+    let seed = townsmith_server::protocol::LOOPBACK_SEED;
+    let mut world = ServerWorld::with_role(seed, ClientRole::Admin);
+    world.set_content_read_only(true);
+    let (address, handle) = start_world(world, dir.path(), 1, 1);
+    let mut admin = Client::hello(address, "admin");
+    admin.send(&ClientCommand::JournalRollbackPreview { through_seq: 1 });
+    match admin.recv_skip_chat() {
+        ServerMessage::Reject { code, .. } => {
+            assert_eq!(code, codes::CONTENT_READ_ONLY);
+        }
+        other => panic!("expected content_read_only for preview, got {other:?}"),
+    }
+    admin.send(&ClientCommand::JournalRollbackApply {
+        through_seq: 1,
+        expected_checksum: "0000000000000000".to_string(),
+        confirm: true,
+    });
+    match admin.recv_skip_chat() {
+        ServerMessage::Reject { code, .. } => {
+            assert_eq!(code, codes::CONTENT_READ_ONLY);
+        }
+        other => panic!("expected content_read_only for apply, got {other:?}"),
+    }
+    admin.disconnect();
     let _ = stop(handle);
 }
 
