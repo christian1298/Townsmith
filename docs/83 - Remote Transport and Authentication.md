@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-31
+updated: 2026-12-20
 tags:
   - townsmith
   - multiplayer
@@ -374,6 +374,17 @@ Each account file record may carry an optional lowercase `role` of `viewer`, `ma
 
 With an account store enabled, `auth_join { account, credential }` verifies Argon2id with uniform `auth.invalid` for unknown accounts and bad passwords, maps the operator role to the client role, resolves or registers the stable player id from the display name, and issues a 24 h token. The reply is `auth_joined { account_id, player_id, session_token, expires_at }`; the client never supplies a role or player id. Without an account store the command remains `auth.required`. Rejections leave hello/player/role/online and the checksum untouched. An accepted join records an `auth_join` audit entry with code `auth.joined` on the session ring, so `audit_log { tag: "auth_join" }` shows successful joins; a failed join has no session audit ring. Ban rejections are operator-file state and are not audited on a client ring.
 
+
+
+### Offline account management CLI (2026-12-20)
+
+The operator account file can be inspected and maintained offline without starting a listener or loading a world. All three modes require `--accounts PATH`, accept optional `--json` (before or after other flags), reject `--flag=VALUE` spellings, unknown flags, duplicate modes, and dangling values before reading the file, load/validate the file with the same 0600, strict JSON, Argon2id-hash, duplicate-id/name, and role rules as startup, and print the marker for the requested mode with exit 2 on any error. None of them emits a password hash, salt, token, or other secret material.
+
+- `--account-list --accounts PATH [--json]` is read-only. It prints one `ACCOUNT account_id=<id> name="<name>" role=<role>` line per record in stable account-id order, then `SERVER_ACCOUNT_LIST status=ok accounts=N roles=viewer:A mayor:B admin:C path=PATH`. JSON is `{status, path, count, accounts:[{account_id, name, role}]}` in the same order.
+- `--account-remove NAME --accounts PATH [--json]` removes one record by logical display name (trimmed, validated, case-insensitive unique match). Missing (`account.not_found`) or ambiguous (`account.ambiguous`) names fail without writing; success preserves every other record and hash and atomically rewrites the file at mode `0600` through a sibling `.tmp` + rename. Text prints `SERVER_ACCOUNT_REMOVE status=ok account_id=… name="…" accounts=N path=PATH`; JSON is `{status, account_id, name, accounts, path}`. The last account may be removed (`accounts=0`).
+- `--account-set-role NAME ROLE --accounts PATH [--json]` parses ROLE strictly as `viewer`, `mayor`, or `admin` and resolves NAME like remove. A real change updates only that record's role and writes atomically at `0600`; setting the current role is an explicit `changed=0` no-op that leaves the file byte-identical. Text prints `SERVER_ACCOUNT_ROLE status=ok account_id=… name="…" role=… previous=… changed=<0|1> accounts=N path=PATH`; JSON is `{status, account_id, name, role, previous, changed, accounts, path}`.
+
+These modes run before `--account-add`, smokes, save loads, and any listener bind. A server already running keeps its in-memory account store, so an offline edit is observed only after restart. Integration coverage in `crates/server/tests/account_cli.rs` drives the real binary for deterministic ordering, hash-free/secret-free output, strict argument parsing, atomic/0600 preservation, invalid/corrupt/duplicate/insecure file fail-closed behavior, and no-listener execution.
 
 ### Hello gating and token resume (2026-12-02)
 

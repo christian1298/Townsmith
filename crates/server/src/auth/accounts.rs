@@ -205,6 +205,21 @@ impl RoleCounts {
     }
 }
 
+/// The outcome of one `set_role_by_display_name` edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleChange {
+    /// Account identity that was resolved from the logical name.
+    pub account_id: AccountId,
+    /// Canonical stored display name.
+    pub display_name: String,
+    /// Role before the edit.
+    pub previous: AccountRole,
+    /// Role requested (and now stored when `changed` is true).
+    pub role: AccountRole,
+    /// False when the account already had `role`; the file is not rewritten.
+    pub changed: bool,
+}
+
 /// Maximum characters in an account-id suffix after the namespace.
 const MAX_ACCOUNT_SUFFIX_CHARS: usize = 64;
 
@@ -623,6 +638,92 @@ impl AccountStore {
             .and_then(|id| self.records.get(id))
     }
 
+    /// Resolve one account by its logical display name.
+    ///
+    /// The name is validated with [`validate_display_name`] and matched
+    /// case-insensitively after trimming, the same key uniqueness uses. A
+    /// missing name is [`codes::ACCOUNT_NOT_FOUND`]; a name matching more than
+    /// one record is [`codes::ACCOUNT_AMBIGUOUS`] rather than an arbitrary
+    /// winner.
+    pub fn resolve_by_display_name(&self, display_name: &str) -> Result<&AccountRecord, AuthError> {
+        validate_display_name(display_name)?;
+        let key = normalize_name(display_name);
+        let mut matches = self
+            .records
+            .values()
+            .filter(|record| normalize_name(&record.display_name) == key);
+        let Some(first) = matches.next() else {
+            return Err(AuthError::new(
+                codes::ACCOUNT_NOT_FOUND,
+                format!("no account named {:?}", display_name.trim()),
+            ));
+        };
+        if matches.next().is_some() {
+            return Err(AuthError::new(
+                codes::ACCOUNT_AMBIGUOUS,
+                format!("more than one account is named {:?}", display_name.trim()),
+            ));
+        }
+        Ok(first)
+    }
+
+    /// Remove one account by its logical display name.
+    ///
+    /// The name must resolve to exactly one record; a missing, ambiguous, or
+    /// invalid name returns an error and leaves the store untouched. The
+    /// returned record is the removed one; every other record is preserved.
+    pub fn remove_by_display_name(
+        &mut self,
+        display_name: &str,
+    ) -> Result<AccountRecord, AuthError> {
+        let account_id = self
+            .resolve_by_display_name(display_name)?
+            .account_id
+            .clone();
+        let record = self
+            .records
+            .remove(&account_id)
+            .ok_or_else(|| AuthError::new(codes::ACCOUNT_NOT_FOUND, "account disappeared"))?;
+        self.names.remove(&normalize_name(&record.display_name));
+        Ok(record)
+    }
+
+    /// Change one account's role by its logical display name.
+    ///
+    /// The name must resolve to exactly one record. Setting the role it already
+    /// has is an explicit no-op (`changed == false`) and leaves the records
+    /// untouched, so a caller can skip rewriting the file. Credentials, hashes,
+    /// and every other record are preserved.
+    pub fn set_role_by_display_name(
+        &mut self,
+        display_name: &str,
+        role: AccountRole,
+    ) -> Result<RoleChange, AuthError> {
+        let (account_id, previous) = {
+            let record = self.resolve_by_display_name(display_name)?;
+            (record.account_id.clone(), record.role)
+        };
+        let changed = previous != role;
+        if changed {
+            let record = self
+                .records
+                .get_mut(&account_id)
+                .ok_or_else(|| AuthError::new(codes::ACCOUNT_NOT_FOUND, "account disappeared"))?;
+            record.role = role;
+        }
+        let record = self
+            .records
+            .get(&account_id)
+            .ok_or_else(|| AuthError::new(codes::ACCOUNT_NOT_FOUND, "account disappeared"))?;
+        Ok(RoleChange {
+            account_id,
+            display_name: record.display_name.clone(),
+            previous,
+            role,
+            changed,
+        })
+    }
+
     /// Look up a record by id.
     #[must_use]
     pub fn get(&self, account_id: &AccountId) -> Option<&AccountRecord> {
@@ -689,33 +790,23 @@ impl AccountStore {
         })
     }
 
-    /// Write the store to `path` with mode `0600`.
+    /// Write the store to `path` with mode `0600`, atomically.
     ///
-    /// Provisioning is an operator action; this is not reachable from the
-    /// network. The parent directory is not created.
-    #[cfg(unix)]
-    pub fn write(&self, path: &Path) -> Result<(), AuthError> {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-        let json = self.to_json()?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
-        let mut file = options.open(path).map_err(write_error)?;
-        // `mode` only applies on creation; force it for an existing file too.
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(write_error)?;
-        file.write_all(json.as_bytes()).map_err(write_error)?;
-        file.sync_all().map_err(write_error)?;
-        Ok(())
-    }
-
-    /// Write the store to `path` (non-Unix: no mode bits to set).
-    #[cfg(not(unix))]
+    /// Provisioning and operator edits use this path: the canonical JSON goes
+    /// to a sibling `.tmp` file at mode `0600` (Unix), is fsynced, then renamed
+    /// over `path`. A crash leaves either the previous file or the complete new
+    /// one, never a truncated file. The parent directory is not created.
     pub fn write(&self, path: &Path) -> Result<(), AuthError> {
         let json = self.to_json()?;
-        let mut file = fs::File::create(path).map_err(write_error)?;
-        file.write_all(json.as_bytes()).map_err(write_error)?;
-        file.sync_all().map_err(write_error)?;
+        let tmp = sibling_tmp(path);
+        if let Err(error) = write_private(&tmp, json.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(write_error(error));
+        }
         Ok(())
     }
 }
@@ -868,6 +959,41 @@ fn write_error(error: io::Error) -> AuthError {
         codes::ACCOUNT_FILE_UNREADABLE,
         format!("cannot write account file: {error}"),
     )
+}
+
+/// The sibling temporary path used for an atomic save.
+fn sibling_tmp(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+/// Create (or truncate) `path` at mode `0600` and write `bytes`.
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options.open(path).map_err(write_error)?;
+    // `mode` only applies on creation; force it for a leftover file too.
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(write_error)?;
+    file.write_all(bytes).map_err(write_error)?;
+    file.sync_all().map_err(write_error)?;
+    Ok(())
+}
+
+/// Non-Unix builds have no mode bits to set.
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+    let mut file = fs::File::create(path).map_err(write_error)?;
+    file.write_all(bytes).map_err(write_error)?;
+    file.sync_all().map_err(write_error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1182,6 +1308,139 @@ mod tests {
         let error = AccountStore::load(&missing).expect_err("missing");
         assert_eq!(error.code(), codes::ACCOUNT_FILE_UNREADABLE);
 
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn remove_and_set_role_by_display_name_preserve_other_records() {
+        let ada = record_with_role("local:aaaa1111", "Ada", AccountRole::Admin);
+        let grace = record_with_role("local:bbbb2222", "Grace", AccountRole::Viewer);
+        let mut store = store_with(&[ada.clone(), grace.clone()]);
+
+        let change = store
+            .set_role_by_display_name("  ada ", AccountRole::Mayor)
+            .expect("role change");
+        assert_eq!(change.account_id, ada.account_id);
+        assert_eq!(change.display_name, "Ada");
+        assert_eq!(change.previous, AccountRole::Admin);
+        assert_eq!(change.role, AccountRole::Mayor);
+        assert!(change.changed);
+        assert_eq!(
+            store.get(&ada.account_id).map(|r| r.role),
+            Some(AccountRole::Mayor)
+        );
+        assert_eq!(
+            store.get(&ada.account_id).map(|r| r.argon2id_hash.as_str()),
+            Some(VALID_PHC)
+        );
+        assert_eq!(store.get(&grace.account_id), Some(&grace));
+
+        let noop = store
+            .set_role_by_display_name("Ada", AccountRole::Mayor)
+            .expect("same role no-op");
+        assert!(!noop.changed);
+        assert_eq!(noop.previous, AccountRole::Mayor);
+
+        let removed = store
+            .remove_by_display_name("GRACE")
+            .expect("case-insensitive removal");
+        assert_eq!(removed, grace);
+        assert_eq!(store.len(), 1);
+        assert!(store.account_for_display_name("Grace").is_none());
+        let remaining = store.get(&ada.account_id).expect("Ada remains");
+        assert_eq!(remaining.role, AccountRole::Mayor);
+        assert_eq!(remaining.argon2id_hash, ada.argon2id_hash);
+        assert_eq!(remaining.display_name, ada.display_name);
+        assert_eq!(remaining.created_at, ada.created_at);
+    }
+
+    #[test]
+    fn display_name_resolution_rejects_missing_invalid_and_ambiguous() {
+        let ada = record("local:aaaa1111", "Ada");
+        let mut store = store_with(&[ada]);
+        assert_eq!(
+            store
+                .resolve_by_display_name("Nobody")
+                .expect_err("missing")
+                .code(),
+            codes::ACCOUNT_NOT_FOUND
+        );
+        assert_eq!(
+            store
+                .remove_by_display_name("Nobody")
+                .expect_err("missing")
+                .code(),
+            codes::ACCOUNT_NOT_FOUND
+        );
+        assert_eq!(
+            store
+                .set_role_by_display_name("Nobody", AccountRole::Admin)
+                .expect_err("missing")
+                .code(),
+            codes::ACCOUNT_NOT_FOUND
+        );
+        for bad in ["", "   ", "line\nbreak"] {
+            assert_eq!(
+                store
+                    .resolve_by_display_name(bad)
+                    .expect_err("invalid")
+                    .code(),
+                codes::ACCOUNT_NAME_INVALID
+            );
+        }
+
+        // A hand-built store can hold duplicate normalized names even though
+        // `insert`/`parse` reject them; lookup must refuse rather than pick one.
+        let one = record("local:aaaa1111", "Ada");
+        let two = record("local:bbbb2222", "ADA");
+        let ambiguous = AccountStore {
+            path: None,
+            records: BTreeMap::from([(one.account_id.clone(), one), (two.account_id.clone(), two)]),
+            names: BTreeMap::new(),
+        };
+        assert_eq!(
+            ambiguous
+                .resolve_by_display_name("ada")
+                .expect_err("ambiguous")
+                .code(),
+            codes::ACCOUNT_AMBIGUOUS
+        );
+    }
+
+    #[test]
+    fn write_is_atomic_and_leaves_no_temp_file() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "townsmith-auth-atomic-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("accounts.json");
+        let mut store = store_with(&[record("local:aaaa1111", "Ada")]);
+        store.write(&path).expect("first write");
+        let before = fs::read(&path).expect("read first");
+        assert!(!dir.join("accounts.json.tmp").exists());
+
+        store
+            .set_role_by_display_name("Ada", AccountRole::Admin)
+            .expect("role change");
+        store.write(&path).expect("second write");
+        let after = fs::read(&path).expect("read second");
+        assert_ne!(before, after);
+        assert!(
+            !dir.join("accounts.json.tmp").exists(),
+            "temp file is renamed"
+        );
+        let loaded = AccountStore::load(&path).expect("load");
+        assert_eq!(
+            loaded
+                .account_for_display_name("Ada")
+                .map(|record| record.role),
+            Some(AccountRole::Admin)
+        );
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 

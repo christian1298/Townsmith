@@ -562,6 +562,10 @@ pub mod codes {
     /// A record's `role` is not one of `viewer`, `mayor`, or `admin` in the
     /// exact lowercase spelling.
     pub const ACCOUNT_ROLE_INVALID: &str = "account.role_invalid";
+    /// A display-name lookup matched no account in the file.
+    pub const ACCOUNT_NOT_FOUND: &str = "account.not_found";
+    /// A display-name lookup matched more than one account in the file.
+    pub const ACCOUNT_AMBIGUOUS: &str = "account.ambiguous";
     /// The account exists but is disabled; it cannot authenticate.
     pub const ACCOUNT_DISABLED: &str = "account.disabled";
 
@@ -691,6 +695,8 @@ mod tests {
             codes::ACCOUNT_NAME_INVALID,
             codes::ACCOUNT_HASH_INVALID,
             codes::ACCOUNT_ROLE_INVALID,
+            codes::ACCOUNT_NOT_FOUND,
+            codes::ACCOUNT_AMBIGUOUS,
             codes::ACCOUNT_DISABLED,
             codes::TOKEN_TTL_INVALID,
         ];

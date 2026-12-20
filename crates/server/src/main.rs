@@ -1057,6 +1057,373 @@ fn run_account_add(args: &[String], name: &str) -> ! {
     }
 }
 
+/// One parsed offline account-management invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AccountCliMode {
+    List,
+    Remove { name: String },
+    SetRole { name: String, role: AccountRole },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountCliOptions {
+    mode: AccountCliMode,
+    path: PathBuf,
+    json: bool,
+}
+
+/// Stable code and message for a rejected account CLI argument list.
+struct AccountCliArgError {
+    code: &'static str,
+    message: String,
+}
+
+impl AccountCliArgError {
+    fn argument(message: impl Into<String>) -> Self {
+        Self {
+            code: ACCOUNT_ARGUMENT_INVALID,
+            message: message.into(),
+        }
+    }
+}
+
+/// Pick the marker that names the requested account mode.
+///
+/// Used only before a strict parse can fail, so a malformed flag still reports
+/// the marker of the command the operator typed.
+fn account_cli_marker(args: &[String]) -> &'static str {
+    if args.iter().skip(1).any(|argument| {
+        argument == "--account-set-role" || argument.starts_with("--account-set-role=")
+    }) {
+        "SERVER_ACCOUNT_ROLE"
+    } else if args
+        .iter()
+        .skip(1)
+        .any(|argument| argument == "--account-remove" || argument.starts_with("--account-remove="))
+    {
+        "SERVER_ACCOUNT_REMOVE"
+    } else {
+        "SERVER_ACCOUNT_LIST"
+    }
+}
+
+fn account_cli_next_value<'a>(
+    iter: &mut impl Iterator<Item = &'a String>,
+    flag: &str,
+    what: &str,
+) -> Result<String, AccountCliArgError> {
+    let Some(value) = iter.next() else {
+        return Err(AccountCliArgError::argument(format!(
+            "{flag} requires {what}"
+        )));
+    };
+    if value.starts_with("--") {
+        return Err(AccountCliArgError::argument(format!(
+            "{flag} requires {what}, got `{value}`"
+        )));
+    }
+    Ok(value.clone())
+}
+
+/// Strictly parse `--account-list|--account-remove|--account-set-role`.
+///
+/// Unknown flags, `--flag=VALUE` spellings, duplicate modes, and dangling
+/// values are rejected before any account file is read or written. `--accounts
+/// PATH` and `--json` may appear in any order.
+fn parse_account_cli_options(args: &[String]) -> Result<AccountCliOptions, AccountCliArgError> {
+    let mut mode: Option<AccountCliMode> = None;
+    let mut path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1).peekable();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--account-list" => {
+                if mode.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "exactly one account mode flag may be supplied",
+                    ));
+                }
+                mode = Some(AccountCliMode::List);
+            }
+            "--account-remove" => {
+                if mode.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "exactly one account mode flag may be supplied",
+                    ));
+                }
+                let name = account_cli_next_value(&mut iter, "--account-remove", "a name")?;
+                mode = Some(AccountCliMode::Remove { name });
+            }
+            "--account-set-role" => {
+                if mode.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "exactly one account mode flag may be supplied",
+                    ));
+                }
+                let name = account_cli_next_value(&mut iter, "--account-set-role", "a name")?;
+                let raw_role = account_cli_next_value(&mut iter, "--account-set-role", "a role")?;
+                let role = AccountRole::parse(&raw_role).map_err(|error| AccountCliArgError {
+                    code: error.code(),
+                    message: error.message().to_string(),
+                })?;
+                mode = Some(AccountCliMode::SetRole { name, role });
+            }
+            "--accounts" => {
+                if path.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "--accounts may be supplied only once",
+                    ));
+                }
+                let value = account_cli_next_value(&mut iter, "--accounts", "a path")?;
+                path = Some(PathBuf::from(value));
+            }
+            "--json" => json = true,
+            value
+                if value.starts_with("--account-list=")
+                    || value.starts_with("--account-remove=")
+                    || value.starts_with("--account-set-role=")
+                    || value.starts_with("--accounts=") =>
+            {
+                return Err(AccountCliArgError::argument(format!(
+                    "flags do not accept `=`, got `{value}`"
+                )));
+            }
+            value => {
+                return Err(AccountCliArgError::argument(format!(
+                    "unexpected argument `{value}`"
+                )));
+            }
+        }
+    }
+    let Some(mode) = mode else {
+        return Err(AccountCliArgError::argument(
+            "an account mode flag is required",
+        ));
+    };
+    let Some(path) = path else {
+        let flag = match mode {
+            AccountCliMode::List => "--account-list",
+            AccountCliMode::Remove { .. } => "--account-remove",
+            AccountCliMode::SetRole { .. } => "--account-set-role",
+        };
+        return Err(AccountCliArgError {
+            code: ACCOUNT_PATH_REQUIRED,
+            message: format!("{flag} requires --accounts PATH"),
+        });
+    };
+    Ok(AccountCliOptions { mode, path, json })
+}
+
+fn account_cli_error(marker: &str, code: &str, message: &str) -> ! {
+    eprintln!("{marker} status=error code={code} error={message}");
+    std::process::exit(2)
+}
+
+/// One hash-free JSON account row for `--account-list --json`.
+#[derive(serde::Serialize)]
+struct AccountListEntryJson {
+    account_id: String,
+    name: String,
+    role: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct AccountListJson {
+    status: &'static str,
+    path: String,
+    count: usize,
+    accounts: Vec<AccountListEntryJson>,
+}
+
+#[derive(serde::Serialize)]
+struct AccountRemoveJson {
+    status: &'static str,
+    account_id: String,
+    name: String,
+    accounts: usize,
+    path: String,
+}
+
+#[derive(serde::Serialize)]
+struct AccountRoleJson {
+    status: &'static str,
+    account_id: String,
+    name: String,
+    role: &'static str,
+    previous: &'static str,
+    changed: bool,
+    accounts: usize,
+    path: String,
+}
+
+/// `--account-list --accounts PATH [--json]`: read-only account summary.
+///
+/// Loads and validates the file exactly like `--accounts` startup (0600 mode
+/// on Unix, strict JSON/hash/role validation), prints one hash-free `ACCOUNT`
+/// line per record in stable account-id order, then a summary marker. Missing,
+/// insecure, corrupt, or duplicate files fail closed with exit 2; an empty
+/// valid file is `accounts=0`. Never writes, binds, or loads a world.
+fn run_account_list(options: &AccountCliOptions) -> ! {
+    const MARKER: &str = "SERVER_ACCOUNT_LIST";
+    let store = match AccountStore::load(&options.path) {
+        Ok(store) => store,
+        Err(error) => account_cli_error(MARKER, error.code(), error.message()),
+    };
+    let accounts: Vec<AccountListEntryJson> = store
+        .iter()
+        .map(|record| AccountListEntryJson {
+            account_id: record.account_id.to_string(),
+            name: record.display_name.clone(),
+            role: record.role.as_str(),
+        })
+        .collect();
+    if options.json {
+        let payload = AccountListJson {
+            status: "ok",
+            path: options.path.display().to_string(),
+            count: accounts.len(),
+            accounts,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("account list JSON is serializable")
+        );
+    } else {
+        for account in &accounts {
+            println!(
+                "ACCOUNT account_id={} name={} role={}",
+                account.account_id,
+                quote_ban_reason(&account.name),
+                account.role
+            );
+        }
+        let roles = store.role_counts();
+        println!(
+            "{MARKER} status=ok accounts={} roles=viewer:{} mayor:{} admin:{} path={}",
+            accounts.len(),
+            roles.viewer,
+            roles.mayor,
+            roles.admin,
+            options.path.display()
+        );
+    }
+    std::process::exit(0);
+}
+
+/// `--account-remove NAME --accounts PATH [--json]`: remove one account.
+///
+/// The name is validated and matched case-insensitively after trimming. A
+/// missing, invalid, or ambiguous name is refused without writing; a valid
+/// removal rewrites the file atomically at mode `0600`, preserving every other
+/// record, hash, and format field. Never binds or loads a world.
+fn run_account_remove(options: &AccountCliOptions, name: &str) -> ! {
+    const MARKER: &str = "SERVER_ACCOUNT_REMOVE";
+    let mut store = match AccountStore::load(&options.path) {
+        Ok(store) => store,
+        Err(error) => account_cli_error(MARKER, error.code(), error.message()),
+    };
+    let record = match store.remove_by_display_name(name) {
+        Ok(record) => record,
+        Err(error) => account_cli_error(MARKER, error.code(), error.message()),
+    };
+    if let Err(error) = store.write(&options.path) {
+        account_cli_error(MARKER, error.code(), error.message());
+    }
+    let accounts = store.len();
+    if options.json {
+        let payload = AccountRemoveJson {
+            status: "ok",
+            account_id: record.account_id.to_string(),
+            name: record.display_name,
+            accounts,
+            path: options.path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("account remove JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok account_id={} name={} accounts={accounts} path={}",
+            record.account_id,
+            quote_ban_reason(&record.display_name),
+            options.path.display()
+        );
+    }
+    std::process::exit(0);
+}
+
+/// `--account-set-role NAME ROLE --accounts PATH [--json]`: change one role.
+///
+/// The role is parsed by [`AccountRole::parse`] (strict lowercase). The name
+/// resolves case-insensitively after trimming; a missing or invalid name or
+/// role is refused without writing. Setting the role an account already has is
+/// an explicit `changed=0` no-op that does not rewrite the file. A real change
+/// preserves credentials, hashes, and all other records and writes atomically
+/// at mode `0600`. Never binds or loads a world.
+fn run_account_set_role(options: &AccountCliOptions, name: &str, role: AccountRole) -> ! {
+    const MARKER: &str = "SERVER_ACCOUNT_ROLE";
+    let mut store = match AccountStore::load(&options.path) {
+        Ok(store) => store,
+        Err(error) => account_cli_error(MARKER, error.code(), error.message()),
+    };
+    let change = match store.set_role_by_display_name(name, role) {
+        Ok(change) => change,
+        Err(error) => account_cli_error(MARKER, error.code(), error.message()),
+    };
+    if change.changed {
+        if let Err(error) = store.write(&options.path) {
+            account_cli_error(MARKER, error.code(), error.message());
+        }
+    }
+    let accounts = store.len();
+    if options.json {
+        let payload = AccountRoleJson {
+            status: "ok",
+            account_id: change.account_id.to_string(),
+            name: change.display_name,
+            role: change.role.as_str(),
+            previous: change.previous.as_str(),
+            changed: change.changed,
+            accounts,
+            path: options.path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("account role JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok account_id={} name={} role={} previous={} changed={} accounts={accounts} path={}",
+            change.account_id,
+            quote_ban_reason(&change.display_name),
+            change.role.as_str(),
+            change.previous.as_str(),
+            u8::from(change.changed),
+            options.path.display()
+        );
+    }
+    std::process::exit(0);
+}
+
+/// Dispatch the strict offline account-management modes and exit.
+///
+/// Runs before `--account-add`, every smoke, any load, and any listener bind,
+/// so one argument set never serves while an operator edits or inspects the
+/// account file.
+fn run_account_cli(args: &[String]) -> ! {
+    let marker = account_cli_marker(args);
+    let options = match parse_account_cli_options(args) {
+        Ok(options) => options,
+        Err(error) => account_cli_error(marker, error.code, &error.message),
+    };
+    match &options.mode {
+        AccountCliMode::List => run_account_list(&options),
+        AccountCliMode::Remove { name } => run_account_remove(&options, name),
+        AccountCliMode::SetRole { name, role } => run_account_set_role(&options, name, *role),
+    }
+}
+
 /// Print a moderation-CLI failure and exit 2.
 ///
 /// Every operator moderation mode shares this shape so a failed edit is
@@ -1754,6 +2121,22 @@ fn print_usage() {
             "                             Prints SERVER_ACCOUNTS accounts=N status=ok\n",
             "                             Without --listen: validate and exit 0\n",
             "  --account-add NAME         Provision one local account into --accounts,\n",
+            "  --account-list             Read-only list of accounts from --accounts\n",
+            "                             (one hash-free ACCOUNT line per record in\n",
+            "                             account-id order, then SERVER_ACCOUNT_LIST);\n",
+            "                             --json prints one stable-key object. Missing,\n",
+            "                             insecure, or corrupt files exit 2; an empty\n",
+            "                             valid file is accounts=0. Never writes or binds\n",
+            "  --account-remove NAME      Remove one account by logical name from\n",
+            "                             --accounts (case-insensitive, trimmed) and write\n",
+            "                             atomically at 0600; missing/invalid/ambiguous\n",
+            "                             names exit 2 without writing. Prints\n",
+            "                             SERVER_ACCOUNT_REMOVE; --json supported\n",
+            "  --account-set-role NAME ROLE\n",
+            "                             Change one account's role (viewer|mayor|admin)\n",
+            "                             in --accounts and write atomically at 0600;\n",
+            "                             same role is a changed=0 no-op without rewrite.\n",
+            "                             Prints SERVER_ACCOUNT_ROLE; --json supported\n",
             "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
             "                             Prints SERVER_BANS status=ok bans=N\n",
             "  --ban-list [PATH]          Validate the ban file and print one\n",
@@ -1864,6 +2247,19 @@ fn main() {
             );
             std::process::exit(2);
         }
+    }
+    // Offline account management is operator tooling too: strict parsing,
+    // read-only or atomic edit, exit before any smoke, load, or bind. It never
+    // serves and never needs a password environment variable.
+    if args.iter().skip(1).any(|argument| {
+        argument == "--account-list"
+            || argument.starts_with("--account-list=")
+            || argument == "--account-remove"
+            || argument.starts_with("--account-remove=")
+            || argument == "--account-set-role"
+            || argument.starts_with("--account-set-role=")
+    }) {
+        run_account_cli(&args);
     }
     // Provisioning is an operator mode: it writes the account file and exits
     // before any smoke, load, or bind runs. It is never a served command.

@@ -472,6 +472,21 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 - **Offline save comparison.** `townsmith-content save diff <save-a> <save-b> [--json]` compares two existing saves read-only without writing either file. Text prints `SAVE_DIFF status=ok changed=<0|1> …` with bounded `SAVE_DIFF_STORE` and `SAVE_DIFF_CHANGE` details; JSON includes deterministic `a`, `b`, changed flags, all eight store summaries and a bounded `changes[]` list (64 entries, paths capped at 256 chars). Inputs are capped at 512 MiB; malformed/missing inputs fail with stable `save.*` codes and exit 1, usage exits 2, and a successful comparison with differences still exits 0.
 - **Per-IP failed-attempt budget.** Failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume` and pre-auth deadline expiries are charged per canonical peer IP (IPv4-mapped IPv6 collapses to IPv4) at 10 failures per 60 s window with a 4,096-entry bounded map. Exhaustion rejects new connections or the next pre-auth frame with `auth.rate_limited`; successful auth, `not_hello` probes and already-authenticated sessions are unaffected, and existing 16/IP + 256-global pre-auth caps and per-name cooldown stay unchanged. Details and tests are in [[83 - Remote Transport and Authentication]] and D-054.
 
+### Offline account management (2026-12-20)
+
+Account changes are operator actions on the 0600 account file; the running server holds its loaded store in memory, so stop the server (or restart it) after an offline edit.
+
+```bash
+townsmith-server --account-list --accounts /srv/townsmith/accounts.json
+townsmith-server --account-list --accounts /srv/townsmith/accounts.json --json
+townsmith-server --account-remove "Display Name" --accounts /srv/townsmith/accounts.json
+townsmith-server --account-set-role "Display Name" admin --accounts /srv/townsmith/accounts.json --json
+```
+
+- Output is hash-free and secret-free. List is sorted by account id (`SERVER_ACCOUNT_LIST`), remove prints `SERVER_ACCOUNT_REMOVE`, set-role prints `SERVER_ACCOUNT_ROLE`; `--json` is machine-readable and strict flags reject `--flag=value`, unknown/duplicate flags, and missing `--accounts`.
+- Remove and role changes validate the whole account file exactly like startup and fail closed on missing, corrupt, insecure, duplicate, or bad-hash/role files. Names are matched case-insensitively after trimming; of course use the exact display name in scripts. Remove/role rewrites are atomic `0600` (`.tmp` + rename), preserve all other records and hashes, and set-role is a byte-identical `changed=0` no-op when the role is unchanged. `account.not_found`/`account.ambiguous` refuse without writing.
+- These commands bind no listener and load no world. A malformed invocation exits 2 with the requested mode marker and stable code.
+
 ## 6. Incident procedure
 
 1. Stop accepting new clients; keep the process for logs if it is safe.
