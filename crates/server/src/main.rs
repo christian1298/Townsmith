@@ -1446,32 +1446,84 @@ fn ban_file_path(args: &[String], marker: &str, flag: &str) -> PathBuf {
     }
 }
 
-/// Resolve the ban file for `--ban-list`.
+/// Parsed `--ban-list` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BanListOptions {
+    path: PathBuf,
+    json: bool,
+}
+
+/// Parse `--ban-list [PATH] --json` and `--ban-list --bans PATH --json`.
 ///
-/// `--ban-list PATH` names its own file; a bare `--ban-list` (including
-/// `--ban-list --bans PATH`) falls back to `--bans`, so both spellings listed in
-/// the usage text work and a trailing flag never swallows the next option.
-fn ban_list_path(args: &[String]) -> PathBuf {
-    if let Some(argument) = args
-        .iter()
-        .find(|argument| argument.starts_with("--ban-list="))
-    {
-        ban_cli_error(
-            "SERVER_BANS",
-            ACCOUNT_ARGUMENT_INVALID,
-            &format!(
-                "--ban-list does not accept `=`, pass `--ban-list PATH` instead of `{argument}`"
-            ),
-        );
-    }
-    if let Some(index) = args.iter().position(|argument| argument == "--ban-list") {
-        if let Some(value) = args.get(index + 1) {
-            if !value.starts_with("--") {
-                return PathBuf::from(value);
+/// The offline list is strict: an unknown option, a `=` spelling, a duplicate
+/// flag, or both an inline PATH and `--bans PATH` is a usage error (exit 2)
+/// rather than a silently ignored typo. `argv[0]` is skipped.
+fn ban_list_options(args: &[String]) -> Result<BanListOptions, String> {
+    let mut list_seen = false;
+    let mut own_path: Option<PathBuf> = None;
+    let mut bans_path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1).peekable();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--ban-list" => {
+                if list_seen {
+                    return Err("--ban-list may be given only once".to_string());
+                }
+                list_seen = true;
+                if let Some(value) = iter.peek() {
+                    if !value.starts_with("--") {
+                        own_path = Some(PathBuf::from(iter.next().expect("peeked argument")));
+                    }
+                }
             }
+            "--bans" => {
+                if bans_path.is_some() {
+                    return Err("--bans may be given only once".to_string());
+                }
+                let Some(value) = iter.next() else {
+                    return Err("--bans requires a value".to_string());
+                };
+                if value.starts_with("--") {
+                    return Err(format!("--bans requires a path, got `{value}`"));
+                }
+                bans_path = Some(PathBuf::from(value));
+            }
+            "--json" => {
+                if json {
+                    return Err("--json may be given only once".to_string());
+                }
+                json = true;
+            }
+            value if value.starts_with("--ban-list=") => {
+                return Err(format!(
+                    "--ban-list does not accept `=`, pass `--ban-list PATH` instead of `{value}`"
+                ));
+            }
+            value if value.starts_with("--bans=") => {
+                return Err(format!(
+                    "--bans does not accept `=`, pass `--bans PATH` instead of `{value}`"
+                ));
+            }
+            value if value.starts_with("--json=") => {
+                return Err(format!(
+                    "--json is a presence flag, does not accept `=`, got `{value}`"
+                ));
+            }
+            value => return Err(format!("unexpected argument `{value}`")),
         }
     }
-    ban_file_path(args, "SERVER_BANS", "--ban-list")
+    if !list_seen {
+        return Err("--ban-list is required".to_string());
+    }
+    let path = match (own_path, bans_path) {
+        (Some(path), None) | (None, Some(path)) => path,
+        (None, None) => return Err("--ban-list requires --bans PATH".to_string()),
+        (Some(_), Some(_)) => {
+            return Err("--ban-list PATH and --bans PATH are mutually exclusive".to_string());
+        }
+    };
+    Ok(BanListOptions { path, json })
 }
 
 /// One `expires=<unix|never>` console value.
@@ -1484,25 +1536,170 @@ fn ban_created_by_text(created_by: Option<&str>) -> String {
     created_by.map_or_else(String::new, |actor| format!(" created_by={actor}"))
 }
 
-/// `--ban-list [PATH]`: validate the ban file like startup, print one
+/// Maximum characters of a `--ban-list --json` error detail.
+const BAN_LIST_JSON_ERROR_CHARS: usize = 512;
+
+/// Deterministic JSON error object for `--ban-list --json` failures.
+///
+/// The human marker still goes to stderr; stdout carries one parseable object
+/// with stable keys, matching `--verify-all --json`.
+#[derive(serde::Serialize)]
+struct BanListErrorJson<'a> {
+    status: &'static str,
+    code: &'a str,
+    error: &'a str,
+}
+
+fn bounded_ban_list_error(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars.by_ref().take(BAN_LIST_JSON_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+/// Print the `SERVER_BANS` failure marker, optional JSON error, and exit 2.
+fn ban_list_cli_error(json: bool, code: &str, message: &str) -> ! {
+    eprintln!("SERVER_BANS status=error code={code} error={message}");
+    if json {
+        let bounded = bounded_ban_list_error(message);
+        let payload = BanListErrorJson {
+            status: "error",
+            code,
+            error: &bounded,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban list error JSON is serializable")
+        );
+    }
+    std::process::exit(2);
+}
+
+/// Counts for one `--ban-list --json` object.
+#[derive(serde::Serialize)]
+struct BanListCountsJson {
+    identity: usize,
+    ip_exact: usize,
+    ip_cidr: usize,
+}
+
+/// One identity-ban record in `--ban-list --json`.
+#[derive(serde::Serialize)]
+struct BanIdentityJson<'a> {
+    account_id: String,
+    reason: &'a str,
+    created_at: u64,
+    expires_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_by: Option<&'a str>,
+}
+
+/// One IP-ban record (exact host or CIDR range) in `--ban-list --json`.
+#[derive(serde::Serialize)]
+struct BanIpJson<'a> {
+    kind: &'static str,
+    address: String,
+    reason: &'a str,
+    created_at: u64,
+    expires_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_by: Option<&'a str>,
+}
+
+/// One deterministic `--ban-list --json` success object.
+#[derive(serde::Serialize)]
+struct BanListJson<'a> {
+    status: &'static str,
+    file: String,
+    missing: bool,
+    counts: BanListCountsJson,
+    identity_bans: Vec<BanIdentityJson<'a>>,
+    ip_bans: Vec<BanIpJson<'a>>,
+}
+
+/// Render the stable one-line JSON list: same active records and order as the
+/// text list, normalized ids/addresses/CIDRs, explicit `null` for a permanent
+/// ban, and `created_by` only when the record carries one.
+fn ban_list_json(path: &Path, missing: bool, list: &BanList) -> String {
+    let identity_bans = list
+        .iter()
+        .map(|entry| BanIdentityJson {
+            account_id: entry.account_id.to_string(),
+            reason: &entry.reason,
+            created_at: entry.created_at,
+            expires_at: entry.expires_at,
+            created_by: entry.created_by.as_deref(),
+        })
+        .collect();
+    let ip_bans = list
+        .ip_iter()
+        .map(|(network, record)| BanIpJson {
+            kind: if network.is_host() { "ip" } else { "cidr" },
+            address: network.to_string(),
+            reason: &record.reason,
+            created_at: record.created_at_unix,
+            expires_at: record.expires_at_unix,
+            created_by: record.created_by.as_deref(),
+        })
+        .collect();
+    let ip_cidr = list.ip_range_len();
+    let ip_exact = list.ip_len() - ip_cidr;
+    let payload = BanListJson {
+        status: "ok",
+        file: path.display().to_string(),
+        missing,
+        counts: BanListCountsJson {
+            identity: list.len(),
+            ip_exact,
+            ip_cidr,
+        },
+        identity_bans,
+        ip_bans,
+    };
+    serde_json::to_string(&payload).expect("ban list JSON is serializable")
+}
+
+/// `--ban-list [PATH] [--json]`: validate the ban file like startup, print one
 /// `BAN ...`, `BAN_IP ...`, or `BAN_CIDR ...` line per record in stable key
 /// order, then a `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary
-/// and exit. Exact hosts and CIDR ranges have distinct line kinds.
+/// and exit. With `--json`, print one stable-key JSON object instead of the
+/// text lines.
 ///
 /// Expired entries are pruned from the in-memory view with the current clock,
 /// so an old file lists only live bans. This is a read-only list, not a
-/// mutation: a missing file reports `bans=0 file=missing` and exits 0, while a
-/// corrupt or insecure file fails closed with exit 2.
+/// mutation: a missing file reports `bans=0 file=missing` (or the JSON object
+/// with `missing: true`) and exits 0, while a corrupt or insecure file fails
+/// closed with exit 2.
 fn run_ban_list(args: &[String]) -> ! {
-    let path = ban_list_path(args);
-    if !path.exists() {
-        println!("SERVER_BANS status=ok bans=0 file=missing");
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
+    let options = match ban_list_options(args) {
+        Ok(options) => options,
+        Err(message) => ban_list_cli_error(json_requested, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    if !options.path.exists() {
+        if options.json {
+            println!(
+                "{}",
+                ban_list_json(&options.path, true, &BanList::default())
+            );
+        } else {
+            println!("SERVER_BANS status=ok bans=0 file=missing");
+        }
         std::process::exit(0);
     }
-    let list = match BanList::load_at(&path, clock_secs()) {
+    let list = match BanList::load_at(&options.path, clock_secs()) {
         Ok(list) => list,
-        Err(error) => ban_cli_error("SERVER_BANS", error.code(), error.message()),
+        Err(error) => ban_list_cli_error(options.json, error.code(), error.message()),
     };
+    if options.json {
+        println!("{}", ban_list_json(&options.path, false, &list));
+        std::process::exit(0);
+    }
     // `BanList` keeps `BTreeMap`s keyed by account id and normalized IP, so
     // iteration is already in the deterministic order the console promises.
     for entry in list.iter() {
@@ -1535,7 +1732,7 @@ fn run_ban_list(args: &[String]) -> ! {
         "SERVER_BANS status=ok bans={} ip_bans={} file={}",
         list.len(),
         list.ip_len(),
-        path.display()
+        options.path.display()
     );
     std::process::exit(0);
 }
@@ -2146,6 +2343,7 @@ fn print_usage() {
             "                             status=ok bans=N ip_bans=M file=PATH\n",
             "                             (file=missing when absent), exit 0.\n",
             "                             PATH may be omitted: then --bans PATH is used.\n",
+            "                             --json prints one stable-key JSON object instead.\n",
             "                             Corrupt/insecure exits 2; never needs --accounts\n",
             "  --ban-add ACCOUNT_ID       Add one identity ban to --bans and exit;\n",
             "                             optional --reason TEXT (or --ban-reason, the\n",
@@ -2207,7 +2405,10 @@ fn main() {
     // Ban listing, removal, and addition are operator modes too: each reads or
     // writes the ban file and exits before any smoke, load, or bind runs. None
     // is a served command, and none requires --accounts.
-    if args.iter().any(|argument| argument == "--ban-list") {
+    if args
+        .iter()
+        .any(|argument| argument == "--ban-list" || argument.starts_with("--ban-list="))
+    {
         run_ban_list(&args);
     }
     match key_value_arg(&args, "--ban-remove-ip") {
@@ -3532,21 +3733,113 @@ mod tests {
     }
 
     #[test]
-    fn ban_list_path_prefers_its_own_value_then_falls_back_to_bans() {
+    fn ban_list_options_accepts_path_or_bans_and_optional_json() {
         assert_eq!(
-            ban_list_path(&args(&["--ban-list", "/tmp/a.json"])),
-            PathBuf::from("/tmp/a.json")
+            ban_list_options(&args(&["townsmith-server", "--ban-list", "/tmp/a.json"]))
+                .expect("inline path"),
+            BanListOptions {
+                path: PathBuf::from("/tmp/a.json"),
+                json: false,
+            }
         );
         assert_eq!(
-            ban_list_path(&args(&["--ban-list", "--bans", "/tmp/b.json"])),
-            PathBuf::from("/tmp/b.json"),
-            "a bare --ban-list must not swallow the next flag"
+            ban_list_options(&args(&[
+                "townsmith-server",
+                "--ban-list",
+                "--bans",
+                "/tmp/b.json",
+                "--json",
+            ]))
+            .expect("bare ban-list reuses --bans"),
+            BanListOptions {
+                path: PathBuf::from("/tmp/b.json"),
+                json: true,
+            }
         );
         assert_eq!(
-            ban_list_path(&args(&["--bans", "/tmp/b.json", "--ban-list"])),
-            PathBuf::from("/tmp/b.json"),
-            "a trailing --ban-list reuses --bans"
+            ban_list_options(&args(&[
+                "townsmith-server",
+                "--bans",
+                "/tmp/b.json",
+                "--json",
+                "--ban-list",
+            ]))
+            .expect("trailing ban-list reuses --bans"),
+            BanListOptions {
+                path: PathBuf::from("/tmp/b.json"),
+                json: true,
+            }
         );
+    }
+
+    #[test]
+    fn ban_list_options_rejects_duplicate_equals_and_conflicting_forms() {
+        for (values, expected) in [
+            (
+                vec!["townsmith-server", "--ban-list=/tmp/a.json"],
+                "does not accept `=`",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--ban-list",
+                    "/tmp/a.json",
+                    "--bans",
+                    "/tmp/b.json",
+                ],
+                "mutually exclusive",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--ban-list",
+                    "/tmp/a.json",
+                    "--ban-list",
+                    "/tmp/b.json",
+                ],
+                "only once",
+            ),
+            (
+                vec!["townsmith-server", "--ban-list", "/tmp/a.json", "--json=1"],
+                "presence flag",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--ban-list",
+                    "/tmp/a.json",
+                    "--json",
+                    "--json",
+                ],
+                "only once",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--ban-list",
+                    "/tmp/a.json",
+                    "--bans=/tmp/b.json",
+                ],
+                "does not accept `=`",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--ban-list",
+                    "/tmp/a.json",
+                    "--ban-add",
+                    "local:aaaa",
+                ],
+                "unexpected argument",
+            ),
+            (
+                vec!["townsmith-server", "--ban-list", "--bans"],
+                "requires a value",
+            ),
+        ] {
+            let error = ban_list_options(&args(&values)).expect_err("strict args");
+            assert!(error.contains(expected), "{values:?}: {error}");
+        }
     }
 
     #[test]
