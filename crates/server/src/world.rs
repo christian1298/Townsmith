@@ -1799,6 +1799,9 @@ impl ServerWorld {
         }
         self.hello = false;
         self.closed = false;
+        // A closed connection is no longer pinned in the parked table by its
+        // peer address; any open resume window still keeps it for reconnect.
+        self.peer_ip = None;
     }
 
     /// Install the state for `connection_id`, parking the previous session.
@@ -1838,7 +1841,13 @@ impl ServerWorld {
     fn prune_parked_sessions(&mut self) {
         let tick = self.tick;
         self.sessions.retain(|_, state| {
-            state.hello
+            // The listener assigns the peer address immediately after opening
+            // a connection and clears it in `close_connection`. Keep such a
+            // parked connection's state (including its peer IP) until it
+            // closes: it may not have sent `hello` yet, and dropping it here
+            // would let an IP-banned client bypass the address check.
+            state.peer_ip.is_some()
+                || state.hello
                 || state
                     .resume_window
                     .as_ref()
@@ -7286,6 +7295,35 @@ mod tests {
     }
 
     #[test]
+    fn parked_unauthenticated_connection_keeps_peer_ip_until_closed() {
+        let mut world = ServerWorld::new(2026);
+        let peer: IpAddr = "198.51.100.23".parse().expect("peer ip");
+        let first = world.open_connection();
+        world.set_session_ip(first, peer);
+        let second = world.open_connection();
+        world.set_session_ip(second, "198.51.100.24".parse().expect("peer ip"));
+
+        // Opening a second connection parks the first before its first frame.
+        world.activate_session(first);
+        assert_eq!(world.peer_ip, Some(peer));
+        assert!(!world.hello_accepted());
+        world.activate_session(second);
+        assert!(world.sessions.contains_key(&first));
+
+        world.close_connection(first);
+        assert_eq!(world.peer_ip, None);
+        world.activate_session(second);
+        assert!(world.sessions.contains_key(&first));
+        let third = world.open_connection();
+        assert_ne!(third, first);
+        assert!(
+            !world.sessions.contains_key(&first),
+            "closed pre-auth connection is pruneable after its peer ip is cleared"
+        );
+        assert!(world.sessions.contains_key(&second));
+    }
+
+    #[test]
     fn parked_auth_sessions_are_pruned_and_release_locks_on_a_later_disconnect() {
         let mut world = auth_world(1_700_000_000);
         let first = world.open_connection();
@@ -7324,7 +7362,9 @@ mod tests {
         // A hundred connection switches inside the window keep the two windows
         // but sweep every hello-less placeholder parked by the churn.
         for _ in 0..100 {
-            assert!(world.open_connection() > second);
+            let churn = world.open_connection();
+            assert!(churn > second);
+            world.close_connection(churn);
         }
         assert!(
             world.sessions.len() <= 3,
