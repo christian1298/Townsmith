@@ -237,6 +237,10 @@ impl IndustryStore {
     /// pristine or missing entries are exactly `1.0`, while wear lowers output
     /// monotonically to the quarter floor. Residents still eat at the full
     /// rate, and a missing site never fails the tick.
+    ///
+    /// A zero, negative, or non-finite `dt_s` is a deterministic no-op: the
+    /// store keeps its stockpile, production totals, cached `food_supply`, and
+    /// checksum unchanged, and the returned tick reports the cached supply.
     pub fn tick_with_power_and_conditions(
         &mut self,
         dt_s: f64,
@@ -250,11 +254,15 @@ impl IndustryStore {
         } else {
             0.0
         };
-        let dt = if dt_s.is_finite() {
-            dt_s.clamp(0.0, MAX_INDUSTRY_TICK_SECONDS)
-        } else {
-            0.0
-        };
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return IndustryTick {
+                food_supply: self.food_supply,
+                power_supply: power,
+                stockpile: self.stockpile,
+                ..IndustryTick::default()
+            };
+        }
+        let dt = dt_s.clamp(0.0, MAX_INDUSTRY_TICK_SECONDS);
         let days = dt / DAY_SECONDS;
         let mut wood = 0.0;
         let mut food = 0.0;
@@ -564,6 +572,29 @@ mod tests {
         assert_eq!(tick.food_consumed, 2.0);
         assert_eq!(store.stockpile.food, 8.0);
         assert_eq!(store.food_supply, 1.0);
+    }
+
+    #[test]
+    fn zero_and_non_finite_ticks_preserve_cached_food_supply() {
+        let mut store = IndustryStore::new(2026);
+        store.add_site(1, IndustryKind::Farm).expect("site");
+        store.stockpile.food = 25.0;
+        let partial = store.tick(DAY_SECONDS, &BTreeMap::new(), 100);
+        assert!((partial.food_supply - 0.25).abs() < 0.001);
+        assert_eq!(store.food_supply, partial.food_supply);
+        let before = store.clone();
+        let checksum = store.checksum();
+        let staffing = staffing(&[(1, 10)]);
+
+        for dt in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let tick = store.tick(dt, &staffing, 100);
+            assert_eq!(store, before, "dt={dt} must not mutate the store");
+            assert_eq!(store.checksum(), checksum, "dt={dt} must keep checksum");
+            assert_eq!(tick.food_supply, 0.25, "dt={dt} keeps cached supply");
+            assert_eq!(tick.food, 0.0);
+            assert_eq!(tick.food_consumed, 0.0);
+            assert_eq!(tick.stockpile, before.stockpile);
+        }
     }
 
     #[test]

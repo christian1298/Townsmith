@@ -21516,7 +21516,7 @@ fn plan_upgrade(
         ));
     }
     let complete = match construction.site(id) {
-        Some(site) => site.is_complete() || site.completed_at_s.is_some(),
+        Some(site) => site.is_complete(),
         None => true,
     };
     let request = UpgradeRequest {

@@ -1174,6 +1174,11 @@ impl ConstructionStore {
             {
                 return Err(ConstructionError::InvalidSite("completion time is invalid"));
             }
+            if site.completed_at_s.is_some() && !site.is_complete() {
+                return Err(ConstructionError::InvalidSite(
+                    "completion time is set on an incomplete site",
+                ));
+            }
             if site.materials_delivered > site.materials_required {
                 return Err(ConstructionError::InvalidSite(
                     "delivered materials exceed the requirement",
@@ -2091,12 +2096,38 @@ mod tests {
         let mut store = ConstructionStore::new(4, 1_000_000);
         store.add_priced_site(1, 10_000, 2_000.0).unwrap();
         assert_eq!(store.site(1).unwrap().completed_at_s, None);
-        store.site_mut(1).unwrap().completed_at_s = Some(42.0);
+        {
+            let site = store.site_mut(1).unwrap();
+            site.phase = ConstructionPhase::Complete;
+            site.phase_progress = 1.0;
+            site.completed_at_s = Some(42.0);
+        }
         let json = store.to_json_pretty().expect("json");
         let decoded = ConstructionStore::from_json(&json).expect("decode");
         assert_eq!(decoded.site(1).unwrap().completed_at_s, Some(42.0));
         let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
         value["sites"]["1"]["completed_at_s"] = serde_json::json!(-1.0);
         assert!(ConstructionStore::from_json(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn completed_at_on_incomplete_site_is_rejected_on_load_and_validate() {
+        let mut store = ConstructionStore::new(4, 1_000_000);
+        store.add_site(1, 100).expect("site");
+        {
+            let site = store.site_mut(1).expect("site");
+            site.phase = ConstructionPhase::Foundation;
+            site.phase_progress = 0.5;
+            site.completed_at_s = Some(0.0);
+        }
+        assert!(matches!(
+            store.validate(),
+            Err(ConstructionError::InvalidSite(
+                "completion time is set on an incomplete site"
+            ))
+        ));
+
+        let json = store.to_json_pretty().expect("json");
+        assert!(ConstructionStore::from_json(&json).is_err());
     }
 }
