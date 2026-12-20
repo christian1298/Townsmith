@@ -137,7 +137,7 @@ extends Control
 ##   MAIN_MENU_SUMMARY status=ok checks=N named=1 multi=1
 ##   MAIN_MENU_SLOTS status=ok checks=N slots=3 readable=M
 ##   SLOT_META status=ok checks=N pop=1 age=1 legacy=1
-##   SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1
+##   SLOT_SORT status=ok name=1 population=1 age=1 saved=1 missing=1 persist=1
 ## It covers zero/one/many readable slots, the newest-first focus, disabled
 ## Empty/corrupt rows, Esc close, slot selection hand-off, EN/DE
 ## accessibility, and the Continue summary for a named single slot, an
@@ -1244,23 +1244,33 @@ func _has_corrupt_slot() -> bool:
 
 ## Display order for the picker. `name` keeps slot order (the default and the
 ## pre-sort behaviour); the metadata modes sort descending and put a missing or
-## invalid value (the `-1` the probe stores) last. Every mode breaks ties on the
-## slot number, so the order is deterministic when two saves share a population
-## or day, or when both are missing.
+## invalid value (the `-1` the probe stores) last. `saved` sorts by the save
+## file's modification time descending, with missing files last. Every mode
+## breaks ties on the slot number, so the order is deterministic when two saves
+## share a population, day, timestamp, or are both missing.
 func _slot_sort_entries(states: Array, mode := "") -> Array:
 	var sort_mode := MenuSettings.sanitize_slot_sort(
 		mode if not mode.is_empty() else _slot_sort
 	)
 	var sorted := states.duplicate()
-	if sort_mode != "population" and sort_mode != "age":
+	if sort_mode == "name":
 		sorted.sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
 		return sorted
-	var key := "population" if sort_mode == "population" else "age_days"
+	var key := "modified_unix"
+	if sort_mode == "population":
+		key = "population"
+	elif sort_mode == "age":
+		key = "age_days"
 	sorted.sort_custom(func(a, b):
 		var a_value := int(a.get(key, -1))
 		var b_value := int(b.get(key, -1))
 		var a_missing := a_value < 0
 		var b_missing := b_value < 0
+		if sort_mode == "saved":
+			if not bool(a.get("present", a_value > 0)):
+				a_missing = true
+			if not bool(b.get("present", b_value > 0)):
+				b_missing = true
 		if a_missing != b_missing:
 			return not a_missing
 		if a_value != b_value:
@@ -7382,6 +7392,7 @@ func _run_slots_smoke() -> void:
 		"base.ui.menu.slots.sort.name",
 		"base.ui.menu.slots.sort.population",
 		"base.ui.menu.slots.sort.age",
+		"base.ui.menu.slots.sort.saved",
 		"base.ui.menu.slots.a11y.sort",
 		"base.ui.menu.slots.a11y.sort_hint",
 	]:
@@ -7488,6 +7499,24 @@ func _run_slots_smoke() -> void:
 	checks += 1
 	if _slot_order(_slot_sort_entries(_slot_states(), "age")) != [1, 3, 2]:
 		failures.append("sort_age_tie")
+	# Saved-time sort: newest modification first, missing files last, slot
+	# tie-break when timestamps are equal.
+	var saved_states := [
+		{"slot": 1, "present": true, "modified_unix": 100},
+		{"slot": 2, "present": true, "modified_unix": 300},
+		{"slot": 3, "present": false, "modified_unix": 0},
+	]
+	checks += 1
+	if _slot_order(_slot_sort_entries(saved_states, "saved")) != [2, 1, 3]:
+		failures.append("sort_saved")
+	saved_states[2] = {"slot": 3, "present": true, "modified_unix": 100}
+	checks += 1
+	if _slot_order(_slot_sort_entries(saved_states, "saved")) != [2, 1, 3]:
+		failures.append("sort_saved_tie")
+	saved_states[1] = {"slot": 2, "present": false, "modified_unix": 999}
+	checks += 1
+	if _slot_order(_slot_sort_entries(saved_states, "saved")) != [1, 3, 2]:
+		failures.append("sort_saved_missing_present")
 	# The control is a focus stop; opening the picker leaves focus on a row.
 	_open_slot_picker()
 	checks += 1
@@ -7524,6 +7553,16 @@ func _run_slots_smoke() -> void:
 	checks += 1
 	if _slot_sort != "population":
 		failures.append("sort_reload")
+	_slot_sort = "name"
+	_on_slot_sort_selected(3)
+	checks += 1
+	if str(MenuSettings.load_from(_settings_path).get("slot_sort", "")) != "saved":
+		failures.append("sort_saved_persist")
+	_slot_sort = "name"
+	_load_settings()
+	checks += 1
+	if _slot_sort != "saved":
+		failures.append("sort_saved_reload")
 	# A hand-edited bad value and a missing key both fall back to Name.
 	var bad_settings := ConfigFile.new()
 	bad_settings.set_value("gameplay", "slot_sort", "sideways")
@@ -7588,7 +7627,7 @@ func _run_slots_smoke() -> void:
 	if failures.is_empty():
 		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
 		print("SLOT_META status=ok checks=%d pop=1 age=1 legacy=1" % meta_checks)
-		print("SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1")
+		print("SLOT_SORT status=ok name=1 population=1 age=1 saved=1 missing=1 persist=1")
 		get_tree().quit(0)
 	else:
 		for failure in failures:

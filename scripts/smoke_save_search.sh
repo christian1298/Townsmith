@@ -5,7 +5,7 @@
 # `user://save_search_smoke/` campaign root and proves case/diacritic-insensitive
 # matching, the no-match line, empty-query reset, Esc clearing the query before
 # closing, the search ⇄ sort ⇄ rows ⇄ footer focus ring, EN/DE labels, and that
-# the existing three sorts are untouched. It prints:
+# the four sorts (legacy name/population/age plus saved) are in place. It prints:
 #
 #   SAVE_SEARCH status=ok checks=N search=1 nomatch=1 fold=1 escape=1 i18n=1 pad=1
 set -euo pipefail
