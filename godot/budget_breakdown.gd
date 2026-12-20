@@ -15,7 +15,11 @@ extends VBoxContainer
 ## Layout is built once in `_init()`; `refresh()` rewrites text and visibility
 ## only, so the dashboard's 0.5 s cadence allocates no nodes. Each category row
 ## is a focusable button that reuses the build strip's gold focus ring; Enter or
-## a pad press expands the row to its top contributors.
+## a pad press expands the row to its top contributors. A focusable Sort
+## control cycles session-only presentation modes Default (canonical order),
+## Name (localized label ascending, key tie), and Amount (absolute amount
+## descending, unavailable last, key tie); Copy/Export stay canonical full-model
+## TSV.
 
 const CATEGORY_INCOME := [
 	"resident_tax",
@@ -75,6 +79,20 @@ const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "budget_breakdown.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_AMOUNT := "amount"
+const SORT_ORDER: Array[String] = [SORT_DEFAULT, SORT_NAME, SORT_AMOUNT]
+const SORT_KEYS := {
+	"default": "base.ui.budget.sort.default",
+	"name": "base.ui.budget.sort.name",
+	"amount": "base.ui.budget.sort.amount",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"name": "Name",
+	"amount": "Amount",
+}
 const EXPORT_ROW_ORDER := [
 	"resident_tax",
 	"business_tax",
@@ -102,8 +120,11 @@ const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 var _i18n
 var _title: Label
 var _period: Label
+var _rows_box: VBoxContainer
 var _income_header: Label
 var _expense_header: Label
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _total: Label
 var _hint: Label
 var _rows: Array[Button] = []
@@ -165,16 +186,20 @@ func _init() -> void:
 	_expense_header = _make_header("BudgetExpenseHeader")
 
 	# Blocks are built once for every category; only their parent order differs
-	# between the income and expense groups.
+	# between the income and expense groups, or the flat sorted views.
 	_add_rows(ALL_ROW_KEYS)
-	add_child(_income_header)
+	_rows_box = VBoxContainer.new()
+	_rows_box.name = "BudgetRows"
+	_rows_box.add_theme_constant_override("separation", 3)
+	add_child(_rows_box)
+	_rows_box.add_child(_income_header)
 	for key in CATEGORY_INCOME:
-		add_child(_row_blocks[key]["block"])
+		_rows_box.add_child(_row_blocks[key]["block"])
 	for key in ZONE_KEYS:
-		add_child(_row_blocks[key]["block"])
-	add_child(_expense_header)
+		_rows_box.add_child(_row_blocks[key]["block"])
+	_rows_box.add_child(_expense_header)
 	for key in CATEGORY_EXPENSE:
-		add_child(_row_blocks[key]["block"])
+		_rows_box.add_child(_row_blocks[key]["block"])
 
 	_total = Label.new()
 	_total.name = "BudgetTotal"
@@ -183,6 +208,10 @@ func _init() -> void:
 	_total.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_total.focus_mode = Control.FOCUS_NONE
 	add_child(_total)
+
+	_sort_button = _make_action_button("Sort: Default", "BudgetSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "BudgetActions"
@@ -242,13 +271,19 @@ func configure(i18n) -> void:
 	_i18n = i18n
 	_refresh_titles()
 	_hint.text = _t("base.ui.budget.expand_hint", "Enter: show contributors")
+	_apply_display_order()
 
 
 ## Rewrite every row from one `budget_breakdown()` payload. Returns the parsed
 ## state for the caller and the smoke.
 func refresh(data: Dictionary) -> Dictionary:
-	_refresh_titles()
+	var was_open := _open
 	_open = bool(data.get("ok", false)) and bool(data.get("open", false))
+	# Session-only sort: closing the ledger or opening the section starts at
+	# the canonical Default order; opens are reset by the dashboard toggle too.
+	if not _open or not was_open:
+		_sort_mode = SORT_DEFAULT
+	_refresh_titles()
 	_period_values = {}
 	_total_amount = null
 	if not _open:
@@ -261,6 +296,7 @@ func refresh(data: Dictionary) -> Dictionary:
 			_reasons[key] = ""
 		_refresh_period()
 		_refresh_all_rows()
+		_apply_display_order()
 		return _state()
 	var period = data.get("period", {})
 	if period is Dictionary:
@@ -308,6 +344,7 @@ func refresh(data: Dictionary) -> Dictionary:
 	_total_amount = total if has_total else null
 	_refresh_period()
 	_refresh_all_rows()
+	_apply_display_order()
 	return _state()
 
 
@@ -442,6 +479,19 @@ func move_focus(step: int) -> int:
 ## on `ui_cancel`; the section leaves it unhandled so the normal back gesture
 ## still works. Other pad actions fall through to the world build loop.
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right":
+				return cycle_sort(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				return focus_copy()
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -470,12 +520,22 @@ func handle_pad(action: String) -> bool:
 	return false
 
 
-## Keyboard path for focused Copy/Export controls and Ctrl+C. Row expansion
-## keeps its existing Button/Enter/Space path; unknown keys fall through.
+## Keyboard path for focused Sort/Copy/Export controls and Ctrl+C. Row
+## expansion keeps its existing Button/Enter/Space path; unknown keys fall
+## through.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_budget()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				cycle_sort(-1)
+				return true
+			if code == KEY_RIGHT or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				cycle_sort(1)
+				return true
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -572,6 +632,91 @@ func has_action_focus() -> bool:
 	return _export_button != null and _export_button.has_focus()
 
 
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
+func focus_sort_available() -> bool:
+	return _sort_button != null and _sort_button.is_visible_in_tree() \
+		and not _sort_button.disabled
+
+
+func focus_sort() -> bool:
+	if not focus_sort_available():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+## Cycle the session-only presentation sort mode (Default -> Name -> Amount).
+## Keeps focus on the sort control, preserves expanded rows/row focus by stable
+## key, and announces politely. Never touches the bridge or an export.
+func cycle_sort(step: int = 1) -> bool:
+	if not _open or _sort_button == null:
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := posmod(current + step, SORT_ORDER.size())
+	_sort_mode = str(SORT_ORDER[next])
+	_after_sort_change(true)
+	return true
+
+
+## Select a known deterministic sort mode directly. Unknown codes are refused;
+## empty is Default. Session-only and never touches stores, saves, or exports.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not _open or _sort_button == null:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_after_sort_change(announce_change)
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset session sort to Default without touching focus unless the reorder
+## moves a focused row (which stays focused by key). Used on dashboard toggle.
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_apply_display_order()
+	_refresh_sort_label()
+	if announce_change and _open:
+		_announce(_sort_announcement(), "sort")
+
+
+func displayed_keys() -> Array:
+	var keys: Array = []
+	for row in _rows:
+		keys.append(str(row.get_meta("budget_key", "")))
+	return keys
+
+
 func focused_action() -> String:
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
@@ -580,9 +725,9 @@ func focused_action() -> String:
 	return ""
 
 
-## Any budget-panel control owns focus (a category row or Copy/Export).
+## Any budget-panel control owns focus (a category row or Sort/Copy/Export).
 func has_control_focus() -> bool:
-	return has_row_focus() or has_action_focus()
+	return has_row_focus() or has_sort_focus() or has_action_focus()
 
 
 func focus_copy() -> bool:
@@ -621,12 +766,18 @@ func accessibility_snapshot() -> Dictionary:
 	var copy_desc := _copy_button.accessibility_description if _copy_button != null else ""
 	var export_name := _export_button.accessibility_name if _export_button != null else ""
 	var export_desc := _export_button.accessibility_description if _export_button != null else ""
+	var sort_name := _sort_button.accessibility_name if _sort_button != null else ""
+	var sort_desc := _sort_button.accessibility_description if _sort_button != null else ""
 	return {
 		"title": _title.accessibility_name if _title != null else "",
 		"copy": copy_name,
 		"copy_desc": copy_desc,
 		"export": export_name,
 		"export_desc": export_desc,
+		"sort": sort_name,
+		"sort_desc": sort_desc,
+		"sort_text": sort_text(),
+		"sort_mode": _sort_mode,
 		"status": _status.accessibility_name if _status != null else "",
 		"live": _live.accessibility_description if _live != null else "",
 		"live_name": _live.accessibility_name if _live != null else "",
@@ -1048,15 +1199,31 @@ func _on_export_pressed() -> void:
 	export_budget()
 
 
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _after_sort_change(announce_change: bool) -> void:
+	_apply_display_order()
+	_refresh_sort_label()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+
+
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_copy_button, _export_button, _sort_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		var control = actions[i]
+		if control != null and (control as Control).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	var target = actions[next]
+	if target != null:
+		(target as Control).grab_focus()
 
 
 func _activate_action() -> void:
@@ -1231,6 +1398,11 @@ func _wire_focus_ring() -> void:
 		_export_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
 		_copy_button.focus_neighbor_bottom = _rows[0].get_path()
 		_export_button.focus_neighbor_bottom = _rows[0].get_path()
+	if _sort_button != null and _copy_button != null and not _rows.is_empty():
+		_sort_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
+		_sort_button.focus_neighbor_bottom = _copy_button.get_path()
+		_sort_button.focus_neighbor_left = _sort_button.get_path()
+		_sort_button.focus_neighbor_right = _sort_button.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
@@ -1247,6 +1419,7 @@ func _refresh_titles() -> void:
 	_title.accessibility_name = _t("base.ui.budget.a11y.title", "Budget breakdown")
 	_income_header.text = _t("base.ui.budget.section.income", "Income")
 	_expense_header.text = _t("base.ui.budget.section.expenses", "Expenses")
+	_refresh_sort_label()
 	if _copy_button != null:
 		_copy_button.text = _t("base.ui.budget.copy", "Copy")
 		_copy_button.accessibility_name = _clip(
@@ -1417,6 +1590,136 @@ func _refresh_total() -> void:
 	)
 
 
+func _apply_display_order() -> void:
+	if _rows_box == null:
+		return
+	var focused_key := _focused_row_key()
+	var ordered := _ordered_keys()
+	var default_layout := _sort_mode == SORT_DEFAULT
+	var desired: Array = []
+	if default_layout:
+		desired.append(_income_header)
+		for key in CATEGORY_INCOME:
+			desired.append(_row_blocks[key]["block"])
+		for key in ZONE_KEYS:
+			desired.append(_row_blocks[key]["block"])
+		desired.append(_expense_header)
+		for key in CATEGORY_EXPENSE:
+			desired.append(_row_blocks[key]["block"])
+	else:
+		for key in ordered:
+			desired.append(_row_blocks[key]["block"])
+	_income_header.visible = default_layout
+	_expense_header.visible = default_layout
+	for index in desired.size():
+		_rows_box.move_child(desired[index], index)
+	_rows.clear()
+	for key in ordered:
+		_rows.append(_row_blocks[key]["button"] as Button)
+	if is_inside_tree():
+		_wire_focus_ring()
+	if not focused_key.is_empty():
+		if _row_blocks.has(focused_key):
+			(_row_blocks[focused_key]["button"] as Button).grab_focus()
+		elif not _rows.is_empty():
+			_rows[0].grab_focus()
+
+
+func _ordered_keys() -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return ALL_ROW_KEYS.duplicate()
+	var keys: Array = ALL_ROW_KEYS.duplicate()
+	keys.sort_custom(_sort_key_less)
+	return keys
+
+
+## Deterministic non-Default ordering:
+##   Name   - localized row label ascending (case-insensitive), row key tie.
+##   Amount - absolute monthly amount descending; unavailable rows last;
+##            row key ascending tie.
+func _sort_key_less(a, b) -> bool:
+	var key_a := str(a)
+	var key_b := str(b)
+	if _sort_mode == SORT_NAME:
+		var name_a := _category_name(key_a).strip_edges().to_lower()
+		var name_b := _category_name(key_b).strip_edges().to_lower()
+		if name_a != name_b:
+			return name_a < name_b
+		return key_a < key_b
+	if _sort_mode == SORT_AMOUNT:
+		var amount_a = _amounts.get(key_a, null)
+		var amount_b = _amounts.get(key_b, null)
+		var valid_a: bool = amount_a != null
+		var valid_b: bool = amount_b != null
+		if valid_a != valid_b:
+			return valid_a
+		if valid_a:
+			var abs_a := absf(float(amount_a))
+			var abs_b := absf(float(amount_b))
+			if abs_a != abs_b:
+				return abs_a > abs_b
+		return key_a < key_b
+	return key_a < key_b
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(
+			str(SORT_KEYS[mode]),
+			str(SORT_FALLBACKS.get(mode, "Default"))
+		)
+	return _t("base.ui.budget.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	var label := _t(
+		"base.ui.budget.sort.label",
+		"Sort: {mode}",
+		{"mode": mode_text}
+	)
+	_sort_button.text = _clip(label, A11Y_NAME_LIMIT)
+	_sort_button.accessibility_name = _clip(
+		_t(
+			"base.ui.budget.sort.a11y_name",
+			"Sort budget rows: {mode}",
+			{"mode": mode_text}
+		),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.budget.sort.desc",
+			"Press Enter, Space, A, Left, or Right to change the row sort order."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _rows.is_empty():
+		return _t(
+			"base.ui.budget.sort.announce_empty",
+			"Sorted by {mode}. No rows.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.budget.sort.announce",
+		"Sorted by {mode}. {count} rows.",
+		{"mode": mode_text, "count": _fmt_int(_rows.size())}
+	)
+
+
+func _focused_row_key() -> String:
+	for row in _rows:
+		if row.has_focus():
+			return str(row.get_meta("budget_key", ""))
+	return ""
+
+
 func _state() -> Dictionary:
 	var amounts: Dictionary = {}
 	for key in ALL_ROW_KEYS:
@@ -1427,6 +1730,7 @@ func _state() -> Dictionary:
 		"amounts": amounts,
 		"total": _total_amount,
 		"period": _period.text,
+		"sort": _sort_mode,
 	}
 
 

@@ -218,6 +218,11 @@ const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_ACTION_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
+## Pad actions the Budget breakdown Sort control owns while focused; Left/Right
+## cycle the presentation sort mode, Up/Down enter rows/actions, Cancel closes.
+const BUDGET_SORT_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Happiness breakdown rows own while focused.
 const HAPPINESS_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows and Copy/Export
@@ -2513,10 +2518,11 @@ func _unhandled_input(event: InputEvent) -> void:
 						if not event.shift_pressed and not event.ctrl_pressed:
 							_toggle_dashboard()
 							return
-		# Budget breakdown Copy/Export controls: Ctrl+C copies while the
-		# panel owns focus; focused actions activate on Enter/Space/A and
-		# Left/Right switch between Copy and Export. Row arrows keep their
-		# existing focus-ring behavior.
+		# Budget breakdown Sort/Copy/Export controls: Ctrl+C copies while the
+		# panel owns focus. Sort cycles modes on Left/Right/Enter/Space/A and
+		# moves to the last row/action on Up/Down; focused actions activate on
+		# Enter/Space/A and Left/Right switch between Sort, Copy, and Export.
+		# Row arrows keep their existing focus-ring behavior.
 		if dashboard_visible and budget_panel != null \
 				and budget_panel.has_control_focus():
 			if event.ctrl_pressed and not event.shift_pressed \
@@ -2524,6 +2530,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					and event.physical_keycode == KEY_C:
 				budget_panel.copy_budget()
 				return
+			if budget_panel.has_sort_focus() and not event.shift_pressed \
+					and not event.ctrl_pressed and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_KP_ENTER,
+					KEY_SPACE, KEY_A,
+				]:
+					budget_panel.handle_key(event.physical_keycode)
+					return
+				if event.physical_keycode == KEY_UP:
+					budget_panel.handle_pad("ui_up")
+					return
+				if event.physical_keycode == KEY_DOWN:
+					budget_panel.handle_pad("ui_down")
+					return
 			if budget_panel.has_action_focus() and not event.shift_pressed \
 					and not event.ctrl_pressed and not event.alt_pressed:
 				if event.physical_keycode in [
@@ -2534,6 +2554,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if event.physical_keycode == KEY_LEFT \
 						or event.physical_keycode == KEY_RIGHT:
 					budget_panel.handle_key(event.physical_keycode)
+					return
+				if event.physical_keycode == KEY_UP \
+						or event.physical_keycode == KEY_DOWN:
+					_dispatch_gamepad(
+						"ui_up" if event.physical_keycode == KEY_UP else "ui_down"
+					)
 					return
 		# F1 Zone mix Copy/Export controls: Ctrl+C copies while the section owns
 		# focus; focused actions activate on Enter/Space/A and Left/Right
@@ -2549,6 +2575,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed and not event.ctrl_pressed \
 					and not event.alt_pressed:
 				if zone_mix_panel.handle_key(event.physical_keycode):
+					return
 					return
 		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
 		# both world modes (plain R rotates the blueprint or room overlay) and
@@ -8089,6 +8116,12 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = demand_panel.focus_last()
 		else:
 			handled = true
+	elif dashboard_visible and budget_panel != null and budget_panel.has_sort_focus() \
+			and BUDGET_SORT_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		else:
+			handled = budget_panel.handle_pad(action)
 	elif dashboard_visible and budget_panel != null and budget_panel.has_action_focus() \
 			and BUDGET_ACTION_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -17868,6 +17901,10 @@ func _toggle_dashboard() -> bool:
 	if district_policy_panel != null and district_policy_panel.is_open():
 		district_policy_panel.cancel()
 	dashboard_visible = not dashboard_visible
+	# Budget sort is session-only presentation state; opening or closing the
+	# dashboard always returns to the canonical Default category order.
+	if budget_panel != null:
+		budget_panel.reset_sort(false)
 	settlement_release_armed_id = -1
 	settlement_remove_armed_id = -1
 	_advisor_return_row = -1
