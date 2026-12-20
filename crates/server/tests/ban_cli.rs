@@ -339,3 +339,265 @@ fn corrupt_ban_file_fails_closed() {
         "a rejected file is never rewritten"
     );
 }
+
+fn create_mode(path: &Path, bytes: &[u8], mode: u32) {
+    create_private(path, bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set mode");
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+}
+
+fn json_stdout(output: &Output) -> serde_json::Value {
+    let text = stdout(output);
+    serde_json::from_str(text.trim()).unwrap_or_else(|error| {
+        panic!("expected one JSON object, got {text:?}: {error}");
+    })
+}
+
+#[test]
+fn ban_list_json_matches_text_records_order_counts_and_pruning() {
+    let dir = TempDir::new("json-parity");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let file_line = format!("file={path_arg}");
+    create_private(
+        &path,
+        br#"{
+  "format_version": 1,
+  "bans": [
+    {"account_id":"local:bbbb2222","reason":"later","created_at":20,"expires_at":4000000000,"created_by":"admin"},
+    {"account_id":"local:aaaa1111","reason":"old \"quoted\"","created_at":10},
+    {"account_id":"local:dead","reason":"expired","created_at":1,"expires_at":2}
+  ],
+  "ip_bans": {
+    "198.51.100.7":{"reason":"exact","created_at_unix":30,"expires_at_unix":4000000000},
+    "192.0.2.0/24":{"reason":"range","created_at_unix":40,"created_by":"cli"},
+    "2001:db8::/32":{"reason":"v6 range","created_at_unix":50,"expires_at_unix":4000000000,"created_by":"admin"},
+    "203.0.113.9":{"reason":"dead ip","created_at_unix":1,"expires_at_unix":2}
+  }
+}"#,
+    );
+
+    let text = run(&["--ban-list", path_arg]);
+    assert!(text.status.success(), "{}", stderr(&text));
+    assert_eq!(
+        stdout(&text).lines().collect::<Vec<_>>(),
+        vec![
+            r#"BAN account=local:aaaa1111 created_at=10 reason="old \"quoted\"" expires=never"#,
+            r#"BAN account=local:bbbb2222 created_at=20 created_by=admin reason="later" expires=4000000000"#,
+            r#"BAN_CIDR cidr=192.0.2.0/24 created_at=40 created_by=cli reason="range" expires=never"#,
+            r#"BAN_IP ip=198.51.100.7 created_at=30 reason="exact" expires=4000000000"#,
+            r#"BAN_CIDR cidr=2001:db8::/32 created_at=50 created_by=admin reason="v6 range" expires=4000000000"#,
+            format!("SERVER_BANS status=ok bans=2 ip_bans=3 {file_line}").as_str(),
+        ]
+    );
+
+    for args in [
+        vec!["--ban-list", path_arg, "--json"],
+        vec!["--ban-list", "--bans", path_arg, "--json"],
+    ] {
+        let listed = run(&args);
+        assert!(listed.status.success(), "{args:?}: {}", stderr(&listed));
+        assert_eq!(
+            stdout(&listed).lines().count(),
+            1,
+            "JSON is one object line: {}",
+            stdout(&listed)
+        );
+        let doc = json_stdout(&listed);
+        assert_eq!(doc["status"], "ok");
+        assert_eq!(doc["file"], path_arg);
+        assert_eq!(doc["missing"], false);
+        assert_eq!(
+            doc["counts"],
+            serde_json::json!({"identity": 2, "ip_exact": 1, "ip_cidr": 2})
+        );
+        let identity = doc["identity_bans"].as_array().expect("identity array");
+        assert_eq!(identity.len(), 2, "expired identity ban pruned");
+        assert_eq!(
+            identity[0],
+            serde_json::json!({
+                "account_id": "local:aaaa1111",
+                "reason": "old \"quoted\"",
+                "created_at": 10,
+                "expires_at": null
+            }),
+            "legacy record has explicit null expiry and omits created_by"
+        );
+        assert!(identity[0].get("created_by").is_none());
+        assert_eq!(
+            identity[1],
+            serde_json::json!({
+                "account_id": "local:bbbb2222",
+                "reason": "later",
+                "created_at": 20,
+                "expires_at": 4000000000u64,
+                "created_by": "admin"
+            })
+        );
+
+        let ip_bans = doc["ip_bans"].as_array().expect("ip array");
+        assert_eq!(ip_bans.len(), 3, "expired IP ban pruned");
+        assert_eq!(
+            ip_bans[0],
+            serde_json::json!({
+                "kind": "cidr",
+                "address": "192.0.2.0/24",
+                "reason": "range",
+                "created_at": 40,
+                "expires_at": null,
+                "created_by": "cli"
+            })
+        );
+        assert_eq!(
+            ip_bans[1],
+            serde_json::json!({
+                "kind": "ip",
+                "address": "198.51.100.7",
+                "reason": "exact",
+                "created_at": 30,
+                "expires_at": 4000000000u64
+            })
+        );
+        assert!(ip_bans[1].get("created_by").is_none());
+        assert_eq!(
+            ip_bans[2],
+            serde_json::json!({
+                "kind": "cidr",
+                "address": "2001:db8::/32",
+                "reason": "v6 range",
+                "created_at": 50,
+                "expires_at": 4000000000u64,
+                "created_by": "admin"
+            })
+        );
+    }
+}
+
+#[test]
+fn ban_list_json_missing_file_is_empty_ok_and_never_creates() {
+    let dir = TempDir::new("json-missing");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+
+    for args in [
+        vec!["--ban-list", path_arg, "--json"],
+        vec!["--ban-list", "--bans", path_arg, "--json"],
+    ] {
+        let listed = run(&args);
+        assert!(listed.status.success(), "{args:?}: {}", stderr(&listed));
+        assert!(stderr(&listed).is_empty(), "{}", stderr(&listed));
+        let doc = json_stdout(&listed);
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "status": "ok",
+                "file": path_arg,
+                "missing": true,
+                "counts": {"identity": 0, "ip_exact": 0, "ip_cidr": 0},
+                "identity_bans": [],
+                "ip_bans": []
+            })
+        );
+        assert!(!path.exists(), "listing a missing file must not create it");
+    }
+}
+
+#[test]
+fn ban_list_json_corrupt_and_insecure_files_fail_closed() {
+    let dir = TempDir::new("json-errors");
+    let corrupt = dir.join("corrupt.json");
+    let corrupt_arg = corrupt.to_str().expect("utf-8 temp path");
+    create_private(&corrupt, b"not json");
+
+    let text = run(&["--ban-list", corrupt_arg]);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(
+        stderr(&text).contains("SERVER_BANS status=error code="),
+        "{}",
+        stderr(&text)
+    );
+    assert!(stdout(&text).is_empty());
+
+    let listed = run(&["--ban-list", corrupt_arg, "--json"]);
+    assert_eq!(listed.status.code(), Some(2));
+    assert!(
+        stderr(&listed).contains("SERVER_BANS status=error code="),
+        "{}",
+        stderr(&listed)
+    );
+    let doc = json_stdout(&listed);
+    assert_eq!(doc["status"], "error");
+    let code = doc["code"].as_str().expect("error code");
+    assert!(!code.is_empty(), "{doc}");
+    assert!(
+        doc["error"].as_str().is_some_and(|value| !value.is_empty()),
+        "{doc}"
+    );
+    assert_eq!(
+        std::fs::read(&corrupt).expect("read fixture"),
+        b"not json",
+        "a rejected file is never rewritten"
+    );
+
+    #[cfg(unix)]
+    {
+        let insecure = dir.join("insecure.json");
+        let insecure_arg = insecure.to_str().expect("utf-8 temp path");
+        create_mode(&insecure, br#"{"format_version":1,"bans":[]}"#, 0o644);
+        let listed = run(&["--ban-list", insecure_arg, "--json"]);
+        assert_eq!(listed.status.code(), Some(2));
+        assert!(
+            stderr(&listed).contains("SERVER_BANS status=error code=ban.file_insecure"),
+            "{}",
+            stderr(&listed)
+        );
+        let doc = json_stdout(&listed);
+        assert_eq!(doc["status"], "error");
+        assert_eq!(doc["code"], "ban.file_insecure");
+    }
+}
+
+#[test]
+fn ban_list_json_strict_arguments_reject_typos_and_conflicts() {
+    let dir = TempDir::new("json-args");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let other = dir.join("other.json");
+    let other_arg = other.to_str().expect("utf-8 temp path");
+
+    for args in [
+        vec!["--ban-list=foo"],
+        vec!["--ban-list", path_arg, "--json=1"],
+        vec!["--ban-list", path_arg, "--json", "--json"],
+        vec!["--ban-list", path_arg, "--ban-list", path_arg],
+        vec!["--ban-list", path_arg, "--bans", other_arg],
+        vec!["--ban-list", path_arg, "--bans="],
+        vec!["--ban-list", path_arg, "--ban-add", "local:aaaa1111"],
+        vec!["--ban-list", "--bans"],
+        vec!["--ban-list", path_arg, "extra"],
+    ] {
+        let output = run(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("SERVER_BANS status=error code=account.argument_invalid"),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        if args.contains(&"--json") {
+            let doc = json_stdout(&output);
+            assert_eq!(doc["status"], "error");
+            assert_eq!(doc["code"], "account.argument_invalid");
+        }
+    }
+    assert!(!path.exists(), "rejected arguments never create the file");
+}
