@@ -130,6 +130,9 @@ pub struct ProductionSiteRow {
     pub slots: Option<u32>,
     /// Building condition `0..=1` when the placement exists.
     pub condition: Option<f32>,
+    /// Effective output multiplier from live condition (`0.25..=1.0`).
+    /// Neutral `1.0` when the placement is missing or has no live condition.
+    pub condition_factor: f32,
     /// Current status code.
     pub status: ProductionSiteStatus,
     /// Stable reason code for non-working statuses.
@@ -190,6 +193,8 @@ pub struct ProductionInput<'a> {
     pub placements: Option<&'a PlacementStore>,
     /// Construction store (always present in the bridge).
     pub construction: Option<&'a ConstructionStore>,
+    /// Current simulated second (`economy.days_elapsed * DAY_SECONDS`).
+    pub now_s: f64,
     /// Household runtime, used for staffing and population.
     pub population: Option<&'a CityRuntime>,
     /// Water supply share when the utility store is open.
@@ -428,18 +433,29 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
     for (&id, site) in &store.sites {
         let placement = placement_by_id.get(&id).copied();
         let slots = placement.map(|placement| placement.job_slots);
+        let construction_site = construction.and_then(|store| store.site(id));
+        let complete = construction_site.is_none_or(|site| site.is_complete());
         let condition = placement
-            .map(|placement| placement.condition)
+            .filter(|_| complete)
+            .map(|placement| {
+                let completed_at_s = construction_site.and_then(|site| site.completed_at_s);
+                placement.condition_at(completed_at_s, input.now_s)
+            })
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(0.0, 1.0));
+        let condition_factor = condition.map_or(1.0_f32, |condition| {
+            let factor = crate::repair::condition_factor(condition);
+            if factor >= 1.0 {
+                1.0
+            } else {
+                factor
+            }
+        });
         let workers = staffing
             .and_then(|map| map.get(&id))
             .copied()
             .unwrap_or(0)
             .min(MAX_SITE_WORKERS);
-        let complete = construction
-            .and_then(|store| store.site(id))
-            .is_none_or(|site| site.is_complete());
         let status = if placement.is_none() {
             ProductionSiteStatus::Missing
         } else if !complete {
@@ -459,7 +475,10 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
             ProductionSiteStatus::Missing => Some("placement_missing"),
         };
         let output_per_worker_day = stock_from_kind(site.kind);
-        let output_per_day = scale_stock(output_per_worker_day, f64::from(workers) * power);
+        let output_per_day = scale_stock(
+            output_per_worker_day,
+            f64::from(workers) * power * f64::from(condition_factor),
+        );
         let produced_per_day = sum_stock(output_per_day);
         produced.wood = (produced.wood + output_per_day.wood).min(MAX_STOCK);
         produced.food = (produced.food + output_per_day.food).min(MAX_STOCK);
@@ -481,6 +500,7 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
             workers,
             slots,
             condition,
+            condition_factor,
             status,
             reason,
             output_per_worker_day,
@@ -595,6 +615,7 @@ mod tests {
             industry: None,
             placements: None,
             construction: None,
+            now_s: 0.0,
             population: None,
             water_supply: None,
             power_supply: None,
@@ -654,6 +675,7 @@ mod tests {
             industry: Some(&industry),
             placements: Some(&placements),
             construction: Some(&construction),
+            now_s: 0.0,
             population: Some(&runtime),
             water_supply: Some(1.0),
             power_supply: Some(0.5),
@@ -725,6 +747,59 @@ mod tests {
     }
 
     #[test]
+    fn aged_and_worn_placements_report_live_condition_and_efficiency() {
+        let (industry, mut placements, construction, mut runtime) = harness(&[IndustryKind::Farm]);
+        runtime.staffing.insert(1, 2);
+        let now_s = 10.0 * 365.0 * crate::economy::DAY_SECONDS;
+        let overview = production_overview(&ProductionInput {
+            industry: Some(&industry),
+            placements: Some(&placements),
+            construction: Some(&construction),
+            now_s,
+            population: Some(&runtime),
+            water_supply: Some(1.0),
+            power_supply: Some(1.0),
+            waste: None,
+        });
+        let farm = overview
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 1)
+            .expect("farm");
+        let condition = farm.condition.expect("live condition");
+        assert!(
+            (condition - 0.8).abs() < 0.001,
+            "age 10y => 0.8, got {condition}"
+        );
+        let factor = crate::repair::condition_factor(condition);
+        assert!((farm.condition_factor - factor).abs() < 1e-6);
+        assert!((farm.output_per_day.food - 2.0 * 12.0 * f64::from(factor)).abs() < 1e-6);
+
+        // A stored worn condition is also read live, not passed through as 1.0.
+        if let Some(placement) = placements.placements.first_mut() {
+            placement.condition = 0.25;
+            placement.condition_at_s = Some(now_s);
+        }
+        let worn = production_overview(&ProductionInput {
+            industry: Some(&industry),
+            placements: Some(&placements),
+            construction: Some(&construction),
+            now_s,
+            population: Some(&runtime),
+            water_supply: Some(1.0),
+            power_supply: Some(1.0),
+            waste: None,
+        });
+        let worn_farm = worn
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 1)
+            .expect("farm");
+        assert!((worn_farm.condition.expect("condition") - 0.25).abs() < 0.001);
+        assert!((worn_farm.condition_factor - 0.4375).abs() < 0.001);
+    }
+
+    #[test]
     fn site_statuses_cover_stalled_no_workers_no_power_and_missing() {
         let (industry, mut placements, mut construction, mut runtime) = harness(&[
             IndustryKind::Lumberjack,
@@ -747,6 +822,7 @@ mod tests {
             industry: Some(&industry),
             placements: Some(&placements),
             construction: Some(&construction),
+            now_s: 0.0,
             population: Some(&runtime),
             water_supply: Some(1.0),
             power_supply: Some(0.0),
@@ -789,6 +865,7 @@ mod tests {
             industry: Some(&industry),
             placements: Some(&placements),
             construction: Some(&construction),
+            now_s: 0.0,
             population: Some(&runtime),
             water_supply: Some(1.0),
             power_supply: Some(1.0),
@@ -825,6 +902,7 @@ mod tests {
             industry: Some(&industry),
             placements: Some(&placements),
             construction: Some(&construction),
+            now_s: 0.0,
             population: Some(&runtime),
             water_supply: Some(1.0),
             power_supply: Some(1.0),
@@ -839,6 +917,7 @@ mod tests {
             industry: Some(&industry),
             placements: Some(&placements),
             construction: Some(&construction),
+            now_s: 0.0,
             population: Some(&runtime),
             water_supply: None,
             power_supply: None,
