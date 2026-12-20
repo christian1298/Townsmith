@@ -82,7 +82,7 @@ func _run() -> void:
 	_remove_tree(ProjectSettings.globalize_path(
 		str(MenuSettings.profile_paths(OTHER_PROFILE)["settings"]).get_base_dir()
 	))
-	var export_default := SettingsProfiles.DEFAULT_EXPORT_PATH
+	var export_default := SettingsProfiles.export_path_for(PROFILE)
 	if FileAccess.file_exists(export_default):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(export_default))
 	_remove_tree(ProjectSettings.globalize_path(INJECTED_PATH.get_base_dir()))
@@ -225,7 +225,10 @@ func _run() -> void:
 	_check(
 		str(default_export.get("status", "")) == "ok"
 		and FileAccess.file_exists(export_default)
-		and export_default == "user://exports/settings_profile.json",
+		and export_default == "user://profiles/%s/exports/settings_profile.json" % PROFILE
+		and SettingsProfiles.export_path_for("default") == SettingsProfiles.DEFAULT_EXPORT_PATH
+		and SettingsProfiles.export_path_for("other") != export_default
+		and SettingsProfiles.DEFAULT_EXPORT_PATH == "user://exports/settings_profile.json",
 		"export_default_path"
 	)
 	var imported_default := SettingsProfiles.import_file(export_default)
@@ -316,7 +319,8 @@ func _run() -> void:
 		await get_tree().process_frame
 	_check(
 		menu._settings_path == active_path
-		and menu._settings_export_path == SettingsProfiles.DEFAULT_EXPORT_PATH,
+		and menu._settings_export_path == export_default
+		and menu._settings_export_path.contains("/profiles/" + PROFILE + "/exports/"),
 		"menu_profile_paths"
 	)
 	_check(

@@ -49,10 +49,12 @@ extends RefCounted
 const MenuSettings = preload("res://menu_settings.gd")
 const ColorMode = preload("res://color_mode.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const Profile = preload("res://profile.gd")
 
 const FORMAT := "townsmith.settings"
 const VERSION := 1
 const DEFAULT_EXPORT_PATH := "user://exports/settings_profile.json"
+const EXPORT_FILENAME := "settings_profile.json"
 const FILE_LIMIT := 64 * 1024
 const SECTION_ORDER := [
 	"audio", "display", "input", "ui", "accessibility", "gameplay",
@@ -273,6 +275,22 @@ static func count_settings(settings: Dictionary) -> int:
 
 
 # --- export ---------------------------------------------------------------
+
+## Default export path scoped to the active (or supplied) profile.
+## The legacy `default` profile keeps `user://exports/settings_profile.json`
+## byte-compatibly; every named profile exports under its own directory as
+## `user://profiles/<id>/exports/settings_profile.json` so profiles never
+## overwrite each other's exported settings.
+static func export_path_for(profile_id: String = "") -> String:
+	var id := Profile.active_profile() if profile_id.is_empty() else profile_id
+	var profile := Profile.sanitize(id)
+	if profile == Profile.DEFAULT_PROFILE:
+		return DEFAULT_EXPORT_PATH
+	var profile_root := str(Profile.profile_paths(profile)["settings"]).get_base_dir()
+	if profile_root.is_empty():
+		return DEFAULT_EXPORT_PATH
+	return profile_root.path_join("exports").path_join(EXPORT_FILENAME)
+
 
 ## Export a flat settings state atomically to `path` (default
 ## `user://exports/settings_profile.json`). Returns `{status, code, detail,
