@@ -747,8 +747,11 @@ func _fixture_checks() -> bool:
 		for child in node.get_children():
 			stack.append(child)
 	ok = _check(panel.focus_mode == Control.FOCUS_ALL, "focus.panel") and ok
-	ok = _check(focusables == 1 and panel.layer_button().focus_mode == Control.FOCUS_ALL,
-		"focus.only_layer_button") and ok
+	ok = _check(focusables == 4 and panel.layer_button().focus_mode == Control.FOCUS_ALL
+		and panel.zoom_in_button().focus_mode == Control.FOCUS_ALL
+		and panel.zoom_out_button().focus_mode == Control.FOCUS_ALL
+		and panel.reset_button().focus_mode == Control.FOCUS_ALL,
+		"focus.minimap_controls") and ok
 	ok = _check(not panel.handle_key(KEY_F1) and not panel.handle_key(KEY_M),
 		"focus.no_hotkey_leak") and ok
 	_recentre_calls = 0

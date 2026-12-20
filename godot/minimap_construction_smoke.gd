@@ -502,7 +502,7 @@ func _run() -> void:
 	var hide_ok := true
 	for layer_name in ["services", "traffic", "zones", "districts", "transit", "events"]:
 		panel.set_layer(layer_name)
-		var expected_hint := "Click/A/Enter: recentre · L: layer"
+		var expected_hint := str(i18n.t("base.ui.minimap.hint"))
 		if layer_name == "events":
 			expected_hint = str(i18n.t("base.ui.minimap.hint_events"))
 		hide_ok = _check(
