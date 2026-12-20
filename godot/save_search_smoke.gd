@@ -10,7 +10,7 @@ extends Node
 ##   - Esc clears the query first and only closes the picker on the second press
 ##   - search ⇄ sort ⇄ rows ⇄ footer form one reachable focus ring (pad/Tab)
 ##   - EN and DE labels are present and differ
-##   - the three existing sorts and the `name` default are untouched
+##   - the four sorts (including the added saved sort) and `name` default
 ##
 ## Prints exactly:
 ##   SAVE_SEARCH status=ok checks=<n> search=1 nomatch=1 fold=1 escape=1 i18n=1 pad=1
@@ -137,10 +137,13 @@ func _run() -> void:
 		"pad_sort_rows",
 	)
 
-	# --- sorts untouched ---------------------------------------------------
-	_check(MenuSettings.SLOT_SORTS == ["name", "population", "age"], "sorts_unchanged")
+	# --- sorts: legacy modes untouched, saved mode appended ---------------
+	_check(
+		MenuSettings.SLOT_SORTS == ["name", "population", "age", "saved"],
+		"sorts_unchanged",
+	)
 	_check(MenuSettings.DEFAULT_SLOT_SORT == "name", "sort_default_unchanged")
-	_check(menu._slot_sort == "name" and menu._slots_sort.item_count == 3, "sort_ui")
+	_check(menu._slot_sort == "name" and menu._slots_sort.item_count == 4, "sort_ui")
 	menu._on_slot_sort_selected(1)
 	_check(_row_slots(menu) == [2, 1, 3], "sort_population_still_works")
 	_check(menu._slot_entries.size() == menu._slot_all_entries.size(), "sort_not_filtered")
