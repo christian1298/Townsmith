@@ -187,6 +187,40 @@ marked, be tracked, and keep git mode 100755; it prints
 `m0-smokes-list` CI job. Adding an M0 smoke is therefore one list edit plus the
 header marker, not two independent lists (Q-133, answered 2026-12-12).
 
+`scripts/smoke_m0_list.sh --json` reports the same guard as one deterministic
+compact JSON object on stdout with stable key order:
+
+```json
+{"status":"ok","entries":17,"missing":0,"stale":0}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` or `error` |
+| `entries` | Canonical list entry count (`0` when the list command fails) |
+| `missing` | Marked smokes absent from the canonical list |
+| `stale` | Listed entries that are absent, untracked, unmarked, or not mode 100755 |
+| `error` | Failure category: `drift`, `list_error`, or `invalid_argument` |
+| `code` | Stable failure token (for example `drift`, `list_command_failed`, `duplicate_json`, `invalid_json_value`, `unknown_option`, `unexpected_positional`) |
+
+Exit codes are `0` for a clean guard, `1` for drift or a canonical-list command
+failure, and `2` for invalid arguments. Drift with `--json` prints, for example:
+
+```json
+{"status":"error","error":"drift","code":"drift","entries":17,"missing":1,"stale":0}
+```
+
+A list command failure prints
+`{"status":"error","error":"list_error","code":"list_command_failed","entries":0,"missing":0,"stale":0}`.
+Invalid arguments (unknown options, positionals, `--json=VALUE`, duplicate
+`--json` or `--self-test`) exit 2; when JSON was requested or implied they print
+`{"status":"error","error":"invalid_argument","code":"<code>","entries":0,"missing":0,"stale":0}`
+on stdout. Without `--json`, the text marker, drift markers, stderr
+diagnostics, and exit codes are unchanged. `scripts/smoke_m0_list.sh --self-test`
+runs deterministic fixture checks and prints
+`M0_LIST_SELF_TEST status=ok checks=14` (`--self-test --json` prints
+`{"status":"ok","checks":14}`).
+
 The editor authoring contracts are separate from this M0 list. The same
 `godot-smoke` job also runs all sixteen editor contracts in one bounded step
 (`palette`, `stats`, `metadata`, `history`, `onboarding`, `library_save`,
