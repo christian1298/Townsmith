@@ -2,7 +2,7 @@
 title: Civic Services
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-20
 tags:
   - townsmith
   - phase-4
@@ -156,7 +156,9 @@ Service sites already attach to completed job buildings, and the household runti
 - Supply, coverage, and covered/uncovered building counts come from a clone of the store refreshed with the same completed consumers, so the live store and its checksum are unchanged. Sites are ordered by kind display order (school, clinic, fire, police), then placement id.
 - Bridge: `TownsmithCore.service_staffing_state(seed)` returns `{ ok, seed, open, workers_available, available, reason, city_workers, population, counts{...}, kinds[], sites[], checksum }`; `kind` rows add `available, sites, operational, incomplete, required_staff, assigned_staff, ratio, status, reason, supply, coverage, demand, capacity, covered_buildings, uncovered_buildings`; `site` rows add `placement_id, kind, tier, operational, required_staff, assigned_staff, ratio, status, reason, build_days_remaining`. `counts.shortage_kinds` lists operational short/empty kinds in kind order. Negative seeds return `invalid_seed`; a foreign placement or service store seed returns `seed_mismatch`. No save field or tick changes.
 
-The F1 dashboard adds a **Service staffing** section (built once, refreshed at the 0.5 s dashboard cadence) with four focusable kind rows and per-site lines; it is hidden with the dashboard in photo mode, snaps its reveal under Reduced motion, and joins the existing dashboard pad focus chain after Maintenance. A populated city (`population > 0`) with an operational short/empty kind raises one localized warning toast/history row per distinct shortage signature through the existing notification preference, history, and live-region path; repeated refreshes and the load history reset keep the same signature quiet, and the signature clears when the shortage clears. Headless contract: `SERVICE_STAFFING status=ok checks=245 staffed=1 short=1 empty=1 missing=1 warn=1 dedupe=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_service_staffing.sh`).
+The F1 dashboard adds a **Service staffing** section (built once, refreshed at the 0.5 s dashboard cadence) with four focusable kind rows and per-site lines; it is hidden with the dashboard in photo mode, snaps its reveal under Reduced motion, and joins the existing dashboard pad focus chain after Maintenance. A populated city (`population > 0`) with an operational short/empty kind raises one localized warning toast/history row per distinct shortage signature through the existing notification preference, history, and live-region path; repeated refreshes and the load history reset keep the same signature quiet, and the signature clears when the shortage clears. Headless contract: `SERVICE_STAFFING status=ok checks=279 staffed=1 short=1 empty=1 missing=1 warn=1 dedupe=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_service_staffing.sh`).
+
+The section also exposes focusable **Copy** and **Export TSV** actions over the full modeled payload (all four kinds in school/clinic/fire/police order plus every per-site row in kind-then-placement-id order, independent of the 16-site per-kind display line cap and payload order). Export is deterministic localized TSV with `—` plus explicit reasons for unavailable/missing fields, atomic `.tmp`+rename writes to `user://exports/service_staffing.tsv`, 1,024-row / 1 MiB bounds, and localized refusals for unavailable/closed/empty/oversized/failed writes; copy uses the same text through the clipboard-safe seam. Headless contract: `SERVICE_STAFFING_EXPORT status=ok checks=172 copy=1 export=1 full=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` (`scripts/smoke_service_staffing_export.sh`); see [[57 - Dashboard and Advisor]] §5.14 for the schema and focus details.
 
 ### 7.2 Per-settlement crime and police coverage breakdown (read-only)
 
