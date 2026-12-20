@@ -2660,6 +2660,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		# filter change touches neither pause nor placement.
 		if dashboard_visible and mode == "mayor" and construction_queue_panel != null \
 				and construction_queue_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				construction_queue_panel.copy_queue()
+				return
+			if construction_queue_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+					KEY_LEFT, KEY_RIGHT
+				]:
+					if construction_queue_panel.handle_key(event.physical_keycode):
+						return
 			if event.physical_keycode == KEY_LEFT \
 					and (construction_queue_panel.has_filter_focus() \
 						or construction_queue_panel.has_sort_focus()):
@@ -8443,7 +8457,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action) \
 			and ((action != "ui_left" and action != "ui_right") \
 				or construction_queue_panel.has_filter_focus() \
-				or construction_queue_panel.has_sort_focus()):
+				or construction_queue_panel.has_sort_focus() \
+				or construction_queue_panel.has_action_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and construction_queue_panel.focused_index() == 0 \

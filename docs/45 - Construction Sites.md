@@ -2,7 +2,7 @@
 title: Construction Sites
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-20
 tags:
   - townsmith
   - phase-2
@@ -28,6 +28,8 @@ The slice proves the **state machine and the visual feedback**:
 - completion replaces the site with the finished mesh.
 
 It does **not** implement individual workers, pathfinding, vehicles, trade skills, delivery trips, a construction budget, contractor premiums, weather, or failed inspections. The crew and material pools are deliberately global placeholders until the settlement/simulation layer exists.
+
+The read-only F1 **Construction queue** (`godot/construction_queue_panel.gd`) presents these sites on the dashboard and adds focusable **Copy** / **Export TSV** actions writing every modeled queue entry in deterministic Default order (stalled first, then placement id ascending) as localized 10-column TSV (`ID`, `Name`, `Status`, `Phase`, `Crew`, `Materials`, `ETA`, `Progress`, `Stall reason`, `Missing`) independent of the presentation filter/sort and 32-row cap, with TSV escaping, `—` plus localized reasons for absent/non-finite fields, atomic `.tmp`+rename export to `user://exports/construction_queue.tsv` (1,024-row / 1 MiB caps), closed/empty/unavailable refusals, Ctrl+C and pad focus handling; see docs/57 §5.14 and `scripts/smoke_construction_queue_export.sh`.
 
 ## 2. Data model
 
