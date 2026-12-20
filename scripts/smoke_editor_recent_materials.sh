@@ -40,7 +40,7 @@ if [[ -z "$LINE" ]]; then
 	echo "Recent materials smoke failed: no marker" >&2
 	exit 1
 fi
-if [[ ! "$LINE" =~ ^EDITOR_RECENT_MATERIALS\ status=ok\ checks=[0-9]+\ empty=1\ order=1\ dedupe=1\ cap=1\ select=1\ pad=1\ i18n=1$ ]]; then
+if [[ ! "$LINE" =~ ^EDITOR_RECENT_MATERIALS\ status=ok\ checks=[0-9]+\ empty=1\ order=1\ dedupe=1\ cap=1\ select=1\ pad=1\ i18n=1\ clear=1$ ]]; then
 	echo "Recent materials smoke contract mismatch: $LINE" >&2
 	exit 1
 fi

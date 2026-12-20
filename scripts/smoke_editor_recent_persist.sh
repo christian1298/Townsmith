@@ -55,7 +55,7 @@ run_phase() {
 		echo "Recent materials persistence smoke failed: no marker" >&2
 		exit 1
 	fi
-	if [[ ! "$line" =~ ^EDITOR_RECENT_PERSIST\ status=ok\ checks=[0-9]+\ persist=1\ reload=1\ isolate=1\ cap=1\ corrupt=1\ clear=1\ pad=1\ i18n=1$ ]]; then
+	if [[ ! "$line" =~ ^EDITOR_RECENT_PERSIST\ status=ok\ checks=[0-9]+\ persist=1\ reload=1\ isolate=1\ cap=1\ corrupt=1\ clear=1\ pad=1\ i18n=1\ clearui=1$ ]]; then
 		echo "Recent materials persistence smoke contract mismatch: $line" >&2
 		exit 1
 	fi

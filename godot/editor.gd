@@ -305,6 +305,10 @@ var _palette_chip_numbers: Array[int] = []
 var _recent_materials_path := EditorMenuSettings.active_editor_recent_materials_path()
 var _recent_row: VBoxContainer
 var _recent_title_label: Label
+var _recent_clear_button: Button
+var _recent_clear_dialog: ConfirmationDialog
+var _recent_clear_dialog_open := false
+var _recent_clear_return_focus: Control
 var _recent_empty_label: Label
 var _recent_chips_flow: HFlowContainer
 var _recent_chips: Array[Button] = []
@@ -832,6 +836,7 @@ func gamepad_snapshot() -> Dictionary:
 		"library_selection": _library_selection,
 		"library_rows": _library_row_count(),
 		"new_open": _new_dialog_open,
+		"recent_clear_open": _recent_clear_dialog_open,
 		"recent_active": _recent_pad_active,
 		"recent_index": _recent_focus_index,
 		"recent_focus": _recent_chip_focused_index(),
@@ -843,6 +848,8 @@ func gamepad_snapshot() -> Dictionary:
 func _gamepad_dialog() -> String:
 	if _library_popup_open:
 		return "library"
+	if _recent_clear_dialog_open:
+		return "recent_clear"
 	if _new_dialog_open:
 		return "new"
 	return ""
@@ -862,6 +869,8 @@ func _dispatch_gamepad(action: String) -> bool:
 	# through to the main focus ring or the palette underneath it.
 	if _library_popup_open:
 		handled = _gamepad_library_dialog(action)
+	elif _recent_clear_dialog_open:
+		handled = _gamepad_recent_clear_dialog(action)
 	elif _new_dialog_open:
 		handled = _gamepad_new_dialog(action)
 	else:
@@ -910,6 +919,20 @@ func _gamepad_library_dialog(action: String) -> bool:
 			return _library_activate()
 		"ui_cancel":
 			_close_library_popup()
+			return true
+	return true
+
+
+## Recent-clear confirmation ownership: Accept clears the recent list and
+## profile file, Cancel preserves both. Both hide the window first so the
+## native `confirmed`/`canceled` signals cannot fire a second time.
+func _gamepad_recent_clear_dialog(action: String) -> bool:
+	match action:
+		"ui_accept":
+			_confirm_recent_clear_dialog()
+			return true
+		"ui_cancel":
+			_cancel_recent_clear_dialog()
 			return true
 	return true
 
@@ -1633,6 +1656,9 @@ func _toggle_selection_mode() -> void:
 ## Esc cancels a pending line/box point first, then clears the selection box and
 ## corners. Returns true when it consumed the press; the clipboard survives.
 func _handle_escape() -> bool:
+	if _recent_clear_dialog_open:
+		_cancel_recent_clear_dialog()
+		return true
 	# The Library popup is modal-ish: Esc drops the multi-selection first and
 	# closes the popup on a second press, matching the browser's two-step Esc.
 	if _library_popup_open:
@@ -4420,6 +4446,14 @@ func _build_ui() -> void:
 	_library_delete_dialog.canceled.connect(_on_library_delete_canceled)
 	add_child(_library_delete_dialog)
 
+	_recent_clear_dialog = ConfirmationDialog.new()
+	_recent_clear_dialog.name = "RecentClearDialog"
+	_recent_clear_dialog.dialog_hide_on_ok = true
+	_recent_clear_dialog.confirmed.connect(_on_recent_clear_confirmed)
+	_recent_clear_dialog.canceled.connect(_on_recent_clear_canceled)
+	_recent_clear_dialog.visibility_changed.connect(_on_recent_clear_visibility)
+	add_child(_recent_clear_dialog)
+
 	_new_dialog = ConfirmationDialog.new()
 	_new_dialog.confirmed.connect(_on_new_confirmed)
 	_new_dialog.canceled.connect(_on_new_canceled)
@@ -5502,6 +5536,13 @@ func _build_recent_materials_row(parent: Control) -> void:
 	_recent_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(_recent_row)
 
+	var header := HBoxContainer.new()
+	header.name = "RecentMaterialsHeader"
+	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_theme_constant_override("separation", 4)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_recent_row.add_child(header)
+
 	_recent_title_label = Label.new()
 	_recent_title_label.name = "RecentMaterialsTitle"
 	_recent_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5511,7 +5552,15 @@ func _build_recent_materials_row(parent: Control) -> void:
 	_recent_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 	_recent_title_label.add_theme_constant_override("shadow_offset_x", 1)
 	_recent_title_label.add_theme_constant_override("shadow_offset_y", 1)
-	_recent_row.add_child(_recent_title_label)
+	header.add_child(_recent_title_label)
+
+	_recent_clear_button = Button.new()
+	_recent_clear_button.name = "RecentClearButton"
+	_recent_clear_button.focus_mode = Control.FOCUS_ALL
+	_recent_clear_button.custom_minimum_size = Vector2(0.0, 24.0)
+	_recent_clear_button.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+	_recent_clear_button.pressed.connect(_open_recent_clear_confirm)
+	header.add_child(_recent_clear_button)
 
 	_recent_chips_flow = HFlowContainer.new()
 	_recent_chips_flow.name = "RecentMaterialChips"
@@ -5672,12 +5721,107 @@ func _save_recent_materials() -> Error:
 
 
 ## Clear the live list and remove only the active profile's recent-materials
-## file. Missing files are already clean and return OK.
+## file. Missing files are already clean and return OK. The file is removed
+## first so a failure leaves both the persisted file and the live list intact.
 func clear_recent_materials() -> Error:
+	var error := _remove_recent_materials_file(_recent_materials_path)
+	if error != OK:
+		return error
 	_recent_materials = []
 	if _recent_row != null:
 		_refresh_recent_materials()
-	return _remove_recent_materials_file(_recent_materials_path)
+	return OK
+
+
+## Open the cancel-first confirmation for clearing the active profile's recent
+## list. Refuses cleanly when the list is already empty: no dialog, no file
+## touch, no status or history mutation.
+func _open_recent_clear_confirm() -> bool:
+	if _recent_clear_dialog == null or _recent_materials.is_empty():
+		return false
+	if _recent_clear_dialog_open:
+		return false
+	_recent_clear_dialog_open = true
+	_recent_clear_return_focus = null
+	if is_inside_tree():
+		var owner_control := get_viewport().gui_get_focus_owner()
+		if owner_control != null and is_instance_valid(owner_control):
+			_recent_clear_return_focus = owner_control
+	_recent_clear_dialog.title = _i18n.t("base.editor.recent.clear_title")
+	_recent_clear_dialog.dialog_text = _i18n.t("base.editor.recent.clear_body")
+	_recent_clear_dialog.ok_button_text = _i18n.t("base.editor.recent.clear_confirm")
+	_recent_clear_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
+	if DisplayServer.get_name() != "headless":
+		_recent_clear_dialog.popup_centered()
+		var cancel_button := _recent_clear_dialog.get_cancel_button()
+		if cancel_button != null and not cancel_button.has_focus():
+			cancel_button.grab_focus()
+	return true
+
+
+func _on_recent_clear_confirmed() -> void:
+	_recent_clear_dialog_open = false
+	var return_focus := _recent_clear_return_focus
+	_recent_clear_return_focus = null
+	if _recent_materials.is_empty():
+		_restore_recent_clear_focus(return_focus, false)
+		return
+	var error := clear_recent_materials()
+	if error != OK:
+		_status_error("base.editor.recent.clear_failed")
+		_restore_recent_clear_focus(return_focus, false)
+		return
+	_status("base.editor.recent.cleared")
+	_restore_recent_clear_focus(return_focus, true)
+
+
+func _on_recent_clear_canceled() -> void:
+	_recent_clear_dialog_open = false
+	var return_focus := _recent_clear_return_focus
+	_recent_clear_return_focus = null
+	_restore_recent_clear_focus(return_focus, false)
+
+
+func _on_recent_clear_visibility() -> void:
+	if _recent_clear_dialog != null and not _recent_clear_dialog.visible:
+		_recent_clear_dialog_open = false
+
+
+## Pad Accept on the clear confirmation. Hides first so the native signal does
+## not run the clear twice.
+func _confirm_recent_clear_dialog() -> void:
+	if not _recent_clear_dialog_open:
+		return
+	_recent_clear_dialog_open = false
+	if _recent_clear_dialog != null:
+		_recent_clear_dialog.hide()
+	_on_recent_clear_confirmed()
+
+
+func _cancel_recent_clear_dialog() -> void:
+	if not _recent_clear_dialog_open:
+		return
+	_recent_clear_dialog_open = false
+	if _recent_clear_dialog != null:
+		_recent_clear_dialog.hide()
+	_on_recent_clear_canceled()
+
+
+## Restore focus after the clear dialog closes. A successful clear moves focus
+## off hidden chips to the still-focusable Clear recent button; cancel and
+## failure put focus back on the control that opened the dialog.
+func _restore_recent_clear_focus(owner_control: Control, cleared: bool) -> void:
+	if owner_control != null and is_instance_valid(owner_control) \
+			and not (cleared and _is_recent_chip_node(owner_control)) \
+			and not (cleared and owner_control == _recent_clear_button) \
+			and owner_control.is_inside_tree() and owner_control.visible \
+			and owner_control.focus_mode != Control.FOCUS_NONE:
+		owner_control.grab_focus()
+		return
+	if _recent_clear_button != null and _recent_clear_button.is_inside_tree() \
+			and _recent_clear_button.visible \
+			and _recent_clear_button.focus_mode != Control.FOCUS_NONE:
+		_recent_clear_button.grab_focus()
 
 
 ## Called by `_select_material` so number keys, Up/Down, pad Accept, and chip
@@ -5726,6 +5870,15 @@ func _refresh_recent_materials() -> void:
 	_recent_title_label.text = title
 	_recent_empty_label.text = _i18n.t("base.editor.recent.empty")
 	_recent_empty_label.visible = count == 0
+	if _recent_clear_button != null:
+		var clear_text: String = _i18n.t("base.editor.recent.clear")
+		var clear_tip: String = _i18n.t("base.editor.recent.clear_tooltip")
+		_recent_clear_button.text = clear_text
+		_recent_clear_button.tooltip_text = clear_tip
+		_recent_clear_button.accessibility_name = _bounded_to(
+			clear_text, RECENT_CHIP_A11Y_BOUND)
+		_recent_clear_button.accessibility_description = _bounded_to(
+			clear_tip, maxi(1, RECENT_CHIP_A11Y_BOUND - str(_recent_clear_button.accessibility_name).length()))
 	for index in _recent_chips.size():
 		var chip: Button = _recent_chips[index]
 		if index >= count:
@@ -5870,6 +6023,11 @@ func recent_materials_snapshot() -> Dictionary:
 		"title": _recent_title_label.text if _recent_title_label != null else "",
 		"empty": bool(_recent_empty_label.visible) if _recent_empty_label != null else true,
 		"empty_text": _recent_empty_label.text if _recent_empty_label != null else "",
+		"clear_text": _recent_clear_button.text if _recent_clear_button != null else "",
+		"clear_tooltip": _recent_clear_button.tooltip_text if _recent_clear_button != null else "",
+		"clear_focus_mode": _recent_clear_button.focus_mode if _recent_clear_button != null else Control.FOCUS_NONE,
+		"clear_focused": _recent_clear_button != null and _recent_clear_button.has_focus(),
+		"clear_open": _recent_clear_dialog_open,
 		"chips": chips,
 		"pad_active": _recent_pad_active,
 		"pad_index": _recent_focus_index,
@@ -6069,6 +6227,7 @@ func recent_accessibility_snapshot() -> Dictionary:
 	return {
 		"row": _a11y_entry(_recent_row, "group"),
 		"title": _a11y_entry(_recent_title_label, "heading"),
+		"clear": _a11y_entry(_recent_clear_button, "button"),
 		"empty": _a11y_entry(_recent_empty_label, "text"),
 		"chips": chips,
 	}
@@ -6303,6 +6462,11 @@ func _apply_locale(update_status: bool = true) -> void:
 		_new_dialog.dialog_text = _i18n.t("base.editor.blueprint.new_text")
 		_new_dialog.ok_button_text = _i18n.t("base.editor.blueprint.new_confirm")
 		_new_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
+	if _recent_clear_dialog != null:
+		_recent_clear_dialog.title = _i18n.t("base.editor.recent.clear_title")
+		_recent_clear_dialog.dialog_text = _i18n.t("base.editor.recent.clear_body")
+		_recent_clear_dialog.ok_button_text = _i18n.t("base.editor.recent.clear_confirm")
+		_recent_clear_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
 	if _library_popup != null:
 		_refresh_library_popup()
 	if _save_dialog != null:
@@ -9033,12 +9197,32 @@ func _run_recent_materials_smoke() -> void:
 			or en_empty_text.strip_edges().is_empty()
 			or not (en_empty["chips"] as Array).is_empty()
 			or _recent_chips.size() != RECENT_MATERIALS_CAP
-			or RECENT_MATERIALS_CAP != 8):
+			or RECENT_MATERIALS_CAP != 8
+			or _recent_clear_button == null
+			or str(en_empty["clear_text"]).strip_edges().is_empty()
+			or int(en_empty["clear_focus_mode"]) != Control.FOCUS_ALL
+			or bool(en_empty["clear_open"])):
 		status = "empty"
+	checks += 1
+	if status == "ok" and _open_recent_clear_confirm():
+		status = "clear_empty_open"
+	checks += 1
+	if status == "ok" and (
+			_recent_clear_dialog_open
+			or not _recent_materials.is_empty()
+			or FileAccess.file_exists(_recent_materials_path)):
+		status = "clear_empty_refusal"
+	_recent_clear_button.pressed.emit()
+	checks += 1
+	if status == "ok" and (
+			_recent_clear_dialog_open
+			or not _recent_materials.is_empty()
+			or FileAccess.file_exists(_recent_materials_path)):
+		status = "clear_empty_button"
 	checks += 1
 	if status == "ok":
 		var rec := recent_accessibility_snapshot()
-		for key in ["row", "title", "empty"]:
+		for key in ["row", "title", "clear", "empty"]:
 			var entry: Dictionary = rec.get(key, {})
 			var name := str(entry.get("name", ""))
 			var desc := str(entry.get("description", ""))
@@ -9060,6 +9244,10 @@ func _run_recent_materials_smoke() -> void:
 				or str(de_empty["empty_text"]) == en_empty_text
 				or str(de_empty["title"]).contains("!base.")
 				or str(de_empty["empty_text"]).contains("!base.")
+				or str(de_empty["clear_text"]) == str(en_empty["clear_text"])
+				or str(de_empty["clear_text"]).contains("!base.")
+				or str(de_empty["clear_tooltip"]) == str(en_empty["clear_tooltip"])
+				or str(de_empty["clear_tooltip"]).contains("!base.")
 				or not _a11y_no_leak(accessibility_snapshot())):
 			status = "i18n_empty"
 		_i18n.set_locale("en")
@@ -9232,6 +9420,10 @@ func _run_recent_materials_smoke() -> void:
 		if de_full["ids"] != en_full["ids"] \
 				or str(de_full["title"]) == str(en_full["title"]) \
 				or str(de_full["title"]).contains("!base.") \
+				or str(de_full["clear_text"]) == str(en_full["clear_text"]) \
+				or str(de_full["clear_tooltip"]) == str(en_full["clear_tooltip"]) \
+				or str(de_full["clear_text"]).contains("!base.") \
+				or str(de_full["clear_tooltip"]).contains("!base.") \
 				or _recent_row.accessibility_live != A11Y_LIVE_POLITE \
 				or not _a11y_no_leak(accessibility_snapshot()):
 			status = "i18n_full"
@@ -9255,6 +9447,95 @@ func _run_recent_materials_smoke() -> void:
 				recent_material_ids() != ids_in_de
 				or str(recent_materials_snapshot()["title"]) != en_title):
 			status = "i18n_restore"
+
+	# Clear recent action: cancel-first confirmation, cancel preserves list,
+	# file and focus; pad confirm atomically clears list + active profile file,
+	# moves focus to the still-focusable clear button, shows the empty state,
+	# and refuses cleanly when already empty.
+	if status == "ok":
+		_recent_materials_path = "user://editor_recent_clear_smoke.cfg"
+		_save_recent_materials()
+		_recent_materials = [4, 2, 5]
+		_save_recent_materials()
+		_refresh_recent_materials()
+		var clear_before := recent_material_ids()
+		var clear_file_before := FileAccess.get_file_as_string(_recent_materials_path)
+		_recent_clear_button.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if not _recent_clear_button.has_focus():
+			status = "clear_focus_setup"
+		_recent_clear_button.pressed.emit()
+		checks += 1
+		if status == "ok" and (
+				not _recent_clear_dialog_open
+				or not _recent_clear_dialog.title.contains("Clear")
+				or not _recent_clear_dialog.dialog_text.contains("cannot be undone")
+				or _recent_clear_dialog.ok_button_text != _i18n.t("base.editor.recent.clear_confirm")
+				or _recent_clear_dialog.cancel_button_text != _i18n.t("base.editor.blueprint.cancel")):
+			status = "clear_dialog_open"
+		# Keyboard Esc cancels and restores focus without touching list/file.
+		checks += 1
+		if status == "ok" and not _handle_escape():
+			status = "clear_escape_handled"
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or recent_material_ids() != clear_before
+				or FileAccess.get_file_as_string(_recent_materials_path) != clear_file_before
+				or not _recent_clear_button.has_focus()):
+			status = "clear_cancel_keep"
+		# Pad cancel preserves too.
+		_recent_clear_button.pressed.emit()
+		var pad_clear: Dictionary = gamepad_action("ui_cancel")
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				bool(pad_clear["recent_clear_open"])
+				or str(pad_clear["dialog"]) != ""
+				or recent_material_ids() != clear_before
+				or FileAccess.get_file_as_string(_recent_materials_path) != clear_file_before
+				or not _recent_clear_button.has_focus()):
+			status = "clear_pad_cancel"
+		# Confirm through the pad clears list, file, empty state, and focuses
+		# the clear button even when the dialog was opened from a chip focus.
+		var chip_two: Button = _recent_chips[1]
+		chip_two.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and not chip_two.has_focus():
+			status = "clear_chip_focus"
+		if status == "ok" and not _open_recent_clear_confirm():
+			status = "clear_reopen"
+		var pad_confirm: Dictionary = gamepad_action("ui_accept")
+		await get_tree().process_frame
+		var clear_empty := recent_materials_snapshot()
+		checks += 1
+		if status == "ok" and (
+				bool(pad_confirm["recent_clear_open"])
+				or str(pad_confirm["dialog"]) != ""
+				or not recent_material_ids().is_empty()
+				or not bool(clear_empty["empty"])
+				or not (clear_empty["chips"] as Array).is_empty()
+				or FileAccess.file_exists(_recent_materials_path)
+				or FileAccess.file_exists(_recent_materials_path + ".tmp")
+				or not _recent_clear_button.has_focus()
+				or _status_is_error):
+			status = "clear_pad_confirm"
+		# Empty-state refusal: the focusable action stays a safe no-op.
+		_recent_clear_button.pressed.emit()
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or not recent_material_ids().is_empty()
+				or FileAccess.file_exists(_recent_materials_path)):
+			status = "clear_empty_refusal_after"
+		# Restore the developer-facing in-memory state for later checks.
+		_recent_materials_path = EditorMenuSettings.active_editor_recent_materials_path()
+		_recent_materials = clear_before.duplicate()
+		_refresh_recent_materials()
+		_remove_recent_materials_file(_recent_materials_path)
 
 	# Unknown ids are ignored/filtered and a hidden chip is a safe no-op.
 	if status == "ok":
@@ -9370,7 +9651,7 @@ func _run_recent_materials_smoke() -> void:
 			ProjectSettings.globalize_path(_recent_materials_path + ".tmp"))
 
 	if status == "ok":
-		print("EDITOR_RECENT_MATERIALS status=ok checks=%d empty=1 order=1 dedupe=1 cap=1 select=1 pad=1 i18n=1" % checks)
+		print("EDITOR_RECENT_MATERIALS status=ok checks=%d empty=1 order=1 dedupe=1 cap=1 select=1 pad=1 i18n=1 clear=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Recent materials smoke failed: %s" % status)
@@ -9663,6 +9944,94 @@ func _run_recent_persist_verify() -> void:
 		if status == "ok" and recent_material_ids() != [5, 4, 3, 2, 1]:
 			status = "fallback_restore"
 
+	# Clear recent UI action: cancel preserves list/file/focus; pad confirm
+	# clears the active profile's list and file only and leaves the other
+	# profile's file untouched; reload stays empty; empty refusal opens no
+	# dialog and writes nothing; a failed removal preserves both list and file.
+	if status == "ok":
+		var active_path := _recent_materials_path
+		var other_path := str(Profile.profile_paths("recent_persist_other")["recent_materials"])
+		var other_before := FileAccess.get_file_as_string(other_path)
+		var list_before := recent_material_ids()
+		var file_before := FileAccess.get_file_as_string(active_path)
+		_recent_clear_button.grab_focus()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and not _recent_clear_button.has_focus():
+			status = "clear_ui_focus"
+		_recent_clear_button.pressed.emit()
+		checks += 1
+		if status == "ok" and not _recent_clear_dialog_open:
+			status = "clear_ui_open"
+		_handle_escape()
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or recent_material_ids() != list_before
+				or _read_recent_materials_file(active_path) != list_before
+				or FileAccess.get_file_as_string(active_path) != file_before
+				or FileAccess.get_file_as_string(other_path) != other_before
+				or not _recent_clear_button.has_focus()):
+			status = "clear_ui_cancel"
+		_recent_clear_button.pressed.emit()
+		gamepad_action("ui_cancel")
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or recent_material_ids() != list_before
+				or FileAccess.get_file_as_string(active_path) != file_before):
+			status = "clear_ui_pad_cancel"
+		_recent_clear_button.pressed.emit()
+		gamepad_action("ui_accept")
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or not recent_material_ids().is_empty()
+				or not bool(recent_materials_snapshot()["empty"])
+				or FileAccess.file_exists(active_path)
+				or FileAccess.file_exists(active_path + ".tmp")
+				or FileAccess.get_file_as_string(other_path) != other_before
+				or not _recent_clear_button.has_focus()
+				or _status_is_error):
+			status = "clear_ui_confirm"
+		_load_recent_materials()
+		_refresh_recent_materials()
+		checks += 1
+		if status == "ok" and (
+				not recent_material_ids().is_empty()
+				or FileAccess.file_exists(active_path)):
+			status = "clear_ui_reload"
+		_recent_clear_button.pressed.emit()
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or not recent_material_ids().is_empty()
+				or FileAccess.file_exists(active_path)):
+			status = "clear_ui_empty_refusal"
+		# Failure path: an unremovable existing path must preserve list + file.
+		_recent_materials_path = "/proc/version"
+		_recent_materials = [2, 5]
+		_refresh_recent_materials()
+		_recent_clear_button.grab_focus()
+		await get_tree().process_frame
+		_recent_clear_button.pressed.emit()
+		gamepad_action("ui_accept")
+		await get_tree().process_frame
+		checks += 1
+		if status == "ok" and (
+				_recent_clear_dialog_open
+				or recent_material_ids() != [2, 5]
+				or not FileAccess.file_exists("/proc/version")
+				or not _status_is_error
+				or not _recent_clear_button.has_focus()):
+			status = "clear_ui_failure"
+		_recent_materials_path = active_path
+		_recent_materials = [5, 4, 3, 2, 1]
+		_save_recent_materials()
+		_refresh_recent_materials()
+
 	# Clear removes only the active profile's file, leaves the empty row, is
 	# idempotent, and saves nothing when empty.
 	if status == "ok":
@@ -9820,7 +10189,7 @@ func _run_recent_persist_verify() -> void:
 			status = "mutated"
 
 	if status == "ok":
-		print("EDITOR_RECENT_PERSIST status=ok checks=%d persist=1 reload=1 isolate=1 cap=1 corrupt=1 clear=1 pad=1 i18n=1" % checks)
+		print("EDITOR_RECENT_PERSIST status=ok checks=%d persist=1 reload=1 isolate=1 cap=1 corrupt=1 clear=1 pad=1 i18n=1 clearui=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Recent materials persistence smoke failed: %s" % status)
