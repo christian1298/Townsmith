@@ -31,11 +31,20 @@ extends Node
 ##     unknown or missing/corrupt/oversized data safely, re-arms when a warning
 ##     leaves the report, supports clear/New City reset, photo refusal, and
 ##     EN/DE a11y bounds.
+##   - persisted per-warning mutes (keyboard M / pad MISC5 / per-row Mute
+##     control) write the same stable keys separately from acks/history to the
+##     atomic bounded profile file (cap 64, additive v1 schema with v1/corrupt
+##     compatibility), hide warnings across refreshes/absence/reload, keep an
+##     all-muted empty state, expose bounded Muted warnings rows with per-row
+##     Unmute and Unmute all (preserving acks/history), reset on Clear
+##     history/New City, isolate profiles, refuse in photo mode, and localize
+##     EN/DE/Reduced-motion/a11y/pad behavior.
 ##
 ## Prints exactly:
 ##   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
 ##   ADVISOR_DISMISS status=ok checks=<n> dismiss=1 isolate=1 rearm=1 focus=1 pad=1 i18n=1
 ##   ADVISOR_HISTORY status=ok checks=<n> persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1
+##   ADVISOR_MUTE status=ok checks=<n> mute=1 persist=1 reload=1 isolate=1 history=1 clear=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
@@ -323,6 +332,7 @@ func _run() -> void:
 	# --- Session-only warning dismissal / re-arm / focus / a11y / i18n ------
 	var dismiss_ok := _check_dismiss(panel)
 	var history_ok := _check_history(panel)
+	var mute_ok := _check_mute(panel)
 
 	# --- Readonly: checksums + save bytes unchanged -------------------------
 	_world._update_dashboard()
@@ -351,7 +361,8 @@ func _run() -> void:
 
 	var all_flags := _check(
 		rows_ok and map_ok and act_ok and focus_ok and missing_ok
-		and readonly_ok and pad_ok and i18n_ok and dismiss_ok and history_ok,
+		and readonly_ok and pad_ok and i18n_ok and dismiss_ok and history_ok
+		and mute_ok,
 		"flags"
 	)
 	if all_flags and _failures.is_empty():
@@ -365,6 +376,10 @@ func _run() -> void:
 		)
 		print(
 			"ADVISOR_HISTORY status=ok checks=%d persist=1 reload=1 isolate=1 history=1 rearm=1 clear=1 pad=1 i18n=1"
+			% _checks
+		)
+		print(
+			"ADVISOR_MUTE status=ok checks=%d mute=1 persist=1 reload=1 isolate=1 history=1 clear=1 pad=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)
@@ -1182,6 +1197,592 @@ func _check_history(panel) -> bool:
 		temp_missing, temp_corrupt, temp_oversize, temp_prune, temp_bounds,
 		iso_a_path, iso_b_path,
 	]:
+		_remove(path)
+	_remove(active_path)
+	return ok and i18n_ok
+
+
+
+func _check_mute(panel) -> bool:
+	var ok := true
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	panel.reset_history_for_new_city()
+	var active_path := str(Profile.advisor_history_path())
+	_remove(active_path)
+	panel.reload_history()
+	var messages := [
+		_msg("city.vacant_homes", "warning"),
+		_msg("city.budget_deficit", "warning"),
+		_msg("city.no_roads", "warning"),
+	]
+	var context := _real_context(messages)
+	panel.refresh(messages, context)
+	var keys: Array[String] = []
+	for index in panel.count():
+		keys.append(panel.row_warning_key(index))
+	ok = _check(
+		panel.count() == 3 and keys.size() == 3
+		and panel.muted_count() == 0
+		and panel.mute_hint() != ""
+		and not panel.mute_hint().contains("!base.ui.")
+		and panel.mute_label() == panel.mute_hint()
+		and panel.mute_button(0) != null and panel.mute_button(0).visible
+		and panel.mute_button(0).focus_mode == Control.FOCUS_ALL
+		and panel.row_text(0).contains(panel.mute_hint())
+		and panel.row_mutable(0)
+		and panel.muted_title_text() != ""
+		and panel.muted_summary_text() != ""
+		and panel.muted_empty_text() != ""
+		and panel.unmute_all_button() != null and panel.unmute_all_button().visible
+		and panel.unmute_all_button().focus_mode == Control.FOCUS_ALL
+		and panel.unmute_all_button_text() != ""
+		and panel.muted_visible_count() == 0
+		and not panel.is_muted_empty_state()
+		and not FileAccess.file_exists(active_path),
+		"mute.labels_controls_missing"
+	) and ok
+	if keys.size() != 3:
+		return false
+	if not _check(panel.focus_first() and panel.focused_index() == 0, "mute.focus_initial"):
+		return false
+
+	# --- Keyboard M persists a stable-key mute separately from acks/history -
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	var before_checksums := _checksums(_world)
+	_key(_world, KEY_M)
+	MenuSettings.apply_reduced_motion(motion_before)
+	var loaded_after: Dictionary = AdvisorHistory.load_state(active_path)
+	var file_text := FileAccess.get_file_as_string(active_path) \
+		if FileAccess.file_exists(active_path) else ""
+	var last_mute: Dictionary = _world.last_advisor_mute()
+	var en_title: String = str(_world.i18n.advisor_title("city.vacant_homes", ""))
+	ok = _check(
+		panel.count() == 2
+		and panel.hidden_count() == 1
+		and panel.muted_count() == 1
+		and panel.is_muted_key(keys[0])
+		and panel.acknowledged_count() == 0
+		and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and panel.has_row_focus() and panel.focused_index() == 0
+		and panel.live_text().contains("Muted")
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80
+		and bool(last_mute.get("ok", false))
+		and bool(last_mute.get("persisted", false))
+		and str(last_mute.get("key", "")) == keys[0]
+		and int(last_mute.get("remaining", -1)) == 2
+		and panel.muted_visible_count() == 1
+		and panel.muted_row_key(0) == keys[0]
+		and panel.muted_row_text(0).contains(str(_world.i18n.t("base.ui.advisor.muted.unmute")))
+		and not panel.muted_row_text(0).contains("!base.ui.")
+		and panel.muted_row_a11y_name(0) != ""
+		and _pseudo_length(panel.muted_row_a11y_name(0)) <= A11Y_NAME_LIMIT
+		and panel.muted_row_a11y_description(0) != ""
+		and panel.muted_summary_text().contains("1")
+		and FileAccess.file_exists(active_path)
+		and not FileAccess.file_exists(active_path + ".tmp")
+		and bool(loaded_after.get("ok", false))
+		and (loaded_after.get("muted", []) as Array) == [keys[0]]
+		and (loaded_after.get("acknowledged", []) as Array).is_empty()
+		and (loaded_after.get("history", []) as Array).is_empty()
+		and file_text.contains(keys[0])
+		and file_text.contains("mute")
+		and not file_text.contains(en_title)
+		and panel.history_persist_status() == "ok"
+		and _same_checksums(before_checksums, _checksums(_world)),
+		"mute.keyboard_persist_file_readonly"
+	) and ok
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 2 and panel.muted_count() == 1
+		and panel.is_muted_key(keys[0])
+		and panel.acknowledged_count() == 0 and panel.dismissed_count() == 0
+		and panel.history_count() == 0,
+		"mute.persists_while_active"
+	) and ok
+
+	# --- Fresh panel reloads persisted mutes -------------------------------
+	var reloaded = panel.get_script().new()
+	add_child(reloaded)
+	reloaded.configure(_world.i18n)
+	reloaded.refresh(messages, context)
+	ok = _check(
+		reloaded.history_path() == active_path
+		and reloaded.history_load_status() == "ok"
+		and reloaded.muted_count() == 1
+		and reloaded.is_muted_key(keys[0])
+		and reloaded.acknowledged_count() == 0 and reloaded.dismissed_count() == 0
+		and reloaded.history_count() == 0
+		and reloaded.count() == 2 and reloaded.muted_visible_count() == 1
+		and reloaded.muted_row_text(0).contains("Unmute")
+		and reloaded.unmute_all_button().focus_mode == Control.FOCUS_ALL
+		and reloaded.live_region() != null
+		and reloaded.live_region().accessibility_live == 1,
+		"mute.reload_survives"
+	) and ok
+	remove_child(reloaded)
+	reloaded.queue_free()
+
+	# --- Mutes survive report absence and reapply on retrigger -------------
+	panel.refresh(messages.slice(1), context)
+	ok = _check(
+		panel.muted_count() == 1
+		and panel.is_muted_key(keys[0])
+		and panel.count() == 2
+		and (AdvisorHistory.load_state(active_path).get("muted", []) as Array) == [keys[0]],
+		"mute.survives_report_absence"
+	) and ok
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.count() == 2 and panel.is_muted_key(keys[0]),
+		"mute.reapplies_when_retriggered"
+	) and ok
+
+	# --- Pad MISC5 (bindable delete/bulldoze) mutes focused warning --------
+	if not _check(panel.focus_index(0) and panel.focused_index() == 0, "mute.pad_focus"):
+		return false
+	_pad(_world, JOY_BUTTON_MISC5)
+	ok = _check(
+		panel.count() == 1
+		and panel.muted_count() == 2
+		and panel.is_muted_key(keys[0]) and panel.is_muted_key(keys[1])
+		and panel.focused_index() == 0 and panel.has_row_focus()
+		and str(panel.row_info(0).get("code", "")) == "city.no_roads"
+		and panel.acknowledged_count() == 0 and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and str(_world.last_advisor_mute().get("key", "")) == keys[1]
+		and bool(_world.last_advisor_mute().get("persisted", false)),
+		"mute.pad_misc5"
+	) and ok
+
+	# --- Per-row Mute control, all-muted empty state, bounded list ---------
+	panel.focus_first()
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	ok = _check(
+		panel.has_ack_focus() and panel.focused_ack_index() == 0,
+		"mute.pad_right_ack"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	ok = _check(
+		panel.has_mute_focus() and panel.focused_mute_index() == 0
+		and panel.focused_index() == 0,
+		"mute.pad_right_mute_control"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_LEFT)
+	ok = _check(
+		panel.has_ack_focus() and panel.focused_ack_index() == 0,
+		"mute.pad_left_ack"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		panel.count() == 0
+		and panel.hidden_count() == 3
+		and panel.muted_count() == 3
+		and panel.is_muted_key(keys[2])
+		and panel.is_muted_empty_state()
+		and panel.empty_label_visible()
+		and panel.empty_text() == str(_world.i18n.t("base.ui.advisor.mute_all_empty"))
+		and panel.empty_text() != str(_world.i18n.t("base.ui.dashboard.body.no_advice"))
+		and not panel.empty_text().contains("!base.ui.")
+		and panel.muted_visible_count() == 3
+		and panel.has_muted_control_focus()
+		and panel.muted_control_position() == 0
+		and panel.live_text().contains("Muted")
+		and panel.live_text().length() <= 80
+		and panel.acknowledged_count() == 0 and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and not FileAccess.file_exists(active_path + ".tmp")
+		and (AdvisorHistory.load_state(active_path).get("muted", []) as Array).size() == 3,
+		"mute.all_muted_empty_state_pad_ui"
+	) and ok
+
+	# --- Per-warning Unmute re-shows the warning, keeps other mutes --------
+	var unmute_key: String = panel.muted_row_key(0)
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		panel.muted_count() == 2
+		and not panel.is_muted_key(unmute_key)
+		and panel.count() == 1
+		and panel.row_warning_key(0) == unmute_key
+		and panel.muted_visible_count() == 2
+		and panel.has_muted_control_focus()
+		and not panel.is_muted_empty_state()
+		and panel.live_text().contains("Unmuted")
+		and not panel.live_text().contains("!base.ui.")
+		and panel.live_text().length() <= 80
+		and panel.acknowledged_count() == 0 and panel.dismissed_count() == 0
+		and panel.history_count() == 0,
+		"mute.per_row_unmute_pad"
+	) and ok
+
+	# --- Muted section pad ring -------------------------------------------
+	panel.focus_muted_first()
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	ok = _check(panel.muted_control_position() == 1, "mute.pad_down_muted") and ok
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	ok = _check(
+		panel.has_unmute_all_focus()
+		and panel.muted_control_position() == panel.muted_visible_count(),
+		"mute.pad_down_unmute_all"
+	) and ok
+	_pad(_world, JOY_BUTTON_DPAD_UP)
+	ok = _check(panel.muted_control_position() == 1, "mute.pad_up_muted") and ok
+
+	# --- Unmute all preserves saved acknowledgements and history -----------
+	var active_key: String = panel.row_warning_key(0)
+	panel.focus_first()
+	_key(_world, KEY_A)
+	ok = _check(
+		panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(active_key)
+		and panel.count() == 0
+		and panel.muted_count() == 2
+		and panel.history_count() == 1
+		and not panel.is_muted_empty_state(),
+		"mute.ack_coexists"
+	) and ok
+	ok = _check(
+		panel.focus_unmute_all() and panel.has_unmute_all_focus(),
+		"mute.unmute_all_focus"
+	) and ok
+	_pad(_world, JOY_BUTTON_A)
+	var unmute_loaded: Dictionary = AdvisorHistory.load_state(active_path)
+	ok = _check(
+		panel.muted_count() == 0
+		and not panel.is_muted_key(keys[0]) and not panel.is_muted_key(keys[1])
+		and not panel.is_muted_key(keys[2])
+		and panel.acknowledged_count() == 1
+		and panel.is_acknowledged_key(active_key)
+		and panel.history_count() == 1
+		and panel.count() == 2
+		and panel.live_text().contains("unmuted")
+		and panel.history_persist_status() == "ok"
+		and bool(unmute_loaded.get("ok", false))
+		and (unmute_loaded.get("acknowledged", []) as Array) == [active_key]
+		and (unmute_loaded.get("muted", []) as Array).is_empty()
+		and (unmute_loaded.get("history", []) as Array).size() == 1
+		and bool(_world.last_advisor_unmute_all().get("ok", false))
+		and bool(_world.last_advisor_unmute_all().get("persisted", false))
+		and int(_world.last_advisor_unmute_all().get("count", 0)) == 2
+		and panel.has_unmute_all_focus(),
+		"mute.unmute_all_preserves_ack_history"
+	) and ok
+
+	# --- Clear history resets mutes too ------------------------------------
+	panel.focus_first()
+	_key(_world, KEY_M)
+	ok = _check(
+		panel.muted_count() == 1
+		and panel.count() == 1
+		and panel.acknowledged_count() == 1
+		and panel.history_count() == 1,
+		"mute.clear_precondition"
+	) and ok
+	ok = _check(panel.focus_clear() and panel.has_clear_focus(), "mute.clear_focus") and ok
+	_pad(_world, JOY_BUTTON_A)
+	ok = _check(
+		not FileAccess.file_exists(active_path)
+		and panel.muted_count() == 0
+		and panel.acknowledged_count() == 0
+		and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3
+		and panel.has_clear_focus()
+		and panel.live_text().contains("cleared"),
+		"mute.clear_history_resets_mutes"
+	) and ok
+
+	# --- Profile isolation for mutes ---------------------------------------
+	var original_pref_exists := FileAccess.file_exists(Profile.PREFERENCE_PATH)
+	var original_pref := Profile.load_preference() if original_pref_exists else ""
+	var iso_a := "advisor_mute_iso_a"
+	var iso_b := "advisor_mute_iso_b"
+	var iso_a_path := str(Profile.profile_paths(iso_a).get("advisor_history", ""))
+	var iso_b_path := str(Profile.profile_paths(iso_b).get("advisor_history", ""))
+	_remove(iso_a_path)
+	_remove(iso_b_path)
+	panel.clear_history()
+	Profile.save_preference(iso_a)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_M)
+	var iso_a_loaded: Dictionary = AdvisorHistory.load_state(iso_a_path)
+	ok = _check(
+		Profile.active_profile() == iso_a
+		and panel.history_path() == iso_a_path
+		and panel.muted_count() == 1
+		and panel.is_muted_key(keys[0])
+		and FileAccess.file_exists(iso_a_path)
+		and bool(iso_a_loaded.get("ok", false))
+		and (iso_a_loaded.get("muted", []) as Array) == [keys[0]]
+		and (iso_a_loaded.get("acknowledged", []) as Array).is_empty()
+		and not FileAccess.file_exists(iso_b_path),
+		"mute.isolate_profile_a"
+	) and ok
+	Profile.save_preference(iso_b)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		Profile.active_profile() == iso_b
+		and panel.history_path() == iso_b_path
+		and panel.muted_count() == 0
+		and panel.count() == 3
+		and not FileAccess.file_exists(iso_b_path),
+		"mute.isolate_profile_b_clean"
+	) and ok
+	panel.focus_index(1)
+	_key(_world, KEY_M)
+	var iso_b_loaded: Dictionary = AdvisorHistory.load_state(iso_b_path)
+	ok = _check(
+		bool(iso_b_loaded.get("ok", false))
+		and (iso_b_loaded.get("muted", []) as Array) == [keys[1]]
+		and (AdvisorHistory.load_state(iso_a_path).get("muted", []) as Array) == [keys[0]]
+		and panel.count() == 2
+		and panel.is_muted_key(keys[1])
+		and not panel.is_muted_key(keys[0]),
+		"mute.isolate_profile_b_writes_only_b"
+	) and ok
+	Profile.save_preference(iso_a)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.muted_count() == 1
+		and panel.is_muted_key(keys[0])
+		and not panel.is_muted_key(keys[1])
+		and panel.count() == 2,
+		"mute.isolate_profile_a_restored"
+	) and ok
+	if original_pref_exists:
+		Profile.save_preference(original_pref)
+	else:
+		_remove(Profile.PREFERENCE_PATH)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	_remove(iso_a_path)
+	_remove(iso_b_path)
+	ok = _check(
+		Profile.active_profile() == Profile.DEFAULT_PROFILE
+		and panel.history_path() == active_path
+		and panel.muted_count() == 0
+		and panel.acknowledged_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3,
+		"mute.isolate_restore_default"
+	) and ok
+
+	# --- v1 compatibility, corrupt/unknown sanitize, cap 64, display slice --
+	var temp_v1 := "user://advisor_mute_v1_smoke.cfg"
+	var temp_mutes := "user://advisor_mute_prune_smoke.cfg"
+	var temp_bounds := "user://advisor_mute_bounds_smoke.cfg"
+	for path in [temp_v1, temp_mutes, temp_bounds]:
+		_remove(path)
+	var v1 := ConfigFile.new()
+	v1.set_value("advisor", "version", 1)
+	v1.set_value("advisor", "ack_count", 1)
+	v1.set_value("advisor", "ack_0", keys[0])
+	v1.set_value("advisor", "history_count", 1)
+	v1.set_value("advisor", "history_action_0", "ack")
+	v1.set_value("advisor", "history_key_0", keys[0])
+	ok = _check(v1.save(temp_v1) == OK, "mute.v1_fixture") and ok
+	var v1_loaded: Dictionary = AdvisorHistory.load_state(temp_v1)
+	ok = _check(
+		bool(v1_loaded.get("ok", false))
+		and (v1_loaded.get("acknowledged", []) as Array) == [keys[0]]
+		and (v1_loaded.get("muted", []) as Array).is_empty()
+		and (v1_loaded.get("history", []) as Array).size() == 1,
+		"mute.v1_file_compatible"
+	) and ok
+	var prune := ConfigFile.new()
+	prune.set_value("advisor", "version", 1)
+	prune.set_value("advisor", "ack_count", 0)
+	prune.set_value("advisor", "mute_count", 6)
+	prune.set_value("advisor", "mute_0", keys[0])
+	prune.set_value("advisor", "mute_1", "city.unknown|warning|overlay:foo")
+	prune.set_value("advisor", "mute_2", "city.vacant_homes|bogus|overlay:foo")
+	prune.set_value("advisor", "mute_3", keys[0])
+	prune.set_value("advisor", "mute_4", "not a key")
+	prune.set_value("advisor", "mute_5", keys[1])
+	prune.set_value("advisor", "history_count", 0)
+	ok = _check(prune.save(temp_mutes) == OK, "mute.prune_fixture") and ok
+	var pruned: Dictionary = AdvisorHistory.load_state(temp_mutes)
+	ok = _check(
+		bool(pruned.get("ok", false))
+		and (pruned.get("muted", []) as Array) == [keys[0], keys[1]],
+		"mute.prune_unknown_duplicates"
+	) and ok
+	var corrupt_mute := ConfigFile.new()
+	corrupt_mute.set_value("advisor", "version", 1)
+	corrupt_mute.set_value("advisor", "ack_count", 0)
+	corrupt_mute.set_value("advisor", "history_count", 0)
+	corrupt_mute.set_value("advisor", "mute_count", "bogus")
+	corrupt_mute.set_value("advisor", "mute_0", keys[0])
+	ok = _check(corrupt_mute.save(temp_mutes) == OK, "mute.corrupt_count_fixture") and ok
+	var corrupt_loaded: Dictionary = AdvisorHistory.load_state(temp_mutes)
+	ok = _check(
+		bool(corrupt_loaded.get("ok", false))
+		and (corrupt_loaded.get("muted", []) as Array).is_empty(),
+		"mute.corrupt_count_sanitized"
+	) and ok
+	var many_mutes: Array = []
+	for index in 80:
+		many_mutes.append("city.vacant_homes|warning|focus_placement:%d" % (index + 1))
+	var bounds_saved: Dictionary = AdvisorHistory.save_state([], [], temp_bounds, many_mutes)
+	var bounds_loaded: Dictionary = AdvisorHistory.load_state(temp_bounds)
+	var bounded_mutes: Array = bounds_loaded.get("muted", [])
+	ok = _check(
+		bool(bounds_saved.get("ok", false))
+		and int(bounds_saved.get("muted_count", 0)) == AdvisorHistory.MAX_MUTED
+		and int(bounds_saved.get("acknowledged_count", -1)) == 0
+		and int(bounds_saved.get("history_count", -1)) == 0
+		and bool(bounds_loaded.get("ok", false))
+		and bounded_mutes.size() == 64
+		and str(bounded_mutes[0]) == "city.vacant_homes|warning|focus_placement:1"
+		and str(bounded_mutes[63]) == "city.vacant_homes|warning|focus_placement:64",
+		"mute.bounded_cap_64"
+	) and ok
+	var six_mutes: Array = [
+		keys[0], keys[1], keys[2],
+		"city.no_roads|warning|overlay:mut1",
+		"city.no_roads|warning|overlay:mut2",
+		"city.no_roads|warning|overlay:mut3",
+	]
+	AdvisorHistory.save_state([], [], active_path, six_mutes)
+	panel.reload_history()
+	panel.refresh(messages, context)
+	ok = _check(
+		panel.muted_count() == 6
+		and panel.muted_visible_count() == panel.MAX_MUTED_ROWS
+		and panel.muted_row_button(panel.MAX_MUTED_ROWS) == null
+		and panel.muted_summary_text().contains("6")
+		and panel.count() == 0
+		and panel.is_muted_empty_state(),
+		"mute.bounded_display_slice"
+	) and ok
+
+	# --- Photo mode refuses mute/unmute-all and changes nothing -------------
+	panel.clear_history()
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_M)
+	var photo_mutes_before: int = int(panel.muted_count())
+	var photo_bytes_before := FileAccess.get_file_as_string(active_path)
+	if not _world.dashboard_visible:
+		_key(_world, KEY_F1)
+		_world._update_dashboard()
+		panel.refresh(messages, context)
+	var entered_photo: bool = _world._enter_photo_mode()
+	var photo_refused := _check(
+		entered_photo
+		and not _world._mute_focused_advisor()
+		and not _world._unmute_all_advisor()
+		and not _world._dispatch_gamepad("bulldoze")
+		and FileAccess.get_file_as_string(active_path) == photo_bytes_before
+		and panel.muted_count() == photo_mutes_before
+		and panel.acknowledged_count() == 0,
+		"mute.photo_refusal"
+	)
+	_world._exit_photo_mode()
+	ok = photo_refused and _check(
+		_world.dashboard_panel.visible and _world.dashboard_visible
+		and _world.advisor_panel.visible,
+		"mute.photo_restore"
+	) and ok
+
+	# --- New City clears persisted mutes -----------------------------------
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_M)
+	ok = _check(panel.muted_count() >= 1, "mute.new_city_precondition") and ok
+	_world._reset_advisor_history_for_new_city()
+	ok = _check(
+		not FileAccess.file_exists(active_path)
+		and panel.muted_count() == 0
+		and panel.acknowledged_count() == 0
+		and panel.dismissed_count() == 0
+		and panel.history_count() == 0
+		and panel.count() == 3,
+		"mute.new_city_reset"
+	) and ok
+
+	# --- EN/DE labels, muted rows, all-muted empty state, a11y bounds ------
+	_world.i18n.set_locale("en")
+	panel.reset_dismissals()
+	panel.refresh(messages, context)
+	panel.focus_first()
+	_key(_world, KEY_M)
+	var i18n_ok := _check_i18n_snapshot(panel, "en")
+	var hint_en: String = str(panel.hint_text())
+	var mute_en: String = str(panel.mute_hint())
+	var muted_title_en: String = str(panel.muted_title_text())
+	var muted_summary_en: String = str(panel.muted_summary_text())
+	var muted_row_en: String = str(panel.muted_row_text(0))
+	var live_mute_en: String = str(panel.live_text())
+	ok = _check(
+		panel.muted_row_a11y_name(0) != ""
+		and _pseudo_length(panel.muted_row_a11y_name(0)) <= A11Y_NAME_LIMIT
+		and panel.muted_row_a11y_description(0) != ""
+		and panel.muted_row_a11y_description(0).length() <= 160
+		and panel.muted_row_a11y_description(0).contains(keys[0])
+		and live_mute_en.contains("Muted") and live_mute_en.length() <= 80
+		and muted_row_en.contains(str(_world.i18n.t("base.ui.advisor.muted.unmute")))
+		and not muted_row_en.contains("!base.ui."),
+		"mute.en_labels"
+	) and ok
+	_key(_world, KEY_M)
+	_key(_world, KEY_M)
+	var empty_en: String = str(panel.empty_text())
+	ok = _check(
+		panel.is_muted_empty_state()
+		and panel.muted_count() == 3
+		and empty_en == str(_world.i18n.t("base.ui.advisor.mute_all_empty"))
+		and not empty_en.contains("!base.ui.")
+		and panel.live_text().length() <= 80,
+		"mute.en_all_muted_empty"
+	) and ok
+	_world.i18n.set_locale("de")
+	panel.refresh(messages, context)
+	i18n_ok = _check_i18n_snapshot(panel, "de") and i18n_ok
+	ok = _check(
+		panel.hint_text() != hint_en
+		and panel.mute_hint() != mute_en
+		and panel.muted_title_text() != muted_title_en
+		and panel.muted_summary_text() != muted_summary_en
+		and panel.muted_row_text(0) != muted_row_en
+		and panel.empty_text() != empty_en
+		and not panel.hint_text().contains("!base.ui.")
+		and not panel.muted_row_text(0).contains("!base.ui.")
+		and not panel.empty_text().contains("!base.ui.")
+		and _pseudo_length(panel.muted_row_a11y_name(0)) <= A11Y_NAME_LIMIT,
+		"mute.de_i18n_differs"
+	) and ok
+	if panel.focus_muted_first():
+		_pad(_world, JOY_BUTTON_A)
+		var live_de: String = str(panel.live_text())
+		ok = _check(
+			live_de != live_mute_en
+			and not live_de.contains("!base.ui.")
+			and live_de.length() <= 80,
+			"mute.de_unmute_live"
+		) and ok
+	_world.i18n.set_locale("en")
+	panel.clear_history()
+	_world._update_dashboard()
+	ok = _check(
+		panel.hint_text() == hint_en
+		and panel.mute_hint() == mute_en
+		and panel.muted_title_text() == muted_title_en
+		and panel.clear_button_text() != ""
+		and panel.muted_count() == 0
+		and not FileAccess.file_exists(active_path),
+		"mute.restore_en_clean"
+	) and ok
+
+	for path in [temp_v1, temp_mutes, temp_bounds, iso_a_path, iso_b_path]:
 		_remove(path)
 	_remove(active_path)
 	return ok and i18n_ok
