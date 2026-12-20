@@ -307,7 +307,8 @@ func _check_modal_focus_and_centering(editor, phase: String) -> void:
 	editor._open_help()
 	await _frames(1)
 	_check(editor._help.is_open(), phase + ".help_open")
-	_check(editor._help._root.has_focus(), phase + ".help_focus")
+	_check(editor._help._filter_edit.has_focus(), phase + ".help_focus")
+	_check(editor._help._filter_edit.text == "", phase + ".help_filter_empty")
 	_check(editor._help.handle_action("ui_right"), phase + ".help_right")
 	_check(editor._help.focus_owner_path().ends_with("ShowObjectives"),
 		phase + ".help_focus_show")

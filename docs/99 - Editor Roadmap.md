@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-20
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -22,7 +22,7 @@ tags: [editor, roadmap, phase-7]
 | Selection | `V` box select, `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, 32³ cap, air-only paste |
 | Mirror | `M` mirrors X, `Shift+M` mirrors Z; mirrored cells join the same undo batch |
 | Grid | `G` toggles a 160×160 m drafting sheet, 1 m cells, 8 m majors, 42 ruler labels |
-| Help | `?` or `F12` opens the in-editor controls overlay |
+| Help | `?` or `F12` opens the in-editor controls overlay; live filter by action/key/group, Clear, two-step Esc, focus-ring/main focus |
 | Overlays | Room (`R`), structure (`H`), room cycling (`[` / `]`) |
 | History | Undo/redo 500 steps; shapes and selection are one batch each; visible history panel lists the last eight entries |
 | Onboarding | First-run card with Start building / Open controls, dismissed once |
@@ -51,6 +51,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` | Grid and ruler |
 | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
 | `EDITOR_HELP status=ok checks=8 rows=19` | In-editor help |
+| `EDITOR_HELP_FILTER status=ok checks=195 filter=1 key=1 action=1 group=1 clear=1 nomatch=1 esc=1 pad=1 a11y=1 i18n=1 readonly=1` | In-editor help live filter, Clear/no-match, Esc/B, focus/scroll, typed-key isolation, EN/DE/pseudo, RTL, read-only |
 | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` | Door place/toggle |
 | `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` | Door entity across undo/redo |
 | `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1` | Door hinge/axis selection |
