@@ -22,7 +22,10 @@ extends RefCounted
 ##   first and the gallery second.
 ## - Everything is local files and presentation. It never writes, renames, or
 ##   opens a world/save/simulation store, and deleting a photo touches only the
-##   PNG the player picked.
+##   PNG the player picked. Delete all uses the same Cancel-default dialog and
+##   removes only the currently listed readable PNG entries inside the gallery
+##   directory, reporting removed/failed/total counts and keeping failed or
+##   unreadable files in place.
 ## - A missing folder, an empty folder, and a corrupt PNG are normal states:
 ##   the folder reads as zero photos, a corrupt file is counted and skipped,
 ##   and neither raises, crashes, or shows a broken thumbnail.
@@ -58,6 +61,9 @@ const SORT_NEWEST := "newest"
 const SORT_OLDEST := "oldest"
 const SORT_NAME := "name"
 const SORT_MODES: Array[String] = [SORT_NEWEST, SORT_OLDEST, SORT_NAME]
+const CONFIRM_ACTION_DELETE := "delete"
+const CONFIRM_ACTION_DELETE_ALL := "delete_all"
+const FOCUS_RING: Array[String] = ["grid", "sort", "delete_all"]
 const A11Y_MAX := 120
 ## One cache slot per grid entry, plus an approximate-memory ceiling. Each
 ## entry's bytes are its pixel data plus a small texture/metadata overhead.
@@ -87,6 +93,12 @@ var _confirm_root: Control
 var _confirm_label: Label
 var _cancel_button: Button
 var _delete_button: Button
+var _delete_all_button: Button
+var _status_label: Label
+var _confirm_title: Label
+var _confirm_action := CONFIRM_ACTION_DELETE
+var _status := ""
+var _last_delete_result: Dictionary = {}
 var _buttons: Array = []
 var _entries: Array = []
 var _index := 0
@@ -212,6 +224,44 @@ func delete_button() -> Button:
 	return _delete_button
 
 
+func delete_all_button() -> Button:
+	return _delete_all_button
+
+
+func delete_all_enabled() -> bool:
+	return _delete_all_button != null and not _delete_all_button.disabled \
+		and not _entries.is_empty()
+
+
+func delete_all_focused() -> bool:
+	return _open and _focus_area == "delete_all" and not _confirm \
+		and _preview_index < 0 and delete_all_enabled()
+
+
+func confirm_action() -> String:
+	return _confirm_action
+
+
+func confirm_title_text() -> String:
+	return str(_confirm_title.text) if _confirm_title != null else ""
+
+
+func confirm_text() -> String:
+	return str(_confirm_label.text) if _confirm_label != null else ""
+
+
+func status_text() -> String:
+	return _status
+
+
+func status_label() -> Label:
+	return _status_label
+
+
+func last_delete_result() -> Dictionary:
+	return _last_delete_result.duplicate(true)
+
+
 func last_deleted() -> String:
 	return _last_deleted
 
@@ -256,6 +306,9 @@ func focus_area() -> String:
 
 func focus_ring_style_ok() -> bool:
 	if _sort_button == null or not _sort_button.has_theme_stylebox_override("focus"):
+		return false
+	if _delete_all_button == null \
+			or not _delete_all_button.has_theme_stylebox_override("focus"):
 		return false
 	for button in _buttons:
 		if button == null or not button.has_theme_stylebox_override("focus"):
@@ -359,7 +412,8 @@ func refresh() -> int:
 	_sort_entries_for_mode()
 	_build_buttons()
 	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
-	if _entries.is_empty() and _focus_area == "sort":
+	if _entries.is_empty() and (_focus_area == "sort" \
+			or _focus_area == "delete_all"):
 		_focus_area = "grid"
 	_apply_labels()
 	_sync_empty_state()
@@ -373,6 +427,8 @@ func open() -> bool:
 	_index = 0
 	_sort_mode = SORT_NEWEST
 	_focus_area = "grid"
+	_set_status("")
+	_last_delete_result = {}
 	refresh()
 	_open = true
 	_root.visible = true
@@ -435,6 +491,8 @@ func activate() -> bool:
 		return true
 	if sort_focused():
 		return cycle_sort(1, true) != ""
+	if delete_all_focused():
+		return request_delete_all()
 	return preview()
 
 
@@ -576,11 +634,42 @@ func request_delete() -> bool:
 	if _entries.is_empty() or _confirm:
 		return false
 	_confirm = true
+	_confirm_action = CONFIRM_ACTION_DELETE
 	_confirm_focus = "cancel"
+	_apply_confirm_labels()
 	_confirm_label.text = _t(
 		"base.ui.photo.gallery.confirm",
 		"Delete {name}? This cannot be undone.",
 		{"name": selected_name()}
+	)
+	_confirm_root.visible = true
+	_cancel_button.grab_focus()
+	_announce(_confirm_label.text)
+	return true
+
+
+## Ask before deleting every currently listed readable photo. Entries are the
+## same screened list the grid shows; a missing folder/unreadable root or an
+## empty gallery refuses with a localized status and never opens a dialog.
+func request_delete_all() -> bool:
+	if _confirm:
+		return false
+	if not _open or _root == null or _entries.is_empty():
+		var reason := "empty"
+		if not _open or _root == null or _directory_unavailable():
+			reason = "unavailable"
+		_refuse_delete_all(reason)
+		return false
+	_confirm = true
+	_confirm_action = CONFIRM_ACTION_DELETE_ALL
+	_confirm_focus = "cancel"
+	if _preview_index < 0:
+		_focus_area = "delete_all"
+	_apply_confirm_labels()
+	_confirm_label.text = _t(
+		"base.ui.photo.gallery.delete_all_confirm",
+		"Delete all {count} photos? This cannot be undone.",
+		{"count": _entries.size()}
 	)
 	_confirm_root.visible = true
 	_cancel_button.grab_focus()
@@ -605,13 +694,16 @@ func activate_confirm() -> bool:
 	if _confirm_focus == "cancel":
 		cancel_delete()
 		return true
+	if _confirm_action == CONFIRM_ACTION_DELETE_ALL:
+		return confirm_delete_all()
 	return confirm_delete()
 
 
 ## Delete the selected PNG, then re-list. Only the picked file is removed; a
 ## failed removal reports it and leaves the row in place.
 func confirm_delete() -> bool:
-	if not _confirm or _entries.is_empty():
+	if not _confirm or _confirm_action != CONFIRM_ACTION_DELETE \
+			or _entries.is_empty():
 		return false
 	var name := selected_name()
 	var deleted_path := selected_path()
@@ -644,6 +736,109 @@ func confirm_delete() -> bool:
 			_close_preview_state()
 	_sync_focus()
 	return removed
+
+
+## Delete every currently listed gallery entry, deterministically best-effort.
+## Only paths in the screened `_entries` snapshot that stay inside the gallery
+## directory are touched; missing files are ignored safely, failures stay on
+## disk, deleted paths invalidate their cached thumbnail, and the list/empty
+## state/summary/focus are rebuilt from a fresh scan afterwards.
+func confirm_delete_all() -> bool:
+	if not _confirm or _confirm_action != CONFIRM_ACTION_DELETE_ALL:
+		return false
+	if _entries.is_empty():
+		_close_confirm_state()
+		refresh()
+		_sync_focus()
+		var empty_reason := "unavailable" if _directory_unavailable() else "empty"
+		_refuse_delete_all(empty_reason)
+		return false
+	var targets: Array = _entries.duplicate(true)
+	var was_preview := _preview_index >= 0
+	var keep_index := _index
+	var selected_before := selected_path()
+	_close_confirm_state()
+	if was_preview:
+		_close_preview_state()
+	var total := targets.size()
+	var removed := 0
+	var failed := 0
+	var failed_paths: Array = []
+	var last_removed := ""
+	for target in targets:
+		var entry: Dictionary = target if target is Dictionary else {}
+		if not _is_allowed_gallery_entry(entry):
+			failed += 1
+			if entry.has("path"):
+				failed_paths.append(str(entry["path"]))
+			continue
+		var path := str(entry["path"])
+		var name := str(entry["name"])
+		var absolute := ProjectSettings.globalize_path(path)
+		if not FileAccess.file_exists(path) \
+				and not DirAccess.dir_exists_absolute(absolute):
+			removed += 1
+			_invalidate_cache_path(path)
+			last_removed = name
+			continue
+		var err := DirAccess.remove_absolute(absolute)
+		if err == OK:
+			removed += 1
+			_invalidate_cache_path(path)
+			last_removed = name
+		elif not FileAccess.file_exists(path) \
+				and not DirAccess.dir_exists_absolute(absolute):
+			removed += 1
+			_invalidate_cache_path(path)
+			last_removed = name
+		else:
+			failed += 1
+			failed_paths.append(path)
+	if not last_removed.is_empty():
+		_last_deleted = last_removed
+	refresh()
+	if not _entries.is_empty():
+		var restored := -1
+		if not selected_before.is_empty():
+			for index in _entries.size():
+				if str(_entries[index]["path"]) == selected_before:
+					restored = index
+					break
+		if restored < 0:
+			restored = clampi(keep_index, 0, _entries.size() - 1)
+		_index = restored
+	_sync_focus()
+	var status_text := ""
+	var status_kind := "success"
+	if failed == 0:
+		status_text = _t(
+			"base.ui.photo.gallery.delete_all_success",
+			"Deleted {removed} of {total} photos",
+			{"removed": removed, "total": total}
+		)
+	else:
+		status_kind = "partial"
+		status_text = _t(
+			"base.ui.photo.gallery.delete_all_partial",
+			"Deleted {removed} of {total} photos · {failed} failed",
+			{"removed": removed, "failed": failed, "total": total}
+		)
+	_set_status(status_text)
+	var live_text := _t(
+		"base.ui.photo.gallery.delete_all_live",
+		"Delete all: {removed} removed, {failed} failed, {total} total",
+		{"removed": removed, "failed": failed, "total": total}
+	)
+	_announce(live_text)
+	_last_delete_result = {
+		"removed": removed,
+		"failed": failed,
+		"total": total,
+		"failed_paths": failed_paths,
+		"status": status_kind,
+		"message": status_text,
+	}
+	return failed == 0 and total > 0
 
 
 func cancel_delete() -> bool:
@@ -720,6 +915,15 @@ func focus_sort() -> bool:
 	return true
 
 
+func focus_delete_all() -> bool:
+	if not _open or _confirm or _preview_index >= 0 \
+			or not delete_all_enabled():
+		return false
+	_focus_area = "delete_all"
+	_sync_focus()
+	return true
+
+
 func focus_grid() -> bool:
 	if not _open or _confirm or _preview_index >= 0 or _entries.is_empty():
 		return false
@@ -728,14 +932,24 @@ func focus_grid() -> bool:
 	return true
 
 
-## Tab/Shift+Tab focus ring stop toggling between Sort and the selected grid thumb.
+## Tab/Shift+Tab focus ring stop over Sort, Delete all, and the selected grid
+## thumbnail in that deterministic order.
 func cycle_focus(step: int = 1) -> String:
 	if not _open or step == 0 or _confirm or _preview_index >= 0 or _entries.is_empty():
 		return ""
-	if _focus_area == "sort":
-		focus_grid()
-	else:
-		focus_sort()
+	var current := _focus_area if FOCUS_RING.has(_focus_area) else "grid"
+	var current_index := FOCUS_RING.find(current)
+	var next := str(FOCUS_RING[
+		posmod(current_index + step, FOCUS_RING.size())
+	])
+	match next:
+		"sort":
+			focus_sort()
+		"delete_all":
+			if not focus_delete_all():
+				focus_grid()
+		_:
+			focus_grid()
 	return _focus_area
 
 
@@ -801,6 +1015,20 @@ func _on_sort_pressed() -> void:
 	cycle_sort(1, true)
 
 
+func _on_delete_all_focus_entered() -> void:
+	if not _open or _delete_all_button == null or _delete_all_button.disabled:
+		return
+	_focus_area = "delete_all"
+
+
+func _on_delete_all_pressed() -> void:
+	if not _open or _delete_all_button == null or _delete_all_button.disabled:
+		return
+	if not _delete_all_button.has_focus():
+		_delete_all_button.grab_focus()
+	request_delete_all()
+
+
 func _sort_mode_label() -> String:
 	match _sort_mode:
 		SORT_OLDEST:
@@ -831,7 +1059,14 @@ func snapshot() -> Dictionary:
 		"preview_name": preview_name(),
 		"preview_hint": preview_hint_text(),
 		"confirm": _confirm,
+		"confirm_action": _confirm_action,
 		"confirm_focus": _confirm_focus,
+		"confirm_title": confirm_title_text(),
+		"confirm_text": confirm_text(),
+		"delete_all_enabled": delete_all_enabled(),
+		"delete_all_focused": delete_all_focused(),
+		"status": _status,
+		"last_delete_result": _last_delete_result.duplicate(true),
 		"empty_visible": _empty_label != null and _empty_label.visible,
 		"last_deleted": _last_deleted,
 		"columns": GRID_COLUMNS,
@@ -915,6 +1150,28 @@ func _build_ui() -> void:
 	_sort_button.pressed.connect(_on_sort_pressed)
 	_sort_button.focus_entered.connect(_on_sort_focus_entered)
 	_sort_row.add_child(_sort_button)
+	_delete_all_button = Button.new()
+	_delete_all_button.name = "DeleteAll"
+	_delete_all_button.focus_mode = Control.FOCUS_NONE
+	_delete_all_button.disabled = true
+	_delete_all_button.custom_minimum_size = Vector2(170.0, 34.0)
+	_delete_all_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_sort_button(_delete_all_button)
+	_delete_all_button.pressed.connect(_on_delete_all_pressed)
+	_delete_all_button.focus_entered.connect(_on_delete_all_focus_entered)
+	_sort_row.add_child(_delete_all_button)
+	_sort_row.add_theme_constant_override("separation", 10)
+
+	_status_label = Label.new()
+	_status_label.name = "Status"
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.add_theme_color_override("font_color", Color(0.98, 0.82, 0.46))
+	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_label.focus_mode = Control.FOCUS_NONE
+	_status_label.visible = false
+	column.add_child(_status_label)
 
 	_empty_label = Label.new()
 	_empty_label.name = "Empty"
@@ -1033,6 +1290,13 @@ func _build_ui() -> void:
 	confirm_column.name = "Column"
 	confirm_column.add_theme_constant_override("separation", 16)
 	confirm_panel.add_child(confirm_column)
+	_confirm_title = Label.new()
+	_confirm_title.name = "Title"
+	_confirm_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_title.add_theme_font_size_override("font_size", 17)
+	_confirm_title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
+	confirm_column.add_child(_confirm_title)
 	_confirm_label = Label.new()
 	_confirm_label.name = "Question"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1132,8 +1396,18 @@ func _apply_labels() -> void:
 	_preview_close.accessibility_name = _preview_close.text
 	_cancel_button.text = _t("base.ui.photo.gallery.cancel", "Cancel")
 	_cancel_button.accessibility_name = _cancel_button.text
-	_delete_button.text = _t("base.ui.photo.gallery.delete", "Delete")
-	_delete_button.accessibility_name = _delete_button.text
+	_apply_confirm_labels()
+	_delete_all_button.text = _t(
+		"base.ui.photo.gallery.delete_all", "Delete all"
+	)
+	_delete_all_button.tooltip_text = _delete_all_button.text
+	_delete_all_button.accessibility_name = _bounded(_t(
+		"base.ui.photo.gallery.delete_all_a11y", "Delete all photos"
+	))
+	_delete_all_button.accessibility_description = _bounded(_t(
+		"base.ui.photo.gallery.delete_all_a11y_desc",
+		"Asks first, then deletes all readable photos in this gallery."
+	))
 	# Localized names travel with the thumbnail buttons, so a locale switch
 	# keeps the list readable without a rebuild.
 	for index in _buttons.size():
@@ -1146,6 +1420,31 @@ func _apply_labels() -> void:
 			"base.ui.photo.gallery.thumb_a11y", "{name}, photo {index}",
 			{"name": name, "index": index + 1}
 		)
+
+
+func _apply_confirm_labels() -> void:
+	if _confirm_title != null:
+		if _confirm_action == CONFIRM_ACTION_DELETE_ALL:
+			_confirm_title.text = _t(
+				"base.ui.photo.gallery.delete_all_confirm_title",
+				"Delete all photos?"
+			)
+		else:
+			_confirm_title.text = _t(
+				"base.ui.photo.gallery.confirm_title", "Delete photo?"
+			)
+		_confirm_title.accessibility_name = _confirm_title.text
+	if _delete_button != null:
+		if _confirm_action == CONFIRM_ACTION_DELETE_ALL:
+			_delete_button.text = _t(
+				"base.ui.photo.gallery.delete_all_confirm_action",
+				"Delete all"
+			)
+		else:
+			_delete_button.text = _t(
+				"base.ui.photo.gallery.delete", "Delete"
+			)
+		_delete_button.accessibility_name = _delete_button.text
 
 
 func _build_buttons() -> void:
@@ -1177,6 +1476,15 @@ func _build_buttons() -> void:
 	if _sort_button != null and count > 0:
 		_sort_button.focus_neighbor_bottom = _buttons[0].get_path()
 		_sort_button.focus_neighbor_top = _buttons[count - 1].get_path()
+		if _delete_all_button != null:
+			_sort_button.focus_neighbor_left = _delete_all_button.get_path()
+			_sort_button.focus_neighbor_right = _delete_all_button.get_path()
+	if _delete_all_button != null and count > 0:
+		_delete_all_button.focus_neighbor_bottom = _buttons[0].get_path()
+		_delete_all_button.focus_neighbor_top = _buttons[count - 1].get_path()
+		if _sort_button != null:
+			_delete_all_button.focus_neighbor_left = _sort_button.get_path()
+			_delete_all_button.focus_neighbor_right = _sort_button.get_path()
 
 
 func _free_buttons() -> void:
@@ -1207,6 +1515,10 @@ func _sync_focus() -> void:
 	if _focus_area == "sort" and _sort_button != null and _sort_button.visible:
 		_sort_button.grab_focus()
 		return
+	if _focus_area == "delete_all" and delete_all_enabled() \
+			and _delete_all_button != null and _delete_all_button.visible:
+		_delete_all_button.grab_focus()
+		return
 	_focus_area = "grid"
 	var button := focused_button()
 	if button != null:
@@ -1218,10 +1530,18 @@ func _sync_focus() -> void:
 func _sync_empty_state() -> void:
 	if _empty_label == null:
 		return
-	_empty_label.visible = _entries.is_empty()
-	_grid.visible = not _entries.is_empty()
+	var has_entries := not _entries.is_empty()
+	if not has_entries and _focus_area == "delete_all":
+		_focus_area = "grid"
+	_empty_label.visible = not has_entries
+	_grid.visible = has_entries
 	if _sort_row != null:
-		_sort_row.visible = not _entries.is_empty()
+		_sort_row.visible = has_entries
+	if _delete_all_button != null:
+		_delete_all_button.disabled = not has_entries
+		_delete_all_button.focus_mode = (
+			Control.FOCUS_ALL if has_entries else Control.FOCUS_NONE
+		)
 
 
 func _close_preview_state() -> void:
@@ -1235,8 +1555,75 @@ func _close_preview_state() -> void:
 func _close_confirm_state() -> void:
 	_confirm = false
 	_confirm_focus = "cancel"
+	_confirm_action = CONFIRM_ACTION_DELETE
 	if _confirm_root != null:
 		_confirm_root.visible = false
+	if _delete_button != null and is_instance_valid(_delete_button):
+		_apply_confirm_labels()
+
+
+func _set_status(text: String) -> void:
+	_status = text
+	if _status_label != null:
+		_status_label.text = text
+		_status_label.visible = not text.is_empty()
+		_status_label.accessibility_name = _bounded(text)
+
+
+func _refuse_delete_all(reason: String) -> void:
+	var text := ""
+	if reason == "unavailable":
+		text = _t(
+			"base.ui.photo.gallery.delete_all_unavailable",
+			"Photo folder unavailable"
+		)
+	else:
+		text = _t("base.ui.photo.gallery.delete_all_empty", "No photos to delete")
+	_last_delete_result = {
+		"removed": 0,
+		"failed": 0,
+		"total": 0,
+		"failed_paths": [],
+		"status": reason,
+		"message": text,
+	}
+	_set_status(text)
+	_announce(text)
+
+
+func _directory_unavailable() -> bool:
+	if not _directory.begins_with("user://"):
+		return true
+	var absolute := ProjectSettings.globalize_path(_directory)
+	if absolute.is_empty() or not DirAccess.dir_exists_absolute(absolute):
+		return true
+	return DirAccess.open(absolute) == null
+
+
+func _is_allowed_gallery_entry(entry: Dictionary) -> bool:
+	var path := str(entry.get("path", ""))
+	var name := str(entry.get("name", ""))
+	if path.is_empty() or name.is_empty():
+		return false
+	if not _directory.begins_with("user://"):
+		return false
+	if name.get_file() != name or name.contains("/") or name.contains("\\") \
+			or name.contains(".."):
+		return false
+	if not name.to_lower().ends_with(EXT):
+		return false
+	var base := _directory.trim_suffix("/")
+	if path.get_base_dir() != base or path != base.path_join(name):
+		return false
+	var root_absolute := ProjectSettings.globalize_path(base).trim_suffix("/")
+	var absolute := ProjectSettings.globalize_path(path)
+	if root_absolute.is_empty() or absolute.is_empty():
+		return false
+	if absolute == root_absolute:
+		return false
+	if not absolute.begins_with(root_absolute + "/"):
+		return false
+	return absolute.get_base_dir() == root_absolute
 
 
 func _oldest_first(a: Dictionary, b: Dictionary) -> bool:

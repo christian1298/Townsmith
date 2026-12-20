@@ -17326,9 +17326,11 @@ func _handle_photo_gallery_event(event: InputEvent) -> bool:
 
 
 ## Arrows select (or slide the preview, with Home/End jumping to the clamped
-## ends), Sort owns focus via Tab/Shift+Tab or Up from the top row, where
-## Left/Right cycle order and Enter/Space/A cycles forward; Enter previews,
-## Delete asks (Cancel is the default), Esc/B backs out, L closes the overlay.
+## ends), Tab/Shift+Tab cycles the grid, Sort, and Delete all action ring, Sort
+## owns Left/Right order cycling while focused, and Up from the top row walks
+## up through Sort to Delete all. Enter/Space/A activates the focused action
+## (preview, cycle sort, or the Cancel-default Delete all confirmation), Delete
+## asks for the selected photo, Esc/B backs out, and L closes the overlay.
 ## F12, G, Z, and X are consumed so a capture can never photograph the gallery.
 func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	match event.physical_keycode:
@@ -17337,6 +17339,8 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 				photo_gallery.preview_step(-1)
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(-1)
+			elif photo_gallery.delete_all_focused():
+				photo_gallery.cycle_focus(-1)
 			else:
 				photo_gallery.move_selection(-1)
 		KEY_RIGHT:
@@ -17344,6 +17348,8 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 				photo_gallery.preview_step(1)
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(1)
+			elif photo_gallery.delete_all_focused():
+				photo_gallery.cycle_focus(1)
 			else:
 				photo_gallery.move_selection(1)
 		KEY_UP:
@@ -17379,8 +17385,11 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 func _gallery_move_up() -> void:
 	if photo_gallery.confirm_visible() or photo_gallery.preview_visible():
 		photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+	elif photo_gallery.delete_all_focused():
+		photo_gallery.focus_sort()
 	elif photo_gallery.sort_focused():
-		photo_gallery.focus_grid()
+		if not photo_gallery.focus_delete_all():
+			photo_gallery.focus_grid()
 	elif photo_gallery.visible_count() > 0 \
 			and photo_gallery.focused_index() >= 0 \
 			and photo_gallery.focused_index() < PhotoGallery.GRID_COLUMNS:
@@ -17392,16 +17401,17 @@ func _gallery_move_up() -> void:
 func _gallery_move_down() -> void:
 	if photo_gallery.confirm_visible() or photo_gallery.preview_visible():
 		photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
-	elif photo_gallery.sort_focused():
+	elif photo_gallery.sort_focused() or photo_gallery.delete_all_focused():
 		photo_gallery.focus_grid()
 	else:
 		photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
 
 
 ## Pad: D-pad selects (or slides the preview), Up from the top row focuses Sort
-## and Down returns to the grid, A previews/confirms/cycles Sort, B backs out,
-## X asks to delete, Y closes the overlay. LB/RB slide the preview and are
-## still consumed on the grid. L3 leaves photo mode through `_input`.
+## then Delete all and Down returns to the grid, A previews/confirms/cycles
+## Sort/opens Delete all, B backs out (including the confirmation), X asks to
+## delete one, Y closes the overlay. LB/RB slide the preview and are still
+## consumed on the grid. L3 leaves photo mode through `_input`.
 func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 	if not event.pressed:
 		return false
@@ -17411,6 +17421,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 				photo_gallery.preview_step(-1)
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(-1)
+			elif photo_gallery.delete_all_focused():
+				photo_gallery.cycle_focus(-1)
 			else:
 				photo_gallery.move_selection(-1)
 		JOY_BUTTON_DPAD_RIGHT:
@@ -17418,6 +17430,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 				photo_gallery.preview_step(1)
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(1)
+			elif photo_gallery.delete_all_focused():
+				photo_gallery.cycle_focus(1)
 			else:
 				photo_gallery.move_selection(1)
 		JOY_BUTTON_DPAD_UP:
