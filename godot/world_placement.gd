@@ -2628,12 +2628,27 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if events_summary_panel.handle_accept():
 					return
-		# The F1 Service staffing rows and status filter own keyboard
-		# Up/Down, Enter/Space, and Left/Right on the filter while focused,
-		# routed through the same dashboard ring as the pad so filtering stays
-		# read-only and never toggles pause or placement.
+		# The F1 Service staffing rows, status filter, and Copy/Export actions
+		# own keyboard Up/Down, Enter/Space/A, Left/Right (filter/action pair),
+		# and Ctrl+C while focused, routed through the same dashboard ring as
+		# the pad so filtering/copy/export stay read-only and never toggle
+		# pause or placement.
 		if dashboard_visible and service_staffing_panel != null \
 				and service_staffing_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				service_staffing_panel.copy_staffing()
+				return
+			if service_staffing_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT
+					]:
+				if service_staffing_panel.handle_key(event.physical_keycode):
+					return
 			if event.physical_keycode == KEY_LEFT \
 					and service_staffing_panel.has_filter_focus():
 				_dispatch_gamepad("ui_left")
@@ -8359,7 +8374,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			and service_staffing_panel.has_control_focus() \
 			and SERVICE_STAFFING_PAD_ACTIONS.has(action) \
 			and ((action != "ui_left" and action != "ui_right") \
-				or service_staffing_panel.has_filter_focus()):
+				or service_staffing_panel.has_filter_focus() \
+				or service_staffing_panel.has_action_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and service_staffing_panel.at_first_control():
