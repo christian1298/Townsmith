@@ -1184,6 +1184,7 @@ const EMPTY_ACCOUNT_FILE: &str = r#"{"format_version":1,"accounts":[]}"#;
 struct AccountAddReport {
     account_id: String,
     display_name: String,
+    role: AccountRole,
     accounts: usize,
     path: PathBuf,
 }
@@ -1277,11 +1278,13 @@ fn provision_account(
     };
     let account_id = record.account_id.to_string();
     let display_name = record.display_name.clone();
+    let role = record.role;
     store.insert(record)?;
     store.write(path)?;
     Ok(AccountAddReport {
         account_id,
         display_name,
+        role,
         accounts: store.len(),
         path: path.to_path_buf(),
     })
@@ -1310,9 +1313,60 @@ fn print_accounts_marker(store: &AccountStore) {
     println!("{}", accounts_marker(store));
 }
 
-fn account_add_error(code: &str, message: &str) -> ! {
+/// Maximum characters of a `--account-add --json` error detail.
+const ACCOUNT_ADD_JSON_ERROR_CHARS: usize = 512;
+
+/// Deterministic JSON error object for `--account-add --json` failures.
+///
+/// The human marker still goes to stderr; stdout carries one parseable object
+/// with stable keys, matching the other operator JSON modes.
+#[derive(serde::Serialize)]
+struct AccountAddErrorJson<'a> {
+    status: &'static str,
+    code: &'a str,
+    error: &'a str,
+}
+
+fn bounded_account_add_error(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars.by_ref().take(ACCOUNT_ADD_JSON_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+/// Print the `SERVER_ACCOUNT_ADD` failure marker, optional bounded JSON error,
+/// and exit 2.
+fn account_add_error(json: bool, code: &str, message: &str) -> ! {
     eprintln!("SERVER_ACCOUNT_ADD status=error code={code} error={message}");
+    if json {
+        let bounded = bounded_account_add_error(message);
+        let payload = AccountAddErrorJson {
+            status: "error",
+            code,
+            error: &bounded,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("account add error JSON is serializable")
+        );
+    }
     std::process::exit(2)
+}
+
+/// Single-line success JSON for `--account-add --json`.
+#[derive(serde::Serialize)]
+struct AccountAddJson {
+    status: &'static str,
+    account_id: String,
+    name: String,
+    role: &'static str,
+    accounts: usize,
+    path: String,
 }
 
 /// Strictly parsed `--account-add` invocation.
@@ -1322,20 +1376,23 @@ struct AccountAddOptions {
     path: PathBuf,
     role: AccountRole,
     password_env: String,
+    json: bool,
 }
 
 /// Strictly parse `--account-add NAME --accounts PATH [--role ROLE]
-/// [--account-password-env VAR]`.
+/// [--account-password-env VAR] [--json]`.
 ///
 /// Unknown flags, `--flag=VALUE` spellings, duplicate flags (including
-/// duplicate `--role`), dangling values, and invalid roles are rejected before
-/// any password environment read or account store access. `--role` is valid
-/// only for this provisioning mode and defaults to `mayor` when omitted.
+/// duplicate `--role` and duplicate `--json`), dangling values, and invalid
+/// roles are rejected before any password environment read or account store
+/// access. `--role` and `--json` are valid only for this provisioning mode;
+/// `--role` defaults to `mayor` when omitted.
 fn parse_account_add_options(args: &[String]) -> Result<AccountAddOptions, AccountCliArgError> {
     let mut name: Option<String> = None;
     let mut path: Option<PathBuf> = None;
     let mut role: Option<AccountRole> = None;
     let mut password_env: Option<String> = None;
+    let mut json = false;
     let mut iter = args.iter().skip(1);
     while let Some(argument) = iter.next() {
         match argument.as_str() {
@@ -1388,6 +1445,19 @@ fn parse_account_add_options(args: &[String]) -> Result<AccountAddOptions, Accou
                     "a variable name",
                 )?);
             }
+            "--json" => {
+                if json {
+                    return Err(AccountCliArgError::argument(
+                        "--json may be supplied only once",
+                    ));
+                }
+                json = true;
+            }
+            value if value.starts_with("--json=") => {
+                return Err(AccountCliArgError::argument(format!(
+                    "--json is a presence flag, does not accept `=`, got `{value}`"
+                )));
+            }
             value
                 if value.starts_with("--account-add=")
                     || value.starts_with("--accounts=")
@@ -1421,24 +1491,27 @@ fn parse_account_add_options(args: &[String]) -> Result<AccountAddOptions, Accou
         path,
         role: role.unwrap_or_default(),
         password_env: password_env.unwrap_or_else(|| ACCOUNT_PASSWORD_ENV.to_string()),
+        json,
     })
 }
 
-/// `--account-add NAME --accounts PATH [--role viewer|mayor|admin]`:
-/// provision one account, print a hash-free marker, and exit 0.
+/// `--account-add NAME --accounts PATH [--role viewer|mayor|admin] [--json]`:
+/// provision one account, print a hash-free marker or JSON object, and exit 0.
 ///
 /// This is an operator mode. It never serves, never binds, and never writes a
 /// world save; a failed provisioning attempt exits 2 and leaves the file as it
 /// was. Omitting `--role` keeps the legacy default `mayor` record (serialized
 /// without a `role` field, exactly like existing accounts).
 fn run_account_add(args: &[String]) -> ! {
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
     let options = match parse_account_add_options(args) {
         Ok(options) => options,
-        Err(error) => account_add_error(error.code, &error.message),
+        Err(error) => account_add_error(json_requested, error.code, &error.message),
     };
     let password = match std::env::var(&options.password_env) {
         Ok(password) if !password.is_empty() => password,
         _ => account_add_error(
+            options.json,
             ACCOUNT_PASSWORD_MISSING,
             &format!(
                 "set the password environment variable {}; there is no prompt",
@@ -1454,18 +1527,33 @@ fn run_account_add(args: &[String]) -> ! {
         &options.path,
     ) {
         Ok(report) => {
-            // Id, label, and count only: the hash, the password, and the salt
-            // never reach stdout or stderr.
-            println!(
-                "SERVER_ACCOUNT_ADD account_id={} name={} accounts={} status=ok path={}",
-                report.account_id,
-                report.display_name,
-                report.accounts,
-                report.path.display()
-            );
+            // Id, label, role, and count only: the hash, the password, and the
+            // salt never reach stdout or stderr.
+            if options.json {
+                let payload = AccountAddJson {
+                    status: "ok",
+                    account_id: report.account_id,
+                    name: report.display_name,
+                    role: report.role.as_str(),
+                    accounts: report.accounts,
+                    path: report.path.display().to_string(),
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload).expect("account add JSON is serializable")
+                );
+            } else {
+                println!(
+                    "SERVER_ACCOUNT_ADD account_id={} name={} accounts={} status=ok path={}",
+                    report.account_id,
+                    report.display_name,
+                    report.accounts,
+                    report.path.display()
+                );
+            }
             std::process::exit(0);
         }
-        Err(error) => account_add_error(error.code(), error.message()),
+        Err(error) => account_add_error(options.json, error.code(), error.message()),
     }
 }
 
@@ -3213,6 +3301,7 @@ fn print_usage() {
             "  --account-add NAME         Provision one local account into --accounts\n",
             "                             (optional --role viewer|mayor|admin; default\n",
             "                             mayor, serialized as an omitted role field);\n",
+            "                             --json prints one stable-key object instead.\n",
             "                             strict flags reject `=`, duplicates, unknown\n",
             "                             options, and invalid roles before any access\n",
             "  --account-list             Read-only list of accounts from --accounts\n",
