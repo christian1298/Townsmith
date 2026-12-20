@@ -47,6 +47,28 @@ const A11Y_NAME_LIMIT := 80
 const A11Y_DESCRIPTION_LIMIT := 160
 const A11Y_LIVE_LIMIT := 80
 const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "advisor.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const A11Y_STATUS_LIMIT := 160
+const EXPORT_COLUMN_COUNT := 16
+const COL_SECTION := 0
+const COL_INDEX := 1
+const COL_KEY := 2
+const COL_CODE := 3
+const COL_SEVERITY := 4
+const COL_TITLE := 5
+const COL_DETAIL := 6
+const COL_PARAMS := 7
+const COL_TARGET := 8
+const COL_ACKNOWLEDGED := 9
+const COL_MUTED := 10
+const COL_DISMISSED := 11
+const COL_ACTION := 12
+const COL_AVAILABLE := 13
+const COL_TARGET_STATE := 14
+const COL_MISSING := 15
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -108,6 +130,23 @@ var _last_dismissal: Dictionary = {}
 var _last_acknowledgement: Dictionary = {}
 var _last_mute: Dictionary = {}
 var _last_unmute_all: Dictionary = {}
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _available := false
+var _status_text := ""
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _model_entries: Array[Dictionary] = []
 
 
 func _init() -> void:
@@ -349,6 +388,30 @@ func _init() -> void:
 	_unmute_all_button.pressed.connect(_on_unmute_all_pressed)
 	add_child(_unmute_all_button)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "AdvisorExportActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "AdvisorCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "AdvisorExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "AdvisorExportStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
 	_live = Label.new()
 	_live.name = "AdvisorActionsA11y"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
@@ -358,18 +421,21 @@ func _init() -> void:
 	_live.accessibility_live = 1
 	add_child(_live)
 
+	visibility_changed.connect(_on_visibility_changed)
 	_refresh_labels()
 	_refresh_history_ui()
 
 
 func _ready() -> void:
 	_wire_focus_ring()
+	_sync_actions()
 
 
 func configure(i18n) -> void:
 	_i18n = i18n
 	_refresh_labels()
 	_refresh_history_ui()
+	_sync_actions()
 	if _visible_count > 0:
 		_refresh_live_region()
 
@@ -394,6 +460,29 @@ func _refresh_labels() -> void:
 	_hint.accessibility_description = _clip(hint, A11Y_DESCRIPTION_LIMIT)
 	accessibility_name = _clip(title, A11Y_NAME_LIMIT)
 	accessibility_description = _title.accessibility_description
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.advisor.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(_t(
+			"base.ui.advisor.copy_desc",
+			"Copy all advisor data as TSV."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		_export_button.text = _t(
+			"base.ui.advisor.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(_t(
+			"base.ui.advisor.export_desc",
+			"Save all advisor data as a TSV file."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _status != null:
+		var status_label := _status_text if not _status_text.is_empty() \
+			else _t("base.ui.advisor.status", "Advisor status")
+		_status.accessibility_name = _clip(status_label, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			status_label, A11Y_DESCRIPTION_LIMIT)
 	_refresh_history_labels()
 	_refresh_muted_labels()
 	_refresh_empty_state()
@@ -476,6 +565,55 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	_scan_cache = {"serial": _refresh_serial, "ready": false}
 	_last_messages = messages.duplicate()
 	_last_context = context
+	_available = true
+	var model_entries: Array[Dictionary] = []
+	var fallback_title_model := _t(
+		"base.ui.dashboard.body.advisor_fallback", "Advisor")
+	for raw_model in messages:
+		if not (raw_model is Dictionary):
+			continue
+		var message_model: Dictionary = raw_model
+		var raw_code_model = message_model.get("code", null)
+		var code_model := str(message_model.get("code", ""))
+		var raw_severity_model = message_model.get("severity", null)
+		var severity_model := str(message_model.get("severity", "info"))
+		var raw_params_model = message_model.get("params", null)
+		var params_model: Dictionary = raw_params_model \
+			if raw_params_model is Dictionary else {}
+		var raw_title_model = message_model.get("title", null)
+		var title_model_text := str(raw_title_model) \
+			if raw_title_model is String or raw_title_model is StringName \
+			else ""
+		var raw_detail_model = message_model.get("detail", null)
+		var detail_model_text := str(raw_detail_model) \
+			if raw_detail_model is String or raw_detail_model is StringName \
+			else ""
+		var fallback_model := title_model_text \
+			if not title_model_text.is_empty() else fallback_title_model
+		var title_model: String = str(
+			_i18n.advisor_title(code_model, fallback_model)
+		) if _i18n != null else fallback_model
+		var detail_model: String = str(
+			_i18n.advisor_detail(code_model, detail_model_text, params_model)
+		) if _i18n != null else detail_model_text
+		var resolved_model := _resolve_target(code_model, context)
+		var key_model := _warning_key(
+			code_model, severity_model, resolved_model)
+		model_entries.append({
+			"code": code_model,
+			"severity": severity_model,
+			"title": title_model,
+			"detail": detail_model,
+			"params": params_model,
+			"resolved": resolved_model,
+			"key": key_model,
+			"raw_code": raw_code_model,
+			"raw_severity": raw_severity_model,
+			"raw_title": raw_title_model,
+			"raw_detail": raw_detail_model,
+			"raw_params": raw_params_model,
+		})
+	_model_entries = model_entries
 	var count := mini(messages.size(), MAX_ADVISOR_MESSAGES)
 	var candidates: Array = []
 	var active_keys: Dictionary = {}
@@ -652,6 +790,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	_refresh_empty_state()
 	_refresh_history_ui()
 	_refresh_live_region()
+	_sync_actions()
 	return state()
 
 func state() -> Dictionary:
@@ -990,6 +1129,106 @@ func live_text() -> String:
 	return _live.text if _live != null else ""
 
 
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _available and _has_model_data() \
+		and is_inside_tree() and is_visible_in_tree() \
+		and _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled \
+			or _copy_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled \
+			or _export_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
 func focus_first() -> bool:
 	if _visible_count <= 0:
 		return false
@@ -1158,7 +1397,11 @@ func has_muted_control_focus() -> bool:
 
 func has_any_control_focus() -> bool:
 	return has_row_focus() or has_history_control_focus() \
-		or has_muted_control_focus()
+		or has_muted_control_focus() or has_action_focus()
+
+
+func has_control_focus() -> bool:
+	return has_any_control_focus()
 
 
 func move_focus(step: int) -> int:
@@ -1215,6 +1458,26 @@ func _move_muted_focus(step: int) -> int:
 ## Pad actions the section owns while one of its rows or history/clear controls
 ## has focus. Cancel falls through so B closes the dashboard like other panels.
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				if _muted_keys.size() > 0 and focus_unmute_all():
+					return true
+				if focus_clear():
+					return true
+				if _visible_count > 0 and focus_last():
+					return true
+				return false
+		return false
 	if has_history_control_focus():
 		match action:
 			"ui_up":
@@ -1278,6 +1541,9 @@ func handle_pad(action: String) -> bool:
 
 
 func handle_accept() -> bool:
+	if has_action_focus():
+		_activate_action()
+		return true
 	if has_history_control_focus():
 		return handle_history_accept()
 	if has_muted_control_focus():
@@ -1855,6 +2121,7 @@ func _refresh_history_ui() -> void:
 		_clear_button.visible = true
 	_refresh_history_labels()
 	_refresh_muted_ui()
+	_sync_actions()
 
 
 func _refresh_muted_ui() -> void:
@@ -1950,6 +2217,10 @@ func _release_focus() -> void:
 		_clear_button.release_focus()
 	if _unmute_all_button != null and _unmute_all_button.has_focus():
 		_unmute_all_button.release_focus()
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
 
 
 func _announce_dismissal(title: String) -> void:
@@ -2119,6 +2390,881 @@ func _on_unmute_all_pressed() -> void:
 	unmute_all()
 
 
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_NONE
+	button.disabled = true
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	button.add_theme_stylebox_override("normal", _row_style(
+		Color(0.1, 0.13, 0.17, 0.72), Color(0.35, 0.42, 0.5, 0.8), 1))
+	button.add_theme_stylebox_override("hover", _row_style(
+		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
+	button.add_theme_stylebox_override("pressed", _row_style(
+		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
+	button.add_theme_stylebox_override("focus", _row_style(
+		FOCUS_FILL, FOCUS_BORDER, 2))
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
+func _sync_actions() -> void:
+	var enabled := _available and _has_model_data() \
+		and is_inside_tree() and is_visible_in_tree()
+	if _action_bar != null:
+		_action_bar.visible = enabled
+	if _copy_button != null:
+		_copy_button.disabled = not enabled
+		_copy_button.focus_mode = (
+			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
+	if _export_button != null:
+		_export_button.disabled = not enabled
+		_export_button.focus_mode = (
+			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
+	if not enabled and has_action_focus():
+		_release_action_focus()
+
+
+func _on_visibility_changed() -> void:
+	if not is_inside_tree():
+		return
+	_sync_actions()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_advisor()
+	elif _export_button != null and _export_button.has_focus():
+		export_advisor()
+
+
+func _on_copy_pressed() -> void:
+	copy_advisor()
+
+
+func _on_export_pressed() -> void:
+	export_advisor()
+
+
+## Handle keyboard keys while a Copy/Export action or the section is focused.
+## Ctrl+C copies from any focused section control; Enter/Space/A activate the
+## focused action, Left/Right switch the pair, and Esc/B fall through unchanged.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if not is_visible_in_tree():
+		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_advisor()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
+			return true
+	return false
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+## Test hook: model availability for unavailable-state refusal coverage.
+func set_available(available: bool) -> void:
+	_available = available
+	_sync_actions()
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_model_data() -> bool:
+	return not _model_entries.is_empty() \
+		or not _history_entries.is_empty() or not _muted_keys.is_empty()
+
+
+func _missing_status() -> String:
+	if not _available:
+		return "unavailable"
+	if not _has_model_data():
+		return "empty"
+	if not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.advisor.copy_empty" if is_copy \
+			else "base.ui.advisor.export_empty",
+			"No advisor data to copy." if is_copy \
+			else "No advisor data to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.advisor.copy_closed" if is_copy \
+			else "base.ui.advisor.export_closed",
+			"Advisor closed; nothing to copy." if is_copy \
+			else "Advisor closed; nothing to export."
+		)
+	return _t(
+		"base.ui.advisor.copy_unavailable" if is_copy \
+		else "base.ui.advisor.export_unavailable",
+		"Advisor unavailable; nothing to copy." if is_copy \
+		else "Advisor unavailable; nothing to export."
+	)
+
+
+func _missing_reason(code: String) -> String:
+	var fallback := code
+	match code:
+		"code":
+			fallback = "Code unavailable."
+		"key":
+			fallback = "Key unavailable."
+		"severity":
+			fallback = "Severity unavailable."
+		"title":
+			fallback = "Title unavailable."
+		"detail":
+			fallback = "Detail unavailable."
+		"params":
+			fallback = "Params unavailable."
+		"target":
+			fallback = "Target unavailable."
+		"action":
+			fallback = "Action unavailable."
+		"history_action":
+			fallback = "History action unavailable."
+	return _t("base.ui.advisor.export.missing.%s" % code, fallback)
+
+
+func _join_missing(reasons: Array[String]) -> String:
+	if reasons.is_empty():
+		return NOT_AVAILABLE
+	return " ".join(reasons)
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _string_or_null(value) -> Variant:
+	if value is String:
+		return value
+	if value is StringName:
+		return str(value)
+	return null
+
+
+func _yes_no(value: bool) -> String:
+	return _t(
+		"base.ui.advisor.export.yes" if value \
+		else "base.ui.advisor.export.no",
+		"Yes" if value else "No"
+	)
+
+
+func _canonical_value(value) -> Dictionary:
+	if value is bool:
+		return {"text": "true" if value else "false", "ok": true}
+	if value is int:
+		return {"text": str(value), "ok": true}
+	if value is float:
+		if not is_finite(value):
+			return {"text": NOT_AVAILABLE, "ok": false}
+		return {"text": str(value), "ok": true}
+	if value is String:
+		return {"text": value, "ok": true}
+	if value is StringName:
+		return {"text": str(value), "ok": true}
+	if value is Array:
+		var parts: PackedStringArray = PackedStringArray()
+		var ok := true
+		for item in value:
+			var parsed := _canonical_value(item)
+			parts.append(str(parsed.get("text", NOT_AVAILABLE)))
+			ok = ok and bool(parsed.get("ok", false))
+		return {"text": "[" + ", ".join(parts) + "]", "ok": ok}
+	if value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array \
+			or value is PackedStringArray:
+		var packed: Array = []
+		for item in value:
+			packed.append(item)
+		return _canonical_value(packed)
+	if value is Dictionary:
+		var dict: Dictionary = value
+		var keys: Array = dict.keys()
+		keys.sort_custom(func(a, b): return str(a) < str(b))
+		var parts: PackedStringArray = PackedStringArray()
+		var ok := true
+		for key in keys:
+			var parsed := _canonical_value(dict.get(key))
+			parts.append("%s=%s" % [
+				str(key), str(parsed.get("text", NOT_AVAILABLE))])
+			ok = ok and bool(parsed.get("ok", false))
+		return {"text": "{" + ", ".join(parts) + "}", "ok": ok}
+	return {"text": NOT_AVAILABLE, "ok": false}
+
+
+func _format_params(value) -> Dictionary:
+	if not (value is Dictionary) or (value as Dictionary).is_empty():
+		return {"text": NOT_AVAILABLE, "ok": false}
+	var dict: Dictionary = value
+	var keys: Array = dict.keys()
+	keys.sort_custom(func(a, b): return str(a) < str(b))
+	var parts: PackedStringArray = PackedStringArray()
+	var ok := true
+	for key in keys:
+		var parsed := _canonical_value(dict.get(key))
+		parts.append("%s=%s" % [
+			str(key), str(parsed.get("text", NOT_AVAILABLE))])
+		ok = ok and bool(parsed.get("ok", false))
+	if not ok:
+		return {"text": NOT_AVAILABLE, "ok": false}
+	return {"text": "; ".join(parts), "ok": true}
+
+
+func _format_target(resolved: Dictionary) -> Dictionary:
+	var raw_target = resolved.get("target", {})
+	if not (raw_target is Dictionary) or (raw_target as Dictionary).is_empty():
+		return {"text": NOT_AVAILABLE, "ok": false}
+	var target: Dictionary = raw_target
+	var kind := str(target.get("kind", ""))
+	var token := ""
+	match kind:
+		"focus_placement":
+			token = "focus_placement:%d" % int(target.get("placement_id", -1))
+		"budget_row":
+			token = "budget_row:%s" % str(target.get("row", ""))
+		"overlay":
+			token = "overlay:%s" % str(target.get("overlay", ""))
+		"panel":
+			token = "panel:%s" % str(target.get("panel", ""))
+		_:
+			token = kind
+	if token.is_empty() or token.ends_with(":"):
+		return {"text": NOT_AVAILABLE, "ok": false}
+	return {"text": token, "ok": true}
+
+
+func _valid_severity(raw) -> String:
+	var text = _string_or_null(raw)
+	if text == null:
+		return ""
+	var severity := str(text)
+	if severity in ["critical", "warning", "info"]:
+		return severity
+	return ""
+
+
+func _entry_less(a: Dictionary, b: Dictionary) -> bool:
+	for field in ["key", "code", "severity", "title", "detail"]:
+		var av := str(a.get(field, ""))
+		var bv := str(b.get(field, ""))
+		if av != bv:
+			return av < bv
+	var ap := str(_format_params(a.get("raw_params", null)).get("text", ""))
+	var bp := str(_format_params(b.get("raw_params", null)).get("text", ""))
+	if ap != bp:
+		return ap < bp
+	return str(a.get("raw_title", "")) < str(b.get("raw_title", ""))
+
+
+func _sorted_model_entries() -> Array:
+	var ordered: Array = []
+	for entry in _model_entries:
+		ordered.append(entry)
+	ordered.sort_custom(_entry_less)
+	return ordered
+
+
+func _history_entry_less(a: Dictionary, b: Dictionary) -> bool:
+	for field in ["action", "key", "code", "severity", "title"]:
+		var av := str(a.get(field, ""))
+		var bv := str(b.get(field, ""))
+		if av != bv:
+			return av < bv
+	return false
+
+
+func _sorted_history_entries() -> Array:
+	var ordered: Array = []
+	for raw in _history_entries:
+		if raw is Dictionary:
+			ordered.append((raw as Dictionary).duplicate(true))
+	ordered.sort_custom(_history_entry_less)
+	return ordered
+
+
+func _export_counts() -> Dictionary:
+	return {
+		"messages": _model_entries.size(),
+		"acknowledged": _acknowledged_keys.size(),
+		"muted": _muted_keys.size(),
+		"history": _history_entries.size(),
+	}
+
+
+func _summary_export_row() -> Array:
+	var row := _empty_export_row()
+	row[COL_SECTION] = _t(
+		"base.ui.advisor.export.section.summary", "Summary")
+	row[COL_TITLE] = _t("base.ui.advisor.title", "Advisor actions")
+	var counts := _export_counts()
+	row[COL_DETAIL] = _t(
+		"base.ui.advisor.export.summary.detail",
+		"{messages} messages · {acknowledged} acknowledged · {muted} muted · {history} history",
+		{
+			"messages": _fmt_int(int(counts.get("messages", 0))),
+			"acknowledged": _fmt_int(int(counts.get("acknowledged", 0))),
+			"muted": _fmt_int(int(counts.get("muted", 0))),
+			"history": _fmt_int(int(counts.get("history", 0))),
+		}
+	)
+	return row
+
+
+func _empty_export_row() -> Array:
+	var row: Array = []
+	for _index in EXPORT_COLUMN_COUNT:
+		row.append(NOT_AVAILABLE)
+	return row
+
+
+func _message_export_row(entry: Dictionary, index: int) -> Array:
+	var row := _empty_export_row()
+	row[COL_SECTION] = _t(
+		"base.ui.advisor.export.section.message", "Message")
+	row[COL_INDEX] = str(index + 1)
+	var missing: Array[String] = []
+	var raw_code = entry.get("raw_code", null)
+	var code_value = _string_or_null(raw_code)
+	var code_valid := code_value != null \
+		and not str(code_value).strip_edges().is_empty()
+	var code := str(code_value) if code_valid else str(entry.get("code", ""))
+	if code_valid:
+		row[COL_CODE] = code
+	else:
+		missing.append(_missing_reason("code"))
+	var key := str(entry.get("key", ""))
+	if code_valid and not key.is_empty():
+		row[COL_KEY] = key
+	else:
+		missing.append(_missing_reason("key"))
+	var severity := _valid_severity(entry.get("raw_severity", null))
+	if severity.is_empty():
+		missing.append(_missing_reason("severity"))
+	else:
+		row[COL_SEVERITY] = _severity_label(severity)
+	var raw_title = entry.get("raw_title", null)
+	var title_text = _string_or_null(raw_title)
+	if title_text == null or str(title_text).strip_edges().is_empty():
+		missing.append(_missing_reason("title"))
+	else:
+		var title: String = str(_i18n.advisor_title(
+			code, str(title_text))) if _i18n != null else str(title_text)
+		if title.is_empty():
+			missing.append(_missing_reason("title"))
+		else:
+			row[COL_TITLE] = title
+	var raw_detail = entry.get("raw_detail", null)
+	var detail_text = _string_or_null(raw_detail)
+	if detail_text == null or str(detail_text).strip_edges().is_empty():
+		missing.append(_missing_reason("detail"))
+	else:
+		var params_for_detail: Dictionary = entry.get("params", {}) \
+			if entry.get("params", {}) is Dictionary else {}
+		var detail: String = str(_i18n.advisor_detail(
+			code, str(detail_text), params_for_detail
+		)) if _i18n != null else str(detail_text)
+		if detail.is_empty():
+			missing.append(_missing_reason("detail"))
+		else:
+			row[COL_DETAIL] = detail
+	var params := _format_params(entry.get("raw_params", null))
+	if bool(params.get("ok", false)):
+		row[COL_PARAMS] = str(params.get("text", NOT_AVAILABLE))
+	else:
+		missing.append(_missing_reason("params"))
+	var resolved: Dictionary = entry.get("resolved", {})
+	var target := _format_target(resolved)
+	if bool(target.get("ok", false)):
+		row[COL_TARGET] = str(target.get("text", NOT_AVAILABLE))
+	else:
+		missing.append(_missing_reason("target"))
+	var acknowledged := _acknowledged_keys.has(key)
+	var muted := _muted_keys.has(key)
+	var dismissed := _dismissed_keys.has(key)
+	row[COL_ACKNOWLEDGED] = _yes_no(acknowledged)
+	row[COL_MUTED] = _yes_no(muted)
+	row[COL_DISMISSED] = _yes_no(dismissed)
+	var enabled := bool(resolved.get("enabled", false))
+	if enabled:
+		var action_label := _t(
+			str(resolved.get("action_key", "")),
+			str(resolved.get("action_fallback", "")))
+		if action_label.is_empty() or action_label == NOT_AVAILABLE:
+			missing.append(_missing_reason("action"))
+		else:
+			row[COL_ACTION] = action_label
+	else:
+		missing.append(_missing_reason("action"))
+	row[COL_AVAILABLE] = _yes_no(enabled)
+	row[COL_TARGET_STATE] = _t(
+		"base.ui.advisor.export.target.available" if bool(target.get("ok", false)) \
+		else "base.ui.advisor.export.target.unavailable",
+		"Available" if bool(target.get("ok", false)) else "Unavailable"
+	)
+	row[COL_MISSING] = _join_missing(missing)
+	return row
+
+
+func _history_export_row(entry: Dictionary, index: int) -> Array:
+	var row := _empty_export_row()
+	row[COL_SECTION] = _t(
+		"base.ui.advisor.export.section.history", "History")
+	row[COL_INDEX] = str(index + 1)
+	var missing: Array[String] = []
+	var raw_key = entry.get("key", null)
+	var key_text = _string_or_null(raw_key)
+	var key_valid := key_text != null \
+		and not str(key_text).strip_edges().is_empty()
+	var key := str(key_text) if key_valid else ""
+	if key_valid:
+		row[COL_KEY] = key
+	else:
+		missing.append(_missing_reason("key"))
+	var code = _string_or_null(entry.get("code", null))
+	var code_text := str(code) if code != null else ""
+	if code_text.strip_edges().is_empty() and key_valid:
+		code_text = AdvisorHistory.key_code(key)
+	if code_text.strip_edges().is_empty():
+		missing.append(_missing_reason("code"))
+	else:
+		row[COL_CODE] = code_text
+	var raw_severity = entry.get("severity", null)
+	var severity := _valid_severity(raw_severity)
+	if severity.is_empty() and key_valid:
+		severity = _valid_severity(AdvisorHistory.key_severity(key))
+	if severity.is_empty():
+		missing.append(_missing_reason("severity"))
+	else:
+		row[COL_SEVERITY] = _severity_label(severity)
+	if code_text.strip_edges().is_empty():
+		missing.append(_missing_reason("title"))
+	else:
+		var title := _history_title_for_code(code_text)
+		if title.is_empty():
+			missing.append(_missing_reason("title"))
+		else:
+			row[COL_TITLE] = title
+	var action = _string_or_null(entry.get("action", null))
+	var action_text := str(action) if action != null else ""
+	if action_text == "ack" or action_text == "dismiss":
+		row[COL_ACTION] = _history_action_label(action_text)
+		row[COL_ACKNOWLEDGED] = _yes_no(action_text == "ack")
+		row[COL_MUTED] = NOT_AVAILABLE
+		row[COL_DISMISSED] = _yes_no(action_text == "dismiss")
+	else:
+		missing.append(_missing_reason("history_action"))
+		row[COL_ACKNOWLEDGED] = NOT_AVAILABLE
+		row[COL_MUTED] = NOT_AVAILABLE
+		row[COL_DISMISSED] = NOT_AVAILABLE
+	row[COL_MISSING] = _join_missing(missing)
+	return row
+
+
+func _muted_export_row(key: String, index: int) -> Array:
+	var row := _empty_export_row()
+	row[COL_SECTION] = _t(
+		"base.ui.advisor.export.section.muted", "Muted")
+	row[COL_INDEX] = str(index + 1)
+	var missing: Array[String] = []
+	var key_valid := not key.strip_edges().is_empty()
+	if key_valid:
+		row[COL_KEY] = key
+	else:
+		missing.append(_missing_reason("key"))
+	var code := AdvisorHistory.key_code(key) if key_valid else ""
+	if code.is_empty():
+		missing.append(_missing_reason("code"))
+	else:
+		row[COL_CODE] = code
+	var severity := _valid_severity(
+		AdvisorHistory.key_severity(key)) if key_valid else ""
+	if severity.is_empty():
+		missing.append(_missing_reason("severity"))
+	else:
+		row[COL_SEVERITY] = _severity_label(severity)
+	if code.is_empty():
+		missing.append(_missing_reason("title"))
+	else:
+		var title := _history_title_for_code(code)
+		if title.is_empty():
+			missing.append(_missing_reason("title"))
+		else:
+			row[COL_TITLE] = title
+	row[COL_ACKNOWLEDGED] = _yes_no(
+		_acknowledged_keys.has(key))
+	row[COL_MUTED] = _yes_no(true)
+	row[COL_DISMISSED] = _yes_no(_dismissed_keys.has(key))
+	row[COL_ACTION] = _t("base.ui.advisor.muted.unmute", "Unmute")
+	row[COL_AVAILABLE] = _yes_no(true)
+	row[COL_MISSING] = _join_missing(missing)
+	return row
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.advisor.export.column.section", "Section"),
+		_t("base.ui.advisor.export.column.index", "Index"),
+		_t("base.ui.advisor.export.column.key", "Key"),
+		_t("base.ui.advisor.export.column.code", "Code"),
+		_t("base.ui.advisor.export.column.severity", "Severity"),
+		_t("base.ui.advisor.export.column.title", "Title"),
+		_t("base.ui.advisor.export.column.detail", "Detail"),
+		_t("base.ui.advisor.export.column.params", "Params"),
+		_t("base.ui.advisor.export.column.target", "Target"),
+		_t("base.ui.advisor.export.column.acknowledged", "Acknowledged"),
+		_t("base.ui.advisor.export.column.muted", "Muted"),
+		_t("base.ui.advisor.export.column.dismissed", "Dismissed"),
+		_t("base.ui.advisor.export.column.action", "Action"),
+		_t("base.ui.advisor.export.column.available", "Available"),
+		_t("base.ui.advisor.export.column.target_state", "Target state"),
+		_t("base.ui.advisor.export.column.missing", "Missing"),
+	]
+
+
+## Full modeled advisor content: a Summary row, every modeled message sorted
+## deterministically independent of payload order and UI caps/suppression
+## state, every modeled history entry sorted deterministically, and every
+## persisted muted key sorted deterministically.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_model_data():
+		return rows
+	rows.append(_summary_export_row())
+	var message_index := 0
+	for entry in _sorted_model_entries():
+		rows.append(_message_export_row(entry, message_index))
+		message_index += 1
+	var history_index := 0
+	for entry in _sorted_history_entries():
+		rows.append(_history_export_row(entry, history_index))
+		history_index += 1
+	var muted_index := 0
+	for key in muted_keys():
+		rows.append(_muted_export_row(key, muted_index))
+		muted_index += 1
+	return rows
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## using standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func _export_summary_text() -> String:
+	var counts := _export_counts()
+	return _t(
+		"base.ui.advisor.export.summary",
+		"{title} — {messages} messages · {acknowledged} ack · {muted} muted · {history} history",
+		{
+			"title": _t("base.ui.advisor.title", "Advisor actions"),
+			"messages": _fmt_int(int(counts.get("messages", 0))),
+			"acknowledged": _fmt_int(int(counts.get("acknowledged", 0))),
+			"muted": _fmt_int(int(counts.get("muted", 0))),
+			"history": _fmt_int(int(counts.get("history", 0))),
+		}
+	)
+
+
+func export_text() -> String:
+	if not _has_model_data():
+		return ""
+	var summary_line := _export_summary_text().replace("\n", " ").replace("\r", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "# " + summary_line + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_model_data():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(
+		DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the full modeled advisor content as TSV to the clipboard (headless
+## reports the unavailable clipboard and still records the text). Unavailable,
+## closed, and empty states refuse with explicit localized status.
+func copy_advisor() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg)
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.advisor.copied",
+			"Copied {rows} advisor rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.advisor.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg)
+	return result
+
+
+## Export the full modeled advisor content as deterministic TSV. Writes through
+## a `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Unavailable/closed/empty/oversized/directory-target states refuse
+## before any filesystem write. `path` overrides `user://exports/advisor.tsv`.
+func export_advisor(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg)
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		var large_msg := _t(
+			"base.ui.advisor.export_too_large",
+			"Advisor data too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg)
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	var abs_path := ProjectSettings.globalize_path(target)
+	if target.ends_with("/") or DirAccess.dir_exists_absolute(abs_path):
+		result["status"] = "failed"
+		result["error"] = "directory_target"
+		_last_export_result = result.duplicate(true)
+		var dir_msg := _t(
+			"base.ui.advisor.export_failed",
+			"Export failed: {reason}.",
+			{"reason": "directory_target"}
+		)
+		_set_status(dir_msg)
+		_announce(dir_msg)
+		return result
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		var failed_msg := _t(
+			"base.ui.advisor.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	var msg := _t(
+		"base.ui.advisor.exported",
+		"Exported {rows} advisor rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg)
+	return result
+
+
+func _announce(text: String) -> void:
+	_set_live_announcement(text)
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
 func focus_style_present() -> bool:
 	if _rows.is_empty():
 		return false
@@ -2175,6 +3321,18 @@ func accessibility_snapshot() -> Dictionary:
 		"unmute_all": {
 			"name": _unmute_all_button.accessibility_name,
 			"description": _unmute_all_button.accessibility_description,
+		},
+		"copy": {
+			"name": _copy_button.accessibility_name if _copy_button != null else "",
+			"description": _copy_button.accessibility_description if _copy_button != null else "",
+		},
+		"export": {
+			"name": _export_button.accessibility_name if _export_button != null else "",
+			"description": _export_button.accessibility_description if _export_button != null else "",
+		},
+		"status": {
+			"name": _status.accessibility_name if _status != null else "",
+			"description": _status.accessibility_description if _status != null else "",
 		},
 	}
 	for index in _visible_count:
@@ -2284,6 +3442,18 @@ func _wire_focus_ring() -> void:
 		var next := muted_controls[(index + 1) % muted_controls.size()]
 		muted_controls[index].focus_neighbor_top = previous.get_path()
 		muted_controls[index].focus_neighbor_bottom = next.get_path()
+	if _copy_button != null and _export_button != null:
+		_copy_button.focus_neighbor_left = _export_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _copy_button.get_path()
+		var top_anchor: Control = _unmute_all_button
+		if top_anchor == null:
+			top_anchor = _copy_button
+		_copy_button.focus_neighbor_top = top_anchor.get_path()
+		_export_button.focus_neighbor_top = top_anchor.get_path()
+		_copy_button.focus_neighbor_bottom = _copy_button.get_path()
+		_export_button.focus_neighbor_bottom = _export_button.get_path()
 
 
 func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
