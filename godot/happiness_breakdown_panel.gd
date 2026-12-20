@@ -21,6 +21,11 @@ extends VBoxContainer
 ## detail, remediation, and linked advisor title. Expansion and top-driver
 ## changes announce politely through a zero-alpha live region. `reveal()` uses
 ## `UiMotion`, so Reduced motion is instant.
+##
+## Focusable Copy and Export TSV actions write every modeled city happiness
+## factor (all 18 fixed rows, in deterministic model order) as localized TSV,
+## independent of accordion expansion, the active row ring, and payload order;
+## Ctrl+C copies while the section owns focus.
 
 const UiMotion = preload("res://ui_motion.gd")
 
@@ -35,6 +40,12 @@ const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_LIMIT := 120
 const A11Y_LIVE_POLITE := 1
 const REVEAL_SECONDS := 0.10
+const A11Y_STATUS_LIMIT := 160
+const DASH := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "happiness_breakdown.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -67,6 +78,21 @@ var _announce_count := 0
 var _last_reveal_instant := true
 var _reveal_tween = null
 var _has_rendered := false
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _init() -> void:
@@ -133,6 +159,25 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "HappinessActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "HappinessCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "HappinessExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = _make_label("HappinessExportStatus", 11, DETAIL_COLOR)
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.visible = false
+	add_child(_status)
+
 	_hint = _make_label("HappinessHint", 11, DETAIL_COLOR)
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_hint)
@@ -152,6 +197,13 @@ func _init() -> void:
 
 func _ready() -> void:
 	_wire_focus_ring()
+	_apply_action_availability()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _action_bar != null:
+		var previous_action := focused_action() if has_action_focus() else ""
+		_apply_action_availability(previous_action)
 
 
 func configure(i18n) -> void:
@@ -165,6 +217,7 @@ func configure(i18n) -> void:
 ## the normalized state for callers and the smoke.
 func refresh(data: Dictionary) -> Dictionary:
 	_refresh_titles()
+	var previous_action := focused_action() if has_action_focus() else ""
 	var ok := bool(data.get("ok", false))
 	var available := ok and bool(data.get("available", false))
 	var empty := ok and bool(data.get("empty", not available))
@@ -186,15 +239,21 @@ func refresh(data: Dictionary) -> Dictionary:
 			_factors[key] = {
 				"id": key,
 				"group": "",
+				"group_present": false,
 				"exact": false,
+				"exact_present": false,
 				"label_key": "base.ui.happiness.factor.%s" % key,
 				"label": key.capitalize().replace("_", " "),
 				"unit": "",
+				"unit_present": false,
 				"value": null,
 				"weight": 0.0,
+				"weight_present": false,
 				"contribution": null,
 				"status": "unavailable",
+				"status_present": false,
 				"available": false,
+				"available_present": true,
 				"reason": "unavailable",
 				"reason_key": "base.ui.happiness.reason.unavailable",
 				"reason_label": "Unavailable.",
@@ -224,8 +283,15 @@ func refresh(data: Dictionary) -> Dictionary:
 		"empty_reason": empty_reason,
 		"empty_reason_key": empty_reason_key,
 		"empty_reason_label": empty_reason_label,
+		"population": _int_or_null(data.get("population", null)) if ok else null,
+		"households": _int_or_null(data.get("households", null)) if ok else null,
+		"contribution_sum": _number_or_null(data.get("contribution_sum", null)) if ok else null,
+		"reconcile_delta": _number_or_null(data.get("reconcile_delta", null)) if ok else null,
+		"reconcile_tolerance": _number_or_null(data.get("reconcile_tolerance", null)) if ok else null,
+		"reconcile": _bool_or_null(data.get("reconcile", null)) if ok else null,
+		"top_driver_id": str(data.get("top_driver_id", "")) if ok else "",
 	}
-	_render_state()
+	_render_state(previous_action)
 	_announce_state_if_changed()
 	_has_rendered = true
 	return _state.duplicate(true)
@@ -398,6 +464,28 @@ func move_focus(step: int) -> int:
 ## Handle the pad actions this section owns. `ui_cancel` returns false so the
 ## host closes the dashboard exactly like the other F1 panels.
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				if _rows.is_empty():
+					return false
+				_rows[_rows.size() - 1].grab_focus()
+				return has_row_focus()
+			"ui_down":
+				if _rows.is_empty():
+					return false
+				_rows[0].grab_focus()
+				return has_row_focus()
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -410,6 +498,25 @@ func handle_pad(action: String) -> bool:
 			if index < 0:
 				return false
 			toggle(str(_rows[index].get_meta("happiness_factor_id")))
+			return true
+	return false
+
+
+## Keyboard path for focused Copy/Export controls and Ctrl+C. Row expansion
+## keeps its existing focus/Enter behavior; unknown keys fall through.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_happiness()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
 			return true
 	return false
 
@@ -429,6 +536,754 @@ func focus_neighbors_ok() -> bool:
 	return true
 
 
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible \
+		and _has_model() and is_visible_in_tree()
+
+
+func actions_enabled() -> bool:
+	return actions_visible() and not _copy_button.disabled \
+		and not _export_button.disabled
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+## Any happiness control owns focus (a factor row or Copy/Export).
+func has_control_focus() -> bool:
+	return has_row_focus() or has_action_focus()
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func live_label() -> Label:
+	return _live
+
+
+func accessibility_snapshot() -> Dictionary:
+	return {
+		"title": {
+			"name": _title.accessibility_name,
+			"description": _title.accessibility_description,
+		},
+		"overall": {
+			"name": _overall.accessibility_name,
+			"description": _overall.accessibility_description,
+		},
+		"counts": {
+			"name": _counts.accessibility_name,
+			"description": _counts.accessibility_description,
+		},
+		"top_driver": {
+			"name": _top_driver.accessibility_name,
+			"description": _top_driver.accessibility_description,
+		},
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
+		"export": _export_button.accessibility_name if _export_button != null else "",
+		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"status": _status.accessibility_name if _status != null else "",
+		"live": {
+			"name": _live.accessibility_name,
+			"description": _live.accessibility_description,
+			"text": _live.text,
+			"level": int(_live.accessibility_live),
+		},
+	}
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_model() -> bool:
+	return bool(_state.get("ok", false)) \
+		and bool(_state.get("available", false)) \
+		and not bool(_state.get("empty", false)) \
+		and not _factors.is_empty()
+
+
+func _missing_status() -> String:
+	if not bool(_state.get("ok", false)):
+		return "unavailable"
+	if not is_visible_in_tree():
+		return "closed"
+	if bool(_state.get("empty", false)):
+		return "empty"
+	if not bool(_state.get("available", false)):
+		return "unavailable"
+	if _factors.is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.happiness.copy_empty" if is_copy
+			else "base.ui.happiness.export_empty",
+			"No happiness factors to copy." if is_copy
+			else "No happiness factors to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.happiness.copy_closed" if is_copy
+			else "base.ui.happiness.export_closed",
+			"Happiness breakdown closed; nothing to copy." if is_copy
+			else "Happiness breakdown closed; nothing to export."
+		)
+	return _t(
+		"base.ui.happiness.copy_unavailable" if is_copy
+		else "base.ui.happiness.export_unavailable",
+		"Happiness breakdown unavailable; nothing to copy." if is_copy
+		else "Happiness breakdown unavailable; nothing to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.happiness.export.column.scope", "Scope"),
+		_t("base.ui.happiness.export.column.id", "ID"),
+		_t("base.ui.happiness.export.column.group", "Group"),
+		_t("base.ui.happiness.export.column.name", "Name"),
+		_t("base.ui.happiness.export.column.type", "Type"),
+		_t("base.ui.happiness.export.column.unit", "Unit"),
+		_t("base.ui.happiness.export.column.value", "Value"),
+		_t("base.ui.happiness.export.column.weight", "Weight (pts)"),
+		_t("base.ui.happiness.export.column.contribution", "Contribution (pts)"),
+		_t("base.ui.happiness.export.column.status", "Status"),
+		_t("base.ui.happiness.export.column.available", "Available"),
+		_t("base.ui.happiness.export.column.reason", "Reason"),
+		_t("base.ui.happiness.export.column.remediation", "Remediation"),
+		_t("base.ui.happiness.export.column.advisor_code", "Advisor code"),
+		_t("base.ui.happiness.export.column.advisor", "Advisor"),
+		_t("base.ui.happiness.export.column.missing", "Missing"),
+	]
+
+
+func _group_label(code: String) -> String:
+	if code.is_empty():
+		return DASH
+	return _t("base.ui.happiness.group.%s" % code, code.capitalize())
+
+
+func _export_type_label(factor: Dictionary) -> String:
+	if not bool(factor.get("exact_present", false)):
+		return DASH
+	if bool(factor.get("exact", false)):
+		return _t("base.ui.happiness.export.type.exact", "Exact")
+	return _t("base.ui.happiness.export.type.diagnostic", "Diagnostic")
+
+
+func _export_available_label(factor: Dictionary) -> String:
+	if not bool(factor.get("available_present", false)):
+		return DASH
+	if bool(factor.get("available", false)):
+		return _t("base.ui.happiness.export.yes", "Yes")
+	return _t("base.ui.happiness.export.no", "No")
+
+
+func _missing_label(key: String, fallback: String) -> String:
+	return _t("base.ui.happiness.missing.%s" % key, fallback)
+
+
+## Every modeled city happiness factor (all 18 fixed rows) in deterministic
+## model order, independent of accordion expansion, row focus, and payload
+## order. Absent/non-finite fields stay `—` with a localized reason in Missing.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_model():
+		return rows
+	for key in FACTOR_IDS:
+		var factor: Dictionary = _factors.get(key, {})
+		rows.append(_build_export_row(key, factor))
+	return rows
+
+
+func _build_export_row(key: String, factor: Dictionary) -> Array:
+	var missing: PackedStringArray = PackedStringArray()
+	var available := bool(factor.get("available", false))
+	var group_code := str(factor.get("group", "")).strip_edges()
+	var group_text := DASH
+	if bool(factor.get("group_present", false)) and not group_code.is_empty():
+		group_text = _group_label(group_code)
+	else:
+		missing.append(_missing_label("group", "Factor group unavailable."))
+	var name_text := _factor_name(key, str(factor.get("label", "")))
+	var type_text := _export_type_label(factor)
+	if type_text == DASH:
+		missing.append(_missing_label("type", "Factor type unavailable."))
+	var unit_text := DASH
+	if bool(factor.get("unit_present", false)):
+		unit_text = str(factor.get("unit", ""))
+	else:
+		missing.append(_missing_label("unit", "Unit unavailable."))
+	var value_number = factor.get("value", null)
+	var value_text := DASH
+	if value_number != null and (value_number is int or value_number is float) \
+			and is_finite(float(value_number)):
+		value_text = _format_value(factor)
+	else:
+		missing.append(_missing_label("value", "Value unavailable."))
+	var weight_number = factor.get("weight", null)
+	var weight_text := DASH
+	if bool(factor.get("weight_present", false)) and weight_number != null \
+			and (weight_number is int or weight_number is float) \
+			and is_finite(float(weight_number)):
+		weight_text = _fmt_float(float(weight_number) * 100.0, 1)
+	else:
+		missing.append(_missing_label("weight", "Weight unavailable."))
+	var contribution_number = factor.get("contribution", null)
+	var contribution_text := DASH
+	if contribution_number != null \
+			and (contribution_number is int or contribution_number is float) \
+			and is_finite(float(contribution_number)):
+		contribution_text = _fmt_signed(float(contribution_number) * 100.0, 1)
+	else:
+		missing.append(_missing_label("contribution", "Contribution unavailable."))
+	var status_text := DASH
+	if bool(factor.get("status_present", false)):
+		status_text = _status_name(str(factor.get("status", "unavailable")))
+	else:
+		missing.append(_missing_label("status", "Status unavailable."))
+	var available_text := _export_available_label(factor)
+	if available_text == DASH:
+		missing.append(_missing_label("available", "Availability unavailable."))
+	var reason_text := DASH
+	var reason_key := str(factor.get("reason_key", ""))
+	var reason_label := str(factor.get("reason_label", ""))
+	var reason_code := str(factor.get("reason", ""))
+	if not reason_key.is_empty() or not reason_label.is_empty():
+		reason_text = _localize_reason(reason_key, reason_label)
+	elif not reason_code.is_empty():
+		reason_text = reason_code
+	elif not available:
+		missing.append(_missing_label("reason", "Reason unavailable."))
+	var remediation_text := DASH
+	var remediation_key := str(factor.get("remediation_key", ""))
+	var remediation_raw := str(factor.get("remediation", ""))
+	if not remediation_key.is_empty():
+		remediation_text = _t(
+			remediation_key,
+			remediation_raw if not remediation_raw.is_empty() else "Unavailable."
+		)
+	elif not remediation_raw.is_empty():
+		remediation_text = remediation_raw
+	var advisor_code := str(factor.get("advisor_code", ""))
+	var advisor_code_text := advisor_code if not advisor_code.is_empty() else DASH
+	var advisor_text := DASH
+	if not advisor_code.is_empty():
+		var advisor_title := _advisor_title(advisor_code)
+		advisor_text = advisor_title if not advisor_title.is_empty() else advisor_code
+	return [
+		_t("base.ui.happiness.export.scope.city", "City"),
+		key,
+		group_text,
+		name_text,
+		type_text,
+		unit_text,
+		value_text,
+		weight_text,
+		contribution_text,
+		status_text,
+		available_text,
+		reason_text,
+		remediation_text,
+		advisor_code_text,
+		advisor_text,
+		DASH if missing.is_empty() else " ".join(missing),
+	]
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func _fmt_count_or_dash(value) -> String:
+	if value == null:
+		return DASH
+	return _fmt_int(int(value))
+
+
+func _impact_or_dash(value) -> String:
+	if value == null:
+		return DASH
+	return _impact_text(value)
+
+
+func _tolerance_or_dash(value) -> String:
+	if value == null:
+		return DASH
+	if not (value is int or value is float):
+		return DASH
+	var number := float(value)
+	if not is_finite(number):
+		return DASH
+	return _t(
+		"base.ui.happiness.impact.points",
+		"{points} pts",
+		{"points": _fmt_float(number * 100.0, 2)}
+	)
+
+
+func _reconcile_status_text() -> String:
+	var reconcile_value = _state.get("reconcile", null)
+	if reconcile_value == null:
+		return DASH
+	if bool(reconcile_value):
+		return _t("base.ui.happiness.export.reconciled", "reconciled")
+	return _t("base.ui.happiness.export.not_reconciled", "not reconciled")
+
+
+func export_text() -> String:
+	if not _has_model():
+		return ""
+	var summary_line := _t(
+		"base.ui.happiness.export.summary",
+		"{title} — {overall} · {counts}",
+		{"title": _title.text, "overall": _overall.text, "counts": _counts.text}
+	)
+	var detail_line := _t(
+		"base.ui.happiness.export.detail",
+		"{top_driver} · {population} residents · {households} households",
+		{
+			"top_driver": _top_driver.text,
+			"population": _fmt_count_or_dash(_state.get("population", null)),
+			"households": _fmt_count_or_dash(_state.get("households", null)),
+		}
+	)
+	var reconcile_line := _t(
+		"base.ui.happiness.export.reconcile",
+		"Contribution sum {sum} · delta {delta} · tolerance {tolerance} · {status}",
+		{
+			"sum": _impact_or_dash(_state.get("contribution_sum", null)),
+			"delta": _impact_or_dash(_state.get("reconcile_delta", null)),
+			"tolerance": _tolerance_or_dash(_state.get("reconcile_tolerance", null)),
+			"status": _reconcile_status_text(),
+		}
+	)
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("# " + summary_line.replace("\n", " "))
+	lines.append("# " + detail_line.replace("\n", " "))
+	lines.append("# " + reconcile_line.replace("\n", " "))
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "\n".join(lines) + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record every modeled city happiness factor as TSV in the clipboard
+## (headless reports the unavailable clipboard instead of pretending it wrote).
+## Empty/unavailable/closed states refuse with explicit status and no text.
+func copy_happiness() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.happiness.copied",
+			"Copied {rows} happiness factor rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.happiness.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} happiness factor rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+func copy_happiness_breakdown() -> Dictionary:
+	return copy_happiness()
+
+
+## Export the full modeled city happiness breakdown as deterministic TSV.
+## Writes through a `.tmp` sibling plus rename so a partial file never appears
+## under the final name. Empty/unavailable/closed/oversized panels refuse
+## before any filesystem write. `path` overrides
+## `user://exports/happiness_breakdown.tsv`.
+func export_happiness(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.happiness.export_too_large",
+			"Happiness breakdown too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.happiness.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.happiness.exported",
+		"Exported {rows} happiness factor rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func export_happiness_breakdown(path: String = "") -> Dictionary:
+	return export_happiness(path)
+
+
+func _on_copy_pressed() -> void:
+	copy_happiness()
+
+
+func _on_export_pressed() -> void:
+	export_happiness()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_happiness()
+	elif _export_button != null and _export_button.has_focus():
+		export_happiness()
+
+
+func _apply_action_availability(previous_action: String = "") -> void:
+	var shown := _has_model() and is_visible_in_tree()
+	if _action_bar != null:
+		_action_bar.visible = shown
+	if _copy_button != null:
+		_copy_button.disabled = not shown
+	if _export_button != null:
+		_export_button.disabled = not shown
+	if not shown:
+		_release_action_focus()
+	elif previous_action != "" and focused_action().is_empty():
+		if previous_action == "copy":
+			focus_copy()
+		else:
+			focus_export()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT
+		)
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 # --- rendering -------------------------------------------------------------
 
 func _refresh_titles() -> void:
@@ -444,13 +1299,42 @@ func _refresh_titles() -> void:
 		_t("base.ui.happiness.a11y.live_desc", "Happiness factor announcements."),
 		A11Y_DESCRIPTION_LIMIT
 	)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.happiness.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT
+		)
+		_copy_button.accessibility_description = _clip(
+			_t(
+				"base.ui.happiness.copy_desc",
+				"Copy all happiness factor rows as TSV."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _export_button != null:
+		_export_button.text = _t("base.ui.happiness.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT
+		)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.happiness.export_desc",
+				"Save all happiness factor rows as a TSV file."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _status != null and not _status_text.is_empty():
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT
+		)
 	if _state.is_empty():
 		_counts.text = ""
 		_empty.text = ""
 		_empty.visible = false
 
 
-func _render_state() -> void:
+func _render_state(previous_action: String = "") -> void:
 	if _i18n == null and _state.is_empty():
 		return
 	var available := bool(_state.get("available", false))
@@ -520,6 +1404,7 @@ func _render_state() -> void:
 	for key in FACTOR_IDS:
 		_refresh_row(key)
 	_refresh_hint()
+	_apply_action_availability(previous_action)
 
 
 func _refresh_hint() -> void:
@@ -731,18 +1616,28 @@ func _announce(text: String, kind: String) -> void:
 
 func _parse_factor(item: Dictionary) -> Dictionary:
 	var available := bool(item.get("available", false))
+	var weight_value = _number_or_null(item.get("weight", null))
+	var group_text := str(item.get("group", "")).strip_edges()
+	var unit_text := str(item.get("unit", "")).strip_edges()
+	var status_text := str(item.get("status", "")).strip_edges()
 	return {
 		"id": str(item.get("id", "")),
 		"group": str(item.get("group", "")),
+		"group_present": not group_text.is_empty(),
 		"exact": bool(item.get("exact", false)),
+		"exact_present": item.has("exact"),
 		"label_key": str(item.get("label_key", "")),
 		"label": str(item.get("label", "")),
 		"unit": str(item.get("unit", "")),
+		"unit_present": not unit_text.is_empty(),
 		"value": _number_or_null(item.get("value", null)),
-		"weight": float(item.get("weight", 0.0)) if _number_or_null(item.get("weight", null)) != null else 0.0,
+		"weight": float(weight_value) if weight_value != null else 0.0,
+		"weight_present": weight_value != null,
 		"contribution": _number_or_null(item.get("contribution", null)),
-		"status": str(item.get("status", "unavailable")) if available else "unavailable",
+		"status": (status_text if not status_text.is_empty() else "unavailable") if available else "unavailable",
+		"status_present": not status_text.is_empty(),
 		"available": available,
+		"available_present": item.has("available"),
 		"reason": str(item.get("reason", "")),
 		"reason_key": str(item.get("reason_key", "")),
 		"reason_label": str(item.get("reason_label", "")),
@@ -880,6 +1775,15 @@ func _wire_focus_ring() -> void:
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
+	if _copy_button != null and _export_button != null and not _rows.is_empty():
+		_copy_button.focus_neighbor_left = _export_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _copy_button.get_path()
+		_copy_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
+		_export_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
+		_copy_button.focus_neighbor_bottom = _rows[0].get_path()
+		_export_button.focus_neighbor_bottom = _rows[0].get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
@@ -889,6 +1793,24 @@ func _make_focus_ring() -> StyleBoxFlat:
 	ring.set_border_width_all(2)
 	ring.set_corner_radius_all(5)
 	return ring
+
+
+func _int_or_null(value) -> Variant:
+	if value == null:
+		return null
+	if value is int:
+		return int(value)
+	if value is float and is_finite(value) and value == floor(value):
+		return int(value)
+	if value is String and value.is_valid_int():
+		return int(value)
+	return null
+
+
+func _bool_or_null(value) -> Variant:
+	if value is bool:
+		return bool(value)
+	return null
 
 
 func _number_or_null(value) -> Variant:
