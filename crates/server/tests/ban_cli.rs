@@ -340,6 +340,7 @@ fn corrupt_ban_file_fails_closed() {
     );
 }
 
+#[cfg(unix)]
 fn create_mode(path: &Path, bytes: &[u8], mode: u32) {
     create_private(path, bytes);
     #[cfg(unix)]
@@ -347,8 +348,6 @@ fn create_mode(path: &Path, bytes: &[u8], mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set mode");
     }
-    #[cfg(not(unix))]
-    let _ = mode;
 }
 
 fn json_stdout(output: &Output) -> serde_json::Value {
