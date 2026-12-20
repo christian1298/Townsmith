@@ -13249,7 +13249,7 @@ func _on_first_hour_show_me(id: String) -> void:
 				service_coverage_overlay.set_mode("service")
 				_refresh_service_coverage()
 				_announce_service_coverage()
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.services"))
+			_show_campaign_toast(i18n.t("base.ui.first_hour.next.show.services"))
 			_refresh_first_hour_guide()
 			return
 		"upgrade":
@@ -13263,7 +13263,7 @@ func _on_first_hour_show_me(id: String) -> void:
 			_trigger_selected_upgrade()
 			var target_focus := _placement_toast_focus(_placement_by_id(target_id))
 			_show_campaign_toast(
-				i18n.t("base.ui.first_hour.show.upgrade"), CAMPAIGN_TOAST_SECONDS,
+				i18n.t("base.ui.first_hour.next.show.upgrade"), CAMPAIGN_TOAST_SECONDS,
 				"info", "system", target_focus, "first_hour_show"
 			)
 			_refresh_first_hour_guide()
@@ -13271,7 +13271,7 @@ func _on_first_hour_show_me(id: String) -> void:
 		"one_way":
 			if not road_mode:
 				_toggle_road_mode()
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.one_way"))
+			_show_campaign_toast(i18n.t("base.ui.first_hour.next.show.one_way"))
 			_refresh_first_hour_guide()
 			return
 		"terraform":
@@ -13279,13 +13279,13 @@ func _on_first_hour_show_me(id: String) -> void:
 				_toggle_dashboard()
 			if terraform_tool != null and not terraform_tool.is_armed():
 				_toggle_terraform()
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.terraform"))
+			_show_campaign_toast(i18n.t("base.ui.first_hour.next.show.terraform"))
 			_refresh_first_hour_guide()
 			return
 		"bus":
 			if not bus_mode:
 				_toggle_bus_mode()
-			_show_campaign_toast(i18n.t("base.ui.first_hour.show.bus"))
+			_show_campaign_toast(i18n.t("base.ui.first_hour.next.show.bus"))
 			_refresh_first_hour_guide()
 			return
 

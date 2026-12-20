@@ -210,6 +210,26 @@ func run(world) -> void:
 	if world._first_hour_should_start(true, false, FirstHourGuide.is_dismissed()):
 		status = "skip_gate"
 
+	# Next-steps Show me toasts use the existing next.show.* keys in EN and DE.
+	checks += 1
+	var show_ok := true
+	for locale in ["en", "de"]:
+		world.i18n.set_locale(str(locale))
+		for id in ["services", "upgrade", "one_way", "terraform", "bus"]:
+			world._on_first_hour_show_me(str(id))
+			var expected_show: String = world.i18n.t(
+				"base.ui.first_hour.next.show.%s" % str(id)
+			)
+			var shown: String = (
+				world.campaign_toast.text
+				if world.campaign_toast != null else ""
+			)
+			if shown != expected_show or shown.contains("!base.ui."):
+				show_ok = false
+	world.i18n.set_locale("en")
+	if not show_ok:
+		status = "next_show"
+
 	if not failure.is_empty() and status == "ok":
 		status = failure
 	if status == "ok":

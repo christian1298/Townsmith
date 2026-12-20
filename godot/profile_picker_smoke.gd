@@ -944,6 +944,54 @@ func _run_profile_delete_checks() -> void:
 	MenuSettings.apply_ui_scale(1.0)
 	window.size = original_size
 	await process_frame
+
+	# Nested symlinks inside a profile are unlinked, never traversed: deleting
+	# the profile removes its own files and links but leaves external targets.
+	var symlink_profile := "symlink_profile"
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path("user://profiles/" + symlink_profile)
+	)
+	_write_text("user://profiles/" + symlink_profile + "/own.cfg", "profile-own")
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path("user://delete_symlink_dir")
+	)
+	_write_text("user://delete_symlink_dir/important.txt", "external-kept")
+	_write_text("user://delete_symlink_file.txt", "external-file-kept")
+	var symlink_profile_abs := ProjectSettings.globalize_path(
+		"user://profiles/" + symlink_profile
+	)
+	var symlink_dir := DirAccess.open(symlink_profile_abs)
+	var symlink_ok := symlink_dir != null
+	if symlink_ok:
+		symlink_ok = (
+			symlink_dir.create_link(
+				ProjectSettings.globalize_path("user://delete_symlink_dir"),
+				symlink_profile_abs.path_join("linkout")
+			) == OK
+			and symlink_dir.create_link(
+				ProjectSettings.globalize_path("user://delete_symlink_file.txt"),
+				symlink_profile_abs.path_join("filelink")
+			) == OK
+		)
+	var symlink_result: Dictionary = Profile.delete_profile(symlink_profile)
+	if not _dcheck(
+		symlink_ok
+		and str(symlink_result.get("status", "")) == "removed"
+		and not DirAccess.dir_exists_absolute(symlink_profile_abs)
+		and DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path("user://delete_symlink_dir")
+		)
+		and FileAccess.file_exists("user://delete_symlink_dir/important.txt")
+		and FileAccess.get_file_as_string("user://delete_symlink_dir/important.txt")
+			== "external-kept"
+		and FileAccess.file_exists("user://delete_symlink_file.txt")
+		and FileAccess.get_file_as_string("user://delete_symlink_file.txt")
+			== "external-file-kept",
+		"delete.nested_symlink_external_untouched"
+	):
+		refresh_flag = false
+	_remove_tree("user://delete_symlink_dir")
+	_remove_tree("user://delete_symlink_file.txt")
 	_menu._close_profile_picker()
 	_delete_flags["confirm"] = confirm_flag
 	_delete_flags["pad"] = pad_flag

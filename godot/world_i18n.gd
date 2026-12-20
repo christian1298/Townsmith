@@ -8977,12 +8977,6 @@ func _init(locale: String = "") -> void:
 ## Switch the active locale. Codes such as `de_DE` map to their language and
 ## unsupported locales fall back to English. Returns the resolved locale.
 func set_locale(locale: String) -> String:
-	var value := locale.strip_edges().to_lower().replace("-", "_")
-	if _pack_codes.has(value):
-		_locale = value
-		PackFonts.apply_for(_packs, _locale)
-		locale_changed.emit(_locale)
-		return _locale
 	_locale = _resolve_locale(locale)
 	PackFonts.apply_for(_packs, _locale)
 	locale_changed.emit(_locale)
@@ -9055,11 +9049,12 @@ static func skipped_packs() -> Array:
 
 
 static func language_name(code: String) -> String:
-	if LANGUAGE_NAMES.has(code):
-		return str(LANGUAGE_NAMES[code])
+	var normalized := _normalize_locale_code(code)
+	if LANGUAGE_NAMES.has(normalized):
+		return str(LANGUAGE_NAMES[normalized])
 	for pack in _packs:
 		var entry: Dictionary = pack
-		if str(entry.get("code", "")) == code:
+		if _normalize_locale_code(str(entry.get("code", ""))) == normalized:
 			return str(entry.get("name", code))
 	return str(code)
 
@@ -9080,9 +9075,12 @@ func missing_key_count(locale: String = "") -> int:
 
 
 static func _pack_for(code: String) -> Dictionary:
+	var wanted := _normalize_locale_code(code)
+	if wanted.is_empty():
+		return {}
 	for pack in _packs:
 		var entry: Dictionary = pack
-		if str(entry.get("code", "")) == code:
+		if _normalize_locale_code(str(entry.get("code", ""))) == wanted:
 			return entry
 	return {}
 
@@ -9244,17 +9242,17 @@ func format_float(value = 0.0, decimals: int = 0) -> String:
 
 
 func raw(key: String, locale: String = "") -> String:
-	var code := locale if not locale.is_empty() else _locale
+	var code := _normalize_locale_code(locale if not locale.is_empty() else _locale)
 	var table: Dictionary = TABLES.get(code, {})
-	if table.is_empty() and _pack_codes.has(code):
+	if table.is_empty():
 		table = _pack_table(code)
 	return str(table.get(key, ""))
 
 
 func has_key(key: String, locale: String = "") -> bool:
-	var code := locale if not locale.is_empty() else _locale
+	var code := _normalize_locale_code(locale if not locale.is_empty() else _locale)
 	var table: Dictionary = TABLES.get(code, {})
-	if table.is_empty() and _pack_codes.has(code):
+	if table.is_empty():
 		table = _pack_table(code)
 	return table.has(key)
 
@@ -9277,9 +9275,9 @@ func advisor_detail(code: String, fallback: String, params = {}) -> String:
 
 
 func keys(locale: String = "") -> PackedStringArray:
-	var code := locale if not locale.is_empty() else _locale
+	var code := _normalize_locale_code(locale if not locale.is_empty() else _locale)
 	var table: Dictionary = TABLES.get(code, {})
-	if table.is_empty() and _pack_codes.has(code):
+	if table.is_empty():
 		table = _pack_table(code)
 	var result := PackedStringArray()
 	for key in table.keys():
@@ -9300,15 +9298,28 @@ func missing_keys(reference: String, target: String) -> PackedStringArray:
 	return missing
 
 
+static func _normalize_locale_code(code: String) -> String:
+	return code.strip_edges().to_lower().replace("-", "_")
+
+
 static func _resolve_locale(code: String) -> String:
-	var value := code.strip_edges().to_lower().replace("-", "_")
+	var value := _normalize_locale_code(code)
 	if value.is_empty():
-		value = OS.get_locale().strip_edges().to_lower().replace("-", "_")
+		value = _normalize_locale_code(OS.get_locale())
+	# Exact regional pack code (case-insensitive): `pt_BR` and `pt_br` both
+	# resolve to the canonical lowercase key used for tables and settings.
+	if not _pack_for(value).is_empty():
+		return value
 	var language := value.get_slice("_", 0)
 	if SUPPORTED_LOCALES.has(language):
 		return language
-	if _pack_codes.has(language):
-		return language
+	# Regional request or primary-language request against a regional pack
+	# (`pt` / `pt_PT` -> `pt_br`), deterministic in sorted pack order.
+	for pack in _packs:
+		var entry: Dictionary = pack
+		var pack_code := _normalize_locale_code(str(entry.get("code", "")))
+		if pack_code.get_slice("_", 0) == language:
+			return pack_code
 	return DEFAULT_LOCALE
 
 

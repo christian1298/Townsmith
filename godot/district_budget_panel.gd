@@ -597,7 +597,7 @@ func _refresh_row(index: int) -> void:
 	var civic_text := _signed_or_dash(row, "service_funding", true)
 	var funding = _number_or_null(row.get("service_funding_percent", null))
 	var funding_text := DASH if funding == null else _fmt_int(int(roundf(float(funding)))) + "%"
-	var net_detail := _signed_or_dash(row, "net_contribution", false)
+	var net_detail := _signed_or_dash(row, "net_contribution", false, true)
 	var cells_value: Dictionary = row.get("cells", {}) if row.get("cells", {}) is Dictionary else {}
 	var lines: Array = [
 		_t(
@@ -772,20 +772,23 @@ func _kind_name(row: Dictionary) -> String:
 func _net_text(row: Dictionary) -> String:
 	if not bool(_state.get("open", false)):
 		return DASH
-	return _signed_or_dash(row, "net_contribution", false)
+	return _signed_or_dash(row, "net_contribution", false, true)
 
 
-func _signed_or_dash(row: Dictionary, key: String, negative: bool) -> String:
+func _signed_or_dash(
+	row: Dictionary, key: String, negative: bool, signed: bool = false
+) -> String:
 	if not bool(_state.get("open", false)):
 		return DASH
 	var value = _number_or_null(row.get(key, null))
 	if value == null:
 		return DASH
 	var amount := float(value)
-	if negative:
-		amount = -absf(amount)
-	else:
-		amount = absf(amount)
+	if not signed:
+		if negative:
+			amount = -absf(amount)
+		else:
+			amount = absf(amount)
 	return _fmt_amount(amount)
 
 
