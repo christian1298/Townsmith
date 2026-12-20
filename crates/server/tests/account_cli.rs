@@ -139,11 +139,11 @@ fn assert_no_secrets(text: &str) {
     }
 }
 
-fn assert_private_file(path: &Path) {
+fn assert_private_file(_path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
+        let mode = std::fs::metadata(_path)
             .expect("stat account file")
             .permissions()
             .mode()
