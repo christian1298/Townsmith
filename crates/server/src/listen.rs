@@ -351,20 +351,39 @@ fn heartbeat_sample(
     let population = u64::from(world.population);
     // Content and auth identity are read from the in-memory served world and
     // listener configuration only: no save is opened, no secret leaves the
-    // process, and a base-only world reports `base` with null pack fields.
-    let content = Some(match world.content.as_ref() {
-        Some(identity) => ContentStatus {
-            kind: Some("live".to_string()),
-            pack: Some(identity.pack_id.clone()),
-            version: Some(identity.pack_version.clone()),
-            checksum: Some(identity.documents_checksum.clone()),
-        },
-        None => ContentStatus {
-            kind: Some("base".to_string()),
-            pack: None,
-            version: None,
-            checksum: None,
-        },
+    // process, and a base-only world reports `base` with null pack fields. A
+    // D-035 read-only world retains its saved identity for diagnostics but is
+    // reported as `read_only`, never as served `live` content.
+    let content = Some(if world.content_read_only {
+        match world.content.as_ref() {
+            Some(identity) => ContentStatus {
+                kind: Some("read_only".to_string()),
+                pack: Some(identity.pack_id.clone()),
+                version: Some(identity.pack_version.clone()),
+                checksum: Some(identity.documents_checksum.clone()),
+            },
+            None => ContentStatus {
+                kind: Some("read_only".to_string()),
+                pack: None,
+                version: None,
+                checksum: None,
+            },
+        }
+    } else {
+        match world.content.as_ref() {
+            Some(identity) => ContentStatus {
+                kind: Some("live".to_string()),
+                pack: Some(identity.pack_id.clone()),
+                version: Some(identity.pack_version.clone()),
+                checksum: Some(identity.documents_checksum.clone()),
+            },
+            None => ContentStatus {
+                kind: Some("base".to_string()),
+                pack: None,
+                version: None,
+                checksum: None,
+            },
+        }
     });
     let auth_enabled = Some(world.auth.is_some());
     let bans_configured = Some(
@@ -1082,10 +1101,22 @@ impl SharedServer {
         };
 
         let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "journal rollback requires an authenticated session",
+            ));
+        }
         if world.session_role(connection_id) != ClientRole::Admin {
             return Ok(reject_step(
                 crate::world::codes::FORBIDDEN,
                 "journal rollback requires the admin role",
+            ));
+        }
+        if world.is_content_read_only() {
+            return Ok(reject_step(
+                crate::protocol::codes::CONTENT_READ_ONLY,
+                "this world was opened without its required content pack; restore the pack and load it again before rolling back",
             ));
         }
 

@@ -598,6 +598,16 @@ pub fn scan_save_footprint(save_path: Option<&str>) -> SaveFootprint {
         } else {
             (numbered_backup_path(path, index), format!("backup.{index}"))
         };
+        // The derived `.bak`/`.bak.N` name can exceed the filesystem's
+        // component limit when the valid primary name is near 255 bytes. Treat
+        // an unrepresentable backup candidate as absent instead of probing it
+        // (which would fail with ENAMETOOLONG and fabricate a partial result).
+        let derived_fits = candidate
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().len() <= MAX_SAVE_FOOTPRINT_NAME_BYTES);
+        if !derived_fits {
+            continue;
+        }
         match inspect_entry(&candidate) {
             FootprintEntry::File(bytes) => {
                 backup_count += 1;
@@ -657,16 +667,20 @@ pub fn scan_save_footprint(save_path: Option<&str>) -> SaveFootprint {
 
 /// Read-only content identity reported by a listener heartbeat.
 ///
-/// `kind` is `"base"` when the served world has no live content pack and
-/// `"live"` when one is recorded. For `"base"`, `pack`, `version`, and
-/// `checksum` stay `None`/`null` rather than being fabricated. A `"live"`
-/// world reports the exact pack id, version, and `blake3:<hex>` documents
-/// checksum matching the `SERVER_CONTENT_LIVE` startup marker. Fields use
-/// serde defaults so an older heartbeat without the object stays readable as
-/// unknown (`None`).
+/// `kind` is `"base"` when the served world has no live content pack, `"live"`
+/// when one is served, and `"read_only"` for a D-035 world opened with
+/// `--accept-missing-content` while its required live pack is missing or
+/// mismatched. For `"base"`, `pack`, `version`, and `checksum` stay
+/// `None`/`null` rather than being fabricated. A `"live"` world reports the
+/// exact pack id, version, and `blake3:<hex>` documents checksum matching the
+/// `SERVER_CONTENT_LIVE` startup marker. A `"read_only"` world retains those
+/// fields as the saved identity for diagnostics only; it is not served live
+/// content. Fields use serde defaults so an older heartbeat without the object
+/// stays readable as unknown (`None`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentStatus {
-    /// `"base"` or `"live"`; `None` when a partial object omits it.
+    /// `"base"`, `"live"`, or `"read_only"`; `None` when a partial object
+    /// omits it.
     #[serde(default)]
     pub kind: Option<String>,
     /// Live pack id, e.g. `copper:age`.
@@ -1711,6 +1725,25 @@ mod tests {
         );
         assert_eq!(footprint.files[2].role, "backup.1");
         assert_eq!(footprint.files[3].role, "backup.10");
+    }
+
+    #[test]
+    fn footprint_accepts_a_maximum_length_primary_without_derived_backup_errors() {
+        let dir = TempDir::new("footprint-max-name");
+        let name = "s".repeat(MAX_SAVE_FOOTPRINT_NAME_BYTES);
+        let save = dir.file(&name);
+        fs::write(&save, b"12345").expect("max-length primary");
+        let footprint = scan_save_footprint(Some(save.to_str().unwrap()));
+        assert_eq!(footprint.status, "ok");
+        assert_eq!(footprint.reason, None);
+        assert_eq!(footprint.primary_bytes, Some(5));
+        assert_eq!(footprint.backup_count, Some(0));
+        assert_eq!(footprint.backup_bytes, Some(0));
+        assert_eq!(footprint.total_bytes, Some(5));
+        assert_eq!(footprint.files.len(), 1);
+        assert_eq!(footprint.files[0].role, "primary");
+        assert_eq!(footprint.files[0].bytes, Some(5));
+        assert_eq!(footprint.files[0].error, None);
     }
 
     #[test]

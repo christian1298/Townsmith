@@ -106,6 +106,34 @@ fn listener_reports_base_content_and_disabled_auth_without_identity_fields() {
 }
 
 #[test]
+fn listener_reports_read_only_content_without_claiming_live() {
+    let dir = TempDir::new("read-only");
+    let path = dir.file("status.json");
+    let mut world = ServerWorld::with_role(
+        townsmith_server::protocol::LOOPBACK_SEED,
+        ClientRole::Viewer,
+    );
+    world.content = Some(ContentIdentity {
+        pack_id: "copper:age".to_string(),
+        pack_version: "0.1.0".to_string(),
+        documents_checksum: PACK_CHECKSUM.to_string(),
+    });
+    world.set_content_read_only(true);
+
+    run_once(world, base_config(), &path);
+    let heartbeat = Heartbeat::read(&path).expect("heartbeat written");
+    assert_eq!(
+        heartbeat.content,
+        Some(ContentStatus {
+            kind: Some("read_only".to_string()),
+            pack: Some("copper:age".to_string()),
+            version: Some("0.1.0".to_string()),
+            checksum: Some(PACK_CHECKSUM.to_string()),
+        })
+    );
+}
+
+#[test]
 fn listener_reports_live_content_auth_bans_and_tls_identity() {
     let dir = TempDir::new("live");
     let path = dir.file("status.json");

@@ -2528,9 +2528,11 @@ impl ServerWorld {
     ///
     /// Session and process state survives: connections, identities, roles,
     /// auth/token state, rate credits, the audit ring, blueprint locks and
-    /// library, chat, vote state, and the content-registry pin. The save-owned
-    /// state (tick, pause, treasury, roads, placements, construction, players,
-    /// settlements, placement edits) comes from `save`.
+    /// library, chat, vote state, the content-registry pin, read-only content
+    /// mode, runtime content, save rotation, and per-session account/auth
+    /// family/peer IP. The save-owned state (tick, pause, treasury, roads,
+    /// placements, construction, players, settlements, placement edits) comes
+    /// from `save`.
     ///
     /// `content_hash` is the boundary's registry pin; it must equal the live
     /// world's pin, otherwise the call fails with
@@ -2561,7 +2563,10 @@ impl ServerWorld {
         restored.blueprint_locks = std::mem::take(&mut self.blueprint_locks);
         restored.lock_lease_ticks = self.lock_lease_ticks;
         restored.retain_locks_on_disconnect = self.retain_locks_on_disconnect;
+        restored.save_rotate = self.save_rotate;
         restored.content_hash = self.content_hash.clone();
+        restored.content_read_only = self.content_read_only;
+        restored.runtime_content = self.runtime_content.take();
         restored.active_content_ids = self.active_content_ids.clone();
         restored.active_content_registry = self.active_content_registry.take();
         restored.interest_center = self.interest_center;
@@ -2570,6 +2575,8 @@ impl ServerWorld {
         restored.chat = std::mem::take(&mut self.chat);
         restored.chat_seq = self.chat_seq;
         restored.online = std::mem::take(&mut self.online);
+        restored.auth_family = self.auth_family;
+        restored.account = self.account.clone();
         restored.player = self.player.clone();
         restored.player_id = self.player_id;
         restored.session_checksum = self.session_checksum.clone();
@@ -2583,6 +2590,7 @@ impl ServerWorld {
         restored.resume_window = self.resume_window.clone();
         restored.last_seen_tick = self.last_seen_tick;
         restored.session_id = self.session_id.clone();
+        restored.peer_ip = self.peer_ip;
         restored.sessions = std::mem::take(&mut self.sessions);
         restored.active_connection = self.active_connection;
         restored.next_connection = self.next_connection;
@@ -7419,6 +7427,139 @@ mod tests {
             .expect("second rollback apply");
         assert_eq!(again, expected);
         assert_eq!(world.rollback_epoch(), 2);
+    }
+
+    #[test]
+    fn rollback_preserves_authenticated_session_content_mode_and_process_config() {
+        let now = 1_700_000_000;
+        let mut world = auth_world(now);
+        let peer: std::net::IpAddr = "203.0.113.7".parse().expect("peer");
+        world.set_session_ip(1, peer);
+        let token = join_as_alice(&mut world);
+        assert!(!token.is_empty());
+        assert!(world.hello);
+        assert_eq!(world.role, ClientRole::Admin);
+        let family = world.auth_family.expect("auth family");
+        let account = world.account.clone().expect("account");
+        assert_eq!(world.peer_ip, Some(peer));
+        world.set_save_rotate(Some(3));
+        world.set_content_read_only(true);
+        let runtime = live_runtime_content();
+        world.set_runtime_content(Some(runtime.clone()));
+
+        let boundary = world.to_save();
+        let expected = ServerWorld::rollback_preview_checksum(&boundary).expect("preview");
+        let checksum = world
+            .apply_rollback_save(boundary, None)
+            .expect("rollback apply");
+        assert_eq!(checksum, expected);
+
+        assert_eq!(world.save_rotate(), Some(3));
+        assert!(world.is_content_read_only());
+        assert!(
+            std::sync::Arc::ptr_eq(
+                world.runtime_content.as_ref().expect("runtime content"),
+                &runtime
+            ),
+            "process runtime content must survive rollback"
+        );
+        assert_eq!(world.auth_family, Some(family));
+        assert_eq!(world.account.as_ref(), Some(&account));
+        assert_eq!(world.peer_ip, Some(peer));
+        assert_eq!(world.session_account_id(1), Some(account.clone()));
+        assert_eq!(
+            world
+                .auth
+                .as_ref()
+                .expect("auth")
+                .tokens()
+                .active_for_account(&account, now),
+            1,
+            "the token family stays live across rollback"
+        );
+
+        // The preserved account is still watched by live account-ban eviction.
+        let mut bans = crate::auth::bans::BanList::default();
+        bans.insert(crate::auth::bans::BanEntry {
+            account_id: account.clone(),
+            reason: "rollback ban check".to_string(),
+            created_at: now.saturating_sub(1),
+            expires_at: None,
+            created_by: None,
+        })
+        .expect("account ban");
+        world.auth_mut().expect("auth").set_bans(bans);
+        expect_reject(
+            &world.apply(&ClientCommand::ServerStatus),
+            crate::auth::codes::AUTH_BANNED,
+        );
+    }
+
+    #[test]
+    fn rollback_preserves_peer_ip_for_ban_eviction_and_logout_revokes_family() {
+        let now = 1_700_000_000;
+        let mut world = auth_world(now);
+        let peer: std::net::IpAddr = "203.0.113.8".parse().expect("peer");
+        world.set_session_ip(1, peer);
+        let _token = join_as_alice(&mut world);
+        let account = world.account.clone().expect("account");
+        let boundary = world.to_save();
+        world
+            .apply_rollback_save(boundary, None)
+            .expect("rollback apply");
+        assert_eq!(world.peer_ip, Some(peer));
+        assert_eq!(
+            world
+                .auth
+                .as_ref()
+                .expect("auth")
+                .tokens()
+                .active_for_account(&account, now),
+            1
+        );
+
+        // Logout after rollback invalidates the transplanted token family.
+        assert!(matches!(
+            world.apply(&ClientCommand::Logout),
+            ServerMessage::Goodbye
+        ));
+        assert_eq!(
+            world
+                .auth
+                .as_ref()
+                .expect("auth")
+                .tokens()
+                .active_for_account(&account, now),
+            0,
+            "logout must revoke the surviving token family"
+        );
+
+        // A second rolled-back session proves the transplanted peer IP still
+        // triggers live IP-ban eviction.
+        let mut world = auth_world(now);
+        world.set_session_ip(1, peer);
+        let _token = join_as_alice(&mut world);
+        let boundary = world.to_save();
+        world
+            .apply_rollback_save(boundary, None)
+            .expect("rollback apply");
+        let mut bans = crate::auth::bans::BanList::default();
+        bans.insert_ip_at(
+            "203.0.113.8",
+            crate::auth::bans::IpBanRecord {
+                reason: "rollback ip ban check".to_string(),
+                created_at_unix: now.saturating_sub(1),
+                expires_at_unix: None,
+                created_by: None,
+            },
+            now.saturating_sub(1),
+        )
+        .expect("ip ban");
+        world.auth_mut().expect("auth").set_bans(bans);
+        expect_reject(
+            &world.apply(&ClientCommand::ServerStatus),
+            crate::auth::codes::AUTH_BANNED,
+        );
     }
 
     #[test]
