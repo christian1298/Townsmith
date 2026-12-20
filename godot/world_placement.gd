@@ -2678,15 +2678,34 @@ func _unhandled_input(event: InputEvent) -> void:
 				and not _library_picker_open:
 			_toggle_events_panel()
 			return
+		# Citizen detail Copy/Export controls: Ctrl+C copies while the card owns
+		# focus; Left/Right switch between Copy and Export when one is focused.
+		if citizen_detail != null and citizen_detail.is_open() \
+				and event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C \
+					and citizen_detail.focus_inside():
+				citizen_detail.copy_citizen_detail()
+				return
+			if citizen_detail.has_export_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and (event.physical_keycode == KEY_LEFT \
+						or event.physical_keycode == KEY_RIGHT):
+				if citizen_detail.handle_key(event.physical_keycode):
+					return
 		# The F2 list owns Up/Down/Enter while it is open: the arrows move the
 		# resident row and Enter opens its read-only card. The card itself owns
-		# Enter/Space activation for its focused Focus/Close control, plus Esc/B
-		# and E through the dedicated branches below.
+		# Enter/Space/A activation for its focused Focus/Copy/Export/Close
+		# control, plus Esc/B and E through the dedicated branches below.
 		if citizen_detail != null and citizen_detail.is_open() \
 				and event is InputEventKey and event.pressed and not event.echo \
 				and (event.physical_keycode == KEY_ENTER \
 					or event.physical_keycode == KEY_KP_ENTER \
-					or event.physical_keycode == KEY_SPACE):
+					or event.physical_keycode == KEY_SPACE \
+					or (event.physical_keycode == KEY_A \
+						and citizen_detail.has_export_action_focus())):
 			if citizen_detail.press_focused():
 				return
 		if citizen_visible and (citizen_detail == null or not citizen_detail.is_open()):
@@ -8273,6 +8292,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_accept":
 			return citizen_detail.press_focused()
 		if action in ["ui_up", "ui_down", "ui_left", "ui_right"]:
+			if citizen_detail.handle_pad(action):
+				return true
 			return false
 	elif citizen_visible:
 		if action == "ui_up":
