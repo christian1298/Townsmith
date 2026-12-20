@@ -1045,6 +1045,27 @@ fn account_add_role_persists_viewer_and_admin_for_list_and_startup() {
 }
 
 #[test]
+fn server_role_option_is_not_claimed_by_account_add() {
+    // Serving's own `--role ROLE` flag predates the offline account-add option
+    // and must keep working when --account-add is absent.
+    let dir = TempDir::new("server-role-option");
+    let path = dir.join("accounts.json");
+    create_private(&path, fixture_two_accounts().as_bytes());
+    let path_arg = path.to_string_lossy().into_owned();
+    let output = run(&["--accounts", &path_arg, "--role", "viewer"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.starts_with("SERVER_ACCOUNTS accounts=2 "), "{out}");
+    assert!(out.contains("status=ok"), "{out}");
+    assert!(!out.contains("account.role_invalid"), "{out}");
+    assert!(
+        !stderr(&output).contains("account.argument_invalid"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn account_add_role_rejections_are_strict_and_never_mutate() {
     let dir = TempDir::new("add-role-errors");
     let path = dir.join("accounts.json");
@@ -1133,10 +1154,7 @@ fn account_add_role_rejections_are_strict_and_never_mutate() {
         "--role",
         "viewer",
     ];
-    let role_without_add = vec!["--role", "viewer", "--accounts", path_arg];
-    let equals_role_without_add = vec!["--role=admin", "--accounts", path_arg];
-
-    let cases: [(&[&str], &str); 13] = [
+    let cases: [(&[&str], &str); 11] = [
         (&missing_role_value, "account.argument_invalid"),
         (&duplicate_role, "account.argument_invalid"),
         (&equals_role, "account.argument_invalid"),
@@ -1148,8 +1166,6 @@ fn account_add_role_rejections_are_strict_and_never_mutate() {
         (&listen_flag, "account.argument_invalid"),
         (&equals_accounts, "account.argument_invalid"),
         (&duplicate_account_add, "account.argument_invalid"),
-        (&role_without_add, "account.argument_invalid"),
-        (&equals_role_without_add, "account.argument_invalid"),
     ];
     for (args, expected_code) in cases {
         let output = run_with_password(args, password);

@@ -2887,19 +2887,6 @@ fn main() {
     {
         run_account_add(&args);
     }
-    // `--role` belongs only to `--account-add`; reject a stray or combined use
-    // before any account file could be read or written.
-    if args
-        .iter()
-        .skip(1)
-        .any(|argument| argument == "--role" || argument.starts_with("--role="))
-    {
-        account_add_error(
-            ACCOUNT_ARGUMENT_INVALID,
-            "--role is valid only with --account-add NAME --accounts PATH",
-        );
-    }
-
     if has_flag("--loopback-smoke") {
         match run_loopback_smoke() {
             Ok(report) => {
