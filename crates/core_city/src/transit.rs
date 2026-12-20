@@ -56,6 +56,9 @@ pub const STOP_SNAP_RADIUS_M: f32 = 64.0;
 /// Seconds in one service day used to derive trips per day from headway.
 pub const TRANSIT_SECONDS_PER_DAY: u64 = 86_400;
 
+/// Minutes in a full service day; service-window bounds are `0..=1440`.
+pub const SERVICE_MINUTES_PER_DAY: u16 = 1_440;
+
 /// Numerator of the deterministic commuter mode share.
 pub const RIDERSHIP_SHARE_NUMERATOR: u64 = 1;
 
@@ -141,13 +144,44 @@ pub struct TransitLine {
     pub headway_s: u32,
     /// Fare per rider in treasury units.
     pub fare: f64,
+    /// Optional first service minute of day (`0..=1440`); paired with
+    /// [`Self::service_end_min`] and omitted while full-day service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_start_min: Option<u16>,
+    /// Optional last service minute of day (`0..=1440`, greater than start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_end_min: Option<u16>,
 }
 
 impl TransitLine {
-    /// Service trips per day derived from the headway.
+    /// Validated operating window as `(start_min, end_min)`, if set.
+    #[must_use]
+    pub fn service_window(&self) -> Option<(u16, u16)> {
+        match (self.service_start_min, self.service_end_min) {
+            (Some(start), Some(end)) if start < end && end <= SERVICE_MINUTES_PER_DAY => {
+                Some((start, end))
+            }
+            _ => None,
+        }
+    }
+
+    /// Operating window length in seconds, or `None` for full-day service.
+    #[must_use]
+    pub fn service_window_s(&self) -> Option<u64> {
+        self.service_window()
+            .map(|(start, end)| u64::from(end - start) * 60)
+    }
+
+    /// Seconds per service day used to derive trips per day.
+    #[must_use]
+    pub fn service_seconds_per_day(&self) -> u64 {
+        self.service_window_s().unwrap_or(TRANSIT_SECONDS_PER_DAY)
+    }
+
+    /// Service trips per day derived from the headway and optional window.
     #[must_use]
     pub fn trips_per_day(&self) -> u64 {
-        (TRANSIT_SECONDS_PER_DAY / u64::from(self.headway_s.max(1))).max(1)
+        (self.service_seconds_per_day() / u64::from(self.headway_s.max(1))).max(1)
     }
 
     /// Daily rider capacity (`vehicle_capacity * trips_per_day`).
@@ -254,6 +288,15 @@ pub enum TransitError {
         /// Requested headway.
         headway_s: u32,
     },
+    /// Only one of the optional service-window bounds is set.
+    IncompleteServiceWindow,
+    /// Service window bounds are outside `0..=1440` or start is not before end.
+    InvalidServiceWindow {
+        /// Requested first service minute of day.
+        start_min: u16,
+        /// Requested last service minute of day.
+        end_min: u16,
+    },
     /// Fare is non-finite or outside the allowed range.
     InvalidFare,
     /// A line name is not stored trimmed or contains a control character.
@@ -303,6 +346,8 @@ impl TransitError {
             Self::UnknownId { .. } => "unknown_id",
             Self::InvalidCapacity { .. } => "invalid_capacity",
             Self::InvalidHeadway { .. } => "invalid_headway",
+            Self::IncompleteServiceWindow => "incomplete_service_window",
+            Self::InvalidServiceWindow { .. } => "invalid_service_window",
             Self::InvalidFare => "invalid_fare",
             Self::InvalidName => "invalid_name",
             Self::NameTooLong { .. } => "name_too_long",
@@ -342,6 +387,17 @@ impl fmt::Display for TransitError {
             Self::InvalidHeadway { headway_s } => write!(
                 formatter,
                 "headway {headway_s} s is outside {MIN_TRANSIT_HEADWAY_S}..={MAX_TRANSIT_HEADWAY_S} s"
+            ),
+            Self::IncompleteServiceWindow => write!(
+                formatter,
+                "service start and end minutes must be set together"
+            ),
+            Self::InvalidServiceWindow {
+                start_min,
+                end_min,
+            } => write!(
+                formatter,
+                "service window {start_min}..{end_min} must satisfy start < end <= {SERVICE_MINUTES_PER_DAY} minutes"
             ),
             Self::InvalidFare => write!(
                 formatter,
@@ -426,6 +482,20 @@ impl TransitStore {
         request: &TransitLineRequest,
         roads: &RoadStore,
     ) -> Result<TransitLine, TransitError> {
+        self.add_with_schedule(request, roads, None, None)
+    }
+
+    /// Add a line with an optional service window.
+    ///
+    /// Both window bounds must be set together or both omitted; validation is
+    /// identical to [`Self::add`] plus [`validate_service_window`].
+    pub fn add_with_schedule(
+        &mut self,
+        request: &TransitLineRequest,
+        roads: &RoadStore,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<TransitLine, TransitError> {
         if roads.seed != self.seed {
             return Err(TransitError::SeedMismatch {
                 expected: self.seed,
@@ -438,11 +508,13 @@ impl TransitStore {
                 snap_to_road(*position, roads).ok_or(TransitError::StopNotOnRoad { index })?;
             stops.push(stop);
         }
-        self.add_stops(
+        self.add_stops_with_schedule(
             stops,
             request.vehicle_capacity,
             request.headway_s,
             request.fare,
+            service_start_min,
+            service_end_min,
         )
     }
 
@@ -458,6 +530,22 @@ impl TransitStore {
         headway_s: u32,
         fare: f64,
     ) -> Result<TransitLine, TransitError> {
+        self.add_stops_with_schedule(stops, vehicle_capacity, headway_s, fare, None, None)
+    }
+
+    /// Add a line from snapped stop cells with an optional service window.
+    ///
+    /// Every field is validated before the next id is consumed; refusals leave
+    /// the store unchanged.
+    pub fn add_stops_with_schedule(
+        &mut self,
+        stops: Vec<TransitStop>,
+        vehicle_capacity: u32,
+        headway_s: u32,
+        fare: f64,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<TransitLine, TransitError> {
         if self.lines.len() >= MAX_TRANSIT_LINES {
             return Err(TransitError::TooManyLines);
         }
@@ -468,6 +556,8 @@ impl TransitStore {
             vehicle_capacity,
             headway_s,
             fare,
+            service_start_min,
+            service_end_min,
         };
         validate_line(&candidate)?;
         if candidate.id == 0 || candidate.id > MAX_TRANSIT_LINE_ID {
@@ -522,6 +612,48 @@ impl TransitStore {
             line.vehicle_capacity = vehicle_capacity;
             line.headway_s = headway_s;
             line.fare = fare;
+            Ok(())
+        })
+    }
+
+    /// Replace one line's name, service parameters, and optional service
+    /// window atomically.
+    ///
+    /// Passing `(None, None)` clears the window back to full-day service; only
+    /// one bound set is rejected with [`TransitError::IncompleteServiceWindow`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_line_with_schedule(
+        &mut self,
+        id: u64,
+        name: &str,
+        vehicle_capacity: u32,
+        headway_s: u32,
+        fare: f64,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<TransitLine, TransitError> {
+        let name = sanitize_line_name(name)?;
+        self.modify_line(id, |line| {
+            line.name = name;
+            line.vehicle_capacity = vehicle_capacity;
+            line.headway_s = headway_s;
+            line.fare = fare;
+            line.service_start_min = service_start_min;
+            line.service_end_min = service_end_min;
+            Ok(())
+        })
+    }
+
+    /// Set or clear one line's optional service window atomically.
+    pub fn set_service_window(
+        &mut self,
+        id: u64,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<TransitLine, TransitError> {
+        self.modify_line(id, |line| {
+            line.service_start_min = service_start_min;
+            line.service_end_min = service_end_min;
             Ok(())
         })
     }
@@ -806,8 +938,31 @@ fn validate_line_name(name: &str) -> Result<(), TransitError> {
     Ok(())
 }
 
+/// Validate optional service-window bounds.
+///
+/// Both bounds must be absent (full-day service) or present together with
+/// `start < end <= SERVICE_MINUTES_PER_DAY` (start in `0..=1439`, end in
+/// `1..=1440`).
+pub fn validate_service_window(
+    service_start_min: Option<u16>,
+    service_end_min: Option<u16>,
+) -> Result<(), TransitError> {
+    match (service_start_min, service_end_min) {
+        (None, None) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => Err(TransitError::IncompleteServiceWindow),
+        (Some(start_min), Some(end_min)) => {
+            if start_min >= end_min || end_min > SERVICE_MINUTES_PER_DAY {
+                Err(TransitError::InvalidServiceWindow { start_min, end_min })
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 fn validate_line(line: &TransitLine) -> Result<(), TransitError> {
     validate_line_name(&line.name)?;
+    validate_service_window(line.service_start_min, line.service_end_min)?;
     if line.stops.len() < MIN_STOPS_PER_LINE {
         return Err(TransitError::TooFewStops);
     }
@@ -1162,6 +1317,8 @@ mod tests {
         let store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
         let json = store.to_json_pretty().expect("json");
         assert!(!json.contains("\"name\""));
+        assert!(!json.contains("service_start_min"));
+        assert!(!json.contains("service_end_min"));
         assert_eq!(TransitStore::from_json(&json).expect("decode"), store);
         let legacy = serde_json::json!({
             "format_version": 1,
@@ -1179,6 +1336,8 @@ mod tests {
         let decoded = TransitStore::from_json(&legacy_text).expect("legacy decode");
         assert_eq!(decoded, store);
         assert!(decoded.lines[0].name.is_empty());
+        assert_eq!(decoded.lines[0].service_start_min, None);
+        assert_eq!(decoded.lines[0].service_end_min, None);
         assert_eq!(decoded.to_json_pretty().expect("reencode"), json);
         assert_eq!(decoded.checksum(), store.checksum());
         let empty = TransitStore::new(SEED);
@@ -1192,7 +1351,7 @@ mod tests {
     fn rename_trims_bounds_and_rejects_invalid_names_without_mutation() {
         let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
         let before = store.clone();
-        let before_json = store.to_json_pretty().expect("json");
+        let before_json = store.to_json_pretty().expect("before json");
         let before_checksum = store.checksum();
         let renamed = store.rename(1, "  Riverside Express  ").expect("rename");
         assert_eq!(renamed.name, "Riverside Express");
@@ -1392,5 +1551,206 @@ mod tests {
                 max_id: 2,
             }
         );
+    }
+    #[test]
+    fn service_window_scales_trips_capacity_and_ridership() {
+        let stops = || vec![TransitStop::new([0, 0]), TransitStop::new([100, 0])];
+        let mut store = TransitStore::new(SEED);
+        let line = store
+            .add_stops_with_schedule(stops(), 40, 600, 2.0, Some(300), Some(1_380))
+            .expect("windowed line");
+        assert_eq!(line.service_window(), Some((300, 1_380)));
+        assert_eq!(line.service_window_s(), Some(64_800));
+        assert_eq!(line.service_seconds_per_day(), 64_800);
+        assert_eq!(line.trips_per_day(), 108);
+        assert_eq!(line.daily_capacity(), 4_320);
+
+        let flows = vec![CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 100_000)];
+        let day = store.advance(1.0, &flows);
+        assert_eq!(day.riders, 4_320);
+        assert_eq!(day.capacity, 4_320);
+        assert!((day.fare_revenue - 8_640.0).abs() < 1e-9);
+        assert!((day.wait_s - 300.0).abs() < 1e-9);
+        assert_eq!(day, store.advance(1.0, &flows));
+        let month = store.advance(30.0, &flows);
+        assert_eq!(month.riders, 4_320 * 30);
+        assert_eq!(month.capacity, 4_320 * 30);
+        assert!((month.fare_revenue - 8_640.0 * 30.0).abs() < 1e-9);
+
+        let full = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        assert_eq!(full.lines[0].trips_per_day(), 144);
+        assert_eq!(full.lines[0].daily_capacity(), 5_760);
+        assert_eq!(full.advance(1.0, &flows).riders, 5_760);
+
+        // A window shorter than one headway still schedules one daily trip.
+        let mut short = TransitStore::new(SEED);
+        let short_line = short
+            .add_stops_with_schedule(stops(), 40, 600, 2.0, Some(0), Some(5))
+            .expect("short window");
+        assert_eq!(short_line.service_window_s(), Some(300));
+        assert_eq!(short_line.trips_per_day(), 1);
+        assert_eq!(short_line.daily_capacity(), 40);
+        assert_eq!(short.advance(1.0, &flows).riders, 40);
+
+        // Explicit full-day bounds match legacy behavior and clear byte-identically.
+        let mut boundary = TransitStore::new(SEED);
+        let explicit = boundary
+            .add_stops_with_schedule(stops(), 40, 600, 2.0, Some(0), Some(1_440))
+            .expect("full-day window");
+        assert_eq!(explicit.service_window(), Some((0, 1_440)));
+        assert_eq!(explicit.service_window_s(), Some(86_400));
+        assert_eq!(explicit.trips_per_day(), 144);
+        let explicit_json = boundary.to_json_pretty().expect("json");
+        assert!(explicit_json.contains("\"service_start_min\": 0"));
+        assert!(explicit_json.contains("\"service_end_min\": 1440"));
+        boundary
+            .set_service_window(explicit.id, None, None)
+            .expect("clear window");
+        assert_eq!(
+            boundary.to_json_pretty().expect("cleared json"),
+            full.to_json_pretty().expect("legacy json")
+        );
+        assert_eq!(boundary.checksum(), full.checksum());
+    }
+
+    #[test]
+    fn service_window_validation_is_atomic_and_save_checked() {
+        let stops = || vec![TransitStop::new([0, 0]), TransitStop::new([100, 0])];
+        for (start, end, expected) in [
+            (Some(600), None, TransitError::IncompleteServiceWindow),
+            (None, Some(600), TransitError::IncompleteServiceWindow),
+            (
+                Some(600),
+                Some(600),
+                TransitError::InvalidServiceWindow {
+                    start_min: 600,
+                    end_min: 600,
+                },
+            ),
+            (
+                Some(700),
+                Some(600),
+                TransitError::InvalidServiceWindow {
+                    start_min: 700,
+                    end_min: 600,
+                },
+            ),
+            (
+                Some(0),
+                Some(1_441),
+                TransitError::InvalidServiceWindow {
+                    start_min: 0,
+                    end_min: 1_441,
+                },
+            ),
+            (
+                Some(1_440),
+                Some(1_440),
+                TransitError::InvalidServiceWindow {
+                    start_min: 1_440,
+                    end_min: 1_440,
+                },
+            ),
+        ] {
+            let mut store = TransitStore::new(SEED);
+            assert_eq!(
+                store
+                    .add_stops_with_schedule(stops(), 40, 600, 2.0, start, end)
+                    .expect_err("invalid window"),
+                expected
+            );
+            assert!(store.is_empty());
+            assert_eq!(store.next_id, 1);
+        }
+        assert_eq!(
+            validate_service_window(Some(1_440), Some(1_440)).expect_err("order"),
+            TransitError::InvalidServiceWindow {
+                start_min: 1_440,
+                end_min: 1_440,
+            }
+        );
+
+        let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let unscheduled = store.clone();
+        let before_checksum = store.checksum();
+        assert_eq!(
+            store
+                .set_service_window(1, Some(600), None)
+                .expect_err("incomplete"),
+            TransitError::IncompleteServiceWindow
+        );
+        assert_eq!(
+            store
+                .set_service_window(1, Some(600), Some(600))
+                .expect_err("order"),
+            TransitError::InvalidServiceWindow {
+                start_min: 600,
+                end_min: 600,
+            }
+        );
+        assert_eq!(
+            store
+                .update_line_with_schedule(1, "Bad", 40, 600, 2.0, Some(0), Some(1_441))
+                .expect_err("range"),
+            TransitError::InvalidServiceWindow {
+                start_min: 0,
+                end_min: 1_441,
+            }
+        );
+        assert_eq!(store, unscheduled);
+        assert_eq!(store.checksum(), before_checksum);
+
+        let scheduled = store
+            .update_line_with_schedule(1, "Early", 40, 600, 2.0, Some(360), Some(720))
+            .expect("schedule");
+        assert_eq!(scheduled.service_window(), Some((360, 720)));
+        assert_ne!(store.checksum(), before_checksum);
+        // Existing update_line keeps the stored window while changing other fields.
+        let updated = store.update_line(1, "Early", 50, 300, 2.5).expect("update");
+        assert_eq!(updated.service_window(), Some((360, 720)));
+        assert_eq!(updated.vehicle_capacity, 50);
+        assert_eq!(updated.headway_s, 300);
+        assert!((updated.fare - 2.5).abs() < 1e-9);
+
+        // Loaded saves reject incomplete, unordered, and out-of-range windows.
+        let mut incomplete = store.clone();
+        incomplete.lines[0].service_start_min = Some(600);
+        incomplete.lines[0].service_end_min = None;
+        assert_eq!(
+            incomplete.validate().expect_err("incomplete save"),
+            TransitError::IncompleteServiceWindow
+        );
+        let mut unordered = store.clone();
+        unordered.lines[0].service_start_min = Some(600);
+        unordered.lines[0].service_end_min = Some(360);
+        assert_eq!(
+            unordered.validate().expect_err("unordered save"),
+            TransitError::InvalidServiceWindow {
+                start_min: 600,
+                end_min: 360,
+            }
+        );
+        let mut out_of_range = store.clone();
+        out_of_range.lines[0].service_start_min = Some(0);
+        out_of_range.lines[0].service_end_min = Some(1_441);
+        assert_eq!(
+            out_of_range.validate().expect_err("out of range save"),
+            TransitError::InvalidServiceWindow {
+                start_min: 0,
+                end_min: 1_441,
+            }
+        );
+
+        // Clearing the window returns to the legacy JSON and checksum.
+        let mut cleared_baseline = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        cleared_baseline
+            .update_line(1, "Early", 50, 300, 2.5)
+            .expect("baseline update");
+        store.set_service_window(1, None, None).expect("clear");
+        assert_eq!(
+            store.to_json_pretty().expect("cleared json"),
+            cleared_baseline.to_json_pretty().expect("legacy json")
+        );
+        assert_eq!(store.checksum(), cleared_baseline.checksum());
     }
 }

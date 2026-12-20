@@ -1,7 +1,7 @@
 extends Control
 
-## Focusable in-game editor for committed bus line names and service settings
-## (docs/02 transit lines, docs/56, docs/101 follow-up).
+## Focusable in-game editor for committed bus line names, service settings, and
+## optional operating hours (docs/02 transit lines, docs/56, docs/101 follow-up).
 ##
 ## The host opens the modal from the **Edit lines** HUD button or `Ctrl+L`, and
 ## connects `apply_requested` to the bridge's `transit_update_line`,
@@ -23,7 +23,9 @@ extends Control
 ##     Delete/Cancel or the confirmation buttons activates. Left/Right also
 ##     move between confirmation buttons.
 ##   - Typed LineEdit values are sent as-is (trimmed for the name) to the
-##     bridge so its stable bounds/error codes drive refusal feedback.
+##     bridge so its stable bounds/error codes drive refusal feedback. The
+##     optional operating-hours fields accept whole minutes of day; leaving
+##     both blank means full-day service.
 ##   - Esc/B cancels the confirmation first (restoring focus to Delete), then
 ##     closes the editor without writing. There is no Tween: Reduced motion and
 ##     photo mode are inherently safe.
@@ -46,7 +48,10 @@ const CAPACITY_STEP := 5
 const MIN_FARE := 0.0
 const MAX_FARE := 1000.0
 const FARE_STEP := 0.5
-const FIELD_IDS: Array[String] = ["name", "headway", "capacity", "fare"]
+const MIN_SERVICE_MIN := 0
+const MAX_SERVICE_MIN := 1440
+const SERVICE_STEP := 30
+const FIELD_IDS: Array[String] = ["name", "headway", "capacity", "fare", "service_start", "service_end"]
 const DEFAULT_REMOVE_REFUND := 2500.0
 const DEFAULT_REMOVE_REFUND_PERCENT := 50
 const DEFAULT_ADD_COST := 5000.0
@@ -88,6 +93,8 @@ var _name_input: LineEdit
 var _headway_input: LineEdit
 var _capacity_input: LineEdit
 var _fare_input: LineEdit
+var _service_start_input: LineEdit
+var _service_end_input: LineEdit
 var _apply_button: Button
 var _duplicate_button: Button
 var _delete_button: Button
@@ -529,6 +536,10 @@ func _control_for(id: String) -> Control:
 		return _capacity_input
 	if id == "fare":
 		return _fare_input
+	if id == "service_start":
+		return _service_start_input
+	if id == "service_end":
+		return _service_end_input
 	if id == "apply":
 		return _apply_button
 	if id == "duplicate":
@@ -618,6 +629,8 @@ func _step_focused(delta: int) -> bool:
 		return _step_numeric("capacity", delta)
 	if id == "fare":
 		return _step_numeric("fare", delta)
+	if id == "service_start" or id == "service_end":
+		return _step_numeric(id, delta)
 	if id == "apply" or id == "duplicate" or id == "delete" or id == "cancel" \
 			or id == "confirm_cancel" or id == "confirm_delete" \
 			or id == "confirm_duplicate":
@@ -661,6 +674,20 @@ func _step_numeric(field: String, delta: int) -> bool:
 		input.text = str(clamped_cap)
 		if clamped_cap != raw_cap:
 			_set_status(_clamped_text(field, MIN_CAPACITY, MAX_CAPACITY), "warning")
+		else:
+			_set_status("", "info")
+		_announce(_control_a11y_description(field), "step")
+		_refresh_controls(false)
+		return true
+	if field == "service_start" or field == "service_end":
+		var base_min := 0 if field == "service_start" else MAX_SERVICE_MIN
+		if text.is_valid_int():
+			base_min = int(text)
+		var raw_min := base_min + delta * SERVICE_STEP
+		var clamped_min := clampi(raw_min, MIN_SERVICE_MIN, MAX_SERVICE_MIN)
+		input.text = str(clamped_min)
+		if clamped_min != raw_min:
+			_set_status(_clamped_text(field, MIN_SERVICE_MIN, MAX_SERVICE_MIN), "warning")
 		else:
 			_set_status("", "info")
 		_announce(_control_a11y_description(field), "step")
@@ -741,6 +768,8 @@ func _on_apply_pressed() -> void:
 	var headway_text := _headway_input.text.strip_edges()
 	var capacity_text := _capacity_input.text.strip_edges()
 	var fare_text := _fare_input.text.strip_edges()
+	var service_start_text := _service_start_input.text.strip_edges()
+	var service_end_text := _service_end_input.text.strip_edges()
 	if not headway_text.is_valid_int():
 		show_error("invalid_headway", _t("base.ui.bus.editor.invalid_headway"))
 		return
@@ -756,10 +785,28 @@ func _on_apply_pressed() -> void:
 	if not is_finite(fare):
 		show_error("invalid_fare", _t("base.ui.bus.editor.invalid_fare"))
 		return
+	var service_start := -1
+	var service_end := -1
+	if not service_start_text.is_empty() or not service_end_text.is_empty():
+		if service_start_text.is_empty() or service_end_text.is_empty():
+			show_error("incomplete_service_window", _t("base.ui.bus.editor.incomplete_service_window"))
+			return
+		if not service_start_text.is_valid_int() or not service_end_text.is_valid_int():
+			show_error("invalid_service_window", _t("base.ui.bus.editor.invalid_service_window"))
+			return
+		service_start = int(service_start_text)
+		service_end = int(service_end_text)
+		if service_start < MIN_SERVICE_MIN or service_start > MAX_SERVICE_MIN \
+				or service_end < MIN_SERVICE_MIN or service_end > MAX_SERVICE_MIN \
+				or service_start >= service_end:
+			show_error("invalid_service_window", _t("base.ui.bus.editor.invalid_service_window"))
+			return
 	if name_text == str(line.get("name", "")) \
 			and headway_s == int(line.get("headway_s", 0)) \
 			and capacity == int(line.get("capacity", 0)) \
-			and is_equal_approx(fare, float(line.get("fare", 0.0))):
+			and is_equal_approx(fare, float(line.get("fare", 0.0))) \
+			and service_start == int(line.get("service_start_min", -1)) \
+			and service_end == int(line.get("service_end_min", -1)):
 		_last_error_code = "no_changes"
 		_last_result = {"ok": false, "error_code": "no_changes"}
 		var unchanged := _t("base.ui.bus.editor.no_changes")
@@ -776,6 +823,8 @@ func _on_apply_pressed() -> void:
 		"headway_s": headway_s,
 		"capacity": capacity,
 		"fare": fare,
+		"service_start_min": service_start,
+		"service_end_min": service_end,
 	}
 	apply_requested.emit({
 		"id": _selected_id,
@@ -783,6 +832,8 @@ func _on_apply_pressed() -> void:
 		"headway_s": headway_s,
 		"capacity": capacity,
 		"fare": fare,
+		"service_start_min": service_start,
+		"service_end_min": service_end,
 	})
 
 
@@ -1169,6 +1220,9 @@ func _load_lines(payload: Dictionary) -> void:
 			"capacity": int(entry.get("capacity", 0)),
 			"headway_s": int(entry.get("headway_s", 0)),
 			"fare": float(entry.get("fare", 0.0)),
+			"service_start_min": int(entry.get("service_start_min", -1)),
+			"service_end_min": int(entry.get("service_end_min", -1)),
+			"service_hours": str(entry.get("service_hours", "24h")),
 			"checksum": str(entry.get("checksum", "")),
 		})
 		var taken_name := name
@@ -1224,6 +1278,10 @@ func _select_line(line_id: int, announce := true) -> bool:
 	_headway_input.text = str(int(line.get("headway_s", 0)))
 	_capacity_input.text = str(int(line.get("capacity", 0)))
 	_fare_input.text = String.num(float(line.get("fare", 0.0)), 2)
+	var service_start := int(line.get("service_start_min", -1))
+	var service_end := int(line.get("service_end_min", -1))
+	_service_start_input.text = "" if service_start < 0 else str(service_start)
+	_service_end_input.text = "" if service_end < 0 else str(service_end)
 	if announce:
 		_announce(_t("base.ui.bus.editor.selected", {
 			"id": _i18n.format_int(line_id),
@@ -1237,6 +1295,8 @@ func _clear_fields() -> void:
 	_headway_input.text = ""
 	_capacity_input.text = ""
 	_fare_input.text = ""
+	_service_start_input.text = ""
+	_service_end_input.text = ""
 
 
 func _line_by_id(line_id: int) -> Dictionary:
@@ -1436,6 +1496,8 @@ func _apply_labels() -> void:
 	})
 	_empty_label.text = _t("base.ui.bus.editor.empty")
 	_name_input.placeholder_text = _t("base.ui.bus.editor.placeholder_name")
+	_service_start_input.placeholder_text = _t("base.ui.bus.editor.placeholder_service_window")
+	_service_end_input.placeholder_text = _t("base.ui.bus.editor.placeholder_service_window")
 	_apply_button.text = _t("base.ui.bus.editor.apply")
 	_duplicate_button.text = _t("base.ui.bus.editor.duplicate")
 	_delete_button.text = _t("base.ui.bus.editor.delete")
@@ -1522,6 +1584,10 @@ func _field_description(field: String) -> String:
 				"min": _i18n.format_int(int(MIN_FARE)),
 				"max": _i18n.format_int(int(MAX_FARE)),
 			}))
+		"service_start":
+			return _clip(_t("base.ui.bus.editor.a11y_service_start_desc"))
+		"service_end":
+			return _clip(_t("base.ui.bus.editor.a11y_service_end_desc"))
 	return ""
 
 
@@ -1622,6 +1688,8 @@ func accessibility_snapshot() -> Dictionary:
 		"headway": _headway_input,
 		"capacity": _capacity_input,
 		"fare": _fare_input,
+		"service_start": _service_start_input,
+		"service_end": _service_end_input,
 		"apply": _apply_button,
 		"duplicate": _duplicate_button,
 		"delete": _delete_button,
@@ -1779,6 +1847,10 @@ func _build_ui() -> void:
 				_capacity_input = input
 			"fare":
 				_fare_input = input
+			"service_start":
+				_service_start_input = input
+			"service_end":
+				_service_end_input = input
 
 	_bounds_label = Label.new()
 	_bounds_label.name = "Bounds"

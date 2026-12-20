@@ -10339,7 +10339,7 @@ func _setup_bus_ui(layer: Control) -> void:
 
 ## Focusable bus line editor modal. Built once before photo mode captures the
 ## HUD hide list; it only reads `transit_lines()` on open and calls
-## `transit_update_line` through `_on_bus_line_editor_apply`.
+## `transit_update_line_with_schedule` through `_on_bus_line_editor_apply`.
 func _setup_bus_line_editor(layer: Control) -> void:
 	bus_line_editor = BusLineEditor.new()
 	bus_line_editor.name = "BusLineEditor"
@@ -10420,13 +10420,15 @@ func _on_bus_line_editor_apply(payload: Dictionary) -> void:
 		bus_line_editor.show_error("photo_mode")
 		return
 	var id := int(payload.get("id", -1))
-	var result: Dictionary = core.transit_update_line(
+	var result: Dictionary = core.transit_update_line_with_schedule(
 		SEED,
 		id,
 		str(payload.get("name", "")),
 		int(payload.get("capacity", 0)),
 		int(payload.get("headway_s", 0)),
-		float(payload.get("fare", 0.0))
+		float(payload.get("fare", 0.0)),
+		int(payload.get("service_start_min", -1)),
+		int(payload.get("service_end_min", -1))
 	)
 	if not bool(result.get("ok", false)):
 		var code := str(result.get("error_code", "unknown"))
@@ -10573,8 +10575,10 @@ func _on_bus_line_editor_duplicate(payload: Dictionary) -> void:
 	var capacity := int(source_row.get("capacity", 0))
 	var headway_s := int(source_row.get("headway_s", 0))
 	var fare := float(source_row.get("fare", 0.0))
-	var add_result: Dictionary = core.transit_add_line(
-		SEED, stops, capacity, headway_s, fare
+	var service_start_min := int(source_row.get("service_start_min", -1))
+	var service_end_min := int(source_row.get("service_end_min", -1))
+	var add_result: Dictionary = core.transit_add_line_with_schedule(
+		SEED, stops, capacity, headway_s, fare, service_start_min, service_end_min
 	)
 	if not bool(add_result.get("ok", false)):
 		var code := str(add_result.get("error_code", "unknown"))
@@ -10619,6 +10623,8 @@ func _on_bus_line_editor_duplicate(payload: Dictionary) -> void:
 		"capacity": int(fresh_row.get("capacity", capacity)),
 		"headway_s": int(fresh_row.get("headway_s", headway_s)),
 		"fare": float(fresh_row.get("fare", fare)),
+		"service_start_min": int(fresh_row.get("service_start_min", service_start_min)),
+		"service_end_min": int(fresh_row.get("service_end_min", service_end_min)),
 		"cost": cost,
 		"charged": charged,
 		"balance": balance,

@@ -13887,11 +13887,13 @@ impl TownsmithCore {
     /// Read-only bus line geometry for the shell overlay.
     ///
     /// Returns `{ ok, open, seed, count, lines, checksum }`. Each line entry is
-    /// `{ id, name, label, stops, capacity, headway_s, fare, checksum }` with
-    /// `stops` as a flat `[x, z, ...]` packed array in snapped road-grid cells.
-    /// `name` is the trimmed custom name (empty when unset) and `label` is
-    /// `name` or the neutral `Line N` fallback. A closed store reports zero
-    /// lines and a zero checksum.
+    /// `{ id, name, label, stops, capacity, headway_s, fare, service_start_min,
+    /// service_end_min, service_window_min, service_window_s, service_hours,
+    /// checksum }` with `stops` as a flat `[x, z, ...]` packed array in snapped
+    /// road-grid cells. `name` is the trimmed custom name (empty when unset) and
+    /// `label` is `name` or the neutral `Line N` fallback. Unset service hours
+    /// report `-1` start/end, a 1,440-minute / 86,400-second window, and the
+    /// `24h` label. A closed store reports zero lines and a zero checksum.
     #[func]
     fn transit_lines(&self) -> VarDictionary {
         let guard = self
@@ -13924,6 +13926,7 @@ impl TownsmithCore {
             entry.set("capacity", row.capacity as i64);
             entry.set("headway_s", row.headway_s as i64);
             entry.set("fare", row.fare);
+            apply_transit_schedule_fields(&mut entry, &row.schedule);
             entry.set(
                 "checksum",
                 &GString::from(&format!("{:016x}", row.checksum)),
@@ -13966,32 +13969,86 @@ impl TownsmithCore {
             Err((code, message)) => return placement_simple_error(code, message),
         };
         match self.transit_add_line_impl(seed, stops, capacity, headway_s, fare) {
-            Ok((line, balance)) => {
-                let (lines, checksum) = {
-                    let guard = self
-                        .transit
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    guard
-                        .as_ref()
-                        .map_or((0, 0), |store| (store.line_count(), store.checksum()))
-                };
-                let mut result = VarDictionary::new();
-                result.set("ok", true);
-                result.set("seed", seed as i64);
-                result.set("id", line.id as i64);
-                result.set("name", &GString::from(line.name.as_str()));
-                result.set("label", &GString::from(transit_line_label(&line).as_str()));
-                result.set("lines", lines as i64);
-                result.set("stops", line.stops.len() as i64);
-                result.set("cost", TRANSIT_LINE_BUILD_COST);
-                result.set("charged", TRANSIT_LINE_BUILD_COST);
-                result.set("balance", balance);
-                result.set("checksum", &GString::from(&format!("{checksum:016x}")));
-                result
-            }
+            Ok((line, balance)) => self.transit_added_line_payload(seed, &line, balance),
             Err((code, message)) => placement_simple_error(&code, message),
         }
+    }
+
+    /// Add one bus line with an optional service window and charge its build cost.
+    ///
+    /// `service_start_min` and `service_end_min` are minutes of day in
+    /// `0..=1440`; pass both together, or `-1` for both to keep full-day
+    /// service. Invalid, incomplete, or out-of-order windows return stable
+    /// placement-style error codes before any line or treasury mutation. The
+    /// success payload matches [`Self::transit_add_line`] plus the schedule
+    /// fields.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn transit_add_line_with_schedule(
+        &self,
+        seed: i64,
+        stops_packed: PackedFloat32Array,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+        service_start_min: i64,
+        service_end_min: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let stops = match transit_stops_from_packed(&stops_packed) {
+            Ok(stops) => stops,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let (service_start_min, service_end_min) =
+            match transit_service_window_from_bridge(service_start_min, service_end_min) {
+                Ok(window) => window,
+                Err((code, message)) => return placement_simple_error(code, message),
+            };
+        match self.transit_add_line_with_schedule_impl(
+            seed,
+            stops,
+            capacity,
+            headway_s,
+            fare,
+            service_start_min,
+            service_end_min,
+        ) {
+            Ok((line, balance)) => self.transit_added_line_payload(seed, &line, balance),
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    fn transit_added_line_payload(
+        &self,
+        seed: u64,
+        line: &TransitLine,
+        balance: f64,
+    ) -> VarDictionary {
+        let (lines, checksum) = {
+            let guard = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            guard
+                .as_ref()
+                .map_or((0, 0), |store| (store.line_count(), store.checksum()))
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("id", line.id as i64);
+        result.set("name", &GString::from(line.name.as_str()));
+        result.set("label", &GString::from(transit_line_label(line).as_str()));
+        result.set("lines", lines as i64);
+        result.set("stops", line.stops.len() as i64);
+        apply_transit_schedule_fields(&mut result, &transit_schedule_fields(line));
+        result.set("cost", TRANSIT_LINE_BUILD_COST);
+        result.set("charged", TRANSIT_LINE_BUILD_COST);
+        result.set("balance", balance);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result
     }
 
     /// Remove one bus line and refund its fixed share of the build cost.
@@ -14062,8 +14119,11 @@ impl TownsmithCore {
     ///
     /// Validates the same capacity, headway, fare, and name bounds as line
     /// creation; any refusal leaves the stored line, checksum, treasury, and
-    /// simulation unchanged and never ticks. Returns `{ ok, seed, id, name,
-    /// label, capacity, headway_s, fare, lines, stops, checksum }` or a
+    /// simulation unchanged and never ticks. Existing service hours are
+    /// preserved; use [`Self::transit_update_line_with_schedule`] to change or
+    /// clear them. Returns `{ ok, seed, id, name, label, capacity, headway_s,
+    /// fare, service_start_min, service_end_min, service_window_min,
+    /// service_window_s, service_hours, lines, stops, checksum }` or a
     /// deterministic placement-style error dictionary.
     #[func]
     fn transit_update_line(
@@ -14083,6 +14143,55 @@ impl TownsmithCore {
         };
         match self.transit_update_line_impl(seed, id, &name.to_string(), capacity, headway_s, fare)
         {
+            Ok(line) => self.transit_line_mutation_payload(seed, &line),
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Update one committed bus line's name, service parameters, and optional
+    /// service window atomically.
+    ///
+    /// `service_start_min` and `service_end_min` are minutes of day in
+    /// `0..=1440` and must be set together; passing `-1` for both clears the
+    /// window back to full-day service. Validation shares bounds, order, and
+    /// stable error codes with [`core_city::validate_service_window`]; any
+    /// refusal leaves the stored line, checksum, treasury, and simulation
+    /// unchanged and never ticks. Returns the mutation payload with schedule
+    /// fields or a deterministic placement-style error dictionary.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn transit_update_line_with_schedule(
+        &self,
+        seed: i64,
+        id: i64,
+        name: GString,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+        service_start_min: i64,
+        service_end_min: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "transit line id must be non-negative");
+        };
+        let (service_start_min, service_end_min) =
+            match transit_service_window_from_bridge(service_start_min, service_end_min) {
+                Ok(window) => window,
+                Err((code, message)) => return placement_simple_error(code, message),
+            };
+        match self.transit_update_line_with_schedule_impl(
+            seed,
+            id,
+            &name.to_string(),
+            capacity,
+            headway_s,
+            fare,
+            service_start_min,
+            service_end_min,
+        ) {
             Ok(line) => self.transit_line_mutation_payload(seed, &line),
             Err((code, message)) => placement_simple_error(&code, message),
         }
@@ -14111,6 +14220,7 @@ impl TownsmithCore {
         result.set("capacity", i64::from(line.vehicle_capacity));
         result.set("headway_s", i64::from(line.headway_s));
         result.set("fare", line.fare);
+        apply_transit_schedule_fields(&mut result, &transit_schedule_fields(line));
         result.set("lines", lines as i64);
         result.set("stops", stops as i64);
         result.set("checksum", &GString::from(&format!("{checksum:016x}")));
@@ -14154,43 +14264,7 @@ impl TownsmithCore {
         headway_s: i64,
         fare: f64,
     ) -> Result<TransitLine, (String, String)> {
-        let capacity = u32::try_from(capacity)
-            .ok()
-            .filter(|value| (1..=core_city::MAX_TRANSIT_VEHICLE_CAPACITY).contains(value))
-            .ok_or_else(|| {
-                (
-                    "invalid_capacity".to_string(),
-                    format!(
-                        "vehicle capacity must be in 1..={}",
-                        core_city::MAX_TRANSIT_VEHICLE_CAPACITY
-                    ),
-                )
-            })?;
-        let headway_s = u32::try_from(headway_s)
-            .ok()
-            .filter(|value| {
-                (core_city::MIN_TRANSIT_HEADWAY_S..=core_city::MAX_TRANSIT_HEADWAY_S)
-                    .contains(value)
-            })
-            .ok_or_else(|| {
-                (
-                    "invalid_headway".to_string(),
-                    format!(
-                        "headway must be in {}..={} s",
-                        core_city::MIN_TRANSIT_HEADWAY_S,
-                        core_city::MAX_TRANSIT_HEADWAY_S
-                    ),
-                )
-            })?;
-        if !fare.is_finite() || !(0.0..=core_city::MAX_TRANSIT_FARE).contains(&fare) {
-            return Err((
-                "invalid_fare".to_string(),
-                format!(
-                    "fare must be finite and within 0..={}",
-                    core_city::MAX_TRANSIT_FARE
-                ),
-            ));
-        }
+        let (capacity, headway_s) = transit_validate_service_params(capacity, headway_s, fare)?;
         self.check_transit_edit_seed(seed)?;
         let mut transit = self
             .transit
@@ -14210,6 +14284,51 @@ impl TownsmithCore {
         }
         store
             .update_line(id, name, capacity, headway_s, fare)
+            .map_err(|error| (error.code().to_string(), error.to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transit_update_line_with_schedule_impl(
+        &self,
+        seed: u64,
+        id: u64,
+        name: &str,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<TransitLine, (String, String)> {
+        core_city::validate_service_window(service_start_min, service_end_min)
+            .map_err(|error| (error.code().to_string(), error.to_string()))?;
+        let (capacity, headway_s) = transit_validate_service_params(capacity, headway_s, fare)?;
+        self.check_transit_edit_seed(seed)?;
+        let mut transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = transit.as_mut() else {
+            return Err((
+                "no_transit".to_string(),
+                "no transit store is open".to_string(),
+            ));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the transit store belongs to a different seed".to_string(),
+            ));
+        }
+        store
+            .update_line_with_schedule(
+                id,
+                name,
+                capacity,
+                headway_s,
+                fare,
+                service_start_min,
+                service_end_min,
+            )
             .map_err(|error| (error.code().to_string(), error.to_string()))
     }
 
@@ -14280,6 +14399,22 @@ impl TownsmithCore {
         headway_s: i64,
         fare: f64,
     ) -> Result<(TransitLine, f64), (String, String)> {
+        self.transit_add_line_with_schedule_impl(seed, stops, capacity, headway_s, fare, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transit_add_line_with_schedule_impl(
+        &self,
+        seed: u64,
+        stops: Vec<[f32; 2]>,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+        service_start_min: Option<u16>,
+        service_end_min: Option<u16>,
+    ) -> Result<(TransitLine, f64), (String, String)> {
+        core_city::validate_service_window(service_start_min, service_end_min)
+            .map_err(|error| (error.code().to_string(), error.to_string()))?;
         if stops.len() < core_city::MIN_STOPS_PER_LINE {
             return Err((
                 "invalid_transit".to_string(),
@@ -14304,43 +14439,7 @@ impl TownsmithCore {
                 "transit stop positions must be finite".to_string(),
             ));
         }
-        let capacity = u32::try_from(capacity)
-            .ok()
-            .filter(|value| (1..=core_city::MAX_TRANSIT_VEHICLE_CAPACITY).contains(value))
-            .ok_or_else(|| {
-                (
-                    "invalid_capacity".to_string(),
-                    format!(
-                        "vehicle capacity must be in 1..={}",
-                        core_city::MAX_TRANSIT_VEHICLE_CAPACITY
-                    ),
-                )
-            })?;
-        let headway_s = u32::try_from(headway_s)
-            .ok()
-            .filter(|value| {
-                (core_city::MIN_TRANSIT_HEADWAY_S..=core_city::MAX_TRANSIT_HEADWAY_S)
-                    .contains(value)
-            })
-            .ok_or_else(|| {
-                (
-                    "invalid_headway".to_string(),
-                    format!(
-                        "headway must be in {}..={} s",
-                        core_city::MIN_TRANSIT_HEADWAY_S,
-                        core_city::MAX_TRANSIT_HEADWAY_S
-                    ),
-                )
-            })?;
-        if !fare.is_finite() || !(0.0..=core_city::MAX_TRANSIT_FARE).contains(&fare) {
-            return Err((
-                "invalid_fare".to_string(),
-                format!(
-                    "fare must be finite and within 0..={}",
-                    core_city::MAX_TRANSIT_FARE
-                ),
-            ));
-        }
+        let (capacity, headway_s) = transit_validate_service_params(capacity, headway_s, fare)?;
         {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(store) = world.as_ref() {
@@ -14392,16 +14491,17 @@ impl TownsmithCore {
         let created_transit = transit.is_none();
         let store = transit.get_or_insert_with(|| TransitStore::new(seed));
         let request = TransitLineRequest::new(stops, capacity, headway_s, fare);
-        let line = match store.add(&request, roads) {
-            Ok(line) => line,
-            Err(error) => {
-                if created_transit {
-                    *transit = None;
+        let line =
+            match store.add_with_schedule(&request, roads, service_start_min, service_end_min) {
+                Ok(line) => line,
+                Err(error) => {
+                    if created_transit {
+                        *transit = None;
+                    }
+                    rollback_created_treasury(&mut economy, created_economy);
+                    return Err((transit_error_code(&error).to_string(), error.to_string()));
                 }
-                rollback_created_treasury(&mut economy, created_economy);
-                return Err((transit_error_code(&error).to_string(), error.to_string()));
-            }
-        };
+            };
         let treasury = economy
             .as_mut()
             .expect("a successful add keeps the treasury");
@@ -25241,6 +25341,142 @@ fn transit_error_code(error: &TransitError) -> &'static str {
     }
 }
 
+fn transit_validate_service_params(
+    capacity: i64,
+    headway_s: i64,
+    fare: f64,
+) -> Result<(u32, u32), (String, String)> {
+    let capacity = u32::try_from(capacity)
+        .ok()
+        .filter(|value| (1..=core_city::MAX_TRANSIT_VEHICLE_CAPACITY).contains(value))
+        .ok_or_else(|| {
+            (
+                "invalid_capacity".to_string(),
+                format!(
+                    "vehicle capacity must be in 1..={}",
+                    core_city::MAX_TRANSIT_VEHICLE_CAPACITY
+                ),
+            )
+        })?;
+    let headway_s = u32::try_from(headway_s)
+        .ok()
+        .filter(|value| {
+            (core_city::MIN_TRANSIT_HEADWAY_S..=core_city::MAX_TRANSIT_HEADWAY_S).contains(value)
+        })
+        .ok_or_else(|| {
+            (
+                "invalid_headway".to_string(),
+                format!(
+                    "headway must be in {}..={} s",
+                    core_city::MIN_TRANSIT_HEADWAY_S,
+                    core_city::MAX_TRANSIT_HEADWAY_S
+                ),
+            )
+        })?;
+    if !fare.is_finite() || !(0.0..=core_city::MAX_TRANSIT_FARE).contains(&fare) {
+        return Err((
+            "invalid_fare".to_string(),
+            format!(
+                "fare must be finite and within 0..={}",
+                core_city::MAX_TRANSIT_FARE
+            ),
+        ));
+    }
+    Ok((capacity, headway_s))
+}
+
+/// Convert bridge minute-of-day bounds (`-1` for unset) into a validated pair.
+type TransitServiceWindowResult = Result<(Option<u16>, Option<u16>), (&'static str, String)>;
+
+fn transit_service_window_from_bridge(
+    service_start_min: i64,
+    service_end_min: i64,
+) -> TransitServiceWindowResult {
+    if service_start_min < -1 || service_end_min < -1 {
+        return Err((
+            "invalid_service_window",
+            format!(
+                "service window minutes must be in 0..={}",
+                core_city::SERVICE_MINUTES_PER_DAY
+            ),
+        ));
+    }
+    if service_start_min == -1 || service_end_min == -1 {
+        if service_start_min == -1 && service_end_min == -1 {
+            return Ok((None, None));
+        }
+        return Err((
+            "incomplete_service_window",
+            "service start and end minutes must be set together".to_string(),
+        ));
+    }
+    let start = u16::try_from(service_start_min)
+        .ok()
+        .filter(|value| *value < core_city::SERVICE_MINUTES_PER_DAY);
+    let end = u16::try_from(service_end_min)
+        .ok()
+        .filter(|value| *value <= core_city::SERVICE_MINUTES_PER_DAY);
+    match (start, end) {
+        (Some(start), Some(end)) if start < end => Ok((Some(start), Some(end))),
+        (Some(start), Some(end)) => Err((
+            "invalid_service_window",
+            format!(
+                "service window {start}..{end} must satisfy start < end <= {} minutes",
+                core_city::SERVICE_MINUTES_PER_DAY
+            ),
+        )),
+        _ => Err((
+            "invalid_service_window",
+            format!(
+                "service window minutes must be in 0..={}",
+                core_city::SERVICE_MINUTES_PER_DAY
+            ),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TransitScheduleFields {
+    start_min: i64,
+    end_min: i64,
+    window_min: i64,
+    window_s: i64,
+    hours: String,
+}
+
+fn transit_schedule_fields(line: &TransitLine) -> TransitScheduleFields {
+    match line.service_window() {
+        Some((start, end)) => TransitScheduleFields {
+            start_min: i64::from(start),
+            end_min: i64::from(end),
+            window_min: i64::from(end - start),
+            window_s: i64::from(end - start) * 60,
+            hours: format!(
+                "{:02}:{:02}-{:02}:{:02}",
+                start / 60,
+                start % 60,
+                end / 60,
+                end % 60
+            ),
+        },
+        None => TransitScheduleFields {
+            start_min: -1,
+            end_min: -1,
+            window_min: i64::from(core_city::SERVICE_MINUTES_PER_DAY),
+            window_s: i64::try_from(core_city::TRANSIT_SECONDS_PER_DAY).unwrap_or(i64::MAX),
+            hours: "24h".to_string(),
+        },
+    }
+}
+
+fn apply_transit_schedule_fields(result: &mut VarDictionary, fields: &TransitScheduleFields) {
+    result.set("service_start_min", fields.start_min);
+    result.set("service_end_min", fields.end_min);
+    result.set("service_window_min", fields.window_min);
+    result.set("service_window_s", fields.window_s);
+    result.set("service_hours", &GString::from(fields.hours.as_str()));
+}
+
 /// Engine-free projection of one bus line for `transit_lines()`.
 struct TransitLineRow {
     id: u64,
@@ -25250,6 +25486,7 @@ struct TransitLineRow {
     capacity: u32,
     headway_s: u32,
     fare: f64,
+    schedule: TransitScheduleFields,
     checksum: u64,
 }
 
@@ -25286,6 +25523,7 @@ fn transit_line_rows(store: &TransitStore) -> Vec<TransitLineRow> {
             capacity: line.vehicle_capacity,
             headway_s: line.headway_s,
             fare: line.fare,
+            schedule: transit_schedule_fields(line),
             checksum: transit_line_checksum(line),
         })
         .collect()
@@ -37955,6 +38193,125 @@ mod tests {
         let invalid = serde_json::to_string(&value).expect("invalid json");
         let (code, _) = transit_from_world_json(&invalid).expect_err("invalid transit");
         assert_eq!(code, "invalid_transit");
+    }
+
+    #[test]
+    fn transit_bridge_service_window_round_trips_and_rejects_refusals_atomically() {
+        let seed = 2026;
+        let core = TownsmithCore::default();
+        let mut roads = RoadStore::new(seed);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [0, 0],
+                    end: [50, 0],
+                    width_m: 8,
+                    one_way: false,
+                },
+                transit_flat,
+            )
+            .expect("road");
+        *core.roads.lock().expect("roads") = Some(roads);
+
+        assert_eq!(
+            transit_service_window_from_bridge(-1, -1).expect("legacy"),
+            (None, None)
+        );
+        assert_eq!(
+            transit_service_window_from_bridge(360, 1200).expect("valid"),
+            (Some(360), Some(1200))
+        );
+        for (start, end, expected) in [
+            (-1, 10, "incomplete_service_window"),
+            (10, -1, "incomplete_service_window"),
+            (-2, -2, "invalid_service_window"),
+            (0, 1441, "invalid_service_window"),
+            (600, 300, "invalid_service_window"),
+            (600, 600, "invalid_service_window"),
+        ] {
+            let (code, _) = transit_service_window_from_bridge(start, end).expect_err("invalid");
+            assert_eq!(code, expected, "{start}..{end}");
+        }
+
+        let (line, _) = core
+            .transit_add_line_with_schedule_impl(
+                seed,
+                vec![[10.0, 0.0], [40.0, 0.0]],
+                40,
+                600,
+                2.0,
+                Some(360),
+                Some(1200),
+            )
+            .expect("scheduled line");
+        assert_eq!(line.trips_per_day(), 84);
+        let schedule = transit_schedule_fields(&line);
+        assert_eq!(schedule.start_min, 360);
+        assert_eq!(schedule.end_min, 1200);
+        assert_eq!(schedule.window_min, 840);
+        assert_eq!(schedule.window_s, 50_400);
+        assert_eq!(schedule.hours, "06:00-20:00");
+        let before = core
+            .transit
+            .lock()
+            .expect("transit")
+            .as_ref()
+            .cloned()
+            .expect("store");
+        let before_checksum = before.checksum();
+        for (start, end, expected) in [
+            (Some(600), Some(300), "invalid_service_window"),
+            (Some(600), None, "incomplete_service_window"),
+            (None, Some(600), "incomplete_service_window"),
+            (Some(0), Some(1441), "invalid_service_window"),
+        ] {
+            let (code, _) = core
+                .transit_update_line_with_schedule_impl(seed, 1, "Valid", 40, 600, 2.0, start, end)
+                .expect_err("invalid schedule edit");
+            assert_eq!(code, expected);
+            let after = core
+                .transit
+                .lock()
+                .expect("transit")
+                .as_ref()
+                .cloned()
+                .expect("store");
+            assert_eq!(after, before);
+            assert_eq!(after.checksum(), before_checksum);
+        }
+
+        let updated = core
+            .transit_update_line_with_schedule_impl(seed, 1, "Valid", 40, 600, 2.0, None, None)
+            .expect("clear hours");
+        let cleared = transit_schedule_fields(&updated);
+        assert_eq!(cleared.start_min, -1);
+        assert_eq!(cleared.end_min, -1);
+        assert_eq!(cleared.window_min, 1440);
+        assert_eq!(cleared.window_s, 86_400);
+        assert_eq!(cleared.hours, "24h");
+        assert_eq!(updated.trips_per_day(), 144);
+
+        let (code, _) = core
+            .transit_add_line_with_schedule_impl(
+                seed,
+                vec![[12.0, 0.0], [44.0, 0.0]],
+                40,
+                600,
+                2.0,
+                Some(900),
+                Some(900),
+            )
+            .expect_err("bad schedule add");
+        assert_eq!(code, "invalid_service_window");
+        assert_eq!(
+            core.transit
+                .lock()
+                .expect("transit")
+                .as_ref()
+                .expect("store")
+                .line_count(),
+            1
+        );
     }
 
     #[test]
