@@ -187,7 +187,8 @@ pub struct DistrictBudgetRow {
 /// Full deterministic result for one row snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DistrictBudgetReport {
-    /// Month length used by the monthly projection.
+    /// Month length used by the monthly projection, clamped to `1..=366`
+    /// exactly as [`monthly_budget`] clamps it.
     pub month_days: u32,
     /// One row per named/district group plus the outside bucket when present.
     pub rows: Vec<DistrictBudgetRow>,
@@ -696,7 +697,12 @@ pub fn district_budget(input: &DistrictBudgetInput<'_>) -> DistrictBudgetReport 
             };
             let city = amounts_from_budget(&monthly_budget(&city_input));
             let reconciles = amounts_reconcile(&totals, &city);
-            (Some(totals), Some(city), reconciles, rates.month_days)
+            (
+                Some(totals),
+                Some(city),
+                reconciles,
+                rates.month_days.clamp(1, 366),
+            )
         }
     };
 
@@ -869,6 +875,46 @@ mod tests {
         assert!(row.amounts.is_none());
         assert!(report.totals.is_none());
         assert!(!report.reconciles);
+    }
+
+    #[test]
+    fn month_days_reports_the_clamped_month_used_by_amounts() {
+        let mut placements = PlacementStore::new(SEED);
+        placements.placements.push(placement(1, 0.0, 0.0, 2, 0));
+        let mut construction = empty_construction();
+        complete(&mut construction, 1);
+        let mut runtime = CityRuntime::new(SEED);
+        runtime.households.insert(1, household(2, 0));
+
+        for (input_days, expected_days, expected_tax) in [
+            (0_u32, 1_u32, 2.0 * 8.0 * 1.0),
+            (1, 1, 2.0 * 8.0 * 1.0),
+            (366, 366, 2.0 * 8.0 * 366.0),
+            (1_000, 366, 2.0 * 8.0 * 366.0),
+        ] {
+            let mut rates = rates();
+            rates.month_days = input_days;
+            let report = district_budget(&DistrictBudgetInput {
+                seed: SEED,
+                rates: Some(rates),
+                placements: Some(&placements),
+                construction: &construction,
+                population: Some(&runtime),
+                policies: None,
+                settlements: None,
+                zones: None,
+                utilities: None,
+                services: None,
+                settlement_allocation: SettlementTaxAllocation::default(),
+            });
+            assert_eq!(report.month_days, expected_days, "input={input_days}");
+            let totals = report.totals.expect("totals");
+            assert!(
+                (totals.resident_tax - expected_tax).abs() < 1e-9,
+                "input={input_days} resident_tax={}",
+                totals.resident_tax
+            );
+        }
     }
 
     #[test]

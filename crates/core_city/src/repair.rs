@@ -55,7 +55,7 @@ pub const CONDITION_WARNING_THRESHOLD: f32 = 0.5;
 /// [`bulldoze_refund`](crate::construction::bulldoze_refund) applies to money.
 #[must_use]
 pub fn clamp_condition(condition: f32) -> f32 {
-    if condition.is_nan() {
+    if !condition.is_finite() {
         return FULL_CONDITION;
     }
     condition.clamp(MIN_CONDITION, FULL_CONDITION)
@@ -448,6 +448,21 @@ mod tests {
         assert_eq!(clamp_condition(f32::NAN), 1.0);
         assert_eq!(clamp_condition(-2.0), 0.0);
         assert_eq!(clamp_condition(2.0), 1.0);
+    }
+
+    #[test]
+    fn non_finite_conditions_fail_open_to_full_condition() {
+        for condition in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(clamp_condition(condition), FULL_CONDITION);
+            assert_eq!(condition_factor(condition), 1.0);
+            assert_eq!(weighted_condition_factor([(condition, 1)]), 1.0);
+            assert!(!condition_warning_due(condition));
+            assert_eq!(monthly_income_gain(5, 10, 8.0, 4.0, condition), 0.0);
+        }
+        assert_eq!(clamp_condition(f32::NEG_INFINITY), 1.0);
+        assert_eq!(condition_factor(f32::NEG_INFINITY), 1.0);
+        assert_eq!(weighted_condition_factor([(f32::NEG_INFINITY, 1)]), 1.0);
+        assert!(!condition_warning_due(f32::NEG_INFINITY));
     }
 
     #[test]

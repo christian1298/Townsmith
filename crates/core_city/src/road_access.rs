@@ -104,7 +104,8 @@ pub struct RoadAccessReport {
     pub road_count: usize,
     /// Road segments on the main component.
     pub main_roads: usize,
-    /// Road segments detached from the main component.
+    /// Road segments detached from the main component; zero with no usable
+    /// graph.
     pub isolated_roads: usize,
     /// Total placements classified.
     pub building_count: usize,
@@ -181,7 +182,8 @@ pub fn classify_road_access(
         let main = main_index.is_some() && component == main_index;
         if main {
             main_roads += 1;
-        } else {
+        } else if main_index.is_some() {
+            // Detached is meaningful only relative to an existing main graph.
             isolated_roads += 1;
         }
         road_components.insert(road.id, component);
@@ -292,6 +294,9 @@ fn classify_placement(
     let Some(store) = roads.filter(|_| has_roads) else {
         return (RoadAccessClass::NoRoad, None);
     };
+    if main_index.is_none() {
+        return (RoadAccessClass::NoRoad, None);
+    }
     let bounds = placement.frontage_bounds();
     let mut detached: Option<u64> = None;
     for road in store.frontage_roads(bounds, LOT_ROAD_GAP_M) {
@@ -376,6 +381,30 @@ mod tests {
         assert!(!report.has_roads);
         assert_eq!(report.road_count, 0);
         assert_eq!(report.connected + report.no_road + report.isolated, 0);
+    }
+
+    #[test]
+    fn classify_road_access_with_empty_graph_marks_frontage_buildings_no_road() {
+        let roads = store_with_roads(vec![road(1, [0, 0], [20, 0], 8)]);
+        let placement = placement(1, 10.0, -8.0);
+        assert!(roads.has_frontage(placement.frontage_bounds(), LOT_ROAD_GAP_M));
+
+        let report = classify_road_access(&[placement], Some(&roads), &RoadGraph::default());
+        assert!(report.open);
+        assert!(report.has_roads);
+        assert_eq!(report.components, 0);
+        assert_eq!(report.main_nodes, 0);
+        assert_eq!(report.road_count, 1);
+        assert_eq!(report.main_roads, 0);
+        assert_eq!(report.isolated_roads, 0);
+        assert_eq!(report.building_count, 1);
+        assert_eq!(report.connected, 0);
+        assert_eq!(report.no_road, 1);
+        assert_eq!(report.isolated, 0);
+        assert_eq!(report.buildings[0].class, RoadAccessClass::NoRoad);
+        assert_eq!(report.buildings[0].road_id, None);
+        assert!(!report.roads[0].main);
+        assert_eq!(report.first_issue.as_ref().map(|row| row.id), Some(1));
     }
 
     #[test]

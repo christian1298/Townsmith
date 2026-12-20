@@ -480,8 +480,8 @@ impl PlacementStore {
     /// Plan an upgrade only when the construction site is complete.
     ///
     /// A missing site or a site still under construction rejects with
-    /// "placement is not complete". A legacy placement with no site is not
-    /// assumed complete.
+    /// "placement is not complete", even if the site carries a stale completion
+    /// timestamp. A legacy placement with no site is not assumed complete.
     #[must_use]
     pub fn upgrade_plan_in<T: UpgradeTarget>(
         &self,
@@ -493,7 +493,7 @@ impl PlacementStore {
         if let Some(placement) = self.resolve_upgrade(placement_id) {
             if !construction
                 .site(placement.id)
-                .is_some_and(|site| site.is_complete() || site.completed_at_s.is_some())
+                .is_some_and(|site| site.is_complete())
             {
                 return UpgradePlan::rejected(
                     placement.upgrade_tier,
@@ -735,6 +735,34 @@ mod tests {
         // The closure form agrees with the construction-store form.
         let plan = store.upgrade_plan_with(request, |id| id == 1);
         assert!(plan.ok);
+    }
+
+    #[test]
+    fn upgrade_plan_in_ignores_completion_stamp_on_incomplete_site() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("place");
+        let mut construction = ConstructionStore::new(2, 1000);
+        construction.add_site(1, 100).expect("site");
+        {
+            let site = construction.site_mut(1).expect("site");
+            site.phase = ConstructionPhase::Foundation;
+            site.phase_progress = 0.5;
+            site.completed_at_s = Some(0.0);
+        }
+
+        let request = UpgradeRequest {
+            placement_id: 1,
+            target_tier: 1,
+        };
+        let plan = store.upgrade_plan_in(request, &construction);
+        assert!(!plan.ok);
+        assert_eq!(plan.reason, "placement is not complete");
+
+        let site = construction.site_mut(1).expect("site");
+        site.phase = ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        let plan = store.upgrade_plan_in(request, &construction);
+        assert!(plan.ok, "{}", plan.reason);
     }
 
     #[test]

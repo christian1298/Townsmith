@@ -470,8 +470,11 @@ impl WasteStore {
     ///
     /// `days` must be finite and within `0.0..=MAX_ADVANCE_DAYS`. Buildings are
     /// re-derived from `consumers`, so a building that no longer reports demand
-    /// is dropped. Reports and checksums are deterministic: consumers are
-    /// aggregated by placement id, not by input order.
+    /// is dropped. A zero-day advance is a deterministic no-op: it leaves the
+    /// buildings, stockpile, policy, save bytes, and checksum unchanged and
+    /// returns a zero-step report over the current state. Reports and checksums
+    /// are deterministic: consumers are aggregated by placement id, not by
+    /// input order.
     pub fn advance(
         &mut self,
         consumers: &[WasteConsumer],
@@ -481,6 +484,11 @@ impl WasteStore {
             return Err(WasteError::Invalid("advance days"));
         }
         let plan = self.plan(consumers, days);
+        if days == 0.0 {
+            let demands = demand_map(consumers);
+            let covered_homes = self.covered_home_count(&demands);
+            return Ok(self.state_report(plan, covered_homes));
+        }
         let demands = demand_map(consumers);
         let mut buildings = BTreeMap::new();
         for (&id, demand) in &demands {
@@ -1027,6 +1035,40 @@ mod tests {
         assert_eq!(report.blocked_sites, 1);
         assert!(report.landfill_fill_share >= 1.0);
         assert!((report.hygiene_average - 0.0).abs() < 1e-6 || report.hygiene_average < 0.5);
+    }
+
+    #[test]
+    fn zero_days_advance_is_a_deterministic_noop() {
+        let home = consumer(1, 4, 0, 0.0, 0.0);
+        let other = consumer(2, 3, 0, 40.0, 0.0);
+
+        // An empty store must not gain state or emit a save block.
+        let mut empty = WasteStore::new(2026);
+        let before = empty.clone();
+        let report = empty.advance(&[home], 0.0).expect("zero-day advance");
+        assert_eq!(empty, before);
+        assert_eq!(empty.checksum(), before.checksum());
+        assert!(!empty.has_state());
+        assert_eq!(report.generated, 0.0);
+        assert_eq!(report.collected, 0.0);
+
+        // A populated store keeps its building records and checksum.
+        let mut store = covered_store(2026, 1_000.0);
+        store.advance(&[home], 1.0).expect("populate");
+        let before = store.clone();
+        let report = store.advance(&[], 0.0).expect("zero-day empty consumers");
+        assert_eq!(store, before);
+        assert_eq!(store.checksum(), before.checksum());
+        assert!(store.buildings.contains_key(&1));
+        assert_eq!(report.generated, 0.0);
+        assert_eq!(report.homes, 1);
+
+        let report = store
+            .advance(&[home, other], 0.0)
+            .expect("zero-day consumers");
+        assert_eq!(store, before);
+        assert_eq!(store.checksum(), before.checksum());
+        assert_eq!(report.homes, 1);
     }
 
     #[test]

@@ -636,9 +636,13 @@ fn validate_cell(x: i32, z: i32) -> Result<(), ZoneError> {
 /// District tax multipliers weighted by painted zone cells (D-030/D-050).
 ///
 /// Each painted cell resolves the smallest containing policy through
-/// [`DistrictPolicyStore::policy_at`], exactly like the existing effect layer.
-/// A cell outside every circle contributes the neutral multiplier `1.0`, so a
-/// zone-painted city never loses the "outside has no district tax" rule.
+/// [`DistrictPolicyStore::policy_at`], exactly like the existing effect layer,
+/// and applies that policy's effective per-zone rate for the side the cell
+/// weights:
+/// [`crate::policy::DistrictPolicy::resident_tax_multiplier`] or
+/// [`crate::policy::DistrictPolicy::business_tax_multiplier`]. A cell outside every circle
+/// contributes the neutral multiplier `1.0`, so a zone-painted city never
+/// loses the "outside has no district tax" rule.
 ///
 /// - Residential cells weight the resident side.
 /// - Commercial and industrial cells weight the business side.
@@ -661,10 +665,16 @@ pub fn zone_tax_multipliers(
             continue;
         }
         let [cx, cz] = cell_center_world(x, z);
-        let multiplier = policies
-            .policy_at([cx, cz])
-            .map_or(1.0, |policy| f64::from(policy.tax_multiplier));
-        if kind.is_home() {
+        let is_home = kind.is_home();
+        let multiplier = policies.policy_at([cx, cz]).map_or(1.0, |policy| {
+            let multiplier = if is_home {
+                policy.resident_tax_multiplier()
+            } else {
+                policy.business_tax_multiplier()
+            };
+            f64::from(multiplier)
+        });
+        if is_home {
             home_cells += 1;
             home_sum += multiplier;
         } else {
@@ -694,7 +704,7 @@ mod tests {
 
     use super::*;
     use crate::economy::{Economy, InfrastructureCosts, PolicyTaxWeights, DAY_SECONDS};
-    use crate::policy::{DistrictPolicyRequest, DistrictPolicyStore};
+    use crate::policy::{DistrictPolicyRequest, DistrictPolicyStore, ZoneTaxRates};
 
     fn policy_request(
         name: &str,
@@ -880,6 +890,42 @@ mod tests {
         let (resident, business) = zone_tax_multipliers(&zones, &policies).expect("weights");
         assert!((resident - 0.5).abs() < 1.0e-9);
         assert!((business - 1.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn zone_tax_multipliers_apply_district_zone_rates_to_painted_cells() {
+        let mut policies = DistrictPolicyStore::new(2026);
+        let policy = policies
+            .create(&policy_request("Rates", 8.0, 2.0, 64.0, 1.0))
+            .expect("policy");
+        policies
+            .set_zone_tax_rates(
+                policy.id,
+                ZoneTaxRates {
+                    residential: 150,
+                    commercial: 150,
+                    industrial: 150,
+                },
+            )
+            .expect("zone rates");
+
+        let mut zones = ZoneStore::new(2026);
+        zones.paint(&[[0, 0]], ZoneKind::Residential).expect("home");
+        zones.paint(&[[1, 0]], ZoneKind::Commercial).expect("work");
+        zones.paint(&[[2, 0]], ZoneKind::Industrial).expect("work");
+
+        let (resident, business) = zone_tax_multipliers(&zones, &policies).expect("weights");
+        assert!((resident - 1.5).abs() < 1.0e-9);
+        assert!((business - 1.5).abs() < 1.0e-9);
+
+        let weights = PolicyTaxWeights::new(resident, business).expect("valid weights");
+        let costs = InfrastructureCosts::new(0.0, 0.0).expect("costs");
+        let mut neutral = Economy::new(2026);
+        let baseline =
+            neutral.tick_with_policy_taxes(DAY_SECONDS, 100, 50, 0, costs, PolicyTaxWeights::ONE);
+        let mut weighted = Economy::new(2026);
+        let tick = weighted.tick_with_policy_taxes(DAY_SECONDS, 100, 50, 0, costs, weights);
+        assert!((tick.income - baseline.income * 1.5).abs() < 1.0e-9);
     }
 
     #[test]
