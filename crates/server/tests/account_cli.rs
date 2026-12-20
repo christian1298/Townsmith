@@ -47,6 +47,22 @@ fn run(args: &[&str]) -> Output {
         .expect("run townsmith-server")
 }
 
+fn run_with_password(args: &[&str], password: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_townsmith-server"))
+        .args(args)
+        .env("TOWNSMITH_ACCOUNT_PASSWORD", password)
+        .output()
+        .expect("run townsmith-server")
+}
+
+fn run_without_password(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_townsmith-server"))
+        .args(args)
+        .env_remove("TOWNSMITH_ACCOUNT_PASSWORD")
+        .output()
+        .expect("run townsmith-server")
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -765,4 +781,528 @@ fn existing_account_add_still_provisions_and_works_with_the_new_modes() {
     let removed = run(&["--account-remove", "Alice", "--accounts", path_arg]);
     assert!(removed.status.success(), "{}", stderr(&removed));
     assert!(stdout(&removed).contains("accounts=0"));
+}
+
+#[test]
+fn account_add_default_and_explicit_mayor_match_and_omit_role() {
+    let dir = TempDir::new("add-mayor");
+    let default_path = dir.join("default.json");
+    let explicit_path = dir.join("explicit.json");
+    let default_arg = default_path.to_str().expect("utf-8 temp path");
+    let explicit_arg = explicit_path.to_str().expect("utf-8 temp path");
+    let password = "correct horse battery staple";
+
+    let default = run_with_password(
+        &["--account-add", "Alice", "--accounts", default_arg],
+        password,
+    );
+    assert!(default.status.success(), "{}", stderr(&default));
+    assert!(stderr(&default).is_empty());
+    let explicit = run_with_password(
+        &[
+            "--account-add",
+            "Alice",
+            "--accounts",
+            explicit_arg,
+            "--role",
+            "mayor",
+        ],
+        password,
+    );
+    assert!(explicit.status.success(), "{}", stderr(&explicit));
+    assert!(stderr(&explicit).is_empty());
+
+    let default_marker = stdout(&default);
+    let explicit_marker = stdout(&explicit);
+    for text in [&default_marker, &explicit_marker] {
+        assert_no_secrets(text);
+        assert!(!text.contains(password), "password leaked: {text}");
+        assert!(!text.contains("argon2id"), "hash leaked: {text}");
+        assert!(
+            text.starts_with("SERVER_ACCOUNT_ADD account_id=local:"),
+            "{text}"
+        );
+        assert!(
+            text.contains(" name=Alice accounts=1 status=ok path="),
+            "{text}"
+        );
+    }
+    let default_id = default_marker
+        .split_whitespace()
+        .nth(1)
+        .and_then(|part| part.strip_prefix("account_id="))
+        .expect("default account_id");
+    let explicit_id = explicit_marker
+        .split_whitespace()
+        .nth(1)
+        .and_then(|part| part.strip_prefix("account_id="))
+        .expect("explicit account_id");
+    assert_eq!(default_id, explicit_id);
+    assert!(default_marker
+        .trim_end()
+        .ends_with(&format!("path={default_arg}")));
+    assert!(explicit_marker
+        .trim_end()
+        .ends_with(&format!("path={explicit_arg}")));
+    assert_private_file(&default_path);
+    assert_private_file(&explicit_path);
+    assert_no_tmp(&default_path);
+    assert_no_tmp(&explicit_path);
+
+    let default_file = std::fs::read_to_string(&default_path).expect("read default");
+    let explicit_file = std::fs::read_to_string(&explicit_path).expect("read explicit");
+    assert!(
+        !default_file.contains("\"role\""),
+        "default mayor must omit the role field: {default_file}"
+    );
+    assert!(
+        !explicit_file.contains("\"role\""),
+        "explicit mayor must omit the role field: {explicit_file}"
+    );
+    let default_value: serde_json::Value =
+        serde_json::from_str(&default_file).expect("default JSON");
+    let explicit_value: serde_json::Value =
+        serde_json::from_str(&explicit_file).expect("explicit JSON");
+    for value in [&default_value, &explicit_value] {
+        assert_eq!(value["format_version"], 1);
+        let accounts = value["accounts"].as_array().expect("accounts array");
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0]["account_id"], default_id);
+        assert_eq!(accounts[0]["display_name"], "Alice");
+        assert_eq!(accounts[0]["disabled"], false);
+        assert_eq!(accounts[0].as_object().expect("record").len(), 5);
+        let hash = accounts[0]["argon2id_hash"].as_str().expect("hash");
+        assert!(hash.starts_with("$argon2id$"), "valid PHC: {hash}");
+    }
+    // Salts and wall-clock created_at are intentionally fresh per invocation;
+    // apart from those two varying fields the serialized files are identical,
+    // confirming explicit --role mayor does not add or reorder any field.
+    let normalize = |text: &str, value: &serde_json::Value| {
+        let hash = value["accounts"][0]["argon2id_hash"]
+            .as_str()
+            .expect("hash");
+        let created = value["accounts"][0]["created_at"]
+            .as_u64()
+            .expect("created_at");
+        text.replace(hash, "<hash>")
+            .replace(&created.to_string(), "<created_at>")
+    };
+    assert_eq!(
+        normalize(&default_file, &default_value),
+        normalize(&explicit_file, &explicit_value)
+    );
+
+    let listed = run(&["--account-list", "--accounts", default_arg]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains(r#"name="Alice" role=mayor"#));
+    let listed = run(&["--account-list", "--accounts", explicit_arg]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains(r#"name="Alice" role=mayor"#));
+}
+
+#[test]
+fn account_add_role_persists_viewer_and_admin_for_list_and_startup() {
+    let dir = TempDir::new("add-role");
+    let path = dir.join("accounts.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let password = "viewer-admin-password";
+
+    let alice = run_with_password(
+        &["--account-add", "Alice", "--accounts", path_arg],
+        password,
+    );
+    assert!(alice.status.success(), "{}", stderr(&alice));
+    assert!(stdout(&alice).contains(" accounts=1 "));
+    assert_private_file(&path);
+    assert_no_tmp(&path);
+
+    let bob = run_with_password(
+        &[
+            "--account-add",
+            "Bob",
+            "--role",
+            "viewer",
+            "--accounts",
+            path_arg,
+        ],
+        password,
+    );
+    assert!(bob.status.success(), "{}", stderr(&bob));
+    assert!(stdout(&bob).contains(" name=Bob accounts=2 status=ok "));
+    assert_private_file(&path);
+    assert_no_tmp(&path);
+
+    let carol = run_with_password(
+        &[
+            "--account-add",
+            "Carol",
+            "--accounts",
+            path_arg,
+            "--role",
+            "admin",
+        ],
+        password,
+    );
+    assert!(carol.status.success(), "{}", stderr(&carol));
+    let carol_marker = stdout(&carol);
+    assert!(carol_marker.contains(" name=Carol accounts=3 status=ok "));
+    assert_no_secrets(&carol_marker);
+    assert!(!carol_marker.contains(password));
+    assert!(!carol_marker.contains("argon2id"));
+    assert_private_file(&path);
+    assert_no_tmp(&path);
+
+    let file = std::fs::read_to_string(&path).expect("read accounts");
+    assert!(!file.contains(password), "password never persisted");
+    let value: serde_json::Value = serde_json::from_str(&file).expect("valid JSON");
+    assert_eq!(value["format_version"], 1);
+    let accounts = value["accounts"].as_array().expect("accounts array");
+    assert_eq!(accounts.len(), 3);
+    let row = |name: &str| {
+        accounts
+            .iter()
+            .find(|row| row["display_name"] == name)
+            .unwrap_or_else(|| panic!("account {name} exists"))
+    };
+    assert!(!row("Alice")
+        .as_object()
+        .expect("record")
+        .contains_key("role"));
+    assert_eq!(row("Bob")["role"], "viewer");
+    assert_eq!(row("Carol")["role"], "admin");
+    let bob_id = row("Bob")["account_id"]
+        .as_str()
+        .expect("bob id")
+        .to_owned();
+    let carol_id = row("Carol")["account_id"]
+        .as_str()
+        .expect("carol id")
+        .to_owned();
+    let alice_id = row("Alice")["account_id"]
+        .as_str()
+        .expect("alice id")
+        .to_owned();
+
+    let listed = run(&["--account-list", "--accounts", path_arg]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let text = stdout(&listed);
+    assert_no_secrets(&text);
+    assert!(text.contains(&format!(
+        r#"ACCOUNT account_id={alice_id} name="Alice" role=mayor"#
+    )));
+    assert!(text.contains(&format!(
+        r#"ACCOUNT account_id={bob_id} name="Bob" role=viewer"#
+    )));
+    assert!(text.contains(&format!(
+        r#"ACCOUNT account_id={carol_id} name="Carol" role=admin"#
+    )));
+    assert!(text.contains(&format!(
+        "SERVER_ACCOUNT_LIST status=ok accounts=3 roles=viewer:1 mayor:1 admin:1 path={path_arg}"
+    )));
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read after list"),
+        file,
+        "list stays read-only"
+    );
+
+    let json = run(&["--account-list", "--accounts", path_arg, "--json"]);
+    assert!(json.status.success(), "{}", stderr(&json));
+    assert_no_secrets(&stdout(&json));
+    let listed_value: serde_json::Value =
+        serde_json::from_str(&stdout(&json)).expect("valid list JSON");
+    assert_eq!(listed_value["status"], "ok");
+    assert_eq!(listed_value["count"], 3);
+    let json_row = |name: &str| {
+        listed_value["accounts"]
+            .as_array()
+            .expect("accounts")
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("JSON account {name} exists"))
+    };
+    assert_eq!(json_row("Alice")["role"], "mayor");
+    assert_eq!(json_row("Bob")["role"], "viewer");
+    assert_eq!(json_row("Carol")["role"], "admin");
+
+    let startup = run(&["--accounts", path_arg]);
+    assert!(startup.status.success(), "{}", stderr(&startup));
+    let startup_text = stdout(&startup);
+    assert_eq!(
+        startup_text.trim_end(),
+        "SERVER_ACCOUNTS accounts=3 roles=viewer:1 mayor:1 admin:1 status=ok"
+    );
+    assert!(!startup_text.contains("SERVER_LISTEN"));
+
+    let changed = run(&["--account-set-role", "Bob", "admin", "--accounts", path_arg]);
+    assert!(changed.status.success(), "{}", stderr(&changed));
+    assert!(stdout(&changed).contains("role=admin previous=viewer changed=1 "));
+    let startup = run(&["--accounts", path_arg]);
+    assert!(startup.status.success(), "{}", stderr(&startup));
+    assert_eq!(
+        stdout(&startup).trim_end(),
+        "SERVER_ACCOUNTS accounts=3 roles=viewer:0 mayor:1 admin:2 status=ok"
+    );
+}
+
+#[test]
+fn server_role_option_is_not_claimed_by_account_add() {
+    // Serving's own `--role ROLE` flag predates the offline account-add option
+    // and must keep working when --account-add is absent.
+    let dir = TempDir::new("server-role-option");
+    let path = dir.join("accounts.json");
+    create_private(&path, fixture_two_accounts().as_bytes());
+    let path_arg = path.to_string_lossy().into_owned();
+    let output = run(&["--accounts", &path_arg, "--role", "viewer"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.starts_with("SERVER_ACCOUNTS accounts=2 "), "{out}");
+    assert!(out.contains("status=ok"), "{out}");
+    assert!(!out.contains("account.role_invalid"), "{out}");
+    assert!(
+        !stderr(&output).contains("account.argument_invalid"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn account_add_role_rejections_are_strict_and_never_mutate() {
+    let dir = TempDir::new("add-role-errors");
+    let path = dir.join("accounts.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let original = fixture_two_accounts();
+    create_private(&path, original.as_bytes());
+    let password = "strict-role-password";
+
+    let missing_role_value = vec!["--account-add", "New", "--accounts", path_arg, "--role"];
+    let duplicate_role = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "viewer",
+        "--role",
+        "admin",
+    ];
+    let equals_role = vec![
+        "--account-add",
+        "New",
+        "--role=admin",
+        "--accounts",
+        path_arg,
+    ];
+    let bad_role = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "Admin",
+    ];
+    let unknown_role = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "owner",
+    ];
+    let empty_role = vec!["--account-add", "New", "--accounts", path_arg, "--role", ""];
+    let padded_role = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        " mayor",
+    ];
+    let unknown_flag = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "viewer",
+        "--bogus",
+    ];
+    let listen_flag = vec![
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "viewer",
+        "--listen",
+        "0",
+    ];
+    let equals_accounts_arg = format!("--accounts={path_arg}");
+    let equals_accounts = vec![
+        "--account-add",
+        "New",
+        equals_accounts_arg.as_str(),
+        "--role",
+        "viewer",
+    ];
+    let duplicate_account_add = vec![
+        "--account-add",
+        "New",
+        "--account-add",
+        "Other",
+        "--accounts",
+        path_arg,
+        "--role",
+        "viewer",
+    ];
+    let cases: [(&[&str], &str); 11] = [
+        (&missing_role_value, "account.argument_invalid"),
+        (&duplicate_role, "account.argument_invalid"),
+        (&equals_role, "account.argument_invalid"),
+        (&bad_role, "account.role_invalid"),
+        (&unknown_role, "account.role_invalid"),
+        (&empty_role, "account.role_invalid"),
+        (&padded_role, "account.role_invalid"),
+        (&unknown_flag, "account.argument_invalid"),
+        (&listen_flag, "account.argument_invalid"),
+        (&equals_accounts, "account.argument_invalid"),
+        (&duplicate_account_add, "account.argument_invalid"),
+    ];
+    for (args, expected_code) in cases {
+        let output = run_with_password(args, password);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        let out = stdout(&output);
+        assert!(out.is_empty(), "{args:?}: unexpected stdout {out:?}");
+        assert!(!out.contains("SERVER_LISTEN"));
+        let err = stderr(&output);
+        assert!(
+            err.starts_with(&format!(
+                "SERVER_ACCOUNT_ADD status=error code={expected_code} "
+            )),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains(password), "{args:?}: password leaked: {err}");
+        assert!(!err.contains("argon2id"), "{args:?}: hash leaked: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read fixture"),
+            original,
+            "rejected {args:?} must not rewrite the file"
+        );
+        assert_no_tmp(&path);
+        assert_private_file(&path);
+    }
+
+    let missing_accounts = ["--account-add", "New", "--role", "viewer"];
+    let output = run_with_password(&missing_accounts, password);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    let err = stderr(&output);
+    assert!(
+        err.starts_with("SERVER_ACCOUNT_ADD status=error code=account.path_required "),
+        "{err}"
+    );
+
+    for (args, marker) in [
+        (
+            vec![
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--role",
+                "viewer",
+                "--account-list",
+            ],
+            "SERVER_ACCOUNT_LIST",
+        ),
+        (
+            vec![
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--role",
+                "viewer",
+                "--account-remove",
+                "Ada",
+            ],
+            "SERVER_ACCOUNT_REMOVE",
+        ),
+    ] {
+        let output = run_with_password(&args, password);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stdout(&output).is_empty(), "{args:?}");
+        let err = stderr(&output);
+        assert!(
+            err.starts_with(&format!(
+                "{marker} status=error code=account.argument_invalid "
+            )),
+            "{args:?}: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read fixture"),
+            original,
+            "mixed modes {args:?} must not rewrite the file"
+        );
+        assert_no_tmp(&path);
+    }
+
+    // Role and flag validation run before the password variable is read.
+    let output = run_without_password(&[
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "owner",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).starts_with("SERVER_ACCOUNT_ADD status=error code=account.role_invalid ")
+    );
+
+    let output = run_without_password(&[
+        "--account-add",
+        "New",
+        "--accounts",
+        path_arg,
+        "--role",
+        "viewer",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output)
+        .starts_with("SERVER_ACCOUNT_ADD status=error code=account.password_missing "));
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read fixture"),
+        original
+    );
+
+    // A rejected role against a missing file creates nothing.
+    let missing_path = dir.join("missing.json");
+    let missing_arg = missing_path.to_str().expect("utf-8 temp path");
+    let output = run_with_password(
+        &[
+            "--account-add",
+            "New",
+            "--accounts",
+            missing_arg,
+            "--role",
+            "Owner",
+        ],
+        password,
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).starts_with("SERVER_ACCOUNT_ADD status=error code=account.role_invalid ")
+    );
+    assert!(
+        !missing_path.exists(),
+        "rejected add must not create a file"
+    );
+    assert_no_tmp(&missing_path);
 }

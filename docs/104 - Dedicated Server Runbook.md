@@ -488,13 +488,16 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 Account changes are operator actions on the 0600 account file; the running server holds its loaded store in memory, so stop the server (or restart it) after an offline edit.
 
 ```bash
+townsmith-server --account-add "Display Name" --accounts /srv/townsmith/accounts.json
+townsmith-server --account-add "Display Name" --accounts /srv/townsmith/accounts.json --role viewer
 townsmith-server --account-list --accounts /srv/townsmith/accounts.json
 townsmith-server --account-list --accounts /srv/townsmith/accounts.json --json
 townsmith-server --account-remove "Display Name" --accounts /srv/townsmith/accounts.json
 townsmith-server --account-set-role "Display Name" admin --accounts /srv/townsmith/accounts.json --json
 ```
 
-- Output is hash-free and secret-free. List is sorted by account id (`SERVER_ACCOUNT_LIST`), remove prints `SERVER_ACCOUNT_REMOVE`, set-role prints `SERVER_ACCOUNT_ROLE`; `--json` is machine-readable and strict flags reject `--flag=value`, unknown/duplicate flags, and missing `--accounts`.
+- Output is hash-free and secret-free. Add prints `SERVER_ACCOUNT_ADD`, list is sorted by account id (`SERVER_ACCOUNT_LIST`), remove prints `SERVER_ACCOUNT_REMOVE`, set-role prints `SERVER_ACCOUNT_ROLE`; `--json` is machine-readable on list/remove/set-role and strict flags reject `--flag=value`, unknown/duplicate flags, and missing `--accounts`.
+- `--account-add NAME --accounts PATH [--role viewer|mayor|admin]` reads the password from `TOWNSMITH_ACCOUNT_PASSWORD` (or `--account-password-env VAR`), defaults to `mayor` when `--role` is omitted, and serializes omitted/`mayor` without a `role` field while `viewer`/`admin` persist as lowercase JSON visible to list, set-role, and startup `SERVER_ACCOUNTS` role counts. Within `--account-add` mode, `--role` is parsed strictly; invalid/uppercase/padded roles exit 2 with `account.role_invalid`, malformed add flags exit 2 with `account.argument_invalid`, missing `--accounts` is `account.path_required`, and missing password is `account.password_missing`; serving's existing `--role ROLE` option is unchanged when `--account-add` is absent. Rejected arguments never touch the account file.
 - Remove and role changes validate the whole account file exactly like startup and fail closed on missing, corrupt, insecure, duplicate, or bad-hash/role files. Names are matched case-insensitively after trimming; of course use the exact display name in scripts. Remove/role rewrites are atomic `0600` (`.tmp` + rename), preserve all other records and hashes, and set-role is a byte-identical `changed=0` no-op when the role is unchanged. `account.not_found`/`account.ambiguous` refuse without writing.
 - These commands bind no listener and load no world. A malformed invocation exits 2 with the requested mode marker and stable code.
 
