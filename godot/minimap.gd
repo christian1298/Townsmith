@@ -37,19 +37,26 @@ const MinimapLegendControl = preload("res://minimap_legend.gd")
 ## no per-frame bridge read and no animation, so Reduced motion needs no branch.
 ##
 ## The view is a window on that snapshot. `refresh()` fits the city once into
-## `fit_rect()`; the wheel (over the panel) and the pad's LT/RT then zoom
-## between `MIN_ZOOM` and `MAX_ZOOM`, and the middle button or the arrow keys
-## (while the panel has focus) pan. `Home` returns to the fitted view. A left
-## click inside the map square, or `Enter`/pad A while the panel has focus,
-## recentres the Mayor camera through the injected `recentre_source` callback:
-## the panel only maps the point (inverted through `world_to_panel`, clamped to
-## `fit_rect()`) and the world owns the camera write. A handled map click is
-## consumed; clicks outside the square still pass through to the world. Zoom,
-## pan, and recentre are session state only: they are never written to a
-## profile, a save, or the bridge, and they are applied in one step, so there
-## is still no animation to gate on Reduced motion. A single world-to-panel
-## transform (`world_to_panel`) serves every layer, so zoom and pan cannot
-## desynchronise roads, footprints, the marker, or its cone.
+## `fit_rect()`; the wheel (over the panel), the pad's LT/RT, keyboard `+`/`=`
+## and `-`, and the focusable **Zoom +** / **Zoom −** buttons then zoom between
+## `MIN_ZOOM` and `MAX_ZOOM`, while the middle button or the arrow keys (while
+## the panel itself has focus) pan. `Home` / `0` and the focusable **Reset**
+## button return to the fitted view. A left click inside the map square, or
+## `Enter`/pad A while the panel itself has focus (or activation of a focused
+## control via Enter/Space/A/Left/Right), recentres only on the panel itself;
+## focused controls stay local. A handled map click is consumed; clicks outside
+## the square still pass through to the world. The panel, **Layer** button,
+## **Zoom +**, **Zoom −**, and **Reset** form one local focus ring: Tab/Shift+Tab
+## cycle it, and while a button owns focus Up/Down also walk the ring while
+## Left/Right/Enter/Space/A activate that button through the existing clamped
+## `zoom_by` / `reset_view` methods. Controls keep focus at MIN/MAX/default and
+## refuse politely there with dimmed state and tooltip/a11y copy. The zoom
+## keys are local to the focused minimap, so world `=`/`-`/`0` hotkeys never
+## fire behind it. Zoom, pan, and recentre are session state only: they are
+## never written to a profile, a save, or the bridge, and they are applied in
+## one step, so there is still no animation to gate on Reduced motion. A single
+## world-to-panel transform (`world_to_panel`) serves every layer, so zoom and
+## pan cannot desynchronise roads, footprints, the marker, or its cone.
 ##
 ## Data sources are `Callable`s rather than a bridge object, so the headless
 ## smoke can feed fixed dictionaries without a world, a save, or a server.
@@ -120,6 +127,9 @@ const PAN_STEP_PX := 24.0
 const PADDING := 8.0
 const TITLE_H := 18.0
 const LAYER_H := 18.0
+const ZOOM_BUTTON_W := 24.0
+const ZOOM_BUTTON_GAP := 3.0
+const LAYER_BUTTON_GAP := 4.0
 const FOOTER_H := 16.0
 const HINT_H := 14.0
 const LEGEND_H := 26.0
@@ -237,6 +247,9 @@ var _construction_source := Callable()
 var _events_source := Callable()
 var _title: Label
 var _layer_button: Button
+var _zoom_in_button: Button
+var _zoom_out_button: Button
+var _reset_button: Button
 var _live_label: Label
 var _zoom_label: Label
 var _counts_label: Label
@@ -298,6 +311,8 @@ func _init() -> void:
 func _ready() -> void:
 	_ensure_palette()
 	_ensure_ui()
+	_wire_focus_ring()
+	_layout_zoom_controls()
 	_apply_text()
 	set_process(true)
 
@@ -376,14 +391,17 @@ func _apply_focus_style() -> void:
 	if _layer_button == null:
 		return
 	var focus: Color = _palette["focus"]
-	_layer_button.add_theme_color_override("font_focus_color", focus)
-	_layer_button.add_theme_color_override("font_pressed_color", focus)
-	_layer_button.add_theme_stylebox_override(
-		"pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), focus)
-	)
-	_layer_button.add_theme_stylebox_override(
-		"focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), focus)
-	)
+	for button in _control_buttons():
+		if button == null:
+			continue
+		button.add_theme_color_override("font_focus_color", focus)
+		button.add_theme_color_override("font_pressed_color", focus)
+		button.add_theme_stylebox_override(
+			"pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), focus)
+		)
+		button.add_theme_stylebox_override(
+			"focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), focus)
+		)
 
 
 func _ensure_ui() -> void:
@@ -393,9 +411,9 @@ func _ensure_ui() -> void:
 	# PASS: the panel reads the wheel and the middle button, consumes a handled
 	# map click, and still lets an outside or closed click fall through.
 	mouse_filter = Control.MOUSE_FILTER_PASS
-	# ALL puts the open panel in the Tab focus ring so keyboard players can
-	# pan/recentre without a mouse; the arrow keys pan only while it owns focus,
-	# and Tab still leaves, so there is no trap.
+	# ALL puts the open panel in the local focus ring so keyboard players can
+	# pan/recentre without a mouse; the arrow keys pan only while the panel
+	# itself owns focus and the local ring wraps across the panel and buttons.
 	focus_mode = Control.FOCUS_ALL
 	focus_entered.connect(queue_redraw)
 	focus_exited.connect(queue_redraw)
@@ -461,28 +479,42 @@ func _ensure_ui() -> void:
 	_layout_legend()
 	# Focusable on-panel layer control. It sits below the title and outside the
 	# map square, so it never intercepts a recentre click and keeps its own
-	# focus stop in the Tab/D-pad ring (Tab still leaves the panel).
+	# focus stop in the local minimap ring.
 	_layer_button = Button.new()
 	_layer_button.name = "MinimapLayer"
 	_layer_button.focus_mode = Control.FOCUS_ALL
 	_layer_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	_layer_button.anchor_right = 1.0
-	_layer_button.offset_left = PADDING
-	_layer_button.offset_right = -PADDING
-	_layer_button.offset_top = TITLE_H + 1.0
-	_layer_button.offset_bottom = TITLE_H + LAYER_H + 1.0
-	_layer_button.add_theme_font_size_override("font_size", 11)
-	var focus: Color = _palette["focus"]
-	_layer_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_layer_button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	_layer_button.add_theme_stylebox_override("normal", _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8)))
-	_layer_button.add_theme_stylebox_override("hover", _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9)))
+	_style_control_button(_layer_button, 11)
 	_apply_focus_style()
 	_layer_button.pressed.connect(_on_layer_button_pressed)
 	_layer_button.gui_input.connect(_on_layer_button_gui_input)
 	add_child(_layer_button)
-	# Zero-alpha polite live region for layer changes (screen-reader feedback
-	# without adding visible chrome or animation).
+	# Compact focusable view controls in their own header row outside the map
+	# square. They join the Layer button and the panel itself in one local
+	# focus ring; button state/dimming/tooltips follow the clamps and reset.
+	_zoom_in_button = Button.new()
+	_zoom_in_button.name = "MinimapZoomIn"
+	_style_control_button(_zoom_in_button, 10)
+	_zoom_in_button.pressed.connect(_on_zoom_in_pressed)
+	_zoom_in_button.gui_input.connect(_on_control_gui_input)
+	add_child(_zoom_in_button)
+	_zoom_out_button = Button.new()
+	_zoom_out_button.name = "MinimapZoomOut"
+	_style_control_button(_zoom_out_button, 10)
+	_zoom_out_button.pressed.connect(_on_zoom_out_pressed)
+	_zoom_out_button.gui_input.connect(_on_control_gui_input)
+	add_child(_zoom_out_button)
+	_reset_button = Button.new()
+	_reset_button.name = "MinimapReset"
+	_style_control_button(_reset_button, 10)
+	_reset_button.pressed.connect(_on_reset_pressed)
+	_reset_button.gui_input.connect(_on_control_gui_input)
+	add_child(_reset_button)
+	_apply_focus_style()
+	_wire_focus_ring()
+	_layout_zoom_controls()
+	# Zero-alpha polite live region for layer/zoom changes and refusals
+	# (screen-reader feedback without adding visible chrome or animation).
 	_live_label = Label.new()
 	_live_label.name = "MinimapLayerLive"
 	_live_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
@@ -507,6 +539,84 @@ func _layer_style(bg: Color, border: Color) -> StyleBoxFlat:
 	style.content_margin_top = 1.0
 	style.content_margin_bottom = 1.0
 	return style
+
+
+func _style_control_button(button: Button, font_size: int) -> void:
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.add_theme_font_size_override("font_size", font_size)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_stylebox_override(
+		"normal", _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8))
+	)
+	button.add_theme_stylebox_override(
+		"hover", _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9))
+	)
+
+
+func _control_buttons() -> Array:
+	return [_layer_button, _zoom_in_button, _zoom_out_button, _reset_button]
+
+
+func _ring_order() -> Array[String]:
+	return ["panel", "layer", "zoom_in", "zoom_out", "reset"]
+
+
+func _wire_focus_ring() -> void:
+	if not is_inside_tree():
+		return
+	var controls: Array = [self, _layer_button, _zoom_in_button, _zoom_out_button, _reset_button]
+	var count := controls.size()
+	for index in count:
+		var control = controls[index]
+		if control == null:
+			continue
+		var previous = controls[(index - 1 + count) % count]
+		var next = controls[(index + 1) % count]
+		control.focus_next = control.get_path_to(next)
+		control.focus_previous = control.get_path_to(previous)
+		control.focus_neighbor_top = control.get_path_to(previous)
+		control.focus_neighbor_bottom = control.get_path_to(next)
+		control.focus_neighbor_left = NodePath()
+		control.focus_neighbor_right = NodePath()
+
+
+func _layout_zoom_controls() -> void:
+	if _layer_button == null or _zoom_in_button == null \
+			or _zoom_out_button == null or _reset_button == null:
+		return
+	var inner_left := PADDING
+	var inner_w := maxf(3.0, size.x - PADDING * 2.0)
+	var controls_w := ZOOM_BUTTON_W * 3.0 + ZOOM_BUTTON_GAP * 2.0
+	var layer_w := maxf(8.0, inner_w - controls_w - LAYER_BUTTON_GAP)
+	var top := TITLE_H + 1.0
+	var rtl := is_layout_rtl()
+	# LTR: Layer [Zoom+] [Zoom-] [Reset]; RTL mirrors the whole row.
+	var entries: Array = [
+		[_layer_button, inner_left, layer_w],
+		[_zoom_in_button, inner_left + layer_w + LAYER_BUTTON_GAP, ZOOM_BUTTON_W],
+		[
+			_zoom_out_button,
+			inner_left + layer_w + LAYER_BUTTON_GAP + ZOOM_BUTTON_W + ZOOM_BUTTON_GAP,
+			ZOOM_BUTTON_W,
+		],
+		[
+			_reset_button,
+			inner_left + layer_w + LAYER_BUTTON_GAP \
+				+ (ZOOM_BUTTON_W + ZOOM_BUTTON_GAP) * 2.0,
+			ZOOM_BUTTON_W,
+		],
+	]
+	for entry in entries:
+		var button: Button = entry[0]
+		var ltr_x := float(entry[1])
+		var width := float(entry[2])
+		var x := ltr_x
+		if rtl:
+			x = inner_left + inner_w - (ltr_x - inner_left) - width
+		button.position = Vector2(x, top)
+		button.size = Vector2(width, LAYER_H)
 
 
 func configure(
@@ -585,6 +695,23 @@ func one_way_arrow_polygon(index: int) -> PackedVector2Array:
 
 func layer_button() -> Button:
 	return _layer_button
+
+
+func zoom_in_button() -> Button:
+	return _zoom_in_button
+
+
+func zoom_out_button() -> Button:
+	return _zoom_out_button
+
+
+func reset_button() -> Button:
+	return _reset_button
+
+
+## Focusable minimap controls in ring order (Layer, Zoom +, Zoom -, Reset).
+func control_buttons() -> Array:
+	return _control_buttons()
 
 
 func live_region() -> Label:
@@ -736,10 +863,15 @@ func is_open() -> bool:
 	return _open
 
 
+func _can_interact() -> bool:
+	return _open and visible and (not is_inside_tree() or is_visible_in_tree())
+
+
 func set_open(value: bool) -> bool:
 	_open = value
 	visible = value
 	if value:
+		_layout_zoom_controls()
 		refresh()
 	else:
 		_refresh_accum = 0.0
@@ -747,6 +879,7 @@ func set_open(value: bool) -> bool:
 		_left_trigger_held = false
 		_right_trigger_held = false
 		_panning = false
+		_release_minimap_focus()
 	return _open
 
 
@@ -908,7 +1041,7 @@ func panel_to_world(point: Vector2) -> Vector2:
 ## only for an open panel point inside the map square; outside/closed points
 ## return false and stay unhandled so they pass through as before.
 func recentre_at(panel_point: Vector2) -> bool:
-	if not _open:
+	if not _can_interact():
 		return false
 	var map := _map_rect()
 	if not map.has_point(panel_point):
@@ -967,14 +1100,15 @@ func pan_by_pixels(delta: Vector2) -> Vector2:
 		delta.y * _view.size.y / map.size.y
 	)
 	_apply_view()
+	_refresh_zoom_controls()
 	_layout_legend()
 	queue_redraw()
 	return _pan
 
 
-## Back to the fitted snapshot. Session-only; a closed panel rejects it.
+## Back to the fitted snapshot. Session-only; a closed/hidden panel rejects it.
 func reset_view() -> bool:
-	if not _open:
+	if not _can_interact():
 		return false
 	_zoom = 1.0
 	_pan = Vector2.ZERO
@@ -989,27 +1123,95 @@ func is_default_view() -> bool:
 	return is_equal_approx(_zoom, 1.0) and _pan.is_zero_approx()
 
 
+## True when zooming further in is possible (not at MAX_ZOOM).
+func can_zoom_in() -> bool:
+	return _zoom < MAX_ZOOM - 0.0001
+
+
+## True when zooming further out is possible (not at MIN_ZOOM).
+func can_zoom_out() -> bool:
+	return _zoom > MIN_ZOOM + 0.0001
+
+
+## True when reset would change the session view.
+func can_reset_view() -> bool:
+	return not is_default_view()
+
+
+## Focusable Zoom + action: clamped step in, refusing politely at MAX_ZOOM.
+func zoom_in_action() -> bool:
+	return _zoom_action(1.0, true)
+
+
+## Focusable Zoom - action: clamped step out, refusing politely at MIN_ZOOM.
+func zoom_out_action() -> bool:
+	return _zoom_action(-1.0, true)
+
+
+## Focusable Reset action: restores the fitted view, refusing politely at default.
+func reset_action() -> bool:
+	if not _can_interact():
+		return false
+	if is_default_view():
+		_announce_zoom("refuse_default")
+		return false
+	if not reset_view():
+		return false
+	_announce_zoom("reset")
+	return true
+
+
+func _zoom_action(steps: float, announce: bool) -> bool:
+	if not _can_interact():
+		return false
+	if steps > 0.0 and not can_zoom_in():
+		if announce:
+			_announce_zoom("refuse_max")
+		return false
+	if steps < 0.0 and not can_zoom_out():
+		if announce:
+			_announce_zoom("refuse_min")
+		return false
+	zoom_by(steps)
+	if announce:
+		_announce_zoom("zoom")
+	return true
+
+
 ## Wheel over the panel. Returns true when the panel consumed the event.
 func handle_wheel(button: int) -> bool:
-	if not _open:
+	if not _can_interact():
 		return false
 	match button:
 		MOUSE_BUTTON_WHEEL_UP:
-			zoom_by(1.0)
+			_zoom_action(1.0, true)
 			return true
 		MOUSE_BUTTON_WHEEL_DOWN:
-			zoom_by(-1.0)
+			_zoom_action(-1.0, true)
 			return true
 	return false
 
 
-## Home and the arrow keys, while the panel has focus.
-func handle_key(keycode: int) -> bool:
-	if not _open:
+## Panel-local key handling. `+`/`=` zoom in, `-` zooms out, `Home`/`0`
+## resets, the arrow keys pan while the panel itself owns focus, `Enter`
+## recentres, `L` cycles the layer, and Tab/Shift+Tab walk the local ring.
+func handle_key(keycode: int, shift: bool = false) -> bool:
+	if not _can_interact():
 		return false
+	var focused := focused_control_id()
+	if focused != "" and focused != "panel":
+		return _handle_button_key(focused, keycode, shift)
+	return _handle_panel_key(keycode, shift)
+
+
+func _handle_panel_key(keycode: int, shift: bool) -> bool:
 	match keycode:
-		KEY_HOME:
-			reset_view()
+		KEY_HOME, KEY_0, KEY_KP_0:
+			reset_action()
+		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD:
+			_zoom_action(1.0, true)
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			_zoom_action(-1.0, true)
 		KEY_LEFT:
 			pan_by_pixels(Vector2(-PAN_STEP_PX, 0.0))
 		KEY_RIGHT:
@@ -1024,29 +1226,193 @@ func handle_key(keycode: int) -> bool:
 			# Local to the focused panel; plain L stays the world loan shortcut
 			# when the minimap does not own focus.
 			cycle_layer()
+		KEY_TAB:
+			_cycle_focus(-1 if shift else 1)
 		_:
 			return false
 	return true
 
 
-## Pad LT/RT zoom, routed by the world after its own modal gates. One step per
-## press: holding the trigger does not keep stepping.
-func handle_pad(event: InputEvent) -> bool:
-	if not _open:
+func _handle_button_key(control_id: String, keycode: int, shift: bool) -> bool:
+	match keycode:
+		KEY_TAB:
+			_cycle_focus(-1 if shift else 1)
+		KEY_UP:
+			_cycle_focus(-1)
+		KEY_DOWN:
+			_cycle_focus(1)
+		KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
+			_activate_button(control_id)
+		KEY_HOME, KEY_0, KEY_KP_0:
+			reset_action()
+		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD:
+			_zoom_action(1.0, true)
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			_zoom_action(-1.0, true)
+		KEY_L:
+			cycle_layer()
+		_:
+			return false
+	return true
+
+
+## Route a focused key event to the panel or focused button. Returns true when
+## the minimap consumed it. Used by the panel/button `_gui_input` hooks and by
+## the world's `_unhandled_input` fallback so world hotkeys never fire behind a
+## focused minimap.
+func handle_focused_key(event: InputEvent) -> bool:
+	if not _can_interact() or not (event is InputEventKey):
 		return false
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return false
+	var focused := focused_control_id()
+	if focused == "":
+		return false
+	var primary := key.physical_keycode if key.physical_keycode != 0 else key.keycode
+	var secondary := key.keycode
+	if focused == "panel":
+		if _handle_panel_key(primary, key.shift_pressed):
+			return true
+		if secondary != 0 and secondary != primary:
+			return _handle_panel_key(secondary, key.shift_pressed)
+		return false
+	if _handle_button_key(focused, primary, key.shift_pressed):
+		return true
+	if secondary != 0 and secondary != primary:
+		return _handle_button_key(focused, secondary, key.shift_pressed)
+	return false
+
+
+## Active focused control id (`panel`, `layer`, `zoom_in`, `zoom_out`,
+## `reset`) or `""` when focus is elsewhere.
+func focused_control_id() -> String:
+	if has_focus():
+		return "panel"
+	if _layer_button != null and _layer_button.has_focus():
+		return "layer"
+	if _zoom_in_button != null and _zoom_in_button.has_focus():
+		return "zoom_in"
+	if _zoom_out_button != null and _zoom_out_button.has_focus():
+		return "zoom_out"
+	if _reset_button != null and _reset_button.has_focus():
+		return "reset"
+	return ""
+
+
+func owns_focus() -> bool:
+	return focused_control_id() != ""
+
+
+func focus_control(control_id: String) -> bool:
+	if not _can_interact():
+		return false
+	match control_id:
+		"panel":
+			grab_focus()
+			return has_focus()
+		"layer":
+			return _focus_button(_layer_button)
+		"zoom_in":
+			return _focus_button(_zoom_in_button)
+		"zoom_out":
+			return _focus_button(_zoom_out_button)
+		"reset":
+			return _focus_button(_reset_button)
+	return false
+
+
+func _focus_button(button: Button) -> bool:
+	if button == null:
+		return false
+	button.grab_focus()
+	return button.has_focus()
+
+
+func _cycle_focus(step: int) -> void:
+	var order := _ring_order()
+	var current := order.find(focused_control_id())
+	var next := 0
+	if current >= 0:
+		next = wrapi(current + step, 0, order.size())
+	else:
+		next = 0 if step > 0 else order.size() - 1
+	focus_control(str(order[next]))
+
+
+func _activate_button(control_id: String) -> void:
+	match control_id:
+		"layer":
+			if _can_interact():
+				cycle_layer()
+		"zoom_in":
+			zoom_in_action()
+		"zoom_out":
+			zoom_out_action()
+		"reset":
+			reset_action()
+
+
+func _release_minimap_focus() -> void:
+	if not is_inside_tree():
+		return
+	var owner := get_viewport().gui_get_focus_owner()
+	if owner != null and (owner == self or is_ancestor_of(owner)):
+		owner.release_focus()
+
+
+## Pad LT/RT zoom, pad A activation/recentre, pad X layer cycle, and focused
+## button D-pad ring navigation; routed by the world after its modal gates.
+## Triggers step once per press: holding does not keep stepping.
+func handle_pad(event: InputEvent) -> bool:
+	if not _can_interact():
+		return false
+	var focused := focused_control_id()
 	if event is InputEventJoypadButton:
 		var button := event as InputEventJoypadButton
-		if button.pressed and button.button_index == JOY_BUTTON_A:
-			if _layer_button != null and _layer_button.has_focus():
-				_layer_button.pressed.emit()
-				return true
-			if has_focus():
-				return recentre_at(_map_rect().get_center())
-		if button.pressed and button.button_index == JOY_BUTTON_X 				and (has_focus() or (_layer_button != null and _layer_button.has_focus())):
-			# Local focused-panel cycle only; world actions keep X when the
-			# panel is not focused.
-			cycle_layer()
-			return true
+		if not button.pressed:
+			return false
+		match button.button_index:
+			JOY_BUTTON_A:
+				if focused == "panel":
+					return recentre_at(_map_rect().get_center())
+				if focused != "":
+					_activate_button(focused)
+					return true
+			JOY_BUTTON_X:
+				if focused != "":
+					# Local focused-minimap cycle only; world actions keep X when
+					# the minimap does not own focus.
+					cycle_layer()
+					return true
+			JOY_BUTTON_DPAD_UP:
+				if focused == "panel":
+					pan_by_pixels(Vector2(0.0, -PAN_STEP_PX))
+					return true
+				if focused != "":
+					_cycle_focus(-1)
+					return true
+			JOY_BUTTON_DPAD_DOWN:
+				if focused == "panel":
+					pan_by_pixels(Vector2(0.0, PAN_STEP_PX))
+					return true
+				if focused != "":
+					_cycle_focus(1)
+					return true
+			JOY_BUTTON_DPAD_LEFT:
+				if focused == "panel":
+					pan_by_pixels(Vector2(-PAN_STEP_PX, 0.0))
+					return true
+				if focused != "":
+					_activate_button(focused)
+					return true
+			JOY_BUTTON_DPAD_RIGHT:
+				if focused == "panel":
+					pan_by_pixels(Vector2(PAN_STEP_PX, 0.0))
+					return true
+				if focused != "":
+					_activate_button(focused)
+					return true
 	if event is InputEventJoypadMotion:
 		var motion := event as InputEventJoypadMotion
 		if motion.axis == JOY_AXIS_TRIGGER_RIGHT:
@@ -1060,30 +1426,44 @@ func _pad_trigger(right: bool, value: float) -> bool:
 	var held := value >= TRIGGER_DEADZONE
 	if right:
 		if held and not _right_trigger_held:
-			zoom_by(1.0)
+			_zoom_action(1.0, true)
 		_right_trigger_held = held
 	else:
 		if held and not _left_trigger_held:
-			zoom_by(-1.0)
+			_zoom_action(-1.0, true)
 		_left_trigger_held = held
 	return true
 
 
 func _on_layer_button_pressed() -> void:
-	if _open:
+	if _can_interact():
 		cycle_layer()
 
 
+func _on_zoom_in_pressed() -> void:
+	zoom_in_action()
+
+
+func _on_zoom_out_pressed() -> void:
+	zoom_out_action()
+
+
+func _on_reset_pressed() -> void:
+	reset_action()
+
+
 func _on_layer_button_gui_input(event: InputEvent) -> void:
-	if not _open or not (event is InputEventKey):
+	_on_control_gui_input(event)
+
+
+func _on_control_gui_input(event: InputEvent) -> void:
+	if not _can_interact() or not (event is InputEventKey):
 		return
 	var key := event as InputEventKey
 	if not key.pressed or key.echo:
 		return
-	var code := key.physical_keycode if key.physical_keycode != 0 else key.keycode
-	if code == KEY_L:
-		cycle_layer()
-		_layer_button.accept_event()
+	if handle_focused_key(key):
+		accept_event()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -1118,8 +1498,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if not has_focus():
 			return
-		var code := key.physical_keycode if key.physical_keycode != 0 else key.keycode
-		if handle_key(code):
+		if handle_focused_key(key):
 			accept_event()
 
 
@@ -1247,6 +1626,7 @@ func refresh() -> Dictionary:
 
 	_refresh_text()
 	_refresh_hint()
+	_refresh_zoom_text()
 	_refresh_layer_button()
 	_refresh_legend()
 	queue_redraw()
@@ -2348,12 +2728,13 @@ func _apply_text() -> void:
 		_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
 	accessibility_name = _tr("base.ui.minimap.title")
 	accessibility_description = _bounded(
-		_tr("base.ui.minimap.a11y") + " " + _tr("base.ui.minimap.view_a11y")
+		_tr("base.ui.minimap.a11y") + " " + _tr("base.ui.minimap.controls_a11y")
 	)
 	_refresh_zoom_text()
 	_refresh_layer_button()
 	_refresh_text()
 	_refresh_legend()
+	_layout_zoom_controls()
 
 
 func _refresh_hint() -> void:
@@ -2645,6 +3026,10 @@ func _notification(what: int) -> void:
 			or what == NOTIFICATION_LAYOUT_DIRECTION_CHANGED:
 		if _legend != null:
 			_layout_legend()
+		_layout_zoom_controls()
+		if what == NOTIFICATION_LAYOUT_DIRECTION_CHANGED:
+			# The direction property can settle after this notification fires.
+			call_deferred("_layout_zoom_controls")
 
 
 func _refresh_layer_button() -> void:
@@ -2663,9 +3048,34 @@ func _layer_name(layer_name: String) -> String:
 
 
 func _announce_layer() -> void:
+	_announce_live(_tr("base.ui.minimap.layer_announce", {"legend": layer_legend_text()}))
+
+
+func _announce_zoom(kind: String) -> void:
+	var text := ""
+	match kind:
+		"zoom":
+			text = _tr("base.ui.minimap.zoom_announce", {
+				"zoom": _format_float(_zoom, 1),
+			})
+		"reset":
+			text = _tr("base.ui.minimap.reset_announce", {
+				"zoom": _format_float(_zoom, 1),
+			})
+		"refuse_max":
+			text = _tr("base.ui.minimap.zoom_refuse_max")
+		"refuse_min":
+			text = _tr("base.ui.minimap.zoom_refuse_min")
+		"refuse_default":
+			text = _tr("base.ui.minimap.zoom_refuse_default")
+		_:
+			text = ""
+	_announce_live(text)
+
+
+func _announce_live(text: String) -> void:
 	if _live_label == null:
 		return
-	var text := _tr("base.ui.minimap.layer_announce", {"legend": layer_legend_text()})
 	var clipped := _bounded_live(text)
 	_live_label.text = clipped
 	_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
@@ -2679,6 +3089,47 @@ func _refresh_zoom_text() -> void:
 	_zoom_label.text = text
 	_zoom_label.accessibility_name = text
 	_zoom_label.tooltip_text = _tr("base.ui.minimap.view_a11y")
+	_refresh_zoom_controls()
+
+
+func _refresh_zoom_controls() -> void:
+	if _zoom_in_button == null:
+		return
+	_configure_zoom_button(
+		_zoom_in_button, can_zoom_in(),
+		"base.ui.minimap.zoom_in_button", "base.ui.minimap.zoom_in_a11y",
+		"base.ui.minimap.zoom_in_desc", "base.ui.minimap.zoom_state_max"
+	)
+	_configure_zoom_button(
+		_zoom_out_button, can_zoom_out(),
+		"base.ui.minimap.zoom_out_button", "base.ui.minimap.zoom_out_a11y",
+		"base.ui.minimap.zoom_out_desc", "base.ui.minimap.zoom_state_min"
+	)
+	_configure_zoom_button(
+		_reset_button, can_reset_view(),
+		"base.ui.minimap.reset_button", "base.ui.minimap.reset_a11y",
+		"base.ui.minimap.reset_desc", "base.ui.minimap.zoom_state_default"
+	)
+
+
+func _configure_zoom_button(
+	button: Button,
+	available: bool,
+	label_key: String,
+	name_key: String,
+	desc_key: String,
+	state_key: String
+) -> void:
+	button.text = _tr(label_key)
+	var desc := _tr(desc_key)
+	if not available:
+		var state := _tr(state_key)
+		desc += " · " + state
+	button.tooltip_text = _bounded(desc)
+	button.accessibility_name = _bounded(_tr(name_key))
+	button.accessibility_description = _bounded(desc)
+	button.modulate = Color(1.0, 1.0, 1.0, 1.0) if available else Color(1.0, 1.0, 1.0, 0.55)
+	button.set_meta("unavailable", not available)
 
 
 func _format_int(value: int) -> String:

@@ -2472,6 +2472,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_close_settlement_screen()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		# The focused minimap owns its local ring navigation and zoom/reset keys
+		# before any world hotkey; unconsumed keys (M/F1/Esc) still fall through.
+		if minimap != null and minimap.owns_focus():
+			if minimap.handle_focused_key(event):
+				get_viewport().set_input_as_handled()
+				return
 		# The rename overlay owns the keyboard while it is open: Enter commits,
 		# Esc cancels, and every other game hotkey is swallowed.
 		if settlement_rename_visible:
@@ -10288,8 +10294,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
 ## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
-## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
-## Home) and data layers (Base, Services, Traffic, Zones, Districts, Transit)
+## session-only zoom/pan view (wheel, middle-drag, arrows while the panel is
+## focused, LT/RT, +/=/-/0/Home, and the focusable Zoom +/Zoom -/Reset buttons)
+## and data layers (Base, Services, Traffic, Zones, Districts, Transit, Events)
 ## cycled locally via its Layer button, focused `L`, or focused pad `X`. None of
 ## that reaches the world, the save, or a checksum.
 func _setup_minimap() -> void:
