@@ -2900,6 +2900,27 @@ func _unhandled_input(event: InputEvent) -> void:
 					]:
 				if zone_growth_panel.handle_key(event.physical_keycode):
 					return
+		# The F1 Loans & debt section owns Copy/Export clipboard and action
+		# keys while focused: Ctrl+C copies from any section control, focused
+		# actions activate on Enter/Space/A and Left/Right switch the pair,
+		# ahead of the time-pause key so Space never toggles pause. Repay,
+		# Borrow, confirmation, and Esc/B semantics stay unchanged.
+		if dashboard_visible and loans_panel != null \
+				and loans_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				loans_panel.copy_loans()
+				return
+			if loans_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT
+					]:
+				if loans_panel.handle_key(event.physical_keycode):
+					return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
 		# the LineEdit before unhandled input) and any leftover keys are
@@ -8631,6 +8652,10 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			else:
 				handled = loans_panel.handle_pad(action)
+		elif action in ["ui_left", "ui_right"] \
+				and not loans_panel.any_form_open() \
+				and loans_panel.has_action_focus():
+			handled = loans_panel.handle_pad(action)
 		elif action in ["ui_left", "ui_right"] \
 				and not loans_panel.any_form_open():
 			handled = true
