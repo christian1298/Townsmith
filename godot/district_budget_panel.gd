@@ -20,9 +20,14 @@ extends VBoxContainer
 const A11Y_NAME_LIMIT := 92
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_LIMIT := 160
 const DASH := "—"
 const MAX_VISIBLE_ROWS := 8
 const DETAIL_LINE_COUNT := 11
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "district_budget.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -49,6 +54,24 @@ var _a11y_descriptions: Array = []
 var _expanded_key := ""
 var _state: Dictionary = {}
 var _scope_a11y := ""
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _init() -> void:
@@ -122,6 +145,30 @@ func _init() -> void:
 	_hint.focus_mode = Control.FOCUS_NONE
 	add_child(_hint)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "DistrictBudgetActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "DistrictBudgetCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "DistrictBudgetExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "DistrictBudgetStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", INCOME_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
 	_live = Label.new()
 	_live.name = "DistrictBudgetA11y"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
@@ -186,6 +233,9 @@ func refresh(data: Dictionary) -> Dictionary:
 		"error_code": str(data.get("error_code", data.get("error", ""))),
 		"rows": rows,
 		"row_count": rows.size(),
+		"reasons": data.get("reasons", {}) if data.get("reasons", {}) is Dictionary else {},
+		"totals": data.get("totals", {}) if data.get("totals", {}) is Dictionary else {},
+		"city": data.get("city", {}) if data.get("city", {}) is Dictionary else {},
 	}
 	_render(_state)
 	return state()
@@ -361,6 +411,18 @@ func move_focus(step: int) -> int:
 ## Handle the pad actions the section owns. Rows are read-only except for
 ## expanding their details; the host closes the dashboard on `ui_cancel`.
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -375,6 +437,653 @@ func handle_pad(action: String) -> bool:
 			toggle(index)
 			return true
 	return false
+
+
+## Keyboard path for focused Copy/Export controls and Ctrl+C. Row expansion
+## keeps its existing Button/Enter/Space path; unknown keys fall through.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_budget()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
+			return true
+	return false
+
+
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func live_label() -> Label:
+	return _live
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+## Any district-budget control owns focus (a row or Copy/Export).
+func has_control_focus() -> bool:
+	return has_row_focus() or has_action_focus()
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func accessibility_snapshot() -> Dictionary:
+	var copy_name := _copy_button.accessibility_name if _copy_button != null else ""
+	var copy_desc := _copy_button.accessibility_description if _copy_button != null else ""
+	var export_name := _export_button.accessibility_name if _export_button != null else ""
+	var export_desc := _export_button.accessibility_description if _export_button != null else ""
+	return {
+		"title": _title.accessibility_name if _title != null else "",
+		"copy": copy_name,
+		"copy_desc": copy_desc,
+		"export": export_name,
+		"export_desc": export_desc,
+		"status": _status.accessibility_name if _status != null else "",
+		"live": _live.accessibility_description if _live != null else "",
+		"live_name": _live.accessibility_name if _live != null else "",
+	}
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.district_budget.export.column.kind", "Kind"),
+		_t("base.ui.district_budget.export.column.id", "ID"),
+		_t("base.ui.district_budget.export.column.name", "Name"),
+		_t("base.ui.district_budget.export.column.placements", "Placements"),
+		_t("base.ui.district_budget.export.column.completed_buildings", "Completed buildings"),
+		_t("base.ui.district_budget.export.column.population", "Population"),
+		_t("base.ui.district_budget.export.column.employed", "Employed"),
+		_t("base.ui.district_budget.export.column.cells_residential", "Residential cells"),
+		_t("base.ui.district_budget.export.column.cells_commercial", "Commercial cells"),
+		_t("base.ui.district_budget.export.column.cells_industrial", "Industrial cells"),
+		_t("base.ui.district_budget.export.column.cells_park", "Park cells"),
+		_t("base.ui.district_budget.export.column.cells_total", "Total cells"),
+		_t("base.ui.district_budget.export.column.utility_sites", "Utility sites"),
+		_t("base.ui.district_budget.export.column.service_sites", "Service sites"),
+		_t("base.ui.district_budget.export.column.service_funding_percent", "Service funding %"),
+		_t("base.ui.district_budget.export.column.resident_tax", "Resident tax"),
+		_t("base.ui.district_budget.export.column.business_tax", "Business tax"),
+		_t("base.ui.district_budget.export.column.settlement_tax", "Settlement tax"),
+		_t("base.ui.district_budget.export.column.wages", "Wages"),
+		_t("base.ui.district_budget.export.column.building_upkeep", "Building upkeep"),
+		_t("base.ui.district_budget.export.column.utility_upkeep", "Utility upkeep"),
+		_t("base.ui.district_budget.export.column.service_funding", "Civic upkeep"),
+		_t("base.ui.district_budget.export.column.income_total", "Income total"),
+		_t("base.ui.district_budget.export.column.expense_total", "Expense total"),
+		_t("base.ui.district_budget.export.column.net_contribution", "Net contribution"),
+		_t("base.ui.district_budget.export.column.state", "State"),
+		_t("base.ui.district_budget.export.column.reason", "Reason"),
+	]
+
+
+func _populated() -> bool:
+	if not bool(_state.get("available", false)):
+		return false
+	var rows_value = _state.get("rows", [])
+	return rows_value is Array and not (rows_value as Array).is_empty()
+
+
+func _kind_rank(kind: String) -> int:
+	match kind:
+		"district":
+			return 0
+		"settlement":
+			return 1
+		"outside":
+			return 2
+	return 3
+
+
+func _row_sort_less(a, b) -> bool:
+	var row_a: Dictionary = a
+	var row_b: Dictionary = b
+	var rank_a := _kind_rank(str(row_a.get("kind", "")))
+	var rank_b := _kind_rank(str(row_b.get("kind", "")))
+	if rank_a != rank_b:
+		return rank_a < rank_b
+	var id_a := int(row_a.get("id", 0))
+	var id_b := int(row_b.get("id", 0))
+	if id_a != id_b:
+		return id_a < id_b
+	return str(row_a.get("name", "")) < str(row_b.get("name", ""))
+
+
+func _export_reason(open: bool) -> String:
+	if not open:
+		return _t(
+			"base.ui.district_budget.export.reason.treasury_closed",
+			"treasury closed"
+		)
+	return _t(
+		"base.ui.district_budget.export.reason.unavailable",
+		"amount unavailable"
+	)
+
+
+## All modeled district rows in deterministic order (district ascending id,
+## then settlement ascending id, then outside), independent of the eight-row
+## UI cap, expansion, or payload row order. Unavailable amounts keep `—` with
+## an explicit reason and are never fabricated as zero.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _populated():
+		return rows
+	var source_value = _state.get("rows", [])
+	if not (source_value is Array):
+		return rows
+	var source: Array = (source_value as Array).duplicate()
+	source.sort_custom(_row_sort_less)
+	var open := bool(_state.get("open", false))
+	var available_text := _t(
+		"base.ui.district_budget.export.state.available", "Available")
+	var unavailable_text := _t(
+		"base.ui.district_budget.export.state.unavailable", "Unavailable")
+	var reason_text := _export_reason(open)
+	for raw in source:
+		if not (raw is Dictionary):
+			continue
+		var row: Dictionary = raw
+		var cells_value = row.get("cells", {})
+		var cells: Dictionary = cells_value if cells_value is Dictionary else {}
+		var net_value = _number_or_null(row.get("net_contribution", null))
+		var available := open and net_value != null
+		var funding = _number_or_null(row.get("service_funding_percent", null))
+		var funding_text := DASH if funding == null \
+			else _fmt_int(int(roundf(float(funding))))
+		rows.append([
+			_kind_name(row),
+			str(int(row.get("id", 0))),
+			_display_name(row),
+			_fmt_int(_int_or_zero(row.get("placement_count", 0))),
+			_fmt_int(_int_or_zero(row.get("completed_buildings", 0))),
+			_fmt_int(_int_or_zero(row.get("population", 0))),
+			_fmt_int(_int_or_zero(row.get("employed", 0))),
+			_fmt_int(_int_or_zero(cells.get("residential", 0))),
+			_fmt_int(_int_or_zero(cells.get("commercial", 0))),
+			_fmt_int(_int_or_zero(cells.get("industrial", 0))),
+			_fmt_int(_int_or_zero(cells.get("park", 0))),
+			_fmt_int(_cell_total(row)),
+			_fmt_int(_int_or_zero(row.get("utility_sites", 0))),
+			_fmt_int(_int_or_zero(row.get("service_sites", 0))),
+			funding_text,
+			_signed_or_dash(row, "resident_tax", false),
+			_signed_or_dash(row, "business_tax", false),
+			_signed_or_dash(row, "settlement_tax", false),
+			_signed_or_dash(row, "wages", true),
+			_signed_or_dash(row, "building_upkeep", true),
+			_signed_or_dash(row, "utility_upkeep", true),
+			_signed_or_dash(row, "service_funding", true),
+			_signed_or_dash(row, "income_total", false),
+			_signed_or_dash(row, "expense_total", true),
+			_signed_or_dash(row, "net_contribution", false, true),
+			available_text if available else unavailable_text,
+			"" if available else reason_text,
+		])
+	return rows
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append(_t(
+		"base.ui.district_budget.export.summary",
+		"{title} — {scope}",
+		{"title": _title.text, "scope": _scope.text}
+	))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _populated():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _populated():
+		return false
+	var rows := export_rows()
+	if rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the modeled district budgets as TSV in the clipboard (headless
+## reports the unavailable clipboard instead of pretending it wrote).
+## Unavailable/empty panels refuse with explicit status and no text.
+func copy_budget() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable" if not bool(_state.get("available", false)) else "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	if not _populated():
+		var missing_status := (
+			"unavailable" if not bool(_state.get("available", false)) else "empty")
+		result["status"] = missing_status
+		result["reason"] = (
+			"unavailable" if missing_status == "unavailable" else "empty")
+		_last_copy_result = result
+		var missing_msg: String = _t(
+			"base.ui.district_budget.copy_empty"
+			if missing_status == "empty"
+			else "base.ui.district_budget.copy_unavailable",
+			"No district budget rows to copy." if missing_status == "empty"
+			else "District budgets unavailable; nothing to copy."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.district_budget.copied",
+			"Copied {rows} district budget rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.district_budget.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} district budget rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled district budgets as deterministic TSV. Writes
+## through a `.tmp` sibling plus rename so a partial file never appears under
+## the final name. Empty/unavailable/oversized panels refuse before any
+## filesystem write. `path` overrides `user://exports/district_budget.tsv`.
+func export_budget(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if not _populated():
+		var missing_status := (
+			"unavailable" if not bool(_state.get("available", false)) else "empty")
+		result["status"] = missing_status
+		result["error"] = (
+			"unavailable" if missing_status == "unavailable" else "empty")
+		_last_export_result = result
+		var missing_msg: String = _t(
+			"base.ui.district_budget.export_empty"
+			if missing_status == "empty"
+			else "base.ui.district_budget.export_unavailable",
+			"No district budget rows to export." if missing_status == "empty"
+			else "District budgets unavailable; nothing to export."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.district_budget.export_too_large",
+			"District budgets too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.district_budget.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.district_budget.exported",
+		"Exported {rows} district budget rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_budget()
+
+
+func _on_export_pressed() -> void:
+	export_budget()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_budget()
+	elif _export_button != null and _export_button.has_focus():
+		export_budget()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_LIVE_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_DESCRIPTION_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _clip(text, A11Y_LIVE_LIMIT)
+	if _live != null:
+		_live.accessibility_live = A11Y_LIVE_POLITE
+		_live.text = message
+		_live.accessibility_name = _clip(_t(
+			"base.ui.district_budget.a11y.live",
+			"District budget announcements"), A11Y_NAME_LIMIT)
+		_live.accessibility_description = message
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
 
 
 func focus_style_present() -> bool:
@@ -539,6 +1248,19 @@ func _render(state: Dictionary) -> void:
 
 	_hint.visible = available and visible_count > 0
 	_refresh_hint()
+	var populated := available and not rows.is_empty()
+	if _action_bar != null:
+		_action_bar.visible = populated
+	if _copy_button != null:
+		_copy_button.disabled = not populated
+	if _export_button != null:
+		_export_button.disabled = not populated
+	if not populated and has_action_focus():
+		if _copy_button != null:
+			_copy_button.release_focus()
+		if _export_button != null:
+			_export_button.release_focus()
+	_wire_action_neighbors()
 
 
 func _refresh_all_rows() -> void:
@@ -682,6 +1404,26 @@ func _refresh_titles() -> void:
 		_t("base.ui.district_budget.a11y.title", "District budgets"),
 		A11Y_NAME_LIMIT
 	)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.district_budget.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(_t(
+			"base.ui.district_budget.copy_desc",
+			"Copy the district budgets as TSV."), A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		_export_button.text = _t("base.ui.district_budget.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(_t(
+			"base.ui.district_budget.export_desc",
+			"Save the district budgets as a TSV file."), A11Y_DESCRIPTION_LIMIT)
+	if _live != null:
+		_live.accessibility_name = _clip(_t(
+			"base.ui.district_budget.a11y.live",
+			"District budget announcements"), A11Y_NAME_LIMIT)
+		if _last_announcement.is_empty():
+			_live.accessibility_description = _live.accessibility_name
 
 
 func _refresh_hint() -> void:
@@ -719,6 +1461,9 @@ func _apply_empty(available: bool, code: String) -> void:
 		"error_code": code,
 		"rows": [],
 		"row_count": 0,
+		"reasons": {},
+		"totals": {},
+		"city": {},
 	}
 
 
@@ -737,6 +1482,24 @@ func _wire_focus_ring() -> void:
 		var next: Button = _active[(index + 1) % _active.size()]
 		(_active[index] as Button).focus_neighbor_top = previous.get_path()
 		(_active[index] as Button).focus_neighbor_bottom = next.get_path()
+	_wire_action_neighbors()
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null:
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	if _active.is_empty():
+		return
+	var last_row: Button = _active[_active.size() - 1]
+	var first_row: Button = _active[0]
+	_copy_button.focus_neighbor_top = last_row.get_path()
+	_export_button.focus_neighbor_top = last_row.get_path()
+	_copy_button.focus_neighbor_bottom = first_row.get_path()
+	_export_button.focus_neighbor_bottom = first_row.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
