@@ -41,6 +41,21 @@ extends Control
 ## stays in the tree (so the live region is always available) and its modal
 ## child is hidden with pointer input ignored; photo mode hides the whole
 ## panel through the world's HUD item list.
+##
+## Copy / Export TSV:
+##   - focusable **Copy** and **Export TSV** actions appear only while the
+##     calendar is open with modeled event data, join the gold focus ring
+##     after rows, switch with Left/Right while focused, and activate on
+##     Enter/Space/A or click; Ctrl+C copies while the calendar owns input;
+##   - both export the FULL modeled set (upcoming, active, and session
+##     completed) in deterministic calendar/model order independent of the
+##     kind filter, scroll, or any display cap, with locale-labeled headers,
+##     `—` + explicit reason for unavailable/missing fields, and a trailing
+##     newline; TSV escaping matches the other dashboard exporters;
+##   - Export writes atomically via a sibling `.tmp` + rename to
+##     `user://exports/events.tsv` under injected test dir/bounds, caps at
+##     1,024 rows / 1 MiB, overwrites deterministically, and refuses
+##     closed/empty/unavailable/oversized/IO failures without mutating state.
 
 signal schedule_requested(kind: String)
 signal cancel_requested(id: int)
@@ -58,6 +73,12 @@ const FILTER_ALL := "all"
 const FILTER_ORDER: Array[String] = [FILTER_ALL, "festival", "market", "fair"]
 const A11Y_LIVE_POLITE := 1
 const A11Y_DESC_MAX := 120
+const A11Y_STATUS_LIMIT := 160
+const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "events.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 ## Mirrors `core_city::placement::MAX_WORLD_COORD_M`; the bridge validates the
 ## same finite parser range in `event_schedule_at`.
 const EVENT_CELL_LIMIT_M := 1000000.0
@@ -104,6 +125,21 @@ var _picking_location := false
 var _status_text := ""
 var _status_is_error := false
 var _focus_index := 0
+var _model: Dictionary = {}
+var _all_model_rows: Array = []
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
 var _suppress_focus_announce := false
 var _announce_count := 0
 var _last_announcement := ""
@@ -136,6 +172,8 @@ func _ready() -> void:
 	_render(true)
 	_modal.visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if not visibility_changed.is_connected(_sync_action_bar):
+		visibility_changed.connect(_sync_action_bar)
 
 
 func configure(p_i18n = null) -> void:
@@ -284,6 +322,20 @@ func _build_ui() -> void:
 	_status_label.visible = false
 	column.add_child(_status_label)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "EventsActions"
+	_action_bar.add_theme_constant_override("separation", 8)
+	_action_bar.visible = false
+	column.add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "EventsCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "EventsExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
 	var footer := HBoxContainer.new()
 	footer.name = "Footer"
 	footer.add_theme_constant_override("separation", 8)
@@ -357,6 +409,41 @@ func _make_button(button_name: String) -> Button:
 	return button
 
 
+func _make_action_button(label: String, node_name: String) -> Button:
+	var button := _make_button(node_name)
+	button.text = label
+	button.custom_minimum_size = Vector2(150.0, 32.0)
+	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
+	button.add_theme_color_override("font_focus_color", Color(0.98, 0.86, 0.55))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.55))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_action_focus_ring())
+	return button
+
+
+func _make_action_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
 func _apply_labels() -> void:
 	if _title == null:
 		return
@@ -385,6 +472,19 @@ func _apply_labels() -> void:
 		))
 		_filter_bar.accessibility_name = group_text
 		_filter_bar.accessibility_description = group_text
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.events.copy", "Copy")
+		_copy_button.accessibility_name = _bounded(_copy_button.text)
+		_copy_button.accessibility_description = _bounded(_t(
+			"base.ui.events.copy_desc", "Copy all scheduled events as TSV."
+		))
+	if _export_button != null:
+		_export_button.text = _t("base.ui.events.export", "Export TSV")
+		_export_button.accessibility_name = _bounded(_export_button.text)
+		_export_button.accessibility_description = _bounded(_t(
+			"base.ui.events.export_desc",
+			"Export all scheduled events as a TSV file."
+		))
 	_apply_filter_controls()
 	accessibility_name = _t("base.ui.events.a11y.title", "Events calendar")
 	accessibility_description = description
@@ -483,6 +583,8 @@ func close() -> bool:
 	_pick_banner.visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_release_panel_focus()
+	_sync_action_bar()
+	_render(true)
 	_announce(_t("base.ui.events.closed", "Events calendar closed."), "close")
 	closed.emit()
 	return true
@@ -495,6 +597,8 @@ func _render(force: bool) -> void:
 	var model := _build_model()
 	var signature := _build_signature(model)
 	var rebuild := force or signature != _signature
+	_model = model
+	_all_model_rows = model.get("all_rows", [])
 	_all_row_count = int(model.get("total_rows", 0))
 	_no_match = bool(model.get("no_match", false))
 	_filter_counts = (model.get("counts", {}) as Dictionary).duplicate(true)
@@ -503,6 +607,7 @@ func _render(force: bool) -> void:
 		_signature = signature
 		_apply_filter_controls()
 		_rebuild_rows_and_actions(model)
+		_sync_action_bar()
 		if _open and not _picking_location:
 			var restored := focused_id != "" and focus_action(focused_id)
 			if not restored:
@@ -515,6 +620,7 @@ func _render(force: bool) -> void:
 	else:
 		_rows = model["rows"]
 		_apply_filter_controls()
+		_sync_action_bar()
 	_update_summary(model)
 	_update_status_label()
 	_update_empty_visibility()
@@ -687,6 +793,7 @@ func _make_row(row: Dictionary, status: String, kinds_by: Dictionary) -> Diction
 		"cost": cost,
 		"cost_text": cost_text,
 		"text": text,
+		"raw": row.duplicate(true),
 	}
 
 
@@ -805,9 +912,61 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 			_action_ids.append(action_id)
 		_rows_box.add_child(line)
 
+	if _actions_available():
+		for pair in [["copy", _copy_button], ["export", _export_button]]:
+			var action_id := str(pair[0])
+			_action_ids.append(action_id)
+			_action_controls[action_id] = pair[1]
+
 	var close_id := "close"
 	_action_ids.append(close_id)
 	_action_controls[close_id] = _close_button
+
+
+func _state_ok() -> bool:
+	return bool(_state.get("ok", true))
+
+
+func _actions_available() -> bool:
+	return _open and not _picking_location and is_inside_tree() 		and is_visible_in_tree() and _state_ok() 		and not _all_model_rows.is_empty()
+
+
+func _sync_action_bar() -> void:
+	var available := _actions_available()
+	if _action_bar != null:
+		_action_bar.visible = available
+	for button in [_copy_button, _export_button]:
+		if button == null:
+			continue
+		button.visible = available
+		button.disabled = not available
+	if not available:
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+	_wire_action_neighbors()
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var prior: Control = _pick_button
+	for id in _action_ids:
+		if id == "copy":
+			break
+		var control = _action_controls.get(id, null)
+		if control != null and is_instance_valid(control):
+			prior = control as Control
+	var next: Control = _close_button
+	_copy_button.focus_neighbor_top = prior.get_path()
+	_export_button.focus_neighbor_top = prior.get_path()
+	_copy_button.focus_neighbor_bottom = next.get_path()
+	_export_button.focus_neighbor_bottom = next.get_path()
 
 
 func _make_row_button(row: Dictionary, row_id: int) -> Button:
@@ -910,6 +1069,9 @@ func _list_count(status: String) -> int:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if ctrl and not shift and code == KEY_C and not _picking_location:
+		copy_events()
+		return true
 	if _picking_location:
 		match code:
 			KEY_ESCAPE, KEY_B:
@@ -937,6 +1099,16 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			KEY_TAB, KEY_HOME, KEY_END:
 				return true
 		return false
+	if has_action_focus():
+		if not shift and not ctrl:
+			if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return _activate_focused()
+			if code == KEY_LEFT:
+				_switch_action(-1)
+				return true
+			if code == KEY_RIGHT:
+				_switch_action(1)
+				return true
 	if code == KEY_A and not ctrl:
 		return _activate_focused()
 	match code:
@@ -1000,6 +1172,13 @@ func handle_pad(action: String) -> bool:
 				cancel_location_pick()
 				return true
 		return false
+	if has_action_focus():
+		if action == "ui_left":
+			_switch_action(-1)
+			return true
+		if action == "ui_right":
+			_switch_action(1)
+			return true
 	match action:
 		"ui_up":
 			return _move_focus(-1)
@@ -1066,6 +1245,12 @@ func _activate_action(id: String) -> bool:
 		return false
 	if id == "pick_location":
 		return _begin_location_pick()
+	if id == "copy":
+		copy_events()
+		return true
+	if id == "export":
+		export_events()
+		return true
 	if id == "close":
 		return close()
 	if id.begins_with("filter:"):
@@ -1119,6 +1304,31 @@ func _on_filter_focus_entered(mode: String) -> void:
 
 func _on_close_pressed() -> void:
 	close()
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	copy_events()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	export_events()
+
+
+func _switch_action(step: int) -> bool:
+	if not _actions_available():
+		return false
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	return focus_action("copy" if next == 0 else "export")
 
 
 func _cycle_filter_focus(step: int) -> bool:
@@ -1293,6 +1503,7 @@ func _begin_location_pick() -> bool:
 	_pick_banner.visible = true
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_release_panel_focus()
+	_sync_action_bar()
 	var text := _t(
 		"base.ui.events.pick_started_announce",
 		"Pick event location. Click the world or press Enter; Esc cancels."
@@ -1352,6 +1563,7 @@ func _finish_location_pick() -> void:
 	if _open:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 	_refresh_location_text()
+	_sync_action_bar()
 	if _open:
 		focus_action("pick_location")
 
@@ -1398,10 +1610,759 @@ func _action_control(id: String) -> String:
 	return str((control as Control).accessibility_name)
 
 
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _actions_available() and _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible \
+		and _copy_button.is_visible_in_tree() and _export_button.is_visible_in_tree()
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if not _actions_available() or _copy_button == null \
+			or not _copy_button.is_visible_in_tree() or _copy_button.disabled:
+		return false
+	return focus_action("copy")
+
+
+func focus_export() -> bool:
+	if not _actions_available() or _export_button == null \
+			or not _export_button.is_visible_in_tree() or _export_button.disabled:
+		return false
+	return focus_action("export")
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _missing_status() -> String:
+	if not _open or _picking_location or not is_visible_in_tree():
+		return "closed"
+	if not _state_ok():
+		return "unavailable"
+	if _all_model_rows.is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "closed":
+		return _t(
+			"base.ui.events.copy_closed" if is_copy
+			else "base.ui.events.export_closed",
+			"Events calendar closed; nothing to copy." if is_copy
+			else "Events calendar closed; nothing to export."
+		)
+	if status == "unavailable":
+		return _t(
+			"base.ui.events.copy_unavailable" if is_copy
+			else "base.ui.events.export_unavailable",
+			"Events unavailable; nothing to copy." if is_copy
+			else "Events unavailable; nothing to export."
+		)
+	return _t(
+		"base.ui.events.copy_empty" if is_copy
+		else "base.ui.events.export_empty",
+		"No scheduled events to copy." if is_copy
+		else "No scheduled events to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.events.export.column.id", "ID"),
+		_t("base.ui.events.export.column.kind", "Kind"),
+		_t("base.ui.events.export.column.name", "Name"),
+		_t("base.ui.events.export.column.kind_label", "Kind label"),
+		_t("base.ui.events.export.column.status", "Status"),
+		_t("base.ui.events.export.column.state", "State"),
+		_t("base.ui.events.export.column.schedule", "Schedule"),
+		_t("base.ui.events.export.column.start_day", "Start day"),
+		_t("base.ui.events.export.column.end_day", "End day"),
+		_t("base.ui.events.export.column.last_day", "Last day"),
+		_t("base.ui.events.export.column.duration_days", "Duration days"),
+		_t("base.ui.events.export.column.days_elapsed", "Days elapsed"),
+		_t("base.ui.events.export.column.days_remaining", "Days remaining"),
+		_t("base.ui.events.export.column.countdown", "Countdown"),
+		_t("base.ui.events.export.column.x", "X"),
+		_t("base.ui.events.export.column.z", "Z"),
+		_t("base.ui.events.export.column.target", "Target"),
+		_t("base.ui.events.export.column.attendance", "Attendance"),
+		_t("base.ui.events.export.column.expected", "Expected attendance"),
+		_t("base.ui.events.export.column.cost", "Cost"),
+		_t("base.ui.events.export.column.happiness_per_day", "Happiness/day"),
+		_t("base.ui.events.export.column.happiness_total", "Happiness total"),
+		_t("base.ui.events.export.column.summary", "Summary"),
+		_t("base.ui.events.export.column.effects", "Effects/description"),
+		_t("base.ui.events.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled calendar event (upcoming, active, session completed) in the
+## same deterministic calendar/model order as the panel, independent of the
+## active kind filter, scroll position, or any display cap. Absent, invalid, or
+## negative fields stay `—` and their explicit localized reasons join Missing.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _state_ok() or _all_model_rows.is_empty():
+		return rows
+	var current_day := int(_model.get("day", 0))
+	for raw_entry in _all_model_rows:
+		if not (raw_entry is Dictionary):
+			continue
+		var row: Dictionary = raw_entry
+		var raw = row.get("raw", {})
+		var fields: Dictionary = {}
+		if raw is Dictionary:
+			fields = raw
+		rows.append(_export_row(row, fields, current_day))
+	return rows
+
+
+func _export_row(row: Dictionary, raw: Dictionary, current_day: int) -> Array:
+	var missing: Array = []
+	var status := str(row.get("status", ""))
+	var status_cell := NOT_AVAILABLE
+	if not status.is_empty():
+		status_cell = status
+	else:
+		_add_missing(missing, _export_reason("status", "Status unavailable"))
+	var state_cell := NOT_AVAILABLE
+	if not status.is_empty():
+		state_cell = _status_name(status)
+	else:
+		_add_missing(missing, _export_reason("state", "State unavailable"))
+
+	var id_value = _export_int(raw, "id", 0)
+	var id_cell := NOT_AVAILABLE
+	if id_value != null:
+		id_cell = _int(int(id_value))
+	else:
+		_add_missing(missing, _export_reason("id", "ID unavailable"))
+
+	var kind_cell := NOT_AVAILABLE
+	var kind_text := ""
+	var raw_kind = raw.get("kind", null)
+	if raw_kind is String and not str(raw_kind).strip_edges().is_empty():
+		kind_cell = str(raw_kind).strip_edges()
+		kind_text = _kind_text(kind_cell)
+	else:
+		_add_missing(missing, _export_reason("kind", "Kind unavailable"))
+	var kind_label_cell := NOT_AVAILABLE
+	if not kind_text.is_empty():
+		kind_label_cell = kind_text
+	else:
+		_add_missing(missing, _export_reason("kind_label", "Localized kind unavailable"))
+
+	var name_cell := NOT_AVAILABLE
+	var raw_name = raw.get("name", raw.get("event_name", null))
+	if raw_name is String and not str(raw_name).strip_edges().is_empty():
+		name_cell = str(raw_name).strip_edges()
+	elif not kind_text.is_empty():
+		name_cell = kind_text
+	else:
+		_add_missing(missing, _export_reason("name", "Event name unavailable"))
+
+	var start_value = _export_int(raw, "start_day", 0)
+	var start_cell := NOT_AVAILABLE
+	if start_value != null:
+		start_cell = _int(int(start_value))
+	else:
+		_add_missing(missing, _export_reason("start_day", "Start day unavailable"))
+	var end_value = _export_int(raw, "end_day", 0)
+	var end_valid := end_value != null \
+		and (start_value == null or int(end_value) > int(start_value))
+	var end_cell := NOT_AVAILABLE
+	if end_valid:
+		end_cell = _int(int(end_value))
+	else:
+		_add_missing(missing, _export_reason("end_day", "End day unavailable"))
+
+	var schedule_cell := NOT_AVAILABLE
+	var last_cell := NOT_AVAILABLE
+	if start_value != null and end_valid:
+		schedule_cell = _day_text(int(start_value), int(end_value))
+		last_cell = _int(int(end_value) - 1)
+	else:
+		_add_missing(missing, _export_reason("schedule", "Schedule unavailable"))
+		if not end_valid:
+			_add_missing(missing, _export_reason("last_day", "Last day unavailable"))
+		if start_value == null:
+			_add_missing(missing, _export_reason("last_day", "Last day unavailable"))
+
+	var duration_value = _export_int(raw, "duration_days", 1)
+	if duration_value == null and start_value != null and end_valid:
+		duration_value = int(end_value) - int(start_value)
+	var duration_cell := NOT_AVAILABLE
+	if duration_value != null:
+		duration_cell = _int(int(duration_value))
+	else:
+		_add_missing(missing, _export_reason("duration_days", "Duration unavailable"))
+
+	var elapsed_value = _export_int(raw, "days_elapsed", 0)
+	var elapsed_cell := NOT_AVAILABLE
+	if elapsed_value != null:
+		elapsed_cell = _int(int(elapsed_value))
+	else:
+		_add_missing(missing, _export_reason("days_elapsed", "Days elapsed unavailable"))
+
+	var remaining_value = _export_int(raw, "remaining_days", 0)
+	if remaining_value == null and duration_value != null and elapsed_value != null:
+		remaining_value = maxi(0, int(duration_value) - int(elapsed_value))
+	elif remaining_value == null and status == "upcoming" and duration_value != null:
+		remaining_value = int(duration_value)
+	var remaining_cell := NOT_AVAILABLE
+	if remaining_value != null:
+		remaining_cell = _int(int(remaining_value))
+	else:
+		_add_missing(missing, _export_reason("days_remaining", "Days remaining unavailable"))
+
+	var countdown_cell := NOT_AVAILABLE
+	match status:
+		"completed":
+			_add_missing(missing, _export_reason("completed", "Event completed"))
+		"active":
+			var left_days = -1
+			if end_valid:
+				left_days = maxi(1, int(end_value) - current_day)
+			elif remaining_value != null and int(remaining_value) > 0:
+				left_days = int(remaining_value)
+			if left_days > 0:
+				countdown_cell = _t(
+					"base.ui.events.export.countdown_active_one", "1 day left"
+				) if left_days == 1 else _t(
+					"base.ui.events.export.countdown_active",
+					"{days} days left",
+					{"days": _int(left_days)}
+				)
+			else:
+				_add_missing(missing, _export_reason("countdown", "Countdown unavailable"))
+		"upcoming":
+			if start_value != null:
+				var wait_days := maxi(1, int(start_value) - current_day)
+				countdown_cell = _t(
+					"base.ui.events.export.countdown_upcoming_one", "in 1 day"
+				) if wait_days == 1 else _t(
+					"base.ui.events.export.countdown_upcoming",
+					"in {days} days",
+					{"days": _int(wait_days)}
+				)
+			else:
+				_add_missing(missing, _export_reason("countdown", "Countdown unavailable"))
+		_:
+			_add_missing(missing, _export_reason("countdown", "Countdown unavailable"))
+
+	var location = _export_location(raw)
+	var x_cell := NOT_AVAILABLE
+	var z_cell := NOT_AVAILABLE
+	var target_cell := NOT_AVAILABLE
+	if location != null:
+		x_cell = _format_coord(float(location[0]))
+		z_cell = _format_coord(float(location[1]))
+		target_cell = _t(
+			"base.ui.events.export.target", "X {x}, Z {z}",
+			{"x": x_cell, "z": z_cell}
+		)
+	else:
+		_add_missing(missing, _export_reason("location", "Location unavailable"))
+
+	var attendance_cell := NOT_AVAILABLE
+	if status == "upcoming":
+		_add_missing(missing, _export_reason(
+			"attendance_pending", "Attendance pending: event has not started"
+		))
+	elif status == "active" or status == "completed":
+		var attendance_value = _finite_nonneg(raw, "attendance_total")
+		if attendance_value == null:
+			_add_missing(missing, _export_reason("attendance", "Attendance unavailable"))
+		else:
+			attendance_cell = _int(int(round(float(attendance_value))))
+	else:
+		_add_missing(missing, _export_reason("attendance", "Attendance unavailable"))
+
+	var expected_value = _first_nonneg(
+		raw, ["expected_attendance", "expected_total", "expected"]
+	)
+	var expected_cell := NOT_AVAILABLE
+	if expected_value != null:
+		expected_cell = _format_coord(float(expected_value))
+	else:
+		_add_missing(missing, _export_reason(
+			"expected", "Expected attendance not modeled"
+		))
+
+	var cost_value = _finite_nonneg(raw, "cost")
+	var cost_cell := NOT_AVAILABLE
+	if cost_value != null:
+		cost_cell = _format_cost(float(cost_value))
+	else:
+		_add_missing(missing, _export_reason("cost", "Cost unavailable"))
+
+	var happiness_value = _finite_nonneg(raw, "happiness_per_day")
+	var happiness_cell := NOT_AVAILABLE
+	if happiness_value != null:
+		happiness_cell = _float(float(happiness_value), 2)
+	else:
+		_add_missing(missing, _export_reason(
+			"happiness_per_day", "Happiness per day unavailable"
+		))
+	var total_value = _finite_nonneg(raw, "happiness_total")
+	if total_value == null and happiness_value != null and duration_value != null:
+		total_value = float(happiness_value) * float(duration_value)
+	var total_cell := NOT_AVAILABLE
+	if total_value != null:
+		total_cell = _float(float(total_value), 2)
+	else:
+		_add_missing(missing, _export_reason(
+			"happiness_total", "Happiness total unavailable"
+		))
+
+	var summary_cell := NOT_AVAILABLE
+	var summary_text := str(row.get("text", "")).strip_edges()
+	if not summary_text.is_empty():
+		summary_cell = summary_text
+	else:
+		_add_missing(missing, _export_reason("summary", "Summary unavailable"))
+
+	var effects_text := _format_effects(raw)
+	var effects_cell := NOT_AVAILABLE
+	if not effects_text.is_empty():
+		effects_cell = effects_text
+	else:
+		_add_missing(missing, _export_reason(
+			"effects", "Effects or description not modeled"
+		))
+
+	var missing_cell := "; ".join(PackedStringArray(missing))
+	return [
+		id_cell, kind_cell, name_cell, kind_label_cell, status_cell, state_cell,
+		schedule_cell, start_cell, end_cell, last_cell, duration_cell,
+		elapsed_cell, remaining_cell, countdown_cell, x_cell, z_cell, target_cell,
+		attendance_cell, expected_cell, cost_cell, happiness_cell, total_cell,
+		summary_cell, effects_cell, missing_cell,
+	]
+
+
+func _export_reason(key: String, fallback: String) -> String:
+	return _t("base.ui.events.export.reason.%s" % key, fallback)
+
+
+func _add_missing(missing: Array, reason: String) -> void:
+	if reason.is_empty() or missing.has(reason):
+		return
+	missing.append(reason)
+
+
+func _finite_number(item: Dictionary, key: String):
+	if not item.has(key):
+		return null
+	var raw = item.get(key, null)
+	if not (raw is int or raw is float):
+		return null
+	var value := float(raw)
+	if not is_finite(value):
+		return null
+	return value
+
+
+func _finite_nonneg(item: Dictionary, key: String):
+	var value = _finite_number(item, key)
+	if value == null or float(value) < 0.0:
+		return null
+	return value
+
+
+func _first_nonneg(item: Dictionary, keys: Array):
+	for key in keys:
+		var value = _finite_nonneg(item, key)
+		if value != null:
+			return value
+	return null
+
+
+func _export_int(item: Dictionary, key: String, min_value: int = 0):
+	var value = _finite_number(item, key)
+	if value == null:
+		return null
+	var number := float(value)
+	if number < float(min_value) or number != floorf(number):
+		return null
+	return int(number)
+
+
+func _export_location(raw: Dictionary):
+	var x_value = _finite_number(raw, "x")
+	var z_value = _finite_number(raw, "z")
+	if x_value != null and z_value != null:
+		return [float(x_value), float(z_value)]
+	for key in ["cell", "target", "location"]:
+		if raw.has(key):
+			var point = _export_point(raw.get(key))
+			if point != null:
+				return point
+	return null
+
+
+func _export_point(value):
+	if value is Array and (value as Array).size() >= 2:
+		var x_v = _value_number((value as Array)[0])
+		var z_v = _value_number((value as Array)[1])
+		if x_v != null and z_v != null:
+			return [float(x_v), float(z_v)]
+	elif value is Dictionary:
+		var x_v = _finite_number(value as Dictionary, "x")
+		var z_v = _finite_number(value as Dictionary, "z")
+		if x_v != null and z_v != null:
+			return [float(x_v), float(z_v)]
+	elif typeof(value) == TYPE_VECTOR2:
+		var vector: Vector2 = value
+		if is_finite(vector.x) and is_finite(vector.y):
+			return [vector.x, vector.y]
+	return null
+
+
+func _value_number(value):
+	if not (value is int or value is float):
+		return null
+	var number := float(value)
+	if not is_finite(number):
+		return null
+	return number
+
+
+func _format_effects(raw: Dictionary) -> String:
+	for key in ["effects", "effect", "description", "desc"]:
+		if not raw.has(key):
+			continue
+		var text := _format_modeled_value(raw.get(key)).strip_edges()
+		if not text.is_empty():
+			return text
+	return ""
+
+
+func _format_modeled_value(value) -> String:
+	if value is String:
+		return str(value).strip_edges()
+	if value is Array:
+		var parts: PackedStringArray = PackedStringArray()
+		for entry in (value as Array):
+			var text := _format_modeled_value(entry)
+			if not text.is_empty():
+				parts.append(text)
+		return " · ".join(parts)
+	if value is Dictionary:
+		var keys: Array = (value as Dictionary).keys()
+		keys.sort_custom(func(a, b): return str(a) < str(b))
+		var parts: PackedStringArray = PackedStringArray()
+		for key in keys:
+			var text := _format_modeled_value((value as Dictionary).get(key))
+			if text.is_empty():
+				continue
+			parts.append("%s: %s" % [str(key), text])
+		return "; ".join(parts)
+	if value == null:
+		return ""
+	if value is bool:
+		return "true" if bool(value) else "false"
+	return str(value).strip_edges()
+
+
+func _format_cost(value: float) -> String:
+	if is_equal_approx(value, roundf(value)):
+		return _int(roundi(value))
+	return _float(value, 2)
+
+
+func _format_coord(value: float) -> String:
+	if is_equal_approx(value, roundf(value)):
+		return _int(roundi(value))
+	return _float(value, 2)
+
+
+func tsv_escape(value: String) -> String:
+	if not (value.contains("\t") or value.contains("\n")
+			or value.contains("\r") or value.contains("\"")):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _state_ok() or _all_model_rows.is_empty():
+		return ""
+	var title_text := _title.text if _title != null else ""
+	var summary_text := _summary.text if _summary != null else ""
+	var summary_line := _t(
+		"base.ui.events.export.summary", "{title} — {summary}",
+		{"title": title_text, "summary": summary_text}
+	)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "# " + summary_line.replace("\n", " ") + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _state_ok() or _all_model_rows.is_empty():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _set_export_status(text: String, kind: String) -> void:
+	set_status(text, false)
+	announce(text, kind)
+
+
+func copy_events() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false, "status": "closed", "text": "", "rows": 0,
+		"clipboard": false, "written": false, "reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_export_status(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var row_count := export_rows().size()
+	result["ok"] = true
+	result["rows"] = row_count
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.events.copied", "Copied {rows} event rows.",
+			{"rows": _int(row_count)}
+		)
+	else:
+		msg = _t(
+			"base.ui.events.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} event rows recorded.",
+			{"rows": _int(row_count)}
+		)
+	_set_export_status(msg, "copy")
+	return result
+
+
+func export_events(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false, "status": "closed", "path": "", "file": "",
+		"rows": 0, "bytes": 0, "written": false, "text": "", "error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_export_status(missing_msg, "export")
+		return result
+	var row_count := export_rows().size()
+	result["rows"] = row_count
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		_set_export_status(_t(
+			"base.ui.events.export_too_large",
+			"Events calendar too large to export."
+		), "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_export_status(_t(
+			"base.ui.events.export_failed", "Export failed: {reason}.",
+			{"reason": fail_reason}
+		), "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	_set_export_status(_t(
+		"base.ui.events.exported", "Exported {rows} event rows to {file}.",
+		{"rows": _int(row_count), "file": abs_path.get_file()}
+	), "export")
+	return result
+
+
 # --- announcements and status ---------------------------------------------
 
 func set_status(text: String, is_error: bool = false) -> void:
-	_status_text = text.strip_edges()
+	_status_text = _clip_to(text, A11Y_STATUS_LIMIT)
 	_status_is_error = is_error
 	_update_status_label()
 
@@ -1410,12 +2371,13 @@ func announce(text: String, kind: String = "info") -> void:
 	var message := text.strip_edges()
 	if message.is_empty():
 		return
+	var bounded := _bounded(message)
 	if _a11y != null:
 		_a11y.accessibility_live = A11Y_LIVE_POLITE
-		_a11y.text = message
-		_a11y.accessibility_name = _bounded(message)
-		_a11y.accessibility_description = _bounded(message)
-	_last_announcement = message
+		_a11y.text = bounded
+		_a11y.accessibility_name = bounded
+		_a11y.accessibility_description = bounded
+	_last_announcement = bounded
 	_last_announcement_kind = kind
 	_announce_count += 1
 
@@ -1725,6 +2687,11 @@ func accessibility_snapshot() -> Dictionary:
 			"selected": chip != null and chip.button_pressed,
 		})
 	return {
+		"copy": _bounded(str(_copy_button.accessibility_name)) if _copy_button != null else "",
+		"copy_desc": _bounded(str(_copy_button.accessibility_description)) if _copy_button != null else "",
+		"export": _bounded(str(_export_button.accessibility_name)) if _export_button != null else "",
+		"export_desc": _bounded(str(_export_button.accessibility_description)) if _export_button != null else "",
+		"status": _bounded(_status_text),
 		"title": _bounded(accessibility_name),
 		"description": _bounded(accessibility_description),
 		"summary": _bounded(str(_summary.accessibility_name)) if _summary != null else "",
@@ -1765,9 +2732,13 @@ func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
 
 
 func _bounded(text: String) -> String:
+	return _clip_to(text, A11Y_DESC_MAX)
+
+
+func _clip_to(text: String, limit: int) -> String:
 	var trimmed := text.strip_edges()
-	if trimmed.length() > A11Y_DESC_MAX:
-		return trimmed.substr(0, A11Y_DESC_MAX).strip_edges()
+	if trimmed.length() > limit:
+		return trimmed.substr(0, limit).strip_edges()
 	return trimmed
 
 

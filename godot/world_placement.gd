@@ -2361,9 +2361,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_data_table()
 		return
 	# The events calendar is modal: Ctrl+E toggles it, Esc/B closes it, and
-	# every other key is routed to the panel and swallowed. While location
-	# picking is armed the modal is hidden, so a world click picks the event
-	# cell and a right-click cancels picking.
+	# every other key is routed to the panel and swallowed (including Ctrl+C
+	# copy and focused Copy/Export action keys). While location picking is
+	# armed the modal is hidden, so a world click picks the event cell and a
+	# right-click cancels picking.
 	if events_panel != null and events_panel.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
@@ -7621,6 +7622,7 @@ func _input(event: InputEvent) -> void:
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
 			return
+	# City events calendar modal pad ring (including Copy/Export actions).
 	if events_panel != null and events_panel.is_open():
 		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
 			var events_action := _gamepad_action_for_event(event)
