@@ -1257,6 +1257,7 @@ fn empty_account_store() -> Result<AccountStore, AuthError> {
 fn provision_account(
     display_name: &str,
     password: &str,
+    role: AccountRole,
     now_secs: u64,
     path: &Path,
 ) -> Result<AccountAddReport, AuthError> {
@@ -1272,7 +1273,7 @@ fn provision_account(
         argon2id_hash: hash_password(password)?,
         created_at: now_secs.max(1),
         disabled: false,
-        role: AccountRole::default(),
+        role,
     };
     let account_id = record.account_id.to_string();
     let display_name = record.display_name.clone();
@@ -1314,34 +1315,144 @@ fn account_add_error(code: &str, message: &str) -> ! {
     std::process::exit(2)
 }
 
-/// `--account-add NAME --accounts PATH`: provision one account, print a
-/// hash-free marker, and exit 0.
+/// Strictly parsed `--account-add` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountAddOptions {
+    name: String,
+    path: PathBuf,
+    role: AccountRole,
+    password_env: String,
+}
+
+/// Strictly parse `--account-add NAME --accounts PATH [--role ROLE]
+/// [--account-password-env VAR]`.
+///
+/// Unknown flags, `--flag=VALUE` spellings, duplicate flags (including
+/// duplicate `--role`), dangling values, and invalid roles are rejected before
+/// any password environment read or account store access. `--role` is valid
+/// only for this provisioning mode and defaults to `mayor` when omitted.
+fn parse_account_add_options(args: &[String]) -> Result<AccountAddOptions, AccountCliArgError> {
+    let mut name: Option<String> = None;
+    let mut path: Option<PathBuf> = None;
+    let mut role: Option<AccountRole> = None;
+    let mut password_env: Option<String> = None;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--account-add" => {
+                if name.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "--account-add may be supplied only once",
+                    ));
+                }
+                name = Some(account_cli_next_value(
+                    &mut iter,
+                    "--account-add",
+                    "a name",
+                )?);
+            }
+            "--accounts" => {
+                if path.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "--accounts may be supplied only once",
+                    ));
+                }
+                path = Some(PathBuf::from(account_cli_next_value(
+                    &mut iter,
+                    "--accounts",
+                    "a path",
+                )?));
+            }
+            "--role" => {
+                if role.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "--role may be supplied only once",
+                    ));
+                }
+                let raw_role = account_cli_next_value(&mut iter, "--role", "a role")?;
+                let parsed = AccountRole::parse(&raw_role).map_err(|error| AccountCliArgError {
+                    code: error.code(),
+                    message: error.message().to_string(),
+                })?;
+                role = Some(parsed);
+            }
+            "--account-password-env" => {
+                if password_env.is_some() {
+                    return Err(AccountCliArgError::argument(
+                        "--account-password-env may be supplied only once",
+                    ));
+                }
+                password_env = Some(account_cli_next_value(
+                    &mut iter,
+                    "--account-password-env",
+                    "a variable name",
+                )?);
+            }
+            value
+                if value.starts_with("--account-add=")
+                    || value.starts_with("--accounts=")
+                    || value.starts_with("--role=")
+                    || value.starts_with("--account-password-env=") =>
+            {
+                return Err(AccountCliArgError::argument(format!(
+                    "flags do not accept `=`, got `{value}`"
+                )));
+            }
+            value => {
+                return Err(AccountCliArgError::argument(format!(
+                    "unexpected argument `{value}`"
+                )));
+            }
+        }
+    }
+    let Some(name) = name else {
+        return Err(AccountCliArgError::argument(
+            "--account-add NAME is required",
+        ));
+    };
+    let Some(path) = path else {
+        return Err(AccountCliArgError {
+            code: ACCOUNT_PATH_REQUIRED,
+            message: "--account-add requires --accounts PATH".to_string(),
+        });
+    };
+    Ok(AccountAddOptions {
+        name,
+        path,
+        role: role.unwrap_or_default(),
+        password_env: password_env.unwrap_or_else(|| ACCOUNT_PASSWORD_ENV.to_string()),
+    })
+}
+
+/// `--account-add NAME --accounts PATH [--role viewer|mayor|admin]`:
+/// provision one account, print a hash-free marker, and exit 0.
 ///
 /// This is an operator mode. It never serves, never binds, and never writes a
 /// world save; a failed provisioning attempt exits 2 and leaves the file as it
-/// was.
-fn run_account_add(args: &[String], name: &str) -> ! {
-    let path = match key_value_arg(args, "--accounts") {
-        Ok(Some(path)) => PathBuf::from(path),
-        Ok(None) => account_add_error(
-            ACCOUNT_PATH_REQUIRED,
-            "--account-add requires --accounts PATH",
-        ),
-        Err(message) => account_add_error(ACCOUNT_ARGUMENT_INVALID, &message),
+/// was. Omitting `--role` keeps the legacy default `mayor` record (serialized
+/// without a `role` field, exactly like existing accounts).
+fn run_account_add(args: &[String]) -> ! {
+    let options = match parse_account_add_options(args) {
+        Ok(options) => options,
+        Err(error) => account_add_error(error.code, &error.message),
     };
-    let env_name = match key_value_arg(args, "--account-password-env") {
-        Ok(Some(name)) => name,
-        Ok(None) => ACCOUNT_PASSWORD_ENV.to_string(),
-        Err(message) => account_add_error(ACCOUNT_ARGUMENT_INVALID, &message),
-    };
-    let password = match std::env::var(&env_name) {
+    let password = match std::env::var(&options.password_env) {
         Ok(password) if !password.is_empty() => password,
         _ => account_add_error(
             ACCOUNT_PASSWORD_MISSING,
-            &format!("set the password environment variable {env_name}; there is no prompt"),
+            &format!(
+                "set the password environment variable {}; there is no prompt",
+                options.password_env
+            ),
         ),
     };
-    match provision_account(name, &password, clock_secs(), &path) {
+    match provision_account(
+        &options.name,
+        &password,
+        options.role,
+        clock_secs(),
+        &options.path,
+    ) {
         Ok(report) => {
             // Id, label, and count only: the hash, the password, and the salt
             // never reach stdout or stderr.
@@ -2618,7 +2729,11 @@ fn print_usage() {
             "  --accounts PATH            Operator account JSON, 0600 on Unix\n",
             "                             Prints SERVER_ACCOUNTS accounts=N status=ok\n",
             "                             Without --listen: validate and exit 0\n",
-            "  --account-add NAME         Provision one local account into --accounts,\n",
+            "  --account-add NAME         Provision one local account into --accounts\n",
+            "                             (optional --role viewer|mayor|admin; default\n",
+            "                             mayor, serialized as an omitted role field);\n",
+            "                             strict flags reject `=`, duplicates, unknown\n",
+            "                             options, and invalid roles before any access\n",
             "  --account-list             Read-only list of accounts from --accounts\n",
             "                             (one hash-free ACCOUNT line per record in\n",
             "                             account-id order, then SERVER_ACCOUNT_LIST);\n",
@@ -2765,15 +2880,24 @@ fn main() {
     }
     // Provisioning is an operator mode: it writes the account file and exits
     // before any smoke, load, or bind runs. It is never a served command.
-    match key_value_arg(&args, "--account-add") {
-        Ok(Some(name)) => run_account_add(&args, &name),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!(
-                "SERVER_ACCOUNT_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
+    if args
+        .iter()
+        .skip(1)
+        .any(|argument| argument == "--account-add" || argument.starts_with("--account-add="))
+    {
+        run_account_add(&args);
+    }
+    // `--role` belongs only to `--account-add`; reject a stray or combined use
+    // before any account file could be read or written.
+    if args
+        .iter()
+        .skip(1)
+        .any(|argument| argument == "--role" || argument.starts_with("--role="))
+    {
+        account_add_error(
+            ACCOUNT_ARGUMENT_INVALID,
+            "--role is valid only with --account-add NAME --accounts PATH",
+        );
     }
 
     if has_flag("--loopback-smoke") {
