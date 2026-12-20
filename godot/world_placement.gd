@@ -207,7 +207,9 @@ const BULLDOZE_OUTLINE_LIFT_M := 0.3
 const BULLDOZE_DRAG_MAX := 64
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
-const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+const DEMAND_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Sections quick-jump index owns while focused.
 const DASHBOARD_INDEX_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -2569,6 +2571,40 @@ func _unhandled_input(event: InputEvent) -> void:
 						"ui_up" if event.physical_keycode == KEY_UP else "ui_down"
 					)
 					return
+		# F1 Demand & capacity Copy/Export controls: Ctrl+C copies while the
+		# section owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch the pair. Edge rows enter the pair with Left/Right
+		# and Up/Down keep the existing dashboard routing.
+		if dashboard_visible and demand_panel != null \
+				and demand_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				demand_panel.copy_demand()
+				return
+			if demand_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+					KEY_LEFT, KEY_RIGHT,
+				]:
+					if demand_panel.handle_key(event.physical_keycode):
+						return
+				if event.physical_keycode in [KEY_UP, KEY_DOWN]:
+					_dispatch_gamepad(
+						"ui_up" if event.physical_keycode == KEY_UP
+						else "ui_down")
+					return
+			elif demand_panel.has_row_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if event.physical_keycode == KEY_LEFT:
+					if demand_panel.handle_pad("ui_left"):
+						return
+				elif event.physical_keycode == KEY_RIGHT:
+					if demand_panel.handle_pad("ui_right"):
+						return
 		# F1 Zone mix Copy/Export controls: Ctrl+C copies while the section owns
 		# focus; focused actions activate on Enter/Space/A and Left/Right
 		# switch the pair. Row arrows keep their existing focus-ring behavior.
@@ -8898,10 +8934,31 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_last()
 		else:
 			handled = construction_queue_panel.handle_pad(action)
-	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
-			and DEMAND_PANEL_PAD_ACTIONS.has(action):
+	elif dashboard_visible and demand_panel != null \
+			and demand_panel.has_control_focus() \
+			and DEMAND_PANEL_PAD_ACTIONS.has(action) \
+			and ((action != "ui_left" and action != "ui_right") \
+				or demand_panel.has_action_focus() \
+				or demand_panel.focused_index() == 0 \
+				or demand_panel.focused_index() == demand_panel.rows().size() - 1):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif demand_panel.has_action_focus():
+			if action == "ui_up":
+				handled = demand_panel.focus_last()
+			elif action == "ui_down":
+				if production_panel != null:
+					handled = production_panel.focus_first()
+				elif zone_mix_panel != null:
+					handled = zone_mix_panel.focus_first()
+				elif district_budget_panel != null and district_budget_panel.row_count() > 0:
+					handled = district_budget_panel.focus_first()
+				elif dashboard_policy_button != null:
+					handled = _focus_dashboard_policy_row()
+				elif budget_panel != null:
+					handled = budget_panel.focus_first()
+			else:
+				handled = demand_panel.handle_pad(action)
 		elif action == "ui_up" and demand_panel.focused_index() == 0 \
 				and dashboard_index != null and dashboard_index.visible_count() > 0:
 			handled = dashboard_index.focus_first()

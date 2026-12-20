@@ -78,6 +78,15 @@ const EPSILON := 0.000_001
 
 const A11Y_NAME_LIMIT := 80
 const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_LIMIT := 120
+const A11Y_STATUS_LIMIT := 160
+const A11Y_LIVE_POLITE := 1
+const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "demand.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_COLUMN_COUNT := 7
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -107,6 +116,29 @@ var _waste_warning := ""
 var _waste_texts: Dictionary = {}
 var _crime_state: Dictionary = {}
 var _tourism_state: Dictionary = {}
+var _city_state: Dictionary = {}
+var _utilities_state: Dictionary = {}
+var _health_state: Dictionary = {}
+var _hints_state_label := ""
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
+var _live: Label
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
 
 
 func _init() -> void:
@@ -166,6 +198,79 @@ func _init() -> void:
 	_build_waste_section()
 	_build_tourism_section()
 	_build_hints_section()
+	_build_actions()
+
+
+## Focusable Copy / Export TSV actions sit after the hints section so the
+## existing row order and focus indices stay unchanged. They are hidden and
+## disabled until the section is visible with modeled demand data.
+func _build_actions() -> void:
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "DemandActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "DemandCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "DemandExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "DemandStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
+	_live = Label.new()
+	_live.name = "DemandLive"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live)
+
+	visibility_changed.connect(_on_visibility_changed)
+
+
+func _make_action_button(label: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = label
+	button.focus_mode = Control.FOCUS_NONE
+	button.disabled = true
+	button.visible = false
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = label
+	button.accessibility_description = label
+	return button
 
 
 ## The Tourism section is appended after Waste and before the hints row, so
@@ -270,6 +375,8 @@ func _build_hints_section() -> void:
 func _ready() -> void:
 	# Paths are only absolute once the section is inside the dashboard tree.
 	_wire_focus_ring()
+	_wire_action_neighbors()
+	_sync_actions()
 
 
 ## The Waste section is appended after the hints row so the original rows and
@@ -327,20 +434,23 @@ func _build_waste_section() -> void:
 ## Feed the live `waste_state()` dictionary. The section only formats it; no
 ## world, simulation, or save write is reachable from here.
 func set_waste_state(state: Dictionary) -> void:
-	_waste_state = state.duplicate()
+	_waste_state = state.duplicate(true)
 	_refresh_waste()
+	_sync_actions()
 
 
 ## Feed the live `crime_state()` dictionary. The row only formats it.
 func set_crime_state(state: Dictionary) -> void:
-	_crime_state = state.duplicate()
+	_crime_state = state.duplicate(true)
 	_refresh_safety()
+	_sync_actions()
 
 
 ## Feed the live `tourism_state()` dictionary. The row only formats it.
 func set_tourism_state(state: Dictionary) -> void:
-	_tourism_state = state.duplicate()
+	_tourism_state = state.duplicate(true)
 	_refresh_tourism()
+	_sync_actions()
 
 
 ## Warning line for the HUD, or `""` when waste is closed or healthy. A full
@@ -381,31 +491,39 @@ func configure(i18n) -> void:
 	_refresh_waste()
 	_refresh_safety()
 	_refresh_tourism()
+	_sync_actions()
+	_wire_action_neighbors()
 
 
 ## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
 ## and only formats it, so nothing here can mutate the world.
 func set_hints_state(state: Dictionary) -> void:
-	_hints_state = state.duplicate()
+	_hints_state = state.duplicate(true)
 	_refresh_hints()
+	_sync_actions()
 
 
 ## Rewrite the rows from live bridge dictionaries. Returns the status of each
 ## row for callers and the smoke. Unknown or zeroed data stays `—`.
 func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {}, tourism = null) -> Dictionary:
+	_city_state = city.duplicate(true)
+	_utilities_state = utilities.duplicate(true)
+	_health_state = health.duplicate(true) if health is Dictionary else {}
 	if tourism is Dictionary:
-		_tourism_state = (tourism as Dictionary).duplicate()
+		_tourism_state = (tourism as Dictionary).duplicate(true)
 	_refresh_titles()
 	_refresh_housing(city)
 	_refresh_jobs(city)
 	_refresh_utilities(utilities)
 	_refresh_education(city)
 	_refresh_health(health)
-	_crime_state = crime.duplicate()
+	_crime_state = crime.duplicate(true) if crime is Dictionary else {}
 	_refresh_safety()
 	_refresh_hints()
 	_refresh_waste()
 	_refresh_tourism()
+	_sync_actions()
+	_wire_action_neighbors()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
@@ -505,10 +623,28 @@ func move_focus(step: int) -> int:
 	return index
 
 
-## Handle the four pad actions the section owns. The host closes the dashboard
-## on `ui_cancel`; the section leaves it unhandled so the normal back gesture
-## still works. Other pad actions fall through to the world build loop.
+## Handle the pad actions the section owns. Up/Down keep the existing row wrap
+## (and the hints row Accept toggle); Left on the first row and Right on the
+## last row enter the Copy/Export pair, where Left/Right switch, Accept
+## activates, Up returns to the hints row, and Down returns to the first row.
+## The host closes the dashboard on `ui_cancel`, so it stays unhandled here.
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				return focus_first()
+		return false
 	match action:
 		"ui_up":
 			move_focus(-1)
@@ -522,6 +658,47 @@ func handle_pad(action: String) -> bool:
 			if _hints_header != null and _hints_header.has_focus():
 				_press_hints()
 			return has_row_focus()
+		"ui_left":
+			if _actions_enabled() and focused_index() == 0:
+				return focus_export()
+			return false
+		"ui_right":
+			if _actions_enabled() and focused_index() == _rows.size() - 1:
+				return focus_copy()
+			return false
+	return false
+
+
+## Keyboard path for the Copy/Export pair and Ctrl+C while the section owns
+## focus. Enter/Space/A activate the focused action and Left/Right switch the
+## pair; row activation stays on the existing Button/focus path.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if not is_visible_in_tree():
+		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_demand()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
+			return true
+	return false
+
+
+## Row/keyboard Accept: activate a focused action or reuse the existing row
+## behavior (the hints row toggles; other rows only report focus).
+func handle_accept() -> bool:
+	if has_action_focus():
+		_activate_action()
+		return true
+	if has_row_focus():
+		return handle_pad("ui_accept")
 	return false
 
 
@@ -561,6 +738,7 @@ func _refresh_hints() -> void:
 	var enabled := bool(_hints_state.get("enabled", false))
 	var available := bool(_hints_state.get("ok", false)) and bool(_hints_state.get("available", false))
 	if not available:
+		_hints_state_label = NOT_AVAILABLE
 		_hints_text = _t("base.ui.demand.hints.header", "{title} · {state} · {key}", {
 			"title": _t("base.ui.demand.hints.title", "Demand hints"),
 			"state": "—",
@@ -597,6 +775,7 @@ func _refresh_hints() -> void:
 		state_text = _t("base.ui.demand.hints.no_spots", "no spots")
 	else:
 		state_text = _t("base.ui.demand.hints.on", "On")
+	_hints_state_label = state_text
 	_hints_text = _t("base.ui.demand.hints.header", "{title} · {state} · {key}", {
 		"title": _t("base.ui.demand.hints.title", "Demand hints"),
 		"state": state_text,
@@ -670,6 +849,34 @@ func _wire_focus_ring() -> void:
 		_rows[index].focus_neighbor_bottom = next.get_path()
 
 
+## Wire the Copy/Export pair to each other and to the first/last row edges so
+## the pair joins the existing focus ring without changing the row Up/Down
+## wrap order.
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree() \
+			or not _copy_button.is_inside_tree() \
+			or not _export_button.is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	if _rows.is_empty():
+		return
+	var first_row: Button = _rows[0]
+	var last_row: Button = _rows[_rows.size() - 1]
+	_copy_button.focus_neighbor_top = last_row.get_path()
+	_export_button.focus_neighbor_top = last_row.get_path()
+	_copy_button.focus_neighbor_bottom = first_row.get_path()
+	_export_button.focus_neighbor_bottom = first_row.get_path()
+	if _actions_enabled():
+		first_row.focus_neighbor_left = _export_button.get_path()
+		last_row.focus_neighbor_right = _copy_button.get_path()
+	else:
+		first_row.focus_neighbor_left = NodePath()
+		last_row.focus_neighbor_right = NodePath()
+
+
 func _make_focus_ring() -> StyleBoxFlat:
 	var ring := StyleBoxFlat.new()
 	ring.bg_color = FOCUS_FILL
@@ -680,6 +887,7 @@ func _make_focus_ring() -> StyleBoxFlat:
 
 
 func _refresh_titles() -> void:
+	_refresh_action_texts()
 	if _i18n == null:
 		return
 	_title.text = _t("base.ui.demand.title", "Demand & capacity")
@@ -687,6 +895,39 @@ func _refresh_titles() -> void:
 	for key in ROW_KEYS:
 		var header: Button = _by_key[key]["header"]
 		header.accessibility_name = _empty_a11y_name(key)
+
+
+func _refresh_action_texts() -> void:
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.demand.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(_t(
+			"base.ui.demand.copy_desc",
+			"Copy the full demand and capacity data as TSV."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		_export_button.text = _t("base.ui.demand.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(_t(
+			"base.ui.demand.export_desc",
+			"Save the full demand and capacity data as a TSV file."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _status != null and not _status_text.is_empty():
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+	if _live != null:
+		_live.accessibility_name = _clip(
+			_t("base.ui.demand.a11y.live", "Demand announcements"),
+			A11Y_NAME_LIMIT)
+		if _last_announcement.is_empty():
+			_live.accessibility_description = _clip(
+				_t(
+					"base.ui.demand.a11y.live_desc",
+					"Demand copy and export announcements."
+				), A11Y_DESCRIPTION_LIMIT)
 
 
 func _refresh_housing(city: Dictionary) -> void:
@@ -1274,3 +1515,1600 @@ func _clip(text: String, limit: int) -> String:
 	if clipped.length() > limit:
 		clipped = clipped.substr(0, limit)
 	return clipped
+
+
+# --- copy / export / actions ------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _actions_enabled() and _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func live_region() -> Label:
+	return _live
+
+
+func live_text() -> String:
+	return _live.text if _live != null else ""
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func has_control_focus() -> bool:
+	return has_row_focus() or has_action_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled \
+			or _copy_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled \
+			or _export_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func accessibility_snapshot() -> Dictionary:
+	return {
+		"copy": str(_copy_button.accessibility_name) if _copy_button != null else "",
+		"copy_desc": str(_copy_button.accessibility_description) \
+			if _copy_button != null else "",
+		"export": str(_export_button.accessibility_name) \
+			if _export_button != null else "",
+		"export_desc": str(_export_button.accessibility_description) \
+			if _export_button != null else "",
+		"status": str(_status.accessibility_name) if _status != null else "",
+		"live": {
+			"name": str(_live.accessibility_name) if _live != null else "",
+			"description": str(_live.accessibility_description) \
+				if _live != null else "",
+			"text": _live.text if _live != null else "",
+			"level": int(_live.accessibility_live) if _live != null else 0,
+		},
+		"actions_visible": actions_visible(),
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_enabled": _export_button != null and not _export_button.disabled,
+	}
+
+
+func _has_any_key(source: Dictionary, keys: Array) -> bool:
+	for key in keys:
+		if source.has(key):
+			return true
+	return false
+
+
+func _has_model() -> bool:
+	if bool(_city_state.get("ok", false)) and _has_any_key(_city_state, [
+		"population", "housing_capacity", "jobs", "employed", "unemployed",
+		"school_covered", "school_capacity", "qualified_share",
+	]):
+		return true
+	if bool(_utilities_state.get("ok", false)) \
+			and bool(_utilities_state.get("open", false)) \
+			and _has_any_key(_utilities_state, [
+				"water_demand", "water_capacity", "power_demand", "power_capacity",
+			]):
+		return true
+	if bool(_hints_state.get("ok", false)) \
+			and bool(_hints_state.get("available", false)):
+		return true
+	if bool(_waste_state.get("ok", false)) \
+			and bool(_waste_state.get("open", false)):
+		return true
+	if bool(_tourism_state.get("ok", false)) \
+			and (bool(_tourism_state.get("open", false)) \
+				or int(_tourism_state.get("attractions", 0)) > 0):
+		return true
+	if bool(_health_state.get("ok", false)) \
+			and bool(_health_state.get("open", false)):
+		return true
+	if bool(_crime_state.get("ok", false)) \
+			and bool(_crime_state.get("open", false)):
+		return true
+	return false
+
+
+func _explicit_unavailable() -> bool:
+	for source in [
+		_city_state, _utilities_state, _health_state, _crime_state,
+		_waste_state, _tourism_state, _hints_state,
+	]:
+		if source is Dictionary and source.has("ok") \
+				and not bool(source.get("ok", false)):
+			return true
+	return false
+
+
+func _actions_enabled() -> bool:
+	return _has_model() and is_inside_tree() and is_visible_in_tree()
+
+
+func _missing_status() -> String:
+	if not is_inside_tree() or not is_visible_in_tree():
+		return "closed"
+	if not _has_model():
+		return "unavailable" if _explicit_unavailable() else "empty"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.demand.copy_empty" if is_copy
+			else "base.ui.demand.export_empty",
+			"No demand data to copy." if is_copy
+			else "No demand data to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.demand.copy_closed" if is_copy
+			else "base.ui.demand.export_closed",
+			"Demand panel closed; nothing to copy." if is_copy
+			else "Demand panel closed; nothing to export."
+		)
+	return _t(
+		"base.ui.demand.copy_unavailable" if is_copy
+		else "base.ui.demand.export_unavailable",
+		"Demand data unavailable; nothing to copy." if is_copy
+		else "Demand data unavailable; nothing to export."
+	)
+
+
+func _sync_actions() -> void:
+	var enabled := _actions_enabled()
+	if _action_bar != null:
+		_action_bar.visible = enabled
+	if _copy_button != null:
+		_copy_button.visible = enabled
+		_copy_button.disabled = not enabled
+		_copy_button.focus_mode = (
+			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
+	if _export_button != null:
+		_export_button.visible = enabled
+		_export_button.disabled = not enabled
+		_export_button.focus_mode = (
+			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
+	if not enabled and has_action_focus():
+		_release_action_focus()
+	_wire_action_neighbors()
+
+
+func _on_visibility_changed() -> void:
+	if not is_inside_tree():
+		return
+	_sync_actions()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_demand()
+	elif _export_button != null and _export_button.has_focus():
+		export_demand()
+
+
+func _on_copy_pressed() -> void:
+	if not is_visible_in_tree():
+		return
+	copy_demand()
+
+
+func _on_export_pressed() -> void:
+	if not is_visible_in_tree():
+		return
+	export_demand()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _announce(text: String, kind: String = "summary") -> void:
+	var message := _clip(text, A11Y_LIVE_LIMIT)
+	if _live == null:
+		return
+	_live.text = message
+	_live.accessibility_name = _clip(
+		_t("base.ui.demand.a11y.live", "Demand announcements"),
+		A11Y_NAME_LIMIT)
+	_live.accessibility_description = message
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+# --- copy / export ---------------------------------------------------------
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _metric_label(code: String, fallback: String) -> String:
+	return _t("base.ui.demand.export.metric.%s" % code, fallback)
+
+
+func _section_label(code: String, fallback: String) -> String:
+	match code:
+		"housing":
+			return _t("base.ui.demand.row.housing", fallback)
+		"jobs":
+			return _t("base.ui.demand.row.jobs", fallback)
+		"utilities":
+			return _t("base.ui.demand.row.utilities", fallback)
+		"education":
+			return _t("base.ui.demand.row.education", fallback)
+		"health":
+			return _t("base.ui.demand.row.health", fallback)
+		"safety":
+			return _t("base.ui.demand.row.safety", fallback)
+		"waste":
+			return _t("base.ui.demand.row.waste_fill", fallback)
+		"tourism":
+			return _t("base.ui.demand.row.tourism", fallback)
+		"hints":
+			return _t("base.ui.demand.hints.title", fallback)
+	return fallback
+
+
+func _unit_label(code: String, fallback: String) -> String:
+	return _t("base.ui.demand.export.unit.%s" % code, fallback)
+
+
+func _yes_no(value: bool) -> String:
+	return _t(
+		"base.ui.demand.export.yes" if value
+		else "base.ui.demand.export.no",
+		"Yes" if value else "No"
+	)
+
+
+func _missing_reason(field_label: String, code: String) -> String:
+	var fallback := "%s unavailable." % field_label
+	if code == "invalid":
+		fallback = "%s invalid." % field_label
+	elif code == "negative":
+		fallback = "%s negative." % field_label
+	elif code == "closed":
+		fallback = "%s closed." % field_label
+	return _t(
+		"base.ui.demand.export.missing.%s" % code,
+		fallback,
+		{"name": field_label}
+	)
+
+
+func _add_missing(reasons: Array, text: String) -> void:
+	if text.is_empty() or reasons.has(text):
+		return
+	reasons.append(text)
+
+
+func _number_field(
+	source: Dictionary,
+	key: String,
+	field_label: String,
+	reasons: Array,
+	non_negative: bool = true
+):
+	if not source.has(key) or source.get(key) == null:
+		reasons.append(_missing_reason(field_label, "unavailable"))
+		return null
+	var raw = source.get(key)
+	var value = null
+	if raw is int:
+		value = float(raw)
+	elif raw is float:
+		if not is_finite(raw):
+			reasons.append(_missing_reason(field_label, "invalid"))
+			return null
+		value = float(raw)
+	elif raw is String and raw.is_valid_float():
+		var parsed := float(raw)
+		if not is_finite(parsed):
+			reasons.append(_missing_reason(field_label, "invalid"))
+			return null
+		value = parsed
+	else:
+		reasons.append(_missing_reason(field_label, "invalid"))
+		return null
+	if non_negative and float(value) < 0.0:
+		reasons.append(_missing_reason(field_label, "negative"))
+		return null
+	return value
+
+
+func _bool_field(
+	source: Dictionary,
+	key: String,
+	field_label: String,
+	reasons: Array
+):
+	if not source.has(key) or source.get(key) == null:
+		reasons.append(_missing_reason(field_label, "unavailable"))
+		return null
+	var raw = source.get(key)
+	if raw is bool:
+		return raw
+	if raw is int and (raw == 0 or raw == 1):
+		return raw != 0
+	reasons.append(_missing_reason(field_label, "invalid"))
+	return null
+
+
+func _string_field(
+	source: Dictionary,
+	key: String,
+	field_label: String,
+	reasons: Array
+):
+	if not source.has(key) or source.get(key) == null:
+		reasons.append(_missing_reason(field_label, "unavailable"))
+		return null
+	var raw = source.get(key)
+	if raw is String:
+		return raw
+	if raw is StringName:
+		return str(raw)
+	reasons.append(_missing_reason(field_label, "invalid"))
+	return null
+
+
+func _export_row(
+	section: String,
+	metric: String,
+	value: String,
+	unit: String,
+	status: String,
+	reason: String,
+	missing: Array
+) -> Array:
+	var missing_text := NOT_AVAILABLE
+	if not missing.is_empty():
+		missing_text = " ".join(missing)
+	return [section, metric, value, unit, status, reason, missing_text]
+
+
+func _append_housing_rows(rows: Array) -> void:
+	var section := _section_label("housing", "Housing")
+	var demand_label := _metric_label("housing_demand", "Housing demand")
+	var capacity_label := _metric_label("housing_capacity", "Housing capacity")
+	var city_ok := bool(_city_state.get("ok", false))
+	var pop_reasons: Array = []
+	var cap_reasons: Array = []
+	var pop = null
+	var cap = null
+	if not city_ok:
+		pop_reasons.append(_missing_reason(demand_label, "unavailable"))
+		cap_reasons.append(_missing_reason(capacity_label, "unavailable"))
+	else:
+		pop = _number_field(_city_state, "population", demand_label, pop_reasons)
+		cap = _number_field(
+			_city_state, "housing_capacity", capacity_label, cap_reasons)
+	var status := NOT_AVAILABLE
+	var reason := NOT_AVAILABLE
+	if pop != null and cap != null:
+		var p := float(pop)
+		var c := float(cap)
+		if p > 0.0 or c > 0.0:
+			var st := _classify(p, c)
+			status = _status_label(st)
+			if st == STATE_SHORT:
+				reason = _t("base.ui.demand.housing.short", "{gap} short", {
+					"gap": _fmt_float(p - c),
+				})
+			elif st == STATE_BALANCED:
+				reason = _t("base.ui.demand.housing.none_vacant", "no vacancy")
+			else:
+				reason = _t("base.ui.demand.housing.vacant", "{gap} vacant", {
+					"gap": _fmt_float(c - p),
+				})
+	var demand_missing: Array = pop_reasons.duplicate()
+	if pop != null and cap == null:
+		for item in cap_reasons:
+			_add_missing(demand_missing, str(item))
+	var capacity_missing: Array = cap_reasons.duplicate()
+	if cap != null and pop == null:
+		for item in pop_reasons:
+			_add_missing(capacity_missing, str(item))
+	rows.append(_export_row(
+		section, demand_label,
+		_fmt_float(float(pop)) if pop != null else NOT_AVAILABLE,
+		_unit_label("residents", "residents"), status, reason, demand_missing))
+	rows.append(_export_row(
+		section, capacity_label,
+		_fmt_float(float(cap)) if cap != null else NOT_AVAILABLE,
+		_unit_label("homes", "homes"), status, reason, capacity_missing))
+
+
+func _append_jobs_rows(rows: Array) -> void:
+	var section := _section_label("jobs", "Jobs")
+	var demand_label := _metric_label("jobs_demand", "Jobs demand")
+	var capacity_label := _metric_label("jobs_capacity", "Jobs capacity")
+	var filled_label := _metric_label("jobs_filled", "Jobs filled")
+	var unemployed_label := _metric_label("jobs_unemployed", "Unemployed")
+	var vacant_label := _metric_label("jobs_vacant", "Vacant jobs")
+	var city_ok := bool(_city_state.get("ok", false))
+	var emp_reasons: Array = []
+	var unemp_reasons: Array = []
+	var jobs_reasons: Array = []
+	var employed = null
+	var unemployed = null
+	var jobs_cap = null
+	if not city_ok:
+		emp_reasons.append(_missing_reason(filled_label, "unavailable"))
+		unemp_reasons.append(_missing_reason(unemployed_label, "unavailable"))
+		jobs_reasons.append(_missing_reason(capacity_label, "unavailable"))
+	else:
+		employed = _number_field(
+			_city_state, "employed", filled_label, emp_reasons)
+		unemployed = _number_field(
+			_city_state, "unemployed", unemployed_label, unemp_reasons)
+		jobs_cap = _number_field(
+			_city_state, "jobs", capacity_label, jobs_reasons)
+	var workers = null
+	var worker_reasons: Array = []
+	if employed != null and unemployed != null:
+		workers = float(employed) + float(unemployed)
+	else:
+		for item in emp_reasons:
+			_add_missing(worker_reasons, str(item))
+		for item in unemp_reasons:
+			_add_missing(worker_reasons, str(item))
+		if worker_reasons.is_empty():
+			worker_reasons.append(_missing_reason(demand_label, "unavailable"))
+	var status := NOT_AVAILABLE
+	if workers != null and jobs_cap != null:
+		var w := float(workers)
+		var j := float(jobs_cap)
+		if w > 0.0 or j > 0.0:
+			status = _status_label(_classify(w, j))
+	var vacant = null
+	var vacant_reasons: Array = []
+	if jobs_cap != null and employed != null:
+		vacant = maxf(float(jobs_cap) - float(employed), 0.0)
+	else:
+		if jobs_cap == null:
+			for item in jobs_reasons:
+				_add_missing(vacant_reasons, str(item))
+		if employed == null:
+			for item in emp_reasons:
+				_add_missing(vacant_reasons, str(item))
+		if vacant_reasons.is_empty():
+			vacant_reasons.append(_missing_reason(vacant_label, "unavailable"))
+	var demand_missing: Array = worker_reasons.duplicate()
+	if jobs_cap == null:
+		for item in jobs_reasons:
+			_add_missing(demand_missing, str(item))
+	var capacity_missing: Array = jobs_reasons.duplicate()
+	if workers == null:
+		for item in worker_reasons:
+			_add_missing(capacity_missing, str(item))
+	rows.append(_export_row(
+		section, demand_label,
+		_fmt_float(float(workers)) if workers != null else NOT_AVAILABLE,
+		_unit_label("workers", "workers"), status, NOT_AVAILABLE,
+		demand_missing))
+	rows.append(_export_row(
+		section, capacity_label,
+		_fmt_float(float(jobs_cap)) if jobs_cap != null else NOT_AVAILABLE,
+		_unit_label("jobs", "jobs"), status, NOT_AVAILABLE, capacity_missing))
+	rows.append(_export_row(
+		section, filled_label,
+		_fmt_float(float(employed)) if employed != null else NOT_AVAILABLE,
+		_unit_label("jobs", "jobs"), status, NOT_AVAILABLE, emp_reasons))
+	rows.append(_export_row(
+		section, unemployed_label,
+		_fmt_float(float(unemployed)) if unemployed != null else NOT_AVAILABLE,
+		_unit_label("workers", "workers"), status, NOT_AVAILABLE,
+		unemp_reasons))
+	rows.append(_export_row(
+		section, vacant_label,
+		_fmt_float(float(vacant)) if vacant != null else NOT_AVAILABLE,
+		_unit_label("jobs", "jobs"), status, NOT_AVAILABLE, vacant_reasons))
+
+
+func _append_utility_rows(rows: Array) -> void:
+	var section := _section_label("utilities", "Utilities")
+	var ok := bool(_utilities_state.get("ok", false))
+	var open := ok and bool(_utilities_state.get("open", false))
+	for kind in ["water", "power"]:
+		var title := str(kind).capitalize()
+		var demand_label := _metric_label(
+			"%s_demand" % kind, "%s demand" % title)
+		var capacity_label := _metric_label(
+			"%s_capacity" % kind, "%s capacity" % title)
+		var served_label := _metric_label(
+			"%s_served" % kind, "%s served" % title)
+		var d_reasons: Array = []
+		var c_reasons: Array = []
+		var s_reasons: Array = []
+		var demand = null
+		var capacity = null
+		var served = null
+		if not ok:
+			d_reasons.append(_missing_reason(demand_label, "unavailable"))
+			c_reasons.append(_missing_reason(capacity_label, "unavailable"))
+			s_reasons.append(_missing_reason(served_label, "unavailable"))
+		elif not open:
+			d_reasons.append(_missing_reason(demand_label, "closed"))
+			c_reasons.append(_missing_reason(capacity_label, "closed"))
+			s_reasons.append(_missing_reason(served_label, "closed"))
+		else:
+			demand = _number_field(
+				_utilities_state, "%s_demand" % kind, demand_label, d_reasons)
+			capacity = _number_field(
+				_utilities_state, "%s_capacity" % kind, capacity_label,
+				c_reasons)
+			served = _number_field(
+				_utilities_state, "%s_served" % kind, served_label, s_reasons)
+		var status := NOT_AVAILABLE
+		var reason := NOT_AVAILABLE
+		if demand != null and capacity != null and served != null:
+			var d := float(demand)
+			var c := float(capacity)
+			var s := float(served)
+			if d > 0.0 or c > 0.0:
+				status = _status_label(_classify_service(d, c, s))
+				var headroom := c - d
+				if headroom >= -EPSILON:
+					reason = _t(
+						"base.ui.demand.headroom.spare", "{value} headroom",
+						{"value": _fmt_float(maxf(headroom, 0.0))})
+				else:
+					reason = _t(
+						"base.ui.demand.headroom.short", "{value} short",
+						{"value": _fmt_float(-headroom)})
+		var d_missing: Array = d_reasons.duplicate()
+		if demand != null and status == NOT_AVAILABLE:
+			for item in c_reasons:
+				_add_missing(d_missing, str(item))
+			for item in s_reasons:
+				_add_missing(d_missing, str(item))
+		var c_missing: Array = c_reasons.duplicate()
+		if capacity != null and status == NOT_AVAILABLE:
+			for item in d_reasons:
+				_add_missing(c_missing, str(item))
+			for item in s_reasons:
+				_add_missing(c_missing, str(item))
+		var s_missing: Array = s_reasons.duplicate()
+		if served != null and status == NOT_AVAILABLE:
+			for item in d_reasons:
+				_add_missing(s_missing, str(item))
+			for item in c_reasons:
+				_add_missing(s_missing, str(item))
+		var unit := _unit_label("units", "units")
+		rows.append(_export_row(
+			section, demand_label,
+			_fmt_float(float(demand)) if demand != null else NOT_AVAILABLE,
+			unit, status, reason, d_missing))
+		rows.append(_export_row(
+			section, capacity_label,
+			_fmt_float(float(capacity)) if capacity != null else NOT_AVAILABLE,
+			unit, status, reason, c_missing))
+		rows.append(_export_row(
+			section, served_label,
+			_fmt_float(float(served)) if served != null else NOT_AVAILABLE,
+			unit, status, reason, s_missing))
+
+
+func _append_education_rows(rows: Array) -> void:
+	var section := _section_label("education", "Education")
+	var students_label := _metric_label(
+		"education_students", "Students covered")
+	var capacity_label := _metric_label(
+		"education_capacity", "School capacity")
+	var qualified_label := _metric_label(
+		"education_qualified", "Qualified share")
+	var city_ok := bool(_city_state.get("ok", false))
+	var s_reasons: Array = []
+	var c_reasons: Array = []
+	var q_reasons: Array = []
+	var students = null
+	var seats = null
+	var qualified = null
+	if not city_ok:
+		s_reasons.append(_missing_reason(students_label, "unavailable"))
+		c_reasons.append(_missing_reason(capacity_label, "unavailable"))
+		q_reasons.append(_missing_reason(qualified_label, "unavailable"))
+	else:
+		students = _number_field(
+			_city_state, "school_covered", students_label, s_reasons)
+		seats = _number_field(
+			_city_state, "school_capacity", capacity_label, c_reasons)
+		qualified = _number_field(
+			_city_state, "qualified_share", qualified_label, q_reasons)
+		if qualified != null and float(qualified) > 1.0:
+			qualified = null
+			_add_missing(
+				q_reasons, _missing_reason(qualified_label, "invalid"))
+	var status := NOT_AVAILABLE
+	if students != null and seats != null and float(seats) > 0.0:
+		status = _status_label(_classify(float(students), float(seats)))
+	var all_missing: Array = []
+	for item in s_reasons:
+		_add_missing(all_missing, str(item))
+	for item in c_reasons:
+		_add_missing(all_missing, str(item))
+	for item in q_reasons:
+		_add_missing(all_missing, str(item))
+	var rows_missing: Array = all_missing if status == NOT_AVAILABLE else []
+	rows.append(_export_row(
+		section, students_label,
+		_fmt_float(float(students)) if students != null else NOT_AVAILABLE,
+		_unit_label("students", "students"), status, NOT_AVAILABLE,
+		_merge_missing(s_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, capacity_label,
+		_fmt_float(float(seats)) if seats != null else NOT_AVAILABLE,
+		_unit_label("seats", "seats"), status, NOT_AVAILABLE,
+		_merge_missing(c_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, qualified_label,
+		_fmt_float(float(qualified) * 100.0) if qualified != null \
+			else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(q_reasons, rows_missing)))
+
+
+func _merge_missing(own: Array, extra: Array) -> Array:
+	var out: Array = own.duplicate()
+	for item in extra:
+		_add_missing(out, str(item))
+	return out
+
+
+func _append_health_rows(rows: Array) -> void:
+	var section := _section_label("health", "Health")
+	var sick_label := _metric_label("health_sick", "Sick residents")
+	var share_label := _metric_label("health_sick_share", "Illness share")
+	var health_label := _metric_label("health_health", "Health")
+	var absent_label := _metric_label("health_absent", "Absent workers")
+	var ok := bool(_health_state.get("ok", false))
+	var open := ok and bool(_health_state.get("open", false))
+	var sick_reasons: Array = []
+	var share_reasons: Array = []
+	var health_reasons: Array = []
+	var absent_reasons: Array = []
+	var sick = null
+	var sick_share = null
+	var health = null
+	var absent = null
+	if not ok:
+		for item in [
+			[sick_reasons, sick_label],
+			[share_reasons, share_label],
+			[health_reasons, health_label],
+			[absent_reasons, absent_label],
+		]:
+			(item[0] as Array).append(
+				_missing_reason(str(item[1]), "unavailable"))
+	elif not open:
+		for item in [
+			[sick_reasons, sick_label],
+			[share_reasons, share_label],
+			[health_reasons, health_label],
+			[absent_reasons, absent_label],
+		]:
+			(item[0] as Array).append(
+				_missing_reason(str(item[1]), "closed"))
+	else:
+		sick = _number_field(
+			_health_state, "sick", sick_label, sick_reasons)
+		sick_share = _number_field(
+			_health_state, "sick_share", share_label, share_reasons)
+		health = _number_field(
+			_health_state, "health", health_label, health_reasons)
+		absent = _number_field(
+			_health_state, "absent_workers", absent_label, absent_reasons)
+	var status := NOT_AVAILABLE
+	if open and sick_share != null and health != null and absent != null:
+		var state := STATE_HEALTHY
+		if float(sick_share) > HEALTH_AT_RISK_SHARE:
+			state = STATE_AT_RISK
+		elif float(sick_share) > 0.0 or float(absent) > 0.0 \
+				or float(health) < 1.0:
+			state = STATE_STABLE
+		status = _status_label(state)
+	var all_missing: Array = []
+	for arr in [sick_reasons, share_reasons, health_reasons, absent_reasons]:
+		for item in arr:
+			_add_missing(all_missing, str(item))
+	var rows_missing: Array = all_missing if status == NOT_AVAILABLE else []
+	rows.append(_export_row(
+		section, sick_label,
+		_fmt_float(float(sick)) if sick != null else NOT_AVAILABLE,
+		_unit_label("residents", "residents"), status, NOT_AVAILABLE,
+		_merge_missing(sick_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, share_label,
+		_fmt_float(float(sick_share) * 100.0) if sick_share != null \
+			else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(share_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, health_label,
+		_fmt_float(float(health) * 100.0) if health != null \
+			else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(health_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, absent_label,
+		_fmt_float(float(absent)) if absent != null else NOT_AVAILABLE,
+		_unit_label("workers", "workers"), status, NOT_AVAILABLE,
+		_merge_missing(absent_reasons, rows_missing)))
+
+
+func _append_safety_rows(rows: Array) -> void:
+	var section := _section_label("safety", "Safety")
+	var rate_label := _metric_label("safety_rate", "Crime rate")
+	var safety_label := _metric_label("safety_safety", "Safety")
+	var tax_label := _metric_label("safety_tax", "Tax multiplier")
+	var ok := bool(_crime_state.get("ok", false))
+	var open := ok and bool(_crime_state.get("open", false))
+	var rate_reasons: Array = []
+	var safety_reasons: Array = []
+	var tax_reasons: Array = []
+	var rate = null
+	var safety = null
+	var tax = null
+	if not ok:
+		rate_reasons.append(_missing_reason(rate_label, "unavailable"))
+		safety_reasons.append(_missing_reason(safety_label, "unavailable"))
+		tax_reasons.append(_missing_reason(tax_label, "unavailable"))
+	elif not open:
+		rate_reasons.append(_missing_reason(rate_label, "closed"))
+		safety_reasons.append(_missing_reason(safety_label, "closed"))
+		tax_reasons.append(_missing_reason(tax_label, "closed"))
+	else:
+		rate = _number_field(
+			_crime_state, "rate", rate_label, rate_reasons)
+		safety = _number_field(
+			_crime_state, "safety", safety_label, safety_reasons)
+		tax = _number_field(
+			_crime_state, "tax_penalty", tax_label, tax_reasons)
+	var status := NOT_AVAILABLE
+	if open and rate != null:
+		var state := STATE_SAFE
+		if float(rate) >= CRIME_AT_RISK_RATE:
+			state = STATE_AT_RISK
+		elif float(rate) >= CRIME_WATCH_RATE:
+			state = STATE_WATCH
+		status = _status_label(state)
+	var all_missing: Array = []
+	for arr in [rate_reasons, safety_reasons, tax_reasons]:
+		for item in arr:
+			_add_missing(all_missing, str(item))
+	var rows_missing: Array = all_missing if status == NOT_AVAILABLE else []
+	rows.append(_export_row(
+		section, rate_label,
+		_fmt_float(float(rate) * 100.0) if rate != null else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(rate_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, safety_label,
+		_fmt_float(float(safety) * 100.0) if safety != null \
+			else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(safety_reasons, rows_missing)))
+	rows.append(_export_row(
+		section, tax_label,
+		_fmt_float(float(tax) * 100.0) if tax != null else NOT_AVAILABLE,
+		_unit_label("percent", "%"), status, NOT_AVAILABLE,
+		_merge_missing(tax_reasons, rows_missing)))
+
+
+func _append_waste_rows(rows: Array) -> void:
+	var section := _section_label("waste", "Waste")
+	var percent_label := _metric_label(
+		"waste_fill_percent", "Landfill fill")
+	var fill_label := _metric_label("waste_fill", "Stored waste")
+	var capacity_label := _metric_label(
+		"waste_capacity", "Landfill capacity")
+	var hygiene_label := _metric_label("waste_hygiene", "Hygiene")
+	var blocked_label := _metric_label("waste_blocked", "Blocked sites")
+	var ok := bool(_waste_state.get("ok", false))
+	var open := ok and bool(_waste_state.get("open", false))
+	var p_reasons: Array = []
+	var f_reasons: Array = []
+	var c_reasons: Array = []
+	var h_reasons: Array = []
+	var b_reasons: Array = []
+	var percent = null
+	var fill = null
+	var capacity = null
+	var hygiene = null
+	var blocked = null
+	var pairs := [
+		[p_reasons, percent_label],
+		[f_reasons, fill_label],
+		[c_reasons, capacity_label],
+		[h_reasons, hygiene_label],
+		[b_reasons, blocked_label],
+	]
+	if not ok:
+		for pair in pairs:
+			(pair[0] as Array).append(
+				_missing_reason(str(pair[1]), "unavailable"))
+	elif not open:
+		for pair in pairs:
+			(pair[0] as Array).append(
+				_missing_reason(str(pair[1]), "closed"))
+	else:
+		percent = _number_field(
+			_waste_state, "landfill_fill_percent", percent_label, p_reasons)
+		fill = _number_field(
+			_waste_state, "landfill_fill", fill_label, f_reasons)
+		capacity = _number_field(
+			_waste_state, "landfill_capacity", capacity_label, c_reasons)
+		hygiene = _number_field(
+			_waste_state, "hygiene_average", hygiene_label, h_reasons)
+		blocked = _number_field(
+			_waste_state, "blocked_sites", blocked_label, b_reasons)
+	var fill_status := NOT_AVAILABLE
+	if open and percent != null and fill != null and blocked != null:
+		var fill_state := STATE_FILLING
+		if float(blocked) > 0.0 or float(percent) >= 99.5:
+			fill_state = STATE_FULL
+		elif float(fill) <= 0.0:
+			fill_state = STATE_CLEAR
+		fill_status = _status_label(fill_state)
+	var hygiene_status := NOT_AVAILABLE
+	if open and hygiene != null:
+		var hygiene_state := STATE_CLEAN
+		if float(hygiene) < LOW_HYGIENE:
+			hygiene_state = STATE_LOW
+		elif float(hygiene) < 0.8:
+			hygiene_state = STATE_FAIR
+		hygiene_status = _status_label(hygiene_state)
+	var blocked_status := NOT_AVAILABLE
+	if open and blocked != null:
+		blocked_status = _status_label(
+			STATE_BLOCKED if float(blocked) > 0.0 else STATE_CLEAR)
+	var fill_missing: Array = []
+	for arr in [p_reasons, f_reasons, c_reasons, b_reasons]:
+		for item in arr:
+			_add_missing(fill_missing, str(item))
+	rows.append(_export_row(
+		section, percent_label,
+		_fmt_float(float(percent)) if percent != null else NOT_AVAILABLE,
+		_unit_label("percent", "%"), fill_status, NOT_AVAILABLE,
+		_merge_missing(p_reasons, fill_missing if fill_status == NOT_AVAILABLE else [])))
+	rows.append(_export_row(
+		section, fill_label,
+		_fmt_float(float(fill)) if fill != null else NOT_AVAILABLE,
+		_unit_label("units", "units"), fill_status, NOT_AVAILABLE,
+		_merge_missing(f_reasons, fill_missing if fill_status == NOT_AVAILABLE else [])))
+	rows.append(_export_row(
+		section, capacity_label,
+		_fmt_float(float(capacity)) if capacity != null else NOT_AVAILABLE,
+		_unit_label("units", "units"), fill_status, NOT_AVAILABLE,
+		_merge_missing(c_reasons, fill_missing if fill_status == NOT_AVAILABLE else [])))
+	rows.append(_export_row(
+		section, hygiene_label,
+		_fmt_float(float(hygiene) * 100.0) if hygiene != null \
+			else NOT_AVAILABLE,
+		_unit_label("percent", "%"), hygiene_status, NOT_AVAILABLE,
+		_merge_missing(h_reasons, h_reasons if hygiene_status == NOT_AVAILABLE else [])))
+	rows.append(_export_row(
+		section, blocked_label,
+		_fmt_float(float(blocked)) if blocked != null else NOT_AVAILABLE,
+		_unit_label("sites", "sites"), blocked_status, NOT_AVAILABLE,
+		_merge_missing(b_reasons, b_reasons if blocked_status == NOT_AVAILABLE else [])))
+
+
+func _append_tourism_rows(rows: Array) -> void:
+	var section := _section_label("tourism", "Tourism")
+	var visitors_label := _metric_label("tourism_visitors", "Visitors")
+	var overnight_label := _metric_label(
+		"tourism_overnight", "Overnight beds used")
+	var capacity_label := _metric_label("tourism_capacity", "Bed capacity")
+	var spend_label := _metric_label("tourism_spend", "Daily spend")
+	var ok := bool(_tourism_state.get("ok", false))
+	var open := ok and (bool(_tourism_state.get("open", false)) \
+		or int(_tourism_state.get("attractions", 0)) > 0)
+	var v_reasons: Array = []
+	var o_reasons: Array = []
+	var c_reasons: Array = []
+	var s_reasons: Array = []
+	var visitors = null
+	var overnight = null
+	var capacity = null
+	var spend = null
+	var pairs := [
+		[v_reasons, visitors_label],
+		[o_reasons, overnight_label],
+		[c_reasons, capacity_label],
+		[s_reasons, spend_label],
+	]
+	if not ok:
+		for pair in pairs:
+			(pair[0] as Array).append(
+				_missing_reason(str(pair[1]), "unavailable"))
+	elif not open:
+		for pair in pairs:
+			(pair[0] as Array).append(
+				_missing_reason(str(pair[1]), "closed"))
+	else:
+		visitors = _number_field(
+			_tourism_state, "visitors", visitors_label, v_reasons)
+		overnight = _number_field(
+			_tourism_state, "overnight", overnight_label, o_reasons)
+		capacity = _number_field(
+			_tourism_state, "capacity", capacity_label, c_reasons)
+		spend = _number_field(
+			_tourism_state, "spend_per_day", spend_label, s_reasons)
+	var active_label := _status_label(STATE_ACTIVE) if open else NOT_AVAILABLE
+	rows.append(_export_row(
+		section, visitors_label,
+		_fmt_float(float(visitors)) if visitors != null else NOT_AVAILABLE,
+		_unit_label("visitors_per_day", "visitors/day"),
+		active_label if visitors != null else NOT_AVAILABLE,
+		NOT_AVAILABLE, v_reasons))
+	rows.append(_export_row(
+		section, overnight_label,
+		_fmt_float(float(overnight)) if overnight != null else NOT_AVAILABLE,
+		_unit_label("beds", "beds"),
+		active_label if overnight != null else NOT_AVAILABLE,
+		NOT_AVAILABLE, o_reasons))
+	rows.append(_export_row(
+		section, capacity_label,
+		_fmt_float(float(capacity)) if capacity != null else NOT_AVAILABLE,
+		_unit_label("beds", "beds"),
+		active_label if capacity != null else NOT_AVAILABLE,
+		NOT_AVAILABLE, c_reasons))
+	rows.append(_export_row(
+		section, spend_label,
+		_fmt_float(float(spend)) if spend != null else NOT_AVAILABLE,
+		_unit_label("per_day", "per day"),
+		active_label if spend != null else NOT_AVAILABLE,
+		NOT_AVAILABLE, s_reasons))
+
+
+func _largest_label(code: String) -> String:
+	var fallback := "None"
+	match code:
+		"housing":
+			fallback = "Housing"
+		"jobs":
+			fallback = "Jobs"
+	return _t("base.ui.demand.export.largest.%s" % code, fallback)
+
+
+func _append_hints_rows(rows: Array) -> void:
+	var section := _section_label("hints", "Demand hints")
+	var state_label := _metric_label("hints_state", "Hints state")
+	var enabled_label := _metric_label("hints_enabled", "Hints enabled")
+	var housing_cells_label := _metric_label(
+		"hints_housing_cells", "Housing hint cells")
+	var jobs_cells_label := _metric_label(
+		"hints_jobs_cells", "Jobs hint cells")
+	var housing_gap_label := _metric_label(
+		"hints_housing_gap", "Housing gap")
+	var jobs_gap_label := _metric_label("hints_jobs_gap", "Jobs gap")
+	var largest_label := _metric_label("hints_largest", "Largest gap")
+	var legend_label := _metric_label("hints_legend", "Legend")
+	var why_label := _metric_label("hints_why", "Why")
+	var ok := bool(_hints_state.get("ok", false))
+	var available := ok and bool(_hints_state.get("available", false))
+	if not available:
+		var code := "unavailable"
+		for entry in [
+			[state_label, NOT_AVAILABLE],
+			[enabled_label, NOT_AVAILABLE],
+			[housing_cells_label, _unit_label("cells", "cells")],
+			[jobs_cells_label, _unit_label("cells", "cells")],
+			[housing_gap_label, _unit_label("homes", "homes")],
+			[jobs_gap_label, _unit_label("jobs", "jobs")],
+			[largest_label, NOT_AVAILABLE],
+			[legend_label, NOT_AVAILABLE],
+			[why_label, NOT_AVAILABLE],
+		]:
+			var metric := str(entry[0])
+			var missing: Array = []
+			missing.append(_missing_reason(metric, code))
+			rows.append(_export_row(
+				section, metric, NOT_AVAILABLE, str(entry[1]),
+				NOT_AVAILABLE, NOT_AVAILABLE, missing))
+		return
+	var state_value := _hints_state_label
+	if state_value.is_empty():
+		state_value = NOT_AVAILABLE
+	var enabled_reasons: Array = []
+	var enabled = _bool_field(
+		_hints_state, "enabled", enabled_label, enabled_reasons)
+	var hc_reasons: Array = []
+	var jc_reasons: Array = []
+	var hg_reasons: Array = []
+	var jg_reasons: Array = []
+	var housing_cells = _number_field(
+		_hints_state, "housing_cells", housing_cells_label, hc_reasons)
+	var jobs_cells = _number_field(
+		_hints_state, "jobs_cells", jobs_cells_label, jc_reasons)
+	var housing_gap = _number_field(
+		_hints_state, "housing_gap", housing_gap_label, hg_reasons)
+	var jobs_gap = _number_field(
+		_hints_state, "jobs_gap", jobs_gap_label, jg_reasons)
+	var largest_reasons: Array = []
+	var largest_raw = _string_field(
+		_hints_state, "largest", largest_label, largest_reasons)
+	var largest_value := NOT_AVAILABLE
+	if largest_raw != null:
+		var code := str(largest_raw)
+		if code in ["housing", "jobs", "none"]:
+			largest_value = _largest_label(code)
+		else:
+			largest_reasons.append(
+				_missing_reason(largest_label, "invalid"))
+	var legend_reasons: Array = []
+	var legend_value := _hints_legend_text
+	if legend_value.is_empty() or legend_value == NOT_AVAILABLE:
+		legend_value = NOT_AVAILABLE
+		legend_reasons.append(
+			_missing_reason(legend_label, "unavailable"))
+	var why_reasons: Array = []
+	var why_value := _hints_reason_text
+	if why_value.is_empty() or why_value == NOT_AVAILABLE:
+		why_value = NOT_AVAILABLE
+		why_reasons.append(_missing_reason(why_label, "unavailable"))
+	rows.append(_export_row(
+		section, state_label, state_value, NOT_AVAILABLE,
+		state_value, NOT_AVAILABLE, []))
+	rows.append(_export_row(
+		section, enabled_label,
+		_yes_no(bool(enabled)) if enabled != null else NOT_AVAILABLE,
+		NOT_AVAILABLE, state_value, NOT_AVAILABLE, enabled_reasons))
+	rows.append(_export_row(
+		section, housing_cells_label,
+		_fmt_float(float(housing_cells)) if housing_cells != null \
+			else NOT_AVAILABLE,
+		_unit_label("cells", "cells"), state_value, NOT_AVAILABLE,
+		hc_reasons))
+	rows.append(_export_row(
+		section, jobs_cells_label,
+		_fmt_float(float(jobs_cells)) if jobs_cells != null \
+			else NOT_AVAILABLE,
+		_unit_label("cells", "cells"), state_value, NOT_AVAILABLE,
+		jc_reasons))
+	rows.append(_export_row(
+		section, housing_gap_label,
+		_fmt_float(float(housing_gap)) if housing_gap != null \
+			else NOT_AVAILABLE,
+		_unit_label("homes", "homes"), state_value, NOT_AVAILABLE,
+		hg_reasons))
+	rows.append(_export_row(
+		section, jobs_gap_label,
+		_fmt_float(float(jobs_gap)) if jobs_gap != null else NOT_AVAILABLE,
+		_unit_label("jobs", "jobs"), state_value, NOT_AVAILABLE,
+		jg_reasons))
+	rows.append(_export_row(
+		section, largest_label, largest_value, NOT_AVAILABLE,
+		state_value, NOT_AVAILABLE, largest_reasons))
+	rows.append(_export_row(
+		section, legend_label, legend_value, NOT_AVAILABLE,
+		state_value, NOT_AVAILABLE, legend_reasons))
+	rows.append(_export_row(
+		section, why_label, why_value, NOT_AVAILABLE,
+		state_value, NOT_AVAILABLE, why_reasons))
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.demand.export.column.section", "Section"),
+		_t("base.ui.demand.export.column.metric", "Metric"),
+		_t("base.ui.demand.export.column.value", "Value"),
+		_t("base.ui.demand.export.column.unit", "Unit"),
+		_t("base.ui.demand.export.column.status", "Status"),
+		_t("base.ui.demand.export.column.reason", "Reason"),
+		_t("base.ui.demand.export.column.missing", "Missing"),
+	]
+
+
+## Full modeled demand payload in fixed deterministic order: Housing, Jobs,
+## Utilities (water then power), Education, Health, Safety, Waste, Tourism,
+## Demand hints. Independent of UI focus, expansion, display caps, and payload
+## key order. Absent/invalid/negative fields render `—` with localized reasons.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_model():
+		return rows
+	_append_housing_rows(rows)
+	_append_jobs_rows(rows)
+	_append_utility_rows(rows)
+	_append_education_rows(rows)
+	_append_health_rows(rows)
+	_append_safety_rows(rows)
+	_append_waste_rows(rows)
+	_append_tourism_rows(rows)
+	_append_hints_rows(rows)
+	return rows
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## using standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func _add_unavailable_item(items: Array, name: String, reason: String) -> void:
+	var text := _t(
+		"base.ui.demand.export.unavailable_item",
+		"{name} — {reason}",
+		{"name": name, "reason": reason}
+	)
+	if not items.has(text):
+		items.append(text)
+
+
+func _summary_value(
+	source: Dictionary,
+	key: String,
+	field_label: String,
+	section_ok: bool,
+	open_required: bool,
+	section_open: bool,
+	missing_items: Array
+) -> String:
+	var reasons: Array = []
+	if not section_ok:
+		reasons.append(_missing_reason(field_label, "unavailable"))
+	elif open_required and not section_open:
+		reasons.append(_missing_reason(field_label, "closed"))
+	else:
+		var value = _number_field(source, key, field_label, reasons)
+		if value != null:
+			return _fmt_float(float(value))
+	if not reasons.is_empty():
+		_add_unavailable_item(
+			missing_items, field_label, str(reasons[0]))
+	return NOT_AVAILABLE
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	var missing_items: Array = []
+	var title_text := _t("base.ui.demand.title", "Demand & capacity")
+	if _title != null and not _title.text.is_empty():
+		title_text = _title.text
+	var city_ok := bool(_city_state.get("ok", false))
+	var population_label := _metric_label("housing_demand", "Housing demand")
+	var housing_label := _metric_label(
+		"housing_capacity", "Housing capacity")
+	var jobs_label := _metric_label("jobs_capacity", "Jobs capacity")
+	var population := _summary_value(
+		_city_state, "population", population_label, city_ok, false, true,
+		missing_items)
+	var housing := _summary_value(
+		_city_state, "housing_capacity", housing_label, city_ok, false, true,
+		missing_items)
+	var jobs := _summary_value(
+		_city_state, "jobs", jobs_label, city_ok, false, true, missing_items)
+	lines.append(_t(
+		"base.ui.demand.export.summary",
+		"{title} — {population} residents · {housing} homes · {jobs} jobs",
+		{
+			"title": title_text,
+			"population": population,
+			"housing": housing,
+			"jobs": jobs,
+		}
+	))
+	var util_ok := bool(_utilities_state.get("ok", false))
+	var util_open := util_ok and bool(_utilities_state.get("open", false))
+	var water_demand_label := _metric_label(
+		"water_demand", "Water demand")
+	var water_capacity_label := _metric_label(
+		"water_capacity", "Water capacity")
+	var power_demand_label := _metric_label(
+		"power_demand", "Power demand")
+	var power_capacity_label := _metric_label(
+		"power_capacity", "Power capacity")
+	var water_demand := _summary_value(
+		_utilities_state, "water_demand", water_demand_label, util_ok, true,
+		util_open, missing_items)
+	var water_capacity := _summary_value(
+		_utilities_state, "water_capacity", water_capacity_label, util_ok,
+		true, util_open, missing_items)
+	var power_demand := _summary_value(
+		_utilities_state, "power_demand", power_demand_label, util_ok, true,
+		util_open, missing_items)
+	var power_capacity := _summary_value(
+		_utilities_state, "power_capacity", power_capacity_label, util_ok,
+		true, util_open, missing_items)
+	lines.append(_t(
+		"base.ui.demand.export.summary_utilities",
+		"Utilities — Water {water_demand} / {water_capacity} · Power {power_demand} / {power_capacity}",
+		{
+			"water_demand": water_demand,
+			"water_capacity": water_capacity,
+			"power_demand": power_demand,
+			"power_capacity": power_capacity,
+		}
+	))
+	var hints_ok := bool(_hints_state.get("ok", false))
+	var hints_available := hints_ok and bool(_hints_state.get("available", false))
+	var hints_state_label := _metric_label("hints_state", "Hints state")
+	var hints_state_text := NOT_AVAILABLE
+	if hints_available:
+		hints_state_text = _hints_state_label
+		if hints_state_text.is_empty():
+			hints_state_text = NOT_AVAILABLE
+	else:
+		_add_unavailable_item(
+			missing_items, hints_state_label,
+			_missing_reason(hints_state_label, "unavailable"))
+	var hints_housing_label := _metric_label(
+		"hints_housing_gap", "Housing gap")
+	var hints_jobs_label := _metric_label("hints_jobs_gap", "Jobs gap")
+	var hints_housing_gap := _summary_value(
+		_hints_state, "housing_gap", hints_housing_label, hints_ok, true,
+		hints_available, missing_items)
+	var hints_jobs_gap := _summary_value(
+		_hints_state, "jobs_gap", hints_jobs_label, hints_ok, true,
+		hints_available, missing_items)
+	lines.append(_t(
+		"base.ui.demand.export.summary_hints",
+		"Demand hints — {state} · housing {housing_gap} short · jobs {jobs_gap} short",
+		{
+			"state": hints_state_text,
+			"housing_gap": hints_housing_gap,
+			"jobs_gap": hints_jobs_gap,
+		}
+	))
+	if not missing_items.is_empty():
+		lines.append(_t(
+			"base.ui.demand.export.unavailable",
+			"Unavailable: {items}",
+			{"items": " · ".join(missing_items)}
+		))
+	return lines
+
+
+func export_text() -> String:
+	if not _has_model():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append(
+			"# " + str(line).replace("\n", " ").replace("\r", " "))
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the full modeled demand table as TSV through the clipboard seam.
+## Headless records the exact text and reports the unavailable clipboard.
+func copy_demand() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var row_count := export_rows().size()
+	result["ok"] = true
+	result["rows"] = row_count
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) \
+		else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.demand.copied", "Copied {rows} demand rows.",
+			{"rows": _fmt_int(row_count)}
+		)
+	else:
+		msg = _t(
+			"base.ui.demand.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} demand rows recorded.",
+			{"rows": _fmt_int(row_count)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled demand table as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Empty/unavailable/closed/oversized panels refuse first.
+func export_demand(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var row_count := export_rows().size()
+	result["rows"] = row_count
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		var large_msg := _t(
+			"base.ui.demand.export_too_large",
+			"Demand data too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		var failed_msg := _t(
+			"base.ui.demand.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	var msg := _t(
+		"base.ui.demand.exported", "Exported {rows} demand rows to {file}.",
+		{"rows": _fmt_int(row_count), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
