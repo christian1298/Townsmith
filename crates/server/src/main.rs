@@ -1725,25 +1725,40 @@ fn run_account_cli(args: &[String]) -> ! {
     }
 }
 
-/// Print a moderation-CLI failure and exit 2.
+/// Print a moderation-CLI failure and, when `--json` was requested, one
+/// deterministic bounded error object on stdout, then exit 2.
 ///
 /// Every operator moderation mode shares this shape so a failed edit is
-/// machine-readable and never leaves a half-written file behind.
-fn ban_cli_error(marker: &str, code: &str, message: &str) -> ! {
+/// machine-readable and never leaves a half-written file behind. The stderr
+/// marker format is unchanged for text mode.
+fn ban_cli_error(marker: &str, json: bool, code: &str, message: &str) -> ! {
     eprintln!("{marker} status=error code={code} error={message}");
+    if json {
+        let bounded = bounded_ban_list_error(message);
+        let payload = BanListErrorJson {
+            status: "error",
+            code,
+            error: &bounded,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban error JSON is serializable")
+        );
+    }
     std::process::exit(2);
 }
 
 /// Resolve the ban file named by `--bans PATH` for one operator mode.
-fn ban_file_path(args: &[String], marker: &str, flag: &str) -> PathBuf {
+fn ban_file_path(args: &[String], marker: &str, flag: &str, json: bool) -> PathBuf {
     match key_value_arg(args, "--bans") {
         Ok(Some(path)) => PathBuf::from(path),
         Ok(None) => ban_cli_error(
             marker,
+            json,
             ACCOUNT_ARGUMENT_INVALID,
             &format!("{flag} requires --bans PATH"),
         ),
-        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(marker, json, ACCOUNT_ARGUMENT_INVALID, &message),
     }
 }
 
@@ -2038,16 +2053,284 @@ fn run_ban_list(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
+/// One parsed offline ban-mutation invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BanMutationMode {
+    Add { account: String },
+    Remove { account: String },
+    Ip { raw_ip: String },
+    RemoveIp { raw_ip: String },
+}
+
+impl BanMutationMode {
+    fn flag(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "--ban-add",
+            Self::Remove { .. } => "--ban-remove",
+            Self::Ip { .. } => "--ban-ip",
+            Self::RemoveIp { .. } => "--ban-remove-ip",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BanMutationOptions {
+    mode: BanMutationMode,
+    json: bool,
+}
+
+/// True when an argument is one of the offline ban mutation mode flags,
+/// including a rejected `--flag=VALUE` spelling.
+fn is_ban_mutation_flag(argument: &str) -> bool {
+    let flag = argument.split('=').next().unwrap_or(argument);
+    matches!(
+        flag,
+        "--ban-add" | "--ban-remove" | "--ban-ip" | "--ban-remove-ip"
+    )
+}
+
+/// Pick the marker of the first requested ban mutation mode.
+///
+/// Used only before the strict parse can fail, so a malformed or combined flag
+/// still reports the marker of the command the operator typed first.
+fn ban_mutation_marker(args: &[String]) -> &'static str {
+    for argument in args.iter().skip(1) {
+        let flag = argument.split('=').next().unwrap_or(argument);
+        match flag {
+            "--ban-add" => return "SERVER_BAN_ADD",
+            "--ban-remove" => return "SERVER_BAN_REMOVE",
+            "--ban-ip" => return "SERVER_BAN_IP",
+            "--ban-remove-ip" => return "SERVER_BAN_IP_REMOVE",
+            _ => {}
+        }
+    }
+    "SERVER_BAN_ADD"
+}
+
+fn ban_cli_next_value<'a>(
+    iter: &mut impl Iterator<Item = &'a String>,
+    flag: &str,
+    what: &str,
+) -> Result<String, String> {
+    let Some(value) = iter.next() else {
+        return Err(format!("{flag} requires {what}"));
+    };
+    if value.starts_with("--") {
+        return Err(format!("{flag} requires {what}, got `{value}`"));
+    }
+    Ok(value.clone())
+}
+
+/// Strictly parse one `--ban-add`, `--ban-remove`, `--ban-ip`, or
+/// `--ban-remove-ip` invocation.
+///
+/// Rejects `--flag=VALUE` spellings, duplicate or combined mode flags, duplicate
+/// `--bans`/`--json`/option flags, unknown flags, and dangling values before the
+/// ban file is read or written. Every flag, including `--json`, may appear in
+/// any order; each mode's value immediately follows its mode flag.
+fn parse_ban_mutation_options(args: &[String]) -> Result<BanMutationOptions, String> {
+    let mut mode: Option<BanMutationMode> = None;
+    let mut bans_seen = false;
+    let mut json = false;
+    let mut reason_seen = false;
+    let mut legacy_reason_seen = false;
+    let mut duration_seen = false;
+    let mut minutes_seen = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--ban-add" => {
+                if mode.is_some() {
+                    return Err("exactly one ban mode flag may be supplied".to_string());
+                }
+                let value = ban_cli_next_value(&mut iter, "--ban-add", "an account id")?;
+                mode = Some(BanMutationMode::Add { account: value });
+            }
+            "--ban-remove" => {
+                if mode.is_some() {
+                    return Err("exactly one ban mode flag may be supplied".to_string());
+                }
+                let value = ban_cli_next_value(&mut iter, "--ban-remove", "an account id")?;
+                mode = Some(BanMutationMode::Remove { account: value });
+            }
+            "--ban-ip" => {
+                if mode.is_some() {
+                    return Err("exactly one ban mode flag may be supplied".to_string());
+                }
+                let value = ban_cli_next_value(&mut iter, "--ban-ip", "an address or CIDR")?;
+                mode = Some(BanMutationMode::Ip { raw_ip: value });
+            }
+            "--ban-remove-ip" => {
+                if mode.is_some() {
+                    return Err("exactly one ban mode flag may be supplied".to_string());
+                }
+                let value = ban_cli_next_value(&mut iter, "--ban-remove-ip", "an address or CIDR")?;
+                mode = Some(BanMutationMode::RemoveIp { raw_ip: value });
+            }
+            "--bans" => {
+                if bans_seen {
+                    return Err("--bans may be given only once".to_string());
+                }
+                bans_seen = true;
+                let _ = ban_cli_next_value(&mut iter, "--bans", "a path")?;
+            }
+            "--json" => {
+                if json {
+                    return Err("--json may be given only once".to_string());
+                }
+                json = true;
+            }
+            "--reason" => {
+                if reason_seen {
+                    return Err("--reason may be given only once".to_string());
+                }
+                reason_seen = true;
+                let _ = ban_cli_next_value(&mut iter, "--reason", "a value")?;
+            }
+            "--ban-reason" => {
+                if legacy_reason_seen {
+                    return Err("--ban-reason may be given only once".to_string());
+                }
+                legacy_reason_seen = true;
+                let _ = ban_cli_next_value(&mut iter, "--ban-reason", "a value")?;
+            }
+            "--for" => {
+                if duration_seen {
+                    return Err("--for may be given only once".to_string());
+                }
+                duration_seen = true;
+                let _ = ban_cli_next_value(&mut iter, "--for", "a value")?;
+            }
+            "--ban-minutes" => {
+                if minutes_seen {
+                    return Err("--ban-minutes may be given only once".to_string());
+                }
+                minutes_seen = true;
+                let _ = ban_cli_next_value(&mut iter, "--ban-minutes", "a value")?;
+            }
+            value => {
+                if let Some((flag, _)) = value.split_once('=') {
+                    match flag {
+                        "--ban-add" | "--ban-remove" | "--ban-ip" | "--ban-remove-ip"
+                        | "--reason" | "--ban-reason" | "--for" | "--ban-minutes" => {
+                            return Err(format!("{flag} does not accept `=`, got `{value}`"));
+                        }
+                        "--bans" => {
+                            return Err(format!(
+                                "--bans does not accept `=`, pass `--bans PATH` instead of `{value}`"
+                            ));
+                        }
+                        "--json" => {
+                            return Err(format!(
+                                "--json is a presence flag, does not accept `=`, got `{value}`"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(format!("unexpected argument `{value}`"));
+            }
+        }
+    }
+    let Some(mode) = mode else {
+        return Err("a ban mode flag is required".to_string());
+    };
+    if matches!(
+        mode,
+        BanMutationMode::Remove { .. } | BanMutationMode::RemoveIp { .. }
+    ) {
+        for (seen, flag) in [
+            (reason_seen, "--reason"),
+            (legacy_reason_seen, "--ban-reason"),
+            (duration_seen, "--for"),
+            (minutes_seen, "--ban-minutes"),
+        ] {
+            if seen {
+                return Err(format!("{flag} is not valid with {}", mode.flag()));
+            }
+        }
+    }
+    Ok(BanMutationOptions { mode, json })
+}
+
+/// Dispatch the strict offline ban mutation modes and exit.
+fn run_ban_mutation(args: &[String]) -> ! {
+    let marker = ban_mutation_marker(args);
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
+    let options = match parse_ban_mutation_options(args) {
+        Ok(options) => options,
+        Err(message) => ban_cli_error(marker, json_requested, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    match options.mode {
+        BanMutationMode::Add { account } => run_ban_add(args, &account, options.json),
+        BanMutationMode::Remove { account } => run_ban_remove(args, &account, options.json),
+        BanMutationMode::Ip { raw_ip } => run_ban_ip(args, &raw_ip, options.json),
+        BanMutationMode::RemoveIp { raw_ip } => run_ban_remove_ip(args, &raw_ip, options.json),
+    }
+}
+
+/// One deterministic `--ban-add --json` success object.
+#[derive(serde::Serialize)]
+struct BanAddJson {
+    status: &'static str,
+    account_id: String,
+    expires_at: Option<u64>,
+    bans: usize,
+    path: String,
+}
+
+/// One deterministic `--ban-remove --json` success object.
+#[derive(serde::Serialize)]
+struct BanRemoveJson {
+    status: &'static str,
+    account_id: String,
+    removed: bool,
+    bans: usize,
+    path: String,
+}
+
+/// One deterministic `--ban-ip --json` success object.
+#[derive(serde::Serialize)]
+struct BanIpAddJson {
+    status: &'static str,
+    kind: &'static str,
+    address: String,
+    expires_at: Option<u64>,
+    ip_bans: usize,
+    path: String,
+}
+
+/// One deterministic `--ban-remove-ip --json` success object.
+#[derive(serde::Serialize)]
+struct BanIpRemoveJson {
+    status: &'static str,
+    kind: &'static str,
+    address: String,
+    removed: bool,
+    ip_bans: usize,
+    path: String,
+}
+
+/// Display kind for a normalized IP-ban key (`ip` host or `cidr` range).
+fn ban_ip_kind(ip: &str) -> &'static str {
+    if ip.contains('/') {
+        "cidr"
+    } else {
+        "ip"
+    }
+}
+
 /// `--ban-remove ACCOUNT_ID --bans PATH`: remove one ban and exit.
 ///
 /// Removing an account that is not banned is already the requested state: it
 /// prints `removed=0`, never creates or rewrites the file, and exits 0.
-fn run_ban_remove(args: &[String], account: &str) -> ! {
+fn run_ban_remove(args: &[String], account: &str, json: bool) -> ! {
     const MARKER: &str = "SERVER_BAN_REMOVE";
-    let path = ban_file_path(args, MARKER, "--ban-remove");
+    let path = ban_file_path(args, MARKER, "--ban-remove", json);
     let Ok(account_id) = AccountId::parse(account) else {
         ban_cli_error(
             MARKER,
+            json,
             townsmith_server::auth::codes::ACCOUNT_ID_INVALID,
             "invalid account id",
         );
@@ -2055,19 +2338,33 @@ fn run_ban_remove(args: &[String], account: &str) -> ! {
     let now = clock_secs();
     let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
     let removed = list.remove(&account_id);
     if removed {
         if let Err(error) = list.save_at(&path, now) {
-            ban_cli_error(MARKER, error.code(), error.message());
+            ban_cli_error(MARKER, json, error.code(), error.message());
         }
     }
-    println!(
-        "{MARKER} status=ok removed={} bans={}",
-        u8::from(removed),
-        list.len()
-    );
+    if json {
+        let payload = BanRemoveJson {
+            status: "ok",
+            account_id: account_id.to_string(),
+            removed,
+            bans: list.len(),
+            path: path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban remove JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok removed={} bans={}",
+            u8::from(removed),
+            list.len()
+        );
+    }
     std::process::exit(0);
 }
 
@@ -2143,44 +2440,45 @@ fn resolve_ban_expiry(
 
 /// Resolve the optional expiry for a CLI ban from `--for` or the legacy
 /// `--ban-minutes`.
-fn ban_expiry_arg(args: &[String], marker: &str, now: u64) -> Option<u64> {
+fn ban_expiry_arg(args: &[String], marker: &str, now: u64, json: bool) -> Option<u64> {
     let duration = match key_value_arg(args, "--for") {
         Ok(value) => value,
-        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(marker, json, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     let legacy = match key_value_arg(args, "--ban-minutes") {
         Ok(value) => value,
-        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(marker, json, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     match resolve_ban_expiry(duration.as_deref(), legacy.as_deref(), now) {
         Ok(expires_at) => expires_at,
-        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(marker, json, ACCOUNT_ARGUMENT_INVALID, &message),
     }
 }
 
 /// `--ban-add ACCOUNT_ID --bans PATH [--reason TEXT|--ban-reason TEXT]
-/// [--for 30m|24h|7d|never|--ban-minutes N]`: add one ban, print a marker, and
-/// exit. A missing file starts empty; a corrupt or insecure existing file is
-/// rejected, never overwritten.
-fn run_ban_add(args: &[String], account: &str) -> ! {
+/// [--for 30m|24h|7d|never|--ban-minutes N] [--json]`: add one ban, print a
+/// marker (or stable JSON object), and exit. A missing file starts empty; a
+/// corrupt or insecure existing file is rejected, never overwritten.
+fn run_ban_add(args: &[String], account: &str, json: bool) -> ! {
     const MARKER: &str = "SERVER_BAN_ADD";
-    let path = ban_file_path(args, MARKER, "--ban-add");
+    let path = ban_file_path(args, MARKER, "--ban-add", json);
     let reason = match ban_reason_arg(args) {
         Ok(reason) => reason,
-        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(MARKER, json, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     let Ok(account_id) = AccountId::parse(account) else {
         ban_cli_error(
             MARKER,
+            json,
             townsmith_server::auth::codes::ACCOUNT_ID_INVALID,
             "invalid account id",
         );
     };
     let now = clock_secs();
-    let expires_at = ban_expiry_arg(args, MARKER, now);
+    let expires_at = ban_expiry_arg(args, MARKER, now, json);
     let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
     if let Err(error) = list.insert_at(
         BanEntry {
@@ -2192,33 +2490,48 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
         },
         now,
     ) {
-        ban_cli_error(MARKER, error.code(), error.message());
+        ban_cli_error(MARKER, json, error.code(), error.message());
     }
     if let Err(error) = list.save_at(&path, now) {
-        ban_cli_error(MARKER, error.code(), error.message());
+        ban_cli_error(MARKER, json, error.code(), error.message());
     }
-    println!(
-        "{MARKER} status=ok account={account_id} bans={} path={}",
-        list.len(),
-        path.display()
-    );
+    if json {
+        let payload = BanAddJson {
+            status: "ok",
+            account_id: account_id.to_string(),
+            expires_at,
+            bans: list.len(),
+            path: path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban add JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok account={account_id} bans={} path={}",
+            list.len(),
+            path.display()
+        );
+    }
     std::process::exit(0);
 }
 
-/// `--ban-ip ADDR|CIDR --bans PATH [--reason TEXT] [--for …]`: add one
-/// normalized exact-host or CIDR ban, print a marker, and exit.
-fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
+/// `--ban-ip ADDR|CIDR --bans PATH [--reason TEXT] [--for …] [--json]`: add one
+/// normalized exact-host or CIDR ban, print a marker (or stable JSON object),
+/// and exit.
+fn run_ban_ip(args: &[String], raw_ip: &str, json: bool) -> ! {
     const MARKER: &str = "SERVER_BAN_IP";
-    let path = ban_file_path(args, MARKER, "--ban-ip");
+    let path = ban_file_path(args, MARKER, "--ban-ip", json);
     let reason = match ban_reason_arg(args) {
         Ok(reason) => reason,
-        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
+        Err(message) => ban_cli_error(MARKER, json, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     let now = clock_secs();
-    let expires_at = ban_expiry_arg(args, MARKER, now);
+    let expires_at = ban_expiry_arg(args, MARKER, now, json);
     let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
     let ip = match list.insert_ip_at(
         raw_ip,
@@ -2231,50 +2544,82 @@ fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
         now,
     ) {
         Ok(ip) => ip,
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
     if let Err(error) = list.save_at(&path, now) {
-        ban_cli_error(MARKER, error.code(), error.message());
+        ban_cli_error(MARKER, json, error.code(), error.message());
     }
-    println!(
-        "{MARKER} status=ok ip={ip} expires={} ip_bans={} path={}",
-        ban_expiry_text(expires_at),
-        list.ip_len(),
-        path.display()
-    );
+    if json {
+        let payload = BanIpAddJson {
+            status: "ok",
+            kind: ban_ip_kind(&ip),
+            address: ip,
+            expires_at,
+            ip_bans: list.ip_len(),
+            path: path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban IP JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok ip={ip} expires={} ip_bans={} path={}",
+            ban_expiry_text(expires_at),
+            list.ip_len(),
+            path.display()
+        );
+    }
     std::process::exit(0);
 }
 
-/// `--ban-remove-ip ADDR|CIDR --bans PATH`: remove one exact normalized IP or
-/// range key and exit.
+/// `--ban-remove-ip ADDR|CIDR --bans PATH [--json]`: remove one exact
+/// normalized IP or range key and exit.
 ///
 /// Removal is exact-key removal: removing `192.0.2.5` leaves a covering
 /// `192.0.2.0/24`, and removing the range leaves exact hosts inside it. An
 /// invalid address or prefix is an argument error (exit 2); removing a key
 /// that is not banned is a `removed=0` no-op that never rewrites the file.
-fn run_ban_remove_ip(args: &[String], raw_ip: &str) -> ! {
+fn run_ban_remove_ip(args: &[String], raw_ip: &str, json: bool) -> ! {
     const MARKER: &str = "SERVER_BAN_IP_REMOVE";
-    let path = ban_file_path(args, MARKER, "--ban-remove-ip");
-    let ip = match IpBanNetwork::parse(raw_ip) {
-        Ok(ip) => ip.to_string(),
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    let path = ban_file_path(args, MARKER, "--ban-remove-ip", json);
+    let network = match IpBanNetwork::parse(raw_ip) {
+        Ok(network) => network,
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
+    let kind = if network.is_host() { "ip" } else { "cidr" };
+    let ip = network.to_string();
     let now = clock_secs();
     let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
-        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+        Err(error) => ban_cli_error(MARKER, json, error.code(), error.message()),
     };
     let removed = list.remove_ip(&ip);
     if removed {
         if let Err(error) = list.save_at(&path, now) {
-            ban_cli_error(MARKER, error.code(), error.message());
+            ban_cli_error(MARKER, json, error.code(), error.message());
         }
     }
-    println!(
-        "{MARKER} status=ok removed={} ip_bans={}",
-        u8::from(removed),
-        list.ip_len()
-    );
+    if json {
+        let payload = BanIpRemoveJson {
+            status: "ok",
+            kind,
+            address: ip,
+            removed,
+            ip_bans: list.ip_len(),
+            path: path.display().to_string(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("ban IP remove JSON is serializable")
+        );
+    } else {
+        println!(
+            "{MARKER} status=ok removed={} ip_bans={}",
+            u8::from(removed),
+            list.ip_len()
+        );
+    }
     std::process::exit(0);
 }
 
@@ -2651,18 +2996,22 @@ fn print_usage() {
             "                             legacy spelling) and --for 30m|24h|7d|never\n",
             "                             (or --ban-minutes N; both are exclusive).\n",
             "                             Default: permanent, reason \"operator ban\".\n",
+            "                             --json prints one stable-key JSON object.\n",
             "  --ban-remove ACCOUNT_ID    Remove one identity ban from --bans and exit;\n",
             "                             prints SERVER_BAN_REMOVE status=ok\n",
             "                             removed=0|1 bans=N. Removing an absent ban is\n",
             "                             a no-op with exit 0 and never rewrites the file\n",
+            "                             --json prints one stable-key JSON object.\n",
             "  --ban-ip ADDR|CIDR         Add one exact-host or range IP ban to\n",
             "                             --bans and exit; same --reason/--for options.\n",
             "                             IPv4-mapped IPv6 is normalized to IPv4.\n",
             "                             Prints SERVER_BAN_IP status=ok ip=…\n",
             "                             expires=… ip_bans=N path=…\n",
+            "                             --json prints one stable-key JSON object.\n",
             "  --ban-remove-ip ADDR|CIDR  Remove one exact IP/range key and exit;\n",
             "                             prints SERVER_BAN_IP_REMOVE\n",
             "                             status=ok removed=0|1 ip_bans=N\n",
+            "                             --json prints one stable-key JSON object.\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
@@ -2712,43 +3061,12 @@ fn main() {
     {
         run_ban_list(&args);
     }
-    match key_value_arg(&args, "--ban-remove-ip") {
-        Ok(Some(ip)) => run_ban_remove_ip(&args, &ip),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!(
-                "SERVER_BAN_IP_REMOVE status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
-    }
-    match key_value_arg(&args, "--ban-ip") {
-        Ok(Some(ip)) => run_ban_ip(&args, &ip),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!("SERVER_BAN_IP status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}");
-            std::process::exit(2);
-        }
-    }
-    match key_value_arg(&args, "--ban-remove") {
-        Ok(Some(account)) => run_ban_remove(&args, &account),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!(
-                "SERVER_BAN_REMOVE status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
-    }
-    match key_value_arg(&args, "--ban-add") {
-        Ok(Some(account)) => run_ban_add(&args, &account),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!(
-                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
+    if args
+        .iter()
+        .skip(1)
+        .any(|argument| is_ban_mutation_flag(argument))
+    {
+        run_ban_mutation(&args);
     }
     // Offline account management is operator tooling too: strict parsing,
     // read-only or atomic edit, exit before any smoke, load, or bind. It never
@@ -3994,13 +4312,13 @@ mod tests {
     #[test]
     fn ban_expiry_accepts_for_or_legacy_minutes_but_not_both() {
         let now = 1_796_000_000;
-        assert_eq!(ban_expiry_arg(&args(&[]), "TEST", now), None);
+        assert_eq!(ban_expiry_arg(&args(&[]), "TEST", now, false), None);
         assert_eq!(
-            ban_expiry_arg(&args(&["--for", "30m"]), "TEST", now),
+            ban_expiry_arg(&args(&["--for", "30m"]), "TEST", now, false),
             Some(now + 1_800)
         );
         assert_eq!(
-            ban_expiry_arg(&args(&["--ban-minutes", "2"]), "TEST", now),
+            ban_expiry_arg(&args(&["--ban-minutes", "2"]), "TEST", now, false),
             Some(now + 120)
         );
         assert!(
