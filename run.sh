@@ -75,7 +75,14 @@ fi
 
 if [[ ! -f "$LIB" ]] || [[ -n "$(find "$ROOT/crates" "$ROOT/Cargo.toml" -newer "$LIB" \( -name '*.rs' -o -name 'Cargo.toml' \) -print -quit 2>/dev/null)" ]]; then
 	echo "Building the $MODE GDExtension..."
-	"$ROOT/scripts/build_godot_ext.sh" "$MODE"
+	if ! "$ROOT/scripts/build_godot_ext.sh" "$MODE"; then
+		echo "GDExtension build failed." >&2
+		echo "If the error mentions E0463/missing crates, SIGBUS, or a failed shared-object map," >&2
+		echo "the Cargo target cache may be corrupted. Recover with:" >&2
+		echo "  cargo clean --manifest-path \"$ROOT/Cargo.toml\"   # or remove ${CARGO_TARGET_DIR:-$ROOT/target}" >&2
+		echo "then rerun ./run.sh, or retry with a fresh CARGO_TARGET_DIR. See docs/103." >&2
+		exit 1
+	fi
 fi
 
 # A fresh worktree has no .godot cache; import once so scenes and resources load.
