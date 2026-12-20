@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-20
 tags:
   - townsmith
   - modding
@@ -363,6 +363,8 @@ SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=1 buildings=1 t
 ```
 
 `--check-content-packs` exits after printing. `--content-packs` runs the same check before loading a world or binding the listener and then continues; a failure aborts startup. Failures print `SERVER_CONTENT_PACKS status=error code=<content.*|docs.*> message=<...>` to stderr and exit 2.
+
+`--check-content-packs DIR --json` replaces the marker lines with one deterministic single-line JSON object: `{"status":"ok","packs":2,"materials":6,"props":6,"rooms":4,"recipes":1,"buildings":1,"tech":1,"order":["copper:age","example:copper_age"]}`. With `--live-pack ID` it also includes a `live` object (`pack`, `version`, `definitions`, `checksum`) and omits any human markers. On failure stdout carries one bounded error object (`status`, `code`, `message`, detail capped at 512 characters) while the existing human `SERVER_CONTENT_PACKS`/`SERVER_CONTENT_LIVE` error marker stays on stderr; exit 2. A missing directory (`--check-content-packs --json`) is `content.packs_required`, and malformed flags such as `--check-content-packs=DIR` stay `content.packs_argument_invalid`; both still emit JSON when `--json` is present.
 
 The check is **read-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. It pins discovery, order, document parsing, merge conflicts, and the same cross-document reference validation as `townsmith-content validate`; an unresolved reference fails startup before the listener binds.
 

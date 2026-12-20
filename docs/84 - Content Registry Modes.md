@@ -138,6 +138,7 @@ SERVER_CONTENT status=ok ids=<comma-separated>
 ```
 
 - On failure it prints `SERVER_CONTENT_REGISTRY status=error code=<stable> error=<message>` to stderr and exits **2**. A missing `--content-registry` is `content.registry_required`.
+- `--check-content-registry ... --json` replaces the two human lines on stdout with one deterministic single-line JSON object: `status`, `path`, `ids` (manifest count), `selected`, `checksum` (16 hex), and `active_ids` (ordered array). On failure the human error marker remains on stderr and stdout carries one bounded error object (`status`, `code`, `message`, detail capped at 512 characters), including missing-argument usage errors, still exiting 2. `--listen`, `--once`, and `--save` stay ignored with `--json`.
 - It does **not** activate content, bind a socket, load a save, create a world, or write a save. `--listen`, `--once`, and `--save` are ignored, so an operator or CI job can validate one argument set and then reuse it to start the server.
 - It is a dry run, so it has no effect on placement or protocol state; the manifest is still read once and bounded to 1 MiB.
 
@@ -241,7 +242,7 @@ Unit:
 Integration:
 
 - Server startup prints `SERVER_CONTENT_REGISTRY` then `SERVER_CONTENT`, and exits 2 on every error; `--content-ids` alone still prints only `SERVER_CONTENT`.
-- `--check-content-registry` prints the same two lines and exits 0/2 without binding, loading, or creating a world; it ignores `--listen`, `--once`, and `--save` (covered by `crates/server/tests/content_registry_cli.rs`, including an occupied-port no-bind check).
+- `--check-content-registry` prints the same two lines and exits 0/2 without binding, loading, or creating a world; it ignores `--listen`, `--once`, and `--save` (covered by `crates/server/tests/content_registry_cli.rs`, including an occupied-port no-bind check). `--json` is pinned there for deterministic success output, unknown-id error output, missing-argument error output, and ignored listen flags.
 - `crates/server/tests/content_registry_startup.rs` pins the real-binary startup matrix: missing/directory/unreadable/symlinked/space/relative manifest paths, the 256-entry and 1 MiB caps, duplicate/kind/version/empty/base cases, `--content-ids` subset and blank-token normalization, an occupied port that fails closed without binding or saving, and a bounded clean-startup line-order check. Permission and symlink cases are Unix-only and skip when running as root.
 - `crates/server/tests/content_registry_consistency.rs` parses each fixture independently with `core_city` and compares the real `--check-content-registry` output exactly: ordered selected IDs, selected/manifest counts, and the docs/84 §4 checksum for one mod, one resource pack, a shared-namespace mix, and a 256-entry manifest with subset `--content-ids`. It also pins failure-code parity (unknown ID, duplicate, explicit `base`, unsupported version) between the core error code and the server marker, asserts no listener or save/`.tmp`/`.bak` artifacts, and requires byte-identical stdout across two runs.
 - Malformed, missing, oversized, and unsupported-version manifests fail before binding and leave the world base-only.

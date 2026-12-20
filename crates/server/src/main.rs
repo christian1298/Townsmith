@@ -623,6 +623,58 @@ fn apply_content_registry(
     Ok(report)
 }
 
+/// Maximum characters of a content-check JSON error message.
+const CONTENT_CHECK_JSON_ERROR_CHARS: usize = 512;
+
+/// Bound a content-check JSON error without splitting a char.
+fn bounded_content_json_message(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars
+        .by_ref()
+        .take(CONTENT_CHECK_JSON_ERROR_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+/// Deterministic single-line error JSON for content validation modes.
+#[derive(serde::Serialize)]
+struct ContentCheckErrorJson<'a> {
+    status: &'static str,
+    code: &'a str,
+    message: &'a str,
+}
+
+/// Print the bounded JSON error object for content validation modes.
+fn print_content_check_error_json(code: &str, message: &str) {
+    let bounded = bounded_content_json_message(message);
+    let payload = ContentCheckErrorJson {
+        status: "error",
+        code,
+        message: &bounded,
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&payload).expect("content error JSON is serializable")
+    );
+}
+
+/// Single-line success JSON for `--check-content-registry --json`.
+#[derive(serde::Serialize)]
+struct ContentRegistryCheckJson<'a> {
+    status: &'static str,
+    path: &'a str,
+    ids: usize,
+    selected: usize,
+    checksum: &'a str,
+    active_ids: &'a [String],
+}
+
 /// Validate a manifest/selection without starting the server.
 ///
 /// Parses the same `--content-registry` / `--content-ids` arguments as the
@@ -630,27 +682,53 @@ fn apply_content_registry(
 /// lines, and exits 0. This mode never binds a socket, loads a save, or creates
 /// a world; `--listen`, `--once`, and `--save` are deliberately ignored so one
 /// argument set can be checked in CI and then reused to start the server.
+///
+/// With `--json`, stdout carries one deterministic single-line JSON object
+/// instead of the two human markers; failures still print the human marker on
+/// stderr and add a bounded JSON error object on stdout.
 fn run_content_registry_check(args: &[String]) -> ! {
+    let json = args.iter().skip(1).any(|argument| argument == "--json");
     let Some(raw_path) = content_registry_arg(args) else {
+        let message = "--check-content-registry requires --content-registry PATH";
         eprintln!(
-            "SERVER_CONTENT_REGISTRY status=error code=content.registry_required \
-             error=--check-content-registry requires --content-registry PATH"
+            "SERVER_CONTENT_REGISTRY status=error code=content.registry_required error={message}"
         );
+        if json {
+            print_content_check_error_json("content.registry_required", message);
+        }
         std::process::exit(2);
     };
     match plan_content_registry(Path::new(&raw_path), content_ids_arg(args).as_deref()) {
         Ok((_manifest, selected, report)) => {
-            println!(
-                "SERVER_CONTENT_REGISTRY status=ok path={} ids={} selected={} checksum={}",
-                raw_path, report.manifest_ids, report.selected, report.checksum
-            );
-            println!("SERVER_CONTENT status=ok ids={}", selected.join(","));
+            if json {
+                let payload = ContentRegistryCheckJson {
+                    status: "ok",
+                    path: &raw_path,
+                    ids: report.manifest_ids,
+                    selected: report.selected,
+                    checksum: &report.checksum,
+                    active_ids: &selected,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload).expect("content registry JSON is serializable")
+                );
+            } else {
+                println!(
+                    "SERVER_CONTENT_REGISTRY status=ok path={} ids={} selected={} checksum={}",
+                    raw_path, report.manifest_ids, report.selected, report.checksum
+                );
+                println!("SERVER_CONTENT status=ok ids={}", selected.join(","));
+            }
         }
         Err(error) => {
             eprintln!(
                 "SERVER_CONTENT_REGISTRY status=error code={} error={}",
                 error.code, error.message
             );
+            if json {
+                print_content_check_error_json(error.code, &error.message);
+            }
             std::process::exit(2);
         }
     }
@@ -707,6 +785,31 @@ impl ContentPacksReport {
             self.order.join(",")
         )
     }
+}
+
+/// Optional live-pack identity in `--check-content-packs --json`.
+#[derive(serde::Serialize)]
+struct ContentLiveJson {
+    pack: String,
+    version: String,
+    definitions: usize,
+    checksum: String,
+}
+
+/// Single-line success JSON for `--check-content-packs --json`.
+#[derive(serde::Serialize)]
+struct ContentPacksCheckJson<'a> {
+    status: &'static str,
+    packs: usize,
+    materials: usize,
+    props: usize,
+    rooms: usize,
+    recipes: usize,
+    buildings: usize,
+    tech: usize,
+    order: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<ContentLiveJson>,
 }
 
 /// Discover, order, and merge every pack under `dir` without applying it.
@@ -910,13 +1013,17 @@ fn apply_loaded_content_policy(
 /// `--save` are deliberately ignored so one argument set can be checked in CI
 /// and then reused to start the server.
 fn run_content_packs_check(args: &[String]) -> ! {
+    let json = args.iter().skip(1).any(|argument| argument == "--json");
     let raw_path = match key_value_arg(args, "--check-content-packs") {
-        Ok(Some(path)) => path,
-        Ok(None) => {
+        Ok(Some(path)) if path != "--json" => path,
+        Ok(Some(_)) | Ok(None) => {
+            let message = "--check-content-packs requires DIR";
             eprintln!(
-                "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_REQUIRED} \
-                 message=--check-content-packs requires DIR"
+                "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_REQUIRED} message={message}"
             );
+            if json {
+                print_content_check_error_json(CONTENT_PACKS_REQUIRED, message);
+            }
             std::process::exit(2);
         }
         Err(message) => {
@@ -924,27 +1031,44 @@ fn run_content_packs_check(args: &[String]) -> ! {
                 "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
                  message={message}"
             );
+            if json {
+                print_content_check_error_json(CONTENT_PACKS_ARGUMENT_INVALID, &message);
+            }
             std::process::exit(2);
         }
     };
     match plan_content_packs(Path::new(&raw_path)) {
         Ok(report) => {
-            println!("{}", report.marker());
-            match key_value_arg(args, "--live-pack") {
-                Ok(None) => {}
+            let mut live_json = None;
+            let live_marker = match key_value_arg(args, "--live-pack") {
+                Ok(None) => None,
                 Ok(Some(pack_id)) => match plan_live_pack(Path::new(&raw_path), &pack_id) {
-                    Ok(live) => println!(
-                        "SERVER_CONTENT_LIVE pack={} version={} definitions={} checksum={} status=ok",
-                        live.identity.pack_id,
-                        live.identity.pack_version,
-                        live.definitions,
-                        live.identity.documents_checksum
-                    ),
+                    Ok(live) => {
+                        let marker = format!(
+                            "SERVER_CONTENT_LIVE pack={} version={} definitions={} checksum={} status=ok",
+                            live.identity.pack_id,
+                            live.identity.pack_version,
+                            live.definitions,
+                            live.identity.documents_checksum
+                        );
+                        if json {
+                            live_json = Some(ContentLiveJson {
+                                pack: live.identity.pack_id.clone(),
+                                version: live.identity.pack_version.clone(),
+                                definitions: live.definitions,
+                                checksum: live.identity.documents_checksum.clone(),
+                            });
+                        }
+                        Some(marker)
+                    }
                     Err(error) => {
                         eprintln!(
                             "SERVER_CONTENT_LIVE status=error code={} message={}",
                             error.code, error.message
                         );
+                        if json {
+                            print_content_check_error_json(error.code, &error.message);
+                        }
                         std::process::exit(2);
                     }
                 },
@@ -953,7 +1077,33 @@ fn run_content_packs_check(args: &[String]) -> ! {
                         "SERVER_CONTENT_LIVE status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
                          message={message}"
                     );
+                    if json {
+                        print_content_check_error_json(CONTENT_PACKS_ARGUMENT_INVALID, &message);
+                    }
                     std::process::exit(2);
+                }
+            };
+            if json {
+                let payload = ContentPacksCheckJson {
+                    status: "ok",
+                    packs: report.packs,
+                    materials: report.materials,
+                    props: report.props,
+                    rooms: report.rooms,
+                    recipes: report.recipes,
+                    buildings: report.buildings,
+                    tech: report.tech,
+                    order: &report.order,
+                    live: live_json,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload).expect("content packs JSON is serializable")
+                );
+            } else {
+                println!("{}", report.marker());
+                if let Some(marker) = live_marker {
+                    println!("{marker}");
                 }
             }
             std::process::exit(0);
@@ -963,6 +1113,9 @@ fn run_content_packs_check(args: &[String]) -> ! {
                 "SERVER_CONTENT_PACKS status=error code={} message={}",
                 error.code, error.message
             );
+            if json {
+                print_content_check_error_json(error.code, &error.message);
+            }
             std::process::exit(2);
         }
     }
