@@ -45,6 +45,10 @@ const UiDirection = preload("res://ui_direction.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
 
 const DEFAULT_ROOT := "user://blueprints/library"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "blueprint_browser.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 const SMOKE_DIR_NAME := "blueprint_browser_smoke"
 const SHORT_HASH_CHARS := 12
 const THUMBNAIL_DIR_NAME := "thumbnails"
@@ -119,6 +123,46 @@ const STRINGS := {
 		"details_heading": "Details",
 		"copy_hash": "Copy hash",
 		"copy_details": "Copy details",
+		"export_tsv": "Export TSV",
+		"export_summary": "Blueprint library — {count} blueprints · {bytes} B · checksum {checksum}",
+		"export_scope": "Full catalog export: {rows} rows · independent of filter, sort, gallery, and selection",
+		"export_col_hash": "Hash",
+		"export_col_short_hash": "Short hash",
+		"export_col_name": "Name",
+		"export_col_id": "Id",
+		"export_col_bytes": "Bytes",
+		"export_col_footprint": "Footprint",
+		"export_col_bounds": "Bounds",
+		"export_col_dependencies": "Dependencies",
+		"export_col_ready": "Activation ready",
+		"export_col_blockers": "Activation blockers",
+		"export_col_adds": "Definitions added",
+		"export_col_preview": "Preview",
+		"export_col_modified": "Modified",
+		"export_col_missing": "Missing",
+		"export_none": "none",
+		"export_ready": "Ready",
+		"export_blocked": "Blocked",
+		"export_dep_present": "{id} · present",
+		"export_dep_missing": "{id} · missing",
+		"export_blocker_line": "{id} · {code}",
+		"export_add_line": "{kind}: {id}",
+		"export_reason_hash": "hash unavailable",
+		"export_reason_short_hash": "short hash unavailable",
+		"export_reason_name": "name unavailable",
+		"export_reason_id": "id unavailable",
+		"export_reason_bytes": "bytes unavailable",
+		"export_reason_footprint": "footprint unavailable",
+		"export_reason_bounds": "bounds unavailable",
+		"export_reason_dependencies": "dependencies unavailable",
+		"export_reason_dependency_entry": "dependency entry invalid",
+		"export_reason_ready": "readiness unavailable",
+		"export_reason_blockers": "blockers unavailable",
+		"export_reason_blocker_entry": "blocker entry invalid",
+		"export_reason_adds": "definitions unavailable",
+		"export_reason_add_entry": "definition entry invalid",
+		"export_reason_preview": "preview unavailable",
+		"export_reason_modified": "modified time unavailable",
 		"keys_hint": (
 			"↑/↓ select · Home/End · Tab filter/list · Y or Ctrl+C copy hash · "
 			+ "Ctrl+Shift+C copy details · G gallery · Enter read-only · Esc back"
@@ -173,6 +217,11 @@ const STRINGS := {
 		"message_copy_details_copied": "Details copied.",
 		"message_copy_details_no_clipboard": "Clipboard unavailable; details recorded.",
 		"message_copy_details_empty": "No package details to copy.",
+		"message_exported": "Exported {rows} blueprints to {file}.",
+		"message_export_empty": "No blueprints to export.",
+		"message_export_unavailable": "Library unavailable; nothing to export.",
+		"message_export_too_large": "Library too large to export.",
+		"message_export_failed": "Export failed: {reason}.",
 		"a11y_title_name": "Blueprint library",
 		"a11y_title_desc": "Read-only list of packages stored in a local blueprint library.",
 		"a11y_subtitle_name": "About this browser",
@@ -207,6 +256,8 @@ const STRINGS := {
 		"a11y_copy_desc": "Copies the selected package's full content hash to the clipboard. Read-only; the library is never written.",
 		"a11y_copy_details_name": "Copy details",
 		"a11y_copy_details_desc": "Copies a plain-text summary of the selected package and its activation preview. Read-only.",
+		"a11y_export_name": "Export TSV",
+		"a11y_export_desc": "Writes the full blueprint catalog as TSV under user://exports. Read-only; the library is never changed.",
 	},
 	"de": {
 		"title": "Bauplanbibliothek",
@@ -235,6 +286,46 @@ const STRINGS := {
 		"details_heading": "Details",
 		"copy_hash": "Hash kopieren",
 		"copy_details": "Details kopieren",
+		"export_tsv": "TSV exportieren",
+		"export_summary": "Bauplanbibliothek — {count} Baupläne · {bytes} B · Prüfsumme {checksum}",
+		"export_scope": "Vollständiger Katalogexport: {rows} Zeilen · unabhängig von Filter, Sortierung, Galerie und Auswahl",
+		"export_col_hash": "Hash",
+		"export_col_short_hash": "Kurz-Hash",
+		"export_col_name": "Name",
+		"export_col_id": "Kennung",
+		"export_col_bytes": "Bytes",
+		"export_col_footprint": "Grundfläche",
+		"export_col_bounds": "Ausdehnung",
+		"export_col_dependencies": "Abhängigkeiten",
+		"export_col_ready": "Aktivierung bereit",
+		"export_col_blockers": "Aktivierungsblocker",
+		"export_col_adds": "Hinzugefügte Definitionen",
+		"export_col_preview": "Vorschau",
+		"export_col_modified": "Geändert",
+		"export_col_missing": "Fehlend",
+		"export_none": "keine",
+		"export_ready": "Bereit",
+		"export_blocked": "Blockiert",
+		"export_dep_present": "{id} · vorhanden",
+		"export_dep_missing": "{id} · fehlt",
+		"export_blocker_line": "{id} · {code}",
+		"export_add_line": "{kind}: {id}",
+		"export_reason_hash": "Hash nicht verfügbar",
+		"export_reason_short_hash": "Kurz-Hash nicht verfügbar",
+		"export_reason_name": "Name nicht verfügbar",
+		"export_reason_id": "Kennung nicht verfügbar",
+		"export_reason_bytes": "Bytes nicht verfügbar",
+		"export_reason_footprint": "Grundfläche nicht verfügbar",
+		"export_reason_bounds": "Ausdehnung nicht verfügbar",
+		"export_reason_dependencies": "Abhängigkeiten nicht verfügbar",
+		"export_reason_dependency_entry": "Abhängigkeitseintrag ungültig",
+		"export_reason_ready": "Bereitschaft nicht verfügbar",
+		"export_reason_blockers": "Blocker nicht verfügbar",
+		"export_reason_blocker_entry": "Blockereintrag ungültig",
+		"export_reason_adds": "Definitionen nicht verfügbar",
+		"export_reason_add_entry": "Definitionseintrag ungültig",
+		"export_reason_preview": "Vorschau nicht verfügbar",
+		"export_reason_modified": "Änderungszeit nicht verfügbar",
 		"keys_hint": (
 			"↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Y oder Strg+C Hash kopieren · "
 			+ "Strg+Umschalt+C Details kopieren · G Galerie · Enter liest nicht · Esc zurück"
@@ -289,6 +380,11 @@ const STRINGS := {
 		"message_copy_details_copied": "Details kopiert.",
 		"message_copy_details_no_clipboard": "Zwischenablage nicht verfügbar; Details erfasst.",
 		"message_copy_details_empty": "Keine Paketdetails zum Kopieren.",
+		"message_exported": "{rows} Baupläne nach {file} exportiert.",
+		"message_export_empty": "Keine Baupläne zum Exportieren.",
+		"message_export_unavailable": "Bibliothek nicht verfügbar; nichts zum Exportieren.",
+		"message_export_too_large": "Bibliothek zu groß für den Export.",
+		"message_export_failed": "Export fehlgeschlagen: {reason}.",
 		"a11y_title_name": "Bauplanbibliothek",
 		"a11y_title_desc": "Schreibgeschützte Liste der Pakete in einer lokalen Bauplanbibliothek.",
 		"a11y_subtitle_name": "Über diesen Browser",
@@ -323,6 +419,8 @@ const STRINGS := {
 		"a11y_copy_desc": "Kopiert den vollständigen Inhalts-Hash des ausgewählten Pakets in die Zwischenablage. Schreibgeschützt; die Bibliothek wird nie geschrieben.",
 		"a11y_copy_details_name": "Details kopieren",
 		"a11y_copy_details_desc": "Kopiert eine Klartext-Zusammenfassung des ausgewählten Pakets und seiner Aktivierungsvorschau. Schreibgeschützt.",
+		"a11y_export_name": "TSV exportieren",
+		"a11y_export_desc": "Schreibt den vollständigen Bauplankatalog als TSV unter user://exports. Schreibgeschützt; die Bibliothek wird nie geändert.",
 	},
 }
 
@@ -364,6 +462,15 @@ var _last_copy_result: Dictionary = {}
 var _last_copied_details := ""
 var _copy_details_requests := 0
 var _last_copy_details_result: Dictionary = {}
+## Last file export action state. The export is the full modeled catalog,
+## never the filtered/sorted/gallery view or the selection.
+var _export_requests := 0
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 var _title_label: Label
 var _subtitle_label: Label
@@ -395,6 +502,7 @@ var _details_heading: Label
 var _details_label: Label
 var _copy_button: Button
 var _copy_details_button: Button
+var _export_button: Button
 var _preview_rect: TextureRect
 var _preview_state_label: Label
 var _message_label: Label
@@ -999,6 +1107,7 @@ func _update_details() -> void:
 		)
 		if not details_available and _copy_details_button.has_focus():
 			_copy_details_button.release_focus()
+	_update_export_button()
 
 
 ## The details pane body (without the separate preview-state label above it):
@@ -1256,6 +1365,593 @@ func copy_selected_details() -> Dictionary:
 	return result
 
 
+## Full modeled package catalog as deterministic TSV, independent of the
+## active filter, sort, gallery/list mode, selection, and visible row count.
+## Order is stable ascending full hash (then id and name as deterministic
+## ties), never the visible payload order. Every absent, invalid, wrong-type,
+## or non-finite field renders `—` with a localized reason in the trailing
+## Missing column; no value or row is fabricated.
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic catalog; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _export_has_model() -> bool:
+	return _ok and not _entries.is_empty()
+
+
+func _on_export_pressed() -> void:
+	export_library()
+
+
+func _update_export_button() -> void:
+	if _export_button == null:
+		return
+	var available := _export_has_model()
+	_export_button.visible = available
+	_export_button.disabled = not available
+	_export_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+	if not available and _export_button.has_focus():
+		_export_button.release_focus()
+	_update_action_neighbors()
+
+
+## Shared action-order ring: Copy hash, Copy details, Export TSV (only the
+## visible, enabled actions). Used by D-pad/keyboard navigation and focus
+## neighbors; mirrored in RTL through the layout direction.
+func _action_controls() -> Array:
+	var ring: Array = []
+	if _copy_button != null and _copy_button.visible and not _copy_button.disabled:
+		ring.append("hash")
+	if _copy_details_button != null and _copy_details_button.visible and not _copy_details_button.disabled:
+		ring.append("details")
+	if _export_button != null and _export_button.visible and not _export_button.disabled:
+		ring.append("export")
+	return ring
+
+
+func _action_control(kind: String) -> Control:
+	match kind:
+		"hash":
+			return _copy_button
+		"details":
+			return _copy_details_button
+		"export":
+			return _export_button
+		_:
+			return null
+
+
+func _update_action_neighbors() -> void:
+	var ring := _action_controls()
+	if ring.is_empty():
+		return
+	for index in range(ring.size()):
+		var current := _action_control(str(ring[index]))
+		if current == null:
+			continue
+		var prev_control := _action_control(str(ring[posmod(index - 1, ring.size())]))
+		var next_control := _action_control(str(ring[posmod(index + 1, ring.size())]))
+		if prev_control == null or next_control == null:
+			continue
+		current.focus_neighbor_left = current.get_path_to(
+			prev_control if not is_layout_rtl() else next_control
+		)
+		current.focus_neighbor_right = current.get_path_to(
+			next_control if not is_layout_rtl() else prev_control
+		)
+
+
+func _focus_action(kind: String) -> bool:
+	var control := _action_control(kind)
+	if control == null or not control.visible:
+		return false
+	if control is BaseButton and (control as BaseButton).disabled:
+		return false
+	if control.focus_mode == Control.FOCUS_NONE:
+		return false
+	control.grab_focus()
+	return control.has_focus()
+
+
+func export_columns() -> Array:
+	return [
+		_t("export_col_hash"),
+		_t("export_col_short_hash"),
+		_t("export_col_name"),
+		_t("export_col_id"),
+		_t("export_col_bytes"),
+		_t("export_col_footprint"),
+		_t("export_col_bounds"),
+		_t("export_col_dependencies"),
+		_t("export_col_ready"),
+		_t("export_col_blockers"),
+		_t("export_col_adds"),
+		_t("export_col_preview"),
+		_t("export_col_modified"),
+		_t("export_col_missing"),
+	]
+
+
+func _export_entry_before(left: Dictionary, right: Dictionary) -> bool:
+	var left_hash := str(left.get("hash", ""))
+	var right_hash := str(right.get("hash", ""))
+	if left_hash != right_hash:
+		return left_hash < right_hash
+	var left_id := str(left.get("id", ""))
+	var right_id := str(right.get("id", ""))
+	if left_id != right_id:
+		return left_id < right_id
+	return str(left.get("name", "")) < str(right.get("name", ""))
+
+
+## Any modeled package in the catalog, sorted by full hash; never filtered,
+## never limited by the visible/gallery row set.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _export_has_model():
+		return rows
+	var ordered: Array = _entries.duplicate()
+	ordered.sort_custom(_export_entry_before)
+	for raw in ordered:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		rows.append(_export_row_for_entry(raw))
+	return rows
+
+
+func _valid_export_hash(entry: Dictionary) -> String:
+	if not entry.has("hash"):
+		return ""
+	var raw = entry.get("hash")
+	if typeof(raw) != TYPE_STRING:
+		return ""
+	var hash := str(raw).strip_edges()
+	if not hash.begins_with(MpPlacementUi.BLUEPRINT_HASH_PREFIX):
+		return ""
+	var hex := hash.substr(MpPlacementUi.BLUEPRINT_HASH_PREFIX.length())
+	if hex.length() != 64:
+		return ""
+	for index in range(hex.length()):
+		var ch := hex[index]
+		if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f")):
+			return ""
+	return hash
+
+
+func _export_text_cell(entry: Dictionary, key: String, reason_key: String, reasons: PackedStringArray) -> String:
+	if not entry.has(key):
+		reasons.append(_t(reason_key))
+		return NOT_AVAILABLE
+	var raw = entry.get(key)
+	if typeof(raw) != TYPE_STRING:
+		reasons.append(_t(reason_key))
+		return NOT_AVAILABLE
+	var text := str(raw).strip_edges()
+	if text.is_empty():
+		reasons.append(_t(reason_key))
+		return NOT_AVAILABLE
+	return text
+
+
+func _export_bytes_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	if not entry.has("bytes"):
+		reasons.append(_t("export_reason_bytes"))
+		return NOT_AVAILABLE
+	var raw = entry.get("bytes")
+	if not _finite_number(raw) or float(raw) < 0.0:
+		reasons.append(_t("export_reason_bytes"))
+		return NOT_AVAILABLE
+	return _i18n.format_int(int(raw))
+
+
+func _export_footprint_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	var raw = entry.get("footprint_m", null)
+	if not (raw is Array) or (raw as Array).size() < 2:
+		reasons.append(_t("export_reason_footprint"))
+		return NOT_AVAILABLE
+	var values: Array = raw
+	for index in range(2):
+		if not _finite_number(values[index]) or float(values[index]) < 0.0:
+			reasons.append(_t("export_reason_footprint"))
+			return NOT_AVAILABLE
+	return "%s × %s m" % [
+		_i18n.format_float(float(values[0]), 1),
+		_i18n.format_float(float(values[1]), 1),
+	]
+
+
+func _export_bounds_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	var raw = entry.get("bounds_m", null)
+	if not (raw is Array) or (raw as Array).size() < 3:
+		reasons.append(_t("export_reason_bounds"))
+		return NOT_AVAILABLE
+	var values: Array = raw
+	for index in range(3):
+		if not _finite_number(values[index]) or float(values[index]) < 0.0:
+			reasons.append(_t("export_reason_bounds"))
+			return NOT_AVAILABLE
+	return "%s × %s × %s m" % [
+		_i18n.format_float(float(values[0]), 1),
+		_i18n.format_float(float(values[1]), 1),
+		_i18n.format_float(float(values[2]), 1),
+	]
+
+
+func _export_dependencies_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	if not entry.has("dependencies") or not (entry.get("dependencies") is Array):
+		reasons.append(_t("export_reason_dependencies"))
+		return NOT_AVAILABLE
+	var declared: Array = entry.get("dependencies")
+	if declared.is_empty():
+		return _t("export_none")
+	var parts := PackedStringArray()
+	for raw in declared:
+		if typeof(raw) != TYPE_DICTIONARY:
+			reasons.append(_t("export_reason_dependency_entry"))
+			return NOT_AVAILABLE
+		var dependency: Dictionary = raw
+		if not dependency.has("id") or typeof(dependency.get("id")) != TYPE_STRING:
+			reasons.append(_t("export_reason_dependency_entry"))
+			return NOT_AVAILABLE
+		var dependency_id := str(dependency.get("id")).strip_edges()
+		if dependency_id.is_empty():
+			reasons.append(_t("export_reason_dependency_entry"))
+			return NOT_AVAILABLE
+		if not dependency.has("present") or typeof(dependency.get("present")) != TYPE_BOOL:
+			reasons.append(_t("export_reason_dependency_entry"))
+			return NOT_AVAILABLE
+		if dependency.has("kind") and typeof(dependency.get("kind")) != TYPE_STRING:
+			reasons.append(_t("export_reason_dependency_entry"))
+			return NOT_AVAILABLE
+		if str(dependency.get("kind", "mod")) == "resource_pack":
+			dependency_id = "pack:" + dependency_id
+		parts.append(_t(
+			"export_dep_present" if bool(dependency.get("present", false))
+			else "export_dep_missing",
+			{"id": dependency_id}
+		))
+	return "; ".join(parts)
+
+
+func _export_ready_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	if not entry.has("preview_would_load") or typeof(entry.get("preview_would_load")) != TYPE_BOOL:
+		reasons.append(_t("export_reason_ready"))
+		return NOT_AVAILABLE
+	return _t("export_ready" if bool(entry.get("preview_would_load")) else "export_blocked")
+
+
+func _export_blockers_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	if not entry.has("preview_blockers") or not (entry.get("preview_blockers") is Array):
+		reasons.append(_t("export_reason_blockers"))
+		return NOT_AVAILABLE
+	var blockers: Array = entry.get("preview_blockers")
+	if blockers.is_empty():
+		return _t("export_none")
+	var parts := PackedStringArray()
+	for raw in blockers:
+		if typeof(raw) != TYPE_DICTIONARY:
+			reasons.append(_t("export_reason_blocker_entry"))
+			return NOT_AVAILABLE
+		var blocker: Dictionary = raw
+		if not blocker.has("code") or typeof(blocker.get("code")) != TYPE_STRING:
+			reasons.append(_t("export_reason_blocker_entry"))
+			return NOT_AVAILABLE
+		var code := str(blocker.get("code")).strip_edges()
+		if code.is_empty():
+			reasons.append(_t("export_reason_blocker_entry"))
+			return NOT_AVAILABLE
+		var blocker_id := ""
+		if blocker.has("id"):
+			if typeof(blocker.get("id")) != TYPE_STRING:
+				reasons.append(_t("export_reason_blocker_entry"))
+				return NOT_AVAILABLE
+			blocker_id = str(blocker.get("id")).strip_edges()
+		if blocker_id.is_empty():
+			parts.append(code)
+		else:
+			parts.append(_t("export_blocker_line", {"id": blocker_id, "code": code}))
+	return "; ".join(parts)
+
+
+func _export_adds_cell(entry: Dictionary, reasons: PackedStringArray) -> String:
+	if not entry.has("preview_adds") or not (entry.get("preview_adds") is Array):
+		reasons.append(_t("export_reason_adds"))
+		return NOT_AVAILABLE
+	var adds: Array = entry.get("preview_adds")
+	if adds.is_empty():
+		return _t("export_none")
+	var parts := PackedStringArray()
+	for raw in adds:
+		if typeof(raw) != TYPE_DICTIONARY:
+			reasons.append(_t("export_reason_add_entry"))
+			return NOT_AVAILABLE
+		var add: Dictionary = raw
+		if not add.has("kind") or typeof(add.get("kind")) != TYPE_STRING:
+			reasons.append(_t("export_reason_add_entry"))
+			return NOT_AVAILABLE
+		if not add.has("id") or typeof(add.get("id")) != TYPE_STRING:
+			reasons.append(_t("export_reason_add_entry"))
+			return NOT_AVAILABLE
+		var kind := str(add.get("kind")).strip_edges()
+		var add_id := str(add.get("id")).strip_edges()
+		if kind.is_empty() or add_id.is_empty():
+			reasons.append(_t("export_reason_add_entry"))
+			return NOT_AVAILABLE
+		parts.append(_t("export_add_line", {"kind": kind, "id": add_id}))
+	return "; ".join(parts)
+
+
+func _export_modified_cell(hash: String, reasons: PackedStringArray) -> String:
+	if hash.is_empty():
+		reasons.append(_t("export_reason_modified"))
+		return NOT_AVAILABLE
+	var mtime := int(_mtime_by_hash.get(hash, 0))
+	if mtime <= 0:
+		reasons.append(_t("export_reason_modified"))
+		return NOT_AVAILABLE
+	return Time.get_datetime_string_from_unix_time(mtime, false)
+
+
+func _export_row_for_entry(entry: Dictionary) -> Array:
+	var reasons := PackedStringArray()
+	var hash := _valid_export_hash(entry)
+	var hash_cell := hash
+	if hash.is_empty():
+		reasons.append(_t("export_reason_hash"))
+		hash_cell = NOT_AVAILABLE
+	var short_cell := NOT_AVAILABLE
+	if hash.is_empty():
+		reasons.append(_t("export_reason_short_hash"))
+	else:
+		short_cell = _short_hash(hash)
+	var name_cell := _export_text_cell(entry, "name", "export_reason_name", reasons)
+	var id_cell := _export_text_cell(entry, "id", "export_reason_id", reasons)
+	var bytes_cell := _export_bytes_cell(entry, reasons)
+	var footprint_cell := _export_footprint_cell(entry, reasons)
+	var bounds_cell := _export_bounds_cell(entry, reasons)
+	var deps_cell := _export_dependencies_cell(entry, reasons)
+	var ready_cell := _export_ready_cell(entry, reasons)
+	var blockers_cell := _export_blockers_cell(entry, reasons)
+	var adds_cell := _export_adds_cell(entry, reasons)
+	var preview_cell := NOT_AVAILABLE
+	if hash.is_empty():
+		reasons.append(_t("export_reason_preview"))
+	else:
+		var preview := _thumbnail_for(hash)
+		preview_cell = _t(
+			"preview_loaded" if bool(preview.get("ok", false)) else "preview_none"
+		)
+	var modified_cell := _export_modified_cell(hash, reasons)
+	return [
+		hash_cell,
+		short_cell,
+		name_cell,
+		id_cell,
+		bytes_cell,
+		footprint_cell,
+		bounds_cell,
+		deps_cell,
+		ready_cell,
+		blockers_cell,
+		adds_cell,
+		preview_cell,
+		modified_cell,
+		"; ".join(reasons),
+	]
+
+
+func _export_total_bytes() -> int:
+	var total := 0
+	for raw in _entries:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = raw
+		if not entry.has("bytes"):
+			continue
+		var bytes = entry.get("bytes")
+		if not _finite_number(bytes) or float(bytes) < 0.0:
+			continue
+		total += int(bytes)
+	return total
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines := PackedStringArray()
+	var rows := export_rows().size()
+	var checksum := _checksum if not _checksum.is_empty() else NOT_AVAILABLE
+	lines.append(_t("export_summary", {
+		"count": _i18n.format_int(rows),
+		"bytes": _i18n.format_int(_export_total_bytes()),
+		"checksum": checksum,
+	}))
+	lines.append(_t("export_scope", {"rows": _i18n.format_int(rows)}))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## with standard doubled-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else NOT_AVAILABLE
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var lines := PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+## Export the full modeled blueprint catalog as deterministic localized TSV.
+## Writes through a `.tmp` sibling plus rename so a partial file never appears
+## under the final name; directory targets receive the default filename.
+## Empty/error/unloaded/oversized catalogs refuse before any filesystem write,
+## and failed writes remove their temp file without touching the final file.
+func export_library(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if not _export_has_model():
+		var status := "unavailable"
+		var reason := _error if not _ok and not _error.is_empty() else "closed"
+		if _ok and _entries.is_empty():
+			status = "empty"
+			reason = "empty"
+		result["status"] = status
+		result["error"] = reason
+		_last_export_result = result
+		_set_message(
+			_t("message_export_empty") if status == "empty"
+			else _t("message_export_unavailable"),
+			false
+		)
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		_set_message(_t("message_export_too_large"), false)
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_message(_t("message_export_failed", {"reason": fail_reason}), false)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	_set_message(_t("message_exported", {
+		"rows": _i18n.format_int(rows),
+		"file": abs_path.get_file(),
+	}), false)
+	return result
+
+
 ## Show the 128px preview for the selected hash, or an explicit no-preview
 ## state. The texture comes from the per-refresh cache, so selecting a row
 ## never re-decodes an image the list already looked up.
@@ -1400,6 +2096,8 @@ func _apply_static_text() -> void:
 		_copy_button.text = _t("copy_hash")
 	if _copy_details_button != null:
 		_copy_details_button.text = _t("copy_details")
+	if _export_button != null:
+		_export_button.text = _t("export_tsv")
 	_keys_hint_label.text = _t("keys_hint")
 	if _view_button != null:
 		_view_button.text = _t(
@@ -1413,6 +2111,7 @@ func _apply_static_text() -> void:
 ## helper. Containers, the action row, buttons, and wrapped labels inherit it.
 func apply_direction(direction: String) -> void:
 	UiDirection.apply_root(self, direction)
+	_update_action_neighbors()
 
 
 func _apply_direction() -> void:
@@ -1505,10 +2204,18 @@ func _handle_key_event(event: InputEvent) -> bool:
 		and not _copy_button.disabled
 		and _copy_button.has_focus()
 	)
-	if details_focused or hash_focused:
+	var export_focused := (
+		_export_button != null
+		and _export_button.visible
+		and not _export_button.disabled
+		and _export_button.has_focus()
+	)
+	if details_focused or hash_focused or export_focused:
 		if key.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			if details_focused:
 				copy_selected_details()
+			elif export_focused:
+				export_library()
 			else:
 				copy_selected_hash()
 			return true
@@ -1520,6 +2227,8 @@ func _handle_key_event(event: InputEvent) -> bool:
 		):
 			if details_focused:
 				copy_selected_details()
+			elif export_focused:
+				export_library()
 			else:
 				copy_selected_hash()
 			return true
@@ -1576,44 +2285,54 @@ func _handle_key_event(event: InputEvent) -> bool:
 	return true
 
 
-## Gamepad action seam matching the world panels: A activates the focused copy
-## action, Left/Right moves focus between Copy hash and Copy details. Other
-## focus regions fall through to Godot's built-in focus navigation.
+## Gamepad action seam matching the world panels: A activates the focused
+## action, Left/Right walks the visible action ring (Copy hash, Copy details,
+## Export TSV) with RTL mirroring. Other focus regions fall through to Godot's
+## built-in focus navigation.
 func handle_pad(action: String) -> bool:
-	var details_focused := (
+	var focused_kind := ""
+	if (
 		_copy_details_button != null
 		and _copy_details_button.visible
 		and not _copy_details_button.disabled
 		and _copy_details_button.has_focus()
-	)
-	var hash_focused := (
+	):
+		focused_kind = "details"
+	elif (
 		_copy_button != null
 		and not _copy_button.disabled
 		and _copy_button.has_focus()
-	)
-	if not details_focused and not hash_focused:
+	):
+		focused_kind = "hash"
+	elif (
+		_export_button != null
+		and _export_button.visible
+		and not _export_button.disabled
+		and _export_button.has_focus()
+	):
+		focused_kind = "export"
+	if focused_kind.is_empty():
 		return false
 	match action:
 		"ui_accept":
-			if details_focused:
+			if focused_kind == "details":
 				copy_selected_details()
+			elif focused_kind == "export":
+				export_library()
 			else:
 				copy_selected_hash()
 			return true
 		"ui_left", "ui_right":
-			if details_focused:
-				if _copy_button != null and not _copy_button.disabled:
-					_copy_button.grab_focus()
-					return true
-			elif hash_focused:
-				if (
-					_copy_details_button != null
-					and _copy_details_button.visible
-					and not _copy_details_button.disabled
-				):
-					_copy_details_button.grab_focus()
-					return true
-			return false
+			var ring := _action_controls()
+			if ring.size() <= 1:
+				return false
+			var step := -1 if action == "ui_left" else 1
+			if is_layout_rtl():
+				step = -step
+			var index := ring.find(focused_kind)
+			if index < 0:
+				return false
+			return _focus_action(str(ring[posmod(index + step, ring.size())]))
 		_:
 			return false
 
@@ -1769,6 +2488,12 @@ func _refresh_accessibility() -> void:
 			_copy_details_button,
 			_t("a11y_copy_details_name"),
 			_t("a11y_copy_details_desc"),
+		)
+	if _export_button != null:
+		_set_a11y_text(
+			_export_button,
+			_t("a11y_export_name"),
+			_t("a11y_export_desc"),
 		)
 	_set_a11y_text(_list_state_label, _t("a11y_state_name"), _t("a11y_state_desc"))
 	_list_state_label.accessibility_live = A11Y_LIVE_POLITE
@@ -2046,10 +2771,18 @@ func _build_details_panel() -> Control:
 	_copy_details_button.pressed.connect(_on_copy_details_pressed)
 	action_row.add_child(_copy_details_button)
 
-	_copy_button.focus_neighbor_right = _copy_button.get_path_to(_copy_details_button)
-	_copy_details_button.focus_neighbor_left = _copy_details_button.get_path_to(_copy_button)
+	_export_button = Button.new()
+	_export_button.name = "ExportTsv"
+	_export_button.focus_mode = Control.FOCUS_NONE
+	_export_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_export_button.visible = false
+	_export_button.disabled = true
+	_export_button.pressed.connect(_on_export_pressed)
+	action_row.add_child(_export_button)
+
 	_copy_button.focus_entered.connect(_on_action_focus_entered)
 	_copy_details_button.focus_entered.connect(_on_action_focus_entered)
+	_export_button.focus_entered.connect(_on_action_focus_entered)
 	return panel
 
 
