@@ -404,12 +404,19 @@ func _run_reuse_focus_slideshow_delete() -> void:
 		and gallery.cycle_sort(1) == PhotoGallery.SORT_NEWEST \
 		and _names(gallery) == _reuse_newest_expected(), "keys.cycle_wrap")
 	_check("cache", _snapshot_equal(cache_before, gallery.cache_snapshot()), "cache.cycle_no_decode")
+	_check(["focus", "keys"], gallery.cycle_focus(1) == "delete_all" \
+		and gallery.delete_all_focused() \
+		and gallery.delete_all_button().has_focus() \
+		and gallery.focus_area() == "delete_all", "keys.tab_to_delete_all")
 	_check(["focus", "keys"], gallery.cycle_focus(1) == "grid" \
 		and not gallery.sort_focused() \
+		and not gallery.delete_all_focused() \
 		and gallery.focused_button().has_focus(), "keys.tab_back_grid")
 	_check("focus", gallery.focus_sort() and gallery.sort_focused() \
 		and gallery.sort_button().has_focus() \
-		and gallery.focus_grid() and gallery.focused_button().has_focus(), "focus.sort_grid_toggle")
+		and gallery.focus_delete_all() and gallery.delete_all_focused() \
+		and gallery.delete_all_button().has_focus() \
+		and gallery.focus_grid() and gallery.focused_button().has_focus(), "focus.ring_toggle")
 	_check("writes", _snapshot_files(REUSE_DIR) == files_before, "writes.sort_noop")
 
 	# Reopen resets to Newest and reuses all 5 cached thumbnails, zero decodes.
