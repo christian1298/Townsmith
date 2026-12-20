@@ -336,7 +336,7 @@ Historical note (2026-11-27): both were **Open** at that snapshot, and the table
 
 - `open_or_create(dir, seed, content_identity)` opens `world.journal` in a `--journal-dir` path, creating the directory and journal with a deterministic header when absent: derived journal id, epoch 1, `first_tick` 0, `created_at` 0, and the supplied seed and content identity.
 - The stable markers `SERVER_JOURNAL status=ok entries=N next_seq=N` and `SERVER_JOURNAL status=error code=<stable> error=<msg>`.
-- `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied).
+- `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied). `JournalCheck::json()` emits the deterministic single-line JSON report used by `--journal-check --json`.
 - `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
 
 `main.rs` parses the journal flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 is **Accepted**.
@@ -351,7 +351,7 @@ Historical note (2026-11-27): both were **Open** at that snapshot, and the table
 | Flag | Mode | Effect |
 |---|---|---|
 | `--journal-dir DIR` | `--listen` | Opens `DIR/world.journal`, creating the directory and journal when absent. |
-| `--journal-check` | validate-only | Validates `--journal-dir/world.journal` without creating, repairing, or closing it. |
+| `--journal-check` | validate-only | Validates `--journal-dir/world.journal [--json]` without creating, repairing, or closing it; strict flags reject `=`, duplicates, unknown flags, and positionals. |
 | `--journal-summary` | read-only summary | Reads `--journal-dir/world.journal [--json]` without creating, repairing, closing, rewriting, or rotating it; fails closed on missing/malformed/truncated/future-version/oversized journals. |
 | `--journal-boundaries N` | `--listen` | Captures a rollback boundary every `N` journal sequences; default 100 with a journal, `0` disables the ring (§5.1, 2026-12-02). |
 
@@ -364,7 +364,7 @@ For `--listen`, the journal is opened **after** the save/world load, the content
 | Code | Meaning |
 |---|---|
 | `journal.dir_required` | A journal mode was requested without a `--journal-dir` value. |
-| `journal.argument_invalid` | `--journal-dir=VALUE` or a trailing flag with no value. |
+| `journal.argument_invalid` | `--journal-dir=VALUE`, a trailing flag with no value, duplicate `--journal-check`/`--journal-dir`/`--json`, or an unknown flag/positional in `--journal-check` mode. |
 | `journal.missing` | `--journal-check` found no `world.journal` in the directory. |
 | `journal.created` | `open_or_create` created the journal on this run. |
 
@@ -384,7 +384,25 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 - Errors always go to stderr as one line and exit 2. A `--journal-check` failure creates no file, so a missing directory stays missing.
 - `--listen ... --once` closes the journal once with the clean-shutdown marker before the process exits, and a later `--journal-check` on that directory reports `entries=0 next_seq=1`.
 
-`--journal-check` is dispatched before `--listen`, like `--check-content-registry`, so one argument set can be validated in CI and then reused to serve. `crates/server/tests/journal_cli.rs` pins the eight cases above against the real binary.
+`--journal-check` is dispatched before `--listen`, like `--check-content-registry`, so a validation invocation never serves. Its flags are strict and order-independent: only `--journal-check`, `--journal-dir DIR` (once), and `--json` (once) are accepted; `--journal-check=VALUE`, `--journal-dir=VALUE`, `--json=VALUE`, duplicates, unknown flags (including `--listen`), and positionals exit 2 with `journal.argument_invalid` before any journal path is inspected. `crates/server/tests/journal_cli.rs` pins the marker cases above plus the JSON, strict-flag, missing/corrupt, bounded-error, and unchanged-text checks against the real binary.
+
+### Journal check JSON (2026-12-20)
+
+`--journal-check --journal-dir DIR --json` is the machine-readable form of the same validate-only mode; it never creates, repairs, closes, rewrites, or rotates the stored journal or its snapshot sidecar. Success exits 0 and prints only one deterministic single-line JSON object with stable key order `{"status":"ok","path":"<DIR>/world.journal","entries":N,"next_seq":N,"bytes":N,"recovery":"journal.<code>"}`. `entries` and `next_seq` are the validated prefix the runtime would retain, `bytes` is that prefix length, and `recovery` is the runtime's open outcome (`journal.unclosed`, `journal.truncated`, `journal.snapshot_fallback`, or `journal.clean`). Without `--json` the historical `SERVER_JOURNAL status=ok entries=N next_seq=N` line is unchanged.
+
+With `--json`, a usage or validation failure still prints the historical `SERVER_JOURNAL status=error code=<stable> error=<msg>` marker on stderr, exits 2, and additionally prints one stdout object `{"status":"error","code":"<stable>","error":"<msg>"}`. `error` is bounded to 512 characters; a longer detail is truncated and ends with `...`. A failure also never creates a file, so a missing directory stays missing. Example:
+
+```bash
+townsmith-server --journal-check --journal-dir /srv/townsmith
+# SERVER_JOURNAL status=ok entries=2 next_seq=3
+
+townsmith-server --journal-check --journal-dir /srv/townsmith --json
+# {"status":"ok","path":"/srv/townsmith/world.journal","entries":2,"next_seq":3,"bytes":231,"recovery":"journal.unclosed"}
+
+townsmith-server --journal-check --journal-dir /srv/missing --json
+# stderr: SERVER_JOURNAL status=error code=journal.missing error=journal.missing: /srv/missing/world.journal
+# stdout: {"status":"error","code":"journal.missing","error":"journal.missing: /srv/missing/world.journal"}
+```
 
 ### Read-only summary (2026-12-19)
 

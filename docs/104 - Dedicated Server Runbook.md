@@ -167,7 +167,16 @@ PID liveness (current/alive, zero, missing, and unsupported fallback
 semantics), ring wrap/count/min/max/average rounding, backwards ticks, legacy
 heartbeat parsing, and additive JSON/marker output.
 
-`./scripts/smoke_journal_summary.sh` covers the read-only `--journal-summary --journal-dir DIR [--json]` mode end to end (`JOURNAL_SUMMARY_SMOKE status=ok …`), including failure codes, JSON/human determinism, read-only files, and unchanged `--journal-check`.
+`./scripts/smoke_journal_summary.sh` covers the read-only `--journal-summary --journal-dir DIR [--json]` mode end to end (`JOURNAL_SUMMARY_SMOKE status=ok …`), including failure codes, JSON/human determinism, read-only files, and the unchanged `--journal-check` JSON and marker forms.
+
+`townsmith-server --journal-check --journal-dir DIR [--json]` is the validate-only journal check. It never creates, repairs, closes, rewrites, or rotates `DIR/world.journal` (it checks a scratch copy), never binds a listener, and exits `0` on success. Without `--json` it prints the historical line `SERVER_JOURNAL status=ok entries=N next_seq=N` byte-for-byte; with `--json` stdout carries one deterministic single-line object with stable key order:
+
+```bash
+townsmith-server --journal-check --journal-dir /srv/townsmith --json
+# {"status":"ok","path":"/srv/townsmith/world.journal","entries":2,"next_seq":3,"bytes":231,"recovery":"journal.unclosed"}
+```
+
+Keys are `status`, `path`, `entries`, `next_seq`, `bytes`, and `recovery` (`journal.unclosed`, `journal.truncated`, `journal.snapshot_fallback`, or `journal.clean`); `entries`/`next_seq`/`bytes` describe the validated prefix. Missing or corrupt journals exit `2` with the stderr marker `SERVER_JOURNAL status=error code=<stable> error=<msg>`; with `--json` stdout also carries `{"status":"error","code":"<stable>","error":"<msg>"}` whose `error` is bounded to 512 characters (longer details end in `...`), while missing directories stay missing and corrupt bytes stay untouched. Journal-check flags are strict and order-independent: only `--journal-check`, one `--journal-dir DIR`, and at most one `--json` are accepted; `--flag=VALUE` spellings, duplicate `--json`, unknown flags (including `--listen`), and positionals exit `2` with `journal.argument_invalid` (and one JSON error object on stdout when an exact `--json` was supplied). Usage without `--journal-dir` is `journal.dir_required`. To check then serve, run the validate-only invocation first, then start the listener with its own flags; `--journal-check` always takes precedence over modes it no longer accepts.
 
 **Save-storage footprint (2026-12-31).** `--status` computes an additive
 read-only `save_footprint` from the heartbeat's recorded `save_path`, using
@@ -206,6 +215,7 @@ legacy null handling, and JSON shape (`SERVER_STATUS_IDENTITY_SMOKE …`).
 | Tick advancing | server log / `server_status` | If stalled, capture logs and restart into the last good save |
 | Live process snapshot | `townsmith-server --status [--json]` | `partial` or `-` means the heartbeat is missing/stale; check the process and `--status-file` |
 | Journal summary (read-only) | `townsmith-server --journal-summary --journal-dir DIR [--json]` | Exit `0` prints `SERVER_JOURNAL_SUMMARY status=ok …` (or one stable-key JSON object); exit `2` prints a stderr `status=error code=journal.*` marker. Never creates, repairs, closes, rewrites, or rotates the journal; missing/malformed/truncated/future-version/oversized fail closed (`journal.missing`, `journal.header_incomplete`, `journal.header_invalid`, `journal.unsupported_version`, `journal.truncated`, `journal.checksum_mismatch`, `journal.file_too_large`, …). See [[82 - Journal and Rollback]] |
+| Journal check (validate-only) | `townsmith-server --journal-check --journal-dir DIR [--json]` | Exit `0` prints `SERVER_JOURNAL status=ok entries=N next_seq=N` (or one stable-key JSON object `{status,path,entries,next_seq,bytes,recovery}`); exit `2` prints a stderr `status=error code=journal.*` marker and, with `--json`, a bounded stdout `{status:"error",code,error}` object (error max 512 chars). Strict flags reject `=`, duplicate `--json`, unknown flags, and positionals; never creates, repairs, or closes journal files. See [[82 - Journal and Rollback]] |
 | Checksum stable across save/load | `SOAK` / `SAVE_GOLDEN` markers | Drift is a release blocker |
 | Save failures | `save.*` codes | Check disk, permissions, and the 256 MiB cap |
 | Client rejections | server log | Content mismatch, auth, lock, or protocol version |

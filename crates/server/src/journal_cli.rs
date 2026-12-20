@@ -427,6 +427,36 @@ impl JournalCheck {
     pub fn marker(&self) -> String {
         status_marker(self.entries, self.next_seq)
     }
+
+    /// One deterministic single-line JSON object for `--journal-check --json`.
+    ///
+    /// Keys are emitted in a stable order: `status`, `path`, `entries`,
+    /// `next_seq`, `bytes`, and `recovery`. `entries` and `next_seq` are the
+    /// validated prefix the runtime would retain, `bytes` is that prefix's
+    /// length, and `recovery` is the runtime's open outcome code.
+    #[must_use]
+    pub fn json(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct JournalCheckJson<'a> {
+            status: &'static str,
+            path: &'a str,
+            entries: usize,
+            next_seq: u64,
+            bytes: u64,
+            recovery: &'a str,
+        }
+
+        let path = self.path.display().to_string();
+        let payload = JournalCheckJson {
+            status: "ok",
+            path: &path,
+            entries: self.entries,
+            next_seq: self.next_seq,
+            bytes: self.file_bytes,
+            recovery: self.recovery,
+        };
+        serde_json::to_string(&payload).expect("journal check report is serializable")
+    }
 }
 
 /// Derive the deterministic journal id for a world seed and content identity.
@@ -1179,5 +1209,42 @@ mod tests {
         let error = summarize(&missing).expect_err("missing summary");
         assert_eq!(error.code(), cli_codes::MISSING);
         assert!(!journal_path(&missing).exists());
+    }
+
+    #[test]
+    fn check_report_json_is_stable_and_read_only() {
+        let dir = TempDir::new();
+        let JournalCliOpen { mut runtime, .. } =
+            open_or_create(&dir, 7, "base:test").expect("create");
+        runtime.append(entry(1, true)).expect("append");
+        runtime.append(entry(2, false)).expect("append");
+        drop(runtime);
+        let path = journal_path(&dir);
+        let stored = fs::read(&path).expect("read journal");
+        let report = check(&dir).expect("check");
+        let text = report.json();
+        assert_eq!(text, check(&dir).expect("check again").json());
+        let doc: serde_json::Value = serde_json::from_str(&text).expect("check json");
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "status": "ok",
+                "path": path.display().to_string(),
+                "entries": 2,
+                "next_seq": 3,
+                "bytes": stored.len(),
+                "recovery": codes::RECOVERY_UNCLOSED,
+            })
+        );
+        assert_eq!(
+            text,
+            format!(
+                "{{\"status\":\"ok\",\"path\":\"{}\",\"entries\":2,\"next_seq\":3,\"bytes\":{},\"recovery\":\"{}\"}}",
+                path.display(),
+                stored.len(),
+                codes::RECOVERY_UNCLOSED
+            )
+        );
+        assert_eq!(fs::read(&path).expect("read after"), stored);
     }
 }
