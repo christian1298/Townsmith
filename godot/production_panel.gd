@@ -27,11 +27,21 @@ extends VBoxContainer
 ## matches and the unlisted aggregate honestly. Empty/closed/unavailable states
 ## stay distinct from a localized no-match state, and filtering never touches a
 ## bridge store, save, or checksum.
+##
+## Focusable Copy and Export TSV actions write every modeled industry site in
+## deterministic model order (placement id ascending, then name, kind, and
+## input order tie) as localized TSV, independent of the current site filter,
+## sort mode, and 12-row display cap; Ctrl+C copies while the section owns focus.
 
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_POLITE := 1
+const A11Y_STATUS_LIMIT := 160
 const DASH := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "production.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 const STOCK_KEYS: Array[String] = ["wood", "food", "hides", "materials"]
 const RESOURCE_KEYS: Array[String] = ["wood", "food", "hides"]
 const MAX_SITE_ROWS := 12
@@ -52,6 +62,7 @@ const HEADER_COLOR := Color(0.7, 0.76, 0.85)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
 const SURPLUS_COLOR := Color(0.62, 0.86, 0.66)
 const DEFICIT_COLOR := Color(0.94, 0.72, 0.62)
+const STATUS_COLOR := Color(0.62, 0.86, 0.66)
 const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
 const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 
@@ -79,6 +90,11 @@ var _clear_button: Button
 var _filter_status: Label
 var _sort_button: Button
 var _sort_status: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
 var _stock_header: Label
 var _site_header: Label
 var _reason: Label
@@ -91,6 +107,7 @@ var _rows: Array[Button] = []
 var _stock_data: Dictionary = {}
 var _site_data: Array = []
 var _site_data_orig: Array[int] = []
+var _all_sites: Array[Dictionary] = []
 var _stock_expanded: Dictionary = {}
 var _site_expanded: Dictionary = {}
 var _filter_text := ""
@@ -102,6 +119,17 @@ var _visible_site_count := 0
 var _last_reveal_instant := true
 var _announce_count := 0
 var _last_announcement := ""
+var _last_announcement_kind := ""
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _init() -> void:
@@ -293,6 +321,30 @@ func _init() -> void:
 	_overflow.visible = false
 	add_child(_overflow)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "ProductionActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "ProductionCopy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "ProductionExport")
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "ProductionExportStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", STATUS_COLOR)
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	add_child(_status)
+
 	_hint = Label.new()
 	_hint.name = "ProductionHint"
 	_hint.add_theme_font_size_override("font_size", 11)
@@ -341,6 +393,7 @@ func last_reveal_instant() -> bool:
 ## Rewrite the section from one `production_state(seed)` payload. Returns the
 ## normalized snapshot for callers and the smoke.
 func refresh(data: Dictionary) -> Dictionary:
+	var previous_action := focused_action() if has_action_focus() else ""
 	var source: Dictionary = data if data is Dictionary else {}
 	_data = source
 	var ok := bool(source.get("ok", false))
@@ -360,11 +413,13 @@ func refresh(data: Dictionary) -> Dictionary:
 
 	_site_data = []
 	_site_data_orig = []
+	_all_sites = []
 	var sites_array: Array = []
 	var sites_value = source.get("sites", [])
 	if sites_value is Array:
 		for site in (sites_value as Array):
 			if site is Dictionary:
+				_all_sites.append(site)
 				sites_array.append(site)
 
 	var site_count := int(source.get("site_count", mini(sites_array.size(), MAX_SITE_ROWS))) if ok else 0
@@ -433,7 +488,7 @@ func refresh(data: Dictionary) -> Dictionary:
 	for key in _site_expanded.keys():
 		if not visible_orig.has(int(key)):
 			_site_expanded.erase(key)
-	_render_state()
+	_render_state(previous_action)
 	return _state.duplicate(true)
 
 
@@ -835,7 +890,7 @@ func has_filter_focus() -> bool:
 
 
 func has_control_focus() -> bool:
-	return has_row_focus() or has_filter_focus()
+	return has_row_focus() or has_filter_focus() or has_action_focus()
 
 
 func has_row_focus() -> bool:
@@ -876,6 +931,30 @@ func move_focus(step: int) -> int:
 ## cancel. Up from the first row crosses to Search, Down from Search crosses to
 ## the first row, and Search/Clear toggle horizontally.
 func handle_pad(action: String) -> bool:
+	if has_action_focus():
+		match action:
+			"ui_left":
+				_switch_action(-1)
+				return true
+			"ui_right":
+				_switch_action(1)
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+			"ui_up":
+				if not _rows.is_empty():
+					_rows[_rows.size() - 1].grab_focus()
+					return has_row_focus()
+				return false
+			"ui_down":
+				if filter_visible() and focus_search():
+					return true
+				if not _rows.is_empty():
+					_rows[0].grab_focus()
+					return has_row_focus()
+				return false
+		return false
 	if has_search_focus():
 		match action:
 			"ui_left", "ui_right":
@@ -961,6 +1040,770 @@ func handle_accept() -> bool:
 	return handle_pad("ui_accept")
 
 
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return is_visible_in_tree() and _action_bar != null \
+		and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible \
+		and _has_entries()
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	(actions[next] as Button).grab_focus()
+
+
+func _activate_action() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_production()
+	elif _export_button != null and _export_button.has_focus():
+		export_production()
+
+
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_production()
+		return true
+	if has_action_focus():
+		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			_activate_action()
+			return true
+		if not shift and not ctrl and code == KEY_LEFT:
+			_switch_action(-1)
+			return true
+		if not shift and not ctrl and code == KEY_RIGHT:
+			_switch_action(1)
+			return true
+	return false
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_entries() -> bool:
+	return bool(_state.get("ok", false)) and bool(_state.get("open", false)) \
+		and not _all_sites.is_empty()
+
+
+func _missing_status() -> String:
+	if not bool(_state.get("ok", false)):
+		return "unavailable"
+	if not is_visible_in_tree():
+		return "closed"
+	if not bool(_state.get("open", false)):
+		return "store_closed"
+	if _all_sites.is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.production.copy_empty" if is_copy
+			else "base.ui.production.export_empty",
+			"No industry sites to copy." if is_copy
+			else "No industry sites to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.production.copy_closed" if is_copy
+			else "base.ui.production.export_closed",
+			"Production panel closed; nothing to copy." if is_copy
+			else "Production panel closed; nothing to export."
+		)
+	if status == "store_closed":
+		return _t(
+			"base.ui.production.copy_store_closed" if is_copy
+			else "base.ui.production.export_store_closed",
+			"Industry store closed; nothing to copy." if is_copy
+			else "Industry store closed; nothing to export."
+		)
+	return _t(
+		"base.ui.production.copy_unavailable" if is_copy
+		else "base.ui.production.export_unavailable",
+		"Production data unavailable; nothing to copy." if is_copy
+		else "Production data unavailable; nothing to export."
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.production.export.column.id", "ID"),
+		_t("base.ui.production.export.column.name", "Name"),
+		_t("base.ui.production.export.column.blueprint", "Blueprint"),
+		_t("base.ui.production.export.column.kind", "Kind"),
+		_t("base.ui.production.export.column.status", "Status"),
+		_t("base.ui.production.export.column.active", "Active"),
+		_t("base.ui.production.export.column.reason", "Reason"),
+		_t("base.ui.production.export.column.workers", "Workers"),
+		_t("base.ui.production.export.column.slots", "Slots"),
+		_t("base.ui.production.export.column.condition", "Condition"),
+		_t("base.ui.production.export.column.condition_factor", "Condition factor"),
+		_t("base.ui.production.export.column.output_per_worker", "Output/worker/day"),
+		_t("base.ui.production.export.column.output_per_day", "Output/day"),
+		_t("base.ui.production.export.column.produced_per_day", "Produced/day"),
+		_t("base.ui.production.export.column.lifetime_produced", "Lifetime produced"),
+		_t("base.ui.production.export.column.inputs_per_day", "Inputs/day"),
+		_t("base.ui.production.export.column.stock", "Stock"),
+		_t("base.ui.production.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled industry site in deterministic model order (placement id
+## ascending, then name ascending, kind ascending, input order tie),
+## independent of the current site filter, sort mode, 12-row display cap, and
+## payload order. Absent or non-finite fields stay `—` and a localized reason
+## joins the Missing cell.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _has_entries():
+		return rows
+	var ordered: Array = []
+	for index in _all_sites.size():
+		ordered.append({"site": _all_sites[index], "orig": index})
+	ordered.sort_custom(_export_site_less)
+	for raw_entry in ordered:
+		var site: Dictionary = (raw_entry as Dictionary).get("site", {})
+		rows.append(_build_export_row(site))
+	return rows
+
+
+func _export_site_less(a: Dictionary, b: Dictionary) -> bool:
+	var site_a: Dictionary = a.get("site", {})
+	var site_b: Dictionary = b.get("site", {})
+	var id_a := int(site_a.get("placement_id", 0))
+	var id_b := int(site_b.get("placement_id", 0))
+	if id_a != id_b:
+		return id_a < id_b
+	var name_a := str(site_a.get("name", ""))
+	var name_b := str(site_b.get("name", ""))
+	if name_a != name_b:
+		return name_a < name_b
+	var kind_a := str(site_a.get("kind", ""))
+	var kind_b := str(site_b.get("kind", ""))
+	if kind_a != kind_b:
+		return kind_a < kind_b
+	return int(a.get("orig", 0)) < int(b.get("orig", 0))
+
+
+func _site_text(site: Dictionary, key: String) -> String:
+	var value = site.get(key, null)
+	if value is String or value is StringName:
+		return str(value).strip_edges()
+	return ""
+
+
+func _build_export_row(site: Dictionary) -> Array:
+	var missing: PackedStringArray = PackedStringArray()
+	var id_number = _number_or_null(site.get("placement_id", null))
+	var id_value := int(id_number) if id_number != null else -1
+	var id_text := _fmt_int(id_value) if id_value >= 0 else DASH
+	if id_text == DASH:
+		missing.append(_t("base.ui.production.missing.id", "Site id unavailable."))
+	var name_raw := _site_text(site, "name")
+	var name_text := name_raw if not name_raw.is_empty() else DASH
+	if name_text == DASH:
+		missing.append(_t("base.ui.production.missing.name", "Building name unavailable."))
+	var blueprint_raw := _site_text(site, "blueprint_id")
+	var blueprint_text := blueprint_raw if not blueprint_raw.is_empty() else DASH
+	if blueprint_text == DASH:
+		missing.append(_t("base.ui.production.missing.blueprint", "Blueprint unavailable."))
+	var kind_code := _site_text(site, "kind")
+	var kind_text := _kind_label(kind_code) if not kind_code.is_empty() else DASH
+	if kind_text == DASH:
+		missing.append(_t("base.ui.production.missing.kind", "Industry kind unavailable."))
+	var status_code := _site_text(site, "status")
+	var status_text := DASH
+	var active_text := DASH
+	if not status_code.is_empty():
+		status_text = _status_label(status_code)
+		if status_code == "working":
+			active_text = _t("base.ui.production.export.yes", "Yes")
+		elif status_code in ["stalled", "no_workers", "no_power", "missing"]:
+			active_text = _t("base.ui.production.export.no", "No")
+		else:
+			active_text = DASH
+			missing.append(_t("base.ui.production.missing.active", "Active flag unavailable."))
+	else:
+		missing.append(_t("base.ui.production.missing.status", "Status unavailable."))
+	var reason_code := _site_text(site, "reason")
+	var reason_text := DASH
+	if not reason_code.is_empty():
+		reason_text = _reason_label(reason_code)
+	elif status_code in ["stalled", "no_workers", "no_power", "missing"]:
+		missing.append(_t("base.ui.production.missing.reason", "Shortage reason unavailable."))
+	var workers_value = _number_or_null(site.get("workers", null))
+	var workers_text := DASH
+	if workers_value != null:
+		workers_text = _fmt_int(roundi(float(workers_value)))
+	else:
+		missing.append(_t("base.ui.production.missing.workers", "Worker count unavailable."))
+	var slots_value = _number_or_null(site.get("slots", null))
+	var slots_text := DASH
+	if slots_value != null:
+		slots_text = _fmt_rate(float(slots_value))
+	else:
+		missing.append(_t("base.ui.production.missing.slots", "Job slots unavailable."))
+	var condition_value = _number_or_null(site.get("condition", null))
+	var condition_text := DASH
+	if condition_value != null:
+		condition_text = _fmt_float(
+			clampf(float(condition_value), 0.0, 1.0) * 100.0, 0
+		) + "%"
+	else:
+		missing.append(_t("base.ui.production.missing.condition", "Condition unavailable."))
+	var factor_value = _number_or_null(site.get("condition_factor", null))
+	var factor_text := DASH
+	if factor_value != null:
+		factor_text = _fmt_float(
+			clampf(float(factor_value), 0.0, 1.0) * 100.0, 0
+		) + "%"
+	else:
+		missing.append(_t(
+			"base.ui.production.missing.condition_factor",
+			"Condition factor unavailable."
+		))
+	var worker_flow := _format_export_flow(site.get("output_per_worker_day", null), missing)
+	var day_flow := _format_export_flow(site.get("output_per_day", null), missing)
+	var produced_value = _number_or_null(site.get("produced_per_day", null))
+	var produced_text := _fmt_rate(float(produced_value)) if produced_value != null else DASH
+	if produced_value == null:
+		missing.append(_t(
+			"base.ui.production.missing.produced",
+			"Produced per day unavailable."
+		))
+	var lifetime_value = _number_or_null(site.get("lifetime_produced", null))
+	var lifetime_text := _fmt_rate(float(lifetime_value)) if lifetime_value != null else DASH
+	if lifetime_value == null:
+		missing.append(_t(
+			"base.ui.production.missing.lifetime",
+			"Lifetime production unavailable."
+		))
+	var inputs_text := _format_export_inputs(site.get("input_per_day", null), missing)
+	var stock_text := DASH
+	var stock_value = _number_or_null(site.get("stock", null))
+	var stock_tracked := bool(site.get("stock_tracked", false))
+	if stock_value != null and stock_tracked:
+		stock_text = _fmt_rate(float(stock_value))
+	else:
+		missing.append(_t(
+			"base.ui.production.missing.stock",
+			"Per-site stock not tracked; city stockpile authoritative."
+		))
+	var missing_text := DASH if missing.is_empty() else " ".join(missing)
+	return [
+		id_text,
+		name_text,
+		blueprint_text,
+		kind_text,
+		status_text,
+		active_text,
+		reason_text,
+		workers_text,
+		slots_text,
+		condition_text,
+		factor_text,
+		worker_flow,
+		day_flow,
+		produced_text,
+		lifetime_text,
+		inputs_text,
+		stock_text,
+		missing_text,
+	]
+
+
+func _kind_label(code: String) -> String:
+	if code.is_empty():
+		return DASH
+	return _t("base.ui.production.kind.%s" % code, code.capitalize())
+
+
+func _status_label(code: String) -> String:
+	if code.is_empty():
+		return DASH
+	return _t("base.ui.production.status.%s" % code, code.capitalize())
+
+
+func _format_export_flow(value, missing: PackedStringArray) -> String:
+	if not (value is Dictionary):
+		missing.append(_t(
+			"base.ui.production.missing.output",
+			"Output rates unavailable."
+		))
+		return DASH
+	var flow: Dictionary = value
+	if flow.is_empty():
+		missing.append(_t(
+			"base.ui.production.missing.output",
+			"Output rates unavailable."
+		))
+		return DASH
+	var parts: PackedStringArray = PackedStringArray()
+	var any_missing := false
+	for key in RESOURCE_KEYS:
+		var amount = _number_or_null(flow.get(key, null))
+		var resource := _resource_name(key)
+		if amount == null:
+			parts.append("%s %s" % [resource, DASH])
+			any_missing = true
+		else:
+			parts.append("%s %s" % [resource, _fmt_rate(float(amount))])
+	if any_missing:
+		missing.append(_t(
+			"base.ui.production.missing.output_partial",
+			"Some output rates unavailable."
+		))
+	return " · ".join(parts)
+
+
+func _format_export_inputs(value, missing: PackedStringArray) -> String:
+	if not (value is Dictionary):
+		missing.append(_t(
+			"base.ui.production.missing.inputs",
+			"Recipe inputs not modelled."
+		))
+		return DASH
+	var inputs: Dictionary = value
+	if inputs.is_empty():
+		missing.append(_t(
+			"base.ui.production.missing.inputs",
+			"Recipe inputs not modelled."
+		))
+		return DASH
+	var keys: Array = []
+	for key in inputs.keys():
+		keys.append(str(key))
+	keys.sort()
+	var parts: PackedStringArray = PackedStringArray()
+	for key in keys:
+		var amount = _number_or_null(inputs.get(key, null))
+		var name_text := _resource_name(key)
+		if amount == null:
+			parts.append("%s %s" % [name_text, DASH])
+			missing.append(_t(
+				"base.ui.production.missing.inputs_partial",
+				"Some input rates unavailable."
+			))
+		else:
+			parts.append("%s %s" % [name_text, _fmt_rate(float(amount))])
+	return " · ".join(parts)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _has_entries():
+		return ""
+	var summary := _summary.text
+	if summary.is_empty() or summary == DASH:
+		summary = _t(
+			"base.ui.production.summary",
+			"{sites} sites · {working} working · {stalled} stalled · {workers}/{slots} workers",
+			{
+				"sites": _fmt_int(int(_state.get("site_count", 0))),
+				"working": _fmt_int(int(_state.get("working_sites", 0))),
+				"stalled": _fmt_int(int(_state.get("stalled_sites", 0))),
+				"workers": _fmt_int(int(_state.get("total_workers", 0))),
+				"slots": _fmt_int(int(_state.get("total_slots", 0))),
+			}
+		)
+	var summary_line := _t(
+		"base.ui.production.export.summary",
+		"{title} — {summary}",
+		{"title": _title.text, "summary": summary}
+	)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	return "# " + summary_line.replace("\n", " ") + "\n" + table + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_entries():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record every modeled industry site as TSV in the clipboard (headless
+## reports the unavailable clipboard instead of pretending it wrote).
+## Unavailable, closed, and empty states refuse with explicit status and no text.
+func copy_production() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.production.copied",
+			"Copied {rows} industry site rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.production.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} industry site rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled industry site list as deterministic TSV. Writes
+## through a `.tmp` sibling plus rename so a partial file never appears under
+## the final name. Unavailable/closed/empty/oversized panels refuse before any
+## filesystem write. `path` overrides `user://exports/production.tsv`.
+func export_production(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.production.export_too_large",
+			"Production sites too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.production.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.production.exported",
+		"Exported {rows} industry site rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_production()
+
+
+func _on_export_pressed() -> void:
+	export_production()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(112.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 func focus_style_present() -> bool:
 	if _stock_rows.is_empty():
 		return false
@@ -1026,15 +1869,29 @@ func a11y_snapshot() -> Dictionary:
 			"description": sort_a11y_description(),
 		},
 		"sort_status": str(_sort_status.accessibility_name) if _sort_status != null else "",
+		"copy": str(_copy_button.accessibility_name) if _copy_button != null else "",
+		"copy_desc": str(_copy_button.accessibility_description) if _copy_button != null else "",
+		"export": str(_export_button.accessibility_name) if _export_button != null else "",
+		"export_desc": str(_export_button.accessibility_description) if _export_button != null else "",
+		"status": str(_status.accessibility_name) if _status != null else "",
 		"live_level": int(_a11y.accessibility_live),
 	}
 
 
-func _render_state() -> void:
+func _render_state(previous_action: String = "") -> void:
 	_refresh_titles()
 	var ok := bool(_state.get("ok", false))
 	var open := bool(_state.get("open", false))
 	var empty := bool(_state.get("empty", false))
+	var populated_actions := ok and open and not _all_sites.is_empty()
+	if _action_bar != null:
+		_action_bar.visible = populated_actions
+	if _copy_button != null:
+		_copy_button.disabled = not populated_actions
+	if _export_button != null:
+		_export_button.disabled = not populated_actions
+	if not populated_actions:
+		_release_action_focus()
 	if not ok:
 		_apply_empty(_unavailable_reason(str(_state.get("error_code", ""))))
 	elif not open:
@@ -1049,6 +1906,11 @@ func _render_state() -> void:
 	_render_site_rows(ok, open)
 	_refresh_row_states()
 	_wire_focus_ring()
+	if populated_actions and previous_action != "" and focused_action().is_empty():
+		if previous_action == "copy":
+			focus_copy()
+		else:
+			focus_export()
 
 
 func _refresh_titles() -> void:
@@ -1066,7 +1928,8 @@ func _refresh_titles() -> void:
 	)
 	_stock_header.text = _t("base.ui.production.stock.header", "Stockpiles")
 	_site_header.text = _t("base.ui.production.sites.header", "Industry sites")
-	_hint.text = _t("base.ui.production.hint", "Enter: details")
+	_hint.text = _t(
+		"base.ui.production.hint", "Enter: details · Ctrl+C copies")
 	if _search_edit != null:
 		_search_edit.placeholder_text = _t("base.ui.production.filter.placeholder", "Filter sites…")
 		_search_edit.accessibility_name = _clip(
@@ -1080,6 +1943,33 @@ func _refresh_titles() -> void:
 			),
 			A11Y_DESCRIPTION_LIMIT
 		)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.production.copy", "Copy")
+		_copy_button.accessibility_name = _clip(
+			_copy_button.text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(
+			_t(
+				"base.ui.production.copy_desc",
+				"Copy all industry sites as TSV."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _export_button != null:
+		_export_button.text = _t(
+			"base.ui.production.export", "Export TSV")
+		_export_button.accessibility_name = _clip(
+			_export_button.text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.production.export_desc",
+				"Save all industry sites as a TSV file."
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _status != null and not _status_text.is_empty():
+		_status.accessibility_name = _clip(_status_text, A11Y_NAME_LIMIT)
+		_status.accessibility_description = _clip(
+			_status_text, A11Y_DESCRIPTION_LIMIT)
 	if _clear_button != null:
 		_clear_button.text = _t("base.ui.production.filter.clear", "Clear")
 		_clear_button.accessibility_name = _clip(
@@ -1142,6 +2032,13 @@ func _apply_empty(reason: String) -> void:
 		_sort_status.text = ""
 		_sort_status.accessibility_name = ""
 		_sort_status.accessibility_description = ""
+	if _action_bar != null:
+		_action_bar.visible = false
+	if _copy_button != null:
+		_copy_button.disabled = true
+	if _export_button != null:
+		_export_button.disabled = true
+	_release_action_focus()
 
 
 func _apply_populated() -> void:
@@ -1844,7 +2741,10 @@ func _focus_ring() -> Array[Control]:
 
 
 func _wire_focus_ring() -> void:
-	if _rows.is_empty() or not is_inside_tree():
+	if not is_inside_tree():
+		return
+	_wire_action_neighbors()
+	if _rows.is_empty():
 		return
 	var filter_on := filter_visible() and _search_edit != null and _clear_button != null \
 		and _sort_button != null
@@ -1884,6 +2784,31 @@ func _wire_focus_ring() -> void:
 		else:
 			row.focus_neighbor_top = _rows[(index - 1 + _rows.size()) % _rows.size()].get_path()
 			row.focus_neighbor_bottom = _rows[(index + 1) % _rows.size()].get_path()
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	if _rows.is_empty():
+		var fallback: Control = _search_edit \
+			if filter_visible() and _search_edit != null else _copy_button
+		_copy_button.focus_neighbor_top = fallback.get_path()
+		_export_button.focus_neighbor_top = fallback.get_path()
+		_copy_button.focus_neighbor_bottom = fallback.get_path()
+		_export_button.focus_neighbor_bottom = fallback.get_path()
+		return
+	var last_row: Control = _rows[_rows.size() - 1]
+	var bottom: Control = _rows[0]
+	if filter_visible() and _search_edit != null:
+		bottom = _search_edit
+	_copy_button.focus_neighbor_top = last_row.get_path()
+	_export_button.focus_neighbor_top = last_row.get_path()
+	_copy_button.focus_neighbor_bottom = bottom.get_path()
+	_export_button.focus_neighbor_bottom = bottom.get_path()
 
 
 func _site_orig(index: int) -> int:
@@ -1956,7 +2881,7 @@ func _on_site_pressed(index: int) -> void:
 	toggle_site(index)
 
 
-func _announce(text: String) -> void:
+func _announce(text: String, kind: String = "summary") -> void:
 	var message := _clip(text, A11Y_DESCRIPTION_LIMIT)
 	if message.is_empty():
 		return
@@ -1965,6 +2890,7 @@ func _announce(text: String) -> void:
 	_a11y.accessibility_name = _clip(message, A11Y_NAME_LIMIT)
 	_a11y.accessibility_description = _clip(message, A11Y_DESCRIPTION_LIMIT)
 	_last_announcement = message
+	_last_announcement_kind = kind
 	_announce_count += 1
 
 
