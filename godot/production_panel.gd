@@ -35,6 +35,17 @@ const DASH := "—"
 const STOCK_KEYS: Array[String] = ["wood", "food", "hides", "materials"]
 const RESOURCE_KEYS: Array[String] = ["wood", "food", "hides"]
 const MAX_SITE_ROWS := 12
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_OUTPUT := "output"
+const SORT_CONDITION := "condition"
+const SORT_STATUS := "status"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_NAME, SORT_OUTPUT, SORT_CONDITION, SORT_STATUS,
+]
+const SITE_STATUS_ORDER: Array[String] = [
+	"working", "stalled", "no_workers", "no_power", "missing",
+]
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const HEADER_COLOR := Color(0.7, 0.76, 0.85)
@@ -66,6 +77,8 @@ var _filter_bar: HBoxContainer
 var _search_edit: LineEdit
 var _clear_button: Button
 var _filter_status: Label
+var _sort_button: Button
+var _sort_status: Label
 var _stock_header: Label
 var _site_header: Label
 var _reason: Label
@@ -81,6 +94,7 @@ var _site_data_orig: Array[int] = []
 var _stock_expanded: Dictionary = {}
 var _site_expanded: Dictionary = {}
 var _filter_text := ""
+var _sort_mode := SORT_DEFAULT
 var _syncing_filter := false
 var _state: Dictionary = {}
 var _data: Dictionary = {}
@@ -178,6 +192,24 @@ func _init() -> void:
 	_clear_button.pressed.connect(_on_clear_pressed)
 	_filter_bar.add_child(_clear_button)
 
+	_sort_button = Button.new()
+	_sort_button.name = "ProductionSiteSort"
+	_sort_button.focus_mode = Control.FOCUS_ALL
+	_sort_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sort_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_sort_button.add_theme_font_size_override("font_size", 12)
+	_sort_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_sort_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	_sort_button.add_theme_stylebox_override("normal", _make_button_box(false))
+	_sort_button.add_theme_stylebox_override("hover", _make_button_box(false))
+	_sort_button.add_theme_stylebox_override("pressed", _make_button_box(false))
+	_sort_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	_sort_button.visible = false
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_filter_bar.add_child(_sort_button)
+
 	_filter_status = Label.new()
 	_filter_status.name = "ProductionFilterStatus"
 	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -187,6 +219,16 @@ func _init() -> void:
 	_filter_status.focus_mode = Control.FOCUS_NONE
 	_filter_status.visible = false
 	add_child(_filter_status)
+
+	_sort_status = Label.new()
+	_sort_status.name = "ProductionSortStatus"
+	_sort_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sort_status.add_theme_font_size_override("font_size", 11)
+	_sort_status.add_theme_color_override("font_color", HEADER_COLOR)
+	_sort_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sort_status.focus_mode = Control.FOCUS_NONE
+	_sort_status.visible = false
+	add_child(_sort_status)
 
 	_stock_header = Label.new()
 	_stock_header.name = "ProductionStockHeader"
@@ -286,6 +328,10 @@ func configure(i18n) -> void:
 func reveal() -> void:
 	modulate.a = 1.0
 	_last_reveal_instant = true
+	if _sort_mode != SORT_DEFAULT:
+		_sort_mode = SORT_DEFAULT
+		if not _state.is_empty():
+			refresh(_data if _data is Dictionary else {})
 
 
 func last_reveal_instant() -> bool:
@@ -336,8 +382,9 @@ func refresh(data: Dictionary) -> Dictionary:
 			var site: Dictionary = sites_array[orig_index]
 			if not filter_active or _site_matches(site, query):
 				matched_pairs.append({"site": site, "orig": orig_index})
+	var ordered_pairs := _sort_site_pairs(matched_pairs)
 	var visible_orig: Dictionary = {}
-	for pair in matched_pairs:
+	for pair in ordered_pairs:
 		if _site_data.size() >= MAX_SITE_ROWS:
 			break
 		var pair_dict: Dictionary = pair
@@ -376,6 +423,7 @@ func refresh(data: Dictionary) -> Dictionary:
 		"filter_visible": populated,
 		"filter_active": filter_active,
 		"filter_query": query,
+		"sort": _sort_mode,
 		"no_match": no_match,
 	}
 	# Drop an expanded key that no longer has a visible row.
@@ -514,6 +562,176 @@ func clear_a11y_description() -> String:
 	return str(_clear_button.accessibility_description) if _clear_button != null else ""
 
 
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_text() -> String:
+	if _sort_button == null or not _sort_button.visible:
+		return ""
+	return _sort_button.text
+
+
+func sort_status_text() -> String:
+	if _sort_status == null or not _sort_status.visible:
+		return ""
+	return _sort_status.text
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func focus_sort_available() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and not _sort_button.disabled
+
+
+func focus_sort() -> bool:
+	if not focus_sort_available() or not is_visible_in_tree():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and _sort_button.has_focus()
+
+
+## Cycle the session-only site sort mode (Default -> Name -> Output ->
+## Condition -> Status) with wrap. Applied after the site filter and before the
+## 12-row cap, keeps focus on the sort control, and announces politely.
+func cycle_sort(step: int = 1) -> bool:
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)) \
+			or not bool(_state.get("open", false)):
+		return false
+	if not focus_sort_available():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := posmod(current + step, SORT_ORDER.size())
+	_sort_mode = str(SORT_ORDER[next])
+	refresh(_data if _data is Dictionary else {})
+	_announce_sort_result()
+	return true
+
+
+## Select a known sort mode directly (used by tests and callers that already
+## know the deterministic choice). Visibility rules match cycling.
+func select_sort(mode: String) -> bool:
+	if not SORT_ORDER.has(mode):
+		return false
+	if not is_visible_in_tree() or not bool(_state.get("ok", false)) \
+			or not bool(_state.get("open", false)):
+		return false
+	if not focus_sort_available() or mode == _sort_mode:
+		return false
+	_sort_mode = mode
+	refresh(_data if _data is Dictionary else {})
+	_announce_sort_result()
+	return true
+
+
+func _on_sort_pressed() -> void:
+	if not is_visible_in_tree() or not focus_sort_available():
+		return
+	if not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _announce_sort_result() -> void:
+	if not bool(_state.get("ok", false)) or not bool(_state.get("open", false)):
+		return
+	var value := _sort_value_text(_sort_mode)
+	if bool(_state.get("no_match", false)):
+		_announce(_t(
+			"base.ui.production.sort.no_match",
+			"Site sort: {value}, no matching sites.",
+			{"value": value}
+		))
+		return
+	_announce(_t(
+		"base.ui.production.sort.live",
+		"Site sort: {value}, {count} listed sites shown.",
+		{
+			"value": value,
+			"count": _fmt_int(int(_state.get("shown_sites", 0))),
+		}
+	))
+
+
+func _sort_site_pairs(pairs: Array) -> Array:
+	var ordered: Array = pairs.duplicate()
+	ordered.sort_custom(_site_sort_less)
+	return ordered
+
+
+func _site_sort_less(a: Dictionary, b: Dictionary) -> bool:
+	var site_a: Dictionary = a.get("site", {})
+	var site_b: Dictionary = b.get("site", {})
+	var orig_a := int(a.get("orig", 0))
+	var orig_b := int(b.get("orig", 0))
+	match _sort_mode:
+		SORT_DEFAULT:
+			return orig_a < orig_b
+		SORT_NAME:
+			var name_a := _site_sort_name(site_a)
+			var name_b := _site_sort_name(site_b)
+			if name_a != name_b:
+				return name_a < name_b
+		SORT_OUTPUT:
+			var out_a = _number_or_null(site_a.get("produced_per_day", null))
+			var out_b = _number_or_null(site_b.get("produced_per_day", null))
+			if (out_a == null) != (out_b == null):
+				return out_a != null
+			if out_a != null and float(out_a) != float(out_b):
+				return float(out_a) > float(out_b)
+		SORT_CONDITION:
+			var cond_a = _number_or_null(site_a.get("condition", null))
+			var cond_b = _number_or_null(site_b.get("condition", null))
+			if (cond_a == null) != (cond_b == null):
+				return cond_a != null
+			if cond_a != null and float(cond_a) != float(cond_b):
+				return float(cond_a) > float(cond_b)
+		SORT_STATUS:
+			var rank_a := _site_status_rank(str(site_a.get("status", "missing")))
+			var rank_b := _site_status_rank(str(site_b.get("status", "missing")))
+			if rank_a != rank_b:
+				return rank_a < rank_b
+	return _site_sort_tie_less(a, b)
+
+
+func _site_sort_name(site: Dictionary) -> String:
+	var display_name := str(site.get("name", "")).strip_edges()
+	if display_name.is_empty():
+		display_name = "#%d" % int(site.get("placement_id", 0))
+	return display_name.to_lower()
+
+
+func _site_status_rank(code: String) -> int:
+	var rank := SITE_STATUS_ORDER.find(code)
+	return rank if rank >= 0 else SITE_STATUS_ORDER.size()
+
+
+func _site_sort_tie_less(a: Dictionary, b: Dictionary) -> bool:
+	var site_a: Dictionary = a.get("site", {})
+	var site_b: Dictionary = b.get("site", {})
+	var id_a := int(site_a.get("placement_id", 0))
+	var id_b := int(site_b.get("placement_id", 0))
+	if id_a != id_b:
+		return id_a < id_b
+	return int(a.get("orig", 0)) < int(b.get("orig", 0))
+
+
 func set_filter(text: String) -> bool:
 	var next := text.substr(0, 64)
 	if next == _filter_text:
@@ -613,7 +831,7 @@ func has_clear_focus() -> bool:
 
 
 func has_filter_focus() -> bool:
-	return has_search_focus() or has_clear_focus()
+	return has_search_focus() or has_clear_focus() or has_sort_focus()
 
 
 func has_control_focus() -> bool:
@@ -648,7 +866,7 @@ func move_focus(step: int) -> int:
 		next_index = posmod(current + step, ring.size())
 	var target: Control = ring[next_index]
 	target.grab_focus()
-	if target == _search_edit or target == _clear_button:
+	if target == _search_edit or target == _clear_button or target == _sort_button:
 		return -1
 	return focused_index()
 
@@ -680,7 +898,11 @@ func handle_pad(action: String) -> bool:
 		return false
 	if has_clear_focus():
 		match action:
-			"ui_left", "ui_right", "ui_up":
+			"ui_left", "ui_up":
+				return focus_search()
+			"ui_right":
+				if focus_sort_available():
+					return focus_sort()
 				return focus_search()
 			"ui_down":
 				if not _rows.is_empty():
@@ -690,6 +912,20 @@ func handle_pad(action: String) -> bool:
 			"ui_accept":
 				clear_filter(true)
 				return true
+		return false
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right", "ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				return focus_search()
+			"ui_down":
+				if not _rows.is_empty():
+					_rows[0].grab_focus()
+					return has_row_focus()
+				return focus_search()
 		return false
 	if has_row_focus():
 		var index := focused_index()
@@ -785,6 +1021,11 @@ func a11y_snapshot() -> Dictionary:
 			"description": clear_a11y_description(),
 		},
 		"filter_status": str(_filter_status.accessibility_name) if _filter_status != null else "",
+		"sort": {
+			"name": sort_a11y_name(),
+			"description": sort_a11y_description(),
+		},
+		"sort_status": str(_sort_status.accessibility_name) if _sort_status != null else "",
 		"live_level": int(_a11y.accessibility_live),
 	}
 
@@ -852,6 +1093,7 @@ func _refresh_titles() -> void:
 			),
 			A11Y_DESCRIPTION_LIMIT
 		)
+	_refresh_sort_label()
 	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
 	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
 	_a11y.accessibility_name = _clip(
@@ -891,6 +1133,15 @@ func _apply_empty(reason: String) -> void:
 		_search_edit.release_focus()
 	if _clear_button != null and _clear_button.has_focus():
 		_clear_button.release_focus()
+	if _sort_button != null:
+		_sort_button.visible = false
+		if _sort_button.has_focus():
+			_sort_button.release_focus()
+	if _sort_status != null:
+		_sort_status.visible = false
+		_sort_status.text = ""
+		_sort_status.accessibility_name = ""
+		_sort_status.accessibility_description = ""
 
 
 func _apply_populated() -> void:
@@ -945,19 +1196,42 @@ func _render_filter_state(ok: bool, open: bool) -> void:
 	if _filter_bar == null:
 		return
 	_filter_bar.visible = filter_visible
+	if _sort_button != null:
+		_sort_button.visible = filter_visible
 	if _filter_status != null:
 		_filter_status.visible = false
 		_filter_status.text = ""
 		_filter_status.accessibility_name = ""
 		_filter_status.accessibility_description = ""
+	if _sort_status != null:
+		_sort_status.visible = false
+		_sort_status.text = ""
+		_sort_status.accessibility_name = ""
+		_sort_status.accessibility_description = ""
 	if not filter_visible:
 		if _search_edit != null and _search_edit.has_focus():
 			_search_edit.release_focus()
 		if _clear_button != null and _clear_button.has_focus():
 			_clear_button.release_focus()
+		if _sort_button != null and _sort_button.has_focus():
+			_sort_button.release_focus()
 		return
 	if _search_edit != null and _search_edit.text != _filter_text:
 		_sync_filter_edit()
+	_refresh_sort_label()
+	if _sort_status != null:
+		var sort_status := _t(
+			"base.ui.production.sort.status",
+			"Sort order: {value} · {shown} shown",
+			{
+				"value": _sort_value_text(_sort_mode),
+				"shown": _fmt_int(int(_state.get("shown_sites", 0))),
+			}
+		)
+		_sort_status.visible = true
+		_sort_status.text = sort_status
+		_sort_status.accessibility_name = _clip(sort_status, A11Y_NAME_LIMIT)
+		_sort_status.accessibility_description = _clip(sort_status, A11Y_DESCRIPTION_LIMIT)
 	if not bool(_state.get("filter_active", false)):
 		return
 	var no_match := bool(_state.get("no_match", false))
@@ -1010,6 +1284,42 @@ func _render_filter_state(ok: bool, open: bool) -> void:
 		_overflow.accessibility_description = _clip(_overflow.text, A11Y_DESCRIPTION_LIMIT)
 
 
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var value := _sort_value_text(_sort_mode)
+	_sort_button.text = _t(
+		"base.ui.production.sort.control",
+		"Sort: {value}",
+		{"value": value}
+	)
+	_sort_button.accessibility_name = _clip(
+		_t("base.ui.production.sort.a11y_name", "Sort industry sites"),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.production.sort.a11y_desc",
+			"Site sort order: {value}. Activate or Left/Right to cycle.",
+			{"value": value}
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _sort_value_text(mode: String) -> String:
+	match mode:
+		SORT_NAME:
+			return _t("base.ui.production.sort.option.name", "Name")
+		SORT_OUTPUT:
+			return _t("base.ui.production.sort.option.output", "Output")
+		SORT_CONDITION:
+			return _t("base.ui.production.sort.option.condition", "Condition")
+		SORT_STATUS:
+			return _t("base.ui.production.sort.option.status", "Status")
+	return _t("base.ui.production.sort.option.default", "Default")
+
+
 func _normalized_filter_text() -> String:
 	return _filter_text.strip_edges().to_lower()
 
@@ -1043,6 +1353,7 @@ func _on_clear_pressed() -> void:
 func _apply_filter_change(announce_filter: bool) -> void:
 	var was_search := has_search_focus()
 	var was_clear := has_clear_focus()
+	var was_sort := has_sort_focus()
 	var row_index := focused_index()
 	var focused_stock := row_index >= 0 and row_index < STOCK_KEYS.size()
 	var focused_orig := -1
@@ -1055,6 +1366,8 @@ func _apply_filter_change(announce_filter: bool) -> void:
 		focus_search()
 	elif was_clear:
 		focus_clear()
+	elif was_sort:
+		focus_sort()
 	elif row_index >= 0 and not focused_stock:
 		var new_site := _site_data_orig.find(focused_orig) if focused_orig >= 0 else -1
 		if new_site >= 0 and new_site < _site_blocks.size():
@@ -1522,6 +1835,8 @@ func _focus_ring() -> Array[Control]:
 			ring.append(_search_edit)
 		if _clear_button != null and not _clear_button.disabled and _clear_button.visible:
 			ring.append(_clear_button)
+		if focus_sort_available():
+			ring.append(_sort_button)
 	for row in _rows:
 		if is_instance_valid(row) and row.visible:
 			ring.append(row)
@@ -1531,7 +1846,8 @@ func _focus_ring() -> Array[Control]:
 func _wire_focus_ring() -> void:
 	if _rows.is_empty() or not is_inside_tree():
 		return
-	var filter_on := filter_visible() and _search_edit != null and _clear_button != null
+	var filter_on := filter_visible() and _search_edit != null and _clear_button != null \
+		and _sort_button != null
 	if filter_on:
 		var last_row := _rows[_rows.size() - 1]
 		var first_row := _rows[0]
@@ -1542,9 +1858,13 @@ func _wire_focus_ring() -> void:
 		_clear_button.focus_neighbor_top = _search_edit.get_path()
 		_clear_button.focus_neighbor_bottom = first_row.get_path()
 		_clear_button.focus_neighbor_left = _search_edit.get_path()
-		_clear_button.focus_neighbor_right = _search_edit.get_path()
+		_clear_button.focus_neighbor_right = _sort_button.get_path()
+		_sort_button.focus_neighbor_top = _search_edit.get_path()
+		_sort_button.focus_neighbor_bottom = first_row.get_path()
+		_sort_button.focus_neighbor_left = _clear_button.get_path()
+		_sort_button.focus_neighbor_right = _clear_button.get_path()
 	else:
-		for control in [_search_edit, _clear_button]:
+		for control in [_search_edit, _clear_button, _sort_button]:
 			if control == null:
 				continue
 			control.focus_neighbor_top = NodePath()

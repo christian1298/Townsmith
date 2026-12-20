@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-31
+updated: 2026-12-20
 tags:
   - townsmith
   - phase-3
@@ -626,7 +626,7 @@ The dashboard's **Resources & production** section (`godot/production_panel.gd`)
 - **Context:** the section also shows food/water/power supply shares from the existing industry and utility stores, and the one-day waste/recycling/uncollected summary when the waste store has state; absent stores render `—` with reasons. Imports and recipe inputs are not modelled by the current core and are not invented here.
 - **Interaction and lifecycle:** four stockpile rows plus visible site rows are focusable buttons reusing the shared gold focus ring; Up/Down moves with wrap, Accept toggles one expanded detail row and announces politely through a 120-character-clipped live region, and Cancel passes through to close the dashboard. Row and header a11y names stay within 120 characters and descriptions within 240 after pseudo expansion; EN/DE keys cover labels, kinds, resources, units, statuses, and reasons. The panel hides with the dashboard/photo mode, reveals instantly under Reduced motion, and opening/refreshing leaves placement, construction, population, economy, industry, utility, service, road, and save checksums unchanged. Pad focus chains Demand & capacity ↔ Resources & production ↔ Zone mix.
 
-The headless contract is `scripts/smoke_production_panel.sh` (`PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1`).
+A focusable **ProductionSiteSort** button and **ProductionSortStatus** label sit after Clear in the site filter bar (`base.ui.production.sort.*`; 11 EN/DE keys). The session-only sort selector cycles Default → Name → Output → Condition → Status with wrap via Left/Right, Enter/Space/A, or click, resets to Default on reveal, and preserves the selection across refresh/configure. It is applied after the text filter and before the existing 12-row cap: Default preserves exact payload input order; Name sorts the localized display name ascending case-insensitively (missing name falls back to `#id`); Output sorts finite `produced_per_day` descending; Condition sorts finite `condition` descending; Status orders working → stalled → no_workers → no_power → missing. Deterministic ties break by placement id then input order, and missing/non-finite output or condition sorts last. Focus ring order is Search → Clear → Sort → rows: Clear Right reaches Sort, Sort Up returns to Search, Sort Down enters the first row, and focused sort controls announce the active mode and shown count through the bounded polite live region; empty/closed/unavailable/photo states hide and refuse sorting. The headless contract is `scripts/smoke_production_filter.sh` (`PRODUCTION_FILTER status=ok checks=<n> match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 sort=1 keys=1 pad=1 i18n=1 readonly=1`) and the base panel contract remains `scripts/smoke_production_panel.sh` (`PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1`).
 
 ### 5.14 Service staffing section
 

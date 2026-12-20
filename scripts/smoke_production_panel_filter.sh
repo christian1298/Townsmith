@@ -4,7 +4,7 @@
 # plus the EN/DE locale table.
 #
 # Success:
-#   PRODUCTION_FILTER status=ok checks=<n> match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 keys=1 pad=1 i18n=1 readonly=1
+#   PRODUCTION_FILTER status=ok checks=<n> match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 sort=1 keys=1 pad=1 i18n=1 readonly=1
 #   PRODUCTION_FILTER_SMOKE status=ok
 set -euo pipefail
 
@@ -25,7 +25,7 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
-CONTRACT='^PRODUCTION_FILTER status=ok checks=[0-9]+ match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 keys=1 pad=1 i18n=1 readonly=1$'
+CONTRACT='^PRODUCTION_FILTER status=ok checks=[0-9]+ match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 sort=1 keys=1 pad=1 i18n=1 readonly=1$'
 
 set +e
 OUTPUT="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://production_filter_smoke.tscn 2>&1)"

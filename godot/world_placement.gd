@@ -2706,10 +2706,38 @@ func _unhandled_input(event: InputEvent) -> void:
 					KEY_DOWN:
 						production_panel.handle_pad("ui_down")
 						return
-					KEY_LEFT, KEY_RIGHT:
+					KEY_LEFT:
 						production_panel.handle_pad("ui_left")
 						return
+					KEY_RIGHT:
+						production_panel.handle_pad("ui_right")
+						return
 					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+						if not event.shift_pressed:
+							production_panel.handle_pad("ui_accept")
+							return
+					_:
+						return
+			elif production_panel.has_sort_focus():
+				match event.physical_keycode:
+					KEY_F1:
+						pass
+					KEY_ESCAPE:
+						_toggle_dashboard()
+						return
+					KEY_UP:
+						production_panel.handle_pad("ui_up")
+						return
+					KEY_DOWN:
+						production_panel.handle_pad("ui_down")
+						return
+					KEY_LEFT:
+						production_panel.handle_pad("ui_left")
+						return
+					KEY_RIGHT:
+						production_panel.handle_pad("ui_right")
+						return
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 						if not event.shift_pressed:
 							production_panel.handle_pad("ui_accept")
 							return
@@ -7991,7 +8019,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			and production_panel.has_control_focus() \
 			and PRODUCTION_PANEL_PAD_ACTIONS.has(action) \
 			and ((action != "ui_left" and action != "ui_right") \
-				or production_panel.has_filter_focus()):
+				or production_panel.has_filter_focus() \
+				or production_panel.has_sort_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up":
