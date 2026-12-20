@@ -133,6 +133,8 @@ func _run_main_cancel_full() -> void:
 		and delete_all.has_theme_stylebox_override("focus"), "button.focus_ring")
 	_check(["button", "focus"], gallery.cycle_focus(1) == "sort" \
 		and gallery.sort_focused() \
+		and gallery.cycle_focus(1) == "copy_path" \
+		and gallery.copy_path_focused() \
 		and gallery.cycle_focus(1) == "delete_all" \
 		and gallery.delete_all_focused() \
 		and delete_all.has_focus() \
@@ -290,6 +292,8 @@ func _run_world_keys_and_pad() -> void:
 	_check(["button", "focus"], world._handle_photo_gallery_event(_key(KEY_TAB)) \
 		and gallery.sort_focused() \
 		and world._handle_photo_gallery_event(_key(KEY_TAB)) \
+		and gallery.copy_path_focused() \
+		and world._handle_photo_gallery_event(_key(KEY_TAB)) \
 		and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus(), "world.tab_delete_all")
 	_check(["confirm", "focus"], world._handle_photo_gallery_event(_key(KEY_ENTER)) \
@@ -318,6 +322,8 @@ func _run_world_keys_and_pad() -> void:
 	gallery.focus_grid()
 	_check(["pad", "focus"], world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
 		and gallery.sort_focused() \
+		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
+		and gallery.copy_path_focused() \
 		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
 		and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus(), "world.pad_up_ring")
