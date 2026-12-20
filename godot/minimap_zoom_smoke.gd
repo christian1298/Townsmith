@@ -190,14 +190,15 @@ func _control_row_ok(panel, expected_order: Array, label: String) -> bool:
 	var bounds := Rect2(Vector2.ZERO, panel.size)
 	var buttons: Array = panel.control_buttons()
 	var ok := true
-	if buttons.size() != 4:
+	if buttons.size() != 6:
 		return false
 	ok = _check(buttons[0] == panel.layer_button()
 		and buttons[1] == panel.zoom_in_button()
 		and buttons[2] == panel.zoom_out_button()
-		and buttons[3] == panel.reset_button(),
+		and buttons[3] == panel.reset_button()
+		and buttons[4] == panel.copy_button()
+		and buttons[5] == panel.export_button(),
 		label + ".order") and ok
-	var previous_x := 0.0
 	var mirrored := str(expected_order[0]) == "mirror"
 	for index in buttons.size():
 		var button: Button = buttons[index]
@@ -209,17 +210,27 @@ func _control_row_ok(panel, expected_order: Array, label: String) -> bool:
 		ok = _check(rect.size.x > 0.0 and rect.size.y > 0.0
 			and bounds.encloses(rect), "%s.bounds_%d" % [label, index]) and ok
 		ok = _check(not _overlaps(rect, map), "%s.clear_map_%d" % [label, index]) and ok
-		if index > 0:
-			if mirrored:
-				ok = _check(rect.position.x < previous_x,
-					"%s.mirror_%d" % [label, index]) and ok
-			else:
-				ok = _check(rect.position.x > previous_x,
-					"%s.ltr_%d" % [label, index]) and ok
-		previous_x = rect.position.x
 		for other in range(index + 1, buttons.size()):
 			ok = _check(not _overlaps(rect, _rect_of(buttons[other])),
 				"%s.overlap_%d_%d" % [label, index, other]) and ok
+	# Header row (Layer, Zoom +, Zoom -, Reset) and action row (Copy, Export)
+	# both obey LTR/RTL ordering.
+	var header_y: float = _rect_of(buttons[0]).position.y
+	for index in [1, 2, 3]:
+		ok = _check(_near(_rect_of(buttons[index]).position.y, header_y),
+			"%s.header_y_%d" % [label, index]) and ok
+	var action_y: float = _rect_of(buttons[4]).position.y
+	ok = _check(_near(_rect_of(buttons[5]).position.y, action_y),
+		"%s.action_y" % label) and ok
+	for pair in [[0, 1], [1, 2], [2, 3], [4, 5]]:
+		var left_rect := _rect_of(buttons[pair[0]])
+		var right_rect := _rect_of(buttons[pair[1]])
+		if mirrored:
+			ok = _check(right_rect.position.x < left_rect.position.x,
+				"%s.mirror_%d_%d" % [label, pair[0], pair[1]]) and ok
+		else:
+			ok = _check(right_rect.position.x > left_rect.position.x,
+				"%s.ltr_%d_%d" % [label, pair[0], pair[1]]) and ok
 	return ok
 
 
@@ -458,13 +469,25 @@ func _run() -> void:
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_out") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "reset", "focus.tab_reset") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_reset") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "copy", "focus.tab_copy") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_copy") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "export", "focus.tab_export") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_export") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "panel", "focus.tab_wrap_panel") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_wrap") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "export", "focus.shift_tab_export") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_export") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "copy", "focus.shift_tab_copy") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_copy") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "reset", "focus.shift_tab_reset") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_UP)), "focus.up_reset") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "zoom_out", "focus.up_out") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_reset") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "reset", "focus.down_wrap") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_wrap_copy") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "copy", "focus.down_copy") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_export") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "export", "focus.down_export_focus") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_wrap_panel") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "panel", "focus.down_panel") and focus_ok
 	focus_ok = _check(panel.owns_focus(), "focus.owns") and focus_ok
@@ -597,12 +620,15 @@ func _run() -> void:
 			"rtl.mirror_x_%d" % index) and rtl_ok
 		rtl_ok = _check(buttons_rtl[3].position.x < buttons_rtl[2].position.x
 			and buttons_rtl[2].position.x < buttons_rtl[1].position.x
-			and buttons_rtl[1].position.x < buttons_rtl[0].position.x,
+			and buttons_rtl[1].position.x < buttons_rtl[0].position.x
+			and buttons_rtl[5].position.x < buttons_rtl[4].position.x,
 			"rtl.row_order") and rtl_ok
 	panel.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	await get_tree().process_frame
 	rtl_ok = _check(not panel.is_layout_rtl(), "rtl.restored") and rtl_ok
 	for index in buttons_rtl.size():
+		if _rect_of(buttons_rtl[index]) != ltr_rects[index]:
+			print("DBG restore ", index, " now=", _rect_of(buttons_rtl[index]), " ltr=", ltr_rects[index])
 		rtl_ok = _check(_rect_of(buttons_rtl[index]) == ltr_rects[index],
 			"rtl.restore_%d" % index) and rtl_ok
 	# 150% UI scale keeps the control row inside the panel and viewport.
