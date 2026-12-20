@@ -41,6 +41,7 @@ extends Control
 ## Package ids, names, hashes, and bridge error codes are data and stay verbatim.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
 
 const DEFAULT_ROOT := "user://blueprints/library"
@@ -58,10 +59,16 @@ const GALLERY_THUMBNAIL_SIZE := 96
 const GALLERY_PLACEHOLDER_COLOR := Color(0.16, 0.18, 0.22)
 const VIEW_LIST := "list"
 const VIEW_GALLERY := "gallery"
+## Explicit missing value for a field or dependency the selected entry does not
+## report; the copy-details summary never invents a zero for an absent field.
+const NOT_AVAILABLE := "—"
 
-## Screen-reader descriptions are bounded so a long package name or bridge code
-## cannot flood an assistive-technology announcement.
+## Screen-reader names and descriptions are bounded so a long package name or
+## bridge code cannot flood an assistive-technology announcement. Status text
+## shares the description budget so a live announcement stays polite and short.
+const MAX_A11Y_NAME := 120
 const MAX_A11Y_DESCRIPTION := 160
+const MAX_STATUS_LENGTH := 160
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). The summary and state lines are polite; the footer is
@@ -111,9 +118,10 @@ const STRINGS := {
 		"gallery_missing": "No preview",
 		"details_heading": "Details",
 		"copy_hash": "Copy hash",
+		"copy_details": "Copy details",
 		"keys_hint": (
 			"↑/↓ select · Home/End · Tab filter/list · Y or Ctrl+C copy hash · "
-			+ "G gallery · Enter read-only · Esc back"
+			+ "Ctrl+Shift+C copy details · G gallery · Enter read-only · Esc back"
 		),
 		"current_row": "Row {index} of {count}: {name}",
 		"current_none": "No visible rows.",
@@ -131,6 +139,10 @@ const STRINGS := {
 		"details_bytes": "Size: {bytes} B",
 		"details_footprint": "Footprint: {x} × {z} m",
 		"details_bounds": "Bounds: {x} × {y} × {z} m",
+		"details_bytes_missing": "Size: —",
+		"details_footprint_missing": "Footprint: —",
+		"details_bounds_missing": "Bounds: —",
+		"details_preview": "Preview: {state}",
 		"details_deps": "Dependencies:",
 		"details_deps_none": "Dependencies: none",
 		"details_dep_present": "  {id} · present",
@@ -158,6 +170,9 @@ const STRINGS := {
 		"message_readonly": "Read-only browser: Enter does not load a package.",
 		"message_copied": "Hash copied.",
 		"message_copy_none": "Select a package first.",
+		"message_copy_details_copied": "Details copied.",
+		"message_copy_details_no_clipboard": "Clipboard unavailable; details recorded.",
+		"message_copy_details_empty": "No package details to copy.",
 		"a11y_title_name": "Blueprint library",
 		"a11y_title_desc": "Read-only list of packages stored in a local blueprint library.",
 		"a11y_subtitle_name": "About this browser",
@@ -183,13 +198,15 @@ const STRINGS := {
 		"a11y_state_name": "Library state",
 		"a11y_state_desc": "Empty, loaded, or error state for the current root.",
 		"a11y_message_name": "Browser status",
-		"a11y_message_desc": "Result of the last refresh.",
+		"a11y_message_desc": "Result of the last action or refresh.",
 		"a11y_current_name": "Current blueprint row",
 		"a11y_current_desc": "Position and name of the selected visible row.",
 		"a11y_keys_name": "Keyboard shortcuts",
-		"a11y_keys_desc": "Arrow keys select rows, Home and End jump, Tab switches the filter and list, Y or Control+C copies the selected hash, Escape goes back.",
+		"a11y_keys_desc": "Arrow keys select rows, Home and End jump, Tab switches the filter and list, Y or Control+C copies the selected hash, Control+Shift+C copies package details, Escape goes back.",
 		"a11y_copy_name": "Copy hash",
 		"a11y_copy_desc": "Copies the selected package's full content hash to the clipboard. Read-only; the library is never written.",
+		"a11y_copy_details_name": "Copy details",
+		"a11y_copy_details_desc": "Copies a plain-text summary of the selected package and its activation preview. Read-only.",
 	},
 	"de": {
 		"title": "Bauplanbibliothek",
@@ -217,9 +234,10 @@ const STRINGS := {
 		"gallery_missing": "Keine Vorschau",
 		"details_heading": "Details",
 		"copy_hash": "Hash kopieren",
+		"copy_details": "Details kopieren",
 		"keys_hint": (
 			"↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Y oder Strg+C Hash kopieren · "
-			+ "G Galerie · Enter liest nicht · Esc zurück"
+			+ "Strg+Umschalt+C Details kopieren · G Galerie · Enter liest nicht · Esc zurück"
 		),
 		"current_row": "Zeile {index} von {count}: {name}",
 		"current_none": "Keine sichtbaren Zeilen.",
@@ -237,6 +255,10 @@ const STRINGS := {
 		"details_bytes": "Größe: {bytes} B",
 		"details_footprint": "Grundfläche: {x} × {z} m",
 		"details_bounds": "Ausdehnung: {x} × {y} × {z} m",
+		"details_bytes_missing": "Größe: —",
+		"details_footprint_missing": "Grundfläche: —",
+		"details_bounds_missing": "Ausdehnung: —",
+		"details_preview": "Vorschau: {state}",
 		"details_deps": "Abhängigkeiten:",
 		"details_deps_none": "Abhängigkeiten: keine",
 		"details_dep_present": "  {id} · vorhanden",
@@ -264,6 +286,9 @@ const STRINGS := {
 		"message_readonly": "Schreibgeschützter Browser: Enter lädt kein Paket.",
 		"message_copied": "Hash kopiert.",
 		"message_copy_none": "Zuerst ein Paket auswählen.",
+		"message_copy_details_copied": "Details kopiert.",
+		"message_copy_details_no_clipboard": "Zwischenablage nicht verfügbar; Details erfasst.",
+		"message_copy_details_empty": "Keine Paketdetails zum Kopieren.",
 		"a11y_title_name": "Bauplanbibliothek",
 		"a11y_title_desc": "Schreibgeschützte Liste der Pakete in einer lokalen Bauplanbibliothek.",
 		"a11y_subtitle_name": "Über diesen Browser",
@@ -289,17 +314,22 @@ const STRINGS := {
 		"a11y_state_name": "Bibliothekszustand",
 		"a11y_state_desc": "Leer-, Lade- oder Fehlerzustand für die aktuelle Wurzel.",
 		"a11y_message_name": "Browser-Status",
-		"a11y_message_desc": "Ergebnis der letzten Aktualisierung.",
+		"a11y_message_desc": "Ergebnis der letzten Aktion oder Aktualisierung.",
 		"a11y_current_name": "Aktuelle Bauplan-Zeile",
 		"a11y_current_desc": "Position und Name der ausgewählten sichtbaren Zeile.",
 		"a11y_keys_name": "Tastenkürzel",
-		"a11y_keys_desc": "Pfeiltasten wählen Zeilen, Pos1 und Ende springen, Tab wechselt Filter und Liste, Y oder Strg+C kopiert den ausgewählten Hash, Escape geht zurück.",
+		"a11y_keys_desc": "Pfeiltasten wählen Zeilen, Pos1 und Ende springen, Tab wechselt Filter und Liste, Y oder Strg+C kopiert den ausgewählten Hash, Strg+Umschalt+C kopiert Paketdetails, Escape geht zurück.",
 		"a11y_copy_name": "Hash kopieren",
 		"a11y_copy_desc": "Kopiert den vollständigen Inhalts-Hash des ausgewählten Pakets in die Zwischenablage. Schreibgeschützt; die Bibliothek wird nie geschrieben.",
+		"a11y_copy_details_name": "Details kopieren",
+		"a11y_copy_details_desc": "Kopiert eine Klartext-Zusammenfassung des ausgewählten Pakets und seiner Aktivierungsvorschau. Schreibgeschützt.",
 	},
 }
 
 var smoke_mode := false
+## External smoke harness flag: build the UI but leave refresh, deferred focus,
+## and interactive input to the harness.
+var test_mode := false
 
 var _i18n
 var _core = null
@@ -329,6 +359,11 @@ var _message_is_error := false
 var _last_copied_hash := ""
 var _copy_requests := 0
 var _last_copy_result: Dictionary = {}
+## Last plain-text details summary pushed (or, headless, recorded) by the
+## copy-details action. Kept even when a later copy fails.
+var _last_copied_details := ""
+var _copy_details_requests := 0
+var _last_copy_details_result: Dictionary = {}
 
 var _title_label: Label
 var _subtitle_label: Label
@@ -359,6 +394,7 @@ var _list_state_label: Label
 var _details_heading: Label
 var _details_label: Label
 var _copy_button: Button
+var _copy_details_button: Button
 var _preview_rect: TextureRect
 var _preview_state_label: Label
 var _message_label: Label
@@ -383,8 +419,11 @@ func _ready() -> void:
 		_i18n.set_locale("en")
 	_core = TownsmithCore.new()
 	_build_ui()
+	_apply_direction()
 	_apply_static_text()
 	_root_edit.text = _root_text
+	if test_mode:
+		return
 	call_deferred("_apply_initial_focus")
 	if smoke_mode:
 		_run_smoke()
@@ -578,6 +617,8 @@ func browser_snapshot() -> Dictionary:
 		"current": _current_label.text if _current_label != null else "",
 		"last_copied": _last_copied_hash,
 		"copy_requests": _copy_requests,
+		"last_copied_details": _last_copied_details,
+		"copy_details_requests": _copy_details_requests,
 	}
 
 
@@ -758,7 +799,7 @@ func _build_gallery_card(entry: Dictionary) -> Button:
 	var has_preview := bool(preview.get("ok", false))
 	if not has_preview:
 		description = "%s · %s" % [description, _t("gallery_missing")]
-	card.accessibility_name = "%s · %s" % [entry_name, _short_hash(hash)]
+	card.accessibility_name = _bounded_name("%s · %s" % [entry_name, _short_hash(hash)])
 	card.accessibility_description = _bounded(description)
 	card.tooltip_text = card.accessibility_name
 	var box := VBoxContainer.new()
@@ -940,36 +981,42 @@ func _update_details() -> void:
 	if _details_label == null:
 		return
 	var entry := _find_entry(_selected_hash)
+	var details_available := false
 	if _copy_button != null:
 		_copy_button.disabled = entry.is_empty()
 	if entry.is_empty():
 		_details_label.text = _t("details_none")
 		_apply_preview("")
-		return
-	_apply_preview(_selected_hash)
-	var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
-	var bounds: Array = entry.get("bounds_m", [0.0, 0.0, 0.0])
+	else:
+		_apply_preview(_selected_hash)
+		_details_label.text = _details_panel_text(entry)
+		details_available = not _details_summary_for_entry(entry).strip_edges().is_empty()
+	if _copy_details_button != null:
+		_copy_details_button.visible = details_available
+		_copy_details_button.disabled = not details_available
+		_copy_details_button.focus_mode = (
+			Control.FOCUS_ALL if details_available else Control.FOCUS_NONE
+		)
+		if not details_available and _copy_details_button.has_focus():
+			_copy_details_button.release_focus()
+
+
+## The details pane body (without the separate preview-state label above it):
+## deterministic order name, id, hash, size, footprint, bounds, dependencies,
+## then the read-only activation preview.
+func _details_panel_text(entry: Dictionary) -> String:
 	var parts := PackedStringArray([
-		_t("details_name", {"name": str(entry.get("name", ""))}),
-		_t("details_id", {"id": str(entry.get("id", ""))}),
-		_t("details_hash", {"hash": str(entry.get("hash", ""))}),
-		_t("details_bytes", {
-			"bytes": _i18n.format_int(int(entry.get("bytes", 0))),
-		}),
-		_t("details_footprint", {
-			"x": _i18n.format_float(float(footprint[0]), 1),
-			"z": _i18n.format_float(float(footprint[1]), 1),
-		}),
-		_t("details_bounds", {
-			"x": _i18n.format_float(float(bounds[0]), 1),
-			"y": _i18n.format_float(float(bounds[1]), 1),
-			"z": _i18n.format_float(float(bounds[2]), 1),
-		}),
+		_t("details_name", {"name": _field_or_dash(entry, "name")}),
+		_t("details_id", {"id": _field_or_dash(entry, "id")}),
+		_t("details_hash", {"hash": _field_or_dash(entry, "hash")}),
+		_details_bytes_line(entry),
+		_details_footprint_line(entry),
+		_details_bounds_line(entry),
 		_dependencies_text(entry),
 		"",
 		_activation_preview_text(entry),
 	])
-	_details_label.text = "\n".join(parts)
+	return "\n".join(parts)
 
 
 ## Details section for the read-only activation preview. Blockers come from the
@@ -1045,6 +1092,168 @@ func _dependencies_text(entry: Dictionary) -> String:
 		)
 		lines.append(marker)
 	return "\n".join(lines)
+
+
+## Plain-text details summary copied by the **Copy details** action. It is the
+## same modeled detail as the details pane in the same deterministic order,
+## plus the explicit thumbnail preview state and no library paths or invented
+## fields. Absent fields render as an explicit `—`.
+func details_summary_text() -> String:
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty():
+		return ""
+	return _details_summary_for_entry(entry)
+
+
+func _details_summary_for_entry(entry: Dictionary) -> String:
+	var hash := _field_or_dash(entry, "hash")
+	var preview := _thumbnail_for(str(entry.get("hash", "")))
+	var preview_state := _t(
+		"preview_loaded" if bool(preview.get("ok", false)) else "preview_none"
+	)
+	var parts := PackedStringArray([
+		_t("details_name", {"name": _field_or_dash(entry, "name")}),
+		_t("details_id", {"id": _field_or_dash(entry, "id")}),
+		_t("details_hash", {"hash": hash}),
+		_details_bytes_line(entry),
+		_details_footprint_line(entry),
+		_details_bounds_line(entry),
+		_t("details_preview", {"state": preview_state}),
+		_dependencies_text(entry),
+		"",
+		_activation_preview_text(entry),
+	])
+	return "\n".join(parts)
+
+
+func _field_or_dash(entry: Dictionary, key: String) -> String:
+	if not entry.has(key):
+		return NOT_AVAILABLE
+	var raw = entry.get(key)
+	if raw == null:
+		return NOT_AVAILABLE
+	var text := str(raw).strip_edges()
+	return text if not text.is_empty() else NOT_AVAILABLE
+
+
+func _finite_number(value) -> bool:
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return false
+	return is_finite(float(value))
+
+
+func _details_bytes_line(entry: Dictionary) -> String:
+	if not entry.has("bytes"):
+		return _t("details_bytes_missing")
+	var raw = entry.get("bytes")
+	if not _finite_number(raw) or float(raw) < 0.0:
+		return _t("details_bytes_missing")
+	return _t("details_bytes", {"bytes": _i18n.format_int(int(raw))})
+
+
+func _details_footprint_line(entry: Dictionary) -> String:
+	var footprint = entry.get("footprint_m", null)
+	if not (footprint is Array) or (footprint as Array).size() < 2:
+		return _t("details_footprint_missing")
+	var values: Array = footprint
+	if not _finite_number(values[0]) or not _finite_number(values[1]):
+		return _t("details_footprint_missing")
+	if float(values[0]) < 0.0 or float(values[1]) < 0.0:
+		return _t("details_footprint_missing")
+	return _t("details_footprint", {
+		"x": _i18n.format_float(float(values[0]), 1),
+		"z": _i18n.format_float(float(values[1]), 1),
+	})
+
+
+func _details_bounds_line(entry: Dictionary) -> String:
+	var bounds = entry.get("bounds_m", null)
+	if not (bounds is Array) or (bounds as Array).size() < 3:
+		return _t("details_bounds_missing")
+	var values: Array = bounds
+	for index in range(3):
+		if not _finite_number(values[index]) or float(values[index]) < 0.0:
+			return _t("details_bounds_missing")
+	return _t("details_bounds", {
+		"x": _i18n.format_float(float(values[0]), 1),
+		"y": _i18n.format_float(float(values[1]), 1),
+		"z": _i18n.format_float(float(values[2]), 1),
+	})
+
+
+## Write text to the OS clipboard, or report the explicit unavailable reason
+## (headless display server or no clipboard feature). Callers still record the
+## text so headless tests and assistive technology can assert the exact value.
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _copy_details_message(status: String) -> String:
+	match status:
+		"copied":
+			return _t("message_copy_details_copied")
+		"unavailable":
+			return _t("message_copy_details_no_clipboard")
+		"empty":
+			return _t("message_copy_details_empty")
+		_:
+			return _t("message_copy_none")
+
+
+## Copy the selected package's deterministic localized plain-text details
+## summary to the clipboard. Read-only over the library/world: only the
+## clipboard, status line, and last-result record change. An empty library or
+## absent selection refuses without erasing an earlier recorded summary; a
+## headless or clipboard-less display records the exact text and reports the
+## clipboard-unavailable status instead of pretending it wrote.
+func copy_selected_details() -> Dictionary:
+	_copy_details_requests += 1
+	var result := {
+		"ok": false,
+		"status": "none",
+		"hash": _selected_hash,
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"reason": "none",
+	}
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty():
+		if _entries.is_empty():
+			result["status"] = "empty"
+			result["reason"] = "empty"
+		_last_copy_details_result = result
+		_set_message(_copy_details_message(str(result["status"])), false)
+		return result
+	var summary := _details_summary_for_entry(entry)
+	if summary.strip_edges().is_empty():
+		result["status"] = "empty"
+		result["reason"] = "empty"
+		_last_copy_details_result = result
+		_set_message(_copy_details_message("empty"), false)
+		return result
+	var hash := str(entry.get("hash", ""))
+	var clip := _write_clipboard(summary)
+	result["ok"] = true
+	result["hash"] = hash
+	result["text"] = summary
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["reason"] = str(clip.get("reason", ""))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	_last_copied_details = summary
+	_last_copy_details_result = result
+	_set_message(_copy_details_message(str(result["status"])), false)
+	return result
 
 
 ## Show the 128px preview for the selected hash, or an explicit no-preview
@@ -1145,7 +1354,7 @@ func _set_message(text: String, is_error: bool) -> void:
 	_message_is_error = is_error
 	if _message_label == null:
 		return
-	_message_label.text = text
+	_message_label.text = _bounded_status(text)
 	_message_label.add_theme_color_override(
 		"font_color", ERROR_COLOR if is_error else OK_COLOR
 	)
@@ -1189,6 +1398,8 @@ func _apply_static_text() -> void:
 	_details_heading.text = _t("details_heading")
 	if _copy_button != null:
 		_copy_button.text = _t("copy_hash")
+	if _copy_details_button != null:
+		_copy_details_button.text = _t("copy_details")
 	_keys_hint_label.text = _t("keys_hint")
 	if _view_button != null:
 		_view_button.text = _t(
@@ -1198,9 +1409,20 @@ func _apply_static_text() -> void:
 	_refresh_accessibility()
 
 
+## Mirror/unmirror the full-rect browser root through the shared direction
+## helper. Containers, the action row, buttons, and wrapped labels inherit it.
+func apply_direction(direction: String) -> void:
+	UiDirection.apply_root(self, direction)
+
+
+func _apply_direction() -> void:
+	apply_direction(str(_i18n.direction()) if _i18n != null else "ltr")
+
+
 func _set_locale(locale: String) -> void:
 	_locale = _normalized_locale(locale)
 	_i18n.set_locale(_locale)
+	_apply_direction()
 	_apply_static_text()
 	_refresh()
 
@@ -1217,6 +1439,10 @@ func _on_back_pressed() -> void:
 
 func _on_copy_pressed() -> void:
 	copy_selected_hash()
+
+
+func _on_copy_details_pressed() -> void:
+	copy_selected_details()
 
 
 ## Leave the browser: return to the main menu when it opened us, otherwise
@@ -1247,14 +1473,14 @@ func _on_list_selected(index: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if smoke_mode:
+	if smoke_mode or test_mode:
 		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if smoke_mode:
+	if smoke_mode or test_mode:
 		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
@@ -1268,6 +1494,35 @@ func _handle_key_event(event: InputEvent) -> bool:
 	var key := event as InputEventKey
 	if not key.pressed or key.echo:
 		return false
+	var details_focused := (
+		_copy_details_button != null
+		and _copy_details_button.visible
+		and not _copy_details_button.disabled
+		and _copy_details_button.has_focus()
+	)
+	var hash_focused := (
+		_copy_button != null
+		and not _copy_button.disabled
+		and _copy_button.has_focus()
+	)
+	if details_focused or hash_focused:
+		if key.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+			if details_focused:
+				copy_selected_details()
+			else:
+				copy_selected_hash()
+			return true
+		if (
+			key.keycode == KEY_A
+			and not key.ctrl_pressed
+			and not key.alt_pressed
+			and not key.meta_pressed
+		):
+			if details_focused:
+				copy_selected_details()
+			else:
+				copy_selected_hash()
+			return true
 	if _focus_region == FOCUS_FILTER:
 		if key.keycode == KEY_ESCAPE:
 			if not _filter_text.strip_edges().is_empty():
@@ -1307,14 +1562,60 @@ func _handle_key_event(event: InputEvent) -> bool:
 		KEY_G:
 			_toggle_view_mode()
 		KEY_C:
-			# Ctrl+C is the familiar copy chord; a bare C stays unbound so it
-			# can never collide with a future single-letter shortcut.
+			# Ctrl+C copies the hash; Ctrl+Shift+C copies the details summary.
+			# A bare C stays unbound so it can never collide with a future
+			# single-letter shortcut.
 			if not key.ctrl_pressed:
 				return false
-			copy_selected_hash()
+			if key.shift_pressed:
+				copy_selected_details()
+			else:
+				copy_selected_hash()
 		_:
 			return false
 	return true
+
+
+## Gamepad action seam matching the world panels: A activates the focused copy
+## action, Left/Right moves focus between Copy hash and Copy details. Other
+## focus regions fall through to Godot's built-in focus navigation.
+func handle_pad(action: String) -> bool:
+	var details_focused := (
+		_copy_details_button != null
+		and _copy_details_button.visible
+		and not _copy_details_button.disabled
+		and _copy_details_button.has_focus()
+	)
+	var hash_focused := (
+		_copy_button != null
+		and not _copy_button.disabled
+		and _copy_button.has_focus()
+	)
+	if not details_focused and not hash_focused:
+		return false
+	match action:
+		"ui_accept":
+			if details_focused:
+				copy_selected_details()
+			else:
+				copy_selected_hash()
+			return true
+		"ui_left", "ui_right":
+			if details_focused:
+				if _copy_button != null and not _copy_button.disabled:
+					_copy_button.grab_focus()
+					return true
+			elif hash_focused:
+				if (
+					_copy_details_button != null
+					and _copy_details_button.visible
+					and not _copy_details_button.disabled
+				):
+					_copy_details_button.grab_focus()
+					return true
+			return false
+		_:
+			return false
 
 
 func _visible_count() -> int:
@@ -1401,47 +1702,49 @@ func _refresh_accessibility() -> void:
 	_set_a11y_text(_title_label, _t("a11y_title_name"), _t("a11y_title_desc"))
 	_set_a11y_text(_subtitle_label, _t("a11y_subtitle_name"), _t("a11y_subtitle_desc"))
 	if _preview_rect != null:
-		_preview_rect.accessibility_name = _t("a11y_preview_name")
+		_preview_rect.accessibility_name = _bounded_name(_t("a11y_preview_name"))
 		_preview_rect.accessibility_description = _bounded(_t("a11y_preview_desc"))
 	if _preview_state_label != null:
-		_preview_state_label.accessibility_name = _t("a11y_preview_state_name")
+		_preview_state_label.accessibility_name = _bounded_name(
+			_t("a11y_preview_state_name")
+		)
 		_preview_state_label.accessibility_description = _bounded(
 			_t("a11y_preview_state_desc")
 		)
 	if _root_edit != null:
-		_root_edit.accessibility_name = _t("a11y_root_name")
+		_root_edit.accessibility_name = _bounded_name(_t("a11y_root_name"))
 		_root_edit.accessibility_description = _bounded(_t("a11y_root_desc"))
 	if _refresh_button != null:
-		_refresh_button.accessibility_name = _t("a11y_refresh_name")
+		_refresh_button.accessibility_name = _bounded_name(_t("a11y_refresh_name"))
 		_refresh_button.accessibility_description = _bounded(
 			_t("a11y_refresh_desc")
 		)
 	if _filter_edit != null:
-		_filter_edit.accessibility_name = _t("a11y_filter_name")
+		_filter_edit.accessibility_name = _bounded_name(_t("a11y_filter_name"))
 		_filter_edit.accessibility_description = _bounded(_t("a11y_filter_desc"))
-		_filter_label.accessibility_name = _t("a11y_filter_name")
+		_filter_label.accessibility_name = _bounded_name(_t("a11y_filter_name"))
 		_filter_label.accessibility_description = _bounded(_t("a11y_filter_desc"))
 	if _view_button != null:
-		_view_button.accessibility_name = _t(
+		_view_button.accessibility_name = _bounded_name(_t(
 			"mode_list" if _view_mode == VIEW_GALLERY else "mode_gallery"
-		)
+		))
 		_view_button.accessibility_description = _bounded(_t("gallery_aria"))
 	if _gallery != null:
-		_gallery.accessibility_name = _t("gallery_aria")
+		_gallery.accessibility_name = _bounded_name(_t("gallery_aria"))
 		_gallery.accessibility_description = _bounded(_t("a11y_list_desc"))
 	if _sort_button != null:
-		_sort_button.accessibility_name = _t("sort_label")
+		_sort_button.accessibility_name = _bounded_name(_t("sort_label"))
 		_sort_button.accessibility_description = _bounded(
 			_t("sort_" + _sort_mode))
 	if _current_label != null:
-		_current_label.accessibility_name = _t("a11y_current_name")
+		_current_label.accessibility_name = _bounded_name(_t("a11y_current_name"))
 		_current_label.accessibility_description = _bounded(_current_label.text)
 		_current_label.accessibility_live = A11Y_LIVE_POLITE
 	if _keys_hint_label != null:
-		_keys_hint_label.accessibility_name = _t("a11y_keys_name")
+		_keys_hint_label.accessibility_name = _bounded_name(_t("a11y_keys_name"))
 		_keys_hint_label.accessibility_description = _bounded(_keys_hint_label.text)
 	if _list != null:
-		_list.accessibility_name = _t("a11y_list_name")
+		_list.accessibility_name = _bounded_name(_t("a11y_list_name"))
 		var selected := _find_entry(_selected_hash)
 		var list_description := _t("a11y_list_desc")
 		if not selected.is_empty():
@@ -1452,7 +1755,7 @@ func _refresh_accessibility() -> void:
 		_list.accessibility_description = _bounded(list_description)
 		_list.accessibility_live = A11Y_LIVE_POLITE
 	if _back_button != null:
-		_back_button.accessibility_name = _t("a11y_back_name")
+		_back_button.accessibility_name = _bounded_name(_t("a11y_back_name"))
 		_back_button.accessibility_description = _bounded(_t("a11y_back_desc"))
 	_set_a11y_text(_summary_label, _t("a11y_summary_name"), _t("a11y_summary_desc"))
 	_summary_label.accessibility_live = A11Y_LIVE_POLITE
@@ -1460,6 +1763,12 @@ func _refresh_accessibility() -> void:
 	if _copy_button != null:
 		_set_a11y_text(
 			_copy_button, _t("a11y_copy_name"), _t("a11y_copy_desc")
+		)
+	if _copy_details_button != null:
+		_set_a11y_text(
+			_copy_details_button,
+			_t("a11y_copy_details_name"),
+			_t("a11y_copy_details_desc"),
 		)
 	_set_a11y_text(_list_state_label, _t("a11y_state_name"), _t("a11y_state_desc"))
 	_list_state_label.accessibility_live = A11Y_LIVE_POLITE
@@ -1472,8 +1781,15 @@ func _refresh_accessibility() -> void:
 func _set_a11y_text(control: Control, name: String, description: String) -> void:
 	if control == null:
 		return
-	control.accessibility_name = name
+	control.accessibility_name = _bounded_name(name)
 	control.accessibility_description = _bounded(description)
+
+
+func _bounded_name(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_NAME:
+		return trimmed
+	return trimmed.left(MAX_A11Y_NAME - 1).strip_edges() + "…"
 
 
 func _bounded(text: String) -> String:
@@ -1481,6 +1797,13 @@ func _bounded(text: String) -> String:
 	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
 		return trimmed
 	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+
+func _bounded_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_STATUS_LENGTH:
+		return trimmed
+	return trimmed.left(MAX_STATUS_LENGTH - 1).strip_edges() + "…"
 
 
 # --- UI construction -------------------------------------------------------
@@ -1701,12 +2024,39 @@ func _build_details_panel() -> Control:
 	_details_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_child(_details_label)
 
+	var action_row := HBoxContainer.new()
+	action_row.name = "Actions"
+	action_row.add_theme_constant_override("separation", 8)
+	box.add_child(action_row)
+
 	_copy_button = Button.new()
 	_copy_button.name = "CopyHash"
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_copy_button.disabled = true
 	_copy_button.pressed.connect(_on_copy_pressed)
-	box.add_child(_copy_button)
+	action_row.add_child(_copy_button)
+
+	_copy_details_button = Button.new()
+	_copy_details_button.name = "CopyDetails"
+	_copy_details_button.focus_mode = Control.FOCUS_ALL
+	_copy_details_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_copy_details_button.visible = false
+	_copy_details_button.disabled = true
+	_copy_details_button.pressed.connect(_on_copy_details_pressed)
+	action_row.add_child(_copy_details_button)
+
+	_copy_button.focus_neighbor_right = _copy_button.get_path_to(_copy_details_button)
+	_copy_details_button.focus_neighbor_left = _copy_details_button.get_path_to(_copy_button)
+	_copy_button.focus_entered.connect(_on_action_focus_entered)
+	_copy_details_button.focus_entered.connect(_on_action_focus_entered)
 	return panel
+
+
+## Focusing either copy action owns keyboard shortcuts as list-region keys so
+## a stale filter region cannot swallow Enter/Space/A or Y/Ctrl+C.
+func _on_action_focus_entered() -> void:
+	_set_focus_region(FOCUS_LIST)
 
 
 func _panel_style() -> StyleBoxFlat:
