@@ -6019,7 +6019,7 @@ func _locate_building_state() -> Dictionary:
 			var category := _starter_category(blueprint_id)
 			var age := _starter_age(blueprint_id)
 			var settlement_match := _locate_settlement_match(item, settlements)
-			rows.append({
+			var row := {
 				"id": id,
 				"name": str(item.get("name", "")),
 				"blueprint_id": blueprint_id,
@@ -6030,7 +6030,16 @@ func _locate_building_state() -> Dictionary:
 				"settlement_id": int(settlement_match.get("id", -1)),
 				"rotation_deg": float(item.get("rotation_deg", 0.0)),
 				"center": item.get("center", []),
-			})
+			}
+			for field in [
+				"footprint", "bounds", "foundation_m", "material_cost",
+				"solid_voxels", "resident_capacity", "job_slots",
+				"upgrade_tier", "tier_name", "condition",
+				"condition_factor", "efficiency", "condition_warning",
+			]:
+				if item.has(field):
+					row[field] = item.get(field)
+			rows.append(row)
 	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a.get("id", 0)) < int(b.get("id", 0))
 	)
