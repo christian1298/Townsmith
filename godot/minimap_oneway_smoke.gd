@@ -579,10 +579,10 @@ func _fixture_checks() -> bool:
 	) and live_ok
 	panel.set_layer("base")
 	var seq: Array = []
-	for _i in 6:
+	for _i in 7:
 		seq.append(panel.cycle_layer())
 	live_ok = _check(
-		seq == ["services", "traffic", "zones", "districts", "transit", "base"],
+		seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
 		"layers.cycle"
 	) and live_ok
 	live_ok = _check(

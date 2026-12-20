@@ -7,7 +7,7 @@
 # also runs so missing legend copy keys cannot hide behind layout checks.
 #
 # Success:
-#   MINIMAP_LEGEND status=ok checks=<n> layers=6 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1
+#   MINIMAP_LEGEND status=ok checks=<n> layers=7 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1
 #   MINIMAP_LEGEND_SMOKE OK
 set -euo pipefail
 
@@ -29,7 +29,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^MINIMAP_LEGEND status=ok checks=[0-9]+ layers=6 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1$'
+CONTRACT='^MINIMAP_LEGEND status=ok checks=[0-9]+ layers=7 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1$'
 
 run_minimap_legend() {
 	local log="$1"

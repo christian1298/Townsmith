@@ -84,7 +84,9 @@ func _run_all() -> void:
 
 	# --- Lazy reads and layer order --------------------------------------
 	var lazy_ok := _expect(
-		Minimap.LAYER_ORDER == ["base", "services", "traffic", "zones", "districts", "transit"],
+		Minimap.LAYER_ORDER == [
+			"base", "services", "traffic", "zones", "districts", "transit", "events",
+		],
 		"layers.order"
 	)
 	lazy_ok = _expect(_district_calls == 0, "lazy.base_no_district_read") and lazy_ok
@@ -368,13 +370,14 @@ func _run_all() -> void:
 	var seq: Array = []
 	var live_texts: Array = []
 	var legends: Array = []
-	for _i in 6:
+	for _i in 7:
 		panel._refresh_accum = 0.0
 		seq.append(panel.cycle_layer())
 		live_texts.append(panel.live_region_text())
 		legends.append(panel.layer_legend_text())
 	cycle_ok = _expect(
-		seq == ["services", "traffic", "zones", "districts", "transit", "base"], "cycle.order"
+		seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
+		"cycle.order"
 	) and cycle_ok
 	cycle_ok = _expect(panel.layer() == "base", "cycle.wrap") and cycle_ok
 	cycle_ok = _expect(
@@ -439,6 +442,8 @@ func _run_all() -> void:
 	pad_ok = _expect(panel.layer() == "districts", "pad.x_reaches_districts") and pad_ok
 	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_to_transit") and pad_ok
 	pad_ok = _expect(panel.layer() == "transit", "pad.x_transit_layer") and pad_ok
+	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_to_events") and pad_ok
+	pad_ok = _expect(panel.layer() == "events", "pad.x_events_layer") and pad_ok
 	pad_ok = _expect(panel.handle_pad(pad_x), "pad.x_wraps") and pad_ok
 	pad_ok = _expect(panel.layer() == "base", "pad.x_wrap_layer") and pad_ok
 	panel.set_layer("zones")
@@ -448,6 +453,8 @@ func _run_all() -> void:
 	pad_ok = _expect(panel.layer() == "districts", "pad.button_x_districts") and pad_ok
 	pad_ok = _expect(panel.handle_pad(_pad_button(JOY_BUTTON_A)), "pad.button_a") and pad_ok
 	pad_ok = _expect(panel.layer() == "transit", "pad.button_a_cycles") and pad_ok
+	pad_ok = _expect(panel.handle_pad(_pad_button(JOY_BUTTON_A)), "pad.button_a_to_events") and pad_ok
+	pad_ok = _expect(panel.layer() == "events", "pad.button_a_events_layer") and pad_ok
 	pad_ok = _expect(panel.handle_pad(_pad_button(JOY_BUTTON_A)), "pad.button_a_wraps") and pad_ok
 	pad_ok = _expect(panel.layer() == "base", "pad.button_a_wrap_layer") and pad_ok
 	panel.layer_button().release_focus()
@@ -680,7 +687,7 @@ func _run_all() -> void:
 
 		w_minimap.set_layer("base")
 		var w_seq: Array = []
-		for _j in 6:
+		for _j in 7:
 			w_seq.append(w_minimap.cycle_layer())
 			await get_tree().process_frame
 			world_ok = _expect(
@@ -689,7 +696,8 @@ func _run_all() -> void:
 				"world.cycle_legend"
 			) and world_ok
 		world_ok = _expect(
-			w_seq == ["services", "traffic", "zones", "districts", "transit", "base"], "world.cycle"
+			w_seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
+			"world.cycle"
 		) and world_ok
 
 		w_minimap.set_layer("districts")

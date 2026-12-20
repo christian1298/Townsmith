@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Headless contract for the read-only minimap Transit layer (committed bus line
 # ribbons/stops, shared bus_lines.gd palette, caps, empty/unavailable states)
-# and its place in the six-layer Base -> Services -> Traffic -> Zones ->
-# Districts -> Transit -> Base cycle.
+# and its place in the seven-layer Base -> Services -> Traffic -> Zones ->
+# Districts -> Transit -> Events -> Base cycle.
 #
 # Builds the debug GDExtension, imports once (with the usual single retry for a
 # clean worktree), runs the fixture + real-world scene twice headless, and

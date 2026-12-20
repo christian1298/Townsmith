@@ -500,8 +500,11 @@ func _run() -> void:
 
 	# --- Layer switch hides construction markers ---------------------------
 	var hide_ok := true
-	for layer_name in ["services", "traffic", "zones", "districts", "transit"]:
+	for layer_name in ["services", "traffic", "zones", "districts", "transit", "events"]:
 		panel.set_layer(layer_name)
+		var expected_hint := "Click/A/Enter: recentre · L: layer"
+		if layer_name == "events":
+			expected_hint = str(i18n.t("base.ui.minimap.hint_events"))
 		hide_ok = _check(
 			panel.layer() == layer_name
 				and panel._construction_sites.is_empty()
@@ -511,7 +514,7 @@ func _run() -> void:
 				and panel.construction_marker_at(marker_center) == -1
 				and _entry_by_id(panel.legend_entries(), "construction").is_empty()
 				and not panel.layer_legend_text().contains("construction")
-				and panel.hint_text() == "Click/A/Enter: recentre · L: layer",
+				and panel.hint_text() == expected_hint,
 			"hide.%s" % layer_name
 		) and hide_ok
 	var calls_before_base := _construction_calls
@@ -701,7 +704,7 @@ func _run() -> void:
 		# Cycling all layers hides construction outside Base and keeps checksums.
 		w_minimap.set_layer("base")
 		var cycle_ok := true
-		for _i in 6:
+		for _i in 7:
 			w_minimap.cycle_layer()
 			await process_frame
 			if w_minimap.layer() != "base":

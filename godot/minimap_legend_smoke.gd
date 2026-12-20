@@ -4,7 +4,8 @@ extends SceneTree
 ##
 ## A fixture panel is driven with fixed bridge-shaped sources, then the real
 ## world scene is booted in an isolated user dir. It covers:
-##   * all six layers (Base, Services, Traffic, Zones, Districts, Transit) and
+##   * all seven layers (Base, Services, Traffic, Zones, Districts, Transit,
+##     Events) and
 ##     all five color modes with exact legend palette equality (Off exact
 ##     literals/alpha restore included);
 ##   * live layer/mode/locale switches without source re-reads;
@@ -34,6 +35,7 @@ const LAYER_IDS := {
 	"zones": ["residential", "commercial", "industrial", "park"],
 	"districts": ["district", "settlement"],
 	"transit": ["lines", "stops"],
+	"events": ["event_active", "event_upcoming"],
 }
 
 var _checks := 0
@@ -47,6 +49,7 @@ var _traffic: Dictionary = {}
 var _zones: Dictionary = {}
 var _districts: Dictionary = {}
 var _transit: Dictionary = {}
+var _events: Dictionary = {}
 var _camera_x := 180.0
 var _camera_z := 130.0
 var _camera_yaw := 35.0
@@ -58,7 +61,7 @@ func _initialize() -> void:
 	await _run()
 	if _failures.is_empty():
 		print(
-			"MINIMAP_LEGEND status=ok checks=%d layers=6 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1"
+			"MINIMAP_LEGEND status=ok checks=%d layers=7 modes=5 off=1 live=1 colors=1 empty=1 photo=1 i18n=1 readonly=1"
 			% _checks
 		)
 		quit(0)
@@ -237,9 +240,21 @@ func _build_fixtures() -> void:
 			},
 		],
 	}
+	_events = {
+		"ok": true,
+		"open": true,
+		"day": 3,
+		"active": [
+			{"id": 1, "kind": "market", "x": 170.0, "z": 125.0, "start_day": 1, "end_day": 4},
+		],
+		"upcoming": [
+			{"id": 2, "kind": "festival", "cell": [190.0, 125.0], "start_day": 5, "end_day": 7},
+		],
+	}
 	_calls = {
 		"roads": 0, "placements": 0, "services": 0, "utilities": 0,
-		"traffic": 0, "zones": 0, "districts": 0, "transit": 0, "camera": 0,
+		"traffic": 0, "zones": 0, "districts": 0, "transit": 0, "events": 0,
+		"camera": 0,
 	}
 
 
@@ -295,6 +310,15 @@ func _transit_state() -> Dictionary:
 	return _transit
 
 
+func _events_state() -> Dictionary:
+	_calls["events"] = int(_calls.get("events", 0)) + 1
+	return _events
+
+
+func _zero_state() -> Dictionary:
+	return {"ok": false, "open": false}
+
+
 func _camera_state() -> Dictionary:
 	_calls["camera"] = int(_calls.get("camera", 0)) + 1
 	return {"x": _camera_x, "z": _camera_z, "yaw_deg": _camera_yaw}
@@ -313,7 +337,7 @@ func _calls_sig() -> String:
 func _digest() -> String:
 	return JSON.stringify([
 		_roads, _placements, _services, _utilities, _traffic, _zones,
-		_districts, _transit,
+		_districts, _transit, _events,
 	])
 
 
@@ -381,6 +405,8 @@ func _off_first_color(layer: String) -> Color:
 			return Minimap.ZONE_COLORS["residential"] as Color
 		"districts":
 			return Minimap.DISTRICT_FILLS[0] as Color
+		"events":
+			return Minimap.EVENT_ACTIVE_COLOR
 		_:
 			return BusLines.LINE_PALETTE[0] as Color
 
@@ -639,6 +665,28 @@ func _check_legend_colors(panel, mode: String, layer: String) -> bool:
 			for stop in panel._transit_stops:
 				ok = _check(lines.has(stop["color"]),
 					"%s.transit.rendered_stop" % mode) and ok
+		"events":
+			var active_entry := _entry(panel, "event_active")
+			var upcoming_entry := _entry(panel, "event_upcoming")
+			ok = _check(
+				_color_exact(active_entry["color"], palette["event_active"])
+					and _color_exact(upcoming_entry["color"], palette["event_upcoming"])
+					and _colors_exact(_swatch_colors(panel, "event_active"),
+						[palette["event_active"]])
+					and _colors_exact(_swatch_colors(panel, "event_upcoming"),
+						[palette["event_upcoming"]]),
+				"%s.events.entries" % mode) and ok
+			ok = _check(
+				str(active_entry.get("kind", "")) == "circle"
+					and str(upcoming_entry.get("kind", "")) == "diamond"
+					and active_entry.get("palette_keys", []) == ["event_active"]
+					and upcoming_entry.get("palette_keys", []) == ["event_upcoming"],
+				"%s.events.styles" % mode) and ok
+			ok = _check(
+				panel._event_markers.size() == 2
+					and _color_exact(panel._event_markers[0]["color"], active_entry["color"])
+					and _color_exact(panel._event_markers[1]["color"], upcoming_entry["color"]),
+				"%s.events.rendered" % mode) and ok
 	return ok
 
 
@@ -682,7 +730,9 @@ func _fixture_checks() -> bool:
 		Callable(self, "_traffic_state"),
 		Callable(self, "_zones_state"),
 		Callable(self, "_districts_state"),
-		Callable(self, "_transit_state")
+		Callable(self, "_transit_state"),
+		Callable(self, "_zero_state"),
+		Callable(self, "_events_state")
 	)
 	panel.set_open(true)
 	await process_frame
@@ -791,7 +841,7 @@ func _fixture_checks() -> bool:
 	ok = _check(_calls_sig() == calls_before_locale, "i18n.no_reads") and ok
 	ok = _check(panel.legend_control().accessibility_description == panel.legend_a11y_text(),
 		"i18n.a11y_description") and ok
-	# All six layers have EN/DE labels without missing keys.
+	# All seven layers have EN/DE labels without missing keys.
 	for layer in Minimap.LAYER_ORDER:
 		panel.set_layer(layer)
 		ok = _check(not panel.legend_text().is_empty()
@@ -973,7 +1023,9 @@ func _fixture_checks() -> bool:
 		Callable(self, "_traffic_state"),
 		Callable(self, "_zones_state"),
 		Callable(self, "_districts_state"),
-		Callable(self, "_transit_state")
+		Callable(self, "_transit_state"),
+		Callable(self, "_zero_state"),
+		Callable(self, "_events_state")
 	)
 	panel.set_open(true)
 	panel.set_palette_mode("off")
@@ -1051,7 +1103,7 @@ func _world_checks() -> bool:
 
 	# Cycling every layer keeps the legend complete and checksums unchanged.
 	minimap.set_layer("base")
-	for _i in 6:
+	for _i in 7:
 		minimap.cycle_layer()
 		await process_frame
 		ok = _check(not minimap.legend_text().is_empty()

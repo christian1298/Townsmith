@@ -1,7 +1,7 @@
 extends Control
 
 ## Headless contract for the read-only minimap data layers (Base, Services,
-## Traffic, Zones, Districts, Transit) and their local cycle controls.
+## Traffic, Zones, Districts, Transit, Events) and their local cycle controls.
 ##
 ## The panel is fed fixed bridge-shaped dictionaries plus the real world scene
 ## in an isolated user dir, so no save is written and no server is loaded. It
@@ -233,12 +233,13 @@ func _run_all() -> void:
 	panel.set_layer("base")
 	var seq: Array = []
 	var live_texts: Array = []
-	for i in 6:
+	for i in 7:
 		panel._refresh_accum = 0.0
 		seq.append(panel.cycle_layer())
 		live_texts.append(panel.live_region_text())
 	cycle_ok = _expect(
-		seq == ["services", "traffic", "zones", "districts", "transit", "base"], "cycle.order"
+		seq == ["services", "traffic", "zones", "districts", "transit", "events", "base"],
+		"cycle.order"
 	) and cycle_ok
 	cycle_ok = _expect(panel.layer() == "base", "cycle.wrap") and cycle_ok
 	cycle_ok = _expect(live_texts[0] != live_texts[1] and live_texts[1] != live_texts[2], "cycle.announce") and cycle_ok
@@ -451,7 +452,8 @@ func _run_all() -> void:
 			w_minimap._services_source.is_valid() and w_minimap._utilities_source.is_valid()
 				and w_minimap._traffic_source.is_valid() and w_minimap._zones_source.is_valid()
 				and w_minimap._transit_source.is_valid()
-				and w_minimap._construction_source.is_valid(),
+				and w_minimap._construction_source.is_valid()
+				and w_minimap._events_source.is_valid(),
 			"world.sources"
 		) and world_ok
 		var before_placements := int(world.core.world_placement_count())
@@ -466,7 +468,7 @@ func _run_all() -> void:
 		var save_path: String = world.save_path
 		var save_before := FileAccess.file_exists(save_path)
 		w_minimap.set_layer("base")
-		for _i in 6:
+		for _i in 7:
 			w_minimap.cycle_layer()
 			await get_tree().process_frame
 			world_ok = _expect(
