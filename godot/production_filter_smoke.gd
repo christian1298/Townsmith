@@ -10,8 +10,13 @@ extends Node
 ## keyboard / pad crossings, EN/DE/pseudo bounded copy, photo mode, and
 ## unchanged bridge/payload/world checksums.
 ##
+## Extends the fixture with deterministic tie/missing/non-finite/localized-name
+## site sort modes (Default, Name, Output, Condition, Status), filter+sort
+## ordering before the 12-row cap, reveal reset, focus/pad/keyboard/a11y and
+## EN/DE copy while remaining read-only.
+##
 ## Prints exactly:
-##   PRODUCTION_FILTER status=ok checks=<n> match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 keys=1 pad=1 i18n=1 readonly=1
+##   PRODUCTION_FILTER status=ok checks=<n> match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 sort=1 keys=1 pad=1 i18n=1 readonly=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -29,8 +34,8 @@ var _checks := 0
 var _failures: PackedStringArray = []
 var _flag_ok := {
 	"match": true, "sites": true, "empty": true, "nomatch": true,
-	"clear": true, "overflow": true, "focus": true, "keys": true,
-	"pad": true, "i18n": true, "readonly": true,
+	"clear": true, "overflow": true, "focus": true, "sort": true,
+	"keys": true, "pad": true, "i18n": true, "readonly": true,
 }
 var _world
 
@@ -182,6 +187,55 @@ func _overflow_payload() -> Dictionary:
 	payload["working_sites"] = 18
 	payload["stalled_sites"] = 0
 	return payload
+
+
+func _sort_site(
+	placement_id: int, site_name: String, produced, condition,
+	status: String
+) -> Dictionary:
+	return {
+		"placement_id": placement_id, "name": site_name,
+		"blueprint_id": "test:sort%d" % placement_id, "kind": "hunt",
+		"workers": 1 if status == "working" else 0, "slots": 2,
+		"condition": condition, "status": status,
+		"reason": null if status == "working" else "placement_missing",
+		"output_per_worker_day": {"wood": 0.0, "food": 1.0, "hides": 0.0},
+		"output_per_day": {"wood": 0.0, "food": 1.0, "hides": 0.0},
+		"produced_per_day": produced, "lifetime_produced": 0.0,
+		"stock": null, "stock_tracked": false,
+	}
+
+
+func _sort_payload() -> Dictionary:
+	var sites: Array = [
+		_sort_site(30, "Zeta Mill", 12.0, 0.8, "working"),
+		_sort_site(12, "Beta Farm", null, 0.9, "stalled"),
+		_sort_site(7, "beta Farm", 12.0, 0.5, "working"),
+		_sort_site(3, "", 48.0, 0.4, "no_workers"),
+		_sort_site(20, "alpha Farm", NAN, NAN, "no_power"),
+		_sort_site(5, "Alpha Farm", 0.0, null, "missing"),
+		_sort_site(40, "Gamma Hunt", 24.0, 0.9, "stalled"),
+		_sort_site(9, "delta Hunt", 0.0, 0.5, "working"),
+	]
+	return {
+		"ok": true, "seed": SEED, "open": true, "empty": false,
+		"site_count": sites.size(), "shown_sites": sites.size(),
+		"overflow_sites": 0, "working_sites": 3, "stalled_sites": 2,
+		"total_workers": 3, "total_slots": 16,
+		"stockpile": [], "sites": sites, "supplies": {},
+		"waste": {"open": false},
+	}
+
+
+func _site_order_ids(panel) -> Array:
+	var ids: Array = []
+	var re := RegEx.new()
+	re.compile("#([0-9]+)")
+	for index in int(panel.state().get("shown_sites", 0)):
+		var found := re.search(panel.site_row_text(index))
+		if found != null:
+			ids.append(int(found.get_string(1)))
+	return ids
 
 
 func _snapshot(panel) -> Dictionary:
@@ -488,6 +542,261 @@ func _run() -> void:
 	)
 	_check_flag("readonly", JSON.stringify(overflow_payload) == overflow_before, "readonly.overflow_payload")
 
+	# --- deterministic site sort selector (after filter, before cap) -----
+	panel.refresh(baseline_payload)
+	panel.select_sort("default")
+	var sort_button = panel.sort_button()
+	var sort_status_label = panel.find_child("ProductionSortStatus", true, false) as Label
+	_check_flag(
+		"sort",
+		sort_button != null and sort_button.has_theme_stylebox_override("focus")
+			and sort_button.focus_mode == Control.FOCUS_ALL
+			and sort_status_label != null,
+		"sort.control_nodes"
+	)
+	_check_flag(
+		"sort",
+		panel.sort_button() == sort_button and panel.sort_mode() == "default"
+			and panel.sort_text() == "Sort: Default"
+			and panel.sort_status_text() == "Sort order: Default · 3 shown"
+			and panel.sort_a11y_name() == "Sort industry sites"
+			and panel.sort_a11y_description().contains("Left/Right")
+			and panel.sort_a11y_name().length() <= A11Y_NAME_LIMIT
+			and panel.sort_a11y_description().length() <= A11Y_DESC_LIMIT,
+		"sort.en_control_a11y"
+	)
+	var sort_payload := _sort_payload()
+	var sort_payload_before := str(sort_payload)
+	panel.refresh(sort_payload)
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "default"
+			and str(panel.state().get("sort", "")) == "default"
+			and _site_order_ids(panel) == [30, 12, 7, 3, 20, 5, 40, 9]
+			and panel.sort_text() == "Sort: Default"
+			and panel.sort_status_text() == "Sort order: Default · 8 shown",
+		"sort.default_exact_input_order"
+	)
+	# Reversed input keeps Default exact; deterministic modes ignore input order.
+	var reversed_payload := _sort_payload()
+	(reversed_payload["sites"] as Array).reverse()
+	panel.refresh(reversed_payload)
+	_check_flag(
+		"sort",
+		_site_order_ids(panel) == [9, 40, 5, 20, 3, 7, 12, 30],
+		"sort.default_reversed_input"
+	)
+	panel.refresh(sort_payload)
+	_check_flag(
+		"sort",
+		panel.select_sort("name") and panel.sort_mode() == "name"
+			and panel.sort_text() == "Sort: Name"
+			and _site_order_ids(panel) == [3, 5, 20, 7, 12, 9, 40, 30],
+		"sort.name_localized_tiebreak"
+	)
+	panel.refresh(reversed_payload)
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "name"
+			and _site_order_ids(panel) == [3, 5, 20, 7, 12, 9, 40, 30],
+		"sort.name_input_order_independent"
+	)
+	panel.refresh(sort_payload)
+	_check_flag(
+		"sort",
+		panel.select_sort("output") and panel.sort_mode() == "output"
+			and panel.sort_text() == "Sort: Output"
+			and _site_order_ids(panel) == [3, 40, 7, 30, 5, 9, 12, 20],
+		"sort.output_desc_missing_last"
+	)
+	_check_flag(
+		"sort",
+		panel.select_sort("condition") and panel.sort_mode() == "condition"
+			and panel.sort_text() == "Sort: Condition"
+			and _site_order_ids(panel) == [12, 40, 30, 7, 9, 3, 5, 20],
+		"sort.condition_desc_missing_last"
+	)
+	panel.refresh(reversed_payload)
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "condition"
+			and _site_order_ids(panel) == [12, 40, 30, 7, 9, 3, 5, 20],
+		"sort.condition_input_order_independent"
+	)
+	panel.refresh(sort_payload)
+	_check_flag(
+		"sort",
+		panel.select_sort("status") and panel.sort_mode() == "status"
+			and panel.sort_text() == "Sort: Status"
+			and _site_order_ids(panel) == [7, 9, 30, 12, 40, 3, 20, 5],
+		"sort.status_rank_ties"
+	)
+	panel.refresh(reversed_payload)
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "status"
+			and _site_order_ids(panel) == [7, 9, 30, 12, 40, 3, 20, 5],
+		"sort.status_input_order_independent"
+	)
+	panel.refresh(sort_payload)
+	_check_flag(
+		"sort",
+		not panel.select_sort("bogus")
+			and not panel.select_sort("status")
+			and panel.sort_mode() == "status",
+		"sort.reject_unknown_and_same"
+	)
+	# Filter + sort combination: filter first, then sort, then 12-row cap.
+	panel.select_sort("output")
+	panel.set_filter("farm")
+	_check_flag(
+		"sort",
+		int(panel.state().get("matched_sites", 0)) == 4
+			and int(panel.state().get("shown_sites", 0)) == 4
+			and _site_order_ids(panel) == [7, 5, 12, 20]
+			and panel.sort_mode() == "output"
+			and panel.sort_text() == "Sort: Output",
+		"sort.filter_combo_output"
+	)
+	_check_flag(
+		"sort",
+		panel.select_sort("name")
+			and _site_order_ids(panel) == [5, 20, 7, 12],
+		"sort.filter_combo_name"
+	)
+	panel.clear_filter(true)
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "name"
+			and _site_order_ids(panel) == [3, 5, 20, 7, 12, 9, 40, 30],
+		"sort.clear_preserves_sort"
+	)
+	# Sort applies before the 12-row cap; the sorted 12 stay honest with overflow.
+	panel.refresh(overflow_payload)
+	panel.set_filter("bulk")
+	panel.select_sort("name")
+	var cap_sorted_state: Dictionary = panel.state()
+	_check_flag(
+		"sort",
+		int(cap_sorted_state.get("matched_sites", 0)) == 13
+			and int(cap_sorted_state.get("shown_sites", 0)) == 12
+			and int(cap_sorted_state.get("filtered_overflow_sites", 0)) == 1
+			and _site_order_ids(panel)
+				== [200, 201, 210, 211, 212, 202, 203, 204, 205, 206, 207, 208],
+		"sort.before_cap"
+	)
+	_check_flag(
+		"sort",
+		panel.sort_status_text() == "Sort order: Name · 12 shown"
+			and panel.sort_text() == "Sort: Name",
+		"sort.status_copy_after_cap"
+	)
+	# Reveal resets the session-only sort mode to Default.
+	panel.clear_filter(false)
+	panel.refresh(sort_payload)
+	panel.select_sort("name")
+	var sort_reveal_count: int = panel.announce_count()
+	panel.reveal()
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "default"
+			and panel.sort_text() == "Sort: Default"
+			and _site_order_ids(panel) == [30, 12, 7, 3, 20, 5, 40, 9]
+			and panel.last_reveal_instant()
+			and panel.announce_count() == sort_reveal_count,
+		"sort.reveal_resets_default"
+	)
+	# Focus ring, wrap cycling, click, Up -> Search, Down -> first row.
+	_check_flag(
+		"sort",
+		panel.focus_sort_available() and panel.focus_sort() and panel.has_sort_focus()
+			and panel.has_filter_focus() and panel.has_control_focus()
+			and panel.focused_index() == -1,
+		"sort.focusable"
+	)
+	_check_flag(
+		"sort",
+		panel.handle_pad("ui_left") and panel.sort_mode() == "status"
+			and panel.has_sort_focus()
+			and panel.handle_pad("ui_right") and panel.sort_mode() == "default"
+			and panel.has_sort_focus(),
+		"sort.cycle_wrap_left_right"
+	)
+	var sort_live_before: int = panel.announce_count()
+	_check_flag(
+		"sort",
+		panel.handle_pad("ui_accept") and panel.sort_mode() == "name"
+			and panel.handle_accept() and panel.sort_mode() == "output"
+			and panel.announce_count() == sort_live_before + 2
+			and panel.last_announcement().contains("Output")
+			and panel.last_announcement().contains("8")
+			and panel.live_region().accessibility_live == 1,
+		"sort.accept_cycles_live"
+	)
+	var click_live_before: int = panel.announce_count()
+	sort_button.pressed.emit()
+	_check_flag(
+		"sort",
+		panel.sort_mode() == "condition" and panel.has_sort_focus()
+			and panel.announce_count() == click_live_before + 1
+			and panel.sort_text() == "Sort: Condition",
+		"sort.click_cycles_focus"
+	)
+	_check_flag(
+		"sort",
+		panel.focus_clear() and panel.handle_pad("ui_right")
+			and panel.has_sort_focus()
+			and panel.handle_pad("ui_up") and panel.has_search_focus(),
+		"sort.clear_right_and_up_search"
+	)
+	panel.focus_sort()
+	_check_flag(
+		"sort",
+		panel.handle_pad("ui_down") and panel.has_row_focus()
+			and panel.focused_index() == 0,
+		"sort.down_first_row"
+	)
+	_check_flag(
+		"sort",
+		panel.focus_sort()
+			and not panel.sort_button().focus_neighbor_top.is_empty()
+			and not panel.sort_button().focus_neighbor_bottom.is_empty()
+			and panel.clear_button().focus_neighbor_right
+				== panel.sort_button().get_path(),
+		"sort.focus_neighbors"
+	)
+	var sort_a11y: Dictionary = panel.a11y_snapshot()
+	_check_flag(
+		"sort",
+		str(sort_a11y.get("sort", {}).get("name", "")) == "Sort industry sites"
+			and str(sort_a11y.get("sort", {}).get("description", "")).contains("Condition")
+			and not str(sort_a11y.get("sort_status", "")).is_empty(),
+		"sort.a11y_snapshot"
+	)
+	# Hidden/empty states refuse sorting without changing the mode.
+	panel.refresh(_open_empty_payload())
+	var hidden_mode: String = panel.sort_mode()
+	_check_flag(
+		"sort",
+		panel.filter_visible() == false
+			and panel.focus_sort_available() == false
+			and panel.sort_text() == ""
+			and panel.sort_status_text() == ""
+			and not panel.cycle_sort(1)
+			and not panel.select_sort("default")
+			and panel.sort_mode() == hidden_mode,
+		"sort.hidden_refuses"
+	)
+	_check_flag(
+		"sort",
+		str(sort_payload) == sort_payload_before
+			and JSON.stringify(overflow_payload) == overflow_before,
+		"readonly.sort_payloads"
+	)
+	panel.clear_filter(false)
+	panel.refresh(baseline_payload)
+	panel.select_sort("default")
+
 	# --- focus ring, pad crossings, detail preservation/fallback --------
 	panel.refresh(baseline_payload)
 	_check_flag("focus", panel.focus_search() and panel.has_search_focus(), "focus.search")
@@ -640,6 +949,14 @@ func _run() -> void:
 	panel.refresh(baseline_payload)
 	_check_flag("i18n", panel.search_edit().placeholder_text == "Filter sites…", "i18n.en_placeholder")
 	_check_flag("i18n", panel.clear_button().text == "Clear", "i18n.en_clear")
+	_check_flag(
+		"i18n",
+		panel.sort_text() == "Sort: Default"
+			and panel.sort_status_text() == "Sort order: Default · 3 shown"
+			and panel.sort_a11y_name() == "Sort industry sites"
+			and panel.sort_a11y_description().contains("Default"),
+		"i18n.en_sort"
+	)
 	panel.set_filter("zzz")
 	_check_flag("i18n", panel.reason_text() == "No industry sites match this filter.", "i18n.en_nomatch")
 	panel.clear_filter(true)
@@ -649,6 +966,26 @@ func _run() -> void:
 	_check_flag("i18n", panel.search_edit().placeholder_text == "Standorte filtern…", "i18n.de_placeholder")
 	_check_flag("i18n", panel.clear_button().text == "Leeren", "i18n.de_clear")
 	_check_flag("i18n", panel.title_text() == "Ressourcen & Produktion", "i18n.de_title")
+	_check_flag(
+		"i18n",
+		panel.sort_text() == "Sortierung: Standard"
+			and panel.sort_status_text() == "Sortierung: Standard · 3 angezeigt"
+			and panel.sort_a11y_name() == "Industriestandorte sortieren"
+			and panel.sort_a11y_description().contains("Standortsortierung")
+			and panel.sort_a11y_description().length() <= A11Y_DESC_LIMIT,
+		"i18n.de_sort"
+	)
+	panel.select_sort("name")
+	_check_flag(
+		"i18n",
+		panel.sort_text() == "Sortierung: Name"
+			and panel.site_row_text(0).contains("Hunting Lodge")
+			and panel.last_announcement()
+				== "Standortsortierung: Name, 3 gelistete Standorte angezeigt."
+			and panel.sort_a11y_name().length() <= A11Y_NAME_LIMIT,
+		"i18n.de_sort_name_order_live"
+	)
+	panel.select_sort("default")
 	panel.set_filter("  BAUERNHOF  ")
 	_check_flag(
 		"i18n",
@@ -688,6 +1025,18 @@ func _run() -> void:
 	_check_flag("i18n", str(snapshot.get("clear", {}).get("name", "")).length() <= A11Y_NAME_LIMIT, "i18n.pseudo_clear_name")
 	_check_flag("i18n", str(snapshot.get("clear", {}).get("description", "")).length() <= A11Y_DESC_LIMIT, "i18n.pseudo_clear_desc")
 	_check_flag("i18n", str(snapshot.get("title", "")).length() <= A11Y_NAME_LIMIT, "i18n.pseudo_title")
+	_check_flag(
+		"i18n",
+		str(snapshot.get("sort", {}).get("name", "")).length() <= A11Y_NAME_LIMIT
+			and str(snapshot.get("sort", {}).get("description", "")).length() <= A11Y_DESC_LIMIT
+			and not str(snapshot.get("sort", {}).get("name", "")).contains("!base.ui.")
+			and not str(snapshot.get("sort", {}).get("description", "")).contains("!base.ui.")
+			and str(snapshot.get("sort_status", "")).length() <= A11Y_NAME_LIMIT
+			and panel.sort_status_text().length() <= A11Y_DESC_LIMIT
+			and panel.sort_text().length() > 0
+			and not panel.sort_text().contains("!base.ui."),
+		"i18n.pseudo_sort_bounds"
+	)
 	_check_flag("i18n", int(snapshot.get("live_level", 0)) == 1, "i18n.pseudo_live")
 	var rows_snapshot: Dictionary = snapshot.get("rows", {})
 	for key in rows_snapshot.keys():
@@ -717,6 +1066,18 @@ func _run() -> void:
 	_check_flag("i18n", not panel.search_edit().placeholder_text.contains("!base.ui."), "i18n.pseudo_placeholder")
 	_check_flag("i18n", not panel.clear_button().text.contains("!base.ui."), "i18n.pseudo_clear_text")
 	panel.clear_filter(true)
+	var pseudo_sort_before: int = panel.announce_count()
+	panel.focus_sort()
+	panel.handle_pad("ui_right")
+	_check_flag(
+		"i18n",
+		panel.sort_mode() == "name"
+			and panel.announce_count() == pseudo_sort_before + 1
+			and panel.last_announcement().length() <= A11Y_DESC_LIMIT
+			and not panel.last_announcement().contains("!base.ui."),
+		"i18n.pseudo_sort_live_bound"
+	)
+	panel.select_sort("default")
 	i18n.set_override_table({})
 	panel.configure(i18n)
 	panel.refresh(baseline_payload)
@@ -797,6 +1158,52 @@ func _run() -> void:
 			and panel_node.has_clear_focus(),
 		"keys.enter_clear"
 	)
+	# Site sort keyboard: Clear Right reaches sort; Left/Right/Enter/Space/A
+	# cycle with wrap; Up returns to Search and Down enters the first row.
+	panel_node.refresh(baseline_payload)
+	panel_node.select_sort("default")
+	panel_node.focus_clear()
+	_world._unhandled_input(_key_event(KEY_RIGHT))
+	_check_flag(
+		"keys",
+		panel_node.has_sort_focus() and panel_node.has_filter_focus()
+			and panel_node.sort_mode() == "default",
+		"keys.clear_right_sort"
+	)
+	_world._unhandled_input(_key_event(KEY_RIGHT))
+	_check_flag("keys", panel_node.sort_mode() == "name", "keys.sort_right_cycle")
+	_world._unhandled_input(_key_event(KEY_LEFT))
+	_check_flag("keys", panel_node.sort_mode() == "default", "keys.sort_left_cycle")
+	_world._unhandled_input(_key_event(KEY_ENTER))
+	_check_flag("keys", panel_node.sort_mode() == "name", "keys.sort_enter_cycle")
+	_world._unhandled_input(_key_event(KEY_SPACE))
+	_check_flag("keys", panel_node.sort_mode() == "output", "keys.sort_space_cycle")
+	_world._unhandled_input(_key_event(KEY_A))
+	_check_flag("keys", panel_node.sort_mode() == "condition", "keys.sort_a_cycle")
+	_world._unhandled_input(_key_event(KEY_UP))
+	_check_flag("keys", panel_node.has_search_focus(), "keys.sort_up_search")
+	_world._unhandled_input(_key_event(KEY_DOWN))
+	_check_flag(
+		"keys",
+		panel_node.has_row_focus() and panel_node.focused_index() == 0,
+		"keys.search_down_sort_row"
+	)
+	panel_node.focus_sort()
+	_world._unhandled_input(_key_event(KEY_DOWN))
+	_check_flag(
+		"keys",
+		panel_node.has_row_focus() and panel_node.focused_index() == 0,
+		"keys.sort_down_first_row"
+	)
+	_check_flag(
+		"keys",
+		not _world.photo_mode.is_active()
+			and _world.selected_id == selected_before
+			and _world.time_paused == paused_before
+			and _checksums(_world.core) == world_before,
+		"keys.sort_no_world_hotkey_leak"
+	)
+	panel_node.select_sort("default")
 	# Search focus swallows Esc into the existing dashboard close.
 	panel_node.focus_search()
 	_world._unhandled_input(_key_event(KEY_ESCAPE))
@@ -818,6 +1225,34 @@ func _run() -> void:
 	_check_flag("pad", panel_node.has_clear_focus(), "pad.search_right_clear")
 	_world._dispatch_gamepad("ui_left")
 	_check_flag("pad", panel_node.has_search_focus(), "pad.clear_left_search")
+	panel_node.focus_clear()
+	_world._dispatch_gamepad("ui_right")
+	_check_flag("pad", panel_node.has_sort_focus(), "pad.clear_right_sort")
+	_world._dispatch_gamepad("ui_right")
+	_check_flag(
+		"pad",
+		panel_node.sort_mode() == "name" and panel_node.has_sort_focus(),
+		"pad.sort_right_cycle"
+	)
+	_world._dispatch_gamepad("ui_left")
+	_check_flag(
+		"pad",
+		panel_node.sort_mode() == "default" and panel_node.has_sort_focus(),
+		"pad.sort_left_cycle"
+	)
+	_world._dispatch_gamepad("ui_accept")
+	_check_flag("pad", panel_node.sort_mode() == "name", "pad.sort_accept_cycle")
+	_world._dispatch_gamepad("ui_up")
+	_check_flag("pad", panel_node.has_search_focus(), "pad.sort_up_search")
+	panel_node.focus_sort()
+	_world._dispatch_gamepad("ui_down")
+	_check_flag(
+		"pad",
+		panel_node.has_row_focus() and panel_node.focused_index() == 0,
+		"pad.sort_down_row"
+	)
+	panel_node.select_sort("default")
+	panel_node.focus_search()
 	_world._dispatch_gamepad("ui_accept")
 	_check_flag("pad", panel_node.has_row_focus() and panel_node.focused_index() == 0, "pad.search_accept_row")
 	panel_node.set_filter("farm")
@@ -878,7 +1313,7 @@ func _report() -> void:
 			ok = false
 	if ok:
 		print(
-			"PRODUCTION_FILTER status=ok checks=%d match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 keys=1 pad=1 i18n=1 readonly=1"
+			"PRODUCTION_FILTER status=ok checks=%d match=1 sites=1 empty=1 nomatch=1 clear=1 overflow=1 focus=1 sort=1 keys=1 pad=1 i18n=1 readonly=1"
 			% _checks
 		)
 		get_tree().quit(0)
@@ -889,12 +1324,12 @@ func _report() -> void:
 	for flag in _flag_ok.keys():
 		flags[flag] = 1 if bool(_flag_ok[flag]) else 0
 	print(
-		"PRODUCTION_FILTER status=failed checks=%d match=%d sites=%d empty=%d nomatch=%d clear=%d overflow=%d focus=%d keys=%d pad=%d i18n=%d readonly=%d"
+		"PRODUCTION_FILTER status=failed checks=%d match=%d sites=%d empty=%d nomatch=%d clear=%d overflow=%d focus=%d sort=%d keys=%d pad=%d i18n=%d readonly=%d"
 		% [
 			_checks, flags["match"], flags["sites"], flags["empty"],
 			flags["nomatch"], flags["clear"], flags["overflow"],
-			flags["focus"], flags["keys"], flags["pad"], flags["i18n"],
-			flags["readonly"],
+			flags["focus"], flags["sort"], flags["keys"], flags["pad"],
+			flags["i18n"], flags["readonly"],
 		]
 	)
 	get_tree().quit(1)
