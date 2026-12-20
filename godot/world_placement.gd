@@ -239,7 +239,9 @@ const SERVICE_STAFFING_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
 ## Pad actions the dashboard's read-only Age roadmap rows own while focused.
-const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+const AGE_ROADMAP_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's read-only City events rows own while focused.
 const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_left", "ui_right", "ui_cancel"]
 ## Pad actions the dashboard's read-only Construction queue rows and status
@@ -2731,6 +2733,28 @@ func _unhandled_input(event: InputEvent) -> void:
 						KEY_LEFT, KEY_RIGHT,
 					]:
 				if maintenance_panel.handle_key(event.physical_keycode):
+					return
+		# The F1 Age roadmap Copy/Export controls: Ctrl+C copies while the
+		# section owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch the pair without changing the five focusable age
+		# rows or Esc/B dashboard close. Checked before the time hotkeys so
+		# Space does not toggle the D-021 pause.
+		if dashboard_visible and age_roadmap_panel != null \
+				and not _editing_blocked() \
+				and age_roadmap_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				age_roadmap_panel.copy_age_roadmap()
+				return
+			if age_roadmap_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode in [
+						KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+						KEY_LEFT, KEY_RIGHT,
+					]:
+				if age_roadmap_panel.handle_key(event.physical_keycode):
 					return
 		# The F1 Resources & production site filter owns typed keys while its
 		# LineEdit has focus: printable characters stay in the field (handled by
@@ -8484,10 +8508,26 @@ func _dispatch_gamepad(action: String) -> bool:
 		else:
 			handled = service_staffing_panel.handle_pad(action)
 	elif dashboard_visible and age_roadmap_panel != null \
-			and age_roadmap_panel.has_row_focus() \
-			and AGE_ROADMAP_PAD_ACTIONS.has(action):
+			and age_roadmap_panel.has_control_focus() \
+			and AGE_ROADMAP_PAD_ACTIONS.has(action) \
+			and (action not in ["ui_left", "ui_right"] \
+				or age_roadmap_panel.has_action_focus()):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif age_roadmap_panel.has_action_focus():
+			if action == "ui_up":
+				handled = age_roadmap_panel.handle_pad("ui_up")
+			elif action == "ui_down":
+				if events_summary_panel != null \
+						and events_summary_panel.focus_first():
+					handled = true
+				elif construction_queue_panel != null \
+						and construction_queue_panel.focus_first():
+					handled = true
+				else:
+					handled = age_roadmap_panel.handle_pad(action)
+			else:
+				handled = age_roadmap_panel.handle_pad(action)
 		elif action == "ui_up" and age_roadmap_panel.focused_index() == 0:
 			if service_staffing_panel != null and service_staffing_panel.focus_last():
 				handled = true
@@ -8508,7 +8548,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" \
 				and age_roadmap_panel.focused_index() == age_roadmap_panel.rows().size() - 1:
-			if events_summary_panel != null and events_summary_panel.focus_first():
+			if age_roadmap_panel.focus_actions_first():
+				handled = true
+			elif events_summary_panel != null and events_summary_panel.focus_first():
 				handled = true
 			else:
 				handled = age_roadmap_panel.handle_pad(action)
