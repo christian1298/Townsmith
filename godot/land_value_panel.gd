@@ -35,7 +35,14 @@ const UiMotion = preload("res://ui_motion.gd")
 const A11Y_LIVE_POLITE := 1
 ## Bound for every accessibility name and description (docs/86 §5).
 const A11Y_DESC_MAX := 200
+const A11Y_LIVE_LIMIT := 160
 const OPEN_SECONDS := 0.10
+
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "land_value.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_ABSENT := "—"
 
 const SORT_DEFAULT := "default"
 const SORT_VALUE := "value"
@@ -113,6 +120,19 @@ const BAND_LABELS := {
 }
 
 const BAND_RANK := {"low": 0, "fair": 1, "high": 2}
+const SIGNAL_LABELS := {
+	"school_coverage": ["base.ui.land_value.signal.school_coverage", "School coverage"],
+	"clinic_coverage": ["base.ui.land_value.signal.clinic_coverage", "Clinic coverage"],
+	"fire_coverage": ["base.ui.land_value.signal.fire_coverage", "Fire coverage"],
+	"police_coverage": ["base.ui.land_value.signal.police_coverage", "Police coverage"],
+	"water_coverage": ["base.ui.land_value.signal.water_coverage", "Water coverage"],
+	"power_coverage": ["base.ui.land_value.signal.power_coverage", "Power coverage"],
+	"park_share": ["base.ui.land_value.signal.park_share", "Park share"],
+	"crime_safety": ["base.ui.land_value.signal.crime_safety", "Crime safety"],
+	"industry_proximity": ["base.ui.land_value.signal.industry_proximity", "Industry proximity"],
+	"road_noise": ["base.ui.land_value.signal.road_noise", "Road noise"],
+	"condition": ["base.ui.land_value.signal.condition", "Condition"],
+}
 const TOP_DRIVER_COUNT := 3
 const DRIVER_EPSILON := 0.005
 const MAX_DRIVERS_IN_LINE := 3
@@ -138,6 +158,16 @@ var _announce_count := 0
 var _last_announcement := ""
 var _last_announcement_kind := ""
 var _status_text := ""
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 var _modal: Control
 var _panel: PanelContainer
@@ -149,6 +179,10 @@ var _sort_chips_row: HBoxContainer
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
 var _hint: Label
 var _a11y: Label
 
@@ -276,6 +310,34 @@ func _build_ui() -> void:
 	_empty_label.visible = false
 	column.add_child(_empty_label)
 
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "LandValueActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	column.add_child(_action_bar)
+
+	_copy_button = _make_button("Copy")
+	_copy_button.name = "LandValueCopy"
+	_copy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_button("Export TSV")
+	_export_button.name = "LandValueExport"
+	_export_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
+
+	_status = Label.new()
+	_status.name = "LandValueStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", Color(0.62, 0.86, 0.66))
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	column.add_child(_status)
+
 	var footer := HBoxContainer.new()
 	footer.name = "Footer"
 	footer.add_theme_constant_override("separation", 8)
@@ -370,10 +432,28 @@ func _apply_labels() -> void:
 	))
 	_hint.text = _t(
 		"base.ui.land_value.hint",
-		"Arrows/Tab move · Enter/A select · Esc/B closes"
+		"Arrows/Tab move · Enter/A select · Ctrl+C copy · Esc/B closes"
 	)
 	_hint.accessibility_name = _bounded(_hint.text)
 	_hint.accessibility_description = _bounded(_hint.text)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.land_value.copy", "Copy")
+		_copy_button.accessibility_name = _bounded(_copy_button.text)
+		_copy_button.accessibility_description = _bounded(_t(
+			"base.ui.land_value.copy_desc",
+			"Copy the land value rows as TSV."
+		))
+	if _export_button != null:
+		_export_button.text = _t("base.ui.land_value.export", "Export TSV")
+		_export_button.accessibility_name = _bounded(_export_button.text)
+		_export_button.accessibility_description = _bounded(_t(
+			"base.ui.land_value.export_desc",
+			"Save the land value rows as a TSV file."
+		))
+	if _status != null and not _status_text.is_empty():
+		_status.text = _status_text
+		_status.accessibility_name = _bounded(_status_text)
+		_status.accessibility_description = _bounded(_status_text)
 	accessibility_name = _bounded(_t(
 		"base.ui.land_value.a11y.title", "Land value and rent"
 	))
@@ -685,7 +765,7 @@ func open(model: Dictionary = {}) -> bool:
 		_state = model.duplicate(true)
 	_open = true
 	_sort_mode = SORT_DEFAULT
-	_status_text = ""
+	_set_status("")
 	_modal.visible = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -725,6 +805,7 @@ func _render(force: bool) -> void:
 	_apply_labels()
 	var model := _formatted_model()
 	_sync_sort_controls(not (model.get("rows", []) as Array).is_empty())
+	_sync_export_controls(_has_export_data())
 	var signature := _build_signature(model)
 	var rebuild := force or signature != _signature
 	if rebuild:
@@ -752,6 +833,16 @@ func _sync_sort_controls(has_rows: bool) -> void:
 		if chip == null or not is_instance_valid(chip):
 			continue
 		(chip as Button).disabled = not has_rows
+
+
+func _sync_export_controls(populated: bool) -> void:
+	if _action_bar != null:
+		_action_bar.visible = populated
+	for button in [_copy_button, _export_button]:
+		if button == null:
+			continue
+		(button as Button).visible = populated
+		(button as Button).disabled = not populated
 
 
 func _formatted_model() -> Dictionary:
@@ -917,6 +1008,12 @@ func _rebuild_rows(model: Dictionary) -> void:
 		_action_ids.append(id)
 		_action_controls[id] = button
 
+	if _has_export_data():
+		_action_ids.append("copy")
+		_action_controls["copy"] = _copy_button
+		_action_ids.append("export")
+		_action_controls["export"] = _export_button
+
 	_action_ids.append("close")
 	_action_controls["close"] = _close_button
 
@@ -966,9 +1063,12 @@ func _update_empty_visibility() -> void:
 
 # --- input and focus -------------------------------------------------------
 
-func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_land_value()
+		return true
 	match code:
 		KEY_ESCAPE, KEY_B:
 			close()
@@ -1045,7 +1145,8 @@ func _focusable_ids() -> Array:
 func _first_row_id() -> String:
 	for id in _action_ids:
 		var sid := str(id)
-		if sid == "close" or sid.begins_with("sort:"):
+		if sid == "close" or sid == "copy" or sid == "export" \
+				or sid.begins_with("sort:"):
 			continue
 		var control = _action_controls.get(sid, null)
 		if control == null or not is_instance_valid(control):
@@ -1090,6 +1191,12 @@ func _activate_focused() -> bool:
 		return false
 	if id == "close":
 		return close()
+	if id == "copy":
+		copy_land_value()
+		return true
+	if id == "export":
+		export_land_value()
+		return true
 	if id.begins_with("sort:"):
 		var code := id.substr(5)
 		if not set_sort_mode(code, true):
@@ -1117,6 +1224,14 @@ func _on_sort_chip_focus_entered(code: String) -> void:
 
 func _on_close_pressed() -> void:
 	close()
+
+
+func _on_copy_pressed() -> void:
+	copy_land_value()
+
+
+func _on_export_pressed() -> void:
+	export_land_value()
 
 
 func _release_panel_focus() -> void:
@@ -1241,12 +1356,16 @@ func focus_ring_style_ok() -> bool:
 		if chip == null or not chip.has_theme_stylebox_override("focus"):
 			return false
 	for id in _action_ids:
-		if str(id).begins_with("sort:") or str(id) == "close":
+		if str(id).begins_with("sort:") or str(id) == "close" \
+				or str(id) == "copy" or str(id) == "export":
 			continue
 		var control = _action_controls.get(id, null)
 		if control == null or not is_instance_valid(control):
 			continue
 		if not (control as Control).has_theme_stylebox_override("focus"):
+			return false
+	for button in [_copy_button, _export_button]:
+		if button == null or not (button as Button).has_theme_stylebox_override("focus"):
 			return false
 	return true
 
@@ -1281,7 +1400,7 @@ func announce(text: String, kind: String = "info") -> void:
 		_a11y.text = message
 		_a11y.accessibility_name = _bounded(message)
 		_a11y.accessibility_description = _bounded(message)
-	_last_announcement = message
+	_last_announcement = _clip(message, A11Y_LIVE_LIMIT)
 	_last_announcement_kind = kind
 	_announce_count += 1
 
@@ -1408,11 +1527,638 @@ func accessibility_snapshot() -> Dictionary:
 		"sort_label": _bounded(str(_sort_label.accessibility_name)) if _sort_label != null else "",
 		"sort_chips": sort_chips,
 		"close": action_accessibility("close"),
+		"copy": _export_action_accessibility("copy"),
+		"export": _export_action_accessibility("export"),
+		"status": _bounded(_status_text),
 		"actions": actions,
 		"rows": rows,
 		"live": _bounded(str(_a11y.accessibility_name)) if _a11y != null else "",
 		"live_level": int(_a11y.accessibility_live) if _a11y != null else 0,
 	}
+
+
+func _export_action_accessibility(id: String) -> Dictionary:
+	var control: Button = _copy_button if id == "copy" else _export_button
+	if control == null or not is_instance_valid(control):
+		return {}
+	return {
+		"name": _bounded(str(control.accessibility_name)),
+		"description": _bounded(str(control.accessibility_description)),
+		"focus_mode": control.focus_mode,
+		"disabled": control.disabled,
+		"visible": control.is_visible_in_tree(),
+	}
+
+
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _has_export_data() -> bool:
+	if not _open:
+		return false
+	if not bool(_state.get("open", false)):
+		return false
+	if int(_state.get("count", 0)) <= 0:
+		return false
+	return not _canonical_state_rows().is_empty()
+
+
+## Modeled rows in the deterministic Default order (settlement rows by id,
+## then outside/city), independent of the presentation sort mode or UI focus.
+func _canonical_state_rows() -> Array:
+	var source = _state.get("rows", [])
+	var rows: Array = []
+	if source is Array:
+		for raw in source:
+			if raw is Dictionary:
+				rows.append((raw as Dictionary).duplicate(true))
+	rows.sort_custom(func(a, b):
+		var a_dict: Dictionary = a
+		var b_dict: Dictionary = b
+		var a_id := int(a_dict.get("settlement_id", -1))
+		var b_id := int(b_dict.get("settlement_id", -1))
+		var a_default := bool(a_dict.get("default_group", a_id < 0))
+		var b_default := bool(b_dict.get("default_group", b_id < 0))
+		if a_default != b_default:
+			return not a_default
+		if a_id != b_id:
+			return a_id < b_id
+		return str(a_dict.get("key", "")) < str(b_dict.get("key", "")))
+	return rows
+
+
+func _row_display_name(row: Dictionary) -> String:
+	var display_name := str(row.get("name", ""))
+	if not display_name.is_empty():
+		return display_name
+	var name_key := str(row.get("name_key", "base.ui.land_value.city"))
+	if name_key == "base.ui.land_value.settlement_fallback":
+		return _t(
+			name_key,
+			"Settlement {id}",
+			{"id": _int(int(row.get("settlement_id", 0)))}
+		)
+	if name_key == "base.ui.land_value.outside":
+		return _t(name_key, "Outside settlements")
+	return _t(name_key, "City")
+
+
+func _signal_label(signal_key: String) -> String:
+	var pair = SIGNAL_LABELS.get(signal_key, [
+		"base.ui.land_value.signal.%s" % signal_key,
+		signal_key.capitalize().replace("_", " "),
+	])
+	return _t(str(pair[0]), str(pair[1]))
+
+
+func export_columns() -> Array:
+	var columns: Array = [
+		_t("base.ui.land_value.export.column.key", "Key"),
+		_t("base.ui.land_value.export.column.kind", "Kind"),
+		_t("base.ui.land_value.export.column.settlement_id", "Settlement ID"),
+		_t("base.ui.land_value.export.column.name", "Name"),
+		_t("base.ui.land_value.export.column.buildings", "Buildings"),
+		_t("base.ui.land_value.export.column.value", "Value"),
+		_t("base.ui.land_value.export.column.band", "Band"),
+		_t("base.ui.land_value.export.column.rent", "Rent"),
+		_t("base.ui.land_value.export.column.area", "Area m²"),
+		_t("base.ui.land_value.export.column.state", "State"),
+		_t("base.ui.land_value.export.column.reason", "Reason"),
+		_t("base.ui.land_value.export.column.drivers", "Top drivers"),
+	]
+	for driver in DRIVER_ORDER:
+		columns.append(_t(
+			"base.ui.land_value.export.column.contribution",
+			"Contribution: {name}",
+			{"name": _driver_label(str(driver))}
+		))
+	for signal_key in SIGNAL_KEYS:
+		columns.append(_t(
+			"base.ui.land_value.export.column.signal",
+			"Signal: {name}",
+			{"name": _signal_label(signal_key)}
+		))
+	return columns
+
+
+func _add_reason(reasons: Array, text: String) -> void:
+	if text.is_empty() or reasons.has(text):
+		return
+	reasons.append(text)
+
+
+func _export_row(row: Dictionary) -> Array:
+	var reasons: Array = []
+	var key := str(row.get("key", ""))
+	var kind_text := _t("base.ui.land_value.export.kind.settlement", "Settlement")
+	if key == "city":
+		kind_text = _t("base.ui.land_value.export.kind.city", "City")
+	elif key == "outside":
+		kind_text = _t("base.ui.land_value.export.kind.outside", "Outside")
+	var settlement_id := int(row.get("settlement_id", -1))
+	var settlement_id_text := _int(settlement_id) if settlement_id >= 0 else EXPORT_ABSENT
+
+	var raw_count = row.get("count", null)
+	var count_valid := _is_valid_number(raw_count)
+	var count_text := EXPORT_ABSENT
+	if count_valid:
+		count_text = _int(int(raw_count))
+	else:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.count",
+			"missing or non-finite building count"
+		))
+
+	var raw_value = row.get("average", null)
+	var value_valid := _is_valid_number(raw_value)
+	var value_text := EXPORT_ABSENT
+	if value_valid:
+		value_text = _float(float(raw_value), 2)
+	else:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.value",
+			"missing or non-finite land value"
+		))
+
+	var band_text := EXPORT_ABSENT
+	var raw_band := str(row.get("band", ""))
+	if value_valid:
+		if BAND_LABELS.has(raw_band):
+			band_text = _band_text(raw_band)
+		else:
+			_add_reason(reasons, _t(
+				"base.ui.land_value.export.reason.band", "missing band"
+			))
+
+	var raw_rent = row.get("rent_total", null)
+	var rent_valid := _is_valid_number(raw_rent)
+	var rent_text := EXPORT_ABSENT
+	if rent_valid:
+		rent_text = _float(float(raw_rent), 2)
+	else:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.rent",
+			"missing or non-finite rent"
+		))
+
+	var raw_area = row.get("area_m2", null)
+	var area_text := EXPORT_ABSENT
+	if _is_valid_number(raw_area):
+		area_text = _float(float(raw_area), 2)
+	else:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.area",
+			"missing or non-finite area"
+		))
+
+	var contribs_raw = row.get("contributions", null)
+	var has_contributions := contribs_raw is Dictionary \
+		and not (contribs_raw as Dictionary).is_empty()
+	var contribution_cells: Array = []
+	if not has_contributions:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.contributions",
+			"contributions unavailable"
+		))
+		for _driver in DRIVER_ORDER:
+			contribution_cells.append(EXPORT_ABSENT)
+	else:
+		var contributions: Dictionary = contribs_raw
+		for driver in DRIVER_ORDER:
+			var raw = contributions.get(driver, null)
+			if _is_valid_number(raw):
+				contribution_cells.append(_float(float(raw), 2))
+			else:
+				contribution_cells.append(EXPORT_ABSENT)
+				_add_reason(reasons, _t(
+					"base.ui.land_value.export.reason.contribution",
+					"missing or non-finite contribution: {name}",
+					{"name": _driver_label(str(driver))}
+				))
+
+	var signals_raw = row.get("signals", null)
+	var has_signals := signals_raw is Dictionary \
+		and not (signals_raw as Dictionary).is_empty()
+	var signal_cells: Array = []
+	if not has_signals:
+		_add_reason(reasons, _t(
+			"base.ui.land_value.export.reason.signals",
+			"signals unavailable"
+		))
+		for _signal_key in SIGNAL_KEYS:
+			signal_cells.append(EXPORT_ABSENT)
+	else:
+		var signals: Dictionary = signals_raw
+		for signal_key in SIGNAL_KEYS:
+			var raw = signals.get(signal_key, null)
+			if _is_valid_number(raw):
+				signal_cells.append(_float(float(raw), 2))
+			else:
+				signal_cells.append(EXPORT_ABSENT)
+				_add_reason(reasons, _t(
+					"base.ui.land_value.export.reason.signal",
+					"missing or non-finite signal: {name}",
+					{"name": _signal_label(str(signal_key))}
+				))
+
+	var drivers_raw = row.get("drivers", [])
+	var drivers: Array = drivers_raw if drivers_raw is Array else []
+	var drivers_text := EXPORT_ABSENT
+	if has_contributions:
+		drivers_text = _drivers_text(drivers, contribs_raw as Dictionary)
+
+	var available := value_valid and rent_valid
+	var state_text := _t(
+		"base.ui.land_value.export.state.available" if available
+		else "base.ui.land_value.export.state.unavailable",
+		"Available" if available else "Unavailable"
+	)
+	var cells: Array = [
+		key,
+		kind_text,
+		settlement_id_text,
+		_row_display_name(row),
+		count_text,
+		value_text,
+		band_text,
+		rent_text,
+		area_text,
+		state_text,
+		" · ".join(reasons),
+		drivers_text,
+	]
+	cells.append_array(contribution_cells)
+	cells.append_array(signal_cells)
+	return cells
+
+
+## All modeled settlement rows in deterministic Default order. Rows are
+## exported regardless of the active presentation sort; values never fabricate
+## missing or non-finite fields (`—` plus a reason instead).
+func export_rows() -> Array:
+	if not _has_export_data():
+		return []
+	var rows: Array = []
+	for row in _canonical_state_rows():
+		rows.append(_export_row(row))
+	return rows
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	var count_text := _int(int(_state.get("count", 0)))
+	var raw_average = _state.get("average", null)
+	var average_text := EXPORT_ABSENT
+	if _is_valid_number(raw_average):
+		average_text = _float(float(raw_average), 2)
+	var band_text := EXPORT_ABSENT
+	var raw_band := str(_state.get("band", ""))
+	if BAND_LABELS.has(raw_band):
+		band_text = _band_text(raw_band)
+	var raw_rent = _state.get("rent_total", null)
+	var rent_text := EXPORT_ABSENT
+	if _is_valid_number(raw_rent):
+		rent_text = _float(float(raw_rent), 2)
+	lines.append(_t(
+		"base.ui.land_value.export.summary",
+		"{title} — {count} buildings · average {average} ({band}) · rent {rent}",
+		{
+			"title": _t("base.ui.land_value.title", "Land value & rent"),
+			"count": count_text,
+			"average": average_text,
+			"band": band_text,
+			"rent": rent_text,
+		}
+	))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _has_export_data():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _has_export_data():
+		return false
+	var rows := export_rows()
+	if rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the modeled land value rows as TSV in the clipboard (headless reports
+## the unavailable clipboard instead of pretending it wrote). Empty/unavailable
+## models refuse with explicit status and no text.
+func copy_land_value() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	if not _has_export_data():
+		var state_open := bool(_state.get("open", false))
+		var missing_status := "empty" if _open and state_open else "unavailable"
+		result["status"] = missing_status
+		if not _open:
+			result["reason"] = "closed"
+		elif not state_open:
+			result["reason"] = "unavailable"
+		else:
+			result["reason"] = "empty"
+		_last_copy_result = result
+		var missing_msg := _t(
+			"base.ui.land_value.copy_empty" if missing_status == "empty"
+			else "base.ui.land_value.copy_unavailable",
+			"No land value rows to copy." if missing_status == "empty"
+			else "Land value data unavailable; nothing to copy."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var rows := export_rows().size()
+	var text := export_text()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.land_value.copied",
+			"Copied {rows} land value rows.",
+			{"rows": _int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.land_value.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} land value rows recorded.",
+			{"rows": _int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled rows as deterministic TSV. Writes through a `.tmp`
+## sibling plus rename so a partial file never appears under the final name.
+## Empty/unavailable/oversized models refuse before any filesystem write.
+## `path` overrides the default `user://exports/land_value.tsv`.
+func export_land_value(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if not _has_export_data():
+		var state_open := bool(_state.get("open", false))
+		var missing_status := "empty" if _open and state_open else "unavailable"
+		result["status"] = missing_status
+		if not _open:
+			result["error"] = "closed"
+		elif not state_open:
+			result["error"] = "unavailable"
+		else:
+			result["error"] = "empty"
+		_last_export_result = result
+		var missing_msg := _t(
+			"base.ui.land_value.export_empty" if missing_status == "empty"
+			else "base.ui.land_value.export_unavailable",
+			"No land value rows to export." if missing_status == "empty"
+			else "Land value data unavailable; nothing to export."
+		)
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.land_value.export_too_large",
+			"Land value rows too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.land_value.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.land_value.exported",
+		"Exported {rows} land value rows to {file}.",
+		{"rows": _int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, A11Y_LIVE_LIMIT)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _bounded(_status_text)
+		_status.accessibility_description = _bounded(_status_text)
+
+
+func _clip(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit)
+	return clipped
 
 
 # --- helpers ---------------------------------------------------------------
