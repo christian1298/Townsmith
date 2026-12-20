@@ -241,7 +241,7 @@ const SERVICE_STAFFING_PAD_ACTIONS := [
 ## Pad actions the dashboard's read-only Age roadmap rows own while focused.
 const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only City events rows own while focused.
-const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_left", "ui_right", "ui_cancel"]
 ## Pad actions the dashboard's read-only Construction queue rows and status
 ## filter own while focused.
 const CONSTRUCTION_QUEUE_PAD_ACTIONS := [
@@ -2595,6 +2595,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
 			return
+		# F1 City events summary Copy/Export controls: Ctrl+C copies while the
+		# panel owns focus; focused actions activate on Enter/Space/A and
+		# Left/Right switch the pair. Row arrows keep their calendar behavior.
+		if dashboard_visible and events_summary_panel != null \
+				and events_summary_panel.has_control_focus():
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				events_summary_panel.copy_events()
+				return
+			if events_summary_panel.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if events_summary_panel.handle_key(event.physical_keycode):
+					return
 		# The F1 City events summary rows own arrows and Enter/Space while
 		# focused, before the time hotkeys can consume Space. The keyboard path
 		# mirrors the pad branch below and opens the existing events calendar
@@ -8317,7 +8332,7 @@ func _dispatch_gamepad(action: String) -> bool:
 		else:
 			handled = age_roadmap_panel.handle_pad(action)
 	elif dashboard_visible and events_summary_panel != null \
-			and events_summary_panel.has_row_focus() \
+			and events_summary_panel.has_control_focus() \
 			and EVENTS_SUMMARY_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
@@ -8342,7 +8357,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" \
-				and events_summary_panel.focused_index() == events_summary_panel.rows().size() - 1:
+				and (events_summary_panel.focused_index() == events_summary_panel.rows().size() - 1 \
+					or events_summary_panel.has_action_focus()):
 			if construction_queue_panel != null and construction_queue_panel.focus_first():
 				handled = true
 			else:
