@@ -15,16 +15,27 @@ extends Control
 ##     each chip, Left/Right selects and cycles status chips, Enter/Space/A
 ##     activates the focused chip, Up/Down crosses between the filter row and
 ##     the visible rows, and the filter is session-only (open resets to All).
+##   - A focusable sort row after the status filter offers Default / Name /
+##     Progress / Status. Filtering runs first, then sorting, before rows are
+##     rendered; stable row id ascending breaks ties (source order is the
+##     final identical-id fallback). Default preserves the legacy earned-
+##     before-locked grouped order. Name sorts the localized name
+##     case-insensitively ascending. Progress sorts clamped completion percent
+##     (progress / target; target <= 0 is 0%) descending, then raw progress
+##     descending. Status sorts claimed before earned before locked. Non-default
+##     sorts render a single flat list (no group headers) across the filtered
+##     rows. Sort is session-only and resets to Default on open; refresh
+##     preserves it. Left/Right cycles sort modes while a sort chip owns focus.
 ##   - Up/Down or D-pad move between rows, Left/Right move between a row and
 ##     its Claim button, Tab/Shift+Tab cycle the focus ring, Home/End jump to
 ##     the ends, Enter/Space/A activates the focused control (row, Claim,
-##     filter chip, or action), and Esc/B closes.
-##   - Filtering preserves the earned-before-locked group order, stable row
-##     ids, and distinguishes a true empty achievement list from a filter
-##     no-match state. Claim all still claims every earned-unclaimed row
-##     regardless of the visible filter (claimed rows update consistently).
+##     filter chip, sort chip, or action), and Esc/B closes.
+##   - Filtering preserves stable row ids and distinguishes a true empty
+##     achievement list from a filter no-match state. Claim all still claims
+##     every earned-unclaimed row regardless of the visible filter or sort
+##     (claimed rows update consistently).
 ##   - Every focused control announces its localized name through a
-##     zero-alpha 1x1 polite live region. Open, close, filter, claim, and
+##     zero-alpha 1x1 polite live region. Open, close, filter, sort, claim, and
 ##     refusal announce politely too.
 ##   - Accessibility names and descriptions are bounded to 120 characters.
 ##
@@ -54,6 +65,14 @@ const FILTER_CLAIMED := "claimed"
 const FILTER_LOCKED := "locked"
 const FILTER_ORDER := [FILTER_ALL, FILTER_EARNED, FILTER_CLAIMED, FILTER_LOCKED]
 
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_PROGRESS := "progress"
+const SORT_STATUS := "status"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_NAME, SORT_PROGRESS, SORT_STATUS,
+]
+
 const NAME_FALLBACKS := {
 	"first_road": "First road",
 	"first_home": "First home",
@@ -78,6 +97,11 @@ var _subtitle: Label
 var _filter_bar: HBoxContainer
 var _filter_group: ButtonGroup
 var _filter_buttons: Dictionary = {}
+var _sort_bar: VBoxContainer
+var _sort_label: Label
+var _sort_group: ButtonGroup
+var _sort_chips_row: HBoxContainer
+var _sort_buttons: Dictionary = {}
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -93,6 +117,7 @@ var _row_order: Array[String] = []
 var _all_row_order: Array[String] = []
 var _filter_mode := FILTER_ALL
 var _filter_counts: Dictionary = {}
+var _sort_mode := SORT_DEFAULT
 var _no_match := false
 var _group_nodes: Array = []
 var _row_widgets: Dictionary = {}
@@ -200,6 +225,41 @@ func filter_description_text(mode: String) -> String:
 
 func has_filter_focus() -> bool:
 	return _open and _focused_kind == "filter"
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button(code: String) -> Button:
+	if not _sort_buttons.has(code):
+		return null
+	var button = _sort_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func sort_chip_text(code: String) -> String:
+	var button := sort_button(code)
+	return button.text if button != null else ""
+
+
+func sort_description_text(code: String) -> String:
+	var button := sort_button(code)
+	return button.accessibility_description if button != null else ""
+
+
+func sort_label_text() -> String:
+	return _sort_label.text if _sort_label != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _open and _focused_kind == "sort"
+
+
+func focused_sort_code() -> String:
+	return _focused_id if _open and _focused_kind == "sort" else ""
 
 
 func rows_visible() -> bool:
@@ -337,6 +397,10 @@ func focus_ring_style_ok() -> bool:
 		var chip := filter_button(mode)
 		if chip == null or not chip.has_theme_stylebox_override("focus"):
 			return false
+	for code in SORT_ORDER:
+		var sort_chip := sort_button(code)
+		if sort_chip == null or not sort_chip.has_theme_stylebox_override("focus"):
+			return false
 	for key in ["close", "claim_all"]:
 		var button: Button = _close_button if key == "close" else _claim_all_button
 		if button != null and not button.has_theme_stylebox_override("focus"):
@@ -367,6 +431,7 @@ func open(state: Dictionary = {}) -> bool:
 	_focused_kind = ""
 	_focused_id = ""
 	_filter_mode = FILTER_ALL
+	_sort_mode = SORT_DEFAULT
 	_no_match = false
 	_set_status("")
 	_rebuild_rows()
@@ -612,6 +677,32 @@ func _filter_a11y_description(mode: String) -> String:
 	))
 
 
+func _sort_mode_text(mode: String) -> String:
+	match mode:
+		SORT_NAME:
+			return _t("base.ui.achievements.sort.name", "Name")
+		SORT_PROGRESS:
+			return _t("base.ui.achievements.sort.progress", "Progress")
+		SORT_STATUS:
+			return _t("base.ui.achievements.sort.status", "Status")
+	return _t("base.ui.achievements.sort.default", "Default")
+
+
+func _sort_a11y_name(mode: String) -> String:
+	return _bounded(_t(
+		"base.ui.achievements.sort.chip",
+		"Sort: {mode}",
+		{"mode": _sort_mode_text(mode)}
+	))
+
+
+func _sort_a11y_description(_mode: String) -> String:
+	return _bounded(_t(
+		"base.ui.achievements.sort.chip_desc",
+		"Press Enter, Space, or A to sort rows."
+	))
+
+
 func _row_profile(id: String) -> Dictionary:
 	return _rows_by_id.get(id, {})
 
@@ -657,6 +748,9 @@ func _resolve_focus_target(kind: String, id: String) -> Dictionary:
 	elif kind == "filter":
 		if filter_button(id) != null:
 			return {"kind": "filter", "id": id}
+	elif kind == "sort":
+		if sort_button(id) != null:
+			return {"kind": "sort", "id": id}
 	elif kind == "claim_all":
 		if _claim_all_button != null and not _claim_all_button.disabled:
 			return {"kind": "claim_all", "id": ""}
@@ -670,6 +764,8 @@ func _resolve_focus_target(kind: String, id: String) -> Dictionary:
 		if not first.is_empty() and claim_button(first) != null:
 			return {"kind": "claim", "id": first}
 		return {"kind": "row", "id": _row_order[0]}
+	if sort_button(_sort_mode) != null:
+		return {"kind": "sort", "id": _sort_mode}
 	if filter_button(_filter_mode) != null:
 		return {"kind": "filter", "id": _filter_mode}
 	if _close_button != null:
@@ -696,6 +792,8 @@ func _button_for(kind: String, id: String) -> Button:
 	match kind:
 		"filter":
 			return filter_button(id)
+		"sort":
+			return sort_button(id)
 		"claim":
 			return claim_button(id)
 		"row":
@@ -712,6 +810,9 @@ func _flat_targets() -> Array:
 	for mode in FILTER_ORDER:
 		if filter_button(mode) != null:
 			targets.append({"kind": "filter", "id": mode})
+	for code in SORT_ORDER:
+		if sort_button(code) != null:
+			targets.append({"kind": "sort", "id": code})
 	for id in _row_order:
 		if row_button(id) != null:
 			targets.append({"kind": "row", "id": id})
@@ -746,7 +847,9 @@ func _cycle_focus(step: int) -> void:
 func _move_rows(step: int) -> void:
 	if _focused_kind == "filter":
 		if step > 0:
-			if not _row_order.is_empty():
+			if sort_button(_sort_mode) != null:
+				_focus_target("sort", _sort_mode, true)
+			elif not _row_order.is_empty():
 				_focus_target("row", _row_order[0], true)
 			elif _claim_all_button != null and not _claim_all_button.disabled:
 				_focus_target("claim_all", "", true)
@@ -760,22 +863,33 @@ func _move_rows(step: int) -> void:
 			else:
 				_focus_target("close", "", true)
 		return
+	if _focused_kind == "sort":
+		if step > 0:
+			if not _row_order.is_empty():
+				_focus_target("row", _row_order[0], true)
+			elif _claim_all_button != null and not _claim_all_button.disabled:
+				_focus_target("claim_all", "", true)
+			else:
+				_focus_target("close", "", true)
+		else:
+			if filter_button(_filter_mode) != null:
+				_focus_target("filter", _filter_mode, true)
+			elif _close_button != null:
+				_focus_target("close", "", true)
+		return
 	if _row_order.is_empty():
 		if _focused_kind == "claim_all" and step > 0:
 			_focus_target("close", "", true)
-		elif _focused_kind == "close" and step < 0:
-			if _claim_all_button != null and not _claim_all_button.disabled:
+		elif step < 0:
+			if _focused_kind == "close" and _claim_all_button != null \
+					and not _claim_all_button.disabled:
 				_focus_target("claim_all", "", true)
+			elif sort_button(_sort_mode) != null:
+				_focus_target("sort", _sort_mode, true)
 			elif filter_button(_filter_mode) != null:
 				_focus_target("filter", _filter_mode, true)
 			else:
 				_focus_target("close", "", true)
-		elif _focused_kind == "close" and filter_button(_filter_mode) != null:
-			_focus_target("filter", _filter_mode, true)
-		elif filter_button(_filter_mode) != null:
-			_focus_target("filter", _filter_mode, true)
-		else:
-			_focus_target("close", "", true)
 		return
 	if _focused_kind == "claim_all" or _focused_kind == "close":
 		if step < 0:
@@ -788,9 +902,11 @@ func _move_rows(step: int) -> void:
 		index = 0
 	var next := clampi(index + step, 0, _row_order.size() - 1)
 	if step < 0 and next == index and index == 0:
-		if filter_button(_filter_mode) != null:
+		if sort_button(_sort_mode) != null:
+			_focus_target("sort", _sort_mode, true)
+		elif filter_button(_filter_mode) != null:
 			_focus_target("filter", _filter_mode, true)
-			return
+		return
 	if step > 0 and next == index and index == _row_order.size() - 1:
 		if _claim_all_button != null and not _claim_all_button.disabled:
 			_focus_target("claim_all", "", true)
@@ -804,6 +920,8 @@ func _move_horizontal(step: int) -> void:
 	match _focused_kind:
 		"filter":
 			_cycle_filter_focus(-step if is_layout_rtl() else step)
+		"sort":
+			_cycle_sort_focus(-step if is_layout_rtl() else step)
 		"row":
 			if step > 0 and claim_button(_focused_id) != null:
 				_focus_target("claim", _focused_id, true)
@@ -815,6 +933,8 @@ func _move_horizontal(step: int) -> void:
 				_focus_target("close", "", true)
 			elif step < 0 and not _row_order.is_empty():
 				_focus_target("row", _row_order[_row_order.size() - 1], true)
+			elif step < 0 and sort_button(_sort_mode) != null:
+				_focus_target("sort", _sort_mode, true)
 			elif step < 0 and filter_button(_filter_mode) != null:
 				_focus_target("filter", _filter_mode, true)
 		"close":
@@ -823,6 +943,8 @@ func _move_horizontal(step: int) -> void:
 					_focus_target("claim_all", "", true)
 				elif not _row_order.is_empty():
 					_focus_target("row", _row_order[_row_order.size() - 1], true)
+				elif sort_button(_sort_mode) != null:
+					_focus_target("sort", _sort_mode, true)
 				elif filter_button(_filter_mode) != null:
 					_focus_target("filter", _filter_mode, true)
 
@@ -848,6 +970,8 @@ func _activate_focused() -> void:
 	match _focused_kind:
 		"filter":
 			select_filter(_focused_id)
+		"sort":
+			select_sort(_focused_id)
 		"claim":
 			request_claim(_focused_id)
 		"claim_all":
@@ -926,6 +1050,24 @@ func _on_filter_pressed(mode: String) -> void:
 	select_filter(mode)
 
 
+func _on_sort_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "sort"
+	_focused_id = code
+	var button := sort_button(code)
+	if button != null:
+		_announce(_bounded(button.accessibility_name), "focus")
+
+
+func _on_sort_pressed(code: String) -> void:
+	if not _open or not SORT_ORDER.has(code):
+		return
+	_focused_kind = "sort"
+	_focused_id = code
+	select_sort(code)
+
+
 ## Cycle the status filter by step (All -> Earned -> Claimed -> Locked). The
 ## choice is session-only, stays on the selected chip, and announces the
 ## filtered result politely. Returns false when closed or the mode is unknown.
@@ -974,6 +1116,56 @@ func _announce_filter_result() -> void:
 		"Filter {label}: {count} achievements.",
 		{"label": label, "count": _fmt_int(_row_order.size())}
 	), "filter")
+
+
+## Select the deterministic row sort mode. Session-only; open resets to
+## Default. Unknown codes are ignored. Never touches the bridge or a store.
+func select_sort(mode: String) -> bool:
+	if not _open:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	var keep_sort_focus := _focused_kind == "sort"
+	_sort_mode = normalized
+	_rebuild_rows()
+	if keep_sort_focus:
+		if sort_button(_sort_mode) != null:
+			_focus_target("sort", _sort_mode, false)
+	else:
+		var target := _resolve_focus_target(_focused_kind, _focused_id)
+		if not target.is_empty():
+			_focus_target(
+				str(target.get("kind", "close")),
+				str(target.get("id", "")),
+				false
+			)
+	_announce_sort_result()
+	return true
+
+
+func _cycle_sort_focus(step: int) -> void:
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	select_sort(next)
+
+
+func _announce_sort_result() -> void:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _row_order.is_empty():
+		_announce(_t(
+			"base.ui.achievements.sort.announce_empty",
+			"Sorted by {mode}. No achievements shown.",
+			{"mode": mode_text}
+		), "sort")
+		return
+	_announce(_t(
+		"base.ui.achievements.sort.announce",
+		"Sorted by {mode}. {count} achievements.",
+		{"mode": mode_text, "count": _fmt_int(_row_order.size())}
+	), "sort")
 
 
 # --- ui --------------------------------------------------------------------
@@ -1060,6 +1252,38 @@ func _build_ui() -> void:
 		chip.focus_entered.connect(_on_filter_focus_entered.bind(mode))
 		_filter_bar.add_child(chip)
 		_filter_buttons[mode] = chip
+
+	_sort_bar = VBoxContainer.new()
+	_sort_bar.name = "SortBar"
+	_sort_bar.add_theme_constant_override("separation", 4)
+	_sort_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_sort_bar)
+	_sort_label = Label.new()
+	_sort_label.name = "SortLabel"
+	_sort_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sort_label.add_theme_font_size_override("font_size", 12)
+	_sort_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_sort_bar.add_child(_sort_label)
+	_sort_chips_row = HBoxContainer.new()
+	_sort_chips_row.name = "SortChipsRow"
+	_sort_chips_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_sort_chips_row.add_theme_constant_override("separation", 6)
+	_sort_chips_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sort_bar.add_child(_sort_chips_row)
+	_sort_group = ButtonGroup.new()
+	for code in SORT_ORDER:
+		var sort_chip := Button.new()
+		sort_chip.name = "Sort_%s" % code
+		sort_chip.toggle_mode = true
+		sort_chip.button_group = _sort_group
+		sort_chip.focus_mode = Control.FOCUS_ALL
+		sort_chip.mouse_filter = Control.MOUSE_FILTER_STOP
+		sort_chip.custom_minimum_size = Vector2(84.0, 30.0)
+		_style_button(sort_chip, code == _sort_mode)
+		sort_chip.pressed.connect(_on_sort_pressed.bind(code))
+		sort_chip.focus_entered.connect(_on_sort_focus_entered.bind(code))
+		_sort_chips_row.add_child(sort_chip)
+		_sort_buttons[code] = sort_chip
 
 	_scroll = ScrollContainer.new()
 	_scroll.name = "RowsScroll"
@@ -1190,19 +1414,13 @@ func _rebuild_rows() -> void:
 	for row in all_rows:
 		_all_row_order.append(str(row.get("id", "")))
 	_filter_counts = _compute_filter_counts(all_rows)
-	var rows := _filtered_rows(all_rows)
+	var rows := _sorted_rows(_filtered_rows(all_rows))
 	_no_match = not all_rows.is_empty() and rows.is_empty()
-	var earned_rows: Array = []
-	var locked_rows: Array = []
-	for row in rows:
-		if bool(row.get("earned", false)):
-			earned_rows.append(row)
-		else:
-			locked_rows.append(row)
 	_scroll.visible = not rows.is_empty()
 	_empty_label.visible = rows.is_empty()
 	_apply_empty_text()
 	_apply_filter_controls()
+	_apply_sort_controls()
 	if rows.is_empty():
 		if _claim_all_button != null:
 			var has_claimable_empty := not _claimable_ids().is_empty()
@@ -1211,19 +1429,96 @@ func _rebuild_rows() -> void:
 				Control.FOCUS_ALL if has_claimable_empty else Control.FOCUS_NONE
 			)
 		return
-	if not earned_rows.is_empty():
-		_add_group_header(GROUP_EARNED, earned_rows.size())
-		for row in earned_rows:
-			_add_row(row)
-	if not locked_rows.is_empty():
-		_add_group_header(GROUP_LOCKED, locked_rows.size())
-		for row in locked_rows:
+	if _sort_mode == SORT_DEFAULT:
+		var earned_rows: Array = []
+		var locked_rows: Array = []
+		for row in rows:
+			if bool(row.get("earned", false)):
+				earned_rows.append(row)
+			else:
+				locked_rows.append(row)
+		if not earned_rows.is_empty():
+			_add_group_header(GROUP_EARNED, earned_rows.size())
+			for row in earned_rows:
+				_add_row(row)
+		if not locked_rows.is_empty():
+			_add_group_header(GROUP_LOCKED, locked_rows.size())
+			for row in locked_rows:
+				_add_row(row)
+	else:
+		for row in rows:
 			_add_row(row)
 	if _claim_all_button != null:
 		var has_claimable := not _claimable_ids().is_empty()
 		_claim_all_button.disabled = not has_claimable
 		_claim_all_button.focus_mode = Control.FOCUS_ALL if has_claimable else Control.FOCUS_NONE
 	_apply_row_labels()
+
+
+func _sorted_rows(rows: Array) -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return rows
+	var result: Array = rows.duplicate()
+	match _sort_mode:
+		SORT_NAME:
+			result.sort_custom(_sort_less_name)
+		SORT_PROGRESS:
+			result.sort_custom(_sort_less_progress)
+		SORT_STATUS:
+			result.sort_custom(_sort_less_status)
+	return result
+
+
+func _sort_tie_less(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := str(a.get("id", ""))
+	var id_b := str(b.get("id", ""))
+	if id_a != id_b:
+		return id_a < id_b
+	return int(a.get("source_index", 0)) < int(b.get("source_index", 0))
+
+
+func _sort_less_name(a: Dictionary, b: Dictionary) -> bool:
+	var name_a := _localized_name(a).strip_edges().to_lower()
+	var name_b := _localized_name(b).strip_edges().to_lower()
+	if name_a != name_b:
+		return name_a < name_b
+	return _sort_tie_less(a, b)
+
+
+func _progress_percent(row: Dictionary) -> float:
+	var target := _int(row, "target")
+	if target <= 0:
+		return 0.0
+	var progress := maxi(_int(row, "progress"), 0)
+	return clampf(float(progress) / float(target), 0.0, 1.0)
+
+
+func _sort_less_progress(a: Dictionary, b: Dictionary) -> bool:
+	var percent_a := _progress_percent(a)
+	var percent_b := _progress_percent(b)
+	if percent_a != percent_b:
+		return percent_a > percent_b
+	var progress_a := maxi(_int(a, "progress"), 0)
+	var progress_b := maxi(_int(b, "progress"), 0)
+	if progress_a != progress_b:
+		return progress_a > progress_b
+	return _sort_tie_less(a, b)
+
+
+func _status_rank(row: Dictionary) -> int:
+	if bool(row.get("claimed", false)):
+		return 0
+	if bool(row.get("earned", false)):
+		return 1
+	return 2
+
+
+func _sort_less_status(a: Dictionary, b: Dictionary) -> bool:
+	var rank_a := _status_rank(a)
+	var rank_b := _status_rank(b)
+	if rank_a != rank_b:
+		return rank_a < rank_b
+	return _sort_tie_less(a, b)
 
 
 func _compute_filter_counts(rows: Array) -> Dictionary:
@@ -1309,6 +1604,31 @@ func _sync_filter_buttons() -> void:
 		)
 
 
+func _apply_sort_controls() -> void:
+	for code in SORT_ORDER:
+		var chip := sort_button(code)
+		if chip == null:
+			continue
+		chip.text = _bounded(_sort_mode_text(code))
+		chip.accessibility_name = _sort_a11y_name(code)
+		chip.accessibility_description = _sort_a11y_description(code)
+		chip.tooltip_text = chip.text
+	_sync_sort_buttons()
+
+
+func _sync_sort_buttons() -> void:
+	for code in SORT_ORDER:
+		var chip := sort_button(code)
+		if chip == null:
+			continue
+		chip.set_pressed_no_signal(code == _sort_mode)
+		_style_button(chip, code == _sort_mode)
+		chip.add_theme_color_override(
+			"font_color",
+			Color(0.98, 0.86, 0.50) if code == _sort_mode else Color(0.90, 0.93, 0.97)
+		)
+
+
 func _normalized_rows() -> Array:
 	var result: Array = []
 	var raw = _state.get("rows", [])
@@ -1325,6 +1645,7 @@ func _normalized_rows() -> Array:
 			"claimed": bool(source.get("claimed", false)),
 			"progress": _int(source, "progress"),
 			"target": _int(source, "target"),
+			"source_index": result.size(),
 		}
 		if str(row["id"]).is_empty():
 			continue
@@ -1439,21 +1760,30 @@ func _apply_labels() -> void:
 	accessibility_name = _bounded(title)
 	accessibility_description = _bounded(_t(
 		"base.ui.achievements.a11y.desc",
-		"Achievement list. Arrows/Tab move, filters Left/Right, Enter claims, Esc closes."
+		"Achievement list. Arrows/Tab move, Left/Right filter/sort, Enter claims, Esc closes."
 	))
 	_panel.accessibility_name = _bounded(title)
 	_panel.accessibility_description = _bounded(_t(
 		"base.ui.achievements.a11y.desc",
-		"Achievement list. Arrows/Tab move, filters Left/Right, Enter claims, Esc closes."
+		"Achievement list. Arrows/Tab move, Left/Right filter/sort, Enter claims, Esc closes."
 	))
 	_subtitle.text = _subtitle_text()
 	_subtitle.accessibility_name = _bounded(_subtitle.text)
 	_subtitle.accessibility_description = _bounded(_subtitle.text)
 	_apply_empty_text()
+	var sort_label_text := _t("base.ui.achievements.sort.label", "Sort")
+	var sort_group_desc := _t(
+		"base.ui.achievements.sort.a11y_group",
+		"Sort achievement rows"
+	)
+	_sort_label.text = _bounded(sort_label_text)
+	_sort_label.accessibility_name = _bounded(sort_label_text)
+	_sort_label.accessibility_description = _bounded(sort_group_desc)
 	_apply_filter_controls()
+	_apply_sort_controls()
 	_hint.text = _t(
 		"base.ui.achievements.hint",
-		"Arrows/Tab move · Left/Right filter · Enter/A claims · Esc/B closes"
+		"Arrows/Tab move · Left/Right filter/sort · Enter/A claims · Esc/B closes"
 	)
 	_hint.accessibility_name = _bounded(_t(
 		"base.ui.achievements.a11y.hint",
@@ -1729,6 +2059,12 @@ func accessibility_snapshot() -> Dictionary:
 		"filter_mode": _filter_mode,
 		"no_match": _no_match,
 		"filters": _filter_snapshot(),
+		"sort_mode": _sort_mode,
+		"sort_label": _bounded(_sort_label.accessibility_name)
+			if _sort_label != null else "",
+		"sort_label_description": _bounded(_sort_label.accessibility_description)
+			if _sort_label != null else "",
+		"sort_chips": _sort_snapshot(),
 	}
 
 
@@ -1743,6 +2079,22 @@ func _filter_snapshot() -> Array:
 			"description": chip.accessibility_description if chip != null else "",
 			"count": filter_count(mode),
 			"selected": mode == _filter_mode,
+		})
+	return result
+
+
+func _sort_snapshot() -> Array:
+	var result: Array = []
+	for code in SORT_ORDER:
+		var chip := sort_button(code)
+		result.append({
+			"code": code,
+			"text": _bounded(chip.text) if chip != null else "",
+			"name": _bounded(chip.accessibility_name) if chip != null else "",
+			"description": _bounded(chip.accessibility_description)
+				if chip != null else "",
+			"selected": chip.button_pressed if chip != null else false,
+			"focusable": chip != null and chip.focus_mode == Control.FOCUS_ALL,
 		})
 	return result
 

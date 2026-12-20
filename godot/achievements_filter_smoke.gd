@@ -106,7 +106,11 @@ func _baseline_filters() -> bool:
 	_check(_panel.accessibility_snapshot().get("filters", []).size() == 4, "base.a11y_filters")
 	_check(_a11y_bounded(_panel.accessibility_snapshot()), "base.a11y_bounds")
 
-	# Up from the first row crosses into the filter bar (All selected).
+	# Up from the first row crosses into the sort row, then the filter bar
+	# (All selected).
+	_smoke_key(KEY_UP)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "default",
+		"base.up_to_sort")
 	_smoke_key(KEY_UP)
 	_check(_panel.focused_kind() == "filter" and _panel.focused_id() == "all",
 		"base.up_to_filter")
@@ -161,10 +165,26 @@ func _baseline_filters() -> bool:
 	_check(_panel.focused_id() == "claimed", "base.tab_filter_claimed")
 	_smoke_key(KEY_TAB)
 	_check(_panel.focused_id() == "locked", "base.tab_filter_locked")
-	# Tab from the last chip enters the first visible row; Shift+Tab returns.
+	# Tab then traverses the sort chips before entering the first visible row.
+	_smoke_key(KEY_TAB)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "default",
+		"base.tab_sort_default")
+	_check(_panel.sort_mode() == "default", "base.tab_sort_keeps_mode")
+	_smoke_key(KEY_TAB)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "name",
+		"base.tab_sort_name")
+	_smoke_key(KEY_TAB)
+	_check(_panel.focused_id() == "progress", "base.tab_sort_progress")
+	_smoke_key(KEY_TAB)
+	_check(_panel.focused_id() == "status", "base.tab_sort_status")
 	_smoke_key(KEY_TAB)
 	_check(_panel.focused_kind() == "row", "base.tab_into_rows")
+	# Shift+Tab walks back through the sort chips to the last filter chip.
 	_smoke_key(KEY_TAB, false, true)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "status",
+		"base.shift_tab_back_to_sort")
+	for _back in 4:
+		_smoke_key(KEY_TAB, false, true)
 	_check(_panel.focused_kind() == "filter" and _panel.focused_id() == "locked",
 		"base.shift_tab_back_to_chip")
 
@@ -240,6 +260,9 @@ func _baseline_filters() -> bool:
 	_check(_panel.select_filter("locked"), "base.refresh_select_locked")
 	_panel.filter_button("locked").grab_focus()
 	_smoke_key(KEY_DOWN)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "default",
+		"base.down_to_sort")
+	_smoke_key(KEY_DOWN)
 	_check(_panel.focused_kind() == "row" and
 		_panel.focused_id() == str(_panel.row_ids()[0]), "base.down_to_row")
 	var focused_row: String = _panel.focused_id()
@@ -252,7 +275,10 @@ func _baseline_filters() -> bool:
 	_check(_panel.focused_kind() == "row" and _panel.focused_id() == focused_row,
 		"base.refresh_focus_restored")
 	_check(_panel.row_count() == int(expected["locked"]), "base.refresh_rows")
-	# Down from the last locked row wraps toward the disabled Claim all/Close.
+	# Up from the top locked row crosses the sort row back to the filter bar.
+	_smoke_key(KEY_UP)
+	_check(_panel.focused_kind() == "sort" and _panel.focused_id() == "default",
+		"base.up_from_top_sort")
 	_smoke_key(KEY_UP)
 	_check(_panel.focused_kind() == "filter" and _panel.focused_id() == "locked",
 		"base.up_from_top_row")
