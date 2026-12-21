@@ -861,3 +861,264 @@ fn run_until_line(args: &[&str], marker: &str) -> (Vec<String>, String) {
     let stderr = stderr_reader.join().unwrap_or_default();
     (lines, stderr)
 }
+
+#[test]
+fn check_json_success_is_deterministic_read_only_and_text_is_unchanged() {
+    let dir = TempDir::new("check-json-ok");
+    create_journal(&dir.path, 2);
+    let path = journal_path(&dir.path);
+    let stored = fs::read(&path).expect("read journal");
+    let before = dir_snapshot(&dir.path);
+
+    let output = server(&["--journal-check", "--journal-dir", dir.str(), "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
+    assert!(text.starts_with(r#"{"status":"ok","path":"#), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("check json");
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "status": "ok",
+            "path": path.to_str().expect("utf-8 journal path"),
+            "entries": 2,
+            "next_seq": 3,
+            "bytes": stored.len(),
+            "recovery": "journal.unclosed",
+        })
+    );
+
+    // Flag order is free, and repeated runs are byte-identical.
+    let repeat = server(&["--json", "--journal-check", "--journal-dir", dir.str()]);
+    assert_eq!(repeat.status.code(), Some(0), "stderr: {}", stderr(&repeat));
+    assert_eq!(stdout(&repeat), text, "JSON output must be byte-identical");
+    assert_eq!(
+        dir_snapshot(&dir.path),
+        before,
+        "check --json modified files"
+    );
+    assert_eq!(fs::read(&path).expect("read after check"), stored);
+
+    // Without --json the historical marker is byte-for-byte unchanged.
+    let text_mode = server(&["--journal-check", "--journal-dir", dir.str()]);
+    assert_eq!(
+        text_mode.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&text_mode)
+    );
+    assert_eq!(
+        stdout(&text_mode),
+        "SERVER_JOURNAL status=ok entries=2 next_seq=3\n"
+    );
+    assert!(stderr(&text_mode).is_empty());
+    assert_eq!(dir_snapshot(&dir.path), before, "text check modified files");
+}
+
+#[test]
+fn check_json_missing_and_corrupt_errors_are_structured_read_only_and_bounded() {
+    // Missing journal: structured JSON error on stdout, historical marker on
+    // stderr, exit 2, and no file or directory entry created.
+    let missing = TempDir::new("check-json-missing");
+    let before = dir_snapshot(&missing.path);
+    let output = server(&["--journal-check", "--journal-dir", missing.str(), "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("SERVER_JOURNAL status=error code=journal.missing error="),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
+    let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("missing json");
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "status": "error",
+            "code": "journal.missing",
+            "error": format!(
+                "journal.missing: {}",
+                journal_path(&missing.path).display()
+            ),
+        })
+    );
+    assert_eq!(dir_snapshot(&missing.path), before);
+    assert!(!journal_path(&missing.path).exists());
+
+    // Corrupt journal: structured checksum error, bytes untouched.
+    let corrupt = TempDir::new("check-json-corrupt");
+    create_journal(&corrupt.path, 1);
+    corrupt_last_byte(&corrupt.path);
+    let before = dir_snapshot(&corrupt.path);
+    let stored = fs::read(journal_path(&corrupt.path)).expect("read corrupt");
+    let output = server(&["--journal-check", "--journal-dir", corrupt.str(), "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output)
+            .contains("SERVER_JOURNAL status=error code=journal.checksum_mismatch error="),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
+    let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("corrupt json");
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "journal.checksum_mismatch");
+    assert!(doc["error"]
+        .as_str()
+        .is_some_and(|error| error.starts_with("journal.checksum_mismatch: ")));
+    assert_eq!(dir_snapshot(&corrupt.path), before);
+    assert_eq!(
+        fs::read(journal_path(&corrupt.path)).expect("read after"),
+        stored
+    );
+
+    // Long failure detail is bounded to 512 characters in JSON only.
+    let base = TempDir::new("check-json-long");
+    let long_segment = "x".repeat(120);
+    let long_dir = format!(
+        "{}/{}/{}/{}/{}/{}",
+        base.str(),
+        long_segment,
+        long_segment,
+        long_segment,
+        long_segment,
+        long_segment
+    );
+    let output = server(&["--journal-check", "--journal-dir", &long_dir, "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output)
+            .matches("SERVER_JOURNAL status=error code=journal.missing error=")
+            .count()
+            == 1,
+        "stderr: {}",
+        stderr(&output)
+    );
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "one JSON line");
+    let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("bounded json");
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["code"], "journal.missing");
+    let error = doc["error"].as_str().expect("error string");
+    assert!(error.chars().count() <= 512, "{}", error.chars().count());
+    assert_eq!(error.chars().count(), 512);
+    assert!(error.ends_with("..."), "{error}");
+    assert!(!Path::new(&long_dir).exists());
+}
+
+#[test]
+fn check_json_strict_flags_reject_equals_duplicates_unknown_and_positionals() {
+    let dir = TempDir::new("check-json-flags");
+    create_journal(&dir.path, 1);
+    let before = dir_snapshot(&dir.path);
+    let other = TempDir::new("check-json-flags-other");
+
+    // Without an exact --json, strict failures keep stdout empty and only the
+    // historical stderr marker.
+    for args in [
+        vec!["--journal-check", "--journal-dir", dir.str(), "--json=1"],
+        vec!["--journal-check", "--journal-dir", dir.str(), "--bogus"],
+        vec![
+            "--journal-check",
+            "--journal-dir",
+            dir.str(),
+            "--listen",
+            "0",
+        ],
+        vec!["--journal-check", "--journal-dir", dir.str(), "extra"],
+        vec![
+            "--journal-check",
+            "--journal-dir",
+            dir.str(),
+            "--journal-dir",
+            other.str(),
+        ],
+        vec![
+            "--journal-check",
+            "--journal-check",
+            "--journal-dir",
+            dir.str(),
+        ],
+        vec!["--journal-check=1", "--journal-dir", dir.str()],
+        vec!["--journal-check", "--journal-dir=/tmp/example"],
+    ] {
+        let output = server(&args);
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+        assert!(
+            stdout(&output).is_empty(),
+            "args: {args:?} stdout: {}",
+            stdout(&output)
+        );
+        assert!(
+            stderr(&output)
+                .contains("SERVER_JOURNAL status=error code=journal.argument_invalid error="),
+            "args: {args:?} stderr: {}",
+            stderr(&output)
+        );
+    }
+
+    // With an exact --json, strict failures also emit one structured error
+    // object on stdout; duplicate --json, dangling values, unknown flags, and
+    // positionals are rejected without inspecting or touching the journal.
+    for (args, code) in [
+        (
+            vec![
+                "--journal-check",
+                "--journal-dir",
+                dir.str(),
+                "--json",
+                "--json",
+            ],
+            "journal.argument_invalid",
+        ),
+        (
+            vec!["--journal-check", "--journal-dir", "--json"],
+            "journal.argument_invalid",
+        ),
+        (vec!["--journal-check", "--json"], "journal.dir_required"),
+        (
+            vec![
+                "--journal-check",
+                "--json",
+                "--journal-dir",
+                dir.str(),
+                "extra",
+            ],
+            "journal.argument_invalid",
+        ),
+        (
+            vec![
+                "--journal-check",
+                "--json",
+                "--journal-dir",
+                dir.str(),
+                "--unknown",
+            ],
+            "journal.argument_invalid",
+        ),
+    ] {
+        let output = server(&args);
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+        let text = stdout(&output);
+        assert_eq!(text.lines().count(), 1, "args: {args:?} stdout: {text}");
+        let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("error json");
+        assert_eq!(doc["status"], "error", "args: {args:?}");
+        assert_eq!(doc["code"], code, "args: {args:?}");
+        let error = doc["error"].as_str().expect("error text");
+        assert!(!error.is_empty(), "args: {args:?}");
+        assert!(error.chars().count() <= 512, "args: {args:?}: {error}");
+        assert!(
+            stderr(&output).contains(&format!("SERVER_JOURNAL status=error code={code} error=")),
+            "args: {args:?} stderr: {}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(
+        dir_snapshot(&dir.path),
+        before,
+        "strict flags touched files"
+    );
+    assert_eq!(fs::read_dir(&other.path).expect("dir").count(), 0);
+}

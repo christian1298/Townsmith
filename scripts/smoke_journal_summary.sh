@@ -224,6 +224,37 @@ expect_error() {
 		fail "$label: missing error code $want_code: $(cat "$err")"
 }
 
+expect_journal_text_error() {
+	local label="$1" want_code="$2"
+	shift 2
+	local out="$WORK/$label.out" err="$WORK/$label.err" rc=0
+	"$SERVER" "$@" >"$out" 2>"$err" || rc=$?
+	[[ "$rc" -eq 2 ]] || fail "$label: exit $rc, expected 2 (stderr: $(cat "$err"))"
+	[[ ! -s "$out" ]] || fail "$label: error wrote stdout: $(cat "$out")"
+	grep -q "SERVER_JOURNAL status=error code=$want_code error=" "$err" ||
+		fail "$label: missing error code $want_code: $(cat "$err")"
+}
+
+expect_journal_json_error() {
+	local label="$1" want_code="$2"
+	shift 2
+	local out="$WORK/$label.out" err="$WORK/$label.err" rc=0
+	"$SERVER" "$@" >"$out" 2>"$err" || rc=$?
+	[[ "$rc" -eq 2 ]] || fail "$label: exit $rc, expected 2 (stderr: $(cat "$err"))"
+	grep -q "SERVER_JOURNAL status=error code=$want_code error=" "$err" ||
+		fail "$label: missing error code $want_code: $(cat "$err")"
+	[[ "$(wc -l <"$out")" -eq 1 ]] || fail "$label: stdout must be one JSON line: $(cat "$out")"
+	python3 - "$out" "$want_code" <<'PY' || fail "$label: invalid JSON error object"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    doc = json.load(handle)
+assert list(doc.keys()) == ["status", "code", "error"], list(doc.keys())
+assert doc["status"] == "error" and doc["code"] == sys.argv[2], doc
+text = doc["error"]
+assert isinstance(text, str) and 0 < len(text) <= 512, len(text)
+PY
+}
+
 echo "== read-only snapshots =="
 for name in header-only entries floor truncated corrupt future empty malformed missing oversized; do
 	eval "BEFORE_${name//-/_}=\"\$(snap_dir \"\$WORK/$name\")\""
@@ -326,6 +357,44 @@ CHECK="$(run_ok check --journal-check --journal-dir "$WORK/entries")"
 CHECK_TRUNC="$(run_ok check-truncated --journal-check --journal-dir "$WORK/truncated")"
 [[ "$CHECK_TRUNC" == "SERVER_JOURNAL status=ok entries=3 next_seq=4" ]] || fail "check truncated marker changed: $CHECK_TRUNC"
 [[ "$(snap_dir "$WORK/truncated")" == "$BEFORE_truncated" ]] || fail "journal-check modified truncated journal"
+
+echo "== journal-check --json =="
+CHECK_JSON="$(run_ok check-json --journal-check --journal-dir "$WORK/entries" --json)"
+CHECK_JSON_REORDER="$(run_ok check-json-reorder --json --journal-check --journal-dir "$WORK/entries")"
+[[ "$CHECK_JSON" == "$CHECK_JSON_REORDER" ]] || fail "journal-check JSON is not deterministic or flag-order independent"
+[[ "$(printf '%s\n' "$CHECK_JSON" | wc -l)" -eq 1 ]] || fail "journal-check JSON must be one line"
+python3 - "$CHECK_JSON" "$WORK/entries/world.journal" <<'PY' || fail "journal-check JSON schema mismatch"
+import json, os, sys
+doc = json.loads(sys.argv[1])
+assert list(doc.keys()) == ["status", "path", "entries", "next_seq", "bytes", "recovery"], list(doc.keys())
+assert doc["status"] == "ok" and doc["path"] == sys.argv[2], doc
+assert doc["entries"] == 3 and doc["next_seq"] == 4, doc
+assert doc["bytes"] == os.path.getsize(sys.argv[2]), doc
+assert doc["recovery"] == "journal.clean", doc
+PY
+[[ "$(snap_dir "$WORK/entries")" == "$BEFORE_entries" ]] || fail "journal-check --json modified entries"
+
+CHECK_JSON_TRUNC="$(run_ok check-json-trunc --journal-check --journal-dir "$WORK/truncated" --json)"
+python3 - "$CHECK_JSON_TRUNC" <<'PY' || fail "truncated journal-check JSON mismatch"
+import json, sys
+doc = json.loads(sys.argv[1])
+assert doc["status"] == "ok" and doc["entries"] == 3 and doc["next_seq"] == 4, doc
+assert doc["recovery"] == "journal.truncated", doc
+PY
+[[ "$(snap_dir "$WORK/truncated")" == "$BEFORE_truncated" ]] || fail "journal-check --json modified truncated journal"
+
+expect_journal_json_error check-json-missing journal.missing --journal-check --journal-dir "$WORK/missing" --json
+[[ ! -e "$WORK/missing/world.journal" ]] || fail "journal-check --json created a missing journal"
+expect_journal_json_error check-json-corrupt journal.checksum_mismatch --journal-check --journal-dir "$WORK/corrupt" --json
+[[ "$(snap_dir "$WORK/corrupt")" == "$BEFORE_corrupt" ]] || fail "journal-check --json modified corrupt journal"
+
+expect_journal_text_error check-json-equals journal.argument_invalid --journal-check --journal-dir "$WORK/entries" --json=1
+expect_journal_text_error check-json-unknown journal.argument_invalid --journal-check --journal-dir "$WORK/entries" --bogus
+expect_journal_text_error check-json-positional journal.argument_invalid --journal-check --journal-dir "$WORK/entries" extra
+expect_journal_text_error check-json-mode-equals journal.argument_invalid --journal-check=1 --journal-dir "$WORK/entries"
+expect_journal_json_error check-json-duplicate journal.argument_invalid --journal-check --journal-dir "$WORK/entries" --json --json
+expect_journal_json_error check-json-missing-dir journal.dir_required --journal-check --json
+[[ "$(snap_dir "$WORK/entries")" == "$BEFORE_entries" ]] || fail "strict journal-check flags modified entries"
 
 echo "== usage errors =="
 expect_error usage-missing-dir journal.dir_required --journal-summary

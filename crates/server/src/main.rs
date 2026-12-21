@@ -2782,28 +2782,159 @@ fn journal_cli_error(code: &str, message: &str) -> ! {
     std::process::exit(2)
 }
 
-/// `--journal-check --journal-dir DIR`: validate the stored journal and exit 0.
+/// Maximum characters of a `--journal-check --json` error detail.
+const JOURNAL_CHECK_JSON_ERROR_CHARS: usize = 512;
+
+/// Deterministic JSON error object for `--journal-check --json` failures.
 ///
-/// This mirrors `--check-content-registry` and `--accounts` without `--listen`:
-/// one argument set can be validated in CI and then reused to serve. The
-/// validate-only path never creates, repairs, or closes the journal, so the
-/// stored bytes are unchanged even when a truncated tail or a corrupt record is
-/// reported. It never binds a socket, loads a world, or writes a save.
-fn run_journal_check(args: &[String]) -> ! {
-    let dir = match key_value_arg(args, "--journal-dir") {
-        Ok(Some(dir)) => PathBuf::from(dir),
-        Ok(None) => journal_cli_error(
+/// The human marker still goes to stderr; stdout carries one parseable object
+/// with stable keys, matching the other operator JSON surfaces.
+#[derive(serde::Serialize)]
+struct JournalCheckErrorJson<'a> {
+    status: &'static str,
+    code: &'a str,
+    error: &'a str,
+}
+
+fn bounded_journal_check_error(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars
+        .by_ref()
+        .take(JOURNAL_CHECK_JSON_ERROR_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+/// Print one journal-check failure and, with `--json`, one bounded JSON error.
+fn journal_check_error(json: bool, code: &str, message: &str) -> ! {
+    eprintln!("{}", journal_cli::error_marker(code, message));
+    if json {
+        let bounded = bounded_journal_check_error(message);
+        let payload = JournalCheckErrorJson {
+            status: "error",
+            code,
+            error: &bounded,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&payload).expect("journal check error JSON is serializable")
+        );
+    }
+    std::process::exit(2)
+}
+
+/// Parsed `--journal-check --journal-dir DIR [--json]` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JournalCheckOptions {
+    dir: PathBuf,
+    json: bool,
+}
+
+/// Strictly parse one `--journal-check` invocation.
+///
+/// Rejects `--flag=VALUE` spellings, duplicate mode/dir/`--json` flags, unknown
+/// flags, and positionals before the journal directory is inspected. Every
+/// accepted flag may appear in any order; each value immediately follows its
+/// flag. `argv[0]` is skipped.
+fn parse_journal_check_args(
+    args: &[String],
+) -> Result<JournalCheckOptions, (&'static str, String)> {
+    let invalid = |message: String| (journal_cli::cli_codes::ARGUMENT_INVALID, message);
+    let mut check_seen = false;
+    let mut dir: Option<PathBuf> = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--journal-check" => {
+                if check_seen {
+                    return Err(invalid(
+                        "--journal-check may be given only once".to_string(),
+                    ));
+                }
+                check_seen = true;
+            }
+            "--journal-dir" => {
+                if dir.is_some() {
+                    return Err(invalid("--journal-dir may be given only once".to_string()));
+                }
+                let Some(value) = iter.next() else {
+                    return Err(invalid("--journal-dir requires a value".to_string()));
+                };
+                if value.starts_with("--") {
+                    return Err(invalid(format!(
+                        "--journal-dir requires a path, got `{value}`"
+                    )));
+                }
+                dir = Some(PathBuf::from(value));
+            }
+            "--json" => {
+                if json {
+                    return Err(invalid("--json may be given only once".to_string()));
+                }
+                json = true;
+            }
+            value if value.starts_with("--journal-dir=") => {
+                return Err(invalid(format!(
+                    "--journal-dir does not accept `=`, pass `--journal-dir VALUE` instead of `{value}`"
+                )));
+            }
+            value if value.starts_with("--json=") => {
+                return Err(invalid(format!(
+                    "--json is a presence flag, does not accept `=`, got `{value}`"
+                )));
+            }
+            value if value.starts_with("--journal-check=") => {
+                return Err(invalid(format!(
+                    "--journal-check is a presence flag, does not accept `=`, got `{value}`"
+                )));
+            }
+            value => return Err(invalid(format!("unexpected argument `{value}`"))),
+        }
+    }
+    if !check_seen {
+        return Err(invalid("--journal-check is required".to_string()));
+    }
+    let Some(dir) = dir else {
+        return Err((
             journal_cli::cli_codes::DIR_REQUIRED,
-            "--journal-check requires --journal-dir DIR",
-        ),
-        Err(message) => journal_cli_error(journal_cli::cli_codes::ARGUMENT_INVALID, &message),
+            "--journal-check requires --journal-dir DIR".to_string(),
+        ));
     };
-    match journal_cli::check(&dir) {
+    Ok(JournalCheckOptions { dir, json })
+}
+
+/// `--journal-check --journal-dir DIR [--json]`: validate the stored journal
+/// and exit 0.
+///
+/// The validate-only path never creates, repairs, or closes the journal, so
+/// the stored bytes are unchanged even when a truncated tail or a corrupt
+/// record is reported. It never binds a socket, loads a world, or writes a
+/// save. Without `--json` it prints the historical marker byte-for-byte; with
+/// `--json` it prints one deterministic single-line object and a failure adds
+/// one bounded error object on stdout.
+fn run_journal_check(args: &[String]) -> ! {
+    let json_requested = args.iter().skip(1).any(|argument| argument == "--json");
+    let options = match parse_journal_check_args(args) {
+        Ok(options) => options,
+        Err((code, message)) => journal_check_error(json_requested, code, &message),
+    };
+    match journal_cli::check(&options.dir) {
         Ok(report) => {
-            println!("{}", report.marker());
+            if options.json {
+                println!("{}", report.json());
+            } else {
+                println!("{}", report.marker());
+            }
             std::process::exit(0);
         }
-        Err(error) => journal_cli_error(error.code(), &error.to_string()),
+        Err(error) => journal_check_error(options.json, error.code(), &error.to_string()),
     }
 }
 
@@ -3058,8 +3189,13 @@ fn print_usage() {
             "                             creating, repairing, or closing it, print\n",
             "                             SERVER_JOURNAL status=ok entries=N next_seq=N,\n",
             "                             then exit 0. Never binds or loads a world.\n",
+            "                             --json prints one stable-key JSON object;\n",
+            "                             flags are strict (`=`, duplicates, unknown\n",
+            "                             flags, and positionals are rejected).\n",
             "                             A missing or corrupt journal exits 2 with\n",
-            "                             SERVER_JOURNAL status=error code=…\n",
+            "                             SERVER_JOURNAL status=error code=… (and a\n",
+            "                             bounded JSON error object on stdout with\n",
+            "                             --json).\n",
             "  --journal-summary          Read-only bounded summary of\n",
             "                             --journal-dir/world.journal; never creates,\n",
             "                             repairs, closes, rewrites, or rotates it.\n",
@@ -3521,9 +3657,14 @@ fn main() {
     }
 
     // `--journal-check` is a validate-only operator mode, dispatched before
-    // `--listen` so one argument set (`--journal-check --journal-dir DIR
-    // --listen PORT`) validates instead of serving.
-    if has_flag("--journal-check") {
+    // `--listen` so a validation invocation never serves. Its flags are strict
+    // (`--journal-check --journal-dir DIR [--json]`), so `--listen` and other
+    // flags are rejected instead of ignored.
+    if args
+        .iter()
+        .skip(1)
+        .any(|argument| argument == "--journal-check" || argument.starts_with("--journal-check="))
+    {
         run_journal_check(&args);
     }
 
@@ -4328,6 +4469,149 @@ mod tests {
                 json: true,
             }
         );
+    }
+
+    #[test]
+    fn journal_check_options_accept_json_in_any_order_and_reject_strict_errors() {
+        assert_eq!(
+            parse_journal_check_args(&args(&[
+                "townsmith-server",
+                "--journal-check",
+                "--journal-dir",
+                "/srv/world",
+            ]))
+            .expect("plain"),
+            JournalCheckOptions {
+                dir: PathBuf::from("/srv/world"),
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse_journal_check_args(&args(&[
+                "townsmith-server",
+                "--json",
+                "--journal-dir",
+                "world",
+                "--journal-check",
+            ]))
+            .expect("json in any order"),
+            JournalCheckOptions {
+                dir: PathBuf::from("world"),
+                json: true,
+            }
+        );
+
+        let (code, message) =
+            parse_journal_check_args(&args(&["townsmith-server", "--journal-check"]))
+                .expect_err("missing dir");
+        assert_eq!(code, journal_cli::cli_codes::DIR_REQUIRED);
+        assert_eq!(message, "--journal-check requires --journal-dir DIR");
+
+        for (values, expected) in [
+            (
+                vec!["townsmith-server", "--journal-check", "--journal-dir"],
+                "requires a value",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "--journal-dir=/tmp/other",
+                ],
+                "does not accept `=`",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "--journal-dir",
+                    "/tmp/other",
+                ],
+                "only once",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "--json",
+                    "--json",
+                ],
+                "only once",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "--json=1",
+                ],
+                "presence flag",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "--bogus",
+                ],
+                "unexpected argument",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "/tmp/world",
+                    "extra",
+                ],
+                "unexpected argument",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check",
+                    "--journal-dir",
+                    "--json",
+                ],
+                "requires a path",
+            ),
+            (
+                vec![
+                    "townsmith-server",
+                    "--journal-check=1",
+                    "--journal-dir",
+                    "/tmp/world",
+                ],
+                "presence flag",
+            ),
+        ] {
+            let (code, message) = parse_journal_check_args(&args(&values)).expect_err("strict");
+            assert_eq!(code, journal_cli::cli_codes::ARGUMENT_INVALID, "{values:?}");
+            assert!(message.contains(expected), "{values:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn journal_check_error_json_is_bounded_to_512_chars() {
+        assert_eq!(bounded_journal_check_error("disk full"), "disk full");
+        let exact = "x".repeat(JOURNAL_CHECK_JSON_ERROR_CHARS);
+        assert_eq!(bounded_journal_check_error(&exact), exact);
+        let long = "x".repeat(JOURNAL_CHECK_JSON_ERROR_CHARS + 100);
+        let bounded = bounded_journal_check_error(&long);
+        assert_eq!(bounded.chars().count(), JOURNAL_CHECK_JSON_ERROR_CHARS);
+        assert!(bounded.ends_with("..."));
+        let unicode = "é".repeat(JOURNAL_CHECK_JSON_ERROR_CHARS + 5);
+        let bounded = bounded_journal_check_error(&unicode);
+        assert_eq!(bounded.chars().count(), JOURNAL_CHECK_JSON_ERROR_CHARS);
+        assert!(bounded.ends_with("..."));
     }
 
     #[test]
