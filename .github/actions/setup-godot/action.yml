@@ -1,0 +1,73 @@
+name: Setup Godot headless
+description: Install Godot and runtime libraries, build the GDExtension, and import the project.
+
+inputs:
+  build-server:
+    description: Also build the debug townsmith-server binary for loopback smokes.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - name: Install runtime libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The hosted Ubuntu image can point at a Microsoft package source that
+        # returns 403; drop it before updating so an unrelated repository does
+        # not fail every Godot job.
+        if [ -f /etc/apt/sources.list ] && grep -qi 'packages.microsoft.com' /etc/apt/sources.list; then
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list
+        fi
+        for source in /etc/apt/sources.list.d/*; do
+          [ -f "$source" ] || continue
+          if grep -qi 'packages.microsoft.com' "$source"; then
+            echo "Removing third-party apt source: $source"
+            sudo rm -f "$source"
+          fi
+        done
+        sudo apt-get update
+        sudo apt-get install -y \
+          libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
+          libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
+          unzip
+    - name: Install Godot 4.7.2
+      shell: bash
+      run: |
+        set -euo pipefail
+        GODOT_VERSION="4.7.2"
+        GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+        BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+        mkdir -p "$RUNNER_TEMP/godot"
+        curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
+        curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
+        (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
+        unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
+        chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+        echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+    - name: Verify Godot
+      shell: bash
+      run: '"$GODOT" --version'
+    - name: Build GDExtension library
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash ./scripts/build_godot_ext.sh debug
+        # Smoke scripts invoke build_godot_ext.sh again; let the helper reuse
+        # this fresh debug copy for the rest of the job unless a Rust source is
+        # newer than the copied library.
+        echo "TOWNSMITH_REUSE_EXT=1" >> "$GITHUB_ENV"
+    - name: Build debug server
+      if: ${{ inputs.build-server == 'true' }}
+      shell: bash
+      run: cargo build -p townsmith-server
+    - name: Import Godot project
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! "$GODOT" --headless --path godot --import; then
+          "$GODOT" --headless --path godot --import
+        fi

@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-21
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -168,15 +168,17 @@ player loop for readability rather than sharing state.
 
 The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not duplicate the
 list either. A small `m0-smokes-list` job runs
-`scripts/m0_smoke_list.sh --json`, publishes it as a job output, and the smoke
-job consumes it with
-`strategy.matrix.include: ${{ fromJson(needs.m0-smokes-list.outputs.smokes) }}`.
-Each matrix leg runs one contract with the same twenty-minute timeout and
-appends to its own `m0-smoke.log`, uploaded as the `m0-smoke-log-<name>`
-artifact even when a step fails. A final `Godot M0 smokes` aggregate job keeps
-the required check name stable even though the matrix legs are named per
-smoke. The job performs the standard Godot setup: build `godot_ext`, copy the
-library into `godot/bin/`, and import the project once before the smokes.
+`scripts/m0_smoke_list.sh --json` and guards drift; the smoke matrix consumes
+the same canonical list through `scripts/run_m0_smokes.sh SHARD 4` across four
+`Godot M0 smokes (<shard>)` jobs. Each shard runs its deterministic modulo
+slice (five-minute timeout per smoke), writes `m0-smoke-<shard>.log`, and
+uploads it as `m0-smoke-log-<shard>` even when a smoke fails. A final
+`Godot M0 smokes` aggregate job keeps the check name stable while the four
+shards isolate failures. Each Godot job uses the shared
+`.github/actions/setup-godot` composite action: strip the hosted runner's
+broken third-party Microsoft apt source, install runtime libraries and Godot
+4.7.2, build `godot_ext` and copy the library into `godot/bin/`, build the
+debug server when requested, and import the project once before the smokes.
 
 `scripts/smoke_m0_list.sh` is the drift guard. It requires every marked
 `# m0-smoke` script to appear in the list and every listed entry to exist, stay
@@ -246,7 +248,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | One canonical list (`scripts/m0_smoke_list.sh`) feeds both `scripts/smoke_m0.sh` and the `Godot M0 smokes` CI matrix; `M0_LIST` guards drift |
+| CI | One canonical list (`scripts/m0_smoke_list.sh`) feeds both `scripts/smoke_m0.sh` and four sharded `Godot M0 smokes` CI jobs (`scripts/run_m0_smokes.sh`); `M0_LIST` guards drift |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 

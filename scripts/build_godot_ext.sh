@@ -3,6 +3,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-debug}"
+DEST="$ROOT/godot/bin/libtownsmith_core.so"
+
+# CI builds the debug extension once per job and sets TOWNSMITH_REUSE_EXT=1;
+# smoke scripts call this helper repeatedly, so skip the cargo metadata/build
+# round-trip while the copied library is still newer than every Rust source and
+# Cargo manifest. Local builds (env unset) and release requested after a debug
+# artifact keep their existing unconditional behavior.
+if [[ "${TOWNSMITH_REUSE_EXT:-0}" == "1" && "$MODE" == "debug" && -f "$DEST" ]]; then
+	if [[ -z "$(find "$ROOT/crates" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" -newer "$DEST" -print -quit 2>/dev/null)" ]]; then
+		exit 0
+	fi
+fi
 
 if ! METADATA="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --no-deps --format-version 1)"; then
 	echo "Failed to resolve the Cargo target directory." >&2
@@ -24,7 +36,6 @@ if [[ ! -f "$SOURCE" ]]; then
 fi
 
 mkdir -p "$ROOT/godot/bin"
-DEST="$ROOT/godot/bin/libtownsmith_core.so"
 TMP=""
 cleanup() {
 	if [[ -n "$TMP" ]]; then
