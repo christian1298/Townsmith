@@ -3,36 +3,132 @@
 #
 # Usage:
 #   ./scripts/collect_logs.sh [output-directory] [--include-saves] [--no-archive]
+#                             [--log <path>] [--json]
 #
 # By default the bundle contains environment/build data, the settings file, a
 # save-slot inventory (names and sizes only), the latest playtest report/log if
 # present, and any log files passed with --log <path>. Save JSON is NEVER
-# copied unless --include-saves is explicit.
+# copied unless --include-saves is explicit. --json prints one deterministic
+# compact JSON summary on stdout instead of the LOG_BUNDLE marker.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT="${1:-$ROOT/log_bundles/$STAMP}"
+OUT=""
+OUT_SET=0
 INCLUDE_SAVES=0
 ARCHIVE=1
+JSON=0
 LOG_ARGS=()
+
+usage_error() {
+	echo "collect_logs: $1" >&2
+	exit 2
+}
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--include-saves) INCLUDE_SAVES=1; shift ;;
 		--no-archive) ARCHIVE=0; shift ;;
+		--json)
+			[[ "$JSON" -eq 0 ]] || usage_error "duplicate --json"
+			JSON=1
+			shift
+			;;
+		--json=*) usage_error "--json does not take a value" ;;
 		--log)
-			[[ $# -ge 2 ]] || { echo "--log needs a path" >&2; exit 2; }
+			[[ $# -ge 2 ]] || usage_error "--log needs a path"
 			LOG_ARGS+=("$2"); shift 2 ;;
 		--help|-h)
 			sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 			exit 0 ;;
-		*) OUT="$1"; shift ;;
+		-*) usage_error "unknown option: $1" ;;
+		*)
+			[[ "$OUT_SET" -eq 0 ]] || usage_error "unexpected argument: $1"
+			OUT="$1"
+			OUT_SET=1
+			shift
+			;;
 	esac
 done
 
+if [[ "$OUT_SET" -eq 0 ]]; then
+	OUT="$ROOT/log_bundles/$STAMP"
+fi
+
+STAGE="collect"
+ERROR_CODE="collection_failed"
+OUT_JSON="$OUT"
+EMITTED=0
+
+emit_error_json() {
+	local rc="$1"
+	python3 - "$OUT_JSON" "$INCLUDE_SAVES" "$ARCHIVE" "$STAGE" "$ERROR_CODE" "$rc" <<'PY'
+import json
+import sys
+
+out, saves, archive, stage, code, rc = sys.argv[1:]
+doc = {
+    "archive": archive == "1",
+    "bundle": None,
+    "error": {
+        "code": code,
+        "exit": int(rc),
+        "stage": stage,
+    },
+    "file_bytes": None,
+    "file_count": None,
+    "include_saves": saves == "1",
+    "manifest": None,
+    "manifest_sha256": None,
+    "output": out or None,
+    "status": "error",
+}
+print(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+PY
+}
+
+on_error() {
+	local rc=$?
+	trap - ERR
+	if [[ "$JSON" -eq 1 && "$EMITTED" -eq 0 ]]; then
+		EMITTED=1
+		emit_error_json "$rc" || true
+	fi
+	exit "$rc"
+}
+trap on_error ERR
+
+emit_success_json() {
+	python3 - "$OUT" "$BUNDLE" "$OUT/manifest.json" "$INCLUDE_SAVES" "$ARCHIVE" <<'PY'
+import hashlib
+import json
+import sys
+
+out_path, bundle_path, manifest_path, saves, archive = sys.argv[1:]
+with open(manifest_path, "rb") as handle:
+    raw = handle.read()
+manifest = json.loads(raw.decode("utf-8"))
+files = manifest["files"]
+doc = {
+    "archive": archive == "1",
+    "bundle": bundle_path,
+    "error": None,
+    "file_bytes": sum(entry["bytes"] for entry in files),
+    "file_count": len(files),
+    "include_saves": saves == "1",
+    "manifest": manifest_path,
+    "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+    "output": out_path,
+    "status": "ok",
+}
+print(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+PY
+}
+
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+OUT_JSON="$OUT"
 
 # Resolve the Godot user data directory without guessing the platform.
 USER_DIR="${TOWNSMITH_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Townsmith Phase 0}"
@@ -104,6 +200,8 @@ echo "manifest.json lists every bundled file with its byte size and SHA-256." >>
 # Deterministic inventory of the completed bundle. Regular files only (symlinks
 # are neither followed nor listed), manifest.json excludes itself, and only
 # relative paths/sizes/hashes are recorded: no absolute paths or timestamps.
+STAGE="manifest"
+ERROR_CODE="manifest_failed"
 python3 - "$OUT" <<'PY'
 import hashlib
 import json
@@ -148,9 +246,25 @@ with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8", newline="\
     handle.write(json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
 PY
 
+STAGE="archive"
+ERROR_CODE="archive_failed"
+BUNDLE="$OUT"
 if [[ $ARCHIVE -eq 1 ]]; then
-	tar -czf "$OUT.tar.gz" -C "$(dirname "$OUT")" "$(basename "$OUT")"
-	echo "LOG_BUNDLE status=ok path=$OUT.tar.gz"
-else
-	echo "LOG_BUNDLE status=ok path=$OUT"
+	BUNDLE="$OUT.tar.gz"
+	tar -czf "$BUNDLE" -C "$(dirname "$OUT")" "$(basename "$OUT")"
 fi
+
+STAGE="summary"
+ERROR_CODE="summary_failed"
+if [[ $JSON -eq 1 ]]; then
+	emit_success_json || {
+		rc=$?
+		trap - ERR
+		EMITTED=1
+		emit_error_json "$rc" || true
+		exit "$rc"
+	}
+else
+	echo "LOG_BUNDLE status=ok path=$BUNDLE"
+fi
+trap - ERR
