@@ -73,8 +73,16 @@ impl Drop for TempDir {
 }
 
 /// The committed fixture directory, relative to this crate.
+///
+/// `TOWNSMITH_SAVE_MIGRATION_FIXTURES` overrides it with a temporary fixture
+/// root. It is internal and test-only: `scripts/check_save_migration.sh
+/// --self-test` uses it to exercise migrations over copies of the committed
+/// saves without writing the repository.
 fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/saves")
+    match std::env::var_os("TOWNSMITH_SAVE_MIGRATION_FIXTURES") {
+        Some(dir) => PathBuf::from(dir),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/saves"),
+    }
 }
 
 fn read_fixture(name: &str) -> String {
