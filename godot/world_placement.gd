@@ -2504,7 +2504,41 @@ func _unhandled_input(event: InputEvent) -> void:
 		# F1 dashboard Sections quick-jump index (docs/100 B-122): Home
 		# focuses it; while focused Up/Down/Home/Enter/Space stay local and
 		# Esc/B close the dashboard consistently with every other section.
+		# The focusable Copy/Export TSV actions own Ctrl+C, Enter/Space/A,
+		# Left/Right, and Up/Down while focused, ahead of the time hotkeys so
+		# Space never toggles pause. Row Up/Down wrap and Home reach are
+		# unchanged.
 		if dashboard_visible and dashboard_index != null:
+			if dashboard_index.has_control_focus() \
+					and event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				dashboard_index.copy_index()
+				return
+			if dashboard_index.has_action_focus() \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if event.physical_keycode in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
+					KEY_LEFT, KEY_RIGHT
+				]:
+					if dashboard_index.handle_key(event.physical_keycode):
+						return
+				if event.physical_keycode == KEY_UP:
+					if dashboard_index.handle_pad("ui_up"):
+						return
+				if event.physical_keycode == KEY_DOWN:
+					if dashboard_index.handle_pad("ui_down"):
+						return
+			if dashboard_index.has_control_focus() \
+					and event.physical_keycode == KEY_ESCAPE:
+				_toggle_dashboard()
+				return
+			if dashboard_index.has_control_focus() \
+					and event.physical_keycode == KEY_B \
+					and not event.shift_pressed and not event.ctrl_pressed:
+				_toggle_dashboard()
+				return
 			if event.physical_keycode == KEY_HOME and not event.ctrl_pressed \
 					and not event.alt_pressed:
 				if dashboard_index.focus_first():
@@ -2517,6 +2551,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					KEY_DOWN:
 						dashboard_index.handle_pad("ui_down")
 						return
+					KEY_LEFT, KEY_RIGHT:
+						if not event.shift_pressed and not event.ctrl_pressed \
+								and not event.alt_pressed:
+							dashboard_index.handle_pad(
+								"ui_left" if event.physical_keycode == KEY_LEFT
+								else "ui_right")
+							return
 					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 						if not event.shift_pressed:
 							dashboard_index.handle_pad("ui_accept")
@@ -8322,7 +8363,7 @@ func _dispatch_gamepad(action: String) -> bool:
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
 	elif dashboard_visible and dashboard_index != null \
-			and dashboard_index.has_row_focus() \
+			and dashboard_index.has_control_focus() \
 			and DASHBOARD_INDEX_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			_toggle_dashboard()
@@ -18943,12 +18984,152 @@ func _dashboard_index_entry(
 	var detail := reason.strip_edges()
 	if not enabled and detail.is_empty():
 		detail = str(i18n.t("base.ui.dashboard.index.unavailable"))
+	var target_text := ""
+	if enabled:
+		target_text = _dashboard_index_focusable_target(section_id)
 	entries.append({
 		"id": section_id,
 		"label": str(i18n.t(label_key)),
 		"enabled": enabled,
 		"reason": detail,
+		"target": target_text,
 	})
+
+
+## Read-only focusable target path for one enabled index row, mirroring the
+## `_jump_to_dashboard_section` destination without moving focus.
+func _dashboard_index_focusable_target(section_id: String) -> String:
+	var control: Control = null
+	match section_id:
+		"demand":
+			control = _panel_first_row_control(demand_panel)
+		"production":
+			control = _panel_first_row_control(production_panel)
+		"zone_mix":
+			control = _panel_first_row_control(zone_mix_panel)
+		"district_budget":
+			control = _panel_first_row_control(district_budget_panel)
+		"policy":
+			control = dashboard_policy_button
+		"budget":
+			control = _panel_first_row_control(budget_panel)
+		"happiness":
+			control = _panel_first_row_control(happiness_panel)
+		"zone_growth":
+			control = _first_focusable_descendant(zone_growth_panel)
+		"maintenance":
+			control = _first_focusable_descendant(maintenance_panel)
+		"advisor":
+			control = _panel_first_row_control(advisor_panel)
+		"loans":
+			control = _dashboard_index_loans_target()
+		"season":
+			control = _panel_first_row_control(season_panel)
+		"service_staffing":
+			control = _panel_first_row_control(service_staffing_panel)
+		"age_roadmap":
+			control = _panel_first_row_control(age_roadmap_panel)
+		"events_summary":
+			control = _panel_first_row_control(events_summary_panel)
+		"construction_queue":
+			control = _panel_first_row_control(construction_queue_panel)
+	if control == null:
+		return ""
+	return _dashboard_index_control_path(control)
+
+
+func _panel_first_row_control(panel) -> Control:
+	if panel == null or not is_instance_valid(panel):
+		return null
+	if panel.has_method("rows"):
+		var rows_value = panel.rows()
+		if rows_value is Array and not (rows_value as Array).is_empty():
+			var first = (rows_value as Array)[0]
+			if first is Control:
+				var control := first as Control
+				if control.visible and control.focus_mode != Control.FOCUS_NONE:
+					return control
+	return _first_focusable_descendant(panel)
+
+
+func _dashboard_index_loans_target() -> Control:
+	if loans_panel == null or not is_instance_valid(loans_panel):
+		return null
+	var best: Control = null
+	var best_index := 1 << 30
+	for node in _dashboard_index_nodes(loans_panel):
+		if not (node is Button):
+			continue
+		var button := node as Button
+		var node_name := str(button.name)
+		if not node_name.begins_with("RepayLoan"):
+			continue
+		if not _dashboard_index_locally_visible(button, loans_panel):
+			continue
+		if button.focus_mode == Control.FOCUS_NONE or button.disabled:
+			continue
+		var suffix := node_name.substr("RepayLoan".length())
+		var row_index := int(suffix) if suffix.is_valid_int() else (1 << 29)
+		if row_index < best_index:
+			best_index = row_index
+			best = button
+	if best != null:
+		return best
+	return _first_focusable_descendant(loans_panel)
+
+
+func _first_focusable_descendant(root: Node) -> Control:
+	if root == null:
+		return null
+	for child in root.get_children():
+		if not (child is CanvasItem) or not (child as CanvasItem).visible:
+			continue
+		if child is Control:
+			var control := child as Control
+			if control.focus_mode != Control.FOCUS_NONE:
+				if not (control is BaseButton) \
+						or not (control as BaseButton).disabled:
+					return control
+		var nested := _first_focusable_descendant(child)
+		if nested != null:
+			return nested
+	return null
+
+
+func _dashboard_index_nodes(root: Node) -> Array:
+	var nodes: Array = []
+	if root == null:
+		return nodes
+	for child in root.get_children():
+		nodes.append(child)
+		nodes.append_array(_dashboard_index_nodes(child))
+	return nodes
+
+
+func _dashboard_index_locally_visible(node: Node, root: Node) -> bool:
+	var current := node
+	while current != null and current != root:
+		if current is CanvasItem and not (current as CanvasItem).visible:
+			return false
+		current = current.get_parent()
+	return current == root
+
+
+func _dashboard_index_control_path(control: Control) -> String:
+	if control == null:
+		return ""
+	var parts := PackedStringArray()
+	var node: Node = control
+	while node != null and node != dashboard_panel:
+		var part := str(node.name)
+		if part.is_empty():
+			return ""
+		parts.append(part)
+		node = node.get_parent()
+	if node == null:
+		return ""
+	parts.reverse()
+	return "/".join(parts)
 
 
 ## One truthful entry per currently visible dashboard section, in the exact
