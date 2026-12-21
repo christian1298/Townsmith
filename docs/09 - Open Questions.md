@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-31
+updated: 2026-12-21
 tags:
   - townsmith
   - questions
@@ -217,12 +217,12 @@ These support D-033, whose core data model and first server/bridge slices are im
 
 ## Content identity questions
 
-These support D-034 (accepted 2026-11-23). The bridge v1 is implemented: a base-only save stays v1 and byte-identical, a save made with one live pack writes outer v2 and the `content` object, and load verifies it before any store or `.tsbp`. Q-117 is answered by D-035 (Accepted 2026-12-03): strict load stays fail-closed, while `world_load_content_checked(..., true)` inspects a missing or mismatched pack read-only, retains the recorded identity, and refuses later saves with `content_read_only`. Q-116 and Q-118 are answered by proposed ADRs D-036 and D-037; both were reviewed on 2026-12-03 and deliberately deferred to the Phase 7 loader wave after merge/conflict application and migration fixtures, so neither ADR is accepted and no loader code exists for either. The server CLI, client mismatch screen, and simulation freeze list remain open as Q-129.
+These support D-034 (accepted 2026-11-23). The bridge v1 is implemented: a base-only save stays v1 and byte-identical, a save made with one live pack writes outer v2 and the `content` object, and load verifies it before any store or `.tsbp`. Q-117 is answered by D-035 (Accepted 2026-12-03): strict load stays fail-closed, while `world_load_content_checked(..., true)` inspects a missing or mismatched pack read-only, retains the recorded identity, and refuses later saves with `content_read_only`. Q-116 and Q-118 are answered by proposed ADRs D-036 and D-037; both were reviewed on 2026-12-03 and deliberately deferred to the Phase 7 loader wave after merge/conflict application and migration fixtures, so neither ADR is accepted and no loader code exists for either. The server CLI, client mismatch screen, and the code-grounded simulation freeze list are now recorded under Q-129; a bridge-wide freeze and any mismatch repair path remain open.
 
 | ID | Question | Current assumption / recommendation | Priority |
 |---|---|---|---|
 | **Q-117** | How does a content-bound world load when the required pack is missing, and what can a read-only mode safely preserve? | **Answered 2026-12-03 by D-035 (Accepted):** strict load stays fail-closed; the opt-in `world_load_content_checked(..., true)` opens a read-only inspector with status `missing`/`mismatch`, keeps unknown IDs opaque, retains the recorded identity, and blocks saves with `content_read_only`. | High |
-| **Q-129** | What remains outside D-035 v1 for inspecting a content-bound world? | **Partially answered:** server `--accept-missing-content` read-only load (B-181) and the local read-only content-mismatch screen (B-183) are implemented; the exact content-dependent simulation freeze list remains open. | Normal |
+| **Q-129** | What remains outside D-035 v1 for inspecting a content-bound world? | **Partially answered:** server `--accept-missing-content` read-only load (B-181) and the local read-only content-mismatch screen (B-183) are implemented. The code-grounded freeze list is now recorded in [[93 - Live Content and Save Identity]] § "Read-only simulation freeze list (Q-129)": the server hard-refuses time control, economy/tax, road/placement/settlement mutations, blueprint locks, journal rollback, and every save with `content_read_only`, and `advance_day` is a silent no-op, while reads, interest views, chat, session lifecycle, and operator ban/kick actions stay available; the bridge v1 boundary still guards only saves and placement voxel edits. Still open: a bridge-wide simulation freeze, content hot-reload/pack switching (Q-130), and mismatch repair/migration (D-036/D-037). | Normal |
 
 ## Voxel edit questions
 
@@ -555,7 +555,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-123–Q-124 | Authoritative command journal and Admin rollback (D-040 accepted; answered Option A) |
 | Q-125–Q-126 | Remote transport and authentication (D-041 accepted; answered Option A) |
 | Q-127–Q-128 | Content registry modes and trust (D-042 accepted; answered Option A) |
-| Q-129 | Missing-content server CLI and local mismatch screen shipped; exact simulation freeze list remains open |
+| Q-129 | Missing-content server CLI, local mismatch screen, and read-only freeze list recorded; bridge-wide freeze and mismatch repair remain open |
 | Q-130 | Live content pack adoption, switching, and dropping (D-045) |
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred; D-055 proposed) |
 | Q-132 | Per-IP handshake-attempt budget (answered 2026-12-31 by D-054) |

@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-31
+updated: 2026-12-21
 tags:
   - townsmith
   - modding
@@ -222,7 +222,70 @@ malformed/non-content states, buttons, keyboard/pad, and EN/DE a11y, printing
 
 ## Server read-only missing-content mode (2026-12-31)
 
-`townsmith-server --accept-missing-content` is the D-035/Q-129 server opt-in for inspecting a content-bound save whose recorded live pack is missing or mismatched. Strict loads are unchanged and remain fail-closed (`save.content_missing`, `save.content_mismatch`, `save.content_identity_missing`, format/version checks). With the flag, `ServerWorld::load_from_content_checked` loads the ordinary stores/terrain read-only, keeps the recorded content identity for diagnostics without resolving, remapping, substituting, or dropping unknown IDs, and does not install a mismatched `runtime_content`. Startup reports `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`. Every save refuses with `content_read_only`; mutating protocol commands reject the same code; `advance_day` is a no-op; base-only and matching live-pack worlds remain read-write and byte-identical. The exact simulation freeze list remains Q-129.
+`townsmith-server --accept-missing-content` is the D-035/Q-129 server opt-in for inspecting a content-bound save whose recorded live pack is missing or mismatched. Strict loads are unchanged and remain fail-closed (`save.content_missing`, `save.content_mismatch`, `save.content_identity_missing`, format/version checks). With the flag, `ServerWorld::load_from_content_checked` loads the ordinary stores/terrain read-only, keeps the recorded content identity for diagnostics without resolving, remapping, substituting, or dropping unknown IDs, and does not install a mismatched `runtime_content`. Startup reports `SERVER_CONTENT_READ_ONLY status=ok mode=read_only content_read_only=true reason=missing|mismatch pack=<id> version=<v> checksum=<blake3:…>`. Every save refuses with `content_read_only`; mutating protocol commands reject the same code; `advance_day` is a no-op; base-only and matching live-pack worlds remain read-write and byte-identical. The exact simulation freeze list is recorded below.
+
+## Read-only simulation freeze list (Q-129)
+
+> [!info] Scope
+> This is the code-grounded freeze list for a world opened without its recorded content pack. Two surfaces implement D-035: the authoritative server (`--accept-missing-content`) and the Godot bridge (`world_load_content_checked(..., true)`). **Hard refusal** means the call returns the stable `content_read_only` code; **silent no-op** means the call succeeds but changes nothing.
+
+### Authoritative server (`crates/server`)
+
+`ServerWorld::load_from_content_checked` sets `content_read_only` from `ContentLoadMode::ReadOnlyMissing` / `ReadOnlyMismatch` (`crates/server/src/save.rs`, `content_load_mode`). The flag is process state only: it is never persisted (`world.rs`, `set_content_read_only`) and a rollback transplant deliberately preserves it (`world.rs`, `apply_rollback_save`). The command gate lives in `ServerWorld::evaluate` and applies to both the socket path (`apply_session_decided`) and the in-process `apply` API.
+
+| System | State in read-only world | Enforced by (file/code) | Refusal code | Notes |
+|---|---|---|---|---|
+| Simulation tick (`advance_day` / `tick`) | **Frozen: silent no-op** | `crates/server/src/world.rs` `advance_day` early-returns `idle_tick()` when `content_read_only` | none | Returns the current ledger; no tick, day, treasury, or checksum change |
+| Time control (`time_control`: pause/resume/step/speed) | **Frozen: hard refusal** | `world.rs` `command_mutates_read_only_world`, gate in `evaluate` | `content_read_only` | `step` is the only other caller of the private `advance_unpaused` |
+| Time vote (`time_vote`: call/yes/no/cancel) | **Frozen: hard refusal** | same | `content_read_only` | No vote can open or resolve |
+| Economy day / treasury / loans | **Frozen** through `advance_day` | `world.rs` `advance_day` | none | `idle_tick` still reports balance and debt |
+| City tax rates (`set_tax`) | **Frozen: hard refusal** | `command_mutates_read_only_world` | `content_read_only` | Also one of the paths that increments the tick |
+| Settlement mutations (`found_settlement`, `settlement_invite`, `settlement_set_role`, `settlement_remove_member`, `settlement_claim`, `settlement_rename`, `settlement_transfer`, `settlement_set_tax`, `settlement_release`) | **Frozen: hard refusal** | same | `content_read_only` | |
+| Road network (`place_road`) | **Frozen: hard refusal** | same | `content_read_only` | |
+| Placements (`place_blueprint`, `move_building`, `edit_placement_voxels`) | **Frozen: hard refusal** | same | `content_read_only` | |
+| Blueprint locks (`blueprint_lock`, `blueprint_unlock`) | **Frozen: hard refusal** | same | `content_read_only` | Advisory and in-memory; `server_status` may still expire old locks |
+| Construction progression | **Frozen transitively** | The server has no autonomous construction advance; the store changes only through the refused placement commands | `content_read_only` | Loaded sites remain visible in snapshots |
+| Population, employment, building counts | **Not simulated**: static aggregates loaded from the save | No assignment in `world.rs`; read through `snapshot` / `server_status` | n/a | |
+| Jobs, utilities, civic services | **Not simulated** on the server | `advance_day` documents that v0 has no utility or civic sites; `tick_with_infrastructure(..., 0, 0)` | n/a | The bridge simulates these |
+| Saves (manual, disconnect, autosave, shutdown, rotating) | **Frozen: hard refusal** | `crates/server/src/save.rs` `to_save_json_pretty` returns `SaveError::ContentReadOnly`; `listen.rs` `persist` prints the failure | `content_read_only` | No `.tmp`/`.bak` residue. A configured `--save` makes the disconnect save return an error, and a shutdown save exits 1; autosave cannot trigger because the tick never advances |
+| Journal rollback (`journal_rollback_preview`, `journal_rollback_apply`) | **Frozen: hard refusal** | `crates/server/src/listen.rs` `handle_rollback` guard | `content_read_only` | `apply` is also in the command refusal set |
+| Journal append | **Not frozen** | `listen.rs` `append_journal` has no read-only check | n/a | Observation log, not world state |
+| Chat (`chat`) | **Available** | Not in the refusal set; `world.rs` `apply_chat` | n/a | In-memory ring, never saved, not in the checksum |
+| Chat history (`chat_since`) and interest view (`set_interest`) | **Available** | Not in the refusal set | n/a | Per-session/view state, not in the checksum |
+| Reads (`server_status`, `player_list`, `settlement_list`, `settlement_at`, `blueprint_locks`, `placement_edits`, `audit_log`, `content_definition`) | **Available** | Not in the refusal set | n/a | `server_status` can lazily expire advisory locks |
+| Session lifecycle (`hello`, `auth_join`, `resume`, `ping`, `logout`, `disconnect`) | **Available** | Not in the refusal set | n/a | A hello still registers a player in memory, but no save can persist it |
+| Operator actions (`kick`, `ban`, `unban`, `ban_ip`, `unban_ip`, `list_bans`) | **Available** | Handled by the listener, never the world evaluator | n/a | Change sockets and ban sidecars, not world state |
+| Runtime live content | **Not installed** | `crates/server/src/main.rs` installs `runtime_content` only when `!world.is_content_read_only()` | n/a | The recorded save identity stays for diagnostics |
+
+The heartbeat reports `kind=read_only` with the retained saved identity (`listen.rs`, `heartbeat_sample`), never served `live` content. `crates/server/tests/accept_missing_content.rs` pins the load/refuse contract, `journal_rollback_listen.rs` pins the rollback refusal, and `status_identity.rs` pins the heartbeat identity.
+
+### Godot bridge (`crates/godot_ext`)
+
+The bridge is still the D-035 v1 boundary. `world_load_content_checked` records the flag and reports `content_read_only` in its result (`crates/godot_ext/src/lib.rs`, `world_load_impl`), but only two production entry points consult it. The `world_content_read_only` mutex is read at exactly those sites; there is no other read-only guard in the extension.
+
+| System | State in read-only world | Enforced by (file/code) | Refusal code | Notes |
+|---|---|---|---|---|
+| Saves (`world_save`, `world_save_with_library`, async `world_save_prepare`; `world_save_start`/`poll` only act on prepared data) | **Frozen: hard refusal** | `lib.rs` `world_save_impl` guard | `content_read_only` | Every save entry point shares this implementation |
+| Placement voxel edits (`edit_placement_voxels`) | **Frozen: hard refusal** | `lib.rs` guard | `content_read_only` | |
+| `world_clear_placements` | **Allowed, clears the flag** | `lib.rs` `world_clear_placements` resets `world_content_read_only` | n/a | Recorded by D-035; an exact later load also restores read-write. After the clear, a save of the emptied world is no longer refused |
+| City simulation, construction, population, jobs, economy, zones, roads, utilities, services, policies, research, transit, terrain, settlements, placement mutators | **Not gated** | No `world_content_read_only` check exists in these functions | n/a | Mutations are in-memory only because saves refuse; reachable through the bridge API, not the shipped UI |
+
+### Client UI (`godot`)
+
+| Surface | State in read-only world | Enforced by | Refusal code | Notes |
+|---|---|---|---|---|
+| Content mismatch screen | **Available, display-only** | `godot/content_mismatch_screen.gd` | n/a | Retry/close; never downloads, substitutes, remaps, or saves |
+| World process loop while the panel is open | **Frozen: modal** | `godot/world_placement.gd` `_process` early return, `_autosave_should_write`, `_input` / `_unhandled_input` | n/a | A load-failure modal freeze, not a read-only world |
+| Multiplayer client | **No dedicated read-only screen** | `godot/mp_client.gd` shows the mismatch screen only for a `content_hash.mismatch` hello reject | n/a | A `content_read_only` command reject has no dedicated UI |
+
+### What is NOT covered by D-035 v1
+
+- **A bridge-wide simulation freeze.** Only saves and placement voxel edits refuse in `crates/godot_ext`; every other bridge mutator runs. Its result cannot be saved, but the in-memory world can diverge from the file.
+- **Content hot-reload or pack switching.** The read-only flag clears only on a later exact load (server and bridge) or `world_clear_placements` (bridge). There is no live rebind; pack adoption/switching is Q-130.
+- **Mismatch repair or migration.** No download, install, remap, substitute, or drop. D-036/D-037 are Proposed with no loader code.
+- **A player-facing read-only multiplayer screen.** The heartbeat/status `kind=read_only` is the only live signal today.
+- **Persisting the mode.** `content_read_only` is process state, re-derived from the save identity on every load.
+- **Server-side city simulation beyond the economy.** The server has no construction/population/jobs/utilities/services advance loop to freeze; those live in the bridge and the headless city loop.
 
 ## Offline save comparison (2026-12-31)
 
