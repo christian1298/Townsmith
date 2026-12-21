@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -42,6 +42,7 @@ tags: [editor, roadmap, phase-7]
 | Marker | Covers |
 |---|---|
 | `EDITOR_SMOKE solid=257 quads=14 surfaces=1 status=ok` | Base editor scene and mesh |
+| `EDITOR_LARGE_VOLUME status=ok checks=22 chunks=16,8,16 voxels=512,256,512 allocated=4 solid=4 bytes=1125 hash=blake3:... roundtrip=1` | 512 × 256 × 512 sparse volume: far-corner writes, 4 of 2,048 chunks allocated, `.tsbp` save/clear/load with a stable hash |
 | `bench_editor_remesh --runs 3` | Full vs chunk-local remesh: ~78.5 ms vs ~0.99 ms median, ~79x speedup (developer machine) |
 | `BLUEPRINT_SMOKE solid=257 props=1 hash=blake3:5c73f3532f7e6608ee61308baf86d66244b9172002e1eb5628a158ca3ac9d098 status=ok` | Blueprint roundtrip |
 | `EDITOR_SELECTION status=ok checks=13 copy=1 cut=1 paste=1` | Selection copy/cut/paste |
@@ -125,7 +126,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** `world_save_prepare` serializes on the main thread (~0.4 ms) and a Rust worker owns the durable write; `world_save_poll` finishes on a later frame. Manual saves and exit join, a second start is refused with `save.busy`, and the sticky failure path is unchanged (`AUTOSAVE_ASYNC checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.40`). | Shipped |
-| 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
+| 7 | **Width.** The editor derives its bounds from the live core volume and `--volume-chunks` opens any valid grid up to 32 chunks per axis / 4,096 total; the large smoke builds 512 × 256 × 512 and round-trips it (`EDITOR_LARGE_VOLUME status=ok ... roundtrip=1`). Storage was already chunk-sparse; the package's declared-grid cap now follows the same chunk budget. | Shipped |
 | 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state; there is no repair/regenerate pass for saves whose thumbnail failed. | Partial |
 | 9 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
@@ -144,7 +145,7 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 | 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Shipped (#769): `EDITOR_LIBRARY_IMPORT checks=19` |
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Shipped (#769): bounded Library popup |
 | 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
-| 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Open |
+| 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Shipped: `EDITOR_LARGE_VOLUME` (512 × 256 × 512) |
 | 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#770: browser gallery; no repair pass) |
 | 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |
 
@@ -176,3 +177,7 @@ Wave 69 closed the thumbnail and browser gaps and added release evidence. #790 r
 ## 10. 2026-12-09 Wave 70 status
 
 Wave 70 added release evidence and the last authoring library action. The Library popup can delete a package with confirmation (`EDITOR_LIBRARY_DELETE checks=17`) while import and thumbnail repair stay unchanged. The standalone browser is read-only and now lists packages that declare dependencies: `inspect_archive` validates the package but reports the declaration instead of failing it, and the details pane marks the package unresolved (`BLUEPRINT_BROWSER ... rows=3 ... deps=1`). Resolving or activating those dependencies remains open. Copy/paste now carries voxels, doors, and props with one undo entry (`EDITOR_CLIPBOARD`); mirroring already shipped in the shape tool. Remaining editor gaps: authored textures, wider volumes, dependency activation, and the recorded human playtest. Locale: editor 283 / world 845 / content 34, 0 missing.
+
+## 11. 2026-12-21 Wave 97 status
+
+Gap 7 (width) closed. The editor no longer hard-codes its volume geometry: `_volume_chunks`, `_volume_voxels`, `_volume_bounds`, and `_volume_origin` are read from the live core volume, the pad and camera frame the actual footprint, and `--volume-chunks XxYxZ` opens any grid inside the core cap (32 chunks per axis, 4,096 total). The large contract runs at 512 × 256 × 512 (16 × 8 × 16 chunks): it writes the origin, a chunk boundary, the centre, and the far corner, asserts only 4 of 2,048 chunks are allocated, then saves, clears, and reloads a `.tsbp` package with a stable content hash (`EDITOR_LARGE_VOLUME status=ok checks=22 chunks=16,8,16 voxels=512,256,512 allocated=4 solid=4 bytes=1125 hash=blake3:5540dd632b497934833509ecfb0f34070efc515ea3b508a57a1bb4504568c5d1 roundtrip=1`). The volume was already chunk-sparse; the package's declared-grid cap now follows the same 4,096-chunk budget (a load policy, not a v1 format change), so old `.tsbp` packages and the small-volume golden hashes are unchanged. The default editor volume stays 160 × 96 × 160.

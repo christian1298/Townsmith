@@ -294,9 +294,10 @@ mod tests {
             other => panic!("expected a declared-volume rejection, got {other:?}"),
         }
 
-        // 16³ is a valid `VolumeConfig` (4096 chunks) but still far over the
-        // decode budget, so the guard must fire before the slot table.
-        let bytes = header([16, 16, 16], 0, 0);
+        // 17 chunks on one axis is over the total chunk budget even though the
+        // per-axis cap alone would allow it; the capacity guard fires before
+        // `VolumeConfig` is built.
+        let bytes = header([17, 16, 16], 0, 0);
         assert!(matches!(
             decode_voxels(&bytes),
             Err(BlueprintError::TooLarge {
@@ -304,6 +305,15 @@ mod tests {
                 ..
             })
         ));
+
+        // 16³ is exactly the chunk budget (4096 chunks, 512³ voxels). With no
+        // records it decodes to an empty sparse volume instead of allocating
+        // 134M voxels.
+        let bytes = header([16, 16, 16], 0, 0);
+        let decoded = decode_voxels(&bytes).expect("largest valid grid decodes");
+        assert_eq!(decoded.volume.config().chunks(), [16, 16, 16]);
+        assert_eq!(decoded.volume.chunks_allocated(), 0);
+        assert!(decoded.volume.is_empty());
     }
 
     #[test]

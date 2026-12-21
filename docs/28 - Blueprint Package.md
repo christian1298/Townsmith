@@ -2,7 +2,7 @@
 title: Blueprint Package
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-21
 tags:
   - townsmith
   - vertical-slice
@@ -28,7 +28,7 @@ river_house_01.tsbp (zip)
 - `blueprint.json` is capped at 1 MiB.
 - `voxels.bin` is capped at 64 MiB.
 - Solid voxels are capped at 8M.
-- The declared volume grid is capped at 8M voxels of capacity (244 chunks of 32³). The volume config and header solid count are checked before any chunk storage is allocated; the stream solid count is accumulated from non-air RLE runs while decoding.
+- The declared volume grid follows the chunk budget: at most 4,096 chunks of 32³ (134,217,728 nominal voxels; the largest cube is 512 × 512 × 512). Volumes are sparse, so a declared grid costs only its chunk slot table; the volume config and header solid count are checked before any chunk storage is allocated, and the stream solid count is accumulated from non-air RLE runs while decoding. Decoded chunk data stays bounded by the chunk count (4,096 × 32,768 voxels = 256 MiB at two bytes per voxel). This is a load policy, not a format change: the v1 header and encoding are unchanged, so existing packages still load.
 
 ## 2. `blueprint.json` v1
 
@@ -88,7 +88,7 @@ palette: u16 × palette_len   # entry 0 = air
 runs: (palette_index u16, count u16) × run_count
 ```
 
-The stream is the existing `EncodedChunk`/RLE encoding, not a second voxel format. It is stored with zip `Stored` compression for v1; zstd/deflate can be added as a new format version. A stream whose declared grid capacity, header solid count, or cumulative non-air run count exceeds the 8M budget is rejected before the corresponding dense chunk storage is allocated.
+The stream is the existing `EncodedChunk`/RLE encoding, not a second voxel format. It is stored with zip `Stored` compression for v1; zstd/deflate can be added as a new format version. A stream whose declared grid exceeds the 4,096-chunk budget, whose header solid count or cumulative non-air run count exceeds the 8M solid budget, or whose bytes exceed the 64 MiB stream cap is rejected before the corresponding chunk storage is allocated.
 
 ## 4. Content hash
 

@@ -12,6 +12,39 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
+# Large sparse volume: 512 x 256 x 512 (16 x 8 x 16 chunks) writes across the
+# far corner and round-trips a .tsbp package. Two runs must print the identical
+# marker (same allocated chunks, package bytes, and content hash).
+LARGE_MARKERS=()
+for run in 1 2; do
+	set +e
+	OUTPUT="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://editor.tscn -- --large-volume-smoke --volume-chunks 16x8x16 2>&1)"
+	GODOT_STATUS=$?
+	set -e
+	printf '%s\n' "$OUTPUT"
+	if [[ $GODOT_STATUS -ne 0 ]]; then
+		echo "Large volume smoke failed: Godot exited with status $GODOT_STATUS" >&2
+		exit 1
+	fi
+	LINE="$(grep "EDITOR_LARGE_VOLUME " <<<"$OUTPUT" | tail -1 || true)"
+	if [[ -z "$LINE" ]]; then
+		echo "Large volume smoke failed: no marker" >&2
+		exit 1
+	fi
+	if [[ "$LINE" != *"status=ok"* || "$LINE" != *"chunks=16,8,16"* \
+			|| "$LINE" != *"voxels=512,256,512"* || "$LINE" != *"roundtrip=1"* ]]; then
+		echo "Large volume smoke contract mismatch: $LINE" >&2
+		exit 1
+	fi
+	LARGE_MARKERS+=("$LINE")
+done
+if [[ "${LARGE_MARKERS[0]}" != "${LARGE_MARKERS[1]}" ]]; then
+	echo "Large volume smoke is not deterministic:" >&2
+	echo "  run 1: ${LARGE_MARKERS[0]}" >&2
+	echo "  run 2: ${LARGE_MARKERS[1]}" >&2
+	exit 1
+fi
+
 # The editor scene owns its own smoke path, so run it directly instead of the
 # default main scene.
 set +e

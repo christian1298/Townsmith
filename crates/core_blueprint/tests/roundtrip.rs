@@ -102,6 +102,37 @@ fn empty_volume_roundtrips() {
 }
 
 #[test]
+fn sparse_large_volume_roundtrips() {
+    let dir = temp_dir("large-sparse");
+    let path = dir.join("large.tsbp");
+    let config = VolumeConfig::new(16, 8, 16).expect("512 x 256 x 512");
+    let mut volume = VoxelVolume::new(config).expect("volume");
+    volume.set_voxel(VolumePos::new(0, 0, 0), 1).unwrap();
+    volume.set_voxel(VolumePos::new(511, 255, 511), 5).unwrap();
+    let blueprint = Blueprint::new(
+        BlueprintMetadata::new("local:large", "Large Sparse"),
+        volume,
+    );
+    let hash = save_tsbp_with_hash(&path, &blueprint).expect("save");
+
+    // Two occupied chunks out of 2,048 slots: the package stays tiny.
+    let bytes = fs::metadata(&path).expect("package metadata").len();
+    assert!(bytes < 64 * 1024, "sparse package is {bytes} bytes");
+
+    let loaded = load_tsbp(&path).expect("load");
+    assert_eq!(loaded.volume.config().chunks(), [16, 8, 16]);
+    assert_eq!(loaded.volume.config().voxels(), [512, 256, 512]);
+    assert_eq!(loaded.volume.chunks_allocated(), 2);
+    assert_eq!(loaded.volume.get_voxel(VolumePos::new(0, 0, 0)), Ok(1));
+    assert_eq!(
+        loaded.volume.get_voxel(VolumePos::new(511, 255, 511)),
+        Ok(5)
+    );
+    assert_eq!(loaded.metadata.content_hash, hash);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hash_is_stable_and_depends_on_voxels() {
     let blueprint = test_blueprint();
     let voxels = encode_voxels(&blueprint.volume).unwrap();

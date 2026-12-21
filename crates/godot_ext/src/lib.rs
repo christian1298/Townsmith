@@ -19359,11 +19359,12 @@ impl TownsmithCore {
     ///
     /// Returns `created` (`bool`), the configuration keys from
     /// [`Self::editor_volume_size_voxels`], `solid_voxels`, `footprint_m2`,
-    /// `allocated_chunks`, `chunk_capacity`, `mesh_dirty`, `mesh_builds`,
-    /// `last_mesh_quads`, `last_mesh_vertices`, `last_mesh_indices`, and
-    /// `mesh_ms` (core meshing plus packed-array conversion for the last
-    /// build). `footprint_m2` is the ground area with at least one solid
-    /// voxel. Without a volume it returns
+    /// `allocated_chunks`, `chunk_capacity` (this volume's configured chunk
+    /// slots), `max_chunks` (the global core cap), `mesh_dirty`,
+    /// `mesh_builds`, `last_mesh_quads`, `last_mesh_vertices`,
+    /// `last_mesh_indices`, and `mesh_ms` (core meshing plus packed-array
+    /// conversion for the last build). `footprint_m2` is the ground area with
+    /// at least one solid voxel. Without a volume it returns
     /// `{ "created": false, "error": "no_editor_volume" }`.
     ///
     /// **Main thread only.**
@@ -19387,7 +19388,10 @@ impl TownsmithCore {
         result.set("footprint_m2", solid_footprint_m2(&state.volume));
         result.set("material_cost", slice_material_cost(&materials));
         result.set("allocated_chunks", state.volume.chunks_allocated() as i64);
-        result.set("chunk_capacity", MAX_CHUNKS as i64);
+        // The volume's own slot count, not the global core cap: a larger
+        // configured volume reports its real capacity in the stats readout.
+        result.set("chunk_capacity", state.volume.config().chunk_count() as i64);
+        result.set("max_chunks", MAX_CHUNKS as i64);
         result.set("mesh_dirty", state.mesh_dirty);
         result.set("mesh_builds", state.mesh_builds as i64);
         result.set("last_mesh_quads", state.last_mesh_quads as i64);
@@ -30099,6 +30103,16 @@ mod tests {
         assert!(editor_config_from_args(-1, 3, 5).is_err());
         assert!(editor_config_from_args(33, 3, 5).is_err());
         assert!(editor_config_from_args(32, 32, 32).is_err());
+        // 17 x 16 x 16 is within the per-axis cap but over the total budget.
+        assert!(editor_config_from_args(17, 16, 16).is_err());
+    }
+
+    #[test]
+    fn editor_config_accepts_a_large_sparse_volume() {
+        let large = editor_config_from_args(16, 8, 16).expect("512 x 256 x 512");
+        assert_eq!(large.chunks(), [16, 8, 16]);
+        assert_eq!(large.voxels(), [512, 256, 512]);
+        assert_eq!(large.chunk_count(), 2048);
     }
 
     #[test]
