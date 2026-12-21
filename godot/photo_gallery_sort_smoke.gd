@@ -407,7 +407,15 @@ func _run_reuse_focus_slideshow_delete() -> void:
 	_check(["focus", "keys"], gallery.cycle_focus(1) == "copy_path" \
 		and gallery.copy_path_focused() \
 		and gallery.copy_path_button().has_focus() \
-		and gallery.focus_area() == "copy_path", "keys.tab_to_copy_path")
+		and gallery.focus_area() == "copy_path" \
+		and gallery.cycle_focus(1) == "copy_metadata" \
+		and gallery.copy_metadata_focused() \
+		and gallery.copy_metadata_button().has_focus() \
+		and gallery.focus_area() == "copy_metadata" \
+		and gallery.cycle_focus(1) == "export_tsv" \
+		and gallery.export_tsv_focused() \
+		and gallery.export_tsv_button().has_focus() \
+		and gallery.focus_area() == "export_tsv", "keys.tab_to_copy_path")
 	_check(["focus", "keys"], gallery.cycle_focus(1) == "delete_all" \
 		and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus() \
@@ -420,6 +428,10 @@ func _run_reuse_focus_slideshow_delete() -> void:
 		and gallery.sort_button().has_focus() \
 		and gallery.focus_copy_path() and gallery.copy_path_focused() \
 		and gallery.copy_path_button().has_focus() \
+		and gallery.focus_copy_metadata() and gallery.copy_metadata_focused() \
+		and gallery.copy_metadata_button().has_focus() \
+		and gallery.focus_export_tsv() and gallery.export_tsv_focused() \
+		and gallery.export_tsv_button().has_focus() \
 		and gallery.focus_delete_all() and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus() \
 		and gallery.focus_grid() and gallery.focused_button().has_focus(), "focus.ring_toggle")

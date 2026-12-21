@@ -17903,14 +17903,15 @@ func _handle_photo_gallery_event(event: InputEvent) -> bool:
 
 
 ## Arrows select (or slide the preview, with Home/End jumping to the clamped
-## ends), Tab/Shift+Tab cycles the grid → Sort → Copy path → Delete all action
-## ring, Sort owns Left/Right order cycling while focused, Copy path/Delete all
-## Left/Right step the ring, and Up/Down walk the ring actions or move the
-## grid rows. Enter/Space/A activates the focused action (preview, cycle sort,
-## copy the selected path, or the Cancel-default Delete all confirmation),
-## Ctrl+C copies the selected/previewed photo's absolute path, Delete asks for
-## the selected photo, Esc/B backs out, and L closes the overlay. F12, G, Z,
-## and X are consumed so a capture can never photograph the gallery.
+## ends), Tab/Shift+Tab cycles the grid → Sort → Copy path → Copy metadata →
+## Export TSV → Delete all action ring, Sort owns Left/Right order cycling
+## while focused, action Left/Right step the ring, and Up/Down walk the ring
+## actions or move the grid rows. Enter/Space/A activates the focused action
+## (preview, cycle sort, copy path, copy metadata, export TSV, or the
+## Cancel-default Delete all confirmation), Ctrl+C copies the
+## selected/previewed photo's absolute path, Delete asks for the selected
+## photo, Esc/B backs out, and L closes the overlay. F12, G, Z, and X are
+## consumed so a capture can never photograph the gallery.
 func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 	if event.ctrl_pressed and not event.shift_pressed \
 			and not event.alt_pressed \
@@ -17929,6 +17930,8 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(-1)
 			elif photo_gallery.copy_path_focused() \
+					or photo_gallery.copy_metadata_focused() \
+					or photo_gallery.export_tsv_focused() \
 					or photo_gallery.delete_all_focused():
 				photo_gallery.cycle_focus(-1)
 			else:
@@ -17939,6 +17942,8 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(1)
 			elif photo_gallery.copy_path_focused() \
+					or photo_gallery.copy_metadata_focused() \
+					or photo_gallery.export_tsv_focused() \
 					or photo_gallery.delete_all_focused():
 				photo_gallery.cycle_focus(1)
 			else:
@@ -17978,8 +17983,14 @@ func _gallery_move_up() -> void:
 		photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
 	elif photo_gallery.delete_all_focused():
 		photo_gallery.focus_sort()
-	elif photo_gallery.copy_path_focused():
+	elif photo_gallery.export_tsv_focused():
 		if not photo_gallery.focus_delete_all():
+			photo_gallery.focus_grid()
+	elif photo_gallery.copy_metadata_focused():
+		if not photo_gallery.focus_export_tsv():
+			photo_gallery.focus_grid()
+	elif photo_gallery.copy_path_focused():
+		if not photo_gallery.focus_copy_metadata():
 			photo_gallery.focus_grid()
 	elif photo_gallery.sort_focused():
 		if not photo_gallery.focus_copy_path():
@@ -17996,6 +18007,8 @@ func _gallery_move_down() -> void:
 	if photo_gallery.confirm_visible() or photo_gallery.preview_visible():
 		photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
 	elif photo_gallery.sort_focused() or photo_gallery.copy_path_focused() \
+			or photo_gallery.copy_metadata_focused() \
+			or photo_gallery.export_tsv_focused() \
 			or photo_gallery.delete_all_focused():
 		photo_gallery.focus_grid()
 	else:
@@ -18003,9 +18016,10 @@ func _gallery_move_down() -> void:
 
 
 ## Pad: D-pad selects (or slides the preview), Up walks grid top row → Sort →
-## Copy path → Delete all → Sort and Down returns to the grid, Left/Right step
-## the action ring (Sort keeps order cycling), A previews/activates the focused
-## action (copies the selected path in Copy path), B backs out (including the
+## Copy path → Copy metadata → Export TSV → Delete all → Sort and Down returns
+## to the grid, Left/Right step the action ring (Sort keeps order cycling), A
+## previews/activates the focused action (copies path, copies metadata, or
+## exports TSV in the focused action), B backs out (including the
 ## confirmation), X asks to delete one, Y closes the overlay. LB/RB slide the
 ## preview and are still consumed on the grid. L3 leaves photo mode through
 ## `_input`.
@@ -18019,6 +18033,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(-1)
 			elif photo_gallery.copy_path_focused() \
+					or photo_gallery.copy_metadata_focused() \
+					or photo_gallery.export_tsv_focused() \
 					or photo_gallery.delete_all_focused():
 				photo_gallery.cycle_focus(-1)
 			else:
@@ -18029,6 +18045,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 			elif photo_gallery.sort_focused():
 				photo_gallery.cycle_sort(1)
 			elif photo_gallery.copy_path_focused() \
+					or photo_gallery.copy_metadata_focused() \
+					or photo_gallery.export_tsv_focused() \
 					or photo_gallery.delete_all_focused():
 				photo_gallery.cycle_focus(1)
 			else:

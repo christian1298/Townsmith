@@ -16,13 +16,13 @@ extends RefCounted
 ##   Left/Right while Sort owns focus cycles backward/forward, and Down returns
 ##   to the grid. Every sort swap is immediate (no tween, so reduced motion has
 ##   nothing to shorten) and announces a bounded polite update.
-## - The focus ring is `grid → Sort → Copy path → Delete all → grid`
-##   (`FOCUS_RING`). **Copy path** is a focusable action in the same action bar
-##   between Sort and Delete all, visible/enabled/focusable only while the
-##   gallery is open on a readable selected entry (hidden/disabled when empty,
-##   missing, or with no selection; focus falls back to the grid or root). It
-##   writes nothing: activating it (click, Enter/Space/A, or Ctrl+C while the
-##   gallery owns input) copies the selected photo's exact absolute OS
+## - The focus ring is `grid → Sort → Copy path → Copy metadata → Export TSV
+##   → Delete all → grid` (`FOCUS_RING`). **Copy path** is a focusable action in
+##   the same action bar between Sort and Delete all, visible/enabled/focusable
+##   only while the gallery is open on a readable selected entry (hidden/disabled
+##   when empty, missing, or with no selection; focus falls back to the grid or
+##   root). It writes nothing: activating it (click, Enter/Space/A, or Ctrl+C
+##   while the gallery owns input) copies the selected photo's exact absolute OS
 ##   filesystem path (`ProjectSettings.globalize_path(selected_path())`, no
 ##   quotes or trailing newline) to the OS clipboard through a headless/
 ##   injectable seam that records the exact text, request count, and result.
@@ -32,6 +32,14 @@ extends RefCounted
 ##   overlay); Ctrl+C during a preview copies the active preview photo's path
 ##   because the grid selection stays synced with the slideshow, and Enter/A
 ##   in a preview still closes it.
+## - **Copy metadata** and **Export TSV** are focusable read-only actions beside
+##   Copy path. They export the full modeled gallery list (sorted by stable
+##   path/name identity, independent of active sort, selection, slideshow, and
+##   preview) as deterministic localized TSV with escaped fields, summary
+##   rows, and `—` plus explicit Missing reasons for absent fields. Copy records
+##   the exact TSV in the clipboard seam; export writes atomically via `.tmp` +
+##   rename to `user://exports/photo_gallery.tsv` (injectable directory and
+##   1,024-row / 1 MiB limits) without mutating photos, cache, saves, or stores.
 ## - Owns no input: the world scene routes keys and pads here, so the module
 ##   stays testable headless. Arrows move the selection, Enter previews, Delete
 ##   asks for a confirmation whose default is Cancel, Back closes the preview
@@ -79,9 +87,17 @@ const SORT_NAME := "name"
 const SORT_MODES: Array[String] = [SORT_NEWEST, SORT_OLDEST, SORT_NAME]
 const CONFIRM_ACTION_DELETE := "delete"
 const CONFIRM_ACTION_DELETE_ALL := "delete_all"
-const FOCUS_RING: Array[String] = ["grid", "sort", "copy_path", "delete_all"]
+const FOCUS_RING: Array[String] = [
+	"grid", "sort", "copy_path", "copy_metadata", "export_tsv", "delete_all",
+]
 const A11Y_MAX := 120
+const A11Y_STATUS_MAX := 160
 const A11Y_DESC_MAX := 240
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "photo_gallery.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
 ## One cache slot per grid entry, plus an approximate-memory ceiling. Each
 ## entry's bytes are its pixel data plus a small texture/metadata overhead.
 const CACHE_MAX_ENTRIES := MAX_ENTRIES
@@ -99,6 +115,8 @@ var _empty_label: Label
 var _sort_row: HBoxContainer
 var _sort_button: Button
 var _copy_path_button: Button
+var _copy_metadata_button: Button
+var _export_tsv_button: Button
 var _grid: GridContainer
 var _hint: Label
 var _a11y: Label
@@ -133,6 +151,16 @@ var _last_copied_text := ""
 var _copy_requests := 0
 var _last_copy_result: Dictionary = {}
 var _clipboard_writer: Callable
+var _metadata_copy_requests := 0
+var _export_requests := 0
+var _last_copied_metadata_text := ""
+var _last_metadata_copy_result: Dictionary = {}
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 ## path -> {key, modified, size, bytes, texture}; _cache_order is LRU -> MRU.
 var _cache: Dictionary = {}
 var _cache_order: Array = []
@@ -348,6 +376,113 @@ func copy_requests() -> int:
 	return _copy_requests
 
 
+func copy_metadata_button() -> Button:
+	return _copy_metadata_button
+
+
+func export_tsv_button() -> Button:
+	return _export_tsv_button
+
+
+## Canonical aliases matching the other panel Copy / Export controls.
+func copy_button() -> Button:
+	return _copy_metadata_button
+
+
+func export_button() -> Button:
+	return _export_tsv_button
+
+
+func copy_metadata_label_text() -> String:
+	return str(_copy_metadata_button.text) if _copy_metadata_button != null else ""
+
+
+func export_tsv_label_text() -> String:
+	return str(_export_tsv_button.text) if _export_tsv_button != null else ""
+
+
+func copy_metadata_enabled() -> bool:
+	return _metadata_actions_ready()
+
+
+func export_tsv_enabled() -> bool:
+	return _metadata_actions_ready()
+
+
+func metadata_actions_enabled() -> bool:
+	return _metadata_actions_ready()
+
+
+func copy_metadata_focused() -> bool:
+	return _open and _focus_area == "copy_metadata" and not _confirm \
+		and _preview_index < 0 and copy_metadata_enabled()
+
+
+func export_tsv_focused() -> bool:
+	return _open and _focus_area == "export_tsv" and not _confirm \
+		and _preview_index < 0 and export_tsv_enabled()
+
+
+func metadata_focused_action() -> String:
+	if copy_metadata_focused():
+		return "copy_metadata"
+	if export_tsv_focused():
+		return "export_tsv"
+	return ""
+
+
+func last_copied_metadata_text() -> String:
+	return _last_copied_metadata_text
+
+
+func last_metadata_copy_result() -> Dictionary:
+	return _last_metadata_copy_result.duplicate(true)
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func metadata_copy_requests() -> int:
+	return _metadata_copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore defaults.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
 ## Injectable clipboard seam for tests: `writer` receives the exact text and
 ## returns a Dictionary `{clipboard, written, reason}` or a bool (written).
 ## Pass an invalid Callable to restore the real DisplayServer behavior.
@@ -371,6 +506,9 @@ func focus_ring_style_ok() -> bool:
 	if _copy_path_button == null \
 			or not _copy_path_button.has_theme_stylebox_override("focus"):
 		return false
+	for action in [_copy_metadata_button, _export_tsv_button]:
+		if action == null or not action.has_theme_stylebox_override("focus"):
+			return false
 	if _delete_all_button == null \
 			or not _delete_all_button.has_theme_stylebox_override("focus"):
 		return false
@@ -457,6 +595,7 @@ func refresh() -> int:
 			"path": path,
 			"name": name,
 			"modified": modified,
+			"size": size,
 			"texture": thumb["texture"],
 			"_cache_key": str(thumb["key"]),
 			"_cache_hit": bool(thumb["hit"]),
@@ -478,6 +617,8 @@ func refresh() -> int:
 	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
 	if _entries.is_empty() and (_focus_area == "sort" \
 			or _focus_area == "copy_path" \
+			or _focus_area == "copy_metadata" \
+			or _focus_area == "export_tsv" \
 			or _focus_area == "delete_all"):
 		_focus_area = "grid"
 	_apply_labels()
@@ -512,6 +653,7 @@ func close() -> bool:
 	_root.visible = false
 	_open = false
 	_sync_copy_path_state()
+	_sync_metadata_actions_state()
 	var owner := _host.get_viewport().gui_get_focus_owner() if _host != null else null
 	if owner != null and _root.is_ancestor_of(owner):
 		owner.release_focus()
@@ -560,6 +702,12 @@ func activate() -> bool:
 		return cycle_sort(1, true) != ""
 	if copy_path_focused():
 		copy_selected_path()
+		return true
+	if copy_metadata_focused():
+		copy_photo_metadata()
+		return true
+	if export_tsv_focused():
+		export_photo_metadata()
 		return true
 	if delete_all_focused():
 		return request_delete_all()
@@ -727,6 +875,512 @@ func _write_clipboard(text: String) -> Dictionary:
 		"written": false,
 		"reason": "headless" if headless else "no_clipboard",
 	}
+
+
+# --- metadata copy / export ------------------------------------------------
+
+func _metadata_actions_ready() -> bool:
+	if not _open or _root == null:
+		return false
+	if not _root.visible or not _root.is_visible_in_tree():
+		return false
+	if _directory_unavailable():
+		return false
+	return not _modeled_export_entries().is_empty()
+
+
+func _metadata_missing_status() -> String:
+	if _root == null or not _open:
+		return "closed"
+	if not _root.visible or not _root.is_visible_in_tree():
+		return "hidden"
+	if _directory_unavailable():
+		return "unavailable"
+	if _modeled_export_entries().is_empty():
+		return "empty"
+	return ""
+
+
+func _metadata_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	var prefix := "base.ui.photo.gallery.metadata_copy_" if is_copy \
+		else "base.ui.photo.gallery.metadata_export_"
+	var fallback := ""
+	match status:
+		"empty":
+			fallback = "No photos to copy" if is_copy else "No photos to export"
+		"closed":
+			fallback = "Photo gallery is closed"
+		"hidden":
+			fallback = "Photo gallery is hidden"
+		_:
+			fallback = "Photo folder unavailable"
+	return _bounded(_t(prefix + status, fallback))
+
+
+## Every modeled gallery entry, sorted by stable path/name identity so the
+## export is independent of the active UI sort mode, grid selection, and any
+## open preview slideshow.
+func _modeled_export_entries() -> Array:
+	var out: Array = []
+	for raw in _entries:
+		if raw is Dictionary:
+			out.append(raw)
+	out.sort_custom(_export_entry_before)
+	return out
+
+
+func _export_entry_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_path := _export_entry_identity(a, "path")
+	var b_path := _export_entry_identity(b, "path")
+	if a_path != b_path:
+		return a_path < b_path
+	var a_name := _export_entry_identity(a, "name")
+	var b_name := _export_entry_identity(b, "name")
+	if a_name != b_name:
+		return a_name < b_name
+	return _export_entry_signature(a) < _export_entry_signature(b)
+
+
+func _export_entry_identity(entry: Dictionary, key: String) -> String:
+	var value = entry.get(key, null)
+	if value is String or value is StringName:
+		return str(value)
+	if value == null:
+		return ""
+	return str(value)
+
+
+func _export_entry_signature(entry: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for key in ["path", "name", "size", "modified"]:
+		parts.append("%s=%s" % [
+			key, _export_entry_identity(entry, key),
+		])
+	return "|".join(parts)
+
+
+func _export_valid_text(value) -> String:
+	if not (value is String or value is StringName):
+		return ""
+	var text := str(value)
+	if text.strip_edges().is_empty():
+		return ""
+	return text
+
+
+func _export_valid_nonneg_int(value):
+	if value is bool:
+		return null
+	if value is int:
+		return value if value >= 0 else null
+	if value is float:
+		if not is_finite(value):
+			return null
+		if value < 0.0 or floor(value) != value \
+				or value > 9007199254740992.0:
+			return null
+		return int(value)
+	return null
+
+
+func _export_path_readable(path: String) -> bool:
+	var absolute := ProjectSettings.globalize_path(path)
+	if absolute.is_empty() or not FileAccess.file_exists(absolute):
+		return false
+	var file := FileAccess.open(absolute, FileAccess.READ)
+	if file == null:
+		return false
+	file.close()
+	return true
+
+
+func _export_missing_reason(key: String) -> String:
+	match key:
+		"name":
+			return _t(
+				"base.ui.photo.gallery.export.missing.name",
+				"name unavailable"
+			)
+		"path":
+			return _t(
+				"base.ui.photo.gallery.export.missing.path",
+				"path unavailable"
+			)
+		"size":
+			return _t(
+				"base.ui.photo.gallery.export.missing.size",
+				"size unavailable"
+			)
+		"availability":
+			return _t(
+				"base.ui.photo.gallery.export.missing.availability",
+				"availability unavailable"
+			)
+		"file":
+			return _t(
+				"base.ui.photo.gallery.export.missing.file",
+				"file unavailable"
+			)
+	return "value unavailable"
+
+
+func _add_export_reason(reasons: Array, key: String) -> void:
+	if not reasons.has(key):
+		reasons.append(key)
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.photo.gallery.export.column.index", "Index"),
+		_t("base.ui.photo.gallery.export.column.name", "Name"),
+		_t("base.ui.photo.gallery.export.column.path", "Path"),
+		_t("base.ui.photo.gallery.export.column.size", "Size (bytes)"),
+		_t("base.ui.photo.gallery.export.column.availability", "Availability"),
+		_t("base.ui.photo.gallery.export.column.missing", "Missing"),
+		_t("base.ui.photo.gallery.export.column.reason", "Reason"),
+	]
+
+
+## Fixed columns/rows for every modeled gallery entry in stable identity order.
+## Absent or invalid fields render `—` with explicit localized Missing reasons;
+## no values are fabricated and no wall-clock fields are included.
+func export_rows() -> Array:
+	var rows: Array = []
+	var entries := _modeled_export_entries()
+	var available_label := _t(
+		"base.ui.photo.gallery.export.availability.available", "Available"
+	)
+	var unavailable_label := _t(
+		"base.ui.photo.gallery.export.availability.unavailable", "Unavailable"
+	)
+	var yes_label := _t("base.ui.photo.gallery.export.missing.yes", "Yes")
+	var no_label := _t("base.ui.photo.gallery.export.missing.no", "No")
+	for position in entries.size():
+		var entry: Dictionary = entries[position]
+		var reasons: Array = []
+		var name_v := _export_valid_text(entry.get("name", null))
+		var name_text := EXPORT_DASH
+		if name_v.is_empty():
+			_add_export_reason(reasons, "name")
+		else:
+			name_text = name_v
+		var path_v := _export_valid_text(entry.get("path", null))
+		var path_text := EXPORT_DASH
+		if path_v.is_empty():
+			_add_export_reason(reasons, "path")
+		else:
+			path_text = path_v
+		var size_v = _export_valid_nonneg_int(entry.get("size", null))
+		var size_text := EXPORT_DASH
+		if size_v == null:
+			_add_export_reason(reasons, "size")
+		else:
+			size_text = _fmt_int(int(size_v))
+		var availability_text := EXPORT_DASH
+		if path_v.is_empty():
+			_add_export_reason(reasons, "availability")
+		elif not _is_allowed_gallery_entry(entry) \
+				or not _export_path_readable(path_v):
+			availability_text = unavailable_label
+			_add_export_reason(reasons, "file")
+		else:
+			availability_text = available_label
+		var missing_text := no_label
+		var reason_text := ""
+		if not reasons.is_empty():
+			missing_text = yes_label
+			var parts := PackedStringArray()
+			for key in reasons:
+				parts.append(_export_missing_reason(str(key)))
+			reason_text = " · ".join(parts)
+		rows.append([
+			_fmt_int(position + 1),
+			name_text,
+			path_text,
+			size_text,
+			availability_text,
+			missing_text,
+			reason_text,
+		])
+	return rows
+
+
+func _export_has_model() -> bool:
+	return not _modeled_export_entries().is_empty()
+
+
+func _one_line(text: String) -> String:
+	return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+func _export_summary_text(rows: Array) -> String:
+	var available_label := _t(
+		"base.ui.photo.gallery.export.availability.available", "Available"
+	)
+	var available := 0
+	for row in rows:
+		var cells: Array = row
+		if cells.size() > 4 and str(cells[4]) == available_label:
+			available += 1
+	return _t(
+		"base.ui.photo.gallery.export.summary",
+		"Photo gallery — {total} photos · {available} available",
+		{"total": _fmt_int(rows.size()), "available": _fmt_int(available)}
+	)
+
+
+func _export_missing_summary_text(rows: Array) -> String:
+	var yes_label := _t("base.ui.photo.gallery.export.missing.yes", "Yes")
+	var count := 0
+	for row in rows:
+		var cells: Array = row
+		if cells.size() > 5 and str(cells[5]) == yes_label:
+			count += 1
+	return _t(
+		"base.ui.photo.gallery.export.missing_summary",
+		"Missing values: {count}",
+		{"count": _fmt_int(count)}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
+## using standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var rows := export_rows()
+	var lines := PackedStringArray()
+	lines.append("# " + _one_line(_export_summary_text(rows)))
+	lines.append("# " + _one_line(_export_missing_summary_text(rows)))
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+## Record the full modeled gallery metadata as localized TSV in the clipboard.
+## Headless runs report the unavailable clipboard honestly while recording the
+## exact text; closed/hidden/empty/unavailable galleries refuse with no text.
+func copy_photo_metadata() -> Dictionary:
+	_metadata_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"reason": "",
+		"text": "",
+		"rows": 0,
+		"clipboard": false,
+		"written": false,
+		"message": "",
+	}
+	var missing_status := _metadata_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_metadata_copy_result = result
+		var missing_msg := _metadata_missing_message(missing_status, "copy")
+		result["message"] = missing_msg
+		_last_metadata_copy_result = result
+		_set_status(missing_msg)
+		_announce(missing_msg)
+		if _open and (_focus_area == "copy_metadata" \
+				or _focus_area == "export_tsv") and metadata_focused_action().is_empty():
+			_sync_focus()
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) \
+		else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_metadata_text = text
+	var msg := ""
+	if str(result["status"]) == "copied":
+		msg = _t(
+			"base.ui.photo.gallery.metadata_copied",
+			"Copied metadata for {rows} photos",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.photo.gallery.metadata_copy_clipboard_unavailable",
+			"Clipboard unavailable; metadata for {rows} photos recorded",
+			{"rows": _fmt_int(rows)}
+		)
+	msg = _bounded(msg)
+	result["message"] = msg
+	_last_metadata_copy_result = result
+	_set_status(msg)
+	_announce(msg)
+	return result
+
+
+func copy_metadata() -> Dictionary:
+	return copy_photo_metadata()
+
+
+func copy_gallery_metadata() -> Dictionary:
+	return copy_photo_metadata()
+
+
+## Export the full modeled gallery metadata as deterministic localized TSV to
+## `user://exports/photo_gallery.tsv` (or `path`). Writes atomically through a
+## `.tmp` sibling plus rename; refusals never touch the final file and failed
+## writes clean up the temporary sibling.
+func export_photo_metadata(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"message": "",
+	}
+	var missing_status := _metadata_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		var missing_msg := _metadata_missing_message(missing_status, "export")
+		result["message"] = missing_msg
+		_last_export_result = result
+		_set_status(missing_msg)
+		_announce(missing_msg)
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		var large_msg := _bounded(_t(
+			"base.ui.photo.gallery.metadata_export_too_large",
+			"Photo metadata too large to export"
+		))
+		result["message"] = large_msg
+		_last_export_result = result
+		_set_status(large_msg)
+		_announce(large_msg)
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	if DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "target_is_directory"
+	else:
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		var failed_msg := _bounded(_t(
+			"base.ui.photo.gallery.metadata_export_failed",
+			"Export failed: {reason}",
+			{"reason": fail_reason}
+		))
+		result["message"] = failed_msg
+		_last_export_result = result
+		_set_status(failed_msg)
+		_announce(failed_msg)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	var msg := _bounded(_t(
+		"base.ui.photo.gallery.metadata_exported",
+		"Exported metadata for {rows} photos to {file}",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	))
+	result["message"] = msg
+	_last_export_result = result
+	_set_status(msg)
+	_announce(msg)
+	return result
+
+
+func export_tsv(path: String = "") -> Dictionary:
+	return export_photo_metadata(path)
+
+
+func export_gallery_metadata(path: String = "") -> Dictionary:
+	return export_photo_metadata(path)
 
 
 ## Show the selected photo full-frame. A file that vanished or turned corrupt
@@ -1157,6 +1811,24 @@ func focus_copy_path() -> bool:
 	return true
 
 
+func focus_copy_metadata() -> bool:
+	if not _open or _confirm or _preview_index >= 0 \
+			or not copy_metadata_enabled():
+		return false
+	_focus_area = "copy_metadata"
+	_sync_focus()
+	return true
+
+
+func focus_export_tsv() -> bool:
+	if not _open or _confirm or _preview_index >= 0 \
+			or not export_tsv_enabled():
+		return false
+	_focus_area = "export_tsv"
+	_sync_focus()
+	return true
+
+
 func focus_delete_all() -> bool:
 	if not _open or _confirm or _preview_index >= 0 \
 			or not delete_all_enabled():
@@ -1189,6 +1861,12 @@ func cycle_focus(step: int = 1) -> String:
 			focus_sort()
 		"copy_path":
 			if not focus_copy_path():
+				focus_grid()
+		"copy_metadata":
+			if not focus_copy_metadata():
+				focus_grid()
+		"export_tsv":
+			if not focus_export_tsv():
 				focus_grid()
 		"delete_all":
 			if not focus_delete_all():
@@ -1275,6 +1953,39 @@ func _on_copy_path_pressed() -> void:
 	copy_selected_path()
 
 
+func _on_copy_metadata_focus_entered() -> void:
+	if not _open or _copy_metadata_button == null \
+			or _copy_metadata_button.disabled:
+		return
+	_focus_area = "copy_metadata"
+
+
+func _on_copy_metadata_pressed() -> void:
+	if not _open or _copy_metadata_button == null \
+			or _copy_metadata_button.disabled:
+		return
+	_focus_area = "copy_metadata"
+	if not _copy_metadata_button.has_focus():
+		_copy_metadata_button.grab_focus()
+	copy_photo_metadata()
+
+
+func _on_export_tsv_focus_entered() -> void:
+	if not _open or _export_tsv_button == null or _export_tsv_button.disabled:
+		return
+	_focus_area = "export_tsv"
+
+
+func _on_export_tsv_pressed() -> void:
+	if not _open or _export_tsv_button == null \
+			or _export_tsv_button.disabled:
+		return
+	_focus_area = "export_tsv"
+	if not _export_tsv_button.has_focus():
+		_export_tsv_button.grab_focus()
+	export_photo_metadata()
+
+
 func _on_delete_all_focus_entered() -> void:
 	if not _open or _delete_all_button == null or _delete_all_button.disabled:
 		return
@@ -1316,6 +2027,23 @@ func snapshot() -> Dictionary:
 		"copy_path_focused": copy_path_focused(),
 		"copy_path_visible": _copy_path_button != null and _copy_path_button.visible,
 		"copy_path_label": copy_path_label_text(),
+		"copy_metadata_enabled": copy_metadata_enabled(),
+		"copy_metadata_focused": copy_metadata_focused(),
+		"copy_metadata_visible": _copy_metadata_button != null \
+			and _copy_metadata_button.visible,
+		"copy_metadata_label": copy_metadata_label_text(),
+		"export_tsv_enabled": export_tsv_enabled(),
+		"export_tsv_focused": export_tsv_focused(),
+		"export_tsv_visible": _export_tsv_button != null \
+			and _export_tsv_button.visible,
+		"export_tsv_label": export_tsv_label_text(),
+		"last_copied_metadata_text": _last_copied_metadata_text,
+		"last_metadata_copy_result": _last_metadata_copy_result.duplicate(true),
+		"metadata_copy_requests": _metadata_copy_requests,
+		"last_exported_text": _last_exported_text,
+		"last_export_path": _last_export_path,
+		"last_export_result": _last_export_result.duplicate(true),
+		"export_requests": _export_requests,
 		"last_copied_text": _last_copied_text,
 		"last_copy_result": _last_copy_result.duplicate(true),
 		"copy_requests": _copy_requests,
@@ -1411,7 +2139,7 @@ func _build_ui() -> void:
 	_sort_button = Button.new()
 	_sort_button.name = "SortMode"
 	_sort_button.focus_mode = Control.FOCUS_ALL
-	_sort_button.custom_minimum_size = Vector2(220.0, 34.0)
+	_sort_button.custom_minimum_size = Vector2(176.0, 34.0)
 	_sort_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_style_sort_button(_sort_button)
 	_sort_button.pressed.connect(_on_sort_pressed)
@@ -1422,23 +2150,47 @@ func _build_ui() -> void:
 	_copy_path_button.focus_mode = Control.FOCUS_NONE
 	_copy_path_button.disabled = true
 	_copy_path_button.visible = false
-	_copy_path_button.custom_minimum_size = Vector2(170.0, 34.0)
+	_copy_path_button.custom_minimum_size = Vector2(128.0, 34.0)
 	_copy_path_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_style_sort_button(_copy_path_button)
 	_copy_path_button.pressed.connect(_on_copy_path_pressed)
 	_copy_path_button.focus_entered.connect(_on_copy_path_focus_entered)
 	_sort_row.add_child(_copy_path_button)
+	_copy_metadata_button = Button.new()
+	_copy_metadata_button.name = "CopyMetadata"
+	_copy_metadata_button.focus_mode = Control.FOCUS_NONE
+	_copy_metadata_button.disabled = true
+	_copy_metadata_button.visible = false
+	_copy_metadata_button.custom_minimum_size = Vector2(128.0, 34.0)
+	_copy_metadata_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_sort_button(_copy_metadata_button)
+	_copy_metadata_button.pressed.connect(_on_copy_metadata_pressed)
+	_copy_metadata_button.focus_entered.connect(
+		_on_copy_metadata_focus_entered
+	)
+	_sort_row.add_child(_copy_metadata_button)
+	_export_tsv_button = Button.new()
+	_export_tsv_button.name = "ExportTSV"
+	_export_tsv_button.focus_mode = Control.FOCUS_NONE
+	_export_tsv_button.disabled = true
+	_export_tsv_button.visible = false
+	_export_tsv_button.custom_minimum_size = Vector2(128.0, 34.0)
+	_export_tsv_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_sort_button(_export_tsv_button)
+	_export_tsv_button.pressed.connect(_on_export_tsv_pressed)
+	_export_tsv_button.focus_entered.connect(_on_export_tsv_focus_entered)
+	_sort_row.add_child(_export_tsv_button)
 	_delete_all_button = Button.new()
 	_delete_all_button.name = "DeleteAll"
 	_delete_all_button.focus_mode = Control.FOCUS_NONE
 	_delete_all_button.disabled = true
-	_delete_all_button.custom_minimum_size = Vector2(170.0, 34.0)
+	_delete_all_button.custom_minimum_size = Vector2(128.0, 34.0)
 	_delete_all_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_style_sort_button(_delete_all_button)
 	_delete_all_button.pressed.connect(_on_delete_all_pressed)
 	_delete_all_button.focus_entered.connect(_on_delete_all_focus_entered)
 	_sort_row.add_child(_delete_all_button)
-	_sort_row.add_theme_constant_override("separation", 10)
+	_sort_row.add_theme_constant_override("separation", 8)
 
 	_status_label = Label.new()
 	_status_label.name = "Status"
@@ -1659,6 +2411,32 @@ func _apply_labels() -> void:
 			"base.ui.photo.gallery.copy_path_a11y_desc",
 			"Copies the selected photo's full file path. Never changes files."
 		))
+	if _copy_metadata_button != null:
+		_copy_metadata_button.text = _t(
+			"base.ui.photo.gallery.copy_metadata", "Copy metadata"
+		)
+		_copy_metadata_button.tooltip_text = _copy_metadata_button.text
+		_copy_metadata_button.accessibility_name = _bounded(_t(
+			"base.ui.photo.gallery.copy_metadata_a11y",
+			"Copy photo metadata"
+		))
+		_copy_metadata_button.accessibility_description = _bounded_desc(_t(
+			"base.ui.photo.gallery.copy_metadata_a11y_desc",
+			"Copies metadata for listed photos as TSV. Never changes files."
+		))
+	if _export_tsv_button != null:
+		_export_tsv_button.text = _t(
+			"base.ui.photo.gallery.export_tsv", "Export TSV"
+		)
+		_export_tsv_button.tooltip_text = _export_tsv_button.text
+		_export_tsv_button.accessibility_name = _bounded(_t(
+			"base.ui.photo.gallery.export_tsv_a11y",
+			"Export photo metadata"
+		))
+		_export_tsv_button.accessibility_description = _bounded_desc(_t(
+			"base.ui.photo.gallery.export_tsv_a11y_desc",
+			"Exports metadata for listed photos as a TSV file. Never changes photos."
+		))
 	_empty_label.text = _t("base.ui.photo.gallery.empty", "No photos yet")
 	_empty_label.accessibility_name = _empty_label.text
 	_hint.text = _t(
@@ -1768,6 +2546,10 @@ func _build_buttons() -> void:
 		actions.append(_sort_button)
 	if _copy_path_button != null:
 		actions.append(_copy_path_button)
+	if _copy_metadata_button != null:
+		actions.append(_copy_metadata_button)
+	if _export_tsv_button != null:
+		actions.append(_export_tsv_button)
 	if _delete_all_button != null:
 		actions.append(_delete_all_button)
 	for index in actions.size():
@@ -1799,6 +2581,15 @@ func _on_thumb_pressed(index: int) -> void:
 
 func _sync_focus() -> void:
 	_sync_copy_path_state()
+	_sync_metadata_actions_state()
+	if _root == null or not _root.visible or not _root.is_visible_in_tree():
+		_focus_area = "grid"
+		if _host != null and _host.get_viewport() != null:
+			var hidden_owner := _host.get_viewport().gui_get_focus_owner()
+			if hidden_owner != null and _root != null \
+					and _root.is_ancestor_of(hidden_owner):
+				hidden_owner.release_focus()
+		return
 	if _confirm:
 		(_cancel_button if _confirm_focus == "cancel" else _delete_button).grab_focus()
 		return
@@ -1816,6 +2607,18 @@ func _sync_focus() -> void:
 		if copy_path_enabled() and _copy_path_button != null \
 				and _copy_path_button.visible:
 			_copy_path_button.grab_focus()
+			return
+		_focus_area = "grid"
+	if _focus_area == "copy_metadata":
+		if copy_metadata_enabled() and _copy_metadata_button != null \
+				and _copy_metadata_button.visible:
+			_copy_metadata_button.grab_focus()
+			return
+		_focus_area = "grid"
+	if _focus_area == "export_tsv":
+		if export_tsv_enabled() and _export_tsv_button != null \
+				and _export_tsv_button.visible:
+			_export_tsv_button.grab_focus()
 			return
 		_focus_area = "grid"
 	if _focus_area == "delete_all" and delete_all_enabled() \
@@ -1841,12 +2644,29 @@ func _sync_copy_path_state() -> void:
 	)
 
 
+func _sync_metadata_actions_state() -> void:
+	var can_export := _metadata_actions_ready()
+	for button in [_copy_metadata_button, _export_tsv_button]:
+		if button == null:
+			continue
+		button.visible = can_export
+		button.disabled = not can_export
+		button.focus_mode = (
+			Control.FOCUS_ALL if can_export else Control.FOCUS_NONE
+		)
+	if not can_export and (_focus_area == "copy_metadata" \
+			or _focus_area == "export_tsv"):
+		_focus_area = "grid"
+
+
 func _sync_empty_state() -> void:
 	if _empty_label == null:
 		return
 	var has_entries := not _entries.is_empty()
 	if not has_entries and (_focus_area == "sort" \
 			or _focus_area == "copy_path" \
+			or _focus_area == "copy_metadata" \
+			or _focus_area == "export_tsv" \
 			or _focus_area == "delete_all"):
 		_focus_area = "grid"
 	_empty_label.visible = not has_entries
@@ -1859,6 +2679,7 @@ func _sync_empty_state() -> void:
 			Control.FOCUS_ALL if has_entries else Control.FOCUS_NONE
 		)
 	_sync_copy_path_state()
+	_sync_metadata_actions_state()
 
 
 func _close_preview_state() -> void:
@@ -2260,6 +3081,19 @@ func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_MAX:
 		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _bounded_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_STATUS_MAX:
+		return trimmed.substr(0, A11Y_STATUS_MAX).strip_edges()
 	return trimmed
 
 
