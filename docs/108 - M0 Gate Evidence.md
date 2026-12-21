@@ -108,6 +108,17 @@ PAUSE_MENU status=ok checks=62 a11y=1 focus=1 pad=1
 > [!note] List count drift
 > The canonical list now has **17** entries (`main_menu_slots` joined after the older 16). Several docs ([[00 - Start Here]], [[94 - Vertical Slice M0]], [[97 - M0 Release Note]], [[100 - Manual Test Checklist]]) still quote `M0_SMOKE status=ok smokes=16`. The list, the local aggregate, and the CI matrix are the source of truth; the doc counts are stale but the commands are unchanged. This doc records the observed 17.
 
+### JSON aggregate
+
+`scripts/smoke_m0.sh` keeps the text marker as the default. `--json` prints exactly one compact object on stdout instead; progress lines and failure diagnostics stay on stderr:
+
+```json
+{"status":"ok","smokes":17,"log":"/tmp/opencode/m0gate_refresh/aggregate"}
+{"status":"error","step":"world_scene"}
+```
+
+`log` is the same resolved directory the text marker prints. A failing smoke stops the run, prints the error object, and exits 1; a missing Godot binary keeps its exit 2 and prints `{"status":"error","step":"godot"}`. Arguments are strict: at most one log-dir plus `--json` (or `--self-test` alone); duplicate `--json`, `--json=VALUE`, unknown flags, and a second positional print a bounded stderr diagnostic and exit 2. `--self-test` runs fixture checks against a temporary fake list, fake smokes, and a fake Godot stub without writing the repository, and prints `M0_JSON_SELFTEST cases=N status=ok`.
+
 ## 4. Rust gate (CI-equivalent)
 
 | Command | Result | Evidence |
