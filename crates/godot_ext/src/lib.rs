@@ -2423,6 +2423,86 @@ impl TownsmithCore {
         }
     }
 
+    /// Enumerate a local content-addressed blueprint library with this
+    /// session's active content ids.
+    ///
+    /// Additive variant of [`Self::blueprint_library_entries`]: `active_mods`
+    /// and `active_packs` are ids the caller already activated this session.
+    /// They mark matching declarations present and feed the read-only
+    /// activation preview; nothing is loaded, inserted, or written. Empty
+    /// arrays are exactly the plain enumeration.
+    #[func]
+    fn blueprint_library_entries_with_active(
+        &self,
+        root_path: GString,
+        active_mods: PackedStringArray,
+        active_packs: PackedStringArray,
+    ) -> VarDictionary {
+        let mods: Vec<String> = active_mods
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let packs: Vec<String> = active_packs
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        match placement_ui::blueprint_library_entries_from_arg_with_active(
+            &root_path.to_string(),
+            &mods,
+            &packs,
+        ) {
+            Ok(entries) => entries,
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Resolve one stored package's declared dependency closure.
+    ///
+    /// `root_path` follows [`Self::blueprint_library_summary`]; `hash` is a
+    /// canonical `blake3:<64 lowercase hex>` stored in it. `active_mods` and
+    /// `active_packs` are ids already activated this session, so a repeat
+    /// request reports them as satisfied instead of listing them again.
+    /// `game_version` empty skips the version check. Read-only: no package is
+    /// loaded, activated, or written.
+    ///
+    /// Returns `ok`, `requested`, `resolved`, `order[{id, hash, kinds}]`,
+    /// `satisfied`, `dependencies[{kind, id, state, provider}]`, and
+    /// `blockers[{code, id, detail}]` with stable codes `deps.missing`,
+    /// `deps.cycle`, `deps.duplicate`, `deps.ambiguous`, `deps.version`, or
+    /// `package.corrupt`. On failure, `{ ok: false, error_code, error }`.
+    #[func]
+    fn blueprint_library_resolve_dependencies(
+        &self,
+        root_path: GString,
+        hash: GString,
+        active_mods: PackedStringArray,
+        active_packs: PackedStringArray,
+        game_version: GString,
+    ) -> VarDictionary {
+        let mods: Vec<String> = active_mods
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let packs: Vec<String> = active_packs
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        match placement_ui::blueprint_library_resolve_dependencies_from_arg(
+            &root_path.to_string(),
+            &hash.to_string(),
+            &mods,
+            &packs,
+            &game_version.to_string(),
+        ) {
+            Ok(plan) => plan,
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
     /// Insert one local `.tsbp` package into a blueprint library.
     ///
     /// `root_path` must be an absolute existing directory without `..`.

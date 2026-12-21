@@ -4,16 +4,21 @@ extends Control
 ##
 ## This page is deliberately outside the world scene and the in-game dashboard:
 ## it owns one `TownsmithCore` instance and only calls the data-only bridge
-## enumeration (`blueprint_library_entries`). Packages live under
-## `<root>/<first-two-hex>/<hash>.tsbp` and are stored by BLAKE3 content hash;
-## see `docs/98 - Blueprint Editor Guide.md`. The browser never inserts,
-## deletes, resolves, or mutates a library or a world.
+## enumeration (`blueprint_library_entries`, plus
+## `blueprint_library_entries_with_active` and
+## `blueprint_library_resolve_dependencies` for the session-only dependency
+## activation). Packages live under `<root>/<first-two-hex>/<hash>.tsbp` and are
+## stored by BLAKE3 content hash; see `docs/98 - Blueprint Editor Guide.md`.
+## The browser never inserts, deletes, or mutates a library or a world;
+## activating declared dependencies only fills an in-memory set for this
+## process.
 ##
 ## Run:
 ##   godot --path godot res://blueprint_browser.tscn
 ##   godot --path godot res://blueprint_browser.tscn -- --root /abs/library
 ##   godot --path godot res://blueprint_browser.tscn -- --thumbnails /abs/thumbnails
 ##   godot --headless --path godot res://blueprint_browser.tscn -- --library-browser-smoke
+##   godot --headless --path godot res://blueprint_browser.tscn -- --dependency-smoke
 ##
 ## Thumbnails follow the editor rule from `docs/98 - Blueprint Editor Guide.md`
 ## §18: `<thumbnails>/<hash-without-blake3>.png`. The thumbnail root defaults to
@@ -34,6 +39,11 @@ extends Control
 ##   BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=<N> adds=<N>
 ##   ready=1 blocked=1 order=1
 ##
+## Dependency smoke: builds a chain, a missing id, a cycle, and a duplicate id,
+## then drives Activate dependencies through keyboard and pad. Final marker:
+##   BLUEPRINT_DEPS status=ok checks=<N> resolved=1 order=1 missing=1 cycle=1
+##   idempotent=1 duplicate=1 cancel=1 pad=1 a11y=1 i18n=1 readonly=1
+##
 ## EN and DE strings live in the local `STRINGS` table, matching the standalone
 ## scene pattern; the smoke asserts key parity, non-empty values, and a German
 ## render. Display numbers go through `WorldI18n.format_int`/`format_float` so
@@ -42,6 +52,8 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiMotion = preload("res://ui_motion.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
 
 const DEFAULT_ROOT := "user://blueprints/library"
@@ -73,6 +85,9 @@ const NOT_AVAILABLE := "—"
 const MAX_A11Y_NAME := 120
 const MAX_A11Y_DESCRIPTION := 160
 const MAX_STATUS_LENGTH := 160
+## Confirmation fade. `UiMotion.duration` collapses it to zero under Reduced
+## motion, so the panel appears in the calling frame with no Tween.
+const ACTIVATION_FADE_SECONDS := 0.12
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). The summary and state lines are polite; the footer is
@@ -192,7 +207,7 @@ const STRINGS := {
 		"details_dep_present": "  {id} · present",
 		"details_dep_missing": "  {id} · missing",
 		"preview_heading": "Preview activation",
-		"preview_ready": "Ready to activate. Activation is not enabled in this build.",
+		"preview_ready": "Ready to activate.",
 		"preview_blocked": "Activation blocked ({count}):",
 		"preview_adds": "Would add {count} definition(s):",
 		"preview_adds_none": "Would add no definitions.",
@@ -203,6 +218,20 @@ const STRINGS := {
 		"preview_block_content_mismatch": "  {id} · world content differs (content.mismatch)",
 		"preview_block_package_corrupt": "  Package bytes are unreadable (package.corrupt)",
 		"preview_block_other": "  {code} · {id}",
+		"activate_deps": "Activate dependencies",
+		"activate_confirm_heading": "Activate {count} resolved package(s)?",
+		"activate_confirm_line": "  {index}. {id} · {hash}",
+		"activate_confirm_satisfied": "Already satisfied: {ids}",
+		"activate_confirm_note": "Session only: the library and world are not changed.",
+		"activate_confirm_ok": "Activate",
+		"activate_confirm_cancel": "Cancel",
+		"message_activate_none": "No dependencies to activate.",
+		"message_activate_blocked": "Cannot activate dependencies: {code}.",
+		"message_activate_satisfied": "Dependencies already satisfied.",
+		"message_activate_done": "Activated {count} dependency package(s).",
+		"message_activate_cancelled": "Activation cancelled.",
+		"message_activate_unavailable": "Dependency activation is unavailable.",
+		"message_activate_invalid": "Dependency plan is invalid: {reason}.",
 		"row_deps_suffix": " [deps]",
 		"preview_none": "No preview available.",
 		"preview_loaded": "Thumbnail loaded.",
@@ -258,6 +287,14 @@ const STRINGS := {
 		"a11y_copy_details_desc": "Copies a plain-text summary of the selected package and its activation preview. Read-only.",
 		"a11y_export_name": "Export TSV",
 		"a11y_export_desc": "Writes the full blueprint catalog as TSV under user://exports. Read-only; the library is never changed.",
+		"a11y_activate_name": "Activate dependencies",
+		"a11y_activate_desc": "Resolves the selected package's library dependencies and activates them for this session after confirmation.",
+		"a11y_activate_confirm_name": "Activation confirmation",
+		"a11y_activate_confirm_desc": "Names the packages to activate in order. Confirm activates them; Cancel changes nothing.",
+		"a11y_activate_ok_name": "Activate",
+		"a11y_activate_ok_desc": "Activates the resolved dependency packages for this session.",
+		"a11y_activate_cancel_name": "Cancel",
+		"a11y_activate_cancel_desc": "Closes the confirmation without activating or writing anything.",
 	},
 	"de": {
 		"title": "Bauplanbibliothek",
@@ -355,7 +392,7 @@ const STRINGS := {
 		"details_dep_present": "  {id} · vorhanden",
 		"details_dep_missing": "  {id} · fehlt",
 		"preview_heading": "Aktivierungsvorschau",
-		"preview_ready": "Bereit zur Aktivierung. Die Aktivierung ist in diesem Build nicht verfügbar.",
+		"preview_ready": "Bereit zur Aktivierung.",
 		"preview_blocked": "Aktivierung blockiert ({count}):",
 		"preview_adds": "Würde {count} Definition(en) hinzufügen:",
 		"preview_adds_none": "Würde keine Definitionen hinzufügen.",
@@ -366,6 +403,20 @@ const STRINGS := {
 		"preview_block_content_mismatch": "  {id} · Weltinhalt weicht ab (content.mismatch)",
 		"preview_block_package_corrupt": "  Paketdaten nicht lesbar (package.corrupt)",
 		"preview_block_other": "  {code} · {id}",
+		"activate_deps": "Abhängigkeiten aktivieren",
+		"activate_confirm_heading": "{count} aufgelöste Paket(e) aktivieren?",
+		"activate_confirm_line": "  {index}. {id} · {hash}",
+		"activate_confirm_satisfied": "Bereits erfüllt: {ids}",
+		"activate_confirm_note": "Nur für diese Sitzung: Bibliothek und Welt werden nicht geändert.",
+		"activate_confirm_ok": "Aktivieren",
+		"activate_confirm_cancel": "Abbrechen",
+		"message_activate_none": "Keine Abhängigkeiten zu aktivieren.",
+		"message_activate_blocked": "Abhängigkeiten nicht aktivierbar: {code}.",
+		"message_activate_satisfied": "Abhängigkeiten sind bereits erfüllt.",
+		"message_activate_done": "{count} Abhängigkeitspaket(e) aktiviert.",
+		"message_activate_cancelled": "Aktivierung abgebrochen.",
+		"message_activate_unavailable": "Abhängigkeitsaktivierung ist nicht verfügbar.",
+		"message_activate_invalid": "Abhängigkeitsplan ist ungültig: {reason}.",
 		"row_deps_suffix": " [Abhäng.]",
 		"preview_none": "Keine Vorschau verfügbar.",
 		"preview_loaded": "Miniatur geladen.",
@@ -421,10 +472,21 @@ const STRINGS := {
 		"a11y_copy_details_desc": "Kopiert eine Klartext-Zusammenfassung des ausgewählten Pakets und seiner Aktivierungsvorschau. Schreibgeschützt.",
 		"a11y_export_name": "TSV exportieren",
 		"a11y_export_desc": "Schreibt den vollständigen Bauplankatalog als TSV unter user://exports. Schreibgeschützt; die Bibliothek wird nie geändert.",
+		"a11y_activate_name": "Abhängigkeiten aktivieren",
+		"a11y_activate_desc": "Löst Abhängigkeiten des gewählten Pakets auf und aktiviert sie nach Bestätigung für diese Sitzung.",
+		"a11y_activate_confirm_name": "Aktivierungsbestätigung",
+		"a11y_activate_confirm_desc": "Nennt die zu aktivierenden Pakete in Reihenfolge. Bestätigen aktiviert; Abbrechen ändert nichts.",
+		"a11y_activate_ok_name": "Aktivieren",
+		"a11y_activate_ok_desc": "Aktiviert die aufgelösten Abhängigkeitspakete für diese Sitzung.",
+		"a11y_activate_cancel_name": "Abbrechen",
+		"a11y_activate_cancel_desc": "Schließt die Bestätigung ohne Aktivierung oder Schreibzugriff.",
 	},
 }
 
 var smoke_mode := false
+## Focused dependency-activation contract: same scene, own fixture library and
+## marker, so the browser smoke's row counts stay unchanged.
+var dependency_smoke_mode := false
 ## External smoke harness flag: build the UI but leave refresh, deferred focus,
 ## and interactive input to the harness.
 var test_mode := false
@@ -452,6 +514,8 @@ var _checksum := ""
 var _entries: Array = []
 var _selected_hash := ""
 var _message_is_error := false
+## Refusals can stay polite even when they use the error colour.
+var _message_polite := false
 ## Last hash pushed (or, headless, recorded) by the copy action. Kept even when a
 ## later copy fails, so "select a package" never erases a real value.
 var _last_copied_hash := ""
@@ -503,6 +567,11 @@ var _details_label: Label
 var _copy_button: Button
 var _copy_details_button: Button
 var _export_button: Button
+var _activation_button: Button
+var _activation_confirm: PanelContainer
+var _activation_confirm_label: Label
+var _activation_ok_button: Button
+var _activation_cancel_button: Button
 var _preview_rect: TextureRect
 var _preview_state_label: Label
 var _message_label: Label
@@ -513,6 +582,23 @@ var _sort_mode := "hash"
 ## Session-only view mode. List stays the default; nothing persists to disk.
 var _view_mode := VIEW_LIST
 var _mtime_by_hash: Dictionary = {}
+## Session activation set for declared dependencies. It lives only in this
+## process: the browser never writes the library or a world. Ids are unique so
+## a repeated activation reports them as satisfied instead of duplicating.
+var _active_mods: Array = []
+var _active_packs: Array = []
+## Library root the session activation set belongs to. Changing the root
+## clears the set so ids from one library never leak into another.
+var _active_library_root := ""
+## Plan waiting for confirmation. Empty when no confirmation is open.
+var _activation_pending: Dictionary = {}
+var _activation_requests := 0
+var _activation_commits := 0
+var _activation_cancels := 0
+var _last_activation_result: Dictionary = {}
+## `true` when the last confirmation appeared without a tween (Reduced motion).
+var _activation_instant := true
+var _activation_tween: Tween
 
 
 func _ready() -> void:
@@ -522,7 +608,7 @@ func _ready() -> void:
 	if not _locale_override.is_empty():
 		_locale = _normalized_locale(_locale_override)
 		_i18n.set_locale(_locale)
-	if smoke_mode:
+	if smoke_mode or dependency_smoke_mode:
 		_locale = "en"
 		_i18n.set_locale("en")
 	_core = TownsmithCore.new()
@@ -533,7 +619,9 @@ func _ready() -> void:
 	if test_mode:
 		return
 	call_deferred("_apply_initial_focus")
-	if smoke_mode:
+	if dependency_smoke_mode:
+		_run_dependency_smoke()
+	elif smoke_mode:
 		_run_smoke()
 	else:
 		_refresh()
@@ -546,6 +634,8 @@ func _parse_args() -> void:
 		var arg: String = args[index]
 		if arg == "--library-browser-smoke" or arg == "--smoke":
 			smoke_mode = true
+		elif arg == "--dependency-smoke":
+			dependency_smoke_mode = true
 		elif arg == "--root" and index + 1 < args.size():
 			index += 1
 			_root_text = args[index]
@@ -566,6 +656,12 @@ func _parse_args() -> void:
 func _refresh() -> void:
 	var resolved := _resolve_root(_root_edit.text)
 	_root_resolved = str(resolved.get("root", ""))
+	if _root_resolved != _active_library_root:
+		_active_library_root = _root_resolved
+		_active_mods.clear()
+		_active_packs.clear()
+		_activation_pending = {}
+		_close_activation_confirm()
 	_thumbnail_root = _resolve_thumbnail_root(_thumbnails_text, _root_resolved)
 	_thumbnail_cache.clear()
 	_thumbnail_decodes = 0
@@ -573,7 +669,9 @@ func _refresh() -> void:
 		_apply_error(str(resolved.get("error", "root_invalid")))
 		_set_message(_t("message_error", {"code": _error}), true)
 		return
-	var catalog: Dictionary = MpPlacementUi.load_catalog(_core, _root_resolved, true)
+	var catalog: Dictionary = MpPlacementUi.load_catalog(
+		_core, _root_resolved, true, _active_mods, _active_packs
+	)
 	if not bool(catalog.get("ok", false)):
 		_apply_error(str(catalog.get("error", "catalog_failed")))
 		_set_message(_t("message_error", {"code": _error}), true)
@@ -1107,6 +1205,7 @@ func _update_details() -> void:
 		)
 		if not details_available and _copy_details_button.has_focus():
 			_copy_details_button.release_focus()
+	_update_activation_button()
 	_update_export_button()
 
 
@@ -1433,15 +1532,374 @@ func _update_export_button() -> void:
 	_update_action_neighbors()
 
 
-## Shared action-order ring: Copy hash, Copy details, Export TSV (only the
-## visible, enabled actions). Used by D-pad/keyboard navigation and focus
-## neighbors; mirrored in RTL through the layout direction.
+# --- Dependency activation --------------------------------------------------
+#
+# The browser resolves a selected package's declared dependencies against the
+# library through `blueprint_library_resolve_dependencies` and, after an
+# explicit confirmation, records the resolved package ids in a session-only
+# activation set. The library and any world stay untouched; the set is used for
+# the catalog's present markers and read-only preview until the process exits.
+# Activation is idempotent: an id already in the set is reported satisfied and
+# never appended twice.
+
+## Declared dependencies of the selected entry, normalized by the catalog.
+func _selected_dependencies() -> Array:
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty():
+		return []
+	var declared: Variant = entry.get("dependencies", [])
+	return declared if declared is Array else []
+
+
+## Session activation set as sorted copies, used by the bridge and the smoke.
+func active_content() -> Dictionary:
+	return {"mods": _active_mods.duplicate(), "packs": _active_packs.duplicate()}
+
+
+func activation_requests() -> int:
+	return _activation_requests
+
+
+func activation_commits() -> int:
+	return _activation_commits
+
+
+func activation_cancels() -> int:
+	return _activation_cancels
+
+
+func activation_confirmation_open() -> bool:
+	return _activation_confirm != null and _activation_confirm.visible
+
+
+func activation_confirmation_text() -> String:
+	if _activation_confirm_label == null:
+		return ""
+	return _activation_confirm_label.text
+
+
+func activation_pending() -> Dictionary:
+	return _activation_pending.duplicate(true)
+
+
+func last_activation_result() -> Dictionary:
+	return _last_activation_result.duplicate(true)
+
+
+## `true` when the last confirmation appeared without a tween.
+func activation_instant() -> bool:
+	return _activation_instant
+
+
+## The running game version for `dependencies.game` checks. The project does not
+## define one, so an empty string skips the check; a build that sets
+## `application/config/version` gets it automatically.
+func _game_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
+
+
+## Show the action only while the selection declares dependencies.
+func _update_activation_button() -> void:
+	if _activation_button == null:
+		return
+	var available := not _selected_dependencies().is_empty()
+	_activation_button.visible = available
+	_activation_button.disabled = not available
+	_activation_button.focus_mode = (
+		Control.FOCUS_ALL if available else Control.FOCUS_NONE
+	)
+	if not available:
+		_close_activation_confirm()
+		if _activation_button.has_focus():
+			_activation_button.release_focus()
+	_update_action_neighbors()
+
+
+func _on_activate_pressed() -> void:
+	request_dependency_activation()
+
+
+func _on_activate_ok_pressed() -> void:
+	confirm_dependency_activation()
+
+
+func _on_activate_cancel_pressed() -> void:
+	cancel_dependency_activation()
+
+
+## Resolve the selected package's declared dependency closure.
+##
+## The bridge call is read-only. A refused plan (missing, cycle, duplicate,
+## ambiguous, version) never opens a confirmation and leaves the session set
+## untouched. An already-satisfied plan reports success without a dialog, which
+## is the idempotent path.
+func request_dependency_activation() -> Dictionary:
+	_activation_requests += 1
+	var result := {
+		"ok": false,
+		"status": "none",
+		"requested": "",
+		"order": [],
+		"satisfied": [],
+		"blockers": [],
+	}
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty() or _selected_dependencies().is_empty():
+		_last_activation_result = result
+		_set_message(_t("message_activate_none"), false)
+		return result
+	if _core == null or not _core.has_method("blueprint_library_resolve_dependencies"):
+		result["status"] = "unavailable"
+		_last_activation_result = result
+		_set_message(_t("message_activate_unavailable"), true, true)
+		return result
+	var raw: Variant = _core.call(
+		"blueprint_library_resolve_dependencies",
+		_root_resolved,
+		str(entry.get("hash", "")),
+		PackedStringArray(_active_mods),
+		PackedStringArray(_active_packs),
+		_game_version()
+	)
+	if typeof(raw) != TYPE_DICTIONARY:
+		result["status"] = "invalid"
+		_last_activation_result = result
+		_set_message(_t("message_activate_invalid", {"reason": "bridge"}), true, true)
+		return result
+	var plan: Dictionary = raw
+	if not bool(plan.get("ok", false)):
+		var code := str(plan.get("error_code", "catalog_failed"))
+		result["status"] = "blocked"
+		result["blockers"] = [{"code": code, "id": "", "detail": ""}]
+		_last_activation_result = result
+		_set_message(_t("message_activate_blocked", {"code": code}), true, true)
+		return result
+	var normalized := _normalize_activation_plan(plan)
+	if not bool(normalized.get("ok", false)):
+		result["status"] = "invalid"
+		_last_activation_result = result
+		_set_message(
+			_t("message_activate_invalid", {"reason": str(normalized.get("reason", "plan"))}),
+			true,
+			true
+		)
+		return result
+	var order: Array = normalized["order"]
+	var blockers: Array = normalized["blockers"]
+	result["requested"] = str(plan.get("requested", ""))
+	result["order"] = order
+	result["satisfied"] = normalized["satisfied"]
+	result["blockers"] = blockers
+	if not blockers.is_empty():
+		result["status"] = "blocked"
+		_last_activation_result = result
+		_set_message(
+			_t("message_activate_blocked", {
+				"code": str((blockers[0] as Dictionary).get("code", "")),
+			}),
+			true,
+			true
+		)
+		_close_activation_confirm()
+		return result
+	if order.is_empty():
+		result["ok"] = true
+		result["status"] = "satisfied"
+		_last_activation_result = result
+		_set_message(_t("message_activate_satisfied"), false)
+		_close_activation_confirm()
+		return result
+	result["ok"] = true
+	result["status"] = "confirm"
+	_last_activation_result = result
+	_activation_pending = {"order": order, "satisfied": result["satisfied"]}
+	_open_activation_confirm(order, result["satisfied"])
+	return result
+
+
+## Validate the bridge plan before trusting it. Any wrong type or malformed id
+## fails the whole plan; nothing is partially activated.
+func _normalize_activation_plan(plan: Dictionary) -> Dictionary:
+	var order: Array = []
+	var raw_order: Variant = plan.get("order", [])
+	if typeof(raw_order) != TYPE_ARRAY:
+		return {"ok": false, "reason": "order"}
+	for raw in raw_order:
+		if typeof(raw) != TYPE_DICTIONARY:
+			return {"ok": false, "reason": "order"}
+		var item: Dictionary = raw
+		var id := str(item.get("id", ""))
+		var hash := MpPlacementUi.canonical_hash(str(item.get("hash", "")))
+		if id.is_empty() or id.length() > 128 or id.contains(" ") or hash.is_empty():
+			return {"ok": false, "reason": "order"}
+		var kinds: Array = []
+		var raw_kinds: Variant = item.get("kinds", [])
+		if typeof(raw_kinds) != TYPE_ARRAY:
+			return {"ok": false, "reason": "kinds"}
+		for kind in raw_kinds:
+			var text := str(kind)
+			if text == "mod":
+				kinds.append("mod")
+			elif text == "resource pack" or text == "resource_pack":
+				kinds.append("resource_pack")
+			else:
+				return {"ok": false, "reason": "kinds"}
+		order.append({"id": id, "hash": hash, "kinds": kinds})
+	var satisfied: Array = []
+	var raw_satisfied: Variant = plan.get("satisfied", [])
+	if typeof(raw_satisfied) != TYPE_ARRAY:
+		return {"ok": false, "reason": "satisfied"}
+	for raw in raw_satisfied:
+		var id := str(raw)
+		if id.is_empty() or id.length() > 128:
+			return {"ok": false, "reason": "satisfied"}
+		satisfied.append(id)
+	var blockers: Array = []
+	var raw_blockers: Variant = plan.get("blockers", [])
+	if typeof(raw_blockers) != TYPE_ARRAY:
+		return {"ok": false, "reason": "blockers"}
+	for raw in raw_blockers:
+		if typeof(raw) != TYPE_DICTIONARY:
+			return {"ok": false, "reason": "blockers"}
+		var blocker: Dictionary = raw
+		var code := str(blocker.get("code", ""))
+		if code.is_empty() or code.length() > 64 or code.contains(" "):
+			return {"ok": false, "reason": "blockers"}
+		blockers.append({
+			"code": code,
+			"id": str(blocker.get("id", "")),
+			"detail": str(blocker.get("detail", "")),
+		})
+	return {
+		"ok": true,
+		"reason": "",
+		"order": order,
+		"satisfied": satisfied,
+		"blockers": blockers,
+	}
+
+
+func _activation_confirmation_text(order: Array, satisfied: Array) -> String:
+	var lines := PackedStringArray([
+		_t("activate_confirm_heading", {"count": _i18n.format_int(order.size())}),
+	])
+	var index := 1
+	for raw in order:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = raw
+		lines.append(_t("activate_confirm_line", {
+			"index": _i18n.format_int(index),
+			"id": str(item.get("id", "")),
+			"hash": _short_hash(str(item.get("hash", ""))),
+		}))
+		index += 1
+	if not satisfied.is_empty():
+		var ids := PackedStringArray()
+		for raw in satisfied:
+			ids.append(str(raw))
+		lines.append(_t("activate_confirm_satisfied", {"ids": ", ".join(ids)}))
+	lines.append(_t("activate_confirm_note"))
+	return "\n".join(lines)
+
+
+## Reveal the confirmation with a short fade. Reduced motion (or a headless
+## context with no motion) settles it in one frame and creates no Tween.
+func _open_activation_confirm(order: Array, satisfied: Array) -> void:
+	if _activation_confirm == null:
+		return
+	_activation_confirm_label.text = _activation_confirmation_text(order, satisfied)
+	var seconds := UiMotion.duration(ACTIVATION_FADE_SECONDS)
+	_activation_instant = seconds <= 0.0
+	_activation_confirm.visible = true
+	if _activation_instant:
+		_activation_confirm.modulate.a = 1.0
+		_activation_tween = null
+	else:
+		_activation_tween = UiMotion.fade_in(_activation_confirm, ACTIVATION_FADE_SECONDS)
+	if _activation_ok_button != null:
+		_activation_ok_button.grab_focus()
+	_refresh_accessibility()
+
+
+func _close_activation_confirm() -> void:
+	if _activation_confirm == null:
+		return
+	UiMotion.cancel(_activation_tween, _activation_confirm, 1.0)
+	_activation_tween = null
+	_activation_confirm.visible = false
+	var had_confirm_focus := (
+		(_activation_ok_button != null and _activation_ok_button.has_focus())
+		or (_activation_cancel_button != null and _activation_cancel_button.has_focus())
+	)
+	if had_confirm_focus and _activation_button != null and _activation_button.visible:
+		_activation_button.grab_focus()
+
+
+## Commit the pending plan in dependency order. Already-recorded ids are
+## reported, not duplicated, so a repeated activation keeps the set unchanged.
+func confirm_dependency_activation() -> Dictionary:
+	var result := {"ok": false, "status": "none", "activated": []}
+	if _activation_pending.is_empty():
+		return result
+	var activated: Array = []
+	for raw in _activation_pending.get("order", []):
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = raw
+		var id := str(item.get("id", ""))
+		if id.is_empty():
+			continue
+		var kinds: Array = item.get("kinds", [])
+		if kinds.is_empty() or kinds.has("mod"):
+			_append_unique(_active_mods, id)
+		if kinds.has("resource_pack"):
+			_append_unique(_active_packs, id)
+		activated.append(id)
+	_activation_commits += 1
+	_activation_pending = {}
+	_close_activation_confirm()
+	_refresh()
+	_set_message(
+		_t("message_activate_done", {"count": _i18n.format_int(activated.size())}),
+		false
+	)
+	result["ok"] = true
+	result["status"] = "activated"
+	result["activated"] = activated
+	_last_activation_result = result
+	return result
+
+
+## Cancel the pending plan. The session activation set is never touched.
+func cancel_dependency_activation(report := true) -> Dictionary:
+	var had_plan := not _activation_pending.is_empty()
+	if had_plan:
+		_activation_cancels += 1
+	_activation_pending = {}
+	_close_activation_confirm()
+	if report and had_plan:
+		_set_message(_t("message_activate_cancelled"), false)
+	return {"ok": true, "status": "cancelled" if had_plan else "none"}
+
+
+func _append_unique(values: Array, value: String) -> void:
+	if not values.has(value):
+		values.append(value)
+		values.sort()
+
+
+## Shared action-order ring: Copy hash, Copy details, Activate dependencies,
+## Export TSV (only the visible, enabled actions). Used by D-pad/keyboard
+## navigation and focus neighbors; mirrored in RTL through the layout direction.
 func _action_controls() -> Array:
 	var ring: Array = []
 	if _copy_button != null and _copy_button.visible and not _copy_button.disabled:
 		ring.append("hash")
 	if _copy_details_button != null and _copy_details_button.visible and not _copy_details_button.disabled:
 		ring.append("details")
+	if _activation_button != null and _activation_button.visible and not _activation_button.disabled:
+		ring.append("activate")
 	if _export_button != null and _export_button.visible and not _export_button.disabled:
 		ring.append("export")
 	return ring
@@ -1453,6 +1911,8 @@ func _action_control(kind: String) -> Control:
 			return _copy_button
 		"details":
 			return _copy_details_button
+		"activate":
+			return _activation_button
 		"export":
 			return _export_button
 		_:
@@ -2046,8 +2506,9 @@ func _update_list_state() -> void:
 	_refresh_accessibility()
 
 
-func _set_message(text: String, is_error: bool) -> void:
+func _set_message(text: String, is_error: bool, polite := false) -> void:
 	_message_is_error = is_error
+	_message_polite = polite
 	if _message_label == null:
 		return
 	_message_label.text = _bounded_status(text)
@@ -2098,6 +2559,17 @@ func _apply_static_text() -> void:
 		_copy_details_button.text = _t("copy_details")
 	if _export_button != null:
 		_export_button.text = _t("export_tsv")
+	if _activation_button != null:
+		_activation_button.text = _t("activate_deps")
+	if _activation_ok_button != null:
+		_activation_ok_button.text = _t("activate_confirm_ok")
+	if _activation_cancel_button != null:
+		_activation_cancel_button.text = _t("activate_confirm_cancel")
+	if activation_confirmation_open() and not _activation_pending.is_empty():
+		_activation_confirm_label.text = _activation_confirmation_text(
+			_activation_pending.get("order", []),
+			_activation_pending.get("satisfied", [])
+		)
 	_keys_hint_label.text = _t("keys_hint")
 	if _view_button != null:
 		_view_button.text = _t(
@@ -2152,9 +2624,9 @@ func back_target() -> String:
 
 func _leave() -> void:
 	_leave_requests += 1
-	# The headless smoke asserts the two-step Esc contract without changing
+	# The headless smokes assert the two-step Esc contract without changing
 	# scenes or quitting the tree.
-	if smoke_mode:
+	if smoke_mode or dependency_smoke_mode:
 		return
 	var target := back_target()
 	AppState.blueprint_browser_return = false
@@ -2172,14 +2644,14 @@ func _on_list_selected(index: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if smoke_mode or test_mode:
+	if smoke_mode or dependency_smoke_mode or test_mode:
 		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if smoke_mode or test_mode:
+	if smoke_mode or dependency_smoke_mode or test_mode:
 		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
@@ -2210,9 +2682,38 @@ func _handle_key_event(event: InputEvent) -> bool:
 		and not _export_button.disabled
 		and _export_button.has_focus()
 	)
-	if details_focused or hash_focused or export_focused:
+	var activate_focused := (
+		_activation_button != null
+		and _activation_button.visible
+		and not _activation_button.disabled
+		and _activation_button.has_focus()
+	)
+	var confirm_ok_focused := (
+		_activation_ok_button != null
+		and _activation_ok_button.visible
+		and _activation_ok_button.has_focus()
+	)
+	var confirm_cancel_focused := (
+		_activation_cancel_button != null
+		and _activation_cancel_button.visible
+		and _activation_cancel_button.has_focus()
+	)
+	if (
+		details_focused
+		or hash_focused
+		or export_focused
+		or activate_focused
+		or confirm_ok_focused
+		or confirm_cancel_focused
+	):
 		if key.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
-			if details_focused:
+			if confirm_ok_focused:
+				confirm_dependency_activation()
+			elif confirm_cancel_focused:
+				cancel_dependency_activation()
+			elif activate_focused:
+				request_dependency_activation()
+			elif details_focused:
 				copy_selected_details()
 			elif export_focused:
 				export_library()
@@ -2225,13 +2726,35 @@ func _handle_key_event(event: InputEvent) -> bool:
 			and not key.alt_pressed
 			and not key.meta_pressed
 		):
-			if details_focused:
+			if confirm_ok_focused:
+				confirm_dependency_activation()
+			elif confirm_cancel_focused:
+				cancel_dependency_activation()
+			elif activate_focused:
+				request_dependency_activation()
+			elif details_focused:
 				copy_selected_details()
 			elif export_focused:
 				export_library()
 			else:
 				copy_selected_hash()
 			return true
+	# An open activation confirmation owns Escape: it closes the dialog and
+	# never leaves the browser or clears the filter.
+	if key.keycode == KEY_ESCAPE and activation_confirmation_open():
+		cancel_dependency_activation()
+		return true
+	# Tab cycles the two confirmation actions while they own focus.
+	if (
+		key.keycode == KEY_TAB
+		and activation_confirmation_open()
+		and (confirm_ok_focused or confirm_cancel_focused)
+	):
+		if confirm_ok_focused:
+			_activation_cancel_button.grab_focus()
+		else:
+			_activation_ok_button.grab_focus()
+		return true
 	if _focus_region == FOCUS_FILTER:
 		if key.keycode == KEY_ESCAPE:
 			if not _filter_text.strip_edges().is_empty():
@@ -2287,11 +2810,34 @@ func _handle_key_event(event: InputEvent) -> bool:
 
 ## Gamepad action seam matching the world panels: A activates the focused
 ## action, Left/Right walks the visible action ring (Copy hash, Copy details,
-## Export TSV) with RTL mirroring. Other focus regions fall through to Godot's
+## Activate dependencies, Export TSV) with RTL mirroring, and B cancels an open
+## activation confirmation. Other focus regions fall through to Godot's
 ## built-in focus navigation.
 func handle_pad(action: String) -> bool:
+	if action == "ui_cancel" and activation_confirmation_open():
+		cancel_dependency_activation()
+		return true
 	var focused_kind := ""
 	if (
+		_activation_ok_button != null
+		and _activation_ok_button.visible
+		and _activation_ok_button.has_focus()
+	):
+		focused_kind = "activate_ok"
+	elif (
+		_activation_cancel_button != null
+		and _activation_cancel_button.visible
+		and _activation_cancel_button.has_focus()
+	):
+		focused_kind = "activate_cancel"
+	elif (
+		_activation_button != null
+		and _activation_button.visible
+		and not _activation_button.disabled
+		and _activation_button.has_focus()
+	):
+		focused_kind = "activate"
+	elif (
 		_copy_details_button != null
 		and _copy_details_button.visible
 		and not _copy_details_button.disabled
@@ -2315,12 +2861,19 @@ func handle_pad(action: String) -> bool:
 		return false
 	match action:
 		"ui_accept":
-			if focused_kind == "details":
-				copy_selected_details()
-			elif focused_kind == "export":
-				export_library()
-			else:
-				copy_selected_hash()
+			match focused_kind:
+				"activate_ok":
+					confirm_dependency_activation()
+				"activate_cancel":
+					cancel_dependency_activation()
+				"activate":
+					request_dependency_activation()
+				"details":
+					copy_selected_details()
+				"export":
+					export_library()
+				_:
+					copy_selected_hash()
 			return true
 		"ui_left", "ui_right":
 			var ring := _action_controls()
@@ -2495,11 +3048,38 @@ func _refresh_accessibility() -> void:
 			_t("a11y_export_name"),
 			_t("a11y_export_desc"),
 		)
+	if _activation_button != null:
+		_set_a11y_text(
+			_activation_button,
+			_t("a11y_activate_name"),
+			_bounded_action(_t("a11y_activate_desc")),
+		)
+	if _activation_confirm != null:
+		_activation_confirm.accessibility_name = _bounded_name(
+			_t("a11y_activate_confirm_name")
+		)
+		_activation_confirm.accessibility_description = _bounded_action(
+			_t("a11y_activate_confirm_desc")
+		)
+	if _activation_ok_button != null:
+		_set_a11y_text(
+			_activation_ok_button,
+			_t("a11y_activate_ok_name"),
+			_bounded_action(_t("a11y_activate_ok_desc")),
+		)
+	if _activation_cancel_button != null:
+		_set_a11y_text(
+			_activation_cancel_button,
+			_t("a11y_activate_cancel_name"),
+			_bounded_action(_t("a11y_activate_cancel_desc")),
+		)
 	_set_a11y_text(_list_state_label, _t("a11y_state_name"), _t("a11y_state_desc"))
 	_list_state_label.accessibility_live = A11Y_LIVE_POLITE
 	_set_a11y_text(_message_label, _t("a11y_message_name"), _t("a11y_message_desc"))
 	_message_label.accessibility_live = (
-		A11Y_LIVE_ASSERTIVE if _message_is_error else A11Y_LIVE_POLITE
+		A11Y_LIVE_ASSERTIVE
+		if _message_is_error and not _message_polite
+		else A11Y_LIVE_POLITE
 	)
 
 
@@ -2522,6 +3102,15 @@ func _bounded(text: String) -> String:
 	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
 		return trimmed
 	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+
+## Action descriptions share the 120-character name budget, so a
+## pseudo-expanded label can never exceed the documented bound.
+func _bounded_action(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_NAME:
+		return trimmed
+	return trimmed.left(MAX_A11Y_NAME - 1).strip_edges() + "…"
 
 
 func _bounded_status(text: String) -> String:
@@ -2780,9 +3369,58 @@ func _build_details_panel() -> Control:
 	_export_button.pressed.connect(_on_export_pressed)
 	action_row.add_child(_export_button)
 
+	_activation_button = Button.new()
+	_activation_button.name = "ActivateDependencies"
+	_activation_button.focus_mode = Control.FOCUS_NONE
+	_activation_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_activation_button.visible = false
+	_activation_button.disabled = true
+	_activation_button.pressed.connect(_on_activate_pressed)
+	action_row.add_child(_activation_button)
+
+	# Inline confirmation instead of a Window: it stays inside the details
+	# panel, participates in headless focus/announcement checks, and fades in
+	# through UiMotion so Reduced motion applies.
+	_activation_confirm = PanelContainer.new()
+	_activation_confirm.name = "ActivateConfirm"
+	_activation_confirm.visible = false
+	_activation_confirm.add_theme_stylebox_override("panel", _panel_style())
+	box.add_child(_activation_confirm)
+	var confirm_box := VBoxContainer.new()
+	confirm_box.add_theme_constant_override("separation", 8)
+	_activation_confirm.add_child(confirm_box)
+	_activation_confirm_label = Label.new()
+	_activation_confirm_label.name = "Plan"
+	_activation_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_activation_confirm_label.add_theme_font_size_override("font_size", 13)
+	confirm_box.add_child(_activation_confirm_label)
+	var confirm_actions := HBoxContainer.new()
+	confirm_actions.name = "ConfirmActions"
+	confirm_actions.add_theme_constant_override("separation", 8)
+	confirm_box.add_child(confirm_actions)
+	_activation_cancel_button = Button.new()
+	_activation_cancel_button.name = "Cancel"
+	_activation_cancel_button.focus_mode = Control.FOCUS_ALL
+	_activation_cancel_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_activation_cancel_button.pressed.connect(_on_activate_cancel_pressed)
+	confirm_actions.add_child(_activation_cancel_button)
+	_activation_ok_button = Button.new()
+	_activation_ok_button.name = "Activate"
+	_activation_ok_button.focus_mode = Control.FOCUS_ALL
+	_activation_ok_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_activation_ok_button.pressed.connect(_on_activate_ok_pressed)
+	confirm_actions.add_child(_activation_ok_button)
+	_activation_ok_button.focus_neighbor_left = _activation_ok_button.get_path_to(
+		_activation_cancel_button
+	)
+	_activation_cancel_button.focus_neighbor_right = _activation_cancel_button.get_path_to(
+		_activation_ok_button
+	)
+
 	_copy_button.focus_entered.connect(_on_action_focus_entered)
 	_copy_details_button.focus_entered.connect(_on_action_focus_entered)
 	_export_button.focus_entered.connect(_on_action_focus_entered)
+	_activation_button.focus_entered.connect(_on_action_focus_entered)
 	return panel
 
 
@@ -3591,6 +4229,237 @@ func _run_smoke() -> void:
 	)
 	push_error("Blueprint browser smoke failed: " + status)
 	get_tree().quit(1)
+
+
+## Focused dependency-activation contract (`--dependency-smoke`).
+##
+## Builds a deterministic library with a resolvable chain, a missing id, a
+## cycle, and a duplicate id, then drives the browser action through its real
+## keyboard/pad seams. Activation is session-only, so every step also asserts
+## the library checksum is unchanged.
+func _run_dependency_smoke() -> void:
+	var state := {"status": "ok", "checks": 0}
+	var base := OS.get_user_data_dir().path_join(SMOKE_DIR_NAME + "_deps")
+	_remove_tree(base)
+	DirAccess.make_dir_recursive_absolute(base)
+	var library_root := base.path_join("library")
+	DirAccess.make_dir_recursive_absolute(library_root)
+
+	if _core == null:
+		print("BLUEPRINT_DEPS status=failed reason=core checks=0")
+		push_error("Blueprint dependency smoke failed: TownsmithCore is not available")
+		get_tree().quit(1)
+		return
+	_expect(state, _core.create_editor_volume(6, 3, 6), "volume")
+
+	# id -> declared mods. The two `browser_dep_dup` entries share an id but
+	# have different volumes, so the resolver must refuse instead of picking.
+	var fixtures: Array = [
+		{"file": "alpha", "id": "local:browser_dep_alpha", "size": 3, "mods": []},
+		{"file": "base", "id": "local:browser_dep_base", "size": 4, "mods": ["local:browser_dep_alpha"]},
+		{"file": "mid", "id": "local:browser_dep_mid", "size": 5, "mods": ["local:browser_dep_base"]},
+		{"file": "top", "id": "local:browser_dep_top", "size": 6, "mods": ["local:browser_dep_mid"]},
+		{"file": "missing", "id": "local:browser_dep_missing", "size": 3, "mods": ["zzz_missing"]},
+		{"file": "cycle_a", "id": "local:browser_dep_cycle_a", "size": 3, "mods": ["local:browser_dep_cycle_b"]},
+		{"file": "cycle_b", "id": "local:browser_dep_cycle_b", "size": 3, "mods": ["local:browser_dep_cycle_a"]},
+		{"file": "dup_one", "id": "local:browser_dep_dup", "size": 3, "mods": []},
+		{"file": "dup_two", "id": "local:browser_dep_dup", "size": 5, "mods": []},
+		{"file": "dup_user", "id": "local:browser_dep_dup_user", "size": 3, "mods": ["local:browser_dep_dup"]},
+	]
+	for raw in fixtures:
+		var fixture: Dictionary = raw
+		var file: String = str(fixture["file"])
+		var path := base.path_join(file + ".tsbp")
+		_expect(
+			state,
+			_save_dependency_package(
+				path,
+				str(fixture["id"]),
+				"Dependency " + file,
+				int(fixture["size"]),
+				fixture["mods"]
+			),
+			"save_" + file
+		)
+		var active := PackedStringArray(["base"])
+		for mod_id in fixture["mods"]:
+			active.append(str(mod_id))
+		var insert: Dictionary = _core.blueprint_library_insert_with_dependencies(
+			library_root, path, active
+		)
+		_expect(state, bool(insert.get("ok", false)), "insert_" + file)
+
+	_root_edit.text = library_root
+	_refresh()
+	var snap := browser_snapshot()
+	_expect(state, bool(snap["ok"]), "library_ok")
+	_expect(state, int(snap["count"]) == fixtures.size(), "library_count")
+	var library_checksum := _checksum
+	var top_hash := _hash_for_id("local:browser_dep_top")
+	_expect(state, not top_hash.is_empty(), "top_listed")
+	_select_hash(top_hash)
+	_expect(
+		state,
+		_activation_button != null
+		and _activation_button.visible
+		and not _activation_button.disabled,
+		"activate_action"
+	)
+
+	# --- Resolvable chain, Reduced motion: no Tween, names and order ------
+	var motion_before: bool = MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	_activation_button.grab_focus()
+	_expect(state, _activation_button.has_focus(), "activate_focus")
+	_expect(state, _handle_key_event(_smoke_key(KEY_ENTER)), "activate_key")
+	_expect(state, activation_confirmation_open(), "confirm_open")
+	_expect(state, activation_instant(), "confirm_instant")
+	_expect(state, not UiMotion.is_active(_activation_confirm), "confirm_no_tween")
+	var confirm_text := activation_confirmation_text()
+	_expect(state, confirm_text.contains("local:browser_dep_alpha"), "confirm_alpha")
+	_expect(state, confirm_text.contains("local:browser_dep_base"), "confirm_base")
+	_expect(state, confirm_text.contains("local:browser_dep_mid"), "confirm_mid")
+	var pending_ids: Array = []
+	for raw in activation_pending().get("order", []):
+		pending_ids.append(str((raw as Dictionary).get("id", "")))
+	_expect(
+		state,
+		pending_ids == [
+			"local:browser_dep_alpha",
+			"local:browser_dep_base",
+			"local:browser_dep_mid",
+		],
+		"confirm_order"
+	)
+	MenuSettings.apply_reduced_motion(motion_before)
+
+	# --- Cancel writes nothing -------------------------------------------
+	var active_before: Dictionary = active_content()
+	_expect(state, (active_before["mods"] as Array).is_empty(), "cancel_empty")
+	var cancelled: Dictionary = cancel_dependency_activation()
+	_expect(state, str(cancelled.get("status", "")) == "cancelled", "cancel_status")
+	_expect(state, not activation_confirmation_open(), "cancel_closed")
+	_expect(state, active_content() == active_before, "cancel_no_write")
+
+	# --- Pad opens the confirmation, keyboard confirms it -----------------
+	_activation_button.grab_focus()
+	_expect(state, handle_pad("ui_accept"), "pad_request")
+	_expect(state, activation_confirmation_open(), "pad_confirm_open")
+	_expect(state, _activation_ok_button.has_focus(), "confirm_ok_focus")
+	_expect(state, _handle_key_event(_smoke_key(KEY_ENTER)), "confirm_key")
+	_expect(state, int(activation_commits()) == 1, "confirm_commits")
+	var active_after: Dictionary = active_content()
+	_expect(state, (active_after["mods"] as Array).size() == 3, "confirm_active")
+	for expected_id in [
+		"local:browser_dep_alpha", "local:browser_dep_base", "local:browser_dep_mid"
+	]:
+		_expect(state, (active_after["mods"] as Array).has(expected_id), "confirm_" + expected_id)
+	_expect(state, _checksum == library_checksum, "confirm_readonly")
+
+	# --- Idempotent: a repeat reports satisfied and adds nothing ----------
+	_activation_button.grab_focus()
+	_expect(state, _handle_key_event(_smoke_key(KEY_ENTER)), "repeat_key")
+	var repeat := last_activation_result()
+	_expect(state, str(repeat.get("status", "")) == "satisfied", "repeat_status")
+	_expect(state, (repeat.get("order", []) as Array).is_empty(), "repeat_order")
+	_expect(state, not activation_confirmation_open(), "repeat_no_dialog")
+	_expect(state, active_content() == active_after, "repeat_set")
+	_expect(state, int(activation_commits()) == 1, "repeat_commits")
+
+	# --- Missing, cycle, duplicate fail closed with no writes -------------
+	var failures: Array = [
+		{"id": "local:browser_dep_missing", "code": "deps.missing", "flag": "missing"},
+		{"id": "local:browser_dep_cycle_a", "code": "deps.cycle", "flag": "cycle"},
+		{"id": "local:browser_dep_dup_user", "code": "deps.duplicate", "flag": "duplicate"},
+	]
+	for raw in failures:
+		var failure: Dictionary = raw
+		var flag: String = str(failure["flag"])
+		_select_hash(_hash_for_id(str(failure["id"])))
+		_activation_button.grab_focus()
+		_expect(state, _handle_key_event(_smoke_key(KEY_ENTER)), flag + "_key")
+		var result := last_activation_result()
+		_expect(state, str(result.get("status", "")) == "blocked", flag + "_blocked")
+		var blockers: Array = result.get("blockers", [])
+		_expect(
+			state,
+			blockers.size() > 0
+			and str((blockers[0] as Dictionary).get("code", "")) == str(failure["code"]),
+			flag + "_code"
+		)
+		_expect(state, not activation_confirmation_open(), flag + "_no_dialog")
+		_expect(state, active_content() == active_after, flag + "_no_write")
+
+	# --- Bounded a11y names/descriptions, including pseudo expansion ------
+	for control in [
+		_activation_button, _activation_confirm, _activation_ok_button, _activation_cancel_button
+	]:
+		var label: Control = control
+		_expect(state, not label.accessibility_name.strip_edges().is_empty(), "a11y_name")
+		_expect(state, label.accessibility_name.length() <= MAX_A11Y_NAME, "a11y_name_bound")
+		_expect(state, not label.accessibility_description.strip_edges().is_empty(), "a11y_desc")
+		_expect(
+			state,
+			label.accessibility_description.length() <= MAX_A11Y_NAME,
+			"a11y_desc_bound"
+		)
+	var pseudo := "«" + str(STRINGS["de"]["a11y_activate_desc"]) + "»"
+	_expect(state, _bounded_action(pseudo).length() <= MAX_A11Y_NAME, "a11y_pseudo_bound")
+
+	# --- EN/DE parity for every string, including the new keys ------------
+	var parity := true
+	for key in STRINGS["en"]:
+		if not STRINGS["de"].has(key):
+			parity = false
+		elif str(STRINGS["en"][key]).strip_edges().is_empty():
+			parity = false
+		elif str(STRINGS["de"][key]).strip_edges().is_empty():
+			parity = false
+	_expect(state, parity, "i18n_parity")
+	_expect(
+		state,
+		str(STRINGS["en"]["activate_deps"]) != str(STRINGS["de"]["activate_deps"]),
+		"i18n_de"
+	)
+
+	var status := str(state["status"])
+	var checks := int(state["checks"])
+	_remove_tree(base)
+	if status == "ok":
+		print(
+			"BLUEPRINT_DEPS status=ok checks=%d resolved=1 order=1 missing=1 cycle=1 idempotent=1 duplicate=1 cancel=1 pad=1 a11y=1 i18n=1 readonly=1"
+			% checks
+		)
+		get_tree().quit(0)
+		return
+	print("BLUEPRINT_DEPS status=failed reason=%s checks=%d" % [status, checks])
+	push_error("Blueprint dependency smoke failed: " + status)
+	get_tree().quit(1)
+
+
+## Save one deterministic package with declared mod dependencies.
+func _save_dependency_package(
+	path: String, id: String, name: String, size: int, mods: Array
+) -> bool:
+	if not _core.editor_clear():
+		return false
+	if not _core.editor_fill_box(0, 0, 0, size, 2, size, 1):
+		return false
+	var mod_ids := PackedStringArray()
+	for mod_id in mods:
+		mod_ids.append(str(mod_id))
+	var saved: Dictionary = _core.editor_save_blueprint_with_dependencies(
+		path, id, name, mod_ids, PackedStringArray()
+	)
+	return bool(saved.get("ok", false))
+
+
+## Hash of the first catalog entry with `id`, or empty.
+func _hash_for_id(id: String) -> String:
+	for entry in _entries:
+		if str(entry.get("id", "")) == id:
+			return str(entry.get("hash", ""))
+	return ""
 
 
 func _expect(state: Dictionary, condition: bool, code: String) -> void:

@@ -480,6 +480,16 @@ A missing file, a missing key, or an unreadable file means all discovered packs 
 
 **Deferred.** Live-pack adoption by placement costs and simulation still does not consume the applied set, and the server has no pack-selection command or UI.
 
+### 5.6 Blueprint dependency resolution (browser, 2026-12-21)
+
+`.tsbp` dependencies are content ids (`dependencies.mods`, `dependencies.resource_packs`) without version pins, so resolving them is a graph problem over the local blueprint library, not a registry merge. `core_blueprint::resolve_dependencies(package, library, game_version)` is a pure read-only pass; the standalone browser calls it through `blueprint_library_resolve_dependencies` and records a confirmed result in a session-only activation set.
+
+- **Order.** Dependency-first, Kahn's algorithm with an ascending package-id tie-break. The requested package is excluded, as is every id the active registry already satisfies. The result is independent of library order.
+- **Matching.** Exact package id first, then namespace equality (`mymod` vs `mymod:pack`). Identical `(id, hash)` entries collapse.
+- **Fail closed.** Stable codes `deps.missing`, `deps.cycle`, `deps.duplicate`, `deps.ambiguous`, `deps.version`, `package.corrupt`. A refused plan returns no order, so nothing can be partially activated.
+- **Versions.** A `.tsbp` has no per-package version. `dependencies.game` is checked only when the caller supplies the running version; space-separated comparators are supported and `None` skips the check.
+- **Idempotence.** Already-active ids are reported satisfied and never registered twice. `blueprint_library_entries_with_active` feeds the session set back into the catalog and its read-only preview; the browser never writes the library or a world.
+
 ## 6. Resource packs
 
 Resource packs change **presentation**, not simulation.
