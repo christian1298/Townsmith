@@ -107,6 +107,56 @@ const MAX_SAVED_A11Y_DESCRIPTION := 120
 const PROJECTION_RESIDENTS := 1000
 const PROJECTION_JOBS := 500
 
+## Copy / Export TSV contract (docs/57 §4.2, docs/102). The actions read the
+## current policy rows only; only Export TSV writes a file, atomically through
+## its `.tmp` sibling, and never mutates the bridge registry or a save.
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "policy_editor.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
+const MAX_EXPORT_STATUS := 160
+const MAX_EXPORT_LIVE := 120
+const MAX_EXPORT_A11Y_NAME := 120
+const MAX_EXPORT_A11Y_DESC := 240
+const EXPORT_COLUMN_KEYS := [
+	["base.ui.policy_editor.export.column.district_id", "District ID"],
+	["base.ui.policy_editor.export.column.name", "Name"],
+	["base.ui.policy_editor.export.column.center_x", "Center X (m)"],
+	["base.ui.policy_editor.export.column.center_z", "Center Z (m)"],
+	["base.ui.policy_editor.export.column.radius_m", "Radius (m)"],
+	["base.ui.policy_editor.export.column.tax_multiplier", "Tax multiplier"],
+	["base.ui.policy_editor.export.column.service_funding", "Service funding"],
+	["base.ui.policy_editor.export.column.service_funding_percent", "Service funding (%)"],
+	["base.ui.policy_editor.export.column.residential_rate", "Residential rate (%)"],
+	["base.ui.policy_editor.export.column.commercial_rate", "Commercial rate (%)"],
+	["base.ui.policy_editor.export.column.industrial_rate", "Industrial rate (%)"],
+	["base.ui.policy_editor.export.column.construction_allowed", "Construction allowed"],
+	["base.ui.policy_editor.export.column.blueprint_allowlist", "Blueprint allowlist"],
+	["base.ui.policy_editor.export.column.allowlist_count", "Allowlist count"],
+	["base.ui.policy_editor.export.column.overlaps", "Overlaps"],
+	["base.ui.policy_editor.export.column.present", "Present"],
+	["base.ui.policy_editor.export.column.missing", "Missing"],
+	["base.ui.policy_editor.export.column.reason", "Reason"],
+]
+const EXPORT_REASON_KEYS := {
+	"id": "district id unavailable",
+	"name": "name unavailable",
+	"center_x": "center X unavailable",
+	"center_z": "center Z unavailable",
+	"radius_m": "radius unavailable",
+	"tax_multiplier": "tax multiplier unavailable",
+	"service_funding": "service funding unavailable",
+	"service_funding_percent": "service funding percent unavailable",
+	"residential_rate": "residential rate unavailable",
+	"commercial_rate": "commercial rate unavailable",
+	"industrial_rate": "industrial rate unavailable",
+	"construction_allowed": "construction permission unavailable",
+	"blueprint_allowlist": "blueprint allowlist unavailable",
+	"allowlist_count": "allowlist count unavailable",
+	"overlaps": "overlap status unavailable",
+}
+
 # Deterministic, overlap-free defaults around the origin. Index 0 is the
 # origin; the rest sit on a 160 m square ring, so radius-64 defaults never
 # overlap and repeated creates are reproducible.
@@ -198,6 +248,27 @@ var _seed := DEFAULT_SEED
 var _policies: Array = []
 var _checksum := ""
 var _selected_id := 0
+var _open := true
+var _available := true
+
+## Copy / Export TSV state and test seams.
+var _copy_button: Button
+var _export_button: Button
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _focused_action := ""
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _suppress_action_announce := false
 
 ## Whether the last handled navigation came from a gamepad action. Keyboard,
 ## mouse, and API focus moves clear it; a handled gamepad action sets it.
@@ -289,6 +360,7 @@ func _ready() -> void:
 	_presets_path = Profile.policy_presets_path()
 	_saved_presets = _read_saved_presets(_presets_path)
 	_build_ui()
+	_refresh_export_labels()
 	_reset_session(false)
 	_apply_direction()
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
@@ -321,6 +393,7 @@ func _apply_direction() -> void:
 
 func _on_locale_changed(_locale: String) -> void:
 	_apply_direction()
+	_refresh_export_labels()
 
 
 func _apply_numeric_direction() -> void:
@@ -561,6 +634,7 @@ func _rebuild_list() -> void:
 		if id == _selected_id:
 			_list.select(_list.item_count - 1)
 	_refresh_state_label()
+	_refresh_export_actions()
 	_refresh_accessibility()
 
 
@@ -1646,6 +1720,1003 @@ func _bounded_saved(text: String) -> String:
 	return trimmed.left(MAX_SAVED_A11Y_DESCRIPTION - 1).strip_edges() + "…"
 
 
+# --- Copy / Export TSV ------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func status_text() -> String:
+	return _message_label.text if _message_label != null else ""
+
+
+func live_text() -> String:
+	return _last_announcement
+
+
+func live_region() -> Control:
+	return _message_label
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+## Test hook: mark the editor available/unavailable without touching data.
+func set_available(value: bool) -> void:
+	_available = value
+	_refresh_export_actions()
+
+
+## Close/open the editor actions. Closed editors refuse copy/export with an
+## explicit status and leave the registry and any existing export untouched.
+func close() -> bool:
+	if not _open:
+		return false
+	_open = false
+	_focused_action = ""
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+	if _gamepad_focus == "copy" or _gamepad_focus == "export":
+		_gamepad_focus = "list"
+	_refresh_export_actions()
+	return true
+
+
+func open() -> bool:
+	if _open:
+		return false
+	_open = true
+	_refresh_export_actions()
+	return true
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _export_t(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _i18n == null:
+		return fallback
+	var text := str(_i18n.t(key, params))
+	if text.is_empty() or (text.begins_with("!") and text.ends_with("!")):
+		return fallback
+	return text
+
+
+func _bounded_export(text: String, limit: int) -> String:
+	var trimmed := text.strip_edges()
+	if limit <= 0:
+		return ""
+	if trimmed.length() <= limit:
+		return trimmed
+	return trimmed.left(limit - 1).strip_edges() + "…"
+
+
+func _export_a11y_name(text: String) -> String:
+	return _bounded_export(text, MAX_EXPORT_A11Y_NAME)
+
+
+func _export_a11y_desc(text: String) -> String:
+	return _bounded_export(text, MAX_EXPORT_A11Y_DESC)
+
+
+func _export_fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _export_fmt_float(value: float, decimals: int) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return str(snappedf(value, pow(10.0, -decimals)))
+
+
+func _export_finite_float(value, nonneg: bool):
+	if value is bool:
+		return null
+	if value is int:
+		if nonneg and int(value) < 0:
+			return null
+		return float(value)
+	if value is float:
+		var number := float(value)
+		if not is_finite(number):
+			return null
+		if nonneg and number < 0.0:
+			return null
+		return number
+	return null
+
+
+func _export_nonneg_int(value):
+	if value is bool:
+		return null
+	if value is int:
+		return int(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0 or number != floor(number):
+			return null
+		if number > 9007199254740992.0:
+			return null
+		return int(number)
+	return null
+
+
+func _export_string_value(value):
+	if value is String or value is StringName:
+		var text := str(value)
+		if not text.strip_edges().is_empty():
+			return text
+	return null
+
+
+func _export_allowlist_value(value):
+	if not (value is Array or value is PackedStringArray):
+		return null
+	var items: Array = []
+	for entry in value:
+		if not (entry is String or entry is StringName):
+			return null
+		var text := str(entry)
+		if text.is_empty():
+			return null
+		items.append(text)
+	items.sort()
+	return items
+
+
+func _export_signature(value) -> String:
+	if value is Dictionary:
+		var dict: Dictionary = value
+		var keys: Array = []
+		for key in dict.keys():
+			keys.append(str(key))
+		keys.sort()
+		var parts := PackedStringArray()
+		for key in keys:
+			parts.append("%s=%s" % [str(key), _export_signature(dict.get(key, null))])
+		return "{" + ",".join(parts) + "}"
+	if value is Array or value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array \
+			or value is PackedStringArray:
+		var parts := PackedStringArray()
+		for item in value:
+			parts.append(_export_signature(item))
+		return "[" + ",".join(parts) + "]"
+	return str(value)
+
+
+func _export_policy_less(a: Dictionary, b: Dictionary) -> bool:
+	var id_a = a.get("id", null)
+	var id_b = b.get("id", null)
+	if id_a == null and id_b != null:
+		return false
+	if id_a != null and id_b == null:
+		return true
+	if id_a != null and id_b != null and int(id_a) != int(id_b):
+		return int(id_a) < int(id_b)
+	return str(a.get("sig", "")) < str(b.get("sig", ""))
+
+
+func _export_policy_entries() -> Array:
+	var entries: Array = []
+	for raw in _policies:
+		if not (raw is Dictionary):
+			continue
+		var policy: Dictionary = raw
+		entries.append({
+			"id": _export_nonneg_int(policy.get("id", null)),
+			"sig": _export_signature(policy),
+			"policy": policy,
+		})
+	entries.sort_custom(func(a, b): return _export_policy_less(a, b))
+	return entries
+
+
+func _export_has_model() -> bool:
+	return (
+		_available and _core != null
+		and not _export_policy_entries().is_empty()
+	)
+
+
+func export_columns() -> Array:
+	var columns: Array = []
+	for column in EXPORT_COLUMN_KEYS:
+		columns.append(_export_t(str(column[0]), str(column[1])))
+	return columns
+
+
+func _export_center_coord(policy: Dictionary, index: int):
+	var center = policy.get("center", null)
+	if center is Array or center is PackedFloat32Array or center is PackedFloat64Array \
+			or center is PackedInt32Array or center is PackedInt64Array:
+		if center.size() >= 2:
+			return _export_finite_float(center[index], false)
+	return null
+
+
+func _export_geometry(policy: Dictionary) -> Dictionary:
+	var x = _export_center_coord(policy, 0)
+	var z = _export_center_coord(policy, 1)
+	var r = _export_finite_float(policy.get("radius_m", null), true)
+	if x == null or z == null or r == null:
+		return {"ok": false, "x": 0.0, "z": 0.0, "r": 0.0}
+	return {"ok": true, "x": float(x), "z": float(z), "r": float(r)}
+
+
+func _export_overlap_map(entries: Array) -> Dictionary:
+	var geoms: Array = []
+	for entry in entries:
+		geoms.append(_export_geometry((entry as Dictionary).get("policy", {})))
+	var overlaps := {}
+	for first in entries.size():
+		var first_geom: Dictionary = geoms[first]
+		if not bool(first_geom.get("ok", false)):
+			continue
+		var others: Array = []
+		for second in entries.size():
+			if first == second:
+				continue
+			var second_geom: Dictionary = geoms[second]
+			if not bool(second_geom.get("ok", false)):
+				continue
+			var dx := float(first_geom["x"]) - float(second_geom["x"])
+			var dz := float(first_geom["z"]) - float(second_geom["z"])
+			var radii := float(first_geom["r"]) + float(second_geom["r"])
+			if dx * dx + dz * dz <= radii * radii:
+				others.append(second)
+		overlaps[first] = others
+	return overlaps
+
+
+func _export_reason(key: String) -> String:
+	return _export_t(
+		"base.ui.policy_editor.export.reason.%s" % key,
+		str(EXPORT_REASON_KEYS.get(key, "value unavailable"))
+	)
+
+
+## Every modeled district policy row in ascending id order, independent of UI
+## selection, list scroll, or payload input order. Absent/wrong-type/non-finite
+## fields render `—` with explicit localized Missing reasons.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _export_has_model():
+		return rows
+	var entries := _export_policy_entries()
+	var overlaps := _export_overlap_map(entries)
+	for index in entries.size():
+		rows.append(_export_row(entries[index], entries, index, overlaps))
+	return rows
+
+
+func _export_row(
+	entry: Dictionary,
+	entries: Array,
+	index: int,
+	overlaps_by_index: Dictionary
+) -> Array:
+	var policy: Dictionary = entry.get("policy", {})
+	var reasons: PackedStringArray = PackedStringArray()
+	var present_count := 0
+	var id_value = entry.get("id", null)
+	var id_text := EXPORT_DASH
+	if id_value == null:
+		reasons.append(_export_reason("id"))
+	else:
+		present_count += 1
+		id_text = _export_fmt_int(int(id_value))
+
+	var name_value = _export_string_value(policy.get("name", null))
+	var name_text := EXPORT_DASH
+	if name_value == null:
+		reasons.append(_export_reason("name"))
+	else:
+		present_count += 1
+		name_text = str(name_value)
+
+	var center_x_value = _export_center_coord(policy, 0)
+	var center_x_text := EXPORT_DASH
+	if center_x_value == null:
+		reasons.append(_export_reason("center_x"))
+	else:
+		present_count += 1
+		center_x_text = _export_fmt_float(float(center_x_value), 1)
+
+	var center_z_value = _export_center_coord(policy, 1)
+	var center_z_text := EXPORT_DASH
+	if center_z_value == null:
+		reasons.append(_export_reason("center_z"))
+	else:
+		present_count += 1
+		center_z_text = _export_fmt_float(float(center_z_value), 1)
+
+	var radius_value = _export_finite_float(policy.get("radius_m", null), true)
+	var radius_text := EXPORT_DASH
+	if radius_value == null:
+		reasons.append(_export_reason("radius_m"))
+	else:
+		present_count += 1
+		radius_text = _export_fmt_float(float(radius_value), 1)
+
+	var tax_value = _export_finite_float(policy.get("tax_multiplier", null), true)
+	var tax_text := EXPORT_DASH
+	if tax_value == null:
+		reasons.append(_export_reason("tax_multiplier"))
+	else:
+		present_count += 1
+		tax_text = _export_fmt_float(float(tax_value), 2)
+
+	var funding_value = _export_finite_float(
+		policy.get("service_funding", null), true
+	)
+	var funding_text := EXPORT_DASH
+	if funding_value == null:
+		reasons.append(_export_reason("service_funding"))
+	else:
+		present_count += 1
+		funding_text = _export_fmt_float(float(funding_value), 2)
+
+	var percent_value = _export_nonneg_int(
+		policy.get("service_funding_percent", null)
+	)
+	var percent_text := EXPORT_DASH
+	if percent_value == null:
+		reasons.append(_export_reason("service_funding_percent"))
+	else:
+		present_count += 1
+		percent_text = _export_fmt_int(int(percent_value))
+
+	var raw_rates = policy.get("zone_rates", null)
+	var rates_ok := raw_rates is Dictionary
+	var rates_dict: Dictionary = raw_rates if rates_ok else {}
+	var residential_value = _export_nonneg_int(
+		rates_dict.get("residential", null)
+	) if rates_ok else null
+	var residential_text := EXPORT_DASH
+	if residential_value == null:
+		reasons.append(_export_reason("residential_rate"))
+	else:
+		present_count += 1
+		residential_text = _export_fmt_int(int(residential_value))
+
+	var commercial_value = _export_nonneg_int(
+		rates_dict.get("commercial", null)
+	) if rates_ok else null
+	var commercial_text := EXPORT_DASH
+	if commercial_value == null:
+		reasons.append(_export_reason("commercial_rate"))
+	else:
+		present_count += 1
+		commercial_text = _export_fmt_int(int(commercial_value))
+
+	var industrial_value = _export_nonneg_int(
+		rates_dict.get("industrial", null)
+	) if rates_ok else null
+	var industrial_text := EXPORT_DASH
+	if industrial_value == null:
+		reasons.append(_export_reason("industrial_rate"))
+	else:
+		present_count += 1
+		industrial_text = _export_fmt_int(int(industrial_value))
+
+	var construction_raw = policy.get("construction_allowed", null)
+	var construction_ok := construction_raw is bool
+	var construction_text := EXPORT_DASH
+	if not construction_ok:
+		reasons.append(_export_reason("construction_allowed"))
+	else:
+		present_count += 1
+		construction_text = _export_t(
+			"base.ui.policy_editor.export.yes"
+			if bool(construction_raw)
+			else "base.ui.policy_editor.export.no",
+			"Yes" if bool(construction_raw) else "No"
+		)
+
+	var allowlist = _export_allowlist_value(
+		policy.get("blueprint_allowlist", null)
+	)
+	var allowlist_text := EXPORT_DASH
+	var allowlist_count_text := EXPORT_DASH
+	if allowlist == null:
+		reasons.append(_export_reason("blueprint_allowlist"))
+		reasons.append(_export_reason("allowlist_count"))
+	else:
+		present_count += 1
+		if (allowlist as Array).is_empty():
+			allowlist_text = _export_t(
+				"base.ui.policy_editor.export.none", "None"
+			)
+		else:
+			allowlist_text = ", ".join(PackedStringArray(allowlist))
+		allowlist_count_text = _export_fmt_int((allowlist as Array).size())
+
+	var overlaps_text := EXPORT_DASH
+	var overlap_indices = overlaps_by_index.get(index, null)
+	if overlap_indices == null:
+		reasons.append(_export_reason("overlaps"))
+	else:
+		var overlap_parts := PackedStringArray()
+		for other_index in (overlap_indices as Array):
+			var other_id = (entries[int(other_index)] as Dictionary).get("id", null)
+			if other_id == null:
+				overlap_parts.append(EXPORT_DASH)
+			else:
+				overlap_parts.append(_export_fmt_int(int(other_id)))
+		if overlap_parts.is_empty():
+			overlaps_text = _export_t(
+				"base.ui.policy_editor.export.none", "None"
+			)
+		else:
+			overlaps_text = ", ".join(overlap_parts)
+
+	var present_text := ""
+	if reasons.is_empty():
+		present_text = _export_t(
+			"base.ui.policy_editor.export.present.complete", "Complete"
+		)
+	elif present_count == 0:
+		present_text = _export_t(
+			"base.ui.policy_editor.export.present.none", "Missing"
+		)
+	else:
+		present_text = _export_t(
+			"base.ui.policy_editor.export.present.partial", "Partial"
+		)
+	var missing_text := ""
+	if not reasons.is_empty():
+		missing_text = " · ".join(reasons)
+
+	var permission_text := EXPORT_DASH
+	if construction_ok and allowlist != null:
+		var construction_label := _export_t(
+			"base.ui.policy_editor.export.permission.allowed"
+			if bool(construction_raw)
+			else "base.ui.policy_editor.export.permission.blocked",
+			"Construction allowed"
+			if bool(construction_raw) else "Construction blocked"
+		)
+		var allowlist_label := ""
+		if (allowlist as Array).is_empty():
+			allowlist_label = _export_t(
+				"base.ui.policy_editor.export.permission.unrestricted",
+				"allowlist unrestricted"
+			)
+		else:
+			allowlist_label = _export_t(
+				"base.ui.policy_editor.export.permission.restricted",
+				"allowlist restricts {count} blueprints",
+				{"count": _export_fmt_int((allowlist as Array).size())}
+			)
+		permission_text = _export_t(
+			"base.ui.policy_editor.export.permission.summary",
+			"{construction} · {allowlist}",
+			{"construction": construction_label, "allowlist": allowlist_label}
+		)
+	return [
+		id_text,
+		name_text,
+		center_x_text,
+		center_z_text,
+		radius_text,
+		tax_text,
+		funding_text,
+		percent_text,
+		residential_text,
+		commercial_text,
+		industrial_text,
+		construction_text,
+		allowlist_text,
+		allowlist_count_text,
+		overlaps_text,
+		present_text,
+		missing_text,
+		permission_text,
+	]
+
+
+func _export_summary_line() -> String:
+	var entries := _export_policy_entries()
+	var overlaps := _export_overlap_map(entries)
+	var overlap_count := 0
+	for index in overlaps:
+		if not (overlaps[index] as Array).is_empty():
+			overlap_count += 1
+	return _export_t(
+		"base.ui.policy_editor.export.summary",
+		"District policies — {count} · {overlaps} overlapping · seed {seed} · checksum {checksum}",
+		{
+			"count": _export_fmt_int(entries.size()),
+			"overlaps": _export_fmt_int(overlap_count),
+			"seed": _export_fmt_int(_seed),
+			"checksum": _checksum if not _checksum.is_empty() else EXPORT_DASH,
+		}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var summary := _export_summary_line().replace("\r", " ").replace("\n", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	return "# " + summary + "\n" + table
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _export_missing_status() -> String:
+	if not _open:
+		return "closed"
+	if not visible or not is_visible_in_tree():
+		return "hidden"
+	if not _available or _core == null:
+		return "unavailable"
+	if _export_policy_entries().is_empty():
+		return "empty"
+	return ""
+
+
+func _export_missing_reason(status: String) -> String:
+	if status == "unavailable":
+		return "unavailable"
+	return status
+
+
+func _export_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _export_t(
+				"base.ui.policy_editor.copy_empty" if is_copy
+				else "base.ui.policy_editor.export_empty",
+				"No district policies to copy." if is_copy
+				else "No district policies to export."
+			)
+		"closed":
+			return _export_t(
+				"base.ui.policy_editor.copy_closed" if is_copy
+				else "base.ui.policy_editor.export_closed",
+				"Policy editor closed; nothing to copy." if is_copy
+				else "Policy editor closed; nothing to export."
+			)
+		"hidden":
+			return _export_t(
+				"base.ui.policy_editor.copy_hidden" if is_copy
+				else "base.ui.policy_editor.export_hidden",
+				"Policy editor hidden; nothing to copy." if is_copy
+				else "Policy editor hidden; nothing to export."
+			)
+	return _export_t(
+		"base.ui.policy_editor.copy_unavailable" if is_copy
+		else "base.ui.policy_editor.export_unavailable",
+		"Policy registry unavailable; nothing to copy." if is_copy
+		else "Policy registry unavailable; nothing to export."
+	)
+
+
+func _set_export_status(text: String, is_error: bool = false) -> void:
+	_set_message(_bounded_export(text, MAX_EXPORT_STATUS), is_error)
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _bounded_export(text, MAX_EXPORT_LIVE)
+	if message.is_empty():
+		return
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _actions_available() -> bool:
+	return (
+		_open and _available and _core != null and not _policies.is_empty()
+	)
+
+
+func _refresh_export_actions() -> void:
+	var enabled := _actions_available()
+	if _copy_button != null:
+		_copy_button.disabled = not enabled
+	if _export_button != null:
+		_export_button.disabled = not enabled
+	if not enabled:
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+		_focused_action = ""
+		if _gamepad_focus == "copy" or _gamepad_focus == "export":
+			_gamepad_focus = "list"
+
+
+func _refresh_export_labels() -> void:
+	var copy_text := _export_t("base.ui.policy_editor.copy_button", "Copy")
+	var copy_desc := _export_t(
+		"base.ui.policy_editor.copy_desc", "Copy all district policies as TSV."
+	)
+	var export_text_value := _export_t(
+		"base.ui.policy_editor.export_button", "Export TSV"
+	)
+	var export_desc := _export_t(
+		"base.ui.policy_editor.export_desc",
+		"Export all district policies as a TSV file."
+	)
+	if _copy_button != null:
+		_copy_button.text = copy_text
+		_copy_button.tooltip_text = copy_desc
+		_copy_button.accessibility_name = _export_a11y_name(copy_text)
+		_copy_button.accessibility_description = _export_a11y_desc(copy_desc)
+	if _export_button != null:
+		_export_button.text = export_text_value
+		_export_button.tooltip_text = export_desc
+		_export_button.accessibility_name = _export_a11y_name(export_text_value)
+		_export_button.accessibility_description = _export_a11y_desc(export_desc)
+	_refresh_export_actions()
+
+
+## Record the full modeled policy list as TSV in the clipboard (headless reports
+## the unavailable clipboard instead of pretending it wrote). Refusals leave
+## the text empty and never touch the registry or filesystem.
+func copy_policies() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = _export_missing_reason(missing_status)
+		_last_copy_result = result
+		var missing_msg := _export_missing_message(missing_status, "copy")
+		_set_export_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _export_t(
+			"base.ui.policy_editor.copied",
+			"Copied {rows} district policy rows.",
+			{"rows": _export_fmt_int(rows)}
+		)
+	else:
+		msg = _export_t(
+			"base.ui.policy_editor.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} district policy rows recorded.",
+			{"rows": _export_fmt_int(rows)}
+		)
+	_set_export_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled policy list as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Refusals happen before any filesystem write. `path` overrides the
+## default `user://exports/policy_editor.tsv`; trailing slash or existing
+## directory targets receive the policy filename.
+func export_policies(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = _export_missing_reason(missing_status)
+		_last_export_result = result
+		var missing_msg := _export_missing_message(missing_status, "export")
+		_set_export_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _export_t(
+			"base.ui.policy_editor.export_too_large",
+			"Policy export too large; nothing written."
+		)
+		_set_export_status(large_msg, true)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _export_t(
+			"base.ui.policy_editor.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_export_status(failed_msg, true)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _export_t(
+		"base.ui.policy_editor.exported",
+		"Exported {rows} district policy rows to {file}.",
+		{"rows": _export_fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_export_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _focus_action(kind: String, announce: bool = true) -> bool:
+	if not _actions_available():
+		return false
+	var button: Button = _copy_button if kind == "copy" else _export_button
+	if button == null or not is_instance_valid(button) or button.disabled \
+			or button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_focused_action = kind
+	_gamepad_focus = kind
+	_suppress_action_announce = true
+	button.grab_focus()
+	_suppress_action_announce = false
+	if announce:
+		_announce(_export_a11y_name(str(button.accessibility_name)), "focus")
+	return true
+
+
+func focus_copy() -> bool:
+	return _focus_action("copy", false)
+
+
+func focus_export() -> bool:
+	return _focus_action("export", false)
+
+
+func has_action_focus() -> bool:
+	return (
+		(_copy_button != null and _copy_button.has_focus())
+		or (_export_button != null and _export_button.has_focus())
+	)
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func _activate_action(kind: String) -> void:
+	if kind == "copy":
+		if _actions_available():
+			_focus_action("copy", false)
+		copy_policies()
+	elif kind == "export":
+		if _actions_available():
+			_focus_action("export", false)
+		export_policies()
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	_activate_action("copy")
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	_activate_action("export")
+
+
+func _on_copy_focus_entered() -> void:
+	if _suppress_action_announce:
+		return
+	_focused_action = "copy"
+	_gamepad_focus = "copy"
+	if _copy_button != null:
+		_announce(_export_a11y_name(str(_copy_button.accessibility_name)), "focus")
+
+
+func _on_export_focus_entered() -> void:
+	if _suppress_action_announce:
+		return
+	_focused_action = "export"
+	_gamepad_focus = "export"
+	if _export_button != null:
+		_announce(_export_a11y_name(str(_export_button.accessibility_name)), "focus")
+
+
+func _on_copy_focus_exited() -> void:
+	if _focused_action == "copy":
+		_focused_action = ""
+
+
+func _on_export_focus_exited() -> void:
+	if _focused_action == "export":
+		_focused_action = ""
+
+
 # --- UI callbacks ----------------------------------------------------------
 
 func _on_refresh_pressed() -> void:
@@ -1770,6 +2841,34 @@ func _dispatch_gamepad(action: String) -> bool:
 			_gamepad_active = action != "ui_cancel"
 			_last_action = action
 		return confirmation_handled
+	if _gamepad_focus == "copy" or _gamepad_focus == "export":
+		var action_handled := false
+		match action:
+			"ui_left", "ui_right":
+				if _actions_available():
+					var next_kind := _gamepad_focus
+					if _copy_button != null and _export_button != null:
+						next_kind = "export" if _gamepad_focus == "copy" else "copy"
+					if _focus_action(next_kind, false):
+						action_handled = true
+			"ui_accept":
+				if _actions_available():
+					_activate_action(_gamepad_focus)
+					action_handled = true
+			"ui_cancel":
+				if _copy_button != null and _copy_button.has_focus():
+					_copy_button.release_focus()
+				if _export_button != null and _export_button.has_focus():
+					_export_button.release_focus()
+				_focused_action = ""
+				_gamepad_focus = "list"
+				_gamepad_active = false
+				_last_action = action
+				return true
+		if action_handled:
+			_gamepad_active = action != "ui_cancel"
+			_last_action = action
+		return action_handled
 	var handled := false
 	match action:
 		"ui_up":
@@ -1987,6 +3086,11 @@ func _gamepad_cancel() -> bool:
 	if not _saved_delete_name.is_empty():
 		cancel_delete_saved_preset()
 		return true
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+	_focused_action = ""
 	_rate_editing = ""
 	_gamepad_focus = "list"
 	return true
@@ -1998,6 +3102,33 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key_event := event as InputEventKey
 		if key_event.pressed and not key_event.echo:
+			var code := (
+				key_event.keycode if key_event.keycode != 0
+				else key_event.physical_keycode
+			)
+			if (
+				_open
+				and key_event.ctrl_pressed
+				and not key_event.shift_pressed
+				and not key_event.alt_pressed
+				and code == KEY_C
+			):
+				copy_policies()
+				get_viewport().set_input_as_handled()
+				return
+			if (
+				not _focused_action.is_empty()
+				and not key_event.ctrl_pressed
+				and not key_event.alt_pressed
+				and (
+					code == KEY_ENTER or code == KEY_KP_ENTER
+					or code == KEY_SPACE or code == KEY_A
+				)
+			):
+				if _actions_available():
+					_activate_action(_focused_action)
+					get_viewport().set_input_as_handled()
+					return
 			if (
 				(key_event.keycode == KEY_ESCAPE or key_event.is_action_pressed("ui_cancel"))
 				and not _saved_delete_name.is_empty()
@@ -2185,6 +3316,26 @@ func _build_list_panel() -> Control:
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_list.item_selected.connect(_on_list_selected)
 	box.add_child(_list)
+
+	var export_row := HBoxContainer.new()
+	export_row.add_theme_constant_override("separation", 8)
+	box.add_child(export_row)
+
+	_copy_button = Button.new()
+	_copy_button.name = "Copy"
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	_copy_button.focus_exited.connect(_on_copy_focus_exited)
+	export_row.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "ExportTSV"
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	_export_button.focus_exited.connect(_on_export_focus_exited)
+	export_row.add_child(_export_button)
 
 	var remove_row := HBoxContainer.new()
 	remove_row.add_theme_constant_override("separation", 8)
@@ -2682,6 +3833,8 @@ func accessibility_snapshot() -> Dictionary:
 		"saved_status": _a11y_entry(_saved_preset_status_label, "status"),
 		"state": _a11y_entry(_state_label, "status"),
 		"message": _a11y_entry(_message_label, "status"),
+		"copy": _a11y_entry(_copy_button, "button"),
+		"export": _a11y_entry(_export_button, "button"),
 	}
 	var unlabelled: Array = []
 	var longest := 0
@@ -3008,6 +4161,21 @@ func _refresh_accessibility() -> void:
 		_message_label.accessibility_live = (
 			A11Y_LIVE_ASSERTIVE if _message_is_error else A11Y_LIVE_POLITE
 		)
+	if _copy_button != null:
+		_copy_button.accessibility_name = _export_a11y_name(_export_t(
+			"base.ui.policy_editor.copy_button", "Copy"
+		))
+		_copy_button.accessibility_description = _export_a11y_desc(_export_t(
+			"base.ui.policy_editor.copy_desc", "Copy all district policies as TSV."
+		))
+	if _export_button != null:
+		_export_button.accessibility_name = _export_a11y_name(_export_t(
+			"base.ui.policy_editor.export_button", "Export TSV"
+		))
+		_export_button.accessibility_description = _export_a11y_desc(_export_t(
+			"base.ui.policy_editor.export_desc",
+			"Export all district policies as a TSV file."
+		))
 
 
 func _spin_text(spin: SpinBox) -> String:
