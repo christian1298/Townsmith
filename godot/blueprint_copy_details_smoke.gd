@@ -148,7 +148,7 @@ func _run() -> void:
 			and expected_alpha_lines[6] == "Preview: Thumbnail loaded."
 			and expected_alpha_lines[7] == "Dependencies: none"
 			and expected_alpha_lines[9] == "Preview activation"
-			and expected_alpha_lines[10] == "Ready to activate. Activation is not enabled in this build."
+			and expected_alpha_lines[10] == "Ready to activate."
 			and expected_alpha_lines[11] == "Would add 1 definition(s):"
 			and expected_alpha_lines[12] == "  blueprint: local:cd_alpha",
 		"details.summary_fields_order"
@@ -230,7 +230,7 @@ func _run() -> void:
 		"Name: —\nId: —\nHash: %s\nSize: —\nFootprint: —\nBounds: —\n"
 		+ "Preview: No preview available.\nDependencies: none\n\n"
 		+ "Preview activation\n"
-		+ "Ready to activate. Activation is not enabled in this build.\n"
+		+ "Ready to activate.\n"
 		+ "Would add no definitions."
 	) % synthetic_hash
 	_check(_browser._copy_details_button.visible and not _browser._copy_details_button.disabled, "missing.button_visible")
@@ -616,7 +616,7 @@ func _expected_alpha_en(entry: Dictionary) -> String:
 		+ "Dependencies: none\n"
 		+ "\n"
 		+ "Preview activation\n"
-		+ "Ready to activate. Activation is not enabled in this build.\n"
+		+ "Ready to activate.\n"
 		+ "Would add 1 definition(s):\n"
 		+ "  blueprint: local:cd_alpha"
 	) % [
@@ -646,7 +646,7 @@ func _expected_alpha_de(entry: Dictionary) -> String:
 		+ "Abhängigkeiten: keine\n"
 		+ "\n"
 		+ "Aktivierungsvorschau\n"
-		+ "Bereit zur Aktivierung. Die Aktivierung ist in diesem Build nicht verfügbar.\n"
+		+ "Bereit zur Aktivierung.\n"
 		+ "Würde 1 Definition(en) hinzufügen:\n"
 		+ "  blueprint: local:cd_alpha"
 	) % [

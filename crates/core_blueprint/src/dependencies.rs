@@ -20,7 +20,7 @@ const BASE_ID: &str = "base";
 /// [`Dependencies::resource_packs`] entries require
 /// [`DependencyKind::ResourcePack`] when a provider is supplied to
 /// [`validate_with`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DependencyKind {
     /// Gameplay content mod.
     Mod,
@@ -405,7 +405,7 @@ fn normalize(id: &str) -> Option<&str> {
 }
 
 /// Namespace of an id, split at the first `:`.
-fn namespace(id: &str) -> &str {
+pub(crate) fn namespace(id: &str) -> &str {
     id.split_once(':').map_or(id, |(namespace, _)| namespace)
 }
 

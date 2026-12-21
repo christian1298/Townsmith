@@ -6,9 +6,10 @@
 //! rewrites, downloads, or mutates a library or world.
 
 use core_blueprint::{
-    inspect_archive, inspect_dependencies as inspect, preview_activation, ActivationDefinition,
-    ActivationPackage, ActiveRegistry, BlueprintLibrary, BlueprintLibraryError, Dependencies,
-    DependencyKind, LibraryIndex, LibraryPackage, LibrarySummary,
+    inspect_archive, inspect_dependencies as inspect, preview_activation, resolve_dependencies,
+    ActivationDefinition, ActivationPackage, ActiveRegistry, BlueprintLibrary,
+    BlueprintLibraryError, Dependencies, DependencyKind, LibraryIndex, LibraryPackage,
+    LibrarySummary,
 };
 use godot::prelude::*;
 
@@ -108,6 +109,19 @@ pub(crate) struct PlacementLibraryCatalog {
 pub(crate) fn collect_catalog(
     library: &BlueprintLibrary,
 ) -> Result<PlacementLibraryCatalog, BlueprintLibraryError> {
+    collect_catalog_with_active(library, &ActiveRegistry::default())
+}
+
+/// Enumerate every stored package with an explicit active content registry.
+///
+/// [`collect_catalog`] is this function with an empty registry, so placement
+/// keeps its exact previous behavior. The browser passes the packages it
+/// activated this session: an active id satisfies a declaration and is fed to
+/// the read-only activation preview, which can then report a package as ready.
+pub(crate) fn collect_catalog_with_active(
+    library: &BlueprintLibrary,
+    active: &ActiveRegistry,
+) -> Result<PlacementLibraryCatalog, BlueprintLibraryError> {
     let summary = library.summary()?;
     let mut entries = library.list()?;
     entries.sort_by(|left, right| left.hash.cmp(&right.hash));
@@ -173,11 +187,15 @@ pub(crate) fn collect_catalog(
 
     // The catalog is the browser's local index: a declared id counts as
     // present when another package in this same catalog has a matching id or
-    // namespace. This is display-only and never resolves or loads content.
-    let available: Vec<String> = catalog.iter().map(|entry| entry.id.clone()).collect();
+    // namespace, or when the caller activated it this session. This is
+    // display-only and never resolves or loads content.
+    let mut available_mods: Vec<String> = catalog.iter().map(|entry| entry.id.clone()).collect();
+    available_mods.extend(active.mods.iter().cloned());
+    let mut available_packs: Vec<String> = catalog.iter().map(|entry| entry.id.clone()).collect();
+    available_packs.extend(active.resource_packs.iter().cloned());
     for entry in &mut catalog {
         let dependencies = entry_dependencies(entry);
-        let report = inspect(&dependencies, &available, &available);
+        let report = inspect(&dependencies, &available_mods, &available_packs);
         for dependency in &mut entry.dependencies {
             let kind = if dependency.kind == "resource_pack" {
                 DependencyKind::ResourcePack
@@ -194,23 +212,24 @@ pub(crate) fn collect_catalog(
     }
 
     // Read-only activation preview. The library index is this same catalog and
-    // the active registry is empty: the browser is standalone and never
-    // activates a package, so duplicate/content checks against a live world do
-    // not apply here. Missing dependencies and cross-package id claims do.
+    // the active registry is the caller's session set: the standalone browser
+    // never loads a package, so duplicate/content checks against a live world
+    // only apply when a caller supplies active definitions or saved identities.
+    // Missing dependencies and cross-package id claims always apply.
     let library = LibraryIndex {
         packages: catalog
             .iter()
             .map(|entry| {
-                LibraryPackage::new(
+                LibraryPackage::with_dependencies(
                     entry.id.clone(),
                     entry.hash.clone(),
+                    entry_dependencies(entry),
                     vec![entry_definition(entry)],
                 )
             })
             .collect(),
-        ..LibraryIndex::default()
+        active: active.clone(),
     };
-    let active = ActiveRegistry::default();
     for entry in &mut catalog {
         let package = ActivationPackage::readable(
             entry.id.clone(),
@@ -218,7 +237,7 @@ pub(crate) fn collect_catalog(
             entry_dependencies(entry),
             vec![entry_definition(entry)],
         );
-        let preview = preview_activation(&package, &library, &active);
+        let preview = preview_activation(&package, &library, active);
         entry.preview_blockers = preview
             .blockers
             .into_iter()
@@ -271,10 +290,35 @@ fn entry_definition(entry: &PlacementLibraryEntry) -> ActivationDefinition {
 pub(crate) fn blueprint_library_entries_from_arg(
     raw_root: &str,
 ) -> Result<VarDictionary, (&'static str, String)> {
-    let library = blueprint_library_open(raw_root)?;
-    let catalog =
-        collect_catalog(&library).map_err(|error| blueprint_library_error_pair(&error))?;
+    blueprint_library_entries_from_arg_with_active(raw_root, &[], &[])
+}
 
+/// Build the GDScript catalog dictionary with this session's active ids.
+///
+/// Empty active lists are exactly [`blueprint_library_entries_from_arg`].
+pub(crate) fn blueprint_library_entries_from_arg_with_active(
+    raw_root: &str,
+    active_mods: &[String],
+    active_packs: &[String],
+) -> Result<VarDictionary, (&'static str, String)> {
+    let library = blueprint_library_open(raw_root)?;
+    let active = ActiveRegistry {
+        mods: active_mods.to_vec(),
+        resource_packs: active_packs.to_vec(),
+        ..ActiveRegistry::default()
+    };
+    let catalog = if active_mods.is_empty() && active_packs.is_empty() {
+        collect_catalog(&library)
+    } else {
+        collect_catalog_with_active(&library, &active)
+    }
+    .map_err(|error| blueprint_library_error_pair(&error))?;
+    Ok(catalog_dictionary(&catalog))
+}
+
+/// Serialize one catalog for the browser. Pure: the caller already read the
+/// library.
+fn catalog_dictionary(catalog: &PlacementLibraryCatalog) -> VarDictionary {
     let mut array = VarArray::new();
     for entry in &catalog.entries {
         let mut item = VarDictionary::new();
@@ -339,6 +383,119 @@ pub(crate) fn blueprint_library_entries_from_arg(
         i64::try_from(catalog.skipped).unwrap_or(i64::MAX),
     );
     result.set("entries", &array);
+    result
+}
+
+/// Resolve one stored package's declared dependency closure for the browser.
+///
+/// Read-only: the library is opened and enumerated, and the core resolver is
+/// pure. `active_mods`/`active_packs` are the ids the browser activated this
+/// session, so a second request reports already-present packages as satisfied
+/// instead of listing them again. `game_version` empty skips the version check.
+#[allow(clippy::type_complexity)]
+pub(crate) fn blueprint_library_resolve_dependencies_from_arg(
+    raw_root: &str,
+    hash: &str,
+    active_mods: &[String],
+    active_packs: &[String],
+    game_version: &str,
+) -> Result<VarDictionary, (&'static str, String)> {
+    let library = blueprint_library_open(raw_root)?;
+    BlueprintLibrary::validate_hash(hash).map_err(|error| blueprint_library_error_pair(&error))?;
+    let active = ActiveRegistry {
+        mods: active_mods.to_vec(),
+        resource_packs: active_packs.to_vec(),
+        ..ActiveRegistry::default()
+    };
+    let catalog = collect_catalog_with_active(&library, &active)
+        .map_err(|error| blueprint_library_error_pair(&error))?;
+    let entry = catalog
+        .entries
+        .iter()
+        .find(|entry| entry.hash == hash)
+        .ok_or_else(|| {
+            (
+                "blueprint_library_missing_file",
+                format!("no stored package {hash}"),
+            )
+        })?;
+
+    let index = LibraryIndex {
+        packages: catalog
+            .entries
+            .iter()
+            .map(|entry| {
+                LibraryPackage::with_dependencies(
+                    entry.id.clone(),
+                    entry.hash.clone(),
+                    entry_dependencies(entry),
+                    vec![entry_definition(entry)],
+                )
+            })
+            .collect(),
+        active: active.clone(),
+    };
+    let package = ActivationPackage::readable(
+        entry.id.clone(),
+        entry.hash.clone(),
+        entry_dependencies(entry),
+        vec![entry_definition(entry)],
+    );
+    let version = game_version.trim();
+    let plan = resolve_dependencies(
+        &package,
+        &index,
+        if version.is_empty() {
+            None
+        } else {
+            Some(version)
+        },
+    );
+
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("requested", &GString::from(plan.requested.as_str()));
+    result.set("resolved", plan.is_resolved());
+    let mut order = VarArray::new();
+    for package in &plan.order {
+        let mut item = VarDictionary::new();
+        item.set("id", &GString::from(package.id.as_str()));
+        item.set("hash", &GString::from(package.content_hash.as_str()));
+        let mut kinds = VarArray::new();
+        for kind in &package.kinds {
+            kinds.push(&GString::from(kind.as_str()));
+        }
+        item.set("kinds", &kinds);
+        order.push(&item);
+    }
+    result.set("order", &order);
+    let mut satisfied = VarArray::new();
+    for id in &plan.satisfied {
+        satisfied.push(&GString::from(id.as_str()));
+    }
+    result.set("satisfied", &satisfied);
+    let mut dependencies = VarArray::new();
+    for dependency in &plan.dependencies {
+        let mut item = VarDictionary::new();
+        item.set("kind", &GString::from(dependency.kind.as_str()));
+        item.set("id", &GString::from(dependency.id.as_str()));
+        item.set("state", &GString::from(dependency.state.as_str()));
+        item.set(
+            "provider",
+            &GString::from(dependency.provider.as_deref().unwrap_or("")),
+        );
+        dependencies.push(&item);
+    }
+    result.set("dependencies", &dependencies);
+    let mut blockers = VarArray::new();
+    for blocker in &plan.blockers {
+        let mut item = VarDictionary::new();
+        item.set("code", &GString::from(blocker.code.as_str()));
+        item.set("id", &GString::from(blocker.id.as_str()));
+        item.set("detail", &GString::from(blocker.detail.as_str()));
+        blockers.push(&item);
+    }
+    result.set("blockers", &blockers);
     Ok(result)
 }
 

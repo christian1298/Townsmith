@@ -226,6 +226,17 @@ A `.tsbp` stores material, room, prop, and dependency IDs but not the content pa
 - The identity object never contains a library root, package path, or content definition. `world_load_content_checked(..., true)` is reserved and returns `content_degraded_unsupported`.
 - The server does not carry this object in `ServerSave` yet; see [[10 - Decisions]] D-034 and [[42 - World Placement Bridge]] §3.1.
 
+### 6.8 Dependency resolution and browser activation (2026-12-21)
+
+`core_blueprint::resolve_dependencies(package, library, game_version)` is a pure, read-only pass over a package's declared dependency closure. The caller supplies the package description, a `LibraryIndex` (readable packages plus the `ActiveRegistry`), and optionally the running game version; the function performs no I/O and mutates nothing.
+
+- **Order.** It walks the declarations of the requested package and of every library package the closure pulls in. The result `order` is dependency-first, excludes the requested package, and excludes every id already satisfied by the active registry. It is Kahn's algorithm with an ascending package-id tie-break, so it is deterministic and independent of library order. `ResolvedPackage.kinds` records whether a package was required as a mod, a resource pack, or both.
+- **Matching.** A declaration is matched against readable package ids exactly like `inspect`: exact id first, then namespace equality (`mymod` vs `mymod:pack`). Exact matches win over namespace matches; identical `(id, hash)` entries collapse.
+- **Codes.** `ResolutionCode` is the stable contract: `deps.missing` (no active id and no library package), `deps.cycle`, `deps.duplicate` (several packages claim the exact id), `deps.ambiguous` (several packages match the namespace), `deps.version` (`dependencies.game` is incompatible or unparseable when a version is supplied), and `package.corrupt`. A refused resolution has an empty `order`, so a caller can never partially activate. Blockers are sorted by code, id, and detail, then deduplicated.
+- **Versions.** A `.tsbp` carries no per-package version, so the only version constraint is `dependencies.game`. It accepts space-separated comparators (`>=`, `>`, `<=`, `<`, `=`, or a bare exact version) over numeric dotted versions with zero padding. Passing `None` skips the check because there is no authoritative runtime version.
+- **Idempotence.** Every declaration the active registry satisfies is reported as `ResolutionState::Satisfied` and never registered again. Feeding a first result's order back into the active registry yields an empty second order with the same ids listed as satisfied.
+- **Bridge.** `blueprint_library_entries_with_active(root, active_mods, active_packs)` is the catalog variant that feeds the session set into `inspect` and the read-only preview; the plain enumeration is unchanged. `blueprint_library_resolve_dependencies(root, hash, active_mods, active_packs, game_version)` returns `ok`, `requested`, `resolved`, `order[{id, hash, kinds}]`, `satisfied`, `dependencies[{kind, id, state, provider}]`, and `blockers[{code, id, detail}]`. Both are read-only; the browser records activation in its own session and never writes the library or a world.
+
 ## 7. API
 
 ```rust
@@ -243,7 +254,7 @@ let summary = library.summary()?;
 
 ## 8. Tests
 
-`core_blueprint` has **88 tests** across the unit, package roundtrip/validation, local-library, corruption-corpus, and dependency-provider suites. `load_tsbp_with_dependency_provider_issues` exposes the structured provider diagnostics (issue ordering/dedup and missing-dependency codes) for server use.
+`core_blueprint` has **159 tests** across the unit, package roundtrip/validation, local-library, corruption-corpus, and dependency-provider suites. The `activation` unit suite includes the dependency resolver: transitive order, order independence, missing, cycle, duplicate, ambiguous, exact-id preference, game version ranges, idempotence, and identical-entry collapse. `load_tsbp_with_dependency_provider_issues` exposes the structured provider diagnostics (issue ordering/dedup and missing-dependency codes) for server use.
 
 The corruption corpus (`tests/corruption.rs`) mutates a freshly built valid package and asserts typed errors, not panics: zip magic/truncation, manifest version/JSON/path traversal, RLE magic/version/chunk-size/zero-run/short-stream/overlong-count/palette errors, flipped content and dependency hashes, oversized dimensions/volumes/chunk or solid counts, manifest size, non-Stored compression, and a zip-bomb guard. Valid packages still load with the golden hash, and the seed fixture is never mutated on disk. Stable surfaces include `Zip`, `Io`/`Unsupported`, `UnknownEntry`, `Json`, `UnsupportedVersion`, `TooLarge`, `Format`, `Voxel(VoxelError::*)`, `HashMismatch`, and `BlueprintLibraryError::InvalidPackage`.
 

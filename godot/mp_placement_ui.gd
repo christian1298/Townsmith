@@ -66,8 +66,15 @@ static func canonical_rotation(rotation_deg: int) -> int:
 ## false`. Placement keeps its previous behavior by hiding those entries and
 ## counting them in `skipped`; a read-only browser passes `include_unresolved =
 ## true` to list them.
+##
+## `active_mods`/`active_packs` are content ids the caller activated this
+## session. When either is non-empty and the bridge supports it, the catalog is
+## read through `blueprint_library_entries_with_active`, so declarations they
+## satisfy are marked present and the activation preview sees them. Empty lists
+## keep the exact one-argument bridge call.
 static func load_catalog(
-	core: Object, library_root: String, include_unresolved := false
+	core: Object, library_root: String, include_unresolved := false,
+	active_mods: Array = [], active_packs: Array = []
 ) -> Dictionary:
 	if core == null:
 		return _catalog_error("core_missing")
@@ -75,7 +82,19 @@ static func load_catalog(
 		return _catalog_error("library_missing")
 	if not core.has_method("blueprint_library_entries"):
 		return _catalog_error("bridge_missing")
-	var raw: Variant = core.call("blueprint_library_entries", library_root)
+	var raw: Variant
+	if (
+		(not active_mods.is_empty() or not active_packs.is_empty())
+		and core.has_method("blueprint_library_entries_with_active")
+	):
+		raw = core.call(
+			"blueprint_library_entries_with_active",
+			library_root,
+			PackedStringArray(active_mods),
+			PackedStringArray(active_packs)
+		)
+	else:
+		raw = core.call("blueprint_library_entries", library_root)
 	if typeof(raw) != TYPE_DICTIONARY:
 		return _catalog_error("catalog_not_dictionary")
 	var catalog: Dictionary = raw
