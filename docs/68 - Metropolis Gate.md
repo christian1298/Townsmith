@@ -2,7 +2,7 @@
 title: Metropolis Gate
 project: Townsmith
 status: proposed
-updated: 2026-12-10
+updated: 2026-12-21
 tags:
   - townsmith
   - phase-5
@@ -835,7 +835,33 @@ The result schema and example files are in `benchmarks/results/gate/README.md`. 
 - **Hardware match:** GPU must be an **RTX 3060 12 GB** (a 3060 Ti or 8 GB card does not match), CPU ≥8 cores / ≥16 threads, RAM ≥32 GB (30 GiB floor for firmware reserve), and display 1920×1080 for the render scene. The headless scene requires CPU/RAM only. Without `--require-hardware`, a mismatch is `warn` and `hardware_match=false`; the metric checks still run. With it, the mismatch is a failure. Missing hardware fields are always `insufficient`.
 - **Status:** each check prints `METROPOLIS_GATE_CHECK ... status=pass|fail|warn|skip|missing`, then `METROPOLIS_GATE status=pass|fail|insufficient scenes=N checks=N failed=N hardware_match=true|false|unknown`.
 - **Exit codes:** 0 = pass, 1 = fail (including a required-hardware mismatch), 2 = insufficient/bad input (missing field, wrong scene, unreadable JSON, no results).
-- **Self-test:** `./scripts/check_metropolis_gate.py --self-test` covers pass, metric fail, missing field, headless render scene, non-reference hardware with and without `--require-hardware`, wrong scene, max-frame stall, streaming stall, VBUS over budget, both headless pass/fail cases, and invalid JSON; it prints `METROPOLIS_GATE_SELFTEST cases=N status=ok`.
+- **Self-test:** `./scripts/check_metropolis_gate.py --self-test` covers pass, metric fail, missing field, headless render scene, non-reference hardware with and without `--require-hardware`, wrong scene, max-frame stall, streaming stall, VBUS over budget, both headless pass/fail cases, and invalid JSON; it prints `METROPOLIS_GATE_SELFTEST cases=N status=ok`. The JSON contract cases print `METROPOLIS_GATE_JSON_SELFTEST cases=N status=ok` after it.
+
+#### Machine-readable output (2026-12-21)
+
+`./scripts/check_metropolis_gate.py --result FILE --json` prints one compact JSON object on stdout instead of the `METROPOLIS_GATE_CHECK` lines and the summary. Exit codes are unchanged: 0 pass, 1 fail, 2 insufficient/bad input.
+
+The shape (wrapped for width; the real output is one line with sorted keys):
+
+```text
+{"checks":<n>,"failed":<n>,"hardware_match":"true|false|unknown",
+ "results":[{"checks":[{"detail":"...","id":"<check>","status":"..."}],
+             "file":"<base name>","scene":"<scene id>","status":"..."}],
+ "scenes":<n>,"status":"pass|fail|insufficient"}
+```
+
+| Key | Meaning |
+|---|---|
+| `status` | The same `pass` / `fail` / `insufficient` verdict as the text summary. |
+| `scenes`, `checks`, `failed` | The same counts as the text summary. |
+| `hardware_match` | `true`, `false`, or `unknown`, aggregated like the text summary. |
+| `results[]` | One entry per input file, in input order: `file` (base name only), `scene`, `status`, optional bounded `error`, and `checks[]`. |
+| `results[].checks[]` | One row per check, in the same order as the text output: `id` (check name), `status`, and a bounded `detail` string with the value, threshold, source, and note. |
+
+- The line is canonical (sorted keys, compact separators, ASCII): the same input produces the same bytes on every run.
+- No absolute paths, timestamps, or host data. An unreadable result reports its base name and a bounded error, and the overall status stays `insufficient`.
+- `--report PATH` is not replaced: it writes the full evaluation document (thresholds, per-result paths, values, sources, details) to a file and leaves stdout alone. Both flags can be combined.
+- Usage errors still exit 2. When `--json` was requested, a usage error prints one bounded error object on stdout, `{"code":"metropolis_gate.usage","error":"...","status":"error"}`. Duplicate flags and `--json=VALUE` are rejected; `--json` cannot be combined with `--self-test`.
 
 #### Assembling a result from recorded evidence (2026-11-23)
 
