@@ -2,7 +2,7 @@
 title: M0 Playtest Handoff
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-21
 tags:
   - townsmith
   - playtest
@@ -161,6 +161,8 @@ A tester name plus at least one completed stage produces `status=ok`; an empty n
 
 ./scripts/check_playtest_report.sh docs/playtest/q101_m0_<date>.json \
   --markdown /tmp/q101_summary.md
+
+./scripts/check_playtest_report.sh docs/playtest/q101_m0_<date>.json --json
 ```
 
 With no arguments, `./scripts/check_playtest_report.sh` reads every `*.json` in `docs/playtest/`; with an empty directory it prints usage and exits 2. The summarizer accepts both default Q-101 captures (`route.id="q101"`, 30-minute route, 8 Q-101 stages) and `--profile m0` captures (`route.id="m0"`, 40-minute M0 route, 8 M0 stages). A Q-101 export keeps the original Q-101 text/Markdown headings and JSON shape; a mixed directory or M0 report labels the route set and lists M0 stages in M0 order. For an accepted report the machine-readable result is:
@@ -176,6 +178,8 @@ PLAYTEST_SUMMARY reports=1 completed=1 issues=2 status=ok
 ```
 
 (`status=partial` when any report has a validation warning or incomplete stages; one or more malformed files, including an unsupported `route.id`, exit 2 with `PLAYTEST_SUMMARY_ERROR ...` and no marker. Do not rewrite `route.id` to force validation.)
+
+`--json` emits one compact deterministic JSON summary on stdout instead of the text aggregate; a valid partial report still exits 0 with `status: "partial"` and `passed: true`. Invalid reports, missing paths, and CLI errors emit a bounded JSON error object on stdout (`status: "error"`, `code`, `path`, `error`) and exit 2; strict parsing rejects `--json=VALUE`, duplicate `--json`, unknown flags, and stray positionals. The full schema, error codes, and exit codes are in [[66 - Playtest Kit]] §9 (Summarizing exports).
 
 ## 7. Stuck moments, consent, and observer behavior
 

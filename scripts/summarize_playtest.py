@@ -36,7 +36,9 @@ import argparse
 import io
 import json
 import math
+import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -49,6 +51,9 @@ SUPPORTED_SCHEMA_VERSIONS = (1,)
 ROUTE_ID = "q101"
 TOP_ISSUES = 5
 SUMMARY_SCHEMA = 1
+CHECK_SCHEMA = 1
+CHECK_ERROR_MAX = 512
+CHECK_PATH_MAX = 240
 
 # Supported capture routes from godot/playtest_capture.gd. Both profiles emit
 # suite ``q101_playtest_capture`` and schema 1; each route has its own default
@@ -1038,6 +1043,58 @@ def render_json(summary: dict[str, Any]) -> str:
     return json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def _bound_check_text(value: Any, limit: int) -> str:
+    text = " ".join(str(value).split())
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return text
+
+
+def _check_json_line(payload: dict[str, Any]) -> str:
+    return json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+
+
+def render_check_json(summary: dict[str, Any]) -> str:
+    """Compact single-line wrapper output for a valid report evaluation."""
+    payload: dict[str, Any] = {
+        "check_schema": CHECK_SCHEMA,
+        "tool": "check_playtest_report",
+        "status": summary["status"],
+        "passed": True,
+        "failed": False,
+        "marker": summary["marker"],
+        "errors": [],
+        "totals": summary["totals"],
+        "stages": summary["stages"],
+        "warnings": summary["warnings"],
+        "issues_by_severity": summary["issues_by_severity"],
+        "issues_by_area": summary["issues_by_area"],
+        "top_issues": summary["top_issues"],
+        "reports": summary["reports"],
+    }
+    if "routes" in summary:
+        payload["routes"] = summary["routes"]
+    return _check_json_line(payload) + "\n"
+
+
+def render_check_error_json(code: str, path: str, message: str) -> str:
+    """Bounded deterministic single-line error object for --json failures."""
+    payload = {
+        "check_schema": CHECK_SCHEMA,
+        "tool": "check_playtest_report",
+        "status": "error",
+        "passed": False,
+        "failed": True,
+        "code": _bound_check_text(code, 64),
+        "path": _bound_check_text(path, CHECK_PATH_MAX),
+        "error": _bound_check_text(message, CHECK_ERROR_MAX),
+        "marker": "",
+    }
+    return _check_json_line(payload) + "\n"
+
+
 def _write_output(path_text: str, text: str) -> None:
     path = Path(path_text)
     try:
@@ -1225,9 +1282,10 @@ def _last_marker(text: str) -> str:
     return markers[-1] if markers else ""
 
 
-def run_self_test() -> int:
+def run_self_test(*, json_output: bool = False) -> int:
     failures: list[str] = []
     cases = 0
+    wrapper_cases = 0
 
     def check(name: str, condition: bool, detail: str = "") -> None:
         if not condition:
@@ -1954,7 +2012,269 @@ def run_self_test() -> int:
                 str([stage["id"] for stage in aggregate["stages"]]),
             )
 
+        # 27. Wrapper --json fixtures: compact deterministic success, partial,
+        # invalid-input error objects, strict CLI parsing, and unchanged text.
+        wrapper = Path(__file__).resolve().parent / "check_playtest_report.sh"
+        if wrapper.is_file():
+
+            def run_wrapper(
+                args: Sequence[str], env: dict[str, str] | None = None
+            ) -> tuple[int, str, str]:
+                completed = subprocess.run(
+                    ["bash", str(wrapper), *args],
+                    capture_output=True,
+                    text=True,
+                    env=None if env is None else {**os.environ, **env},
+                    timeout=30,
+                )
+                return completed.returncode, completed.stdout, completed.stderr
+
+            def parse_wrapper_json(
+                label: str,
+                code: int,
+                out: str,
+                err: str,
+                want_code: int,
+            ) -> dict[str, Any] | None:
+                nonlocal wrapper_cases
+                wrapper_cases += 1
+                check(
+                    f"{label}_exit",
+                    code == want_code,
+                    f"exit {code}, want {want_code}, stderr={err.strip()!r}",
+                )
+                if out.count("\n") != 1 or not out.endswith("\n"):
+                    check(
+                        f"{label}_line",
+                        False,
+                        f"expected one JSON line, got {out!r}",
+                    )
+                    return None
+                try:
+                    payload = json.loads(out)
+                except json.JSONDecodeError as error:
+                    check(f"{label}_json", False, f"{error}: {out!r}")
+                    return None
+                if not isinstance(payload, dict):
+                    check(f"{label}_object", False, f"got {payload!r}")
+                    return None
+                canonical = (
+                    json.dumps(
+                        payload,
+                        ensure_ascii=True,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                )
+                check(
+                    f"{label}_canonical",
+                    out == canonical,
+                    f"output is not compact, sorted single-line JSON: {out!r}",
+                )
+                return payload
+
+            code, out, err = run_wrapper(["--json", str(complete)])
+            payload = parse_wrapper_json(
+                "wrapper_json_ok", code, out, err, 0
+            )
+            if payload is not None:
+                reports_detail = payload.get("reports")
+                check(
+                    "wrapper_json_ok_fields",
+                    payload.get("check_schema") == CHECK_SCHEMA
+                    and payload.get("tool") == "check_playtest_report"
+                    and payload.get("status") == "ok"
+                    and payload.get("passed") is True
+                    and payload.get("failed") is False
+                    and payload.get("marker") == expected_marker
+                    and payload.get("errors") == []
+                    and payload.get("totals", {}).get("reports") == 1
+                    and payload.get("totals", {}).get("completed") == 1
+                    and payload.get("totals", {}).get("issues") == 2
+                    and isinstance(reports_detail, list)
+                    and len(reports_detail) == 1
+                    and reports_detail[0].get("source") == str(complete),
+                    f"payload={payload}",
+                )
+            check(
+                "wrapper_json_success_stderr",
+                err == "",
+                f"unexpected stderr {err!r}",
+            )
+            code_two, out_two, err_two = run_wrapper(
+                [str(complete), "--json"]
+            )
+            check(
+                "wrapper_json_deterministic",
+                code == code_two == 0
+                and out == out_two
+                and err_two == ""
+                and out == (out_two),
+                "wrapper JSON output changed between identical runs or flag order",
+            )
+
+            code, out, err = run_wrapper(["--json", str(partial)])
+            payload = parse_wrapper_json(
+                "wrapper_json_partial", code, out, err, 0
+            )
+            if payload is not None:
+                check(
+                    "wrapper_json_partial_fields",
+                    payload.get("status") == "partial"
+                    and payload.get("passed") is True
+                    and payload.get("failed") is False
+                    and "status=partial" in str(payload.get("marker", ""))
+                    and payload.get("totals", {}).get("reports") == 1
+                    and payload.get("totals", {}).get("completed") == 0
+                    and payload.get("totals", {}).get("partial") == 1,
+                    f"payload={payload}",
+                )
+
+            code, out, err = run_wrapper(["--json", str(malformed)])
+            payload = parse_wrapper_json(
+                "wrapper_json_invalid", code, out, err, 2
+            )
+            if payload is not None:
+                error_text = payload.get("error", "")
+                check(
+                    "wrapper_json_invalid_fields",
+                    payload.get("status") == "error"
+                    and payload.get("passed") is False
+                    and payload.get("failed") is True
+                    and payload.get("code") == "invalid_report"
+                    and payload.get("path") == str(malformed)
+                    and payload.get("marker") == ""
+                    and "invalid JSON" in str(error_text)
+                    and 0 < len(str(error_text)) <= CHECK_ERROR_MAX,
+                    f"payload={payload}",
+                )
+            check(
+                "wrapper_json_invalid_stderr",
+                "PLAYTEST_SUMMARY_ERROR" in err,
+                f"stderr={err!r}",
+            )
+            code_two, out_two, err_two = run_wrapper(
+                ["--json", str(malformed)]
+            )
+            check(
+                "wrapper_json_error_deterministic",
+                code == code_two == 2 and out == out_two,
+                "wrapper error JSON changed between identical runs",
+            )
+
+            missing_wrapper_json = directory / "wrapper_missing.json"
+            code, out, err = run_wrapper(
+                ["--json", str(missing_wrapper_json)]
+            )
+            payload = parse_wrapper_json(
+                "wrapper_json_missing", code, out, err, 2
+            )
+            if payload is not None:
+                check(
+                    "wrapper_json_missing_fields",
+                    payload.get("status") == "error"
+                    and payload.get("code") == "invalid_report"
+                    and payload.get("path") == str(missing_wrapper_json)
+                    and payload.get("error") == "report not found",
+                    f"payload={payload}",
+                )
+
+            for label, argv, want_stable_code in (
+                ("value", ["--json=1", str(complete)], "invalid_json_value"),
+                (
+                    "duplicate",
+                    ["--json", "--json", str(complete)],
+                    "duplicate_json",
+                ),
+                (
+                    "unknown",
+                    ["--json", "--bogus", str(complete)],
+                    "unknown_option",
+                ),
+                (
+                    "stray",
+                    ["--json", "--self-test", "extra"],
+                    "unexpected_positional",
+                ),
+            ):
+                code, out, err = run_wrapper(argv)
+                payload = parse_wrapper_json(
+                    f"wrapper_json_usage_{label}", code, out, err, 2
+                )
+                if payload is not None:
+                    check(
+                        f"wrapper_json_usage_{label}_fields",
+                        payload.get("status") == "error"
+                        and payload.get("passed") is False
+                        and payload.get("failed") is True
+                        and payload.get("code") == want_stable_code
+                        and payload.get("path") == "arguments"
+                        and 0 < len(str(payload.get("error", "")))
+                        <= CHECK_ERROR_MAX,
+                        f"payload={payload}",
+                    )
+
+            long_flag = "--" + ("x" * 700)
+            code, out, err = run_wrapper(["--json", long_flag])
+            payload = parse_wrapper_json(
+                "wrapper_json_bounded", code, out, err, 2
+            )
+            if payload is not None:
+                error_text = str(payload.get("error", ""))
+                check(
+                    "wrapper_json_bounded_fields",
+                    payload.get("code") == "unknown_option"
+                    and len(error_text) == CHECK_ERROR_MAX
+                    and error_text.endswith("..."),
+                    f"length={len(error_text)} error={error_text[:80]!r}",
+                )
+
+            direct_code, direct_out, direct_err = _run_cli([str(complete)])
+            code, out, err = run_wrapper([str(complete)])
+            check(
+                "wrapper_text_unchanged",
+                code == direct_code == 0
+                and out == direct_out
+                and err == direct_err,
+                f"wrapper text differs from checker output: "
+                f"code={code} out={out!r} err={err!r}",
+            )
+
+            env_code, env_out, env_err = run_wrapper(
+                ["--json"], {"PLAYTEST_DIR": str(directory / "dir_case")}
+            )
+            payload = parse_wrapper_json(
+                "wrapper_json_directory", env_code, env_out, env_err, 0
+            )
+            if payload is not None:
+                check(
+                    "wrapper_json_directory_fields",
+                    payload.get("status") == "partial"
+                    and payload.get("marker")
+                    == "PLAYTEST_SUMMARY reports=2 completed=1 issues=4 status=partial"
+                    and payload.get("totals", {}).get("reports") == 2
+                    and payload.get("totals", {}).get("completed") == 1
+                    and payload.get("totals", {}).get("issues") == 4,
+                    f"payload={payload}",
+                )
+
     if failures:
+        if json_output:
+            print(
+                _check_json_line(
+                    {
+                        "status": "failed",
+                        "cases": cases,
+                        "wrapper_cases": wrapper_cases,
+                        "failures": [
+                            _bound_check_text(item, 240)
+                            for item in failures[:20]
+                        ],
+                    }
+                )
+            )
+            return 1
         for failure in failures:
             print(f"{MARKER_PREFIX}_SELFTEST_FAIL {failure}")
         print(
@@ -1962,6 +2282,18 @@ def run_self_test() -> int:
             "status=failed"
         )
         return 1
+
+    if json_output:
+        print(
+            _check_json_line(
+                {
+                    "status": "ok",
+                    "cases": cases,
+                    "wrapper_cases": wrapper_cases,
+                }
+            )
+        )
+        return 0
 
     print(f"{MARKER_PREFIX}_SELFTEST cases={cases} status=ok")
     return 0
@@ -2007,6 +2339,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "route fixtures"
         ),
     )
+    parser.add_argument(
+        "--stdout-json",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser
 
 
@@ -2015,7 +2352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.self_test:
-        return run_self_test()
+        return run_self_test(json_output=args.stdout_json)
 
     if not args.reports:
         parser.error("at least one REPORT (or a directory) is required, or --self-test")
@@ -2030,10 +2367,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.json:
             _write_output(args.json, render_json(summary))
     except ReportError as error:
+        if args.stdout_json:
+            print(
+                render_check_error_json(
+                    "invalid_report", error.label, error.message
+                ),
+                end="",
+            )
         print(f"{MARKER_PREFIX}_ERROR {error.label}: {error.message}", file=sys.stderr)
         return 2
 
-    print(text)
+    if args.stdout_json:
+        print(render_check_json(summary), end="")
+    else:
+        print(text)
     return 0
 
 
