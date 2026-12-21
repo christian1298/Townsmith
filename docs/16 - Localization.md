@@ -676,6 +676,29 @@ Wave 96 adds EN/DE strings under `base.ui.bus.editor.*`, `base.ui.district_panel
 - **No hard-coded strings:** a lint/review rule for GDScript/Rust UI code.
 - **Language-pack load test:** a mod adds a new locale and the UI switches to it.
 
+### Locale check JSON mode (2026-12-21)
+
+`scripts/check_locale.sh --json` prints exactly one compact JSON object on
+stdout and nothing else:
+
+```json
+{"status":"ok","editor":365,"world":6428,"content":34,"missing_de":0,"missing_en":0}
+```
+
+It covers the same static three-table audit as the text summary (EN/DE parity
+both ways, per-file floors, empty values, duplicate keys, placeholder parity),
+but not the pseudo-locale gate, which keeps its own
+`scripts/check_pseudo_locale.py --json` report. A failing table prints
+`{"status":"error","code":"locale_check_failed","message":"..."}` and exits 1;
+strict argument errors (duplicate `--json`, `--json=VALUE`, unknown flags, a
+second positional, or `--json` combined with `FILE`/`--self-test`) print
+`{"status":"error","code":"invalid_arguments","message":"..."}` plus a bounded
+stderr line and exit 2. Messages are bounded and sanitized against the checkout
+root; text mode and its `LOCALE_CHECK ...` / `PSEUDO_LOCALE ...` markers are
+byte-identical. `--self-test` runs both phases on throwaway fixtures and ends
+with `LOCALE_JSON_SELFTEST cases=10 status=ok`; `--root DIR` is the documented
+test-only override for fixture tables.
+
 ## 13. Roadmap
 
 | Phase | Work |
