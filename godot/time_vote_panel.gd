@@ -29,10 +29,41 @@ extends PanelContainer
 ## are polite live regions so vote transitions are announced, and the error
 ## line is assertive so a rejection interrupts. `accessibility_snapshot()`
 ## exposes the property state for the headless smoke.
+##
+## Copy status: a focusable **Copy status** action appears and enables only
+## while a modeled status dictionary exists. It copies a deterministic,
+## localized two-column TSV summary (state, action, time, initiator, yes, no,
+## online, window, cooldown, paused, permissions, error) in fixed row order.
+## The action is presentation-only: it never emits `command_issued`, changes
+## no panel state/permissions, and touches no socket, protocol, save, or
+## checksum. Headless/no-clipboard runs record the exact text and report the
+## unavailable outcome honestly through the clipboard seam.
 
 signal command_issued(command: Dictionary)
 
 const ACTIONS := ["pause", "resume"]
+
+const A11Y_NAME_LIMIT := 120
+const A11Y_DESC_LIMIT := 240
+const A11Y_STATUS_LIMIT := 160
+const A11Y_LIVE_LIMIT := 120
+const NOT_AVAILABLE := "—"
+
+## Fixed order of copied status rows: field id, label key suffix, fallback.
+const COPY_FIELDS := [
+	["state", "copy_field_state", "State"],
+	["action", "copy_field_action", "Action"],
+	["time", "copy_field_time", "Time"],
+	["initiator", "copy_field_initiator", "Initiator"],
+	["yes", "copy_field_yes", "Yes"],
+	["no", "copy_field_no", "No"],
+	["online", "copy_field_online", "Online"],
+	["window", "copy_field_window", "Window"],
+	["cooldown", "copy_field_cooldown", "Cooldown"],
+	["paused", "copy_field_paused", "Paused"],
+	["permissions", "copy_field_permissions", "Permissions"],
+	["error", "copy_field_error", "Error"],
+]
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). State/tally are polite; the error line is assertive.
@@ -84,6 +115,15 @@ var _call_resume: Button
 var _yes: Button
 var _no: Button
 var _cancel: Button
+var _copy_button: Button
+var _copy_status_label: Label
+var _copy_live: Label
+var _copy_status_kind := ""
+var _copy_status_reason := ""
+var _copy_requests := 0
+var _last_copied_text := ""
+var _last_copy_result: Dictionary = {}
+var _clipboard_writer: Callable
 
 
 func _ready() -> void:
@@ -127,6 +167,7 @@ func _apply_value_direction() -> void:
 	for control in [
 		_state_label, _target_label, _initiator_label, _tally_label,
 		_window_label, _cooldown_label, _clock_label, _error_label,
+		_copy_status_label, _copy_live,
 	]:
 		if control is Control:
 			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
@@ -260,6 +301,10 @@ func snapshot() -> Dictionary:
 		"error_line": _error_text(),
 		"render": render,
 		"render_checksum": _fnv32(render),
+		"copy_available": _status_available(),
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"snapshot_text": snapshot_text(),
+		"copy_status": copy_status_text(),
 	}
 
 
@@ -286,6 +331,9 @@ func accessibility_snapshot() -> Dictionary:
 		"no": _a11y_entry(_no, "button"),
 		"cancel": _a11y_entry(_cancel, "button"),
 		"status": _a11y_entry(_error_label, "status"),
+		"copy": _a11y_entry(_copy_button, "button"),
+		"copy_status": _a11y_entry(_copy_status_label, "status"),
+		"copy_live": _a11y_entry(_copy_live, "status"),
 	}
 
 
@@ -330,6 +378,69 @@ func _build_ui() -> void:
 	_yes = _add_button(ballot_row, func() -> void: press_yes())
 	_no = _add_button(ballot_row, func() -> void: press_no())
 	_cancel = _add_button(ballot_row, func() -> void: press_cancel())
+
+	_build_copy_ui()
+
+
+func _build_copy_ui() -> void:
+	var copy_row := HBoxContainer.new()
+	copy_row.name = "CopyRow"
+	_box.add_child(copy_row)
+
+	_copy_button = _add_button(copy_row, func() -> void: _on_copy_pressed())
+	_copy_button.name = "CopyStatusButton"
+	_style_copy_button(_copy_button)
+
+	_copy_status_label = _add_label(0)
+	_copy_status_label.name = "CopyStatus"
+	_copy_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_copy_status_label.add_theme_font_size_override("font_size", 11)
+	_copy_status_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_copy_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_copy_status_label.visible = false
+
+	_copy_live = Label.new()
+	_copy_live.name = "CopyLive"
+	_copy_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_copy_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_copy_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_copy_live.focus_mode = Control.FOCUS_NONE
+	_copy_live.accessibility_live = A11Y_LIVE_POLITE
+	_box.add_child(_copy_live)
+
+	_refresh_copy_texts()
+	_sync_copy_action()
+
+
+func _style_copy_button(button: Button) -> void:
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(5)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	var disabled := normal.duplicate() as StyleBoxFlat
+	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
+	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
+	button.add_theme_stylebox_override("disabled", disabled)
+	var focus := StyleBoxFlat.new()
+	focus.bg_color = Color(0.16, 0.20, 0.24, 0.98)
+	focus.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	focus.set_border_width_all(2)
+	focus.set_corner_radius_all(5)
+	focus.set_content_margin_all(4)
+	button.add_theme_stylebox_override("focus", focus)
 
 
 func _add_label(font_size: int) -> Label:
@@ -378,6 +489,8 @@ func _refresh() -> void:
 	_cancel.disabled = not _cancel_allowed()
 
 	_refresh_accessibility()
+	_refresh_copy_texts()
+	_sync_copy_action()
 
 
 ## Localized screen-reader names and descriptions for every visible part. The
@@ -455,6 +568,384 @@ func _voted() -> bool:
 
 func _ballot_command(action: String) -> Dictionary:
 	return {"type": "time_vote", "action": action, "time": null}
+
+
+# --- Copy status (read-only presentation action) ---------------------------
+
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func copy_status_label() -> Label:
+	return _copy_status_label
+
+
+func live_region() -> Label:
+	return _copy_live
+
+
+func copy_status_text() -> String:
+	return _copy_status_label.text if _copy_status_label != null else ""
+
+
+func copy_live_text() -> String:
+	return _copy_live.text if _copy_live != null else ""
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+func copy_focused() -> bool:
+	return _copy_button != null and _copy_button.visible \
+		and not _copy_button.disabled and _copy_button.has_focus()
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func _status_available() -> bool:
+	return _has_status and not _status.is_empty()
+
+
+func _has_numeric(key: String) -> bool:
+	if not _status.has(key):
+		return false
+	var value = _status[key]
+	if value is int:
+		return true
+	if value is float:
+		return is_finite(float(value))
+	return false
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _clip(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit).strip_edges()
+	return clipped
+
+
+func _tsv_field(value: String) -> String:
+	if value.contains("\t") or value.contains("\n") \
+			or value.contains("\r") or value.contains("\""):
+		return "\"" + value.replace("\"", "\"\"") + "\""
+	return value
+
+
+func _copy_field_value(field: String) -> String:
+	match field:
+		"state":
+			if not _status.has("state") or not (_status["state"] is String):
+				return NOT_AVAILABLE
+			return _state_text()
+		"action":
+			if not _status.has("action"):
+				return NOT_AVAILABLE
+			var action = _status["action"]
+			if action != null and not (action is String):
+				return NOT_AVAILABLE
+			return _target_display()
+		"time":
+			if not _has_numeric("clock"):
+				return NOT_AVAILABLE
+			return _tr("copy_value_time", {"seconds": _fmt_int(_clock())})
+		"initiator":
+			if not _status.has("initiator") \
+					or not (_status["initiator"] is String):
+				return NOT_AVAILABLE
+			return _initiator_display()
+		"yes":
+			return _fmt_int(_yes_count()) if _has_numeric("yes") else NOT_AVAILABLE
+		"no":
+			return _fmt_int(_no_count()) if _has_numeric("no") else NOT_AVAILABLE
+		"online":
+			return _fmt_int(_online_count()) if _has_numeric("online") \
+				else NOT_AVAILABLE
+		"window":
+			if not _status.has("state") or not _has_numeric("ends_tick"):
+				return NOT_AVAILABLE
+			return _window_text()
+		"cooldown":
+			if not _has_numeric("cooldown_until") or not _has_numeric("clock"):
+				return NOT_AVAILABLE
+			return _cooldown_text()
+		"paused":
+			if not _status.has("paused") or not (_status["paused"] is bool):
+				return NOT_AVAILABLE
+			return _yes_no(_paused())
+		"permissions":
+			return _tr("copy_value_permissions", {
+				"vote": _yes_no(_can_vote),
+				"admin": _yes_no(_is_admin),
+			})
+		"error":
+			return _error_text() if _error_code != "" \
+				else _tr("a11y_status_idle")
+	return NOT_AVAILABLE
+
+
+## Deterministic localized two-column TSV summary of the modeled time-vote
+## status fields in fixed COPY_FIELDS order, with LF endings and a trailing
+## newline. Absent fields render `—`; no status/empty status returns "".
+func snapshot_text() -> String:
+	if not _status_available():
+		return ""
+	var lines := PackedStringArray()
+	for row in COPY_FIELDS:
+		var label := _tr(str(row[1]))
+		var value := _copy_field_value(str(row[0]))
+		lines.append(_tsv_field(label) + "\t" + _tsv_field(value))
+	return "\n".join(lines) + "\n"
+
+
+func status_summary_text() -> String:
+	return snapshot_text()
+
+
+func _copy_status_message(kind: String, reason: String = "") -> String:
+	match kind:
+		"copied":
+			return _tr("copied")
+		"unavailable":
+			if reason == "error":
+				return _tr("copy_clipboard_error")
+			return _tr("copy_clipboard_unavailable")
+		"empty":
+			if reason == "absent":
+				return _tr("copy_absent")
+			return _tr("copy_empty")
+	return ""
+
+
+func _apply_copy_status(message: String) -> void:
+	var status_message := _clip(message, A11Y_STATUS_LIMIT)
+	var live_message := _clip(message, A11Y_LIVE_LIMIT)
+	if _copy_status_label != null:
+		_copy_status_label.visible = not status_message.is_empty()
+		_copy_status_label.text = status_message
+		_copy_status_label.accessibility_description = _clip(
+			message if not message.is_empty() else _tr("copy_status_a11y_name"),
+			A11Y_DESC_LIMIT
+		)
+	if _copy_live != null:
+		_copy_live.text = live_message
+		_copy_live.accessibility_description = _clip(
+			message if not message.is_empty() else _tr("copy_live_name"),
+			A11Y_DESC_LIMIT
+		)
+
+
+func _set_copy_status(kind: String, reason: String = "") -> void:
+	_copy_status_kind = kind
+	_copy_status_reason = reason
+	_apply_copy_status(_copy_status_message(kind, reason))
+
+
+func _refresh_copy_texts() -> void:
+	if _copy_button != null:
+		var text := _clip(_tr("copy"), A11Y_NAME_LIMIT)
+		_copy_button.text = text
+		_copy_button.tooltip_text = text
+		_copy_button.accessibility_name = _clip(
+			_tr("copy_a11y_name"), A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip(
+			_tr("copy_desc"), A11Y_DESC_LIMIT)
+	if _copy_status_label != null:
+		_copy_status_label.accessibility_name = _clip(
+			_tr("copy_status_a11y_name"), A11Y_NAME_LIMIT)
+	if _copy_live != null:
+		_copy_live.accessibility_name = _clip(
+			_tr("copy_live_name"), A11Y_NAME_LIMIT)
+	if not _copy_status_kind.is_empty():
+		_apply_copy_status(_copy_status_message(
+			_copy_status_kind, _copy_status_reason))
+	elif _copy_status_label != null:
+		_apply_copy_status("")
+
+
+func _sync_copy_action() -> void:
+	if _copy_button == null:
+		return
+	var available := _status_available()
+	_copy_button.visible = available
+	_copy_button.disabled = not available
+	_copy_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+	if not available and _copy_button.has_focus():
+		_copy_button.release_focus()
+
+
+## Headless/injectable clipboard seam: normal display servers write through
+## `DisplayServer.clipboard_set`; headless (or no-clipboard/error) runs report
+## the unavailable outcome while the caller still records the exact text.
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var injected_dict: Dictionary = injected
+			var written := bool(injected_dict.get(
+				"written", injected_dict.get("clipboard", false)
+			))
+			return {
+				"clipboard": bool(injected_dict.get("clipboard", written)),
+				"written": written,
+				"reason": str(injected_dict.get(
+					"reason", "" if written else "no_clipboard"
+				)),
+			}
+		var accepted := bool(injected)
+		return {
+			"clipboard": accepted,
+			"written": accepted,
+			"reason": "" if accepted else "no_clipboard",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the deterministic localized TSV status summary to the clipboard.
+## Read-only presentation action: never emits `command_issued` or mutates the
+## status/permissions/error model. Absent/empty states refuse without a
+## clipboard write; headless/no-clipboard runs record the exact text honestly.
+func copy_status() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"bytes": 0,
+		"message": "",
+	}
+	if not _status_available():
+		var reason := "absent" if not _has_status else "empty"
+		result["reason"] = reason
+		_last_copy_result = result.duplicate(true)
+		_set_copy_status("empty", reason)
+		result["message"] = copy_status_text()
+		return result
+	var text := snapshot_text()
+	if text.strip_edges().is_empty():
+		result["reason"] = "empty"
+		_last_copy_result = result.duplicate(true)
+		_set_copy_status("empty", "empty")
+		result["message"] = copy_status_text()
+		return result
+	result["ok"] = true
+	result["rows"] = COPY_FIELDS.size()
+	result["text"] = text
+	result["bytes"] = text.to_utf8_buffer().size()
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["reason"] = str(clip.get("reason", ""))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	_set_copy_status(str(result["status"]), str(result["reason"]))
+	result["message"] = copy_status_text()
+	return result
+
+
+func copy_snapshot() -> Dictionary:
+	return copy_status()
+
+
+func _on_copy_pressed() -> void:
+	copy_status()
+
+
+## Keyboard contract shared by `_input()` and the headless smoke. Ctrl+C copies
+## from anywhere in the panel; Enter/Space/A activates a focused Copy status.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if _copy_button == null:
+		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_status()
+		return true
+	if copy_focused() and not shift and not ctrl \
+			and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		copy_status()
+		return true
+	return false
+
+
+## Gamepad seam: D-pad focuses Copy status, A accepts it.
+func handle_pad(action: String) -> bool:
+	if _copy_button == null:
+		return false
+	match action:
+		"ui_accept":
+			if copy_focused():
+				copy_status()
+				return true
+			return false
+		"ui_left", "ui_right", "ui_up", "ui_down":
+			return focus_copy()
+	return false
+
+
+func handle_joy_button(button: int) -> bool:
+	match button:
+		JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN:
+			return handle_pad("ui_down")
+		JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT:
+			return handle_pad("ui_right")
+		JOY_BUTTON_A:
+			return handle_pad("ui_accept")
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if _copy_button == null or not is_visible_in_tree():
+		return
+	if event is InputEventKey:
+		var key_event := event as InputEventKey
+		if not key_event.pressed or key_event.echo:
+			return
+		if handle_key(
+			key_event.keycode, key_event.shift_pressed, key_event.ctrl_pressed
+		):
+			get_viewport().set_input_as_handled()
+	elif event is InputEventJoypadButton:
+		var joy_event := event as InputEventJoypadButton
+		if joy_event.pressed and handle_joy_button(joy_event.button_index):
+			get_viewport().set_input_as_handled()
 
 
 func _state() -> String:
