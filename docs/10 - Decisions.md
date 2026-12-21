@@ -72,6 +72,7 @@ tags:
 | D-052 | Early loan repayment caps at outstanding principal and carries no interest penalty | Proposed | 2026-12-27 | [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]] |
 | D-053 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
 | D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
+| D-055 | TLS channel binding: enforce the exporter and re-authenticate cross-connection resume | Proposed | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[05 - Multiplayer]] |
 
 ---
 
@@ -3034,6 +3035,90 @@ D-041 calls for per-IP and per-account handshake budgets. AUTH-02 shipped a boun
 ### Review trigger
 
 Revisit when public dedicated-server deployments, reverse-proxy/NAT operations, or recorded abuse metrics require configurable thresholds or proxy-aware peer keying.
+
+---
+
+## D-055 — TLS channel binding: enforce the exporter and re-authenticate cross-connection resume
+
+**Status:** Proposed (2026-12-31) · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]] Q-131, [[95 - Code Audit Findings]] AUTH-03, [[05 - Multiplayer]]
+
+### Context
+
+D-041 decision point 3 requires a session token "bound to the TLS channel and auth nonces"; [[83 - Remote Transport and Authentication]] §4.3 defines `bound_channel` as a TLS exporter (RFC 9266) plus the client nonce, and §4.4 rotates the token on every successful `resume`. The shipped code keeps the shape but never enforces it:
+
+- `crates/server/src/auth/token.rs` stores `bound_channel` in `TokenClaims`, refuses a mismatch in `resolve`, and carries the value through `rotate`; its unit tests cover both. Every production caller in `crates/server/src/auth/mod.rs` (`AuthState::issue`, `rotate`, `authenticate`) passes `None`, so the check can never fire.
+- `crates/server/src/tls.rs` exposes ALPN and protocol version on `TlsStream` but no exporter, so the listener has no channel value to thread even if the callers accepted one.
+- `auth_join { account, credential }` (protocol v1) has no client nonce, so the "exporter plus client nonce" half of §4.3 has no source in the current transcript.
+- `resume` is the only consumer of session tokens (`world.rs` calls `authenticate` and then `rotate`). Its lifetime is already bounded: the 300-tick window (`RESUME_GRACE_TICKS`), rotation with family revocation on a stale generation, ban checks, and the D-054 per-IP failed-attempt budget. None of those proves the presenter is the client that received the token.
+
+A TLS exporter is unique to one TLS connection. Strict equality therefore rejects every resume after a disconnect, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume step in `crates/server/tests/tls_listen_matrix.rs`. That conflict is Q-131. The remaining threat is a token copied from a crash dump, another client, or future persistence: it is a bearer credential for up to its 24 h TTL, and `bound_channel: None` lets it be presented from any connection until the resume window closes.
+
+F-039 (resume as an authentication substitute) is already fixed by D-041: resume needs a server-issued token, is rate-limited, and rotates. This ADR addresses the residual replay gap tracked as AUTH-03; it does not reopen F-039.
+
+### Decision
+
+Adopt **Option A** from Q-131 for TLS terminated inside the server, with the plaintext and proxy carve-outs stated explicitly:
+
+1. **Bind at issue.** A token issued over an in-process TLS connection carries `bound_channel = Some(BLAKE3(exporter))`, where `exporter` is 32 bytes from rustls `export_keying_material` with the versioned label `townsmith/session-binding/v1` and an empty context. The claim stores a digest, not the raw exporter. On plaintext loopback, or when TLS terminates at an explicitly trusted proxy, it is `None`.
+2. **Check on every token use.** A `resume` on an in-process TLS connection must present a token whose `bound_channel` equals that connection's exporter digest. A mismatch, an unbound token on TLS, or a bound token on plaintext is rejected with the existing `auth.invalid`; there is no new wire code and no oracle separating "unknown token" from "wrong channel". A token issued on one TLS connection therefore cannot be resumed on another: the client re-authenticates with the existing `auth_join`.
+3. **Keep resume for plaintext loopback and explicit proxy mode.** Plaintext loopback has no channel to bind and keeps the 300-tick window, rotation, and reuse detection, with a bounded per-account resume budget added beside D-054's per-IP budget. Proxy termination (Q-126) disables binding by operator configuration only; the mode is reported in `server_status` and is never inferred from a header.
+4. **Re-authentication supersedes the parked session.** After a successful `auth_join` that follows a refused TLS resume, revoke the superseded token family and drop its parked resume window, so two live families cannot outlive the reconnect.
+5. **No protocol shape change.** `auth_join`, `resume`, and `welcome` keep their fields. The only wire-visible change is a TLS `resume` that may now be rejected with `auth.invalid`; clients fall back to `auth_join`.
+6. **D-041 is narrowed, not superseded.** This supplies the missing mechanism for decision point 3 and narrows §4.4 for TLS. If seamless TLS resume later becomes a hard requirement, the reconnect-preserving design is Q-131 Option B (client-held proof), which adds fields to `welcome`/`resume` and needs a protocol-version ADR.
+
+### Consequences
+
+**Positive**
+
+- `bound_channel` becomes a real check instead of dead code; a stolen token alone cannot resume over TLS, so AUTH-03 can be closed with a listener-level replay test rather than documented away.
+- No new client secret, no frame change, and no new failure code; `auth_join` already exists as the fallback.
+- The rule is simple to test and explain: TLS tokens are single-connection; plaintext and proxy tokens are window-bounded bearer tokens.
+
+**Negative**
+
+- TLS reconnect is no longer seamless resume. The client must keep the credential for the session or prompt again, and `--reconnect --tls`, the TLS matrix resume leg, and client probes must expect `auth.invalid` and re-authenticate.
+- A token is dead after a transport drop, so the 24 h TTL and rotation matter only on loopback and in proxy mode.
+- Proxy deployments lose channel binding; the mode must stay visible in status and audit.
+- Re-authentication must clean up the parked family/window, or a superseded family lingers until expiry.
+
+**Neutral**
+
+- No save, checksum, journal, or protocol-version change; loopback smokes keep their pinned transcripts.
+- D-041's token format, expiry, ban checks, and reuse detection are unchanged.
+
+### Alternatives considered
+
+- **Option B, client-held channel proof.** Preserves seamless resume and makes a bare token insufficient, but the proof is a second bearer secret stored beside the token on the same client; a crash dump containing both is no better than today, and it adds a field to `welcome` and `resume` (frozen v1 shapes) plus client storage. Rejected for v1; revisit only if seamless TLS resume becomes mandatory.
+- **Option C, re-bind on rotation only (accept cross-connection resume with the short window and a per-account limit).** No protocol change and matches today's behavior, but `bound_channel` stays permanently unenforced and AUTH-03 stays permanently deferred; the window is then the only barrier for a stolen token. Retained only for plaintext loopback and explicit proxy mode.
+- **Option D, proxy-aware mode.** Necessary when TLS terminates at a proxy, but it is a deployment carve-out rather than a binding design; it is part of the decision above, not an alternative to it.
+- **TLS session tickets/PSK or mTLS.** A stable client credential across connections could make resume genuinely channel-bound, but tickets are not an account identity and client certificates add distribution work for a game. Out of scope.
+
+### Test plan
+
+- **Unit (`auth/token.rs`):** a bound token authenticates only with the equal channel; a mismatch returns `auth.invalid` and does not revoke the family; `rotate` carries the binding; an unbound token is rejected when a channel is required.
+- **Listener TLS (`crates/server/tests/tls_listen_matrix.rs`):** issue over TLS, disconnect, `resume` on a new TLS connection returns `auth.invalid`; `auth_join` on that connection succeeds; the old token is then rejected and the refused resume left the world checksum unchanged.
+- **Plaintext loopback:** `--resume-smoke`/`SERVER_RESUME` are unchanged, and a TLS-issued token cannot resume on plaintext.
+- **Proxy mode:** with binding explicitly disabled, the existing resume flow works and `server_status` reports the mode.
+- **Godot:** `mp_client.gd --reconnect --tls` re-authenticates and prints a stable marker; no token appears in output.
+- **Docs:** `git diff --check` and the repository doc/content checks.
+
+### Out of scope
+
+- Implementing this in code; this ADR is a proposal.
+- Q-131 Option B, any `welcome`/`resume` field change, and any protocol-version bump.
+- TLS session tickets, PSK, mTLS, and the exact per-account budget algorithm (it follows D-054's bounded, deterministic, process-local shape).
+- Restart-persistent resume, proxy header trust, ban scope, and LAN plaintext.
+- Editing D-041's text.
+
+### Open questions
+
+| ID | Question |
+|---|---|
+| Q-131 | TLS channel binding versus cross-connection resume (kept open until this ADR is accepted) |
+
+### Review trigger
+
+Accept before the first non-loopback listener with in-process TLS. Revisit if seamless TLS reconnect becomes a product requirement (then Option B with a protocol-version ADR), if a trusted proxy is deployed, if client certificates or a Steam identity change the credential model, or if resume becomes restart-persistent.
 
 ## How to add a decision
 

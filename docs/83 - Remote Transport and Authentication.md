@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-20
+updated: 2026-12-31
 tags:
   - townsmith
   - multiplayer
@@ -106,7 +106,7 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 - `server_id` is a stable, non-secret instance id persisted with the server configuration/save. It prevents a token from one server being replayed against another; a mismatch is `server.identity_mismatch`.
 - `bound_channel` is a TLS exporter value (RFC 9266) plus the client nonce from the auth transcript. When binding is enabled, a token presented on a different TLS connection fails `auth.invalid`. Binding is disabled only when TLS terminates at a trusted proxy, and that mode is visible in config and audit (Q-126).
   > [!warning] Implementation note (2026-12-05)
-  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-131 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
+  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-131 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test; [[10 - Decisions]] D-055 (proposed) recommends enforcing the binding and re-authenticating cross-connection TLS resume.
 - Absolute expiry is enforced server-side. Client clocks are never authoritative.
 - The token maps to an account; the server resolves the per-save `PlayerId` on every welcome. The token never carries a `PlayerId`, role, or permission bit.
 
@@ -116,6 +116,10 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 - A presented token older than the current generation is **reuse**: the server revokes the whole `session_family`, audits it, and returns `resume.revoked`. A lost rotation response requires a fresh authentication; there is no silent replay grace.
 - Resume also requires the session to be inside the retained window and the `last_tick` to be at or before the last snapshot tick. This holds in auth mode too: a valid, unexpired token is not enough, and the window is the one opened when that session disconnected, whether it is still in the active slot or parked under another connection id. An expired window is cleared and returns `resume.expired`; a missing one returns `resume.unknown`. A gap forces a full snapshot resync (D-040's rule); the token rotation does not extend the window.
 - Disconnect, `logout`, Admin kick, ban, server restart, and token expiry all invalidate resume. Resume state remains process-local in v1, matching today's behavior.
+
+### Proposed next step (D-055, proposed)
+
+[[10 - Decisions]] D-055 (proposed) recommends enforcing `bound_channel` instead of issuing it as `None`: a token minted on an in-process TLS connection would carry the digest of that connection's exporter and could not be resumed from another connection. TLS clients would re-authenticate through the existing `auth_join`; plaintext loopback and explicitly configured proxy termination would keep the window-bounded resume, with a bounded per-account budget beside D-054's per-IP budget. The ADR narrows D-041 §4.4 for TLS without changing D-041 itself. AUTH-03 stays deferred until it is accepted and a listener-level replay test exists.
 
 ### 4.5 Rate limits and abuse budgets
 

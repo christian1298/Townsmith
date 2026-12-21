@@ -371,6 +371,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 
 **Current assumption:** no channel binding is enforced; tokens are unbound on both plaintext and TLS until the reconnect contract is settled.
 **Recommendation:** prefer the client-held proof if reconnect must stay seamless; otherwise make TLS resume explicitly re-authenticate and document that `resume` is a plaintext/loopback path. Decide before any non-loopback public listener. Do not claim AUTH-03 fixed until the chosen mode has a listener-level replay test.
+**Proposal:** D-055 (proposed) recommends Option A: enforce TLS-exporter binding on every token use, so cross-connection `resume` over in-process TLS is refused with `auth.invalid` and the client re-authenticates through the existing `auth_join`; plaintext loopback and explicit trusted-proxy termination keep the window-bounded resume. It narrows D-041 §4.4 for TLS and does not change D-041. Not accepted yet; this question stays open.
 **Status:** Open (2026-12-05) — AUTH-03 deferred from the audit fix session.
 
 ### Q-132 — Per-IP handshake-attempt budget
@@ -556,7 +557,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-127–Q-128 | Content registry modes and trust (D-042 accepted; answered Option A) |
 | Q-129 | Missing-content server CLI and local mismatch screen shipped; exact simulation freeze list remains open |
 | Q-130 | Live content pack adoption, switching, and dropping (D-045) |
-| Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
+| Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred; D-055 proposed) |
 | Q-132 | Per-IP handshake-attempt budget (answered 2026-12-31 by D-054) |
 | Q-133 | M0 smoke aggregate versus CI step-list parity (answered 2026-12-12; one canonical list, process-only) |
 | Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (answered 2026-12-12 by D-047) |
