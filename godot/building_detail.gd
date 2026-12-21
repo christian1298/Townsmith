@@ -127,6 +127,13 @@ const CONTEXT_ROWS := [
 	{"id": "land_value", "key": "base.ui.building_detail.context.row.land_value", "fallback": "Land value"},
 ]
 
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "building_detail.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const A11Y_STATUS_MAX := 160
+const SERVICE_NETWORKS := ["water", "power", "waste", "school", "clinic", "police", "fire"]
+
 signal closed
 signal repair_requested(id: int)
 signal upgrade_requested(id: int, target_tier: int)
@@ -172,12 +179,33 @@ var _repair_benefit: Label
 var _close_button: Button
 var _hint: Label
 var _live: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status: Label
+var _status_text := ""
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _suppress_focus_announce := false
 
 
 func _ready() -> void:
 	if _i18n == null:
 		_i18n = WorldI18n.new()
 	_build_ui()
+	if not visibility_changed.is_connected(_on_visibility_changed):
+		visibility_changed.connect(_on_visibility_changed)
 	_apply_labels()
 	visible = false
 
@@ -322,6 +350,7 @@ func _build_ui() -> void:
 	column.add_child(_repair_benefit)
 
 	_build_upgrade_section(column)
+	_build_action_bar(column)
 
 	_close_button = Button.new()
 	_close_button.name = "Close"
@@ -336,6 +365,16 @@ func _build_ui() -> void:
 	_hint.add_theme_font_size_override("font_size", 11)
 	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
 	column.add_child(_hint)
+
+	_status = Label.new()
+	_status.name = "ExportStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", Color(0.78, 0.86, 0.92))
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.visible = false
+	column.add_child(_status)
 
 	_live = Label.new()
 	_live.name = "BuildingDetailLive"
@@ -590,6 +629,61 @@ func _build_upgrade_section(column: VBoxContainer) -> void:
 	confirm_row.add_child(_upgrade_cancel_button)
 
 
+func _build_action_bar(column: VBoxContainer) -> void:
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "DetailActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	column.add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "Copy")
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "ExportTSV")
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	_action_bar.add_child(_export_button)
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.custom_minimum_size = Vector2(0.0, 30.0)
+	button.visible = false
+	button.disabled = true
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	var disabled := normal.duplicate() as StyleBoxFlat
+	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
+	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
+	button.add_theme_stylebox_override("disabled", disabled)
+	button.add_theme_stylebox_override("focus", _make_context_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 func _apply_labels() -> void:
 	if _panel == null:
 		return
@@ -601,6 +695,18 @@ func _apply_labels() -> void:
 	_hint.text = _t("base.ui.building_detail.hint", "E focus · Esc/B close")
 	_hint.accessibility_name = _hint.text
 	_hint.accessibility_description = _bounded(_hint.text)
+	if _copy_button != null:
+		_copy_button.text = _t("base.ui.building_detail.copy", "Copy")
+		_copy_button.accessibility_name = _bounded_name(_copy_button.text)
+		_copy_button.accessibility_description = _bounded(_t(
+			"base.ui.building_detail.copy_desc",
+			"Copy the full building detail as TSV."))
+	if _export_button != null:
+		_export_button.text = _t("base.ui.building_detail.export", "Export TSV")
+		_export_button.accessibility_name = _bounded_name(_export_button.text)
+		_export_button.accessibility_description = _bounded(_t(
+			"base.ui.building_detail.export_desc",
+			"Save the full building detail as a TSV file."))
 	accessibility_name = _t("base.ui.building_detail.a11y.title", "Building details")
 	_panel.accessibility_name = accessibility_name
 	accessibility_description = _bounded(_t(
@@ -625,6 +731,7 @@ func _apply_labels() -> void:
 		_live.accessibility_description = _bounded_live(_t(
 			"base.ui.building_detail.context.a11y.live_desc",
 			"Read-only settlement, district policy, and land-value context."))
+	_apply_actions()
 
 
 # --- state -----------------------------------------------------------------
@@ -655,7 +762,7 @@ func _apply_state() -> void:
 	if _title == null:
 		return
 	var name_text := _text_value("name")
-	var id := int(_state.get("id", -1))
+	var id := _safe_int(_state.get("id", -1))
 	_title.text = _t("base.ui.building_detail.title", "Building details")
 	_heading.text = _t("base.ui.building_detail.subtitle", "#{id} · {name}", {
 		"id": _int(id) if id >= 0 else NOT_AVAILABLE,
@@ -709,6 +816,7 @@ func _apply_state() -> void:
 	_apply_operations()
 	_apply_context()
 	_apply_upgrade_section()
+	_apply_actions()
 
 
 func _apply_operations() -> void:
@@ -849,9 +957,9 @@ func _context_text(field: String, rows: Dictionary) -> String:
 	var entry: Dictionary = raw
 	match field:
 		"settlement", "district":
-			if bool(entry.get("outside", false)):
+			if _safe_bool(entry.get("outside", false)):
 				return _t("base.ui.building_detail.context.outside", "Outside")
-			var id := int(entry.get("id", -1))
+			var id := _safe_int(entry.get("id", -1))
 			if id < 0:
 				return NOT_AVAILABLE
 			var name := str(entry.get("name", "")).strip_edges()
@@ -875,20 +983,20 @@ func _context_text(field: String, rows: Dictionary) -> String:
 					"{kind} {rate}%",
 					{
 						"kind": zone_label,
-						"rate": _int(int(entry.get("zone_rate", 100))),
+						"rate": _int(_safe_int(entry.get("zone_rate", 100))),
 					}))
 			if entry.has("funding_percent"):
 				parts.append(_t(
 					"base.ui.building_detail.context.funding",
 					"funding {percent}%",
-					{"percent": _int(int(entry.get("funding_percent", 100)))}))
+					{"percent": _int(_safe_int(entry.get("funding_percent", 100)))}))
 			if entry.has("tax_multiplier"):
 				parts.append(_t(
 					"base.ui.building_detail.context.tax",
 					"tax ×{multiplier}",
-					{"multiplier": _float(float(entry.get("tax_multiplier", 1.0)), 2)}))
+					{"multiplier": _float(_safe_float(entry.get("tax_multiplier", 1.0)), 2)}))
 			if entry.has("construction_allowed"):
-				var allowed := bool(entry.get("construction_allowed", true))
+				var allowed := _safe_bool(entry.get("construction_allowed", true))
 				parts.append(_t(
 					"base.ui.building_detail.context.construction_allowed" if allowed
 						else "base.ui.building_detail.context.construction_blocked",
@@ -903,7 +1011,7 @@ func _context_text(field: String, rows: Dictionary) -> String:
 			var band_label := _t(
 				"base.ui.building_detail.context.band.%s" % band,
 				{"low": "Low", "fair": "Fair", "high": "High"}.get(band, "Fair"))
-			var value := _float(float(entry.get("value", 0.0)), 2)
+			var value := _float(_safe_float(entry.get("value", 0.0)), 2)
 			if entry.has("monthly_rent"):
 				return _t(
 					"base.ui.building_detail.context.land_line",
@@ -911,7 +1019,7 @@ func _context_text(field: String, rows: Dictionary) -> String:
 					{
 						"band": band_label,
 						"value": value,
-						"rent": _int(roundi(float(entry.get("monthly_rent", 0.0)))),
+						"rent": _int(roundi(_safe_float(entry.get("monthly_rent", 0.0)))),
 					})
 			return _t(
 				"base.ui.building_detail.context.land_line_no_rent",
@@ -979,14 +1087,16 @@ func _announce_context_on_reveal() -> void:
 		{"summary": summary}))
 
 
-func _announce_live(text: String) -> void:
-	if _live == null:
-		return
+func _announce_live(text: String, kind: String = "live") -> void:
 	var bounded := _bounded_live(text)
-	_live.text = bounded
-	_live.accessibility_name = bounded
-	_live.accessibility_description = bounded
-	_live.accessibility_live = A11Y_LIVE_POLITE
+	if _live != null:
+		_live.text = bounded
+		_live.accessibility_name = bounded
+		_live.accessibility_description = bounded
+		_live.accessibility_live = A11Y_LIVE_POLITE
+	_last_announcement = bounded
+	_last_announcement_kind = kind
+	_announce_count += 1
 
 
 func _apply_repair_button() -> void:
@@ -998,8 +1108,8 @@ func _apply_repair_button() -> void:
 		_repair_benefit.visible = false
 	if not has_repair:
 		return
-	var cost := float(_state.get("repair_cost", 0.0))
-	var enabled := bool(_state.get("can_repair", false))
+	var cost := _safe_float(_state.get("repair_cost", 0.0))
+	var enabled := _safe_bool(_state.get("can_repair", false))
 	_repair_button.disabled = not enabled
 	_repair_button.text = _t(
 		"base.ui.building_detail.repair.button",
@@ -1011,7 +1121,7 @@ func _apply_repair_button() -> void:
 		"Restores this building's condition to full.",
 		{})
 	if _repair_benefit != null and _state.has("monthly_income_gain"):
-		var gain := float(_state.get("monthly_income_gain", 0.0))
+		var gain := _safe_float(_state.get("monthly_income_gain", 0.0))
 		if gain > 0.0:
 			_repair_benefit.text = _t(
 				"base.ui.building_detail.repair.benefit",
@@ -1023,9 +1133,9 @@ func _apply_repair_button() -> void:
 
 
 func _on_repair_pressed() -> void:
-	if not bool(_state.get("can_repair", false)):
+	if not _safe_bool(_state.get("can_repair", false)):
 		return
-	repair_requested.emit(int(_state.get("id", -1)))
+	repair_requested.emit(_safe_int(_state.get("id", -1)))
 
 
 func repair_button_visible() -> bool:
@@ -1058,7 +1168,7 @@ func _apply_upgrade_section() -> void:
 		_reset_upgrade_confirm()
 		return
 	_upgrade_section.visible = true
-	var available := bool(upgrade.get("available", false))
+	var available := _safe_bool(upgrade.get("available", false))
 	var reason_text := _upgrade_unavailable_text(upgrade, available)
 
 	_upgrade_title.text = _t("base.ui.building_detail.upgrade.title", "Upgrade")
@@ -1104,8 +1214,8 @@ func _apply_upgrade_button(upgrade: Dictionary, available: bool, reason_text: St
 	_upgrade_button.visible = true
 	_upgrade_button.disabled = not available
 	var next_name := _upgrade_tier_label(str(upgrade.get("next_tier_name", "")))
-	var next_tier := int(upgrade.get("next_tier", -1))
-	var cost := float(upgrade.get("cost", 0.0))
+	var next_tier := _safe_int(upgrade.get("next_tier", -1))
+	var cost := _safe_float(upgrade.get("cost", 0.0))
 	var cost_text := _format_cost(cost)
 	var has_next := available and next_tier >= 0 \
 		and str(upgrade.get("next_tier_name", "")).strip_edges() != ""
@@ -1156,7 +1266,7 @@ func _reset_upgrade_confirm() -> void:
 
 func _on_upgrade_pressed() -> void:
 	var upgrade: Dictionary = _state.get("upgrade", {})
-	if upgrade.is_empty() or not bool(upgrade.get("available", false)):
+	if upgrade.is_empty() or not _safe_bool(upgrade.get("available", false)):
 		return
 	if str(upgrade.get("next_tier_name", "")).strip_edges() == "":
 		return
@@ -1175,11 +1285,11 @@ func _on_upgrade_cancel_pressed() -> void:
 
 func _on_upgrade_confirm_pressed() -> void:
 	var upgrade: Dictionary = _state.get("upgrade", {})
-	if upgrade.is_empty() or not bool(upgrade.get("available", false)):
+	if upgrade.is_empty() or not _safe_bool(upgrade.get("available", false)):
 		_reset_upgrade_confirm()
 		return
-	var id := int(_state.get("id", -1))
-	var target := int(upgrade.get("next_tier", -1))
+	var id := _safe_int(_state.get("id", -1))
+	var target := _safe_int(upgrade.get("next_tier", -1))
 	_reset_upgrade_confirm()
 	if id >= 0 and target >= 0:
 		upgrade_requested.emit(id, target)
@@ -1195,7 +1305,7 @@ func cancel_upgrade_confirm() -> bool:
 
 
 func _upgrade_row_text(field: String, upgrade: Dictionary) -> String:
-	var available := bool(upgrade.get("available", false))
+	var available := _safe_bool(upgrade.get("available", false))
 	if field == "tier":
 		var tier_name := str(upgrade.get("tier_name", "")).strip_edges()
 		if tier_name == "":
@@ -1204,7 +1314,7 @@ func _upgrade_row_text(field: String, upgrade: Dictionary) -> String:
 			"base.ui.building_detail.upgrade.next_line",
 			"{tier} · {name}",
 			{
-				"tier": _int(int(upgrade.get("tier", -1))),
+				"tier": _int(_safe_int(upgrade.get("tier", -1))),
 				"name": _upgrade_tier_label(tier_name),
 			})
 	if not available:
@@ -1218,20 +1328,20 @@ func _upgrade_row_text(field: String, upgrade: Dictionary) -> String:
 				"base.ui.building_detail.upgrade.next_line",
 				"{tier} · {name}",
 				{
-					"tier": _int(int(upgrade.get("next_tier", -1))),
+					"tier": _int(_safe_int(upgrade.get("next_tier", -1))),
 					"name": _upgrade_tier_label(next_name),
 				})
 		"cost":
-			return _format_cost(float(upgrade.get("cost", 0.0)))
+			return _format_cost(_safe_float(upgrade.get("cost", 0.0)))
 		"limits":
 			return _t(
 				"base.ui.building_detail.upgrade.limits_line",
 				"{from_stories} → {to_stories} stories · {from_height} → {to_height} m",
 				{
-					"from_stories": _int(int(upgrade.get("from_max_stories", 0))),
-					"to_stories": _int(int(upgrade.get("to_max_stories", 0))),
-					"from_height": _float(float(upgrade.get("from_max_height_m", 0.0)), 1),
-					"to_height": _float(float(upgrade.get("to_max_height_m", 0.0)), 1),
+					"from_stories": _int(_safe_int(upgrade.get("from_max_stories", 0))),
+					"to_stories": _int(_safe_int(upgrade.get("to_max_stories", 0))),
+					"from_height": _float(_safe_float(upgrade.get("from_max_height_m", 0.0)), 1),
+					"to_height": _float(_safe_float(upgrade.get("to_max_height_m", 0.0)), 1),
 				})
 	return NOT_AVAILABLE
 
@@ -1274,7 +1384,7 @@ func _row_text(field: String) -> String:
 	if field == "build_speed":
 		if not _state.has("build_speed"):
 			return NOT_AVAILABLE
-		var speed := clampf(float(_state.get("build_speed", 1.0)), 0.0, 1.0)
+		var speed := clampf(_safe_float(_state.get("build_speed", 1.0)), 0.0, 1.0)
 		return _t(
 			"base.ui.building_detail.build_speed_line",
 			"Weather: build speed {percent}%",
@@ -1282,12 +1392,12 @@ func _row_text(field: String) -> String:
 	if field == "condition":
 		if not _state.has("condition"):
 			return NOT_AVAILABLE
-		var condition := float(_state.get("condition", -1.0))
+		var condition := _safe_float(_state.get("condition", -1.0))
 		if condition < 0.0:
 			return NOT_AVAILABLE
 		var condition_percent := roundi(clampf(condition, 0.0, 1.0) * 100.0)
 		if _state.has("efficiency"):
-			var efficiency := clampf(float(_state.get("efficiency", 1.0)), 0.0, 1.0)
+			var efficiency := clampf(_safe_float(_state.get("efficiency", 1.0)), 0.0, 1.0)
 			return _t(
 				"base.ui.building_detail.condition_line",
 				"Condition {condition}% · efficiency {efficiency}%",
@@ -1335,7 +1445,7 @@ func _row_text(field: String) -> String:
 	if field == "progress":
 		if not _state.has("progress"):
 			return NOT_AVAILABLE
-		var overall := clampf(float(_state.get("progress", 0.0)), 0.0, 1.0)
+		var overall := clampf(_safe_float(_state.get("progress", 0.0)), 0.0, 1.0)
 		var phase_progress = _state.get("phase_progress", null)
 		if phase_progress == null:
 			return _t("base.ui.building_detail.progress_overall", "Overall {overall}%", {
@@ -1360,17 +1470,17 @@ func _row_text(field: String) -> String:
 			else _t(str(trade_entry["key"]), str(trade_entry["fallback"]))
 		return _t("base.ui.building_detail.crew_line", "{trade} · {assigned} / {required}", {
 			"trade": trade_text,
-			"assigned": _int(int(crew.get("assigned", 0))),
-			"required": _int(int(crew.get("required", 0))),
+			"assigned": _int(_safe_int(crew.get("assigned", 0))),
+			"required": _int(_safe_int(crew.get("required", 0))),
 		})
 	if field == "materials":
 		var materials: Dictionary = _state.get("materials", {})
 		if materials.is_empty():
 			return NOT_AVAILABLE
-		var required := int(materials.get("required", 0))
+		var required := _safe_int(materials.get("required", 0))
 		if required <= 0:
 			return NOT_AVAILABLE
-		var delivered := clampi(int(materials.get("delivered", 0)), 0, required)
+		var delivered := clampi(_safe_int(materials.get("delivered", 0)), 0, required)
 		return _t(
 			"base.ui.building_detail.materials_line",
 			"{delivered} / {required} L delivered · {outstanding} L outstanding",
@@ -1387,7 +1497,7 @@ func _row_text(field: String) -> String:
 			return _t(
 				"base.ui.building_detail.inspection_in_progress",
 				"Final inspection in progress · {progress}%",
-				{"progress": _int(roundi(clampf(float(inspection.get("progress", 0.0)), 0.0, 1.0) * 100.0))})
+				{"progress": _int(roundi(clampf(_safe_float(inspection.get("progress", 0.0)), 0.0, 1.0) * 100.0))})
 		return str(inspection.get("label", NOT_AVAILABLE))
 	if field == "occupancy":
 		var occupancy: Dictionary = _state.get("occupancy", {})
@@ -1397,20 +1507,20 @@ func _row_text(field: String) -> String:
 			"base.ui.building_detail.occupancy_line",
 			"Residents {residents}/{capacity} · jobs {workers}/{slots}",
 			{
-				"residents": _int(int(occupancy.get("residents", 0))),
-				"capacity": _int(int(occupancy.get("resident_capacity", 0))),
-				"workers": _int(int(occupancy.get("workers", 0))),
-				"slots": _int(int(occupancy.get("job_slots", 0))),
+				"residents": _int(_safe_int(occupancy.get("residents", 0))),
+				"capacity": _int(_safe_int(occupancy.get("resident_capacity", 0))),
+				"workers": _int(_safe_int(occupancy.get("workers", 0))),
+				"slots": _int(_safe_int(occupancy.get("job_slots", 0))),
 			})
 	if field.begins_with("service_"):
 		var record = _state.get(field, null)
-		if not (record is Dictionary) or not bool((record as Dictionary).get("tracked", false)):
+		if not (record is Dictionary) or not _safe_bool((record as Dictionary).get("tracked", false), false):
 			return NOT_AVAILABLE
 		var connection: Dictionary = record
-		if not bool(connection.get("covered", false)):
+		if not _safe_bool(connection.get("covered", false), false):
 			return _t("base.ui.building_detail.service.not_covered", "Not covered")
 		var source_name := str(connection.get("source_name", "")).strip_edges()
-		var source_count := maxi(int(connection.get("source_count", 0)), 0)
+		var source_count := maxi(_safe_int(connection.get("source_count", 0)), 0)
 		if source_count <= 1 and source_name != "":
 			return _t(
 				"base.ui.building_detail.service.connected_source",
@@ -1448,8 +1558,8 @@ func _sites_text(sites: Dictionary, domain: String) -> String:
 			"{kind} · radius {radius} m · capacity {capacity}",
 			{
 				"kind": kind_label,
-				"radius": _float(float(site.get("radius", 0.0)), 0),
-				"capacity": _float(float(site.get("capacity", 0.0)), 0),
+				"radius": _float(_safe_float(site.get("radius", 0.0)), 0),
+				"capacity": _float(_safe_float(site.get("capacity", 0.0)), 0),
 			}))
 	if parts.is_empty():
 		return NOT_AVAILABLE
@@ -1471,45 +1581,45 @@ func _operation_text(field: String) -> String:
 				"base.ui.building_detail.ops.home_occupancy",
 				"{residents} / {capacity} · {vacant} vacant",
 				{
-					"residents": _int(maxi(int(data.get("residents", 0)), 0)),
-					"capacity": _int(maxi(int(data.get("capacity", 0)), 0)),
-					"vacant": _int(maxi(int(data.get("vacant", 0)), 0)),
+					"residents": _int(maxi(_safe_int(data.get("residents", 0)), 0)),
+					"capacity": _int(maxi(_safe_int(data.get("capacity", 0)), 0)),
+					"vacant": _int(maxi(_safe_int(data.get("vacant", 0)), 0)),
 				})
 		"home_needs":
 			return _t(
 				"base.ui.building_detail.ops.home_needs",
 				"Food {food}% · water {water}% · rest {rest}%",
 				{
-					"food": _int(roundi(clampf(float(data.get("food", 0.0)), 0.0, 1.0) * 100.0)),
-					"water": _int(roundi(clampf(float(data.get("water", 0.0)), 0.0, 1.0) * 100.0)),
-					"rest": _int(roundi(clampf(float(data.get("rest", 0.0)), 0.0, 1.0) * 100.0)),
+					"food": _int(roundi(clampf(_safe_float(data.get("food", 0.0)), 0.0, 1.0) * 100.0)),
+					"water": _int(roundi(clampf(_safe_float(data.get("water", 0.0)), 0.0, 1.0) * 100.0)),
+					"rest": _int(roundi(clampf(_safe_float(data.get("rest", 0.0)), 0.0, 1.0) * 100.0)),
 				})
 		"home_commute":
 			return _t(
 				"base.ui.building_detail.ops.home_commute",
 				"{workers} workers · {distance} m · {time} s",
 				{
-					"workers": _int(maxi(int(data.get("workers", 0)), 0)),
-					"distance": _float(maxf(float(data.get("distance", 0.0)), 0.0), 0),
-					"time": _float(maxf(float(data.get("time", 0.0)), 0.0), 0),
+					"workers": _int(maxi(_safe_int(data.get("workers", 0)), 0)),
+					"distance": _float(maxf(_safe_float(data.get("distance", 0.0)), 0.0), 0),
+					"time": _float(maxf(_safe_float(data.get("time", 0.0)), 0.0), 0),
 				})
 		"workforce":
 			return _t(
 				"base.ui.building_detail.ops.workforce",
 				"{workers} / {slots} assigned · {open} open",
 				{
-					"workers": _int(maxi(int(data.get("workers", 0)), 0)),
-					"slots": _int(maxi(int(data.get("slots", 0)), 0)),
-					"open": _int(maxi(int(data.get("open", 0)), 0)),
+					"workers": _int(maxi(_safe_int(data.get("workers", 0)), 0)),
+					"slots": _int(maxi(_safe_int(data.get("slots", 0)), 0)),
+					"open": _int(maxi(_safe_int(data.get("open", 0)), 0)),
 				})
 		"workplace_commute":
 			return _t(
 				"base.ui.building_detail.ops.workplace_commute",
 				"{commuters} commuting · avg {distance} m · {time} s",
 				{
-					"commuters": _int(maxi(int(data.get("commuters", 0)), 0)),
-					"distance": _float(maxf(float(data.get("distance", 0.0)), 0.0), 0),
-					"time": _float(maxf(float(data.get("time", 0.0)), 0.0), 0),
+					"commuters": _int(maxi(_safe_int(data.get("commuters", 0)), 0)),
+					"distance": _float(maxf(_safe_float(data.get("distance", 0.0)), 0.0), 0),
+					"time": _float(maxf(_safe_float(data.get("time", 0.0)), 0.0), 0),
 				})
 		"production":
 			return _operation_production_text(data)
@@ -1523,10 +1633,10 @@ func _operation_text(field: String) -> String:
 				"base.ui.building_detail.ops.service_load",
 				"{served} / {demand} served · {supply}% supply · {coverage}% coverage",
 				{
-					"served": _float(maxf(float(data.get("served", 0.0)), 0.0), 1),
-					"demand": _float(maxf(float(data.get("demand", 0.0)), 0.0), 1),
-					"supply": _int(roundi(clampf(float(data.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
-					"coverage": _int(roundi(clampf(float(data.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
+					"served": _float(maxf(_safe_float(data.get("served", 0.0)), 0.0), 1),
+					"demand": _float(maxf(_safe_float(data.get("demand", 0.0)), 0.0), 1),
+					"supply": _int(roundi(clampf(_safe_float(data.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
+					"coverage": _int(roundi(clampf(_safe_float(data.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
 				})
 		"utility_site":
 			return _sites_text(data, "utility")
@@ -1546,10 +1656,10 @@ func _operation_text(field: String) -> String:
 					"{kind} {served}/{demand} served · {supply}% supply · {coverage}% coverage",
 					{
 						"kind": kind_label,
-						"served": _float(maxf(float(load.get("served", 0.0)), 0.0), 1),
-						"demand": _float(maxf(float(load.get("demand", 0.0)), 0.0), 1),
-						"supply": _int(roundi(clampf(float(load.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
-						"coverage": _int(roundi(clampf(float(load.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
+						"served": _float(maxf(_safe_float(load.get("served", 0.0)), 0.0), 1),
+						"demand": _float(maxf(_safe_float(load.get("demand", 0.0)), 0.0), 1),
+						"supply": _int(roundi(clampf(_safe_float(load.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
+						"coverage": _int(roundi(clampf(_safe_float(load.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
 					}))
 			if parts.is_empty():
 				return NOT_AVAILABLE
@@ -1562,8 +1672,8 @@ func _operation_production_text(data: Dictionary) -> String:
 	if kind == "":
 		return NOT_AVAILABLE
 	var kind_label := _content_display("base.content.industry.%s" % kind, kind.capitalize())
-	var workers := maxi(int(data.get("workers", 0)), 0)
-	var power := clampf(float(data.get("power", 0.0)), 0.0, 1.0)
+	var workers := maxi(_safe_int(data.get("workers", 0)), 0)
+	var power := clampf(_safe_float(data.get("power", 0.0)), 0.0, 1.0)
 	match kind:
 		"lumberjack":
 			return _t(
@@ -1572,7 +1682,7 @@ func _operation_production_text(data: Dictionary) -> String:
 				{
 					"kind": kind_label,
 					"output": _float(float(workers) * 8.0 * power, 1),
-					"stock": _float(maxf(float(data.get("stock_wood", 0.0)), 0.0), 0),
+					"stock": _float(maxf(_safe_float(data.get("stock_wood", 0.0)), 0.0), 0),
 				})
 		"farm":
 			return _t(
@@ -1581,7 +1691,7 @@ func _operation_production_text(data: Dictionary) -> String:
 				{
 					"kind": kind_label,
 					"output": _float(float(workers) * 12.0 * power, 1),
-					"stock": _float(maxf(float(data.get("stock_food", 0.0)), 0.0), 0),
+					"stock": _float(maxf(_safe_float(data.get("stock_food", 0.0)), 0.0), 0),
 				})
 		"hunt":
 			return _t(
@@ -1591,8 +1701,8 @@ func _operation_production_text(data: Dictionary) -> String:
 					"kind": kind_label,
 					"food": _float(float(workers) * 6.0 * power, 1),
 					"hides": _float(float(workers) * 2.0 * power, 1),
-					"food_stock": _float(maxf(float(data.get("stock_food", 0.0)), 0.0), 0),
-					"hides_stock": _float(maxf(float(data.get("stock_hides", 0.0)), 0.0), 0),
+					"food_stock": _float(maxf(_safe_float(data.get("stock_food", 0.0)), 0.0), 0),
+					"hides_stock": _float(maxf(_safe_float(data.get("stock_hides", 0.0)), 0.0), 0),
 				})
 	return NOT_AVAILABLE
 
@@ -1677,11 +1787,18 @@ func open() -> bool:
 	_apply_state()
 	_open = true
 	visible = true
+	_status_text = ""
+	if _status != null:
+		_status.text = ""
+		_status.visible = false
+	_last_announcement = ""
+	_last_announcement_kind = ""
 	_last_reveal_instant = UiMotion.duration(OPEN_SECONDS) <= 0.0
 	if _last_reveal_instant:
 		_panel.modulate.a = 1.0
 	else:
 		UiMotion.fade_in(_panel, OPEN_SECONDS)
+	_apply_actions()
 	_announce_context_on_reveal()
 	return true
 
@@ -1694,8 +1811,17 @@ func close() -> bool:
 	visible = false
 	if _live != null:
 		_live.text = ""
+	_status_text = ""
+	if _status != null:
+		_status.text = ""
+		_status.visible = false
 	_reset_upgrade_confirm()
+	if is_inside_tree() and get_viewport() != null:
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner != null and is_ancestor_of(owner):
+			owner.release_focus()
 	release_focus()
+	_apply_actions()
 	closed.emit()
 	return true
 
@@ -1717,14 +1843,49 @@ func focus_panel() -> bool:
 func focus_inside() -> bool:
 	if _close_button != null and _close_button.has_focus():
 		return true
-	return context_has_row_focus()
+	if context_has_row_focus():
+		return true
+	return has_action_focus()
+
+
+func owns_focus() -> bool:
+	if not _open or not visible or not is_visible_in_tree():
+		return false
+	if not is_inside_tree() or get_viewport() == null:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	return owner != null and (owner == self or is_ancestor_of(owner))
 
 
 ## Pad up/down walks the read-only context rows and Close in one cyclic ring.
-## Accept on a context row announces it politely; other controls fall through
-## to the GUI/world so the card's action buttons keep their own behavior.
+## Copy/Export join the horizontal ring with Close; Accept on a context row
+## announces it politely and Accept on Copy/Export activates it.
 func handle_pad(action: String) -> bool:
-	if not _open or not visible or not _context_visible:
+	if not _open or not visible:
+		return false
+	if has_action_focus():
+		match action:
+			"ui_left":
+				return _move_action_controls(-1)
+			"ui_right":
+				return _move_action_controls(1)
+			"ui_up":
+				if _focus_previous_above_actions():
+					return true
+				return false
+			"ui_down":
+				_focus_close()
+				return true
+			"ui_accept":
+				_activate_action()
+				return true
+		return false
+	if _close_button != null and _close_button.has_focus():
+		if action == "ui_left":
+			return _move_action_controls(-1)
+		if action == "ui_right":
+			return _move_action_controls(1)
+	if not _context_visible:
 		return false
 	var ring := _context_button_order()
 	if ring.size() < 2:
@@ -1746,6 +1907,30 @@ func handle_pad(action: String) -> bool:
 		"ui_accept":
 			if index >= 0 and index < CONTEXT_ROWS.size():
 				_on_context_row_pressed(str(CONTEXT_ROWS[index]["id"]))
+				return true
+	return false
+
+
+## Keyboard path for focused Copy/Export actions, Close ring, and Ctrl+C while
+## the card owns focus. Other keys fall through to the world.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if not _open or not visible:
+		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_building_detail()
+		return true
+	if has_action_focus() or (_close_button != null and _close_button.has_focus()):
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				return _move_action_controls(-1)
+			if code == KEY_RIGHT:
+				return _move_action_controls(1)
+			if has_action_focus() and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				_activate_action()
+				return true
+			if _close_button != null and _close_button.has_focus() \
+					and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+				close()
 				return true
 	return false
 
@@ -2124,6 +2309,16 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _close_button.accessibility_name if _close_button != null else "",
 			"description": _close_button.accessibility_description if _close_button != null else "",
 		},
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
+		"export": _export_button.accessibility_name if _export_button != null else "",
+		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"copy_visible": _copy_button != null and _copy_button.visible,
+		"export_visible": _export_button != null and _export_button.visible,
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_enabled": _export_button != null and not _export_button.disabled,
+		"status": _bounded_status(_status_text),
+		"status_visible": status_visible(),
 		"rows": rows,
 		"operations": {
 			"visible": operations_visible(),
@@ -2174,6 +2369,1282 @@ func accessibility_snapshot() -> Dictionary:
 	}
 
 
+
+# --- copy / export ---------------------------------------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return is_visible_in_tree() and _action_bar != null and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible and not _copy_button.disabled \
+		and _export_button != null and _export_button.visible and not _export_button.disabled
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func focused_action() -> String:
+	if _open and _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _open and _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func has_action_focus() -> bool:
+	return not focused_action().is_empty()
+
+
+func focus_copy() -> bool:
+	return _focus_action("copy", false)
+
+
+func focus_export() -> bool:
+	return _focus_action("export", false)
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null or _close_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not (button as Button).has_theme_stylebox_override("focus"):
+			return false
+		if (button as Button).focus_mode != Control.FOCUS_ALL:
+			return false
+	for button in [_copy_button, _export_button, _close_button]:
+		if (button as Button).focus_mode != Control.FOCUS_ALL:
+			return false
+		if (button as Button).focus_neighbor_left.is_empty() \
+				or (button as Button).focus_neighbor_right.is_empty():
+			return false
+	for button in [_copy_button, _export_button]:
+		if (button as Button).focus_neighbor_top.is_empty() \
+				or (button as Button).focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func _focus_action(which: String, announce: bool = true) -> bool:
+	if which == "copy":
+		if _copy_button == null or not _copy_button.is_visible_in_tree() or _copy_button.disabled:
+			return false
+		_focus_button(_copy_button, "copy", announce)
+		return _copy_button.has_focus()
+	if which == "export":
+		if _export_button == null or not _export_button.is_visible_in_tree() or _export_button.disabled:
+			return false
+		_focus_button(_export_button, "export", announce)
+		return _export_button.has_focus()
+	return false
+
+
+func _focus_button(button: Button, kind: String, announce: bool = true) -> void:
+	_suppress_focus_announce = true
+	button.grab_focus()
+	_suppress_focus_announce = false
+	if announce and button != null:
+		_announce(_bounded_name(str(button.accessibility_name)), kind)
+
+
+func _focus_close(announce: bool = false) -> bool:
+	if not _open or _close_button == null or not _close_button.visible:
+		return false
+	_suppress_focus_announce = true
+	_close_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded_name(str(_close_button.accessibility_name)), "focus")
+	return _close_button.has_focus()
+
+
+func _focus_previous_above_actions() -> bool:
+	if _upgrade_confirm_open and _upgrade_cancel_button != null \
+			and _upgrade_cancel_button.visible:
+		_upgrade_cancel_button.grab_focus()
+		return true
+	if _upgrade_button != null and _upgrade_button.visible and not _upgrade_button.disabled:
+		_upgrade_button.grab_focus()
+		return true
+	if _repair_button != null and _repair_button.visible and not _repair_button.disabled:
+		_repair_button.grab_focus()
+		return true
+	if _context_visible:
+		var order := _context_button_order()
+		if order.size() >= 2:
+			var last_context: Control = order[order.size() - 2]
+			last_context.grab_focus()
+			return true
+	if _close_button != null and _close_button.visible:
+		_close_button.grab_focus()
+		return true
+	return false
+
+
+func _move_action_controls(step: int) -> bool:
+	if not _open:
+		return false
+	var effective := -step if is_layout_rtl() else step
+	var ring: Array[String] = []
+	if _copy_button != null and _copy_button.visible and not _copy_button.disabled:
+		ring.append("copy")
+	if _export_button != null and _export_button.visible and not _export_button.disabled:
+		ring.append("export")
+	if _close_button != null and _close_button.visible:
+		ring.append("close")
+	if ring.size() < 2:
+		return false
+	var current := focused_action()
+	if current == "" and _close_button != null and _close_button.has_focus():
+		current = "close"
+	if not ring.has(current):
+		current = "close" if ring.has("close") else str(ring[0])
+	var index := ring.find(current)
+	var token := str(ring[posmod(index + effective, ring.size())])
+	if token == "copy":
+		return _focus_action("copy", true)
+	if token == "export":
+		return _focus_action("export", true)
+	_focus_close(true)
+	return true
+
+
+func _activate_action() -> void:
+	if not has_action_focus():
+		return
+	if focused_action() == "copy":
+		copy_building_detail()
+	else:
+		export_building_detail()
+
+
+func _on_copy_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	if _copy_button != null:
+		_announce(_bounded_name(str(_copy_button.accessibility_name)), "focus")
+
+
+func _on_export_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	if _export_button != null:
+		_announce(_bounded_name(str(_export_button.accessibility_name)), "focus")
+
+
+func _on_visibility_changed() -> void:
+	if _open and not visible and has_action_focus():
+		_release_action_focus()
+	_apply_actions()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _detail_modeled() -> bool:
+	if not (_state is Dictionary) or _state.is_empty():
+		return false
+	if not _state.has("id"):
+		return false
+	var raw = _state.get("id", null)
+	if not (raw is int or raw is float):
+		return false
+	var value := float(raw)
+	return is_finite(value) and value >= 0.0 and is_equal_approx(value, roundf(value))
+
+
+func _actions_wanted() -> bool:
+	return _open and _detail_modeled() and visible and is_visible_in_tree()
+
+
+func _apply_actions() -> void:
+	var wanted := _actions_wanted()
+	if _action_bar != null:
+		_action_bar.visible = wanted
+	if _copy_button != null:
+		_copy_button.visible = wanted
+		_copy_button.disabled = not wanted
+	if _export_button != null:
+		_export_button.visible = wanted
+		_export_button.disabled = not wanted
+	if not wanted and has_action_focus():
+		_release_action_focus()
+	_wire_action_focus_ring()
+
+
+func _wire_action_focus_ring() -> void:
+	if _copy_button == null or _export_button == null or _close_button == null \
+			or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _close_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _close_button.get_path()
+	_close_button.focus_neighbor_left = _export_button.get_path()
+	_close_button.focus_neighbor_right = _copy_button.get_path()
+	var above := _previous_above_actions_path()
+	_copy_button.focus_neighbor_top = above
+	_export_button.focus_neighbor_top = above
+	_copy_button.focus_neighbor_bottom = _close_button.get_path()
+	_export_button.focus_neighbor_bottom = _close_button.get_path()
+	if not _context_visible:
+		_close_button.focus_neighbor_top = _export_button.get_path()
+		_close_button.focus_neighbor_bottom = _copy_button.get_path()
+	if _repair_button != null and _repair_button.visible:
+		_repair_button.focus_neighbor_bottom = _copy_button.get_path()
+	if _upgrade_button != null and _upgrade_button.visible:
+		_upgrade_button.focus_neighbor_bottom = _copy_button.get_path()
+	if _upgrade_cancel_button != null and _upgrade_cancel_button.visible:
+		_upgrade_cancel_button.focus_neighbor_bottom = _copy_button.get_path()
+		_upgrade_confirm_button.focus_neighbor_bottom = _copy_button.get_path()
+
+
+func _previous_above_actions_path() -> NodePath:
+	if _upgrade_confirm_open and _upgrade_cancel_button != null and _upgrade_cancel_button.visible:
+		return _upgrade_cancel_button.get_path()
+	if _upgrade_button != null and _upgrade_button.visible and not _upgrade_button.disabled:
+		return _upgrade_button.get_path()
+	if _repair_button != null and _repair_button.visible and not _repair_button.disabled:
+		return _repair_button.get_path()
+	if _context_visible:
+		var order := _context_button_order()
+		if order.size() >= 2:
+			return (order[order.size() - 2] as Control).get_path()
+	if _close_button != null:
+		return _close_button.get_path()
+	return NodePath("")
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.building_detail.export.column.section", "Section"),
+		_t("base.ui.building_detail.export.column.field", "Field"),
+		_t("base.ui.building_detail.export.column.value", "Value"),
+		_t("base.ui.building_detail.export.column.unit_status", "Unit/Status"),
+		_t("base.ui.building_detail.export.column.reason", "Reason"),
+		_t("base.ui.building_detail.export.column.missing", "Missing"),
+	]
+
+
+func _export_refusal() -> Dictionary:
+	if not _open:
+		return {"status": "unavailable", "reason": "closed"}
+	if not visible or not is_visible_in_tree():
+		return {"status": "unavailable", "reason": "hidden"}
+	if _state.is_empty():
+		return {"status": "unavailable", "reason": "unavailable"}
+	if not _detail_modeled():
+		return {"status": "empty", "reason": "empty"}
+	return {}
+
+
+func _refusal_message(status: String, reason: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.building_detail.copy_empty" if is_copy
+				else "base.ui.building_detail.export_empty",
+			"No building detail to copy." if is_copy
+				else "No building detail to export."
+		)
+	if reason == "closed":
+		return _t(
+			"base.ui.building_detail.copy_closed" if is_copy
+				else "base.ui.building_detail.export_closed",
+			"Building details closed; nothing to copy." if is_copy
+				else "Building details closed; nothing to export."
+		)
+	if reason == "hidden":
+		return _t(
+			"base.ui.building_detail.copy_hidden" if is_copy
+				else "base.ui.building_detail.export_hidden",
+			"Building details are hidden; nothing to copy." if is_copy
+				else "Building details are hidden; nothing to export."
+		)
+	return _t(
+		"base.ui.building_detail.copy_unavailable" if is_copy
+			else "base.ui.building_detail.export_unavailable",
+		"Building detail unavailable; nothing to copy." if is_copy
+			else "Building detail unavailable; nothing to export."
+	)
+
+
+func _export_reason_for(
+	field: String,
+	missing_map: Dictionary,
+	fallback_key: String = "base.ui.building_detail.export.missing.invalid",
+	fallback_text: String = "The reported value is missing or invalid."
+) -> String:
+	if missing_map.has(field):
+		var key := str(missing_map.get(field, ""))
+		if key != "":
+			return _bounded(_t(key, _fallback_reason(key)))
+	return _bounded(_t(fallback_key, fallback_text))
+
+
+func _append_export_row(
+	rows: Array,
+	section: String,
+	field: String,
+	ok: bool,
+	value: String,
+	unit_status: String,
+	reason: String
+) -> void:
+	rows.append([
+		section,
+		field,
+		value if ok else NOT_AVAILABLE,
+		unit_status,
+		"" if ok else reason,
+		_t("base.ui.building_detail.export.no", "No") if ok
+			else _t("base.ui.building_detail.export.yes", "Yes"),
+	])
+
+
+func _as_finite(value, minimum: float = 0.0, maximum: float = INF) -> float:
+	if not (value is int or value is float):
+		return NAN
+	var number := float(value)
+	if not is_finite(number) or number < minimum or number > maximum:
+		return NAN
+	return number
+
+
+func _as_count(value) -> int:
+	var number := _as_finite(value, 0.0)
+	if is_nan(number) or not is_equal_approx(number, roundf(number)):
+		return -1
+	return int(roundf(number))
+
+
+func _as_bool(value) -> int:
+	if value is bool:
+		return 1 if bool(value) else 0
+	return -1
+
+
+func _operation_valid(field: String, raw) -> bool:
+	if not (raw is Dictionary):
+		return false
+	var data: Dictionary = raw
+	match field:
+		"home_occupancy":
+			for key in ["residents", "capacity", "vacant"]:
+				if not data.has(key) or _as_count(data.get(key, null)) < 0:
+					return false
+			return true
+		"home_needs":
+			for key in ["food", "water", "rest"]:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0, 1.0)):
+					return false
+			return true
+		"home_commute":
+			if not data.has("workers") or _as_count(data.get("workers", null)) < 0:
+				return false
+			for key in ["distance", "time"]:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0)):
+					return false
+			return true
+		"workforce":
+			for key in ["workers", "slots", "open"]:
+				if not data.has(key) or _as_count(data.get(key, null)) < 0:
+					return false
+			return true
+		"workplace_commute":
+			if not data.has("commuters") or _as_count(data.get("commuters", null)) < 0:
+				return false
+			for key in ["distance", "time"]:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0)):
+					return false
+			return true
+		"production":
+			var kind = data.get("kind", null)
+			if not (kind is String) or str(kind).strip_edges() == "":
+				return false
+			if not data.has("workers") or _as_count(data.get("workers", null)) < 0:
+				return false
+			if not data.has("power") or is_nan(_as_finite(data.get("power", null), 0.0, 1.0)):
+				return false
+			var stock_keys: Array = []
+			match str(kind):
+				"lumberjack":
+					stock_keys = ["stock_wood"]
+				"farm":
+					stock_keys = ["stock_food"]
+				"hunt":
+					stock_keys = ["stock_food", "stock_hides"]
+				_:
+					return false
+			for key in stock_keys:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0)):
+					return false
+			return true
+		"service_site":
+			var count := 0
+			for kind in ["school", "clinic", "fire", "police"]:
+				if not data.has(kind):
+					continue
+				var raw_site = data.get(kind, null)
+				if not (raw_site is Dictionary) or not _site_valid(raw_site):
+					return false
+				count += 1
+			return count > 0
+		"service_load":
+			var kind = data.get("kind", null)
+			if not (kind is String) or str(kind).strip_edges() == "":
+				return false
+			for key in ["served", "demand"]:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0)):
+					return false
+			for key in ["supply", "coverage"]:
+				if not data.has(key) or is_nan(_as_finite(data.get(key, null), 0.0, 1.0)):
+					return false
+			return true
+		"utility_site":
+			var count := 0
+			for kind in ["water", "power"]:
+				if not data.has(kind):
+					continue
+				var raw_site = data.get(kind, null)
+				if not (raw_site is Dictionary) or not _site_valid(raw_site):
+					return false
+				count += 1
+			return count > 0
+		"utility_load":
+			var count := 0
+			for kind in ["water", "power"]:
+				if not data.has(kind):
+					continue
+				var raw_load = data.get(kind, null)
+				if not (raw_load is Dictionary):
+					return false
+				var load: Dictionary = raw_load
+				for key in ["served", "demand"]:
+					if not load.has(key) or is_nan(_as_finite(load.get(key, null), 0.0)):
+						return false
+				for key in ["supply", "coverage"]:
+					if not load.has(key) or is_nan(_as_finite(load.get(key, null), 0.0, 1.0)):
+						return false
+				count += 1
+			return count > 0
+	return false
+
+
+func _site_valid(raw_site: Dictionary) -> bool:
+	for key in ["radius", "capacity"]:
+		if not raw_site.has(key) or is_nan(_as_finite(raw_site.get(key, null), 0.0)):
+			return false
+	return true
+
+
+func _context_valid(field: String, raw) -> bool:
+	if field == "settlement" or field == "district":
+		if not (raw is Dictionary):
+			return false
+		var entry: Dictionary = raw
+		if entry.has("outside") and not (entry.get("outside", null) is bool):
+			return false
+		if entry.has("outside") and _safe_bool(entry.get("outside", false)):
+			return true
+		if not entry.has("id") or _as_count(entry.get("id", null)) < 0:
+			return false
+		if entry.has("name") and not (entry.get("name", null) is String):
+			return false
+		return true
+	if field == "policy":
+		if not (raw is Dictionary):
+			return false
+		var entry: Dictionary = raw
+		var count := 0
+		if entry.has("zone_kind") or entry.has("zone_rate"):
+			if not entry.has("zone_kind") or not (entry.get("zone_kind", null) is String) \
+					or str(entry.get("zone_kind", "")).strip_edges() == "":
+				return false
+			if not entry.has("zone_rate") or is_nan(_as_finite(entry.get("zone_rate", null), 0.0)):
+				return false
+			count += 1
+		if entry.has("funding_percent"):
+			if is_nan(_as_finite(entry.get("funding_percent", null), 0.0)):
+				return false
+			count += 1
+		if entry.has("tax_multiplier"):
+			if is_nan(_as_finite(entry.get("tax_multiplier", null), 0.0)):
+				return false
+			count += 1
+		if entry.has("construction_allowed"):
+			if _as_bool(entry.get("construction_allowed", null)) < 0:
+				return false
+			count += 1
+		return count > 0
+	if field == "land_value":
+		if not (raw is Dictionary):
+			return false
+		var entry: Dictionary = raw
+		if not entry.has("value") or is_nan(_as_finite(entry.get("value", null), 0.0)):
+			return false
+		if entry.has("band"):
+			if not (entry.get("band", null) is String):
+				return false
+		if entry.has("monthly_rent"):
+			if is_nan(_as_finite(entry.get("monthly_rent", null), 0.0)):
+				return false
+		return true
+	return false
+
+
+## Every modeled building field in deterministic section/row order:
+## Building, Construction, Occupancy, Services, Operations, City context,
+## Repair, Upgrade. Independent of focus, expansion, confirm state, or payload
+## key order. Absent/invalid/non-finite/negative/wrong-type values render `—`
+## with an explicit localized Missing reason; no field is fabricated.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _detail_modeled():
+		return rows
+	var missing_value = _state.get("missing", {})
+	var missing: Dictionary = missing_value if missing_value is Dictionary else {}
+	var invalid_key := "base.ui.building_detail.export.missing.invalid"
+	var invalid_text := "The reported value is missing or invalid."
+	var sec_building := _t("base.ui.building_detail.export.section.building", "Building")
+	var sec_construction := _t("base.ui.building_detail.export.section.construction", "Construction")
+	var sec_occupancy := _t("base.ui.building_detail.export.section.occupancy", "Occupancy")
+	var sec_services := _t("base.ui.building_detail.export.section.services", "Services")
+	var sec_operations := _t("base.ui.building_detail.export.section.operations", "Operations")
+	var sec_context := _t("base.ui.building_detail.export.section.context", "City context")
+	var sec_repair := _t("base.ui.building_detail.export.section.repair", "Repair")
+	var sec_upgrade := _t("base.ui.building_detail.export.section.upgrade", "Upgrade")
+
+	# Building identity and condition metadata.
+	var id_value := _as_count(_state.get("id", null))
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.export.field.id", "ID"),
+		id_value >= 0, _int(id_value) if id_value >= 0 else NOT_AVAILABLE, "",
+		_export_reason_for("id", missing, "base.ui.building_detail.export.missing.id",
+			"No placement id is reported."))
+	var raw_name = _state.get("name", null)
+	var name_ok := raw_name is String and str(raw_name).strip_edges() != ""
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.row.name", "Name"),
+		name_ok, str(raw_name).strip_edges() if name_ok else NOT_AVAILABLE, "",
+		_export_reason_for("name", missing, invalid_key, invalid_text))
+	var raw_kind = _state.get("kind", null)
+	var kind_ok := raw_kind is String and str(raw_kind).strip_edges() != ""
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.row.kind", "Kind"),
+		kind_ok, _row_text("kind") if kind_ok else NOT_AVAILABLE, "",
+		_export_reason_for("kind", missing, invalid_key, invalid_text))
+	var raw_blueprint = _state.get("blueprint_id", null)
+	var blueprint_ok := raw_blueprint is String and str(raw_blueprint).strip_edges() != ""
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.row.blueprint", "Blueprint"),
+		blueprint_ok, str(raw_blueprint).strip_edges() if blueprint_ok else NOT_AVAILABLE, "",
+		_export_reason_for("blueprint", missing, "base.ui.building_detail.missing.no_blueprint",
+			"No blueprint id is reported."))
+	var footprint_ok := false
+	var footprint_text := ""
+	var raw_footprint = _state.get("footprint", null)
+	if raw_footprint is Array or raw_footprint is PackedFloat32Array:
+		if raw_footprint.size() == 2:
+			var fx := _as_finite(raw_footprint[0], 0.000001)
+			var fz := _as_finite(raw_footprint[1], 0.000001)
+			if not is_nan(fx) and not is_nan(fz):
+				footprint_ok = true
+				footprint_text = "%s × %s" % [_float(fx, 1), _float(fz, 1)]
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.row.footprint", "Footprint"),
+		footprint_ok, footprint_text, _t("base.ui.building_detail.export.unit.meter", "m"),
+		_export_reason_for("footprint", missing, invalid_key, invalid_text))
+	var raw_condition = _state.get("condition", null)
+	var condition := _as_finite(raw_condition, 0.0, 1.0)
+	var condition_ok := not is_nan(condition)
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.row.condition", "Condition"),
+		condition_ok,
+		_int(roundi(condition * 100.0)) if condition_ok else NOT_AVAILABLE,
+		_t("base.ui.building_detail.export.unit.percent", "%"),
+		_export_reason_for("condition", missing, invalid_key, invalid_text))
+	var raw_efficiency = _state.get("efficiency", null)
+	var efficiency := _as_finite(raw_efficiency, 0.0, 1.0)
+	var efficiency_ok := not is_nan(efficiency)
+	_append_export_row(rows, sec_building,
+		_t("base.ui.building_detail.export.field.efficiency", "Efficiency"),
+		efficiency_ok,
+		_int(roundi(efficiency * 100.0)) if efficiency_ok else NOT_AVAILABLE,
+		_t("base.ui.building_detail.export.unit.percent", "%"),
+		_export_reason_for("condition", missing, invalid_key, invalid_text))
+
+	# Construction: phase, progress, weather speed, crew, materials, inspection.
+	var raw_phase = _state.get("phase", null)
+	var phase_ok := raw_phase is String and str(raw_phase).strip_edges() != ""
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.phase", "Phase"),
+		phase_ok, _row_text("phase") if phase_ok else NOT_AVAILABLE, "",
+		_export_reason_for("phase", missing, invalid_key, invalid_text))
+	var progress_ok := false
+	var progress_text := ""
+	if _state.has("progress"):
+		var progress := _as_finite(_state.get("progress", null), 0.0, 1.0)
+		var phase_progress_ok := true
+		if _state.has("phase_progress") and _state.get("phase_progress", null) != null:
+			var phase_progress := _as_finite(_state.get("phase_progress", null), 0.0, 1.0)
+			phase_progress_ok = not is_nan(phase_progress)
+		if not is_nan(progress) and phase_progress_ok:
+			progress_ok = true
+			progress_text = _row_text("progress")
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.progress", "Progress"),
+		progress_ok, progress_text, "",
+		_export_reason_for("progress", missing, invalid_key, invalid_text))
+	var build_speed_ok := false
+	var build_speed_text := ""
+	var build_speed_reason := _export_reason_for(
+		"build_speed", missing,
+		"base.ui.building_detail.export.missing.build_speed",
+		"No weather build-speed modifier is reported.")
+	if _state.has("build_speed"):
+		var speed := _as_finite(_state.get("build_speed", null), 0.0, 1.0)
+		if not is_nan(speed):
+			build_speed_ok = true
+			build_speed_text = _row_text("build_speed")
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.build_speed", "Build speed"),
+		build_speed_ok, build_speed_text, "", build_speed_reason)
+	var crew_ok := false
+	var crew_text := ""
+	var raw_crew = _state.get("crew", null)
+	if raw_crew is Dictionary:
+		var crew: Dictionary = raw_crew
+		var trade = crew.get("trade", null)
+		var assigned := _as_count(crew.get("assigned", null))
+		var required := _as_count(crew.get("required", null))
+		if trade is String and str(trade).strip_edges() != "" \
+				and assigned >= 0 and required >= 0:
+			crew_ok = true
+			crew_text = _row_text("crew")
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.crew", "Crew"),
+		crew_ok, crew_text, "",
+		_export_reason_for("crew", missing, invalid_key, invalid_text))
+	var materials_ok := false
+	var materials_text := ""
+	var raw_materials = _state.get("materials", null)
+	if raw_materials is Dictionary:
+		var materials: Dictionary = raw_materials
+		var required := _as_count(materials.get("required", null))
+		var delivered := _as_count(materials.get("delivered", null))
+		if required > 0 and delivered >= 0:
+			materials_ok = true
+			materials_text = _row_text("materials")
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.materials", "Materials"),
+		materials_ok, materials_text, "",
+		_export_reason_for("materials", missing, invalid_key, invalid_text))
+	var inspection_ok := false
+	var inspection_text := ""
+	var raw_inspection = _state.get("inspection", null)
+	if raw_inspection is Dictionary and not (raw_inspection as Dictionary).is_empty():
+		var inspection: Dictionary = raw_inspection
+		if str(inspection.get("status", "")) == "in_progress":
+			var inspection_progress := _as_finite(inspection.get("progress", null), 0.0, 1.0)
+			if not is_nan(inspection_progress):
+				inspection_ok = true
+		else:
+			var label = inspection.get("label", null)
+			if label is String and str(label).strip_edges() != "":
+				inspection_ok = true
+		if inspection_ok:
+			inspection_text = _row_text("inspection")
+	_append_export_row(rows, sec_construction,
+		_t("base.ui.building_detail.row.inspection", "Next inspection"),
+		inspection_ok, inspection_text, "",
+		_export_reason_for("inspection", missing, invalid_key, invalid_text))
+
+	# Occupancy.
+	var occupancy_ok := false
+	var occupancy_text := ""
+	var raw_occupancy = _state.get("occupancy", null)
+	if raw_occupancy is Dictionary:
+		var occupancy: Dictionary = raw_occupancy
+		var occ_valid := true
+		for key in ["residents", "resident_capacity", "workers", "job_slots"]:
+			if not occupancy.has(key) or _as_count(occupancy.get(key, null)) < 0:
+				occ_valid = false
+				break
+		if occ_valid:
+			occupancy_ok = true
+			occupancy_text = _row_text("occupancy")
+	_append_export_row(rows, sec_occupancy,
+		_t("base.ui.building_detail.row.occupancy", "Occupancy"),
+		occupancy_ok, occupancy_text, "",
+		_export_reason_for("occupancy", missing, invalid_key, invalid_text))
+
+	# Per-network services/coverage.
+	for network in SERVICE_NETWORKS:
+		var field := "service_%s" % network
+		var label := _t("base.ui.building_detail.row.service_%s" % str(network),
+			str(network).capitalize())
+		var service_ok := false
+		var service_text := ""
+		var service_unit := ""
+		var service_reason := _export_reason_for(
+			field, missing, "base.ui.building_detail.missing.services_not_tracked",
+			"No connection state is reported for this service network.")
+		var raw_service = _state.get(field, null)
+		if raw_service is Dictionary:
+			var record: Dictionary = raw_service
+			var tracked := _as_bool(record.get("tracked", null))
+			if tracked == 1:
+				var covered := _as_bool(record.get("covered", null))
+				var source_count := _as_count(record.get("source_count", null))
+				var source_name_ok := record.get("source_name", "") is String
+				if covered >= 0 and source_count >= 0 and source_name_ok:
+					if covered == 0:
+						service_ok = true
+						service_text = _t("base.ui.building_detail.service.not_covered", "Not covered")
+						service_unit = service_text
+					else:
+						var source_name := str(record.get("source_name", "")).strip_edges()
+						service_ok = true
+						if source_count <= 1 and source_name != "":
+							service_text = _t("base.ui.building_detail.service.connected_source",
+								"Connected · {name}", {"name": source_name})
+						else:
+							service_text = _t("base.ui.building_detail.service.connected_count",
+								"Connected · {count}", {"count": _int(source_count)})
+						service_unit = _t("base.ui.building_detail.export.status.connected",
+							"Connected")
+			elif tracked == 0:
+				service_unit = _t("base.ui.building_detail.export.status.untracked", "Untracked")
+		_append_export_row(rows, sec_services, label, service_ok,
+			service_text, service_unit, service_reason)
+
+	# Operations: only the role-modeled rows reported for this placement.
+	var raw_operations = _state.get("operations", null)
+	if raw_operations is Dictionary:
+		var ops: Dictionary = raw_operations
+		var ops_rows_value = ops.get("rows", {})
+		var ops_rows: Dictionary = ops_rows_value if ops_rows_value is Dictionary else {}
+		var ops_missing_value = ops.get("missing", {})
+		var ops_missing: Dictionary = ops_missing_value if ops_missing_value is Dictionary else {}
+		var visible_set := {}
+		var raw_visible = ops.get("visible", null)
+		if raw_visible is Array:
+			for item in raw_visible:
+				if item is String:
+					visible_set[str(item)] = true
+		else:
+			for key in ops_rows.keys():
+				visible_set[str(key)] = true
+		for row_def in OPERATION_ROWS:
+			var field := str(row_def["id"])
+			if not visible_set.has(field):
+				continue
+			var raw_op = ops_rows.get(field, null)
+			var op_ok := _operation_valid(field, raw_op)
+			_append_export_row(rows, sec_operations,
+				_t(str(row_def["key"]), str(row_def["fallback"])),
+				op_ok,
+				_operation_text(field) if op_ok else NOT_AVAILABLE,
+				"",
+				_export_reason_for(field, ops_missing, invalid_key, invalid_text))
+
+	# City context: all four rows when the context section is modeled.
+	var raw_context = _state.get("context", null)
+	if raw_context is Dictionary:
+		var context: Dictionary = raw_context
+		var context_rows_value = context.get("rows", {})
+		var context_rows: Dictionary = context_rows_value \
+			if context_rows_value is Dictionary else {}
+		var context_missing_value = context.get("missing", {})
+		var context_missing: Dictionary = context_missing_value \
+			if context_missing_value is Dictionary else {}
+		if not context_rows.is_empty() or not context_missing.is_empty():
+			for row_def in CONTEXT_ROWS:
+				var field := str(row_def["id"])
+				var raw_context_row = context_rows.get(field, null)
+				var context_ok := _context_valid(field, raw_context_row)
+				_append_export_row(rows, sec_context,
+					_t(str(row_def["key"]), str(row_def["fallback"])),
+					context_ok,
+					_context_text(field, context_rows) if context_ok else NOT_AVAILABLE,
+					"",
+					_export_reason_for(field, context_missing, invalid_key, invalid_text))
+
+	# Repair state as modeled.
+	if _state.has("can_repair") or _state.has("repair_cost") \
+			or _state.has("monthly_income_gain"):
+		var can_repair := _as_bool(_state.get("can_repair", null))
+		_append_export_row(rows, sec_repair,
+			_t("base.ui.building_detail.export.field.can_repair", "Repair available"),
+			can_repair >= 0,
+			_t("base.ui.building_detail.export.yes", "Yes") if can_repair == 1
+				else _t("base.ui.building_detail.export.no", "No"),
+			"", _t(invalid_key, invalid_text))
+		var repair_cost := _as_finite(_state.get("repair_cost", null), 0.0)
+		_append_export_row(rows, sec_repair,
+			_t("base.ui.building_detail.export.field.repair_cost", "Repair cost"),
+			not is_nan(repair_cost),
+			_format_cost(repair_cost) if not is_nan(repair_cost) else NOT_AVAILABLE,
+			"", _t(invalid_key, invalid_text))
+		var income_gain := _as_finite(_state.get("monthly_income_gain", null), 0.0)
+		_append_export_row(rows, sec_repair,
+			_t("base.ui.building_detail.export.field.monthly_income_gain",
+				"Monthly income gain"),
+			not is_nan(income_gain),
+			_format_cost(income_gain) if not is_nan(income_gain) else NOT_AVAILABLE,
+			"", _t(invalid_key, invalid_text))
+
+	# Upgrade state as modeled.
+	if _state.has("upgrade") or missing.has("upgrade"):
+		var raw_upgrade = _state.get("upgrade", null)
+		var upgrade_ok := raw_upgrade is Dictionary and not (raw_upgrade as Dictionary).is_empty()
+		var upgrade: Dictionary = raw_upgrade if raw_upgrade is Dictionary else {}
+		var upgrade_missing_reason := _export_reason_for("upgrade", missing,
+			invalid_key, invalid_text)
+		var upgrade_available := _as_bool(upgrade.get("available", null)) if upgrade_ok else -1
+		_append_export_row(rows, sec_upgrade,
+			_t("base.ui.building_detail.export.field.upgrade_available",
+				"Upgrade available"),
+			upgrade_available >= 0,
+			_t("base.ui.building_detail.export.yes", "Yes") if upgrade_available == 1
+				else _t("base.ui.building_detail.export.no", "No"),
+			"",
+			upgrade_missing_reason if not upgrade_ok else _t(invalid_key, invalid_text))
+		var tier_ok := false
+		var tier_text := ""
+		if upgrade_ok:
+			var tier := _as_count(upgrade.get("tier", null))
+			var tier_name = upgrade.get("tier_name", null)
+			if tier >= 0 and tier_name is String and str(tier_name).strip_edges() != "":
+				tier_ok = true
+				tier_text = _upgrade_row_text("tier", upgrade)
+		_append_export_row(rows, sec_upgrade,
+			_t("base.ui.building_detail.upgrade.row.tier", "Material tier"),
+			tier_ok, tier_text, "",
+			upgrade_missing_reason if not upgrade_ok else _t(invalid_key, invalid_text))
+		var unavailable_text := _upgrade_unavailable_text(upgrade, false) if upgrade_ok else ""
+		# next tier
+		var next_ok := false
+		var next_text := ""
+		var next_reason := upgrade_missing_reason if not upgrade_ok else _t(invalid_key, invalid_text)
+		if upgrade_ok and upgrade_available == 1:
+			var next_tier := _as_count(upgrade.get("next_tier", null))
+			var next_name = upgrade.get("next_tier_name", null)
+			if next_tier >= 0 and next_name is String and str(next_name).strip_edges() != "":
+				next_ok = true
+				next_text = _upgrade_row_text("next", upgrade)
+		elif upgrade_ok and upgrade_available == 0:
+			next_reason = unavailable_text
+		_append_export_row(rows, sec_upgrade,
+			_t("base.ui.building_detail.upgrade.row.next", "Next tier"),
+			next_ok, next_text, "", next_reason)
+		# cost
+		var cost_ok := false
+		var cost_text := ""
+		var cost_reason := upgrade_missing_reason if not upgrade_ok else _t(invalid_key, invalid_text)
+		if upgrade_ok and upgrade_available == 1:
+			var upgrade_cost := _as_finite(upgrade.get("cost", null), 0.0)
+			if not is_nan(upgrade_cost):
+				cost_ok = true
+				cost_text = _upgrade_row_text("cost", upgrade)
+		elif upgrade_ok and upgrade_available == 0:
+			cost_reason = unavailable_text
+		_append_export_row(rows, sec_upgrade,
+			_t("base.ui.building_detail.upgrade.row.cost", "Upgrade cost"),
+			cost_ok, cost_text, "", cost_reason)
+		# limits
+		var limits_ok := false
+		var limits_text := ""
+		var limits_reason := upgrade_missing_reason if not upgrade_ok else _t(invalid_key, invalid_text)
+		if upgrade_ok and upgrade_available == 1:
+			var limit_ok := true
+			for key in ["from_max_stories", "to_max_stories"]:
+				if _as_count(upgrade.get(key, null)) < 0:
+					limit_ok = false
+			for key in ["from_max_height_m", "to_max_height_m"]:
+				if is_nan(_as_finite(upgrade.get(key, null), 0.0)):
+					limit_ok = false
+			if limit_ok:
+				limits_ok = true
+				limits_text = _upgrade_row_text("limits", upgrade)
+		elif upgrade_ok and upgrade_available == 0:
+			limits_reason = unavailable_text
+		_append_export_row(rows, sec_upgrade,
+			_t("base.ui.building_detail.upgrade.row.limits", "Structure limits"),
+			limits_ok, limits_text, "", limits_reason)
+	return rows
+
+
+func _summary_single_line(text: String) -> String:
+	return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+func _export_summary_lines(rows: Array) -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	var id_text := NOT_AVAILABLE
+	if _detail_modeled():
+		id_text = _int(int(roundf(_safe_float(_state.get("id", 0)))))
+	var name_text := NOT_AVAILABLE
+	var raw_name = _state.get("name", null)
+	if raw_name is String and str(raw_name).strip_edges() != "":
+		name_text = _summary_single_line(str(raw_name).strip_edges())
+	lines.append(_t(
+		"base.ui.building_detail.export.summary",
+		"Building details — #{id} · {name}",
+		{"id": id_text, "name": name_text}))
+	var missing_count := 0
+	var sections := {}
+	var yes_text := _t("base.ui.building_detail.export.yes", "Yes")
+	for raw in rows:
+		var cells: Array = raw if raw is Array else []
+		if cells.size() >= 6:
+			sections[str(cells[0])] = true
+			if str(cells[5]) == yes_text:
+				missing_count += 1
+	lines.append(_t(
+		"base.ui.building_detail.export.counts",
+		"Rows: {rows} · Missing: {missing} · Sections: {sections}",
+		{
+			"rows": _int(rows.size()),
+			"missing": _int(missing_count),
+			"sections": _int(sections.size()),
+		}))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _detail_modeled():
+		return ""
+	var rows := export_rows()
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines(rows):
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _detail_modeled():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the full modeled building detail as TSV in the clipboard. Headless
+## reports the unavailable clipboard instead of pretending it wrote. Closed,
+## hidden, empty, and unavailable states refuse with explicit status.
+func copy_building_detail() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var refusal := _export_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["reason"] = reason
+		_last_copy_result = result
+		var missing_msg := _refusal_message(status, reason, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = _safe_bool(clip.get("clipboard", false))
+	result["written"] = _safe_bool(clip.get("written", false))
+	result["status"] = "copied" if _safe_bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if str(result["status"]) == "copied":
+		msg = _t("base.ui.building_detail.copied",
+			"Copied {rows} building detail rows.", {"rows": _int(rows)})
+	else:
+		msg = _t("base.ui.building_detail.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} building detail rows recorded.",
+			{"rows": _int(rows)})
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled building detail as deterministic TSV. Writes through
+## a `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Closed/hidden/empty/oversized states refuse before any filesystem
+## write. `path` overrides `user://exports/building_detail.tsv`.
+func export_building_detail(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var refusal := _export_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["error"] = reason
+		_last_export_result = result
+		var missing_msg := _refusal_message(status, reason, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t("base.ui.building_detail.export_too_large",
+			"Building detail too large to export.")
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/"):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	if DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "target_is_directory"
+	else:
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t("base.ui.building_detail.export_failed",
+			"Export failed: {reason}.", {"reason": fail_reason})
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t("base.ui.building_detail.exported",
+		"Exported {rows} building detail rows to {file}.",
+		{"rows": _int(rows), "file": abs_path.get_file()})
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	copy_building_detail()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	export_building_detail()
+
+
+func _set_status(text: String) -> void:
+	_status_text = _bounded_status(text)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _bounded_name(_status_text)
+		_status.accessibility_description = _bounded(_status_text)
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _bounded_live(text)
+	if _live != null:
+		_live.accessibility_live = A11Y_LIVE_POLITE
+		_live.text = message
+		_live.accessibility_name = _bounded_name(message)
+		_live.accessibility_description = _bounded(message)
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _bounded_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_STATUS_MAX:
+		return trimmed.substr(0, A11Y_STATUS_MAX).strip_edges()
+	return trimmed
+
+
 # --- helpers ---------------------------------------------------------------
 
 func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
@@ -2204,6 +3675,28 @@ func _bounded_live(text: String) -> String:
 	if trimmed.length() > A11Y_LIVE_MAX:
 		return trimmed.substr(0, A11Y_LIVE_MAX).strip_edges()
 	return trimmed
+
+
+func _safe_bool(value, default: bool = false) -> bool:
+	if value is bool:
+		return bool(value)
+	return default
+
+
+func _safe_int(value, default: int = 0) -> int:
+	if value is int:
+		return value
+	if value is float and is_finite(value):
+		return int(value)
+	return default
+
+
+func _safe_float(value, default: float = 0.0) -> float:
+	if value is int or value is float:
+		var number := float(value)
+		if is_finite(number):
+			return number
+	return default
 
 
 func _int(value: int) -> String:

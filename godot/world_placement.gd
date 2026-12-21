@@ -3132,6 +3132,16 @@ func _unhandled_input(event: InputEvent) -> void:
 						if not event.shift_pressed:
 							production_panel.handle_pad("ui_accept")
 							return
+		# Copy/Export actions and Ctrl+C belong to the selected-building card
+		# while it owns focus, before time-control Space and world hotkeys.
+		if building_detail != null and building_detail.is_open() \
+				and building_detail.owns_focus():
+			if building_detail.handle_key(
+				event.physical_keycode,
+				event.shift_pressed,
+				event.ctrl_pressed
+			):
+				return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -8248,16 +8258,17 @@ func _dispatch_gamepad(action: String) -> bool:
 		if building_detail.cancel_upgrade_confirm():
 			return true
 		return _close_building_detail()
-	# Focusable read-only context rows own D-pad navigation (and A on a row)
-	# while the card holds focus, so the ghost never moves or places underneath.
+	# Focusable context rows and Copy/Export actions own D-pad navigation and
+	# Accept while the card holds focus, so the ghost never moves underneath.
 	if building_detail != null and building_detail.is_open() and building_detail.focus_inside():
-		if action in ["ui_up", "ui_down"]:
+		if action in ["ui_up", "ui_down", "ui_left", "ui_right"]:
 			if building_detail.handle_pad(action):
 				return true
-		elif action == "ui_accept" and building_detail.context_has_row_focus():
-			return building_detail.handle_pad(action)
-		elif action in ["ui_left", "ui_right"] and building_detail.context_has_row_focus():
-			return true
+			if action in ["ui_left", "ui_right"] and building_detail.context_has_row_focus():
+				return true
+		elif action == "ui_accept":
+			if building_detail.handle_pad(action):
+				return true
 	if pedestrian_tool != null and pedestrian_tool.is_armed():
 		if action == "ui_cancel":
 			return _cancel_pedestrian()
