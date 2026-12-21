@@ -61,6 +61,19 @@ const MAX_SETTLEMENT_RADIUS_M := 2000
 const MIN_POLICY_RADIUS_M := 16.0
 const MAX_POLICY_RADIUS_M := 4096.0
 
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "district_panel.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
+const A11Y_NAME_LIMIT := 120
+const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_STATUS_LIMIT := 160
+const A11Y_LIVE_LIMIT := 120
+const EXPORT_ZONE_KEYS: Array[String] = [
+	"residential", "commercial", "industrial", "park",
+]
+
 # Deterministic fixture. Settlement 1 and 2 are 1,024 m apart, so the 256 m
 # district query cannot bleed into the other settlement. Both policies contain
 # settlement 1's centre; ids 1 and 2 make "smallest containing id" observable.
@@ -148,7 +161,7 @@ const GAMEPAD_ACTIONS := [
 const STICK_DEADZONE := 0.5
 ## Logical gamepad focus. `list` owns row selection; `previous` / `next` are the
 ## two read-only paging buttons inside the toolbar.
-const GAMEPAD_OVERFLOW_FOCUS := ["previous", "next"]
+const GAMEPAD_OVERFLOW_FOCUS := ["previous", "next", "copy", "export"]
 
 var smoke_mode := false
 var fixture_mode := false
@@ -212,6 +225,28 @@ var _zone_mix_note: Label
 var _policy_title: Label
 var _policy_line: Label
 var _checksum_line: Label
+var _action_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _export_status: Label
+var _live: Label
+var _closed := false
+var _unavailable_code := ""
+var _status_text := ""
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _clipboard_writer: Callable = Callable()
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _ready() -> void:
@@ -269,6 +304,7 @@ func _reset_session(reset_seed: bool) -> void:
 	_policies = []
 	_policy_checksum = ""
 	_policy_error = ""
+	_unavailable_code = ""
 	if reset_seed:
 		_seed = DEFAULT_SEED
 	_refresh()
@@ -286,6 +322,7 @@ func _refresh() -> void:
 	var rows = state.get("settlements", [])
 	_settlements = rows if rows is Array else []
 	_settlement_checksum = str(state.get("checksum", ""))
+	_unavailable_code = ""
 	_rebuild_list()
 	if _settlements.is_empty():
 		_selected_id = 0
@@ -382,9 +419,11 @@ func _containing_policy(point: Vector2) -> Dictionary:
 # --- State helpers ---------------------------------------------------------
 
 func _find_settlement(id: int) -> Dictionary:
-	for settlement in _settlements:
-		if int(settlement.get("id", 0)) == id:
-			return settlement
+	for raw in _settlements:
+		if raw is Dictionary:
+			var settlement: Dictionary = raw
+			if int(settlement.get("id", 0)) == id:
+				return settlement
 	return {}
 
 
@@ -622,11 +661,13 @@ func _show_empty() -> void:
 		_policy_title.text = "Containing policy"
 		_policy_line.text = "—"
 		_checksum_line.text = "settlements %s · district — · policies —" % _settlement_checksum
+	_refresh_export_labels()
 	_set_message("Empty settlement layer: %s settlements." % _i18n.format_int(0), false)
 	_refresh_state_label()
 
 
 func _show_unavailable(code: String, message: String) -> void:
+	_unavailable_code = code
 	_district = {}
 	_district_ok = false
 	_settlements = []
@@ -660,6 +701,7 @@ func _show_unavailable(code: String, message: String) -> void:
 		_policy_title.text = "Containing policy"
 		_policy_line.text = "—"
 		_checksum_line.text = "settlements — · district — · policies —"
+	_refresh_export_labels()
 	_set_message("Unavailable: %s" % code, false)
 	_refresh_state_label()
 
@@ -697,6 +739,7 @@ func _render_selection() -> void:
 			_district_checksum(),
 			_policy_checksum if not _policy_checksum.is_empty() else "—",
 		]
+	_refresh_export_labels()
 	_set_message(
 		"Selected #%s %s · 256 m district." % [_i18n.format_int(_selected_id), settlement_name],
 		false
@@ -876,12 +919,1289 @@ func _render_policy(settlement_center: Vector2) -> void:
 	]
 
 
+# --- Copy / Export TSV -----------------------------------------------------
+
+func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _i18n != null:
+		return _i18n.t(key, params)
+	if params.is_empty():
+		return fallback
+	var text := fallback
+	for name in params:
+		text = text.replace("{%s}" % str(name), str(params[name]))
+	return text
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null:
+		return _i18n.format_int(value)
+	return str(value)
+
+
+func _fmt_float(value: float, decimals: int = 0) -> String:
+	if _i18n != null:
+		return _i18n.format_float(value, decimals)
+	return str(snappedf(value, pow(10.0, -decimals)))
+
+
+func _clip_export(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit)
+	return clipped
+
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return is_visible_in_tree() and _action_bar != null \
+		and _action_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible \
+		and _export_actions_available()
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _export_status != null and _export_status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func live_region() -> Label:
+	return _live
+
+
+func live_text() -> String:
+	return _live.text if _live != null else ""
+
+
+func has_action_focus() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		return true
+	return _export_button != null and _export_button.has_focus()
+
+
+func has_control_focus() -> bool:
+	return has_action_focus() or (_list != null and _list.has_focus()) \
+		or (_seed_edit != null and _seed_edit.has_focus())
+
+
+func focused_action() -> String:
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy_button == null or not _copy_button.is_visible_in_tree() \
+			or _copy_button.disabled:
+		return false
+	_copy_button.grab_focus()
+	return _copy_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func export_snapshot() -> Dictionary:
+	return {
+		"copy": _copy_button.accessibility_name if _copy_button != null else "",
+		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
+		"export": _export_button.accessibility_name if _export_button != null else "",
+		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"status": _export_status.accessibility_name if _export_status != null else "",
+		"status_desc": _export_status.accessibility_description if _export_status != null else "",
+		"live": _live.accessibility_description if _live != null else "",
+		"live_name": _live.accessibility_name if _live != null else "",
+		"live_level": int(_live.accessibility_live) if _live != null else 0,
+		"copy_visible": _copy_button != null and _copy_button.visible,
+		"export_visible": _export_button != null and _export_button.visible,
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_enabled": _export_button != null and not _export_button.disabled,
+	}
+
+
+## Override the clipboard writer for tests; an invalid Callable restores the
+## DisplayServer/headless seam.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+## Developer/smoke seam: mark the panel closed or reopened. The scene is always
+## open by default; closing hides and disables the actions and refuses direct
+## copy/export calls without touching the bridge.
+func set_closed(value: bool) -> void:
+	_closed = value
+	if _closed and has_action_focus():
+		_release_action_focus()
+	_refresh_export_labels()
+
+
+func is_closed() -> bool:
+	return _closed
+
+
+func _export_actions_available() -> bool:
+	if _closed or not _unavailable_code.is_empty() or _core == null:
+		return false
+	return not _export_source_entries().is_empty()
+
+
+func _refresh_export_labels() -> void:
+	if _copy_button != null:
+		var copy_text := _t("base.ui.district_panel.copy", "Copy")
+		_copy_button.text = copy_text
+		_copy_button.accessibility_name = _clip_export(copy_text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip_export(_t(
+			"base.ui.district_panel.copy_desc",
+			"Copy the full district overview as TSV."
+		), A11Y_DESCRIPTION_LIMIT)
+		_copy_button.tooltip_text = _copy_button.accessibility_description
+	if _export_button != null:
+		var export_text := _t("base.ui.district_panel.export", "Export TSV")
+		_export_button.text = export_text
+		_export_button.accessibility_name = _clip_export(export_text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip_export(_t(
+			"base.ui.district_panel.export_desc",
+			"Save the full district overview as a TSV file."
+		), A11Y_DESCRIPTION_LIMIT)
+		_export_button.tooltip_text = _export_button.accessibility_description
+	if _live != null:
+		_live.accessibility_name = _clip_export(_t(
+			"base.ui.district_panel.a11y.live", "District panel announcements"
+		), A11Y_NAME_LIMIT)
+		if _last_announcement.is_empty():
+			_live.accessibility_description = _clip_export(
+				_t("base.ui.district_panel.a11y.live", "District panel announcements"),
+				A11Y_DESCRIPTION_LIMIT
+			)
+	_refresh_export_actions()
+
+
+func _refresh_export_actions() -> void:
+	var populated := _export_actions_available()
+	if _action_bar != null:
+		_action_bar.visible = populated
+	if _copy_button != null:
+		_copy_button.visible = populated
+		_copy_button.disabled = not populated
+	if _export_button != null:
+		_export_button.visible = populated
+		_export_button.disabled = not populated
+	if not populated and has_action_focus():
+		_release_action_focus()
+	_wire_action_neighbors()
+
+
+func _wire_action_neighbors() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	_copy_button.focus_neighbor_top = _copy_button.get_path()
+	_copy_button.focus_neighbor_bottom = _copy_button.get_path()
+	_export_button.focus_neighbor_top = _export_button.get_path()
+	_export_button.focus_neighbor_bottom = _export_button.get_path()
+
+
+func _release_action_focus() -> void:
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+
+
+func _activate_action() -> bool:
+	if _copy_button != null and _copy_button.has_focus():
+		copy_district_panel()
+		return true
+	if _export_button != null and _export_button.has_focus():
+		export_district_panel()
+		return true
+	return false
+
+
+func _switch_action(step: int) -> void:
+	var actions: Array = [_copy_button, _export_button]
+	if actions.is_empty():
+		return
+	var index := 0
+	for i in actions.size():
+		if (actions[i] as Button).has_focus():
+			index = i
+			break
+	var next := posmod(index + step, actions.size())
+	var next_button: Button = actions[next]
+	next_button.grab_focus()
+	if next_button.has_focus():
+		_gamepad_focus = "copy" if next == 0 else "export"
+
+
+func _move_action_controls(direction: int) -> bool:
+	var effective := -direction if is_layout_rtl() else direction
+	_switch_action(effective)
+	return has_action_focus()
+
+
+func _export_nonneg_int(value):
+	if value is bool:
+		return null
+	if value is int:
+		return int(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0 or number != floor(number):
+			return null
+		return int(number)
+	return null
+
+
+func _export_nonneg_number(value):
+	if value is bool:
+		return null
+	if value is int:
+		return float(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0:
+			return null
+		return number
+	return null
+
+
+func _export_text(value) -> String:
+	if value is String or value is StringName:
+		var text := str(value)
+		if not text.strip_edges().is_empty():
+			return text
+	return ""
+
+
+func _export_center(value):
+	if value is Vector2:
+		var vec := value as Vector2
+		if is_finite(vec.x) and is_finite(vec.y):
+			return vec
+		return null
+	var values: Array = []
+	if value is Array or value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array:
+		for item in value:
+			values.append(item)
+	else:
+		return null
+	if values.size() < 2 or values[0] is bool or values[1] is bool:
+		return null
+	if not (values[0] is int or values[0] is float):
+		return null
+	if not (values[1] is int or values[1] is float):
+		return null
+	var x := float(values[0])
+	var z := float(values[1])
+	if not is_finite(x) or not is_finite(z):
+		return null
+	return Vector2(x, z)
+
+
+func _export_signature(value) -> String:
+	if value is Dictionary:
+		var dict: Dictionary = value
+		var keys: Array = []
+		for key in dict.keys():
+			keys.append(str(key))
+		keys.sort()
+		var parts: PackedStringArray = PackedStringArray()
+		for key in keys:
+			parts.append("%s=%s" % [str(key), _export_signature(dict.get(key, null))])
+		return "{" + ",".join(parts) + "}"
+	if value is Array or value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array \
+			or value is PackedStringArray:
+		var parts: PackedStringArray = PackedStringArray()
+		for item in value:
+			parts.append(_export_signature(item))
+		return "[" + ",".join(parts) + "]"
+	return str(value)
+
+
+func _export_settlement_less(a, b) -> bool:
+	var a_dict: Dictionary = a
+	var b_dict: Dictionary = b
+	var a_id = _export_nonneg_int(a_dict.get("id", null))
+	var b_id = _export_nonneg_int(b_dict.get("id", null))
+	if a_id == null or b_id == null:
+		if a_id != null:
+			return true
+		if b_id != null:
+			return false
+		return _export_signature(a_dict) < _export_signature(b_dict)
+	if int(a_id) != int(b_id):
+		return int(a_id) < int(b_id)
+	return _export_signature(a_dict) < _export_signature(b_dict)
+
+
+func _export_source_entries() -> Array:
+	var entries: Array = []
+	for raw in _settlements:
+		if raw is Dictionary:
+			entries.append(raw)
+	entries.sort_custom(_export_settlement_less)
+	return entries
+
+
+func _export_model_ok() -> bool:
+	if _core == null or not _unavailable_code.is_empty():
+		return false
+	return not _export_source_entries().is_empty()
+
+
+func _export_district_payload(settlement: Dictionary) -> Dictionary:
+	var center = _export_center(settlement.get("center", null))
+	if center == null:
+		return {"ok": false, "payload": {}, "code": "center"}
+	if _core == null:
+		return {"ok": false, "payload": {}, "code": "no_core"}
+	var result: Dictionary = _core.district_summary(
+		_seed, center.x, center.y, DISTRICT_RADIUS_M
+	)
+	if bool(result.get("ok", false)):
+		return {"ok": true, "payload": result, "code": ""}
+	return {
+		"ok": false,
+		"payload": result,
+		"code": str(result.get("error_code", result.get("error", "unavailable"))),
+	}
+
+
+func _export_zone_payload(settlement: Dictionary) -> Dictionary:
+	var center = _export_center(settlement.get("center", null))
+	if center == null:
+		return {"ok": false, "payload": {}, "code": "center"}
+	if _core == null:
+		return {"ok": false, "payload": {}, "code": "no_core"}
+	var result: Dictionary = _core.district_zone_mix(
+		_seed, center.x, center.y, DISTRICT_RADIUS_M
+	)
+	if bool(result.get("ok", false)):
+		return {"ok": true, "payload": result, "code": ""}
+	return {
+		"ok": false,
+		"payload": result,
+		"code": str(result.get("error_code", result.get("error", "unavailable"))),
+	}
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.district_panel.export.column.settlement_id", "Settlement ID"),
+		_t("base.ui.district_panel.export.column.settlement_name", "Settlement name"),
+		_t("base.ui.district_panel.export.column.owner", "Owner"),
+		_t("base.ui.district_panel.export.column.center_x", "Centre X"),
+		_t("base.ui.district_panel.export.column.center_z", "Centre Z"),
+		_t("base.ui.district_panel.export.column.radius_m", "Radius m"),
+		_t("base.ui.district_panel.export.column.tax_rate", "Tax %"),
+		_t("base.ui.district_panel.export.column.owned", "Owned"),
+		_t("base.ui.district_panel.export.column.owner_id", "Owner ID"),
+		_t("base.ui.district_panel.export.column.member_count", "Members"),
+		_t("base.ui.district_panel.export.column.membership_revision", "Membership revision"),
+		_t("base.ui.district_panel.export.column.district_state", "District state"),
+		_t("base.ui.district_panel.export.column.district_radius_m", "District radius m"),
+		_t("base.ui.district_panel.export.column.population", "Population"),
+		_t("base.ui.district_panel.export.column.housing_capacity", "Housing capacity"),
+		_t("base.ui.district_panel.export.column.vacancies", "Vacancies"),
+		_t("base.ui.district_panel.export.column.households", "Households"),
+		_t("base.ui.district_panel.export.column.jobs", "Jobs"),
+		_t("base.ui.district_panel.export.column.employed", "Employed"),
+		_t("base.ui.district_panel.export.column.unemployed", "Unemployed"),
+		_t("base.ui.district_panel.export.column.happiness", "Happiness %"),
+		_t("base.ui.district_panel.export.column.food", "Food %"),
+		_t("base.ui.district_panel.export.column.water", "Water %"),
+		_t("base.ui.district_panel.export.column.rest", "Rest %"),
+		_t("base.ui.district_panel.export.column.avg_commute_m", "Avg commute m"),
+		_t("base.ui.district_panel.export.column.completed_buildings", "Completed buildings"),
+		_t("base.ui.district_panel.export.column.construction_sites", "Construction sites"),
+		_t("base.ui.district_panel.export.column.zone_residential", "Residential cells"),
+		_t("base.ui.district_panel.export.column.zone_commercial", "Commercial cells"),
+		_t("base.ui.district_panel.export.column.zone_industrial", "Industrial cells"),
+		_t("base.ui.district_panel.export.column.zone_park", "Park cells"),
+		_t("base.ui.district_panel.export.column.zone_total", "Total zoned cells"),
+		_t("base.ui.district_panel.export.column.policy_id", "Policy ID"),
+		_t("base.ui.district_panel.export.column.policy_name", "Policy name"),
+		_t("base.ui.district_panel.export.column.policy_center_x", "Policy centre X"),
+		_t("base.ui.district_panel.export.column.policy_center_z", "Policy centre Z"),
+		_t("base.ui.district_panel.export.column.policy_radius_m", "Policy radius m"),
+		_t("base.ui.district_panel.export.column.policy_tax", "Policy tax ×"),
+		_t("base.ui.district_panel.export.column.policy_funding", "Policy funding ×"),
+		_t("base.ui.district_panel.export.column.policy_construction", "Construction allowed"),
+		_t("base.ui.district_panel.export.column.missing", "Missing"),
+	]
+
+
+func _export_add_reason(reasons: Array, key: String) -> void:
+	if not reasons.has(key):
+		reasons.append(key)
+
+
+func _export_reason_fallback(key: String) -> String:
+	match key:
+		"missing.id":
+			return "settlement ID unavailable"
+		"missing.name":
+			return "settlement name unavailable"
+		"missing.owner":
+			return "owner unavailable"
+		"missing.center":
+			return "centre unavailable"
+		"missing.radius":
+			return "radius unavailable"
+		"missing.tax":
+			return "tax rate unavailable"
+		"missing.ownership":
+			return "ownership unavailable"
+		"missing.owner_id":
+			return "owner ID unavailable"
+		"missing.members":
+			return "membership unavailable"
+		"missing.membership_revision":
+			return "membership revision unavailable"
+		"missing.district":
+			return "district summary unavailable"
+		"missing.district_radius":
+			return "district radius unavailable"
+		"missing.population":
+			return "population unavailable"
+		"missing.housing":
+			return "housing unavailable"
+		"missing.vacancies":
+			return "vacancies unavailable"
+		"missing.households":
+			return "households unavailable"
+		"missing.jobs":
+			return "jobs unavailable"
+		"missing.employed":
+			return "employed unavailable"
+		"missing.unemployed":
+			return "unemployed unavailable"
+		"missing.happiness":
+			return "happiness unavailable"
+		"missing.food":
+			return "food unavailable"
+		"missing.water":
+			return "water unavailable"
+		"missing.rest":
+			return "rest unavailable"
+		"missing.commute":
+			return "commute unavailable"
+		"missing.completed_buildings":
+			return "completed buildings unavailable"
+		"missing.construction_sites":
+			return "construction sites unavailable"
+		"missing.zone_mix":
+			return "zone mix unavailable"
+		"missing.zone_residential":
+			return "residential cells unavailable"
+		"missing.zone_commercial":
+			return "commercial cells unavailable"
+		"missing.zone_industrial":
+			return "industrial cells unavailable"
+		"missing.zone_park":
+			return "park cells unavailable"
+		"missing.zone_total":
+			return "total zoned cells unavailable"
+		"missing.policy":
+			return "policy state unavailable"
+		"missing.policy_id":
+			return "policy ID unavailable"
+		"missing.policy_name":
+			return "policy name unavailable"
+		"missing.policy_center":
+			return "policy centre unavailable"
+		"missing.policy_radius":
+			return "policy radius unavailable"
+		"missing.policy_tax":
+			return "policy tax unavailable"
+		"missing.policy_funding":
+			return "policy funding unavailable"
+		"missing.policy_construction":
+			return "construction switch unavailable"
+		"reason.unowned":
+			return "unowned"
+		"reason.no_policy":
+			return "no containing policy"
+	return key
+
+
+func _export_reason_text(reasons: Array) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	for key in reasons:
+		var code := str(key)
+		parts.append(_t(
+			"base.ui.district_panel.export." + code,
+			_export_reason_fallback(code)
+		))
+	return " · ".join(parts)
+
+
+func _export_int_cell(value, reasons: Array, key: String) -> String:
+	var parsed = _export_nonneg_int(value)
+	if parsed == null:
+		_export_add_reason(reasons, "missing." + key)
+		return EXPORT_DASH
+	return _fmt_int(int(parsed))
+
+
+func _export_number_cell(value, reasons: Array, key: String, scale: float = 1.0, suffix: String = "") -> String:
+	var parsed = _export_nonneg_number(value)
+	if parsed == null:
+		_export_add_reason(reasons, "missing." + key)
+		return EXPORT_DASH
+	return _fmt_float(float(parsed) * scale, 0) + suffix
+
+
+func _export_row(settlement: Dictionary) -> Array:
+	var reasons: Array = []
+
+	# Settlement identity and membership.
+	var id_value = _export_nonneg_int(settlement.get("id", null))
+	var id_text := EXPORT_DASH
+	if id_value == null:
+		_export_add_reason(reasons, "missing.id")
+	else:
+		id_text = _fmt_int(int(id_value))
+
+	var name_value := _export_text(settlement.get("name", null))
+	var name_text := EXPORT_DASH
+	if name_value.is_empty():
+		_export_add_reason(reasons, "missing.name")
+	else:
+		name_text = name_value
+
+	var owner_value := _export_text(settlement.get("owner", null))
+	var owner_text := EXPORT_DASH
+	if owner_value.is_empty():
+		_export_add_reason(reasons, "missing.owner")
+	else:
+		owner_text = owner_value
+
+	var center = _export_center(settlement.get("center", null))
+	var center_x_text := EXPORT_DASH
+	var center_z_text := EXPORT_DASH
+	if center == null:
+		_export_add_reason(reasons, "missing.center")
+	else:
+		center_x_text = _fmt_float((center as Vector2).x, 0)
+		center_z_text = _fmt_float((center as Vector2).y, 0)
+
+	var radius_value = _export_nonneg_number(settlement.get("radius_m", null))
+	var radius_text := EXPORT_DASH
+	if radius_value == null:
+		_export_add_reason(reasons, "missing.radius")
+	else:
+		var radius_num := float(radius_value)
+		radius_text = _fmt_int(int(radius_num)) if radius_num == floor(radius_num) \
+			else _fmt_float(radius_num, 1)
+
+	var tax_value = _export_nonneg_int(settlement.get("tax_rate", null))
+	var tax_text := EXPORT_DASH
+	if tax_value == null:
+		_export_add_reason(reasons, "missing.tax")
+	else:
+		tax_text = _fmt_int(int(tax_value))
+
+	var owned_raw = settlement.get("owned", null)
+	var owned_valid := owned_raw is bool
+	var owned_text := EXPORT_DASH
+	var owned := false
+	if owned_valid:
+		owned = bool(owned_raw)
+		owned_text = _t(
+			"base.ui.district_panel.export.yes" if owned
+			else "base.ui.district_panel.export.no",
+			"Yes" if owned else "No"
+		)
+	else:
+		_export_add_reason(reasons, "missing.ownership")
+
+	var owner_id_text := EXPORT_DASH
+	if owned_valid and not owned:
+		_export_add_reason(reasons, "reason.unowned")
+	else:
+		var owner_id_value = _export_nonneg_int(settlement.get("owner_id", null))
+		if owner_id_value == null:
+			_export_add_reason(reasons, "missing.owner_id")
+		else:
+			owner_id_text = _fmt_int(int(owner_id_value))
+
+	var members_raw = settlement.get("members", null)
+	var member_count_text := EXPORT_DASH
+	if members_raw is Array:
+		member_count_text = _fmt_int((members_raw as Array).size())
+	else:
+		_export_add_reason(reasons, "missing.members")
+
+	var revision_value = _export_nonneg_int(
+		settlement.get("membership_revision", null)
+	)
+	var revision_text := EXPORT_DASH
+	if revision_value == null:
+		_export_add_reason(reasons, "missing.membership_revision")
+	else:
+		revision_text = _fmt_int(int(revision_value))
+
+	# District summary (derived, read-only bridge query per row).
+	var district_result := _export_district_payload(settlement)
+	var district_ok := bool(district_result.get("ok", false))
+	var district_payload: Dictionary = district_result.get("payload", {})
+	var district_state_text := _t(
+		"base.ui.district_panel.export.state.available" if district_ok
+		else "base.ui.district_panel.export.state.unavailable",
+		"Available" if district_ok else "Unavailable"
+	)
+	var district_cells: Array = []
+	if district_ok:
+		district_cells = [
+			_export_int_cell(district_payload.get("radius_m", null), reasons, "district_radius"),
+			_export_int_cell(district_payload.get("population", null), reasons, "population"),
+			_export_int_cell(district_payload.get("housing_capacity", null), reasons, "housing"),
+			_export_int_cell(district_payload.get("vacancies", null), reasons, "vacancies"),
+			_export_int_cell(district_payload.get("households", null), reasons, "households"),
+			_export_int_cell(district_payload.get("jobs", null), reasons, "jobs"),
+			_export_int_cell(district_payload.get("employed", null), reasons, "employed"),
+			_export_int_cell(district_payload.get("unemployed", null), reasons, "unemployed"),
+			_export_number_cell(district_payload.get("happiness", null), reasons, "happiness", 100.0, "%"),
+			_export_number_cell(district_payload.get("food", null), reasons, "food", 100.0, "%"),
+			_export_number_cell(district_payload.get("water", null), reasons, "water", 100.0, "%"),
+			_export_number_cell(district_payload.get("rest", null), reasons, "rest", 100.0, "%"),
+			_export_number_cell(district_payload.get("average_commute_m", null), reasons, "commute"),
+			_export_int_cell(district_payload.get("completed_buildings", null), reasons, "completed_buildings"),
+			_export_int_cell(district_payload.get("construction_sites", null), reasons, "construction_sites"),
+		]
+	else:
+		_export_add_reason(reasons, "missing.district")
+		for _index in 15:
+			district_cells.append(EXPORT_DASH)
+
+	# Per-district zone mix counts (derived, read-only bridge query per row).
+	var zone_result := _export_zone_payload(settlement)
+	var zone_ok := bool(zone_result.get("ok", false))
+	var zone_payload: Dictionary = zone_result.get("payload", {})
+	var zone_cells: Array = []
+	if zone_ok:
+		var counts_value = zone_payload.get("counts", null)
+		if counts_value is Dictionary:
+			var counts: Dictionary = counts_value
+			for zone_key in EXPORT_ZONE_KEYS:
+				zone_cells.append(_export_int_cell(
+					counts.get(zone_key, null), reasons, "zone_" + zone_key
+				))
+			zone_cells.append(_export_int_cell(
+				counts.get("total", null), reasons, "zone_total"
+			))
+		else:
+			_export_add_reason(reasons, "missing.zone_mix")
+			for _index in 5:
+				zone_cells.append(EXPORT_DASH)
+	else:
+		_export_add_reason(reasons, "missing.zone_mix")
+		for _index in 5:
+			zone_cells.append(EXPORT_DASH)
+
+	# Smallest-id containing policy, as displayed in the summary.
+	var policy_cells: Array = [EXPORT_DASH, EXPORT_DASH, EXPORT_DASH, EXPORT_DASH,
+		EXPORT_DASH, EXPORT_DASH, EXPORT_DASH, EXPORT_DASH]
+	if not _policy_error.is_empty():
+		_export_add_reason(reasons, "missing.policy")
+	elif center == null:
+		_export_add_reason(reasons, "missing.policy")
+	else:
+		var policy := _containing_policy(center)
+		if policy.is_empty():
+			_export_add_reason(reasons, "reason.no_policy")
+		else:
+			var p_id = _export_nonneg_int(policy.get("id", null))
+			if p_id == null:
+				_export_add_reason(reasons, "missing.policy_id")
+			else:
+				policy_cells[0] = _fmt_int(int(p_id))
+			var p_name := _export_text(policy.get("name", null))
+			if p_name.is_empty():
+				_export_add_reason(reasons, "missing.policy_name")
+			else:
+				policy_cells[1] = p_name
+			var p_center = _export_center(policy.get("center", null))
+			if p_center == null:
+				_export_add_reason(reasons, "missing.policy_center")
+			else:
+				policy_cells[2] = _fmt_float((p_center as Vector2).x, 0)
+				policy_cells[3] = _fmt_float((p_center as Vector2).y, 0)
+			var p_radius = _export_nonneg_number(policy.get("radius_m", null))
+			if p_radius == null:
+				_export_add_reason(reasons, "missing.policy_radius")
+			else:
+				var p_radius_num := float(p_radius)
+				policy_cells[4] = _fmt_int(int(p_radius_num)) if p_radius_num == floor(p_radius_num) \
+					else _fmt_float(p_radius_num, 1)
+			var p_tax = _export_nonneg_number(policy.get("tax_multiplier", null))
+			if p_tax == null:
+				_export_add_reason(reasons, "missing.policy_tax")
+			else:
+				policy_cells[5] = _fmt_float(float(p_tax), 2)
+			var p_funding = _export_nonneg_number(policy.get("service_funding", null))
+			if p_funding == null:
+				_export_add_reason(reasons, "missing.policy_funding")
+			else:
+				policy_cells[6] = _fmt_float(float(p_funding), 2)
+			var p_construction = policy.get("construction_allowed", null)
+			if p_construction is bool:
+				policy_cells[7] = _t(
+					"base.ui.district_panel.export.allowed" if bool(p_construction)
+					else "base.ui.district_panel.export.blocked",
+					"Allowed" if bool(p_construction) else "Blocked"
+				)
+			else:
+				_export_add_reason(reasons, "missing.policy_construction")
+
+	var row: Array = [
+		id_text,
+		name_text,
+		owner_text,
+		center_x_text,
+		center_z_text,
+		radius_text,
+		tax_text,
+		owned_text,
+		owner_id_text,
+		member_count_text,
+		revision_text,
+		district_state_text,
+	]
+	row.append_array(district_cells)
+	row.append_array(zone_cells)
+	row.append_array(policy_cells)
+	row.append(_export_reason_text(reasons))
+	return row
+
+
+## Every modeled settlement/district row in deterministic ascending settlement
+## id order, independent of UI selection, list scroll, and payload order.
+## Absent, wrong-type, non-finite, or negative fields stay `—` with an explicit
+## localized Missing reason; nothing is fabricated.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _export_model_ok():
+		return rows
+	for settlement in _export_source_entries():
+		rows.append(_export_row(settlement))
+	return rows
+
+
+func _export_summary_line(rows: Array = []) -> String:
+	var district_count := 0
+	var policy_count := 0
+	var available_text := _t(
+		"base.ui.district_panel.export.state.available", "Available"
+	)
+	for raw in rows:
+		if not (raw is Array):
+			continue
+		var row: Array = raw
+		if row.size() > 32 and str(row[11]) == available_text:
+			district_count += 1
+		if row.size() > 32 and str(row[32]) != EXPORT_DASH:
+			policy_count += 1
+	return _t(
+		"base.ui.district_panel.export.summary",
+		"Districts — {settlements} settlements · {districts} districts · {policies} policies",
+		{
+			"settlements": _fmt_int(rows.size()),
+			"districts": _fmt_int(district_count),
+			"policies": _fmt_int(policy_count),
+		}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_model_ok():
+		return ""
+	var rows := export_rows()
+	if rows.is_empty():
+		return ""
+	var summary := _export_summary_line(rows).replace("\r", " ").replace("\n", " ")
+	var table := format_tsv(export_columns(), rows)
+	return "# " + summary + "\n" + table
+
+
+func export_within_bounds() -> bool:
+	if not _export_model_ok():
+		return false
+	var entries := _export_source_entries()
+	if entries.is_empty() or entries.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var injected_dict: Dictionary = injected
+			var written := bool(injected_dict.get(
+				"written", injected_dict.get("clipboard", false)
+			))
+			return {
+				"clipboard": bool(injected_dict.get("clipboard", written)),
+				"written": written,
+				"reason": str(injected_dict.get(
+					"reason", "" if written else "no_clipboard"
+				)),
+			}
+		var accepted := bool(injected)
+		return {
+			"clipboard": accepted,
+			"written": accepted,
+			"reason": "" if accepted else "no_clipboard",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _missing_status() -> String:
+	if _closed:
+		return "closed"
+	if not is_inside_tree() or not is_visible_in_tree():
+		return "hidden"
+	if _core == null or not _unavailable_code.is_empty():
+		return "unavailable"
+	if _export_source_entries().is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_reason(status: String) -> String:
+	if status == "unavailable":
+		return _unavailable_code if not _unavailable_code.is_empty() else "unavailable"
+	return status
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _t(
+				"base.ui.district_panel.copy_empty" if is_copy
+				else "base.ui.district_panel.export_empty",
+				"No settlements to copy." if is_copy else "No settlements to export."
+			)
+		"closed":
+			return _t(
+				"base.ui.district_panel.copy_closed" if is_copy
+				else "base.ui.district_panel.export_closed",
+				"District panel closed; nothing to copy." if is_copy
+				else "District panel closed; nothing to export."
+			)
+		"hidden":
+			return _t(
+				"base.ui.district_panel.copy_hidden" if is_copy
+				else "base.ui.district_panel.export_hidden",
+				"District panel hidden; nothing to copy." if is_copy
+				else "District panel hidden; nothing to export."
+			)
+	return _t(
+		"base.ui.district_panel.copy_unavailable" if is_copy
+		else "base.ui.district_panel.export_unavailable",
+		"District overview unavailable; nothing to copy." if is_copy
+		else "District overview unavailable; nothing to export."
+	)
+
+
+## Record the full modeled district/settlement rows as TSV in the clipboard
+## (headless reports the unavailable clipboard instead of pretending it wrote).
+## Closed, hidden, empty, or unavailable panels refuse with explicit status.
+func copy_district_panel() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = _missing_reason(missing_status)
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_export_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.district_panel.copied",
+			"Copied {rows} settlement rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.district_panel.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} settlement rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_export_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled district/settlement rows as deterministic TSV.
+## Writes through a `.tmp` sibling plus rename so a partial file never appears
+## under the final name. Closed/hidden/empty/unavailable/oversized panels refuse
+## before any filesystem write; write failures clean the `.tmp` sibling and
+## leave an existing final file untouched. `path` overrides the default
+## `user://exports/district_panel.tsv`; a trailing slash or existing directory
+## target receives the panel filename.
+func export_district_panel(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = _missing_reason(missing_status)
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_export_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := _export_source_entries().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.district_panel.export_too_large",
+			"District overview too large to export."
+		)
+		_set_export_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var blocked_ancestor := false
+	var probe := abs_dir
+	while not probe.is_empty():
+		if FileAccess.file_exists(probe):
+			blocked_ancestor = true
+			break
+		var parent_dir := probe.get_base_dir()
+		if parent_dir == probe:
+			break
+		probe = parent_dir
+	var make_error := ERR_ALREADY_EXISTS
+	if not blocked_ancestor:
+		make_error = DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.district_panel.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_export_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.district_panel.exported",
+		"Exported {rows} settlement rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_export_status(msg)
+	_announce(msg, "export")
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_district_panel()
+
+
+func _on_export_pressed() -> void:
+	export_district_panel()
+
+
+func _set_export_status(text: String) -> void:
+	_status_text = _clip_export(text, A11Y_STATUS_LIMIT)
+	if _export_status != null:
+		_export_status.text = _status_text
+		_export_status.visible = not _status_text.is_empty()
+		_export_status.accessibility_name = _clip_export(_t(
+			"base.ui.district_panel.a11y.status", "Export status"
+		), A11Y_NAME_LIMIT)
+		_export_status.accessibility_description = _clip_export(
+			_status_text if not _status_text.is_empty() else _status_text,
+			A11Y_DESCRIPTION_LIMIT
+		)
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _clip_export(text, A11Y_LIVE_LIMIT)
+	if _live != null:
+		_live.accessibility_live = A11Y_LIVE_POLITE
+		_live.text = message
+		_live.accessibility_name = _clip_export(_t(
+			"base.ui.district_panel.a11y.live", "District panel announcements"
+		), A11Y_NAME_LIMIT)
+		_live.accessibility_description = _clip_export(message, A11Y_DESCRIPTION_LIMIT)
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _make_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
+func _make_action_button(fallback: String, node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = fallback
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(104.0, 28.0)
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
+	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(4)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
 func _rebuild_list() -> void:
 	if _list == null:
 		return
 	_syncing_list = true
 	_list.clear()
-	for settlement in _settlements:
+	for raw in _settlements:
+		if not (raw is Dictionary):
+			continue
+		var settlement: Dictionary = raw
 		var id := int(settlement.get("id", 0))
 		var center := _settlement_center(settlement)
 		_list.add_item("#%s  %s  ·  %s  ·  centre (%s, %s)  ·  r %s m  ·  tax %s%%" % [
@@ -897,6 +2217,7 @@ func _rebuild_list() -> void:
 		if id == _selected_id:
 			_list.select(_list.item_count - 1)
 	_syncing_list = false
+	_refresh_export_actions()
 	_refresh_state_label()
 
 
@@ -943,8 +2264,9 @@ func _step_selection(step: int) -> void:
 	if _settlements.is_empty():
 		return
 	var ids: Array[int] = []
-	for settlement in _settlements:
-		ids.append(int(settlement.get("id", 0)))
+	for raw in _settlements:
+		if raw is Dictionary:
+			ids.append(int((raw as Dictionary).get("id", 0)))
 	ids.sort()
 	var index := ids.find(_selected_id)
 	if index < 0:
@@ -1027,6 +2349,10 @@ func accessibility_snapshot() -> Dictionary:
 		"refresh": _a11y_entry(_refresh_button, "button"),
 		"previous": _a11y_entry(_previous_button, "button"),
 		"next": _a11y_entry(_next_button, "button"),
+		"copy": _a11y_entry(_copy_button, "button"),
+		"export": _a11y_entry(_export_button, "button"),
+		"export_status": _a11y_entry(_export_status, "status"),
+		"export_live": _a11y_entry(_live, "status"),
 		"empty": _a11y_entry(_empty_label, "status"),
 		"message": _a11y_entry(_message_label, "status"),
 	}
@@ -1249,6 +2575,39 @@ func _refresh_accessibility() -> void:
 		_next_button.accessibility_description = (
 			"Selects the next settlement in ascending id order, wrapping."
 		)
+	if _copy_button != null:
+		var copy_text := _t("base.ui.district_panel.copy", "Copy")
+		_copy_button.accessibility_name = _clip_export(copy_text, A11Y_NAME_LIMIT)
+		_copy_button.accessibility_description = _clip_export(_t(
+			"base.ui.district_panel.copy_desc",
+			"Copy the full district overview as TSV."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _export_button != null:
+		var export_text := _t("base.ui.district_panel.export", "Export TSV")
+		_export_button.accessibility_name = _clip_export(export_text, A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip_export(_t(
+			"base.ui.district_panel.export_desc",
+			"Save the full district overview as a TSV file."
+		), A11Y_DESCRIPTION_LIMIT)
+	if _export_status != null:
+		var status_name := _clip_export(_t(
+			"base.ui.district_panel.a11y.status", "Export status"
+		), A11Y_NAME_LIMIT)
+		_export_status.accessibility_name = status_name
+		_export_status.accessibility_description = _clip_export(
+			_status_text if not _status_text.is_empty() else status_name,
+			A11Y_DESCRIPTION_LIMIT
+		)
+	if _live != null:
+		var live_name := _clip_export(_t(
+			"base.ui.district_panel.a11y.live", "District panel announcements"
+		), A11Y_NAME_LIMIT)
+		_live.accessibility_name = live_name
+		_live.accessibility_live = A11Y_LIVE_POLITE
+		_live.accessibility_description = _clip_export(
+			_last_announcement if not _last_announcement.is_empty() else live_name,
+			A11Y_DESCRIPTION_LIMIT
+		)
 	if _empty_label != null:
 		_empty_label.accessibility_name = "Settlement list status"
 		_empty_label.accessibility_description = _empty_label.text
@@ -1296,6 +2655,48 @@ func _selected_row_text() -> String:
 ## actions are ignored and leave the last action unchanged. This is the
 ## synthetic entry point used by the headless smoke; live joypad events call the
 ## same dispatch through `_unhandled_input`.
+## Keyboard routing for focused Copy/Export controls and Ctrl+C. Row/seed
+## navigation stays on the existing native focus path; unknown keys fall through.
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if ctrl and not shift and code == KEY_C:
+		copy_district_panel()
+		return true
+	if has_action_focus():
+		if not shift and not ctrl and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			return _activate_action()
+		if not shift and not ctrl and code == KEY_LEFT:
+			return _move_action_controls(-1)
+		if not shift and not ctrl and code == KEY_RIGHT:
+			return _move_action_controls(1)
+	return false
+
+
+## Pad routing for the focusable action pair. Rows/paging keep the existing
+## deterministic gamepad model in `gamepad_action`.
+func handle_pad(action: String) -> bool:
+	if not has_action_focus():
+		return false
+	match action:
+		"ui_left":
+			return _move_action_controls(-1)
+		"ui_right":
+			return _move_action_controls(1)
+		"ui_accept":
+			return _activate_action()
+		"ui_cancel":
+			_release_action_focus()
+			_gamepad_focus = "list"
+			return true
+	return false
+
+
+func _text_entry_has_focus() -> bool:
+	if not is_inside_tree() or get_viewport() == null:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	return owner is LineEdit or owner is TextEdit
+
+
 func gamepad_action(action: String) -> Dictionary:
 	_dispatch_gamepad(action)
 	return gamepad_snapshot()
@@ -1319,19 +2720,30 @@ func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
 	var handled := false
-	match action:
-		"ui_up":
-			handled = _gamepad_step(-1)
-		"ui_down":
-			handled = _gamepad_step(1)
-		"ui_left":
-			handled = _gamepad_focus_move(-1)
-		"ui_right":
-			handled = _gamepad_focus_move(1)
-		"ui_accept":
-			handled = _gamepad_accept()
-		"ui_cancel":
-			handled = _gamepad_cancel()
+	if has_action_focus():
+		match action:
+			"ui_left":
+				handled = _move_action_controls(-1)
+			"ui_right":
+				handled = _move_action_controls(1)
+			"ui_accept":
+				handled = _activate_action()
+			"ui_cancel":
+				handled = _gamepad_cancel()
+	else:
+		match action:
+			"ui_up":
+				handled = _gamepad_step(-1)
+			"ui_down":
+				handled = _gamepad_step(1)
+			"ui_left":
+				handled = _gamepad_focus_move(-1)
+			"ui_right":
+				handled = _gamepad_focus_move(1)
+			"ui_accept":
+				handled = _gamepad_accept()
+			"ui_cancel":
+				handled = _gamepad_cancel()
 	if not handled:
 		return false
 	_gamepad_active = action != "ui_cancel"
@@ -1344,19 +2756,41 @@ func _dispatch_gamepad(action: String) -> bool:
 func _gamepad_step(step: int) -> bool:
 	if _settlements.is_empty():
 		return false
+	_release_action_focus()
 	_gamepad_focus = "list"
 	_step_selection(step)
 	return true
 
 
-## Left/Right move the logical focus onto the two read-only paging buttons.
+## Left/Right move the logical focus onto the two read-only paging buttons,
+## then onto the Copy/Export action pair when it is visible. From the list the
+## first step keeps the original Previous (left) / Next (right) semantics.
 func _gamepad_focus_move(direction: int) -> bool:
-	_gamepad_focus = "previous" if direction < 0 else "next"
+	var ring: Array[String] = ["previous", "next"]
+	if _export_actions_available():
+		ring.append("copy")
+		ring.append("export")
+	var effective := -direction if is_layout_rtl() else direction
+	if not ring.has(_gamepad_focus):
+		if effective < 0:
+			_gamepad_focus = "previous"
+		else:
+			_gamepad_focus = "next"
+	else:
+		var index := ring.find(_gamepad_focus)
+		_gamepad_focus = str(ring[posmod(index + effective, ring.size())])
+	if _gamepad_focus == "copy" and _copy_button != null and _copy_button.visible 			and not _copy_button.disabled:
+		_copy_button.grab_focus()
+	elif _gamepad_focus == "export" and _export_button != null 			and _export_button.visible and not _export_button.disabled:
+		_export_button.grab_focus()
+	else:
+		_release_action_focus()
 	return true
 
 
-## Accept presses the focused paging button, or re-reads the selected row when
-## focus is on the list. Every branch is a read: no bridge mutation.
+## Accept presses the focused paging button or Copy/Export action, or re-reads
+## the selected row when focus is on the list. Every branch is a read except
+## the explicit copy/export action (still read-only over the bridge).
 func _gamepad_accept() -> bool:
 	match _gamepad_focus:
 		"previous":
@@ -1369,6 +2803,12 @@ func _gamepad_accept() -> bool:
 				return false
 			_on_next_pressed()
 			return true
+		"copy":
+			copy_district_panel()
+			return true
+		"export":
+			export_district_panel()
+			return true
 		"list":
 			if _settlements.is_empty():
 				return false
@@ -1380,6 +2820,7 @@ func _gamepad_accept() -> bool:
 ## Cancel releases the gamepad focus; selection, bridge state, and the panel
 ## digest stay exactly as they were.
 func _gamepad_cancel() -> bool:
+	_release_action_focus()
 	_gamepad_focus = "list"
 	return true
 
@@ -1387,6 +2828,13 @@ func _gamepad_cancel() -> bool:
 ## Process one live joypad event. Keys keep their native focus/list behavior;
 ## this only consumes pad buttons and the left stick.
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo and not _text_entry_has_focus():
+			var code := key.keycode if key.keycode != 0 else key.physical_keycode
+			if handle_key(code, key.shift_pressed, key.ctrl_pressed):
+				get_viewport().set_input_as_handled()
+				return
 	var action := _gamepad_action_for_event(event)
 	if action.is_empty():
 		return
@@ -1496,6 +2944,25 @@ func _build_ui() -> void:
 	_message_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.add_child(_message_label)
 
+	_export_status = Label.new()
+	_export_status.name = "DistrictPanelExportStatus"
+	_export_status.text = ""
+	_export_status.visible = false
+	_export_status.add_theme_color_override("font_color", TEXT_COLOR)
+	_export_status.add_theme_font_size_override("font_size", 12)
+	_export_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_export_status)
+
+	_live = Label.new()
+	_live.name = "DistrictPanelExportLive"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	root.add_child(_live)
+	_refresh_export_labels()
+
 
 func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
@@ -1533,6 +3000,24 @@ func _build_toolbar() -> Control:
 	_next_button.text = "Next"
 	_next_button.pressed.connect(_on_next_pressed)
 	row.add_child(_next_button)
+
+	_action_bar = HBoxContainer.new()
+	_action_bar.name = "DistrictPanelActions"
+	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.visible = false
+	row.add_child(_action_bar)
+
+	_copy_button = _make_action_button("Copy", "DistrictPanelCopy")
+	_copy_button.visible = false
+	_copy_button.disabled = true
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_action_bar.add_child(_copy_button)
+
+	_export_button = _make_action_button("Export TSV", "DistrictPanelExport")
+	_export_button.visible = false
+	_export_button.disabled = true
+	_export_button.pressed.connect(_on_export_pressed)
+	_action_bar.add_child(_export_button)
 
 	_state_label = Label.new()
 	_state_label.add_theme_color_override("font_color", TEXT_COLOR)
