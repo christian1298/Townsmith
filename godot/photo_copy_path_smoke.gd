@@ -298,12 +298,20 @@ func _run_gallery() -> void:
 		and gallery.copy_path_focused() \
 		and gallery.copy_path_button().has_focus() \
 		and gallery.announce_count() == ann + 1, "copy.activate_keyboard") and copy_ok
-	focus_ok = _check("focus", gallery.cycle_focus(1) == "delete_all" \
+	focus_ok = _check("focus", gallery.cycle_focus(1) == "copy_metadata" \
+		and gallery.copy_metadata_focused() \
+		and gallery.copy_metadata_button().has_focus() \
+		and gallery.cycle_focus(1) == "export_tsv" \
+		and gallery.export_tsv_focused() \
+		and gallery.export_tsv_button().has_focus() \
+		and gallery.cycle_focus(1) == "delete_all" \
 		and gallery.delete_all_focused() \
 		and gallery.delete_all_button().has_focus() \
 		and gallery.cycle_focus(1) == "grid" \
 		and gallery.focused_button().has_focus() \
 		and gallery.cycle_focus(-1) == "delete_all" \
+		and gallery.cycle_focus(-1) == "export_tsv" \
+		and gallery.cycle_focus(-1) == "copy_metadata" \
 		and gallery.cycle_focus(-1) == "copy_path" \
 		and gallery.copy_path_focused() \
 		and gallery.copy_path_button().has_focus() \
@@ -750,6 +758,10 @@ func _run_world() -> void:
 		and gallery.copy_path_focused() \
 		and gallery.copy_path_button().has_focus(), "world.tab_copy_path")
 	_check(["focus", "pad"], world._handle_photo_gallery_event(_key(KEY_UP)) \
+		and gallery.copy_metadata_focused() \
+		and world._handle_photo_gallery_event(_key(KEY_UP)) \
+		and gallery.export_tsv_focused() \
+		and world._handle_photo_gallery_event(_key(KEY_UP)) \
 		and gallery.delete_all_focused() \
 		and world._handle_photo_gallery_event(_key(KEY_UP)) \
 		and gallery.sort_focused() \
@@ -757,7 +769,7 @@ func _run_world() -> void:
 		and gallery.focused_button().has_focus(), "world.up_chain_wrap")
 	gallery.focus_copy_path()
 	_check(["focus", "pad"], world._handle_photo_gallery_event(_key(KEY_RIGHT)) \
-		and gallery.delete_all_focused() \
+		and gallery.copy_metadata_focused() \
 		and world._handle_photo_gallery_event(_key(KEY_LEFT)) \
 		and gallery.copy_path_focused() \
 		and world._handle_photo_gallery_event(_key(KEY_LEFT)) \
@@ -767,6 +779,10 @@ func _run_world() -> void:
 		and gallery.sort_focused() \
 		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
 		and gallery.copy_path_focused() \
+		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
+		and gallery.copy_metadata_focused() \
+		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
+		and gallery.export_tsv_focused() \
 		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_UP)) \
 		and gallery.delete_all_focused() \
 		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_DOWN)) \
@@ -782,7 +798,7 @@ func _run_world() -> void:
 	gallery.focus_copy_path()
 	_check(["pad", "focus"], world._handle_photo_gallery_event(
 		_pad(JOY_BUTTON_DPAD_RIGHT)
-	) and gallery.delete_all_focused() \
+	) and gallery.copy_metadata_focused() \
 		and world._handle_photo_gallery_event(_pad(JOY_BUTTON_DPAD_LEFT)) \
 		and gallery.copy_path_focused(), "pad.left_right_ring")
 
