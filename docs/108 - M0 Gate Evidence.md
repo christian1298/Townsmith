@@ -119,6 +119,17 @@ PAUSE_MENU status=ok checks=62 a11y=1 focus=1 pad=1
 
 `log` is the same resolved directory the text marker prints. A failing smoke stops the run, prints the error object, and exits 1; a missing Godot binary keeps its exit 2 and prints `{"status":"error","step":"godot"}`. Arguments are strict: at most one log-dir plus `--json` (or `--self-test` alone); duplicate `--json`, `--json=VALUE`, unknown flags, and a second positional print a bounded stderr diagnostic and exit 2. `--self-test` runs fixture checks against a temporary fake list, fake smokes, and a fake Godot stub without writing the repository, and prints `M0_JSON_SELFTEST cases=N status=ok`.
 
+### JSON shard runner
+
+`scripts/run_m0_smokes.sh` keeps the text markers as the default. `--json` prints exactly one compact object on stdout instead:
+
+```json
+{"status":"ok","count":17,"names":[{"name":"main_menu","script":"scripts/smoke_main_menu.sh"}]}
+{"status":"ok","shard":0,"shards":4,"count":5,"smokes":["main_menu","campaign_panel","resume","world_scene","pause_menu"]}
+```
+
+`--names --json` wraps the canonical array from `scripts/m0_smoke_list.sh --json` as `names`; a shard lists the smokes it actually ran. A failing smoke stops the shard and prints `{"status":"error","shard":0,"step":"<name>"}` with exit 1. Progress lines and failure diagnostics stay on stderr, and each smoke's verbose output goes to a temporary log, so stdout stays exactly one object. Arguments are strict: at most two numeric positionals (none with `--names`), no duplicate flags, no `--json=VALUE`, no unknown flags; a violation prints a bounded stderr diagnostic and exits 2. `--self-test` drives fixture stubs through the test-only `TOWNSMITH_M0_SMOKE_FIXTURES` override without running a real smoke and prints `M0_SHARD_JSON_SELFTEST cases=N status=ok`.
+
 ## 4. Rust gate (CI-equivalent)
 
 | Command | Result | Evidence |
