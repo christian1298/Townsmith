@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - performance
@@ -31,6 +31,8 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 
 > [!info] Phase 0 microbenchmark and harness v0
 > `./scripts/bench_core.sh` runs the core microbenchmarks three times and writes `benchmarks/results/phase0_core_summary.json`: chunk meshing, worldgen/streaming/edit deltas, terrain meshing, and the 1M-cohort tick.
+>
+> It honors `CARGO_TARGET_DIR` (absolute, or relative to the current directory as Cargo resolves it) for both the build and the binary invocations instead of assuming `<repo>/target`. `--json` replaces the pretty summary and `BENCHMARK_RESULT` marker on stdout with one compact, key-sorted object (`format_version`, `suite`, `status`, `runs`, `summary`, `scenes`); the summary file is still written, and the object carries no timestamp so repeated runs are byte-identical. Strict CLI parsing rejects zero/non-numeric `RUNS`, extra positionals, `--json=VALUE`, duplicate `--json`, and unknown flags with exit 2 and bounded errors. `--self-test` drives a throwaway copy against fake cargo/bench binaries, checking the median math, absolute/relative target-dir resolution, the JSON shape and determinism, failure propagation, and strict flags; it prints `BENCH_CORE_JSON_SELFTEST cases=<n> status=ok` without running the real benchmarks or writing `benchmarks/results`.
 >
 > `GODOT=/path/to/godot ./scripts/bench_godot.sh` runs the deterministic `phase0_flyover_v1` route three times and writes `benchmarks/results/godot_phase0_summary.json`. For city scenes, set `CITY_TIER=early|mid|late` and pass a `phase0_city_*.json` route; see [[23 - City Rendering Benchmark]]. Pass a third argument to use another route, e.g. `benchmarks/routes/phase0_streaming_flyover.json` for the multi-chunk streaming route; its summary is written to `benchmarks/results/godot_phase0_streaming_flyover_summary.json`. The summary includes `chunks_loaded_min/median/max`, `chunks_ready_median`, `chunks_pending_median`, per-run `commit_checksums`, and `commit_order_stable` (diagnostic on the moving route; use the staged smoke for determinism). It builds the terrain scene, moves the camera by elapsed time, records frame times, hitches, and 1% lows. It currently runs headless when no display is available; those frame times validate the route/JSON path but are **not** representative of rendering performance. Use a display and the target machine for real numbers. Record the streaming counters with the result.
 >
