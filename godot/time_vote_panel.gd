@@ -38,6 +38,17 @@ extends PanelContainer
 ## no panel state/permissions, and touches no socket, protocol, save, or
 ## checksum. Headless/no-clipboard runs record the exact text and report the
 ## unavailable outcome honestly through the clipboard seam.
+##
+## Export TSV: a focusable **Export TSV** action beside Copy exports the FULL
+## modeled vote as deterministic localized TSV (Section, Field, Value, Missing)
+## in fixed field order, independent of focus. Absent fields keep `—` plus a
+## localized Missing reason (abstain is not on the wire; voters and the required
+## majority are derived only from modeled counts). Export writes atomically
+## through a `.tmp` sibling plus rename to `user://exports/time_vote.tsv`
+## (injectable directory and bounds, 1,024-row / 1 MiB caps) and is the only
+## write: it never emits a vote command or mutates status, permissions, error
+## state, or any store/save. Copy and Export share the closed gold focus ring
+## (Left/Right switch, Enter/Space/A/click activate, D-pad/A on pad).
 
 signal command_issued(command: Dictionary)
 
@@ -48,6 +59,40 @@ const A11Y_DESC_LIMIT := 240
 const A11Y_STATUS_LIMIT := 160
 const A11Y_LIVE_LIMIT := 120
 const NOT_AVAILABLE := "—"
+
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "time_vote.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+
+## Fixed export row order: section id, field id. Labels, sections, and Missing
+## reasons resolve from `base.ui.time_vote.export_*` keys; field values come
+## from the modeled status only (never fabricated).
+const EXPORT_FIELDS := [
+	["vote", "vote_id"],
+	["vote", "kind"],
+	["vote", "proposal"],
+	["vote", "state"],
+	["vote", "status"],
+	["vote", "initiator"],
+	["vote", "checksum"],
+	["tally", "yes"],
+	["tally", "no"],
+	["tally", "abstain"],
+	["tally", "voters"],
+	["tally", "online"],
+	["tally", "majority"],
+	["window", "started_tick"],
+	["window", "ends_tick"],
+	["window", "remaining"],
+	["window", "cooldown_until"],
+	["window", "cooldown_remaining"],
+	["clock", "paused"],
+	["clock", "clock"],
+	["permissions", "can_vote"],
+	["permissions", "is_admin"],
+	["error", "error"],
+]
 
 ## Fixed order of copied status rows: field id, label key suffix, fallback.
 const COPY_FIELDS := [
@@ -120,15 +165,27 @@ var _copy_status_label: Label
 var _copy_live: Label
 var _copy_status_kind := ""
 var _copy_status_reason := ""
+var _copy_status_params: Dictionary = {}
 var _copy_requests := 0
 var _last_copied_text := ""
 var _last_copy_result: Dictionary = {}
 var _clipboard_writer: Callable
 
+var _export_button: Button
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _export_requests := 0
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
+var _reduced_motion := false
+
 
 func _ready() -> void:
 	if _box == null:
 		_build_ui()
+	_wire_action_focus()
 	_apply_direction()
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
@@ -303,6 +360,10 @@ func snapshot() -> Dictionary:
 		"render_checksum": _fnv32(render),
 		"copy_available": _status_available(),
 		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_available": _status_available(),
+		"export_enabled": _export_button != null and not _export_button.disabled,
+		"export_requests": _export_requests,
+		"export_rows": export_rows().size(),
 		"snapshot_text": snapshot_text(),
 		"copy_status": copy_status_text(),
 	}
@@ -332,8 +393,11 @@ func accessibility_snapshot() -> Dictionary:
 		"cancel": _a11y_entry(_cancel, "button"),
 		"status": _a11y_entry(_error_label, "status"),
 		"copy": _a11y_entry(_copy_button, "button"),
+		"export": _a11y_entry(_export_button, "button"),
 		"copy_status": _a11y_entry(_copy_status_label, "status"),
 		"copy_live": _a11y_entry(_copy_live, "status"),
+		"export_status": _a11y_entry(_copy_status_label, "status"),
+		"export_live": _a11y_entry(_copy_live, "status"),
 	}
 
 
@@ -390,6 +454,10 @@ func _build_copy_ui() -> void:
 	_copy_button = _add_button(copy_row, func() -> void: _on_copy_pressed())
 	_copy_button.name = "CopyStatusButton"
 	_style_copy_button(_copy_button)
+
+	_export_button = _add_button(copy_row, func() -> void: _on_export_pressed())
+	_export_button.name = "ExportTsvButton"
+	_style_copy_button(_export_button)
 
 	_copy_status_label = _add_label(0)
 	_copy_status_label.name = "CopyStatus"
@@ -622,6 +690,76 @@ func focus_copy() -> bool:
 	return _copy_button.has_focus()
 
 
+func export_focused() -> bool:
+	return _export_button != null and _export_button.visible \
+		and not _export_button.disabled and _export_button.has_focus()
+
+
+func focus_export() -> bool:
+	if _export_button == null or not _export_button.is_visible_in_tree() \
+			or _export_button.disabled:
+		return false
+	_export_button.grab_focus()
+	return _export_button.has_focus()
+
+
+func focused_action() -> String:
+	if copy_focused():
+		return "copy"
+	if export_focused():
+		return "export"
+	return ""
+
+
+func has_action_focus() -> bool:
+	return focused_action() != ""
+
+
+## Closed Copy/Export pair: Left/Up steps back, Right/Down steps forward.
+## With no action focused, any direction enters the pair at Copy.
+func _focus_action_pair(delta: int) -> bool:
+	if export_focused():
+		if delta < 0:
+			return focus_copy()
+		return true
+	if copy_focused():
+		if delta > 0:
+			return focus_export()
+		return true
+	return focus_copy()
+
+
+func _wire_action_focus() -> void:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
+		return
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty():
+			return false
+	return true
+
+
+func set_reduced_motion(value: bool) -> void:
+	_reduced_motion = value
+
+
+func reduced_motion() -> bool:
+	return _reduced_motion
+
+
 func _status_available() -> bool:
 	return _has_status and not _status.is_empty()
 
@@ -650,11 +788,33 @@ func _clip(text: String, limit: int) -> String:
 	return clipped
 
 
-func _tsv_field(value: String) -> String:
-	if value.contains("\t") or value.contains("\n") \
-			or value.contains("\r") or value.contains("\""):
-		return "\"" + value.replace("\"", "\"\"") + "\""
-	return value
+## Quote TSV fields containing tabs, newlines, carriage returns, quotes, or
+## backslashes. Backslashes are preserved verbatim inside the quoted field
+## (TSV has no backslash escape; only quotes are doubled).
+func tsv_escape(value: String) -> String:
+	if not (value.contains("\t") or value.contains("\n")
+			or value.contains("\r") or value.contains("\"")
+			or value.contains("\\")):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
 
 
 func _copy_field_value(field: String) -> String:
@@ -719,7 +879,7 @@ func snapshot_text() -> String:
 	for row in COPY_FIELDS:
 		var label := _tr(str(row[1]))
 		var value := _copy_field_value(str(row[0]))
-		lines.append(_tsv_field(label) + "\t" + _tsv_field(value))
+		lines.append(tsv_escape(label) + "\t" + tsv_escape(value))
 	return "\n".join(lines) + "\n"
 
 
@@ -727,7 +887,9 @@ func status_summary_text() -> String:
 	return snapshot_text()
 
 
-func _copy_status_message(kind: String, reason: String = "") -> String:
+func _copy_status_message(
+		kind: String, reason: String = "", params: Dictionary = {}
+) -> String:
 	match kind:
 		"copied":
 			return _tr("copied")
@@ -739,6 +901,16 @@ func _copy_status_message(kind: String, reason: String = "") -> String:
 			if reason == "absent":
 				return _tr("copy_absent")
 			return _tr("copy_empty")
+		"exported":
+			return _tr("exported", params)
+		"export_absent":
+			return _tr("export_absent")
+		"export_empty":
+			return _tr("export_empty")
+		"export_too_large":
+			return _tr("export_too_large")
+		"export_failed":
+			return _tr("export_failed", params)
 	return ""
 
 
@@ -760,10 +932,13 @@ func _apply_copy_status(message: String) -> void:
 		)
 
 
-func _set_copy_status(kind: String, reason: String = "") -> void:
+func _set_copy_status(
+		kind: String, reason: String = "", params: Dictionary = {}
+) -> void:
 	_copy_status_kind = kind
 	_copy_status_reason = reason
-	_apply_copy_status(_copy_status_message(kind, reason))
+	_copy_status_params = params.duplicate(true)
+	_apply_copy_status(_copy_status_message(kind, reason, params))
 
 
 func _refresh_copy_texts() -> void:
@@ -775,6 +950,14 @@ func _refresh_copy_texts() -> void:
 			_tr("copy_a11y_name"), A11Y_NAME_LIMIT)
 		_copy_button.accessibility_description = _clip(
 			_tr("copy_desc"), A11Y_DESC_LIMIT)
+	if _export_button != null:
+		var export_text := _clip(_tr("export"), A11Y_NAME_LIMIT)
+		_export_button.text = export_text
+		_export_button.tooltip_text = export_text
+		_export_button.accessibility_name = _clip(
+			_tr("export_a11y_name"), A11Y_NAME_LIMIT)
+		_export_button.accessibility_description = _clip(
+			_tr("export_desc"), A11Y_DESC_LIMIT)
 	if _copy_status_label != null:
 		_copy_status_label.accessibility_name = _clip(
 			_tr("copy_status_a11y_name"), A11Y_NAME_LIMIT)
@@ -783,20 +966,21 @@ func _refresh_copy_texts() -> void:
 			_tr("copy_live_name"), A11Y_NAME_LIMIT)
 	if not _copy_status_kind.is_empty():
 		_apply_copy_status(_copy_status_message(
-			_copy_status_kind, _copy_status_reason))
+			_copy_status_kind, _copy_status_reason, _copy_status_params))
 	elif _copy_status_label != null:
 		_apply_copy_status("")
 
 
 func _sync_copy_action() -> void:
-	if _copy_button == null:
-		return
 	var available := _status_available()
-	_copy_button.visible = available
-	_copy_button.disabled = not available
-	_copy_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
-	if not available and _copy_button.has_focus():
-		_copy_button.release_focus()
+	for button in [_copy_button, _export_button]:
+		if button == null:
+			continue
+		button.visible = available
+		button.disabled = not available
+		button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+		if not available and button.has_focus():
+			button.release_focus()
 
 
 ## Headless/injectable clipboard seam: normal display servers write through
@@ -890,41 +1074,352 @@ func _on_copy_pressed() -> void:
 	copy_status()
 
 
+# --- Export TSV (read-only presentation action) ---------------------------
+
+
+func _on_export_pressed() -> void:
+	export_tsv()
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable; a
+## non-positive value restores the shipped constant.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func export_columns() -> Array:
+	return [
+		_tr("export_column_section"),
+		_tr("export_column_field"),
+		_tr("export_column_value"),
+		_tr("export_column_missing"),
+	]
+
+
+func _present(value: String) -> Dictionary:
+	return {"value": value, "missing": ""}
+
+
+func _missing(field: String) -> Dictionary:
+	return {
+		"value": NOT_AVAILABLE,
+		"missing": _tr("export_reason_" + field),
+	}
+
+
+## One modeled export cell. Values come only from the status dictionary plus
+## local permissions; derived counts use modeled fields or stay `—`.
+func _export_field(field: String) -> Dictionary:
+	match field:
+		"vote_id":
+			if _has_numeric("vote_id"):
+				return _present(_fmt_int(_vote_id()))
+			return _missing("vote_id")
+		"kind":
+			return _present(_tr("export_kind_time"))
+		"proposal":
+			if not _status.has("action"):
+				return _missing("proposal")
+			var action = _status["action"]
+			if action == null:
+				return _present(_tr("none"))
+			if not (action is String) or str(action).is_empty():
+				return _missing("proposal")
+			return _present(str(action))
+		"state":
+			var state = _status.get("state", null)
+			if not (state is String) or str(state).is_empty():
+				return _missing("state")
+			return _present(_state())
+		"status":
+			return _present(_state_text())
+		"initiator":
+			if not _status.has("initiator") or not (_status["initiator"] is String):
+				return _missing("initiator")
+			return _present(_initiator_display())
+		"checksum":
+			var checksum = _status.get("checksum", null)
+			if not (checksum is String) or str(checksum).is_empty():
+				return _missing("checksum")
+			return _present(str(checksum))
+		"yes":
+			return _present(_fmt_int(_yes_count())) if _has_numeric("yes") \
+				else _missing("yes")
+		"no":
+			return _present(_fmt_int(_no_count())) if _has_numeric("no") \
+				else _missing("no")
+		"abstain":
+			return _present(_fmt_int(_int_field("abstain"))) \
+				if _has_numeric("abstain") else _missing("abstain")
+		"voters":
+			if _has_numeric("voters"):
+				return _present(_fmt_int(_int_field("voters")))
+			if _has_numeric("yes") and _has_numeric("no"):
+				return _present(_fmt_int(_yes_count() + _no_count()))
+			return _missing("voters")
+		"online":
+			return _present(_fmt_int(_online_count())) \
+				if _has_numeric("online") else _missing("online")
+		"majority":
+			if _has_numeric("required_majority"):
+				return _present(_fmt_int(_int_field("required_majority")))
+			if _has_numeric("online"):
+				return _present(_fmt_int(_online_count() / 2 + 1))
+			return _missing("majority")
+		"started_tick":
+			return _present(_fmt_int(_int_field("started_tick"))) \
+				if _has_numeric("started_tick") else _missing("started_tick")
+		"ends_tick":
+			return _present(_fmt_int(_int_field("ends_tick"))) \
+				if _has_numeric("ends_tick") else _missing("ends_tick")
+		"remaining":
+			if _has_numeric("ends_tick") and _has_numeric("clock"):
+				return _present(_fmt_int(
+					maxi(_int_field("ends_tick") - _clock(), 0)))
+			return _missing("remaining")
+		"cooldown_until":
+			return _present(_fmt_int(_cooldown_until())) \
+				if _has_numeric("cooldown_until") else _missing("cooldown_until")
+		"cooldown_remaining":
+			if _has_numeric("cooldown_until") and _has_numeric("clock"):
+				return _present(_fmt_int(_cooldown_remaining()))
+			return _missing("cooldown_remaining")
+		"paused":
+			if not _status.has("paused") or not (_status["paused"] is bool):
+				return _missing("paused")
+			return _present(_yes_no(_paused()))
+		"clock":
+			return _present(_fmt_int(_clock())) if _has_numeric("clock") \
+				else _missing("clock")
+		"can_vote":
+			return _present(_yes_no(_can_vote))
+		"is_admin":
+			return _present(_yes_no(_is_admin))
+		"error":
+			return _present(
+				_error_text() if _error_code != "" else _tr("a11y_status_idle"))
+	return _missing("state")
+
+
+## One row per modeled field in fixed `EXPORT_FIELDS` order, independent of UI
+## focus or status dictionary insertion order. No status/empty status: [].
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _status_available():
+		return rows
+	for entry in EXPORT_FIELDS:
+		var cell := _export_field(str(entry[1]))
+		var missing := str(cell["missing"])
+		rows.append([
+			_tr("export_section_" + str(entry[0])),
+			_tr("export_field_" + str(entry[1])),
+			str(cell["value"]),
+			missing if not missing.is_empty() else _tr("export_none"),
+		])
+	return rows
+
+
+func export_within_bounds() -> bool:
+	if not _status_available():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func export_text() -> String:
+	if not _status_available():
+		return ""
+	var summary := _tr("export_summary", {
+		"title": _tr("title"),
+		"state": _state_text() if _status.has("state") else _tr("none"),
+	})
+	var table := format_tsv(export_columns(), export_rows())
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if table.is_empty():
+		return ""
+	return "# " + summary.replace("\n", " ") + "\n" + table + "\n"
+
+
+## Export the full modeled vote table atomically (`.tmp` sibling + rename).
+## Read-only presentation action: the export file is the only write; it never
+## emits `command_issued` or mutates the status/permissions/error model.
+func export_tsv(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false, "status": "empty", "reason": "", "path": "", "file": "",
+		"rows": 0, "bytes": 0, "written": false, "text": "", "error": "",
+		"message": "",
+	}
+	if not _status_available():
+		var empty_reason := "absent" if not _has_status else "empty"
+		result["reason"] = empty_reason
+		result["error"] = empty_reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status(
+			"export_absent" if empty_reason == "absent" else "export_empty")
+		result["message"] = copy_status_text()
+		return result
+	var row_count := export_rows().size()
+	result["rows"] = row_count
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["reason"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		_set_copy_status("export_too_large")
+		result["message"] = copy_status_text()
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status("export_failed", fail_reason, {"reason": fail_reason})
+		result["message"] = copy_status_text()
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	_set_copy_status("exported", "", {
+		"rows": _fmt_int(row_count), "file": abs_path.get_file(),
+	})
+	result["message"] = copy_status_text()
+	return result
+
+
 ## Keyboard contract shared by `_input()` and the headless smoke. Ctrl+C copies
-## from anywhere in the panel; Enter/Space/A activates a focused Copy status.
+## from anywhere in the panel; Left/Right (and Up/Down) walk the closed
+## Copy/Export pair; Enter/Space/A activates the focused action.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
-	if _copy_button == null:
+	if _copy_button == null or _export_button == null:
 		return false
 	if ctrl and not shift and code == KEY_C:
 		copy_status()
 		return true
-	if copy_focused() and not shift and not ctrl \
-			and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
-		copy_status()
-		return true
+	if shift or ctrl:
+		return false
+	if code in [KEY_LEFT, KEY_UP]:
+		return _focus_action_pair(-1)
+	if code in [KEY_RIGHT, KEY_DOWN]:
+		return _focus_action_pair(1)
+	if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		if copy_focused():
+			copy_status()
+			return true
+		if export_focused():
+			export_tsv()
+			return true
 	return false
 
 
-## Gamepad seam: D-pad focuses Copy status, A accepts it.
+## Gamepad seam: D-pad enters/walks the Copy/Export pair, A accepts.
 func handle_pad(action: String) -> bool:
-	if _copy_button == null:
+	if _copy_button == null or _export_button == null:
 		return false
 	match action:
 		"ui_accept":
 			if copy_focused():
 				copy_status()
 				return true
+			if export_focused():
+				export_tsv()
+				return true
 			return false
-		"ui_left", "ui_right", "ui_up", "ui_down":
-			return focus_copy()
+		"ui_left", "ui_up":
+			return _focus_action_pair(-1)
+		"ui_right", "ui_down":
+			return _focus_action_pair(1)
 	return false
 
 
 func handle_joy_button(button: int) -> bool:
 	match button:
-		JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN:
+		JOY_BUTTON_DPAD_UP:
+			return handle_pad("ui_up")
+		JOY_BUTTON_DPAD_DOWN:
 			return handle_pad("ui_down")
-		JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT:
+		JOY_BUTTON_DPAD_LEFT:
+			return handle_pad("ui_left")
+		JOY_BUTTON_DPAD_RIGHT:
 			return handle_pad("ui_right")
 		JOY_BUTTON_A:
 			return handle_pad("ui_accept")
