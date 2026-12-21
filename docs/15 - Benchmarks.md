@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - performance
@@ -39,6 +39,9 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > `GODOT=/path/to/godot ./scripts/smoke_stream_order.sh` is the headless determinism gate. It stages the camera through chunk centers `(0,0) → (1,0) → (2,0) → (1,0)`, drains the queue and worker pool at each stage (`commit_barrier`), runs the staged route twice, and fails unless both runs have an identical full commit sequence, checksum, commit count, and final `chunks_loaded`. It prints `STREAM_ORDER_SMOKE status=ok stream_order=ok checksum=… commits=… loaded=…`. A developer-machine headless run gives `checksum=ea5bc6f9 commits=59 loaded=30 stages=4`.
 >
 > **Deterministic smoke timeouts (audit F-071).** Neither smoke waits on wall time for its result. `stream_order_smoke.gd` bounds each stage by a **12,000-frame** budget; its 90 s wall-clock deadline is a liveness backstop only (a wedged worker thread) and stays under the wrapper's 120 s per-run `timeout` so the script reports `liveness_timeout` / `frame_budget_exceeded` itself. `main.gd --smoke` (the `smoke_godot.sh` streaming check) uses the same shape: 12,000 frames for the first 3 × 3 chunk ring with a 45 s backstop under that wrapper's 60 s timeout. Both loops await `process_frame`; neither sleeps or spins.
+
+> [!info] Godot route runner JSON summary (`bench_godot.sh --json`)
+> `GODOT=/path/to/godot ./scripts/bench_godot.sh [RUNS] [DURATION] [ROUTE] --json` prints exactly one compact, key-sorted JSON object on stdout instead of the pretty summary; default text output and the summary-file write are unchanged: `{"duration":<s>,"medians":{...},"per_run":[{...}],"route":"<route basename>","runs":<n>,"status":"ok"}`. `medians` carries the same aggregated metrics as the text summary's `results` (frame metrics, streaming counters, commit checksums/counts, and city/voxel timings when the route provides them); `per_run` has one entry per run in order with `run`, `chunks_loaded`, `results`, `streaming`, `city`, and `voxel_instances`. Godot's own output is suppressed or left on stderr, and the object contains no timestamps or absolute paths, so repeated runs on the same inputs are byte-identical. A failed Godot run keeps the existing stderr line, prints `{"code":"godot_failed","error":"...","run":<n>,"runs":<n>,"status":"error"}`, and exits with Godot's status. Usage errors (non-numeric/zero `RUNS` or `DURATION`, missing route, extra positionals, duplicate `--json`, `--json=VALUE`, unknown flags) exit 2 with a bounded stderr message, plus `{"code":"bench_godot.usage","error":"...","status":"error"}` when an exact `--json` was supplied. `./scripts/bench_godot.sh --self-test` runs deterministic cases against a fake Godot in a temp directory (odd/even median math, canonical/deterministic JSON, failure propagation, missing route, strict flags), writes nothing under `benchmarks/results`, and prints `BENCH_GODOT_JSON_SELFTEST cases=<n> status=ok`.
 
 > [!info] Player-facing benchmark screen (report + live run)
 > `godot --path godot res://bench_screen.tscn` opens `godot/bench_screen.tscn`. It reads the existing `benchmarks/results/godot_phase0_city_{early,mid,late}_summary.json` files and shows three scene cards (median FPS, 1% low, hitches, sample count), a per-scene and overall rating, recommended settings, and a combined JSON export. The export defaults to `user://benchmark_report.json`; pass `--output PATH` to override it. Ratings use median-FPS thresholds: **excellent ≥60**, **good ≥45**, **playable ≥30**, **low <30**. The overall rating is the worst scene rating, not an average.
