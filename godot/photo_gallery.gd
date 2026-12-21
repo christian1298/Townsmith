@@ -62,11 +62,19 @@ extends RefCounted
 ##   the adjacent neighbor, closing it only when the list becomes empty.
 ## - The overlay lives on its own CanvasLayer above photo mode (88) and below
 ##   the pause overlay (90), and it is hidden unless opened.
-## - Thumbnail textures come from a bounded in-memory LRU cache keyed by path +
+## - Thumbnail textures come from a two-level bounded cache keyed by path +
 ##   modification time + file size + load settings, so reopening or refreshing
-##   the 24-photo grid reuses decoded textures. Deleted, renamed, or replaced
-##   files and changed folders invalidate stale entries; corrupt files are
-##   never cached. Nothing is persisted to disk.
+##   the 24-photo grid reuses decoded textures. L1 is the in-memory LRU
+##   (24 entries / 8 MiB); L2 is a persistent PNG thumbnail store under
+##   `user://photo_thumb_cache/<folder-hash>/`, so a new gallery session (or
+##   the next app launch) does not re-decode unchanged photos either. L2 is
+##   bounded by entry count and bytes with deterministic oldest-write-first
+##   eviction and a filename tie-break, is pruned when photos are deleted,
+##   renamed, or replaced (mtime + size identity), and never writes into the
+##   photo folder. A corrupt or unreadable L2 entry is deleted, counted, and
+##   replaced by a fresh decode; a failed L2 read/write degrades to a normal
+##   decode and never crashes. `clear_disk_cache()` removes every L2 file
+##   safely.
 
 const UiDirection = preload("res://ui_direction.gd")
 const MAX_ENTRIES := 24
@@ -103,6 +111,15 @@ const EXPORT_DASH := "—"
 const CACHE_MAX_ENTRIES := MAX_ENTRIES
 const CACHE_MAX_BYTES := 8 * 1024 * 1024
 const CACHE_ENTRY_OVERHEAD_BYTES := 512
+## L2: persistent encoded thumbnails under the user data directory, keyed by
+## the same identity as L1. Four grids' worth of entries and a small byte
+## ceiling keep the folder cheap to scan; eviction is oldest-write-first with
+## a filename tie-break so the same inputs always leave the same files.
+const CACHE_DISK_DIR := "user://photo_thumb_cache"
+const CACHE_DISK_PREFIX := "thumb-"
+const CACHE_DISK_EXT := ".png"
+const CACHE_DISK_MAX_ENTRIES := 96
+const CACHE_DISK_MAX_BYTES := 16 * 1024 * 1024
 
 var _host: Node
 var _i18n
@@ -170,6 +187,20 @@ var _cache_misses := 0
 var _cache_decodes := 0
 var _cache_evictions := 0
 var _cache_invalidations := 0
+## L2 persistent store state. _disk_names is the sorted on-disk file list and
+## _disk_bytes its total size, refreshed after every write/delete/scan.
+var _disk_enabled := true
+var _disk_max_entries := CACHE_DISK_MAX_ENTRIES
+var _disk_max_bytes := CACHE_DISK_MAX_BYTES
+var _disk_names: Array = []
+var _disk_bytes := 0
+var _disk_hits := 0
+var _disk_misses := 0
+var _disk_writes := 0
+var _disk_evictions := 0
+var _disk_deletes := 0
+var _disk_corrupt := 0
+var _disk_write_failures := 0
 
 
 ## Build the overlay on the host scene. `directory` is a Godot path
@@ -555,6 +586,100 @@ func cache_invalidations() -> int:
 	return _cache_invalidations
 
 
+## L2 persistent-cache diagnostics and test hooks.
+func cache_dir() -> String:
+	return _disk_dir()
+
+
+func cache_disk_enabled() -> bool:
+	return _disk_enabled
+
+
+func cache_disk_hits() -> int:
+	return _disk_hits
+
+
+func cache_disk_misses() -> int:
+	return _disk_misses
+
+
+func cache_disk_writes() -> int:
+	return _disk_writes
+
+
+func cache_disk_evictions() -> int:
+	return _disk_evictions
+
+
+func cache_disk_deletes() -> int:
+	return _disk_deletes
+
+
+func cache_disk_corrupt() -> int:
+	return _disk_corrupt
+
+
+func cache_disk_write_failures() -> int:
+	return _disk_write_failures
+
+
+func cache_disk_entries() -> int:
+	return _disk_names.size()
+
+
+func cache_disk_bytes() -> int:
+	return _disk_bytes
+
+
+func cache_disk_limit_entries() -> int:
+	return _disk_max_entries
+
+
+func cache_disk_limit_bytes() -> int:
+	return _disk_max_bytes
+
+
+## Sorted file names currently in this gallery's L2 folder.
+func cache_disk_names() -> Array:
+	return _disk_names.duplicate()
+
+
+## Test hook: disable L2 (a normal decode still succeeds) or re-enable it.
+func set_disk_cache_enabled(enabled: bool) -> void:
+	_disk_enabled = enabled
+	if enabled:
+		_refresh_disk_index()
+	else:
+		_disk_names.clear()
+		_disk_bytes = 0
+
+
+## Test hook: tighten/restore the L2 bounds; non-positive values restore the
+## shipped defaults. Trims immediately so bounds hold before the next write.
+func set_disk_cache_bounds(max_entries: int, max_bytes: int) -> void:
+	_disk_max_entries = max_entries if max_entries > 0 else CACHE_DISK_MAX_ENTRIES
+	_disk_max_bytes = max_bytes if max_bytes > 0 else CACHE_DISK_MAX_BYTES
+	_refresh_disk_index()
+	_trim_disk_cache()
+
+
+## Remove every L2 file for this gallery folder. The folder itself, photos,
+## saves, and the L1 memory cache are untouched; the next open re-decodes.
+func clear_disk_cache() -> int:
+	var removed := 0
+	_refresh_disk_index()
+	for name in _disk_names.duplicate():
+		var size := _disk_file_size(str(name))
+		if _disk_remove_file(_disk_absolute(str(name))):
+			_disk_drop_name(str(name), size)
+			removed += 1
+			_disk_deletes += 1
+	var absolute_dir := ProjectSettings.globalize_path(_disk_dir())
+	if DirAccess.dir_exists_absolute(absolute_dir):
+		DirAccess.remove_absolute(absolute_dir)
+	return removed
+
+
 ## One read-only snapshot of the cache counters, limits, and LRU order.
 func cache_snapshot() -> Dictionary:
 	return {
@@ -569,6 +694,20 @@ func cache_snapshot() -> Dictionary:
 		"invalidations": _cache_invalidations,
 		"load_key": CACHE_LOAD_KEY,
 		"paths": _cache_order.duplicate(),
+		"disk_enabled": _disk_enabled,
+		"disk_dir": _disk_dir(),
+		"disk_entries": _disk_names.size(),
+		"disk_limit_entries": _disk_max_entries,
+		"disk_bytes": _disk_bytes,
+		"disk_limit_bytes": _disk_max_bytes,
+		"disk_hits": _disk_hits,
+		"disk_misses": _disk_misses,
+		"disk_writes": _disk_writes,
+		"disk_evictions": _disk_evictions,
+		"disk_deletes": _disk_deletes,
+		"disk_corrupt": _disk_corrupt,
+		"disk_write_failures": _disk_write_failures,
+		"disk_names": _disk_names.duplicate(),
 	}
 
 
@@ -581,6 +720,7 @@ func refresh() -> int:
 	_corrupt = 0
 	var files := _scan_photo_files()
 	_prune_cache(files)
+	_prune_disk_cache(files)
 	var pending: Array = []
 	for item in files:
 		var path := str(item["path"])
@@ -2944,13 +3084,16 @@ func _thumbnail_for(path: String, modified: int, size: int) -> Dictionary:
 			return {"texture": cached["texture"], "key": key, "hit": true}
 		_invalidate_cache_path(path)
 	_cache_misses += 1
-	var image := _load_image(path)
+	var image := _disk_load(key)
 	if image == null:
-		return {}
-	_make_cache_thumbnail(image)
+		image = _load_image(path)
+		if image == null:
+			return {}
+		_make_cache_thumbnail(image)
+		_disk_store(key, image)
+		_cache_decodes += 1
 	var bytes := image.get_data().size() + CACHE_ENTRY_OVERHEAD_BYTES
 	var texture := ImageTexture.create_from_image(image)
-	_cache_decodes += 1
 	return {"texture": texture, "key": key, "bytes": bytes, "hit": false}
 
 
@@ -3030,6 +3173,10 @@ func _touch_cache_path(path: String) -> void:
 
 
 func _invalidate_cache_path(path: String) -> void:
+	if _cache.has(path):
+		var cached: Dictionary = _cache[path]
+		if _disk_remove_key(str(cached.get("key", ""))):
+			_disk_deletes += 1
 	if _remove_cache_path(path):
 		_cache_invalidations += 1
 
@@ -3058,6 +3205,212 @@ func _clear_cache() -> void:
 	_cache.clear()
 	_cache_order.clear()
 	_cache_bytes = 0
+
+
+# --- persistent thumbnail cache (L2) ---------------------------------------
+
+## Per-folder L2 directory: `user://photo_thumb_cache/<sha256(folder)>`. The
+## folder shard keeps galleries over different folders from pruning or
+## evicting each other's entries.
+func _disk_dir() -> String:
+	return CACHE_DISK_DIR.path_join(_directory.sha256_text())
+
+
+func _disk_file(key: String) -> String:
+	return _disk_dir().path_join(
+		CACHE_DISK_PREFIX + key.sha256_text() + CACHE_DISK_EXT
+	)
+
+
+func _disk_absolute(name: String) -> String:
+	return ProjectSettings.globalize_path(_disk_dir().path_join(name))
+
+
+func _disk_absolute_for_key(key: String) -> String:
+	return ProjectSettings.globalize_path(_disk_file(key))
+
+
+## L2 lookup: returns the encoded thumbnail image or null. A missing file is a
+## miss; a non-PNG, oversized, or unreadable file is counted corrupt, removed,
+## and treated as a miss so the caller decodes the source and replaces it.
+func _disk_load(key: String) -> Image:
+	if not _disk_enabled or key.is_empty():
+		return null
+	var absolute := _disk_absolute_for_key(key)
+	if not FileAccess.file_exists(absolute):
+		_disk_misses += 1
+		return null
+	var image := _load_cache_png(absolute)
+	if image == null:
+		_disk_corrupt += 1
+		_disk_misses += 1
+		if _disk_remove_file(absolute):
+			_disk_deletes += 1
+		return null
+	_disk_hits += 1
+	return image
+
+
+## Read an L2 PNG quietly: check the signature before the loader can log an
+## error on text/truncated files, then bound the decoded dimensions.
+func _load_cache_png(absolute: String) -> Image:
+	var file := FileAccess.open(absolute, FileAccess.READ)
+	if file == null:
+		return null
+	var magic := file.get_buffer(8)
+	file.close()
+	if magic.size() != 8:
+		return null
+	if magic != PackedByteArray([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]):
+		return null
+	var image := Image.new()
+	if image.load(absolute) != OK or image.is_empty():
+		return null
+	if image.get_width() <= 0 or image.get_height() <= 0 \
+			or image.get_width() > CACHE_THUMB_WIDTH \
+			or image.get_height() > CACHE_THUMB_HEIGHT:
+		return null
+	return image
+
+
+## L2 write: atomic `.tmp` + rename of the bounded PNG. Failures are silent
+## (counted) and never affect the in-memory thumbnail or the photo folder.
+func _disk_store(key: String, image: Image) -> void:
+	if not _disk_enabled or key.is_empty() or image == null or image.is_empty():
+		return
+	var absolute := _disk_absolute_for_key(key)
+	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
+	var temp := absolute + ".tmp"
+	var name := absolute.get_file()
+	var previous := _disk_file_size(name) if _disk_names.has(name) else -1
+	if image.save_png(temp) != OK:
+		if FileAccess.file_exists(temp):
+			DirAccess.remove_absolute(temp)
+		_disk_write_failures += 1
+		return
+	if FileAccess.file_exists(absolute):
+		DirAccess.remove_absolute(absolute)
+	if DirAccess.rename_absolute(temp, absolute) != OK:
+		DirAccess.remove_absolute(temp)
+		_disk_write_failures += 1
+		return
+	_disk_writes += 1
+	if not _disk_names.has(name):
+		_disk_names.append(name)
+		_disk_names.sort()
+	_disk_bytes = maxi(0, _disk_bytes - maxi(previous, 0)) \
+		+ maxi(_disk_file_size(name), 0)
+	_trim_disk_cache()
+
+
+## Re-scan the L2 folder into the sorted file index and total byte size.
+func _refresh_disk_index() -> void:
+	_disk_names.clear()
+	_disk_bytes = 0
+	if not _disk_enabled:
+		return
+	var dir := DirAccess.open(ProjectSettings.globalize_path(_disk_dir()))
+	if dir == null:
+		return
+	var names: Array = []
+	for file in dir.get_files():
+		var name := str(file)
+		if name.begins_with(CACHE_DISK_PREFIX) and name.ends_with(CACHE_DISK_EXT):
+			names.append(name)
+	names.sort()
+	for name in names:
+		var size := _disk_file_size(str(name))
+		if size < 0:
+			continue
+		_disk_names.append(str(name))
+		_disk_bytes += size
+
+
+func _disk_file_size(name: String) -> int:
+	var file := FileAccess.open(_disk_absolute(name), FileAccess.READ)
+	if file == null:
+		return -1
+	return file.get_length()
+
+
+func _disk_remove_file(absolute: String) -> bool:
+	if not FileAccess.file_exists(absolute):
+		return false
+	return DirAccess.remove_absolute(absolute) == OK
+
+
+func _disk_remove_key(key: String) -> bool:
+	if not _disk_enabled or key.is_empty():
+		return false
+	var name := _disk_file(key).get_file()
+	var size := _disk_file_size(name)
+	var removed := _disk_remove_file(_disk_absolute_for_key(key))
+	if removed:
+		_disk_drop_name(name, size)
+	return removed
+
+
+## Keep the in-memory index in step with one removed file.
+func _disk_drop_name(name: String, bytes: int) -> void:
+	_disk_names.erase(name)
+	_disk_bytes = maxi(0, _disk_bytes - maxi(bytes, 0))
+
+
+## Drop L2 entries whose source identity is no longer in the folder listing
+## (deleted, renamed, or replaced with a changed mtime/size). Scoped to this
+## gallery folder's own shard, so other galleries are never pruned.
+func _prune_disk_cache(files: Array) -> void:
+	if not _disk_enabled:
+		return
+	var current: Dictionary = {}
+	for item in files:
+		var key := _cache_key(
+			str(item["path"]), int(item["modified"]), int(item["size"])
+		)
+		current[CACHE_DISK_PREFIX + key.sha256_text() + CACHE_DISK_EXT] = true
+	_refresh_disk_index()
+	for name in _disk_names.duplicate():
+		if current.has(str(name)):
+			continue
+		var size := _disk_file_size(str(name))
+		if _disk_remove_file(_disk_absolute(str(name))):
+			_disk_drop_name(str(name), size)
+			_disk_deletes += 1
+
+
+## Evict oldest-written entries first (mtime, then filename) until both the
+## entry and byte ceilings hold. Deterministic for a fixed file set.
+func _trim_disk_cache() -> void:
+	if not _disk_enabled:
+		return
+	var entries: Array = []
+	for name in _disk_names:
+		var size := _disk_file_size(str(name))
+		if size < 0:
+			continue
+		entries.append({
+			"name": str(name),
+			"bytes": size,
+			"modified": int(FileAccess.get_modified_time(
+				_disk_absolute(str(name))
+			)),
+		})
+	entries.sort_custom(_disk_eviction_before)
+	var total := _disk_bytes
+	while (entries.size() > _disk_max_entries or total > _disk_max_bytes) \
+			and not entries.is_empty():
+		var victim: Dictionary = entries.pop_front()
+		if not _disk_remove_file(_disk_absolute(str(victim["name"]))):
+			continue
+		_disk_drop_name(str(victim["name"]), int(victim["bytes"]))
+		total -= int(victim["bytes"])
+		_disk_evictions += 1
+
+
+func _disk_eviction_before(a: Dictionary, b: Dictionary) -> bool:
+	if int(a["modified"]) != int(b["modified"]):
+		return int(a["modified"]) < int(b["modified"])
+	return str(a["name"]) < str(b["name"])
 
 
 func _load_image(path: String) -> Image:
