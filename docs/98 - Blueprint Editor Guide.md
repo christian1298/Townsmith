@@ -365,6 +365,39 @@ content, an unwritable target, no volume/history mutation, and EN/DE.
 Only the package and its thumbnail are exported. World references, mod
 dependencies, and resource packs are not bundled.
 
+## 22e. Copy a library hash (2026-12-20)
+
+The editor library popup action row has a focusable **Copy hash** button between
+Repair and Export. It is visible only while the popup is open and enabled only
+while a highlighted package row has a non-empty full content hash; on an empty
+library or a missing/closed selection it is disabled and focus falls back to a
+valid popup control. Activating it by click, focused `Enter`/`Space`/`A`, or
+gamepad A copies the exact full hash (for example `blake3:…`) as the clipboard
+text, with no package name, path, or extra prose. `Ctrl+C` copies the highlighted
+hash while the popup is open and keeps copying the voxel selection outside it.
+Left/Right walk the action row and the existing Up/Down row highlight, A load,
+B/Esc close, Shift+Up/Down marks, Ctrl+A mark-all, and repair/export/delete/
+refresh/close behavior stay unchanged.
+
+The clipboard seam matches the standalone browser: a real
+`DisplayServer.clipboard_set` write is attempted only when the display is not
+headless and advertises the clipboard feature. Headless or clipboard-less runs
+record the exact copied hash for tests and assistive technology and show the
+localized "Clipboard unavailable; hash recorded." status instead of claiming a
+write. The popup status line is a bounded polite live region; EN/DE labels and
+pseudo-expanded a11y names/descriptions stay within 120/240/160 bounds. Copying
+never writes the library, packages, thumbnails, volume, selection, undo/redo
+history, or editor config.
+
+`EDITOR_LIBRARY_COPY_HASH status=ok checks=78 copy=1 hash=1 empty=1 focus=1 pad=1 i18n=1 readonly=1`
+covers empty/closed/disabled states and focus fallback, exact full-hash click
+and focused Enter/Space/A/Ctrl+C copy for the highlighted row, headless
+recording with honest status, gamepad A and action-row ring traversal,
+preserved row pad behavior, EN/DE labels and pseudo a11y bounds, and unchanged
+library/thumbnail/config/volume/history checksums. `scripts/smoke_editor_library_copy_hash.sh`
+runs it headless twice under isolated data/library roots and requires identical
+markers; it prints `EDITOR_LIBRARY_COPY_HASH_SMOKE OK ...`.
+
 
 ## 26. Right-to-left shell mirroring (2026-12-29)
 

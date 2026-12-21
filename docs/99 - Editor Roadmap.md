@@ -30,7 +30,7 @@ tags: [editor, roadmap, phase-7]
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
 | Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
 | Save/load | F5/F9, three slots, metadata, save-to-library |
-| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes); standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview, with deterministic Copy hash (`Y`/`Ctrl+C`) and Copy details (`Ctrl+Shift+C` or focused click/Enter/Space/A) actions |
+| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes), has a focusable **Copy hash** action (`Enter`/`Space`/`A`/click or `Ctrl+C` while open), and offers Export/Delete/Repair; standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview, with deterministic Copy hash (`Y`/`Ctrl+C`) and Copy details (`Ctrl+Shift+C` or focused click/Enter/Space/A) actions |
 | Thumbnails | 128×128 PNG per saved package under `user://blueprints/thumbnails/<hash>.png`; viewport capture in windowed runs, deterministic volume render headless |
 | New blueprint | **New** / `Ctrl+N` clears voxels, history, selection, name/author/tags after a confirmation (A confirms, B cancels); camera and bounds stay |
 | Stats warnings | The stats readout warns when a non-empty volume has no enclosed room or the structure state is invalid |
@@ -68,6 +68,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0` | Regenerate missing previews from packages |
 | `EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` | Delete a library package with confirmation |
 | `EDITOR_LIBRARY_EXPORT status=ok checks=16 exported=1 replace=1 cancel=1` | Export a library package with replace confirmation |
+| `EDITOR_LIBRARY_COPY_HASH status=ok checks=78 copy=1 hash=1 empty=1 focus=1 pad=1 i18n=1 readonly=1` | Copy the highlighted library package full hash (headless records exact text) |
 | `EDITOR_BACK status=ok checks=9 menu=1 requests=1` | Confirmed return to the main menu |
 | `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1` | Duplicate save slot from the picker |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
