@@ -23,6 +23,13 @@ extends VBoxContainer
 ## focus ring; Enter/A on a forecast row expands its detail and announces the
 ## detail through a bounded polite live region. Expansion is instant and the
 ## panel reveal goes through `UiMotion`, so Reduced motion is respected.
+## A focusable Sort control cycles presentation-only forecast modes (Default,
+## Day, Weather type, Intensity, Construction effect, Heating demand) with
+## numeric-aware comparison and stable day/kind/offset tie-breakers. The sorted
+## order feeds display, a11y labels, expansion identity, and Copy/Export
+## together; the current-conditions rows stay pinned. Default preserves the
+## exact legacy row and TSV order. Sort is session-only and resets on reveal;
+## it never touches a store or save.
 ## Focusable Copy and Export TSV actions join the same ring (visible/enabled
 ## only while the panel is open with modeled weather): Copy uses a clipboard
 ## seam and Export writes an atomic `user://exports/season.tsv` with every
@@ -45,6 +52,24 @@ const MAX_EXPORT_BYTES := 1_048_576
 
 const SEASON_CODES := ["spring", "summer", "autumn", "winter"]
 const CONDITION_CODES := ["clear", "rain", "snow"]
+
+const SORT_DEFAULT := "default"
+const SORT_DAY := "day"
+const SORT_WEATHER := "weather"
+const SORT_INTENSITY := "intensity"
+const SORT_EFFECT := "effect"
+const SORT_HEAT := "heat"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_DAY, SORT_WEATHER, SORT_INTENSITY, SORT_EFFECT, SORT_HEAT,
+]
+const SORT_KEYS := {
+	"default": ["base.ui.season.sort.default", "Default"],
+	"day": ["base.ui.season.sort.day", "Day"],
+	"weather": ["base.ui.season.sort.weather", "Weather type"],
+	"intensity": ["base.ui.season.sort.intensity", "Intensity"],
+	"effect": ["base.ui.season.sort.effect", "Construction effect"],
+	"heat": ["base.ui.season.sort.heat", "Heating demand"],
+}
 const SEASON_FALLBACK := {
 	"spring": "Spring", "summer": "Summer", "autumn": "Autumn", "winter": "Winter",
 }
@@ -91,6 +116,9 @@ var _expanded: Dictionary = {}
 var _action_bar: HBoxContainer
 var _copy_button: Button
 var _export_button: Button
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
+var _forecast_order: Array = [0, 1, 2]
 var _status: Label
 var _status_text := ""
 var _live: Label
@@ -183,6 +211,10 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 
+	_sort_button = _make_action_button("Sort: Default", "SeasonSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
+
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "SeasonActions"
 	_action_bar.add_theme_constant_override("separation", 6)
@@ -254,6 +286,7 @@ func refresh(data: Dictionary, forecast: Array = [], visuals_enabled := true) ->
 	if parsed.is_empty():
 		_available = false
 		_forecast = []
+		reset_sort(false)
 		_state = {"available": false, "reason": _reason_code(data)}
 		_refusal_status = ""
 		if data.is_empty():
@@ -285,6 +318,7 @@ func refresh(data: Dictionary, forecast: Array = [], visuals_enabled := true) ->
 
 
 func reveal() -> void:
+	reset_sort(false)
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -360,6 +394,48 @@ func actions_visible() -> bool:
 		and is_visible_in_tree()
 
 
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_active() -> bool:
+	return _sort_mode != SORT_DEFAULT
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
+func focus_sort() -> bool:
+	if _sort_button == null or not _sort_button.is_visible_in_tree() \
+			or _sort_button.disabled:
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+## Forecast offsets (0-based) in the current display order. Default is the
+## legacy 0,1,2 order; every other mode is a deterministic permutation.
+func forecast_order() -> Array:
+	return _forecast_order.duplicate()
+
+
 func status_text() -> String:
 	return _status_text
 
@@ -409,6 +485,8 @@ func announce_count() -> int:
 
 
 func has_action_focus() -> bool:
+	if has_sort_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
@@ -419,6 +497,8 @@ func has_control_focus() -> bool:
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -524,6 +604,21 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right":
+				return cycle_sort(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				if focus_copy():
+					return true
+				return focus_first()
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -563,6 +658,8 @@ func handle_pad(action: String) -> bool:
 
 
 func handle_accept() -> bool:
+	if has_sort_focus():
+		return cycle_sort(1)
 	if has_action_focus():
 		_activate_action()
 		return true
@@ -581,6 +678,13 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_season()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				return cycle_sort(-1)
+			if code == KEY_RIGHT or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return cycle_sort(1)
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -649,6 +753,10 @@ func accessibility_snapshot() -> Dictionary:
 		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
 		"export": _export_button.accessibility_name if _export_button != null else "",
 		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"sort": _sort_button.accessibility_name if _sort_button != null else "",
+		"sort_desc": _sort_button.accessibility_description if _sort_button != null else "",
+		"sort_text": _sort_button.text if _sort_button != null else "",
+		"sort_mode": _sort_mode,
 		"status": _status.accessibility_name if _status != null else "",
 		"rows": rows,
 		"live": {
@@ -658,6 +766,228 @@ func accessibility_snapshot() -> Dictionary:
 			"level": int(_live.accessibility_live),
 		},
 	}
+
+
+# --- sort -----------------------------------------------------------------
+
+
+## Cycle the session-only presentation sort mode. Refuses (no state change,
+## no announcement) while the section has no modeled weather.
+func cycle_sort(step: int = 1) -> bool:
+	if not _available or _sort_button == null:
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := posmod(current + step, SORT_ORDER.size())
+	_sort_mode = str(SORT_ORDER[next])
+	_after_sort_change(true)
+	return true
+
+
+## Select a known deterministic sort mode. Unknown codes and empty/unavailable
+## states are refused; empty aliases Default. Session-only: never writes a
+## store, save, or export.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not _available or _sort_button == null:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_after_sort_change(announce_change)
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset session sort to Default. Called when the dashboard opens (reveal) and
+## when the section loses its model; focus is left alone unless a reorder moved
+## a focused row (rows stay focused by widget).
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_forecast_order = [0, 1, 2]
+	if _available:
+		_render_available()
+	_refresh_sort_label()
+	if announce_change and _available:
+		_announce(_sort_announcement(), "sort")
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _after_sort_change(announce_change: bool) -> void:
+	if _available:
+		_render_available()
+	_refresh_sort_label()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+
+
+func _sort_mode_text(mode: String) -> String:
+	var spec: Array = SORT_KEYS.get(mode, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return _t("base.ui.season.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(
+		_t("base.ui.season.sort.label", "Sort: {mode}", {"mode": mode_text}),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_name = _clip(
+		_t(
+			"base.ui.season.sort.a11y_name",
+			"Sort forecast rows: {mode}",
+			{"mode": mode_text}
+		),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.season.sort.a11y_desc",
+			"Press Enter, Space, A, Left, or Right to change the forecast sort order."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	var count := _forecast_count()
+	if count == 0:
+		return _t(
+			"base.ui.season.sort.announce_empty",
+			"Sorted by {mode}. No forecast rows.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.season.sort.announce",
+		"Sorted by {mode}. {count} forecast rows.",
+		{"mode": mode_text, "count": _fmt_int(count)}
+	)
+
+
+## Forecast offsets in deterministic display order. Default keeps the legacy
+## 0,1,2 order; other modes sort a copy with stable tie-breakers so consumers
+## (display, a11y, expansion identity, Copy/Export) all agree.
+func _ordered_forecast_indices() -> Array:
+	var indices: Array = []
+	for index in _forecast.size():
+		indices.append(index)
+	if _sort_mode == SORT_DEFAULT or indices.size() < 2:
+		return indices
+	indices.sort_custom(_forecast_index_before)
+	return indices
+
+
+func _forecast_entry(index: int) -> Dictionary:
+	if index < 0 or index >= _forecast.size():
+		return {}
+	var entry = _forecast[index]
+	return entry if entry is Dictionary else {}
+
+
+## Primary value for the active mode. `present=false` means the row is missing
+## or the compared field is absent/invalid; those rows always sort last.
+func _forecast_primary(index: int) -> Dictionary:
+	var entry := _forecast_entry(index)
+	if entry.is_empty():
+		return {"present": false, "value": 0.0}
+	match _sort_mode:
+		SORT_DAY:
+			var day = _number(entry.get("day", null))
+			if day == null or float(day) < 0.0:
+				return {"present": false, "value": 0.0}
+			return {"present": true, "value": float(day)}
+		SORT_WEATHER:
+			var condition := str(entry.get("condition", ""))
+			if condition.is_empty():
+				return {"present": false, "value": 0.0}
+			var rank := CONDITION_CODES.find(condition)
+			return {
+				"present": true,
+				"value": float(rank if rank >= 0 else CONDITION_CODES.size()),
+			}
+		SORT_INTENSITY:
+			var intensity = _number(entry.get("intensity", null))
+			return {
+				"present": intensity != null,
+				"value": float(intensity) if intensity != null else 0.0,
+			}
+		SORT_EFFECT:
+			var speed = _number(entry.get("construction_speed", null))
+			return {
+				"present": speed != null,
+				"value": float(speed) if speed != null else 0.0,
+			}
+		SORT_HEAT:
+			var heating = _number(entry.get("heating_demand", null))
+			return {
+				"present": heating != null,
+				"value": float(heating) if heating != null else 0.0,
+			}
+	return {"present": true, "value": float(index)}
+
+
+## Numeric-aware primary compare. Day/weather ascend; intensity and heating
+## demand put the strongest first; construction effect puts the slowest
+## (strongest slowdown) first.
+func _primary_compare(left: float, right: float) -> int:
+	if left == right:
+		return 0
+	var descending := _sort_mode in [SORT_INTENSITY, SORT_HEAT]
+	if descending:
+		return -1 if left > right else 1
+	return -1 if left < right else 1
+
+
+func _forecast_day(index: int) -> float:
+	var entry := _forecast_entry(index)
+	var day = _number(entry.get("day", null))
+	if day == null or float(day) < 0.0:
+		return INF
+	return float(day)
+
+
+func _forecast_kind(index: int) -> int:
+	return 0 if not _forecast_entry(index).is_empty() else 1
+
+
+## Stable tie-breakers: primary value, then forecast day ascending (unknown
+## last), then row kind (modeled forecast before missing), then original offset.
+func _forecast_index_before(left, right) -> bool:
+	var left_index := int(left)
+	var right_index := int(right)
+	var a := _forecast_primary(left_index)
+	var b := _forecast_primary(right_index)
+	var a_present := bool(a["present"])
+	var b_present := bool(b["present"])
+	if a_present != b_present:
+		return a_present
+	if a_present:
+		var compared := _primary_compare(float(a["value"]), float(b["value"]))
+		if compared != 0:
+			return compared < 0
+	var left_day := _forecast_day(left_index)
+	var right_day := _forecast_day(right_index)
+	if left_day != right_day:
+		return left_day < right_day
+	var left_kind := _forecast_kind(left_index)
+	var right_kind := _forecast_kind(right_index)
+	if left_kind != right_kind:
+		return left_kind < right_kind
+	return left_index < right_index
 
 
 # --- copy / export ---------------------------------------------------------
@@ -1001,15 +1331,20 @@ func _export_row(offset: int, raw, is_current: bool) -> Array:
 	return cells
 
 
-## All modeled rows in deterministic order: current day then forecast offsets
-## 1-3, independent of UI expansion, payload key order, or display caps. Fields
-## absent or invalid in the payload stay `—` with an explicit localized reason.
+## All modeled rows in deterministic order: current day then the forecast rows
+## in the active sort order (Default keeps offsets 1-3), independent of UI
+## expansion, payload key order, or display caps. Fields absent or invalid in
+## the payload stay `—` with an explicit localized reason.
 func export_rows() -> Array:
 	var rows: Array = []
 	if not _populated():
 		return rows
 	rows.append(_export_row(0, _export_current, true))
-	for index in FORECAST_KEYS.size():
+	var order := _ordered_forecast_indices()
+	if order.size() != FORECAST_KEYS.size():
+		order = [0, 1, 2]
+	for raw_index in order:
+		var index := int(raw_index)
 		var raw = _export_forecast[index] if index < _export_forecast.size() else null
 		rows.append(_export_row(index + 1, raw, false))
 	return rows
@@ -1317,6 +1652,8 @@ func _on_visibility_changed() -> void:
 
 
 func _release_action_focus() -> void:
+	if _sort_button != null and _sort_button.has_focus():
+		_sort_button.release_focus()
 	if _copy_button != null and _copy_button.has_focus():
 		_copy_button.release_focus()
 	if _export_button != null and _export_button.has_focus():
@@ -1324,14 +1661,16 @@ func _release_action_focus() -> void:
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_sort_button, _copy_button, _export_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		if actions[i] != null and (actions[i] as Control).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	var target = actions[next]
+	if target != null:
+		(target as Control).grab_focus()
 
 
 func _activate_action() -> void:
@@ -1580,12 +1919,17 @@ func _render_available() -> void:
 		)
 	_set_row(ROW_HEATING, heating_plain, heating_plain, heating_detail, true)
 
-	for index in FORECAST_KEYS.size():
-		var key := str(FORECAST_KEYS[index])
-		var offset_day := index + 1
-		var raw_entry = _forecast[index] if index < _forecast.size() else null
+	_forecast_order = _ordered_forecast_indices()
+	for slot in FORECAST_KEYS.size():
+		var key := str(FORECAST_KEYS[slot])
+		var source_index := int(_forecast_order[slot]) \
+			if slot < _forecast_order.size() else slot
+		var offset_day := source_index + 1
+		var identity_key := str(FORECAST_KEYS[source_index])
+		var raw_entry = _forecast[source_index] \
+			if source_index < _forecast.size() else null
 		var entry: Dictionary = raw_entry if raw_entry is Dictionary else {}
-		var expanded := bool(_expanded.get(key, false))
+		var expanded := bool(_expanded.get(identity_key, false))
 		if entry.is_empty():
 			var forecast_label := _t(
 				"base.ui.season.label.forecast",
@@ -1714,6 +2058,7 @@ func _set_row(
 func _refresh_titles() -> void:
 	if _title == null:
 		return
+	_refresh_sort_label()
 	_title.text = _t("base.ui.season.title", "Season & weather")
 	_title.accessibility_name = _clip(
 		_t("base.ui.season.a11y.title", "Season and weather effects"),
@@ -1791,15 +2136,19 @@ func _wire_focus_ring() -> void:
 
 
 func _wire_action_neighbors() -> void:
-	if _copy_button == null or _export_button == null \
+	if _copy_button == null or _export_button == null or _sort_button == null \
 			or _rows.is_empty() or not is_inside_tree():
 		return
-	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_left = _sort_button.get_path()
 	_copy_button.focus_neighbor_right = _export_button.get_path()
 	_export_button.focus_neighbor_left = _copy_button.get_path()
-	_export_button.focus_neighbor_right = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _sort_button.get_path()
+	_sort_button.focus_neighbor_left = _sort_button.get_path()
+	_sort_button.focus_neighbor_right = _sort_button.get_path()
 	var first_row: Button = _rows[0]
 	var last_row: Button = _rows[_rows.size() - 1]
+	_sort_button.focus_neighbor_top = last_row.get_path()
+	_sort_button.focus_neighbor_bottom = first_row.get_path()
 	_copy_button.focus_neighbor_top = last_row.get_path()
 	_export_button.focus_neighbor_top = last_row.get_path()
 	_copy_button.focus_neighbor_bottom = first_row.get_path()
