@@ -1236,11 +1236,13 @@ mod tests {
                 "recovery": codes::RECOVERY_UNCLOSED,
             })
         );
+        let escaped_path =
+            serde_json::to_string(&path.display().to_string()).expect("json-encode path");
         assert_eq!(
             text,
             format!(
-                "{{\"status\":\"ok\",\"path\":\"{}\",\"entries\":2,\"next_seq\":3,\"bytes\":{},\"recovery\":\"{}\"}}",
-                path.display(),
+                "{{\"status\":\"ok\",\"path\":{},\"entries\":2,\"next_seq\":3,\"bytes\":{},\"recovery\":\"{}\"}}",
+                escaped_path,
                 stored.len(),
                 codes::RECOVERY_UNCLOSED
             )
