@@ -61,6 +61,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
 | `BLUEPRINT_BROWSER status=ok checks=107 rows=2 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1` | Read-only library browser: filter, previews, keyboard |
 | `BLUEPRINT_COPY_DETAILS status=ok checks=74 copy=1 details=1 deps=1 blockers=1 ready=1 empty=1 focus=1 pad=1 i18n=1 readonly=1` | Read-only library browser: deterministic localized Copy details summary; hash copy unchanged |
+| `BLUEPRINT_EXPORT status=ok checks=125 export=1 full=1 filter=1 sort=1 gallery=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` | Read-only library browser: atomic localized full-catalog TSV export independent of view; hash/details copy preserved |
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
 | `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
@@ -105,7 +106,7 @@ project import exists:
 `smoke_voxel_texture_array`, and `smoke_editor_chunk_mesh`.
 
 `smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) runs in the
-same job, and `smoke_blueprint_browser.sh` runs in the standalone UI loop.
+same job, and `smoke_blueprint_browser.sh` runs in the standalone UI loop, and `smoke_blueprint_export.sh` covers the browser's Export TSV contract.
 Settings contracts run in a separate five-script step (`smoke_camera_settings`,
 `smoke_settings_reset`, `smoke_display_settings`, `smoke_vsync_settings`,
 `smoke_ui_scale`). No editor or settings contract is local-only now; a new one
