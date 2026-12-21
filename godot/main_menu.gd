@@ -226,6 +226,14 @@ const SMOKE_SETTINGS_PROFILE := "menu_settings_smoke"
 const SMOKE_SETTINGS_SEARCH_PROFILE := "settings_search_smoke"
 ## Bound for the live settings search query; mirrors the slots picker budget.
 const SETTINGS_SEARCH_MAX_LENGTH := 64
+## Settings TSV Copy / Export bounds and destination (docs/102). Only the
+## atomic export file is ever written; no settings/config save is triggered.
+const SETTINGS_TSV_EXPORT_DIR := "user://exports"
+const SETTINGS_TSV_EXPORT_FILENAME := "settings.tsv"
+const SETTINGS_TSV_EXPORT_MAX_ROWS := 1024
+const SETTINGS_TSV_EXPORT_MAX_BYTES := 1_048_576
+const SETTINGS_EXPORT_STATUS_MAX := 160
+const SETTINGS_EXPORT_LIVE_MAX := 120
 ## Dedicated profile for `--keybind-conflicts-smoke`; the script passes
 ## `--profile keybind_conflicts_smoke` so the global catalog proof reads and
 ## writes only `user://profiles/keybind_conflicts_smoke/`.
@@ -340,6 +348,7 @@ const LAYOUT_150_ROWS := [
 	"MovementRow",
 	"RebindActionsRow",
 	"RebindPadActionsRow",
+	"SettingsExportActionsRow",
 	"KeybindConflictsRow",
 	"ControlsReferenceRow",
 	"SettingsProfilesRow",
@@ -535,6 +544,25 @@ var _settings_transfer_row: HBoxContainer
 var _settings_transfer_export: Button
 var _settings_transfer_import: Button
 var _settings_export_path := SettingsProfiles.DEFAULT_EXPORT_PATH
+## Read-only Settings rows Copy / Export TSV actions (docs/102). Test hooks
+## can inject a directory/state/limits; nothing here writes settings.cfg.
+var _settings_export_actions_row: HBoxContainer
+var _settings_copy_tsv: Button
+var _settings_export_tsv: Button
+var _settings_export_live: Label
+var _settings_export_copy_requests := 0
+var _settings_export_requests := 0
+var _settings_export_last_copied_text := ""
+var _settings_export_last_copy_result: Dictionary = {}
+var _settings_export_last_exported_text := ""
+var _settings_export_last_export_path := ""
+var _settings_export_last_export_result: Dictionary = {}
+var _settings_export_dir := ""
+var _settings_export_max_rows := SETTINGS_TSV_EXPORT_MAX_ROWS
+var _settings_export_max_bytes := SETTINGS_TSV_EXPORT_MAX_BYTES
+var _settings_export_last_announcement_kind := ""
+var _settings_export_state_override = null
+var _settings_export_force_unavailable := false
 ## Cancel-first confirmation for a validated settings import. Nothing changes
 ## until Confirm; Cancel/Esc/B keeps live settings, controls, and disk intact.
 var _settings_import_confirm_overlay: Control
@@ -3768,6 +3796,15 @@ func _build_settings_overlay() -> void:
 	_settings_search_live.accessibility_live = A11Y_LIVE_POLITE
 	_settings_overlay.add_child(_settings_search_live)
 
+	_settings_export_live = Label.new()
+	_settings_export_live.name = "SettingsExportLive"
+	_settings_export_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_settings_export_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_settings_export_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_settings_export_live.focus_mode = Control.FOCUS_NONE
+	_settings_export_live.accessibility_live = A11Y_LIVE_POLITE
+	_settings_overlay.add_child(_settings_export_live)
+
 	var language_row := HBoxContainer.new()
 	language_row.name = "LanguageRow"
 	language_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -4418,6 +4455,57 @@ func _build_settings_overlay() -> void:
 	_settings_pad_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_pad_actions))
 	pad_actions_row.add_child(_settings_pad_actions)
 
+	# Settings rows Copy / Export TSV: read-only deterministic export of every
+	# modeled setting row, independent of search, scroll, and focus.
+	var export_actions_row := HBoxContainer.new()
+	export_actions_row.name = "SettingsExportActionsRow"
+	export_actions_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	export_actions_row.add_theme_constant_override("separation", 8)
+	column.add_child(export_actions_row)
+	_settings_export_actions_row = export_actions_row
+	_settings_copy_tsv = Button.new()
+	_settings_copy_tsv.name = "SettingsCopyTSV"
+	_settings_copy_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_copy_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_copy_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_copy_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_copy_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_settings_copy_tsv.text = _i18n.t("base.ui.menu.settings.export.copy")
+	_settings_copy_tsv.accessibility_name = _settings_copy_tsv.text
+	_settings_copy_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.export.a11y.copy"
+	)
+	_settings_copy_tsv.pressed.connect(_on_settings_copy_tsv_pressed)
+	_settings_copy_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_copy_tsv)
+	)
+	export_actions_row.add_child(_settings_copy_tsv)
+	_settings_export_tsv = Button.new()
+	_settings_export_tsv.name = "SettingsExportTSV"
+	_settings_export_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_export_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_export_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_export_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_export_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_settings_export_tsv.text = _i18n.t("base.ui.menu.settings.export.export")
+	_settings_export_tsv.accessibility_name = _settings_export_tsv.text
+	_settings_export_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.export.a11y.export"
+	)
+	_settings_export_tsv.pressed.connect(_on_settings_export_tsv_pressed)
+	_settings_export_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_export_tsv)
+	)
+	export_actions_row.add_child(_settings_export_tsv)
+
 	# Keybind profiles: export the current bindings or import a saved JSON.
 	var profiles_row := HBoxContainer.new()
 	profiles_row.name = "KeybindProfilesRow"
@@ -4757,12 +4845,20 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
 	_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
 	_settings_pad_actions.focus_neighbor_top = _settings_actions.get_path()
-	_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
-	_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
+	_settings_pad_actions.focus_neighbor_bottom = _settings_copy_tsv.get_path()
+	_settings_copy_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+	_settings_copy_tsv.focus_neighbor_bottom = _settings_export.get_path()
+	_settings_copy_tsv.focus_neighbor_left = _settings_export_tsv.get_path()
+	_settings_copy_tsv.focus_neighbor_right = _settings_export_tsv.get_path()
+	_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+	_settings_export_tsv.focus_neighbor_bottom = _settings_export.get_path()
+	_settings_export_tsv.focus_neighbor_left = _settings_copy_tsv.get_path()
+	_settings_export_tsv.focus_neighbor_right = _settings_copy_tsv.get_path()
+	_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
 	_settings_export.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_export.focus_neighbor_left = _settings_import.get_path()
 	_settings_export.focus_neighbor_right = _settings_import.get_path()
-	_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
+	_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
 	_settings_import.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_import.focus_neighbor_left = _settings_export.get_path()
 	_settings_import.focus_neighbor_right = _settings_export.get_path()
@@ -5038,6 +5134,12 @@ func _build_settings_search_entries() -> void:
 	_register_settings_search_entry(
 		"settings_profiles", ["SettingsProfilesRow"],
 		["settings", "profile", "backup", "restore", "export", "import", "json", "checksum"],
+		"maintenance"
+	)
+	(_settings_search_entries[-1] as Dictionary)["counted"] = false
+	_register_settings_search_entry(
+		"settings_tsv", ["SettingsExportActionsRow"],
+		["settings", "copy", "export", "tsv", "clipboard", "backup", "table"],
 		"maintenance"
 	)
 	(_settings_search_entries[-1] as Dictionary)["counted"] = false
@@ -5938,6 +6040,7 @@ func _apply_locale(locale: String) -> String:
 	_settings_clear_thumbs.text = _i18n.t("base.ui.menu.settings.clear_thumbs")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	_refresh_settings_transfer_locale()
+	_refresh_settings_export_locale()
 	# A locale refresh must never relabel an unrelated export/import/reset
 	# status as a save failure; clear it instead of fabricating an error.
 	if not _settings_status.text.is_empty():
@@ -6451,6 +6554,7 @@ func _refresh_accessibility() -> void:
 		)
 	if _settings_import_confirm_title != null:
 		_refresh_settings_import_confirm_labels()
+	_refresh_settings_export_a11y()
 	_refresh_settings_search_a11y()
 	_refresh_import_picker_a11y()
 
@@ -6582,6 +6686,8 @@ func accessibility_snapshot() -> Dictionary:
 			"transfer_confirm_cancel": _a11y_entry(
 				_settings_import_confirm_cancel, "button"
 			),
+			"export_copy": _a11y_entry(_settings_copy_tsv, "button"),
+			"export_tsv": _a11y_entry(_settings_export_tsv, "button"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -6597,6 +6703,7 @@ func accessibility_snapshot() -> Dictionary:
 			"hint": _a11y_live_name(_hint_label),
 			"settings_status": _a11y_live_name(_settings_status),
 			"settings_search": _a11y_live_name(_settings_search_live),
+			"settings_export_live": _a11y_live_name(_settings_export_live),
 			"profile_status": _a11y_live_name(_profile_status),
 		},
 		"menu_order": _ids.duplicate(),
@@ -9134,7 +9241,7 @@ func _on_actions_pressed() -> void:
 	set_process(false)
 	if _pad_actions_panel != null and _pad_actions_panel.visible:
 		_pad_actions_panel.visible = false
-		_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
+		_settings_pad_actions.focus_neighbor_bottom = _settings_copy_tsv.get_path()
 	_set_actions_open(not _actions_panel.visible)
 	_settings_status.text = ""
 	_refresh_capture_row()
@@ -9211,7 +9318,7 @@ func _set_pad_actions_open(open: bool) -> void:
 	_pad_actions_panel.visible = open
 	_settings_pad_actions.focus_neighbor_bottom = (
 		(_pad_action_buttons[InputBindings.PAD_ACTION_SET[0]] as Button).get_path()
-		if open else _settings_export.get_path()
+		if open else _settings_copy_tsv.get_path()
 	)
 	_settings_cancel.focus_neighbor_top = (
 		_pad_actions_reset.get_path() if open else _settings_reference.get_path()
@@ -9368,13 +9475,17 @@ func _refresh_conflicts() -> void:
 			_settings_conflicts.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
 			_settings_pad_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
-			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
-			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_copy_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
+			_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
 			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
 		else:
-			_settings_pad_actions.focus_neighbor_bottom = _settings_export.get_path()
-			_settings_export.focus_neighbor_top = _settings_pad_actions.get_path()
-			_settings_import.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_pad_actions.focus_neighbor_bottom = _settings_copy_tsv.get_path()
+			_settings_copy_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
+			_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
+			_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
 			_settings_reference.focus_neighbor_top = _settings_export.get_path()
 			if _actions_panel == null or not _settings_actions_panel_open:
 				_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
@@ -9929,6 +10040,507 @@ func _refresh_settings_transfer_locale() -> void:
 	)
 	if _settings_import_confirm_open:
 		_refresh_settings_import_confirm_labels()
+
+
+func _settings_export_clamp(text: String, limit: int) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= limit:
+		return trimmed
+	return trimmed.substr(0, limit).strip_edges()
+
+
+func _refresh_settings_export_locale() -> void:
+	if _settings_copy_tsv == null or _settings_export_tsv == null:
+		return
+	_settings_copy_tsv.text = _i18n.t("base.ui.menu.settings.export.copy")
+	_settings_export_tsv.text = _i18n.t("base.ui.menu.settings.export.export")
+	if _settings_export_live != null:
+		_settings_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.menu.settings.export.a11y.live"),
+			SETTINGS_EXPORT_LIVE_MAX
+		)
+		_settings_export_live.accessibility_description = _settings_export_clamp(
+			_i18n.t("base.ui.menu.settings.export.a11y.live_idle"),
+			SETTINGS_EXPORT_LIVE_MAX
+		)
+	_refresh_settings_export_a11y()
+
+
+func _refresh_settings_export_a11y() -> void:
+	if _settings_copy_tsv != null:
+		_a11y_set(
+			_settings_copy_tsv,
+			_settings_copy_tsv.text,
+			_i18n.t("base.ui.menu.settings.export.a11y.copy")
+		)
+	if _settings_export_tsv != null:
+		_a11y_set(
+			_settings_export_tsv,
+			_settings_export_tsv.text,
+			_i18n.t("base.ui.menu.settings.export.a11y.export")
+		)
+	if _settings_export_live != null:
+		var live_name: String = _i18n.t(
+			"base.ui.menu.settings.export.a11y.live"
+		)
+		var live_desc := str(_settings_export_live.accessibility_description)
+		if live_desc.is_empty():
+			live_desc = _i18n.t(
+				"base.ui.menu.settings.export.a11y.live_idle"
+			)
+		_settings_export_live.accessibility_name = _settings_export_clamp(
+			live_name, SETTINGS_EXPORT_LIVE_MAX
+		)
+		_settings_export_live.accessibility_description = (
+			_settings_export_clamp(live_desc, SETTINGS_EXPORT_LIVE_MAX)
+		)
+
+
+func _set_settings_export_status(text: String, kind: String) -> void:
+	_settings_export_last_announcement_kind = kind
+	var bounded := _settings_export_clamp(text, SETTINGS_EXPORT_STATUS_MAX)
+	if _settings_status != null:
+		_settings_status.text = bounded
+		_settings_status.accessibility_description = _a11y_clamp(bounded)
+	if _settings_export_live != null:
+		_settings_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.menu.settings.export.a11y.live"),
+			SETTINGS_EXPORT_LIVE_MAX
+		)
+		_settings_export_live.accessibility_description = (
+			_settings_export_clamp(bounded, SETTINGS_EXPORT_LIVE_MAX)
+		)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func settings_set_export_dir(dir: String) -> void:
+	_settings_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func settings_set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_settings_export_max_rows = (
+		max_rows if max_rows > 0 else SETTINGS_TSV_EXPORT_MAX_ROWS
+	)
+	_settings_export_max_bytes = (
+		max_bytes if max_bytes > 0 else SETTINGS_TSV_EXPORT_MAX_BYTES
+	)
+
+
+func settings_export_limits() -> Dictionary:
+	return {
+		"rows": _settings_export_max_rows,
+		"bytes": _settings_export_max_bytes,
+	}
+
+
+func settings_export_filename() -> String:
+	return SETTINGS_TSV_EXPORT_FILENAME
+
+
+func settings_export_path() -> String:
+	var root := (
+		SETTINGS_TSV_EXPORT_DIR
+		if _settings_export_dir.is_empty()
+		else _settings_export_dir
+	)
+	return root.path_join(settings_export_filename())
+
+
+func settings_set_export_state_for_smoke(state) -> void:
+	_settings_export_state_override = state
+
+
+func settings_set_export_unavailable_for_smoke(flag: bool) -> void:
+	_settings_export_force_unavailable = flag
+
+
+func settings_copy_button() -> Button:
+	return _settings_copy_tsv
+
+
+func settings_export_button() -> Button:
+	return _settings_export_tsv
+
+
+func settings_copy_requests() -> int:
+	return _settings_export_copy_requests
+
+
+func settings_export_requests() -> int:
+	return _settings_export_requests
+
+
+func settings_export_last_announcement_kind() -> String:
+	return _settings_export_last_announcement_kind
+
+
+func settings_export_snapshot() -> Dictionary:
+	return {
+		"open": _settings_overlay != null and _settings_overlay.visible,
+		"status": _settings_status.text if _settings_status != null else "",
+		"status_desc": (
+			_settings_status.accessibility_description
+			if _settings_status != null
+			else ""
+		),
+		"live": (
+			_settings_export_live.accessibility_description
+			if _settings_export_live != null
+			else ""
+		),
+		"live_name": (
+			_settings_export_live.accessibility_name
+			if _settings_export_live != null
+			else ""
+		),
+		"live_mode": _a11y_live_name(_settings_export_live),
+		"last_kind": _settings_export_last_announcement_kind,
+		"copy_requests": _settings_export_copy_requests,
+		"export_requests": _settings_export_requests,
+		"last_copied_text": _settings_export_last_copied_text,
+		"last_exported_text": _settings_export_last_exported_text,
+		"last_export_path": _settings_export_last_export_path,
+		"last_copy_result": _settings_export_last_copy_result.duplicate(true),
+		"last_export_result": _settings_export_last_export_result.duplicate(true),
+		"limits": settings_export_limits(),
+		"path": settings_export_path(),
+		"copy_text": _settings_copy_tsv.text if _settings_copy_tsv != null else "",
+		"export_text": (
+			_settings_export_tsv.text if _settings_export_tsv != null else ""
+		),
+	}
+
+
+func _settings_export_state() -> Dictionary:
+	if _settings_export_state_override != null:
+		if _settings_export_state_override is Dictionary:
+			return (_settings_export_state_override as Dictionary).duplicate(true)
+		return {}
+	return _menu_settings_state()
+
+
+func _settings_export_missing_status() -> String:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return "closed"
+	if not _settings_overlay.is_visible_in_tree():
+		return "hidden"
+	if _settings_export_force_unavailable:
+		return "unavailable"
+	if _settings_export_state_override != null:
+		if not (_settings_export_state_override is Dictionary):
+			return "unavailable"
+		if (_settings_export_state_override as Dictionary).is_empty():
+			return "empty"
+	if _settings_export_state().is_empty():
+		return "empty"
+	return ""
+
+
+func _settings_export_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _i18n.t(
+				"base.ui.menu.settings.export.copy_empty"
+				if is_copy
+				else "base.ui.menu.settings.export.export_empty"
+			)
+		"closed":
+			return _i18n.t(
+				"base.ui.menu.settings.export.copy_closed"
+				if is_copy
+				else "base.ui.menu.settings.export.export_closed"
+			)
+		"hidden":
+			return _i18n.t(
+				"base.ui.menu.settings.export.copy_hidden"
+				if is_copy
+				else "base.ui.menu.settings.export.export_hidden"
+			)
+	return _i18n.t(
+		"base.ui.menu.settings.export.copy_unavailable"
+		if is_copy
+		else "base.ui.menu.settings.export.export_unavailable"
+	)
+
+
+func settings_export_columns() -> Array:
+	return MenuSettings.settings_export_columns(_i18n)
+
+
+func settings_export_rows() -> Array:
+	return MenuSettings.settings_export_rows(
+		_settings_export_state(), MenuSettings.defaults(), _i18n
+	)
+
+
+func settings_export_summary() -> String:
+	return MenuSettings.settings_export_summary(
+		_settings_export_state(), MenuSettings.defaults(), _i18n
+	)
+
+
+func settings_export_text() -> String:
+	return MenuSettings.settings_export_build_text(
+		_settings_export_state(), MenuSettings.defaults(), _i18n
+	)
+
+
+func settings_export_within_bounds() -> bool:
+	return MenuSettings.settings_export_within_bounds(
+		_settings_export_state(),
+		MenuSettings.defaults(),
+		_i18n,
+		_settings_export_max_rows,
+		_settings_export_max_bytes
+	)
+
+
+## Copy every modeled setting row as deterministic localized TSV. Headless
+## runs record the exact text and report the unavailable clipboard honestly.
+## Closed, hidden, empty, and unavailable panels refuse without text.
+func copy_settings_export() -> Dictionary:
+	_settings_export_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"bytes": 0,
+		"reason": "",
+	}
+	var missing_status := _settings_export_missing_status()
+	if not missing_status.is_empty():
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_settings_export_last_copy_result = result
+		_set_settings_export_status(
+			_settings_export_missing_message(missing_status, "copy"), "copy"
+		)
+		return result
+	var state := _settings_export_state()
+	var defaults := MenuSettings.defaults()
+	var stats := MenuSettings.settings_export_stats(state, defaults, _i18n)
+	var rows := int(stats.get("count", 0))
+	var text := MenuSettings.settings_export_build_text(state, defaults, _i18n)
+	if rows <= 0 or text.is_empty():
+		result["status"] = "empty"
+		result["reason"] = "empty"
+		_settings_export_last_copy_result = result
+		_set_settings_export_status(
+			_settings_export_missing_message("empty", "copy"), "copy"
+		)
+		return result
+	result["rows"] = rows
+	result["bytes"] = text.to_utf8_buffer().size()
+	result["text"] = text
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(
+		DisplayServer.FEATURE_CLIPBOARD
+	)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		result["written"] = true
+		result["clipboard"] = true
+		result["status"] = "copied"
+	else:
+		result["clipboard"] = false
+		result["written"] = false
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	_settings_export_last_copied_text = text
+	_settings_export_last_copy_result = result
+	var msg := ""
+	if str(result.get("status", "")) == "copied":
+		msg = _i18n.t(
+			"base.ui.menu.settings.export.copied",
+			{"rows": _i18n.format_int(rows)}
+		)
+	else:
+		msg = _i18n.t(
+			"base.ui.menu.settings.export.copy_clipboard_unavailable",
+			{"rows": _i18n.format_int(rows)}
+		)
+	_set_settings_export_status(msg, "copy")
+	return result
+
+
+## Export every modeled setting row as deterministic localized TSV through a
+## `.tmp` sibling plus rename. Only this export file is written; settings.cfg,
+## live statics, controls, and focus stay untouched. Closed/hidden/empty/
+## unavailable/oversize/IO refusals report status without clobbering the final
+## file. `path` overrides the default `user://exports/settings.tsv`.
+func export_settings_tsv(path: String = "") -> Dictionary:
+	_settings_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"missing": 0,
+	}
+	var missing_status := _settings_export_missing_status()
+	if not missing_status.is_empty():
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_settings_export_last_export_result = result
+		_set_settings_export_status(
+			_settings_export_missing_message(missing_status, "export"), "export"
+		)
+		return result
+	var state := _settings_export_state()
+	var defaults := MenuSettings.defaults()
+	var stats := MenuSettings.settings_export_stats(state, defaults, _i18n)
+	var rows := int(stats.get("count", 0))
+	result["rows"] = rows
+	result["missing"] = int(stats.get("missing", 0))
+	if rows <= 0:
+		result["status"] = "empty"
+		result["error"] = "empty"
+		_settings_export_last_export_result = result
+		_set_settings_export_status(
+			_settings_export_missing_message("empty", "export"), "export"
+		)
+		return result
+	if rows > _settings_export_max_rows:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_settings_export_last_export_result = result
+		_set_settings_export_status(
+			_i18n.t("base.ui.menu.settings.export.too_large"), "export"
+		)
+		return result
+	var content := MenuSettings.settings_export_build_text(
+		state, defaults, _i18n
+	)
+	if content.to_utf8_buffer().size() > _settings_export_max_bytes:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_settings_export_last_export_result = result
+		_set_settings_export_status(
+			_i18n.t("base.ui.menu.settings.export.too_large"), "export"
+		)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = settings_export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(settings_export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	elif not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_settings_export_last_export_result = result
+		_set_settings_export_status(
+			_i18n.t(
+				"base.ui.menu.settings.export.export_failed",
+				{"reason": fail_reason}
+			),
+			"export"
+		)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_settings_export_last_export_path = abs_path
+	_settings_export_last_exported_text = content
+	_settings_export_last_export_result = result
+	_set_settings_export_status(
+		_i18n.t(
+			"base.ui.menu.settings.export.exported",
+			{
+				"rows": _i18n.format_int(rows),
+				"file": abs_path.get_file(),
+			}
+		),
+		"export"
+	)
+	return result
+
+
+func _on_settings_copy_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	copy_settings_export()
+
+
+func _on_settings_export_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	export_settings_tsv()
+
+
+## Deterministic pad/keyboard routing while the Copy/Export TSV pair owns
+## focus. Standard Godot focus navigation also uses the wired neighbors; this
+## helper keeps the pair switch/activate contract directly testable.
+func settings_handle_pad(action: String) -> bool:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	var on_copy := owner == _settings_copy_tsv
+	var on_export := owner == _settings_export_tsv
+	if not on_copy and not on_export:
+		return false
+	match action:
+		"ui_left", "ui_right":
+			var target: Button = (
+				_settings_export_tsv if on_copy else _settings_copy_tsv
+			)
+			if target == null or not target.is_visible_in_tree():
+				return false
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			return true
+		"ui_accept":
+			if on_copy:
+				_on_settings_copy_tsv_pressed()
+			else:
+				_on_settings_export_tsv_pressed()
+			return true
+		"ui_cancel":
+			_back()
+			return true
+	return false
 
 
 func _refresh_settings_import_confirm_labels() -> void:
@@ -10509,6 +11121,22 @@ func _unhandled_input(event: InputEvent) -> void:
 		and InputBindings.is_capturing()
 	):
 		_handle_capture_key(event)
+		get_viewport().set_input_as_handled()
+		return
+	if (
+		event is InputEventKey
+		and event.pressed
+		and not event.echo
+		and _settings_overlay != null
+		and _settings_overlay.visible
+		and event.ctrl_pressed
+		and not event.shift_pressed
+		and not event.alt_pressed
+		and (event.keycode == KEY_C or event.physical_keycode == KEY_C)
+		and not _import_picker_open
+		and not _settings_import_confirm_open
+	):
+		copy_settings_export()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:

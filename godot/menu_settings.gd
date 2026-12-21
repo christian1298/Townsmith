@@ -1596,3 +1596,831 @@ static func apply(volume: int, muted: bool) -> void:
 	var linear := clampf(float(live_volume) / 100.0, MIN_LINEAR, 1.0)
 	AudioServer.set_bus_volume_db(0, linear_to_db(linear))
 	AudioServer.set_bus_mute(0, live_muted)
+
+
+# --- Settings TSV export model (docs/102) ----------------------------------
+#
+# Read-only presentation over the modeled MenuSettings schema. Every row is
+# described once here in canonical alphabetical section/key order, so the
+# exported table is independent of UI search, scroll, focus, or tab state and
+# never mutates a setting, config file, or live static. Absent or invalid
+# values render as `—` with a localized reason instead of being sanitized into
+# a fabricated default.
+
+const SETTINGS_EXPORT_DIR := "user://exports"
+const SETTINGS_EXPORT_FILENAME := "settings.tsv"
+const SETTINGS_EXPORT_MAX_ROWS := 1024
+const SETTINGS_EXPORT_MAX_BYTES := 1_048_576
+const SETTINGS_EXPORT_DASH := "—"
+
+## Canonical export rows: section id, config key, state/default lookup key,
+## localized label key, value kind, and modeled UI state (focusable/disabled/
+## reason). Notifications share `notification_prefs` and add `nested_key`.
+const SETTINGS_EXPORT_ROWS := [
+	{
+		"section": "accessibility", "key": "accessibility.color_mode",
+		"source_key": "color_mode", "kind": "color_mode",
+		"label_key": "base.ui.menu.settings.color_mode",
+		"label_fallback": "Color mode",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "accessibility", "key": "accessibility.reduced_motion",
+		"source_key": "reduced_motion", "kind": "bool",
+		"label_key": "base.ui.menu.settings.reduced_motion",
+		"label_fallback": "Reduced motion",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "accessibility", "key": "accessibility.toast_announcements",
+		"source_key": "toast_announcements", "kind": "announcements",
+		"label_key": "base.ui.menu.settings.announcements",
+		"label_fallback": "Screen reader announcements",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "accessibility", "key": "accessibility.toast_verbosity",
+		"source_key": "toast_verbosity", "kind": "verbosity",
+		"label_key": "base.ui.menu.settings.verbosity",
+		"label_fallback": "Announcement verbosity",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "audio", "key": "audio.master_volume",
+		"source_key": "volume", "kind": "volume",
+		"label_key": "base.ui.menu.settings.volume",
+		"label_fallback": "Master volume",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "audio", "key": "audio.muted",
+		"source_key": "muted", "kind": "bool",
+		"label_key": "base.ui.menu.settings.mute",
+		"label_fallback": "Mute",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "audio", "key": "audio.sound_cues",
+		"source_key": "sound_cues", "kind": "bool",
+		"label_key": "base.ui.menu.settings.sound_cues",
+		"label_fallback": "Sound cues",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "audio", "key": "audio.sound_cue_volume",
+		"source_key": "sound_cue_volume", "kind": "volume",
+		"label_key": "base.ui.menu.settings.sound_cue_volume",
+		"label_fallback": "Sound cue volume",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "display", "key": "display.window_mode",
+		"source_key": "window_mode", "kind": "window_mode",
+		"label_key": "base.ui.menu.settings.window",
+		"label_fallback": "Window mode",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "display", "key": "display.vsync",
+		"source_key": "vsync", "kind": "bool",
+		"label_key": "base.ui.menu.settings.vsync",
+		"label_fallback": "VSync",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "display", "key": "display.fps_cap",
+		"source_key": "fps_cap", "kind": "fps_cap",
+		"label_key": "base.ui.menu.settings.fps_cap",
+		"label_fallback": "FPS cap",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "display", "key": "display.ui_scale",
+		"source_key": "ui_scale", "kind": "ui_scale",
+		"label_key": "base.ui.menu.settings.ui_scale",
+		"label_fallback": "UI scale",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.autosave_seconds",
+		"source_key": "autosave_seconds", "kind": "autosave",
+		"label_key": "base.ui.menu.settings.autosave",
+		"label_fallback": "Autosave",
+		"focusable": false, "disabled": true,
+		"reason_key": "base.ui.menu.settings.export.reason.autosave_world_only",
+		"reason_fallback": "World-only setting; change it in the pause menu.",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.slot_sort",
+		"source_key": "slot_sort", "kind": "slot_sort",
+		"label_key": "base.ui.menu.settings.export.label.slot_sort",
+		"label_fallback": "Save slot sort",
+		"focusable": false, "disabled": false,
+		"reason_key": "base.ui.menu.settings.export.reason.slot_sort_picker",
+		"reason_fallback": "Changed in the save picker.",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.day_night",
+		"source_key": "day_night", "kind": "bool",
+		"label_key": "base.ui.menu.settings.day_night",
+		"label_fallback": "Day/night cycle",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.weather_visuals",
+		"source_key": "weather_visuals", "kind": "bool",
+		"label_key": "base.ui.menu.settings.weather_visuals",
+		"label_fallback": "Weather visuals",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.weather_affects_sim",
+		"source_key": "weather_affects_sim", "kind": "bool",
+		"label_key": "base.ui.menu.settings.weather_affects_sim",
+		"label_fallback": "Weather affects simulation",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.camera_edge_scroll",
+		"source_key": "camera_edge_scroll", "kind": "bool",
+		"label_key": "base.ui.menu.settings.camera_edge_scroll",
+		"label_fallback": "Edge scroll",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.camera_zoom_to_cursor",
+		"source_key": "camera_zoom_to_cursor", "kind": "bool",
+		"label_key": "base.ui.menu.settings.camera_zoom_to_cursor",
+		"label_fallback": "Zoom to cursor",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "gameplay", "key": "gameplay.zone_auto_grow",
+		"source_key": "zone_auto_grow", "kind": "bool",
+		"label_key": "base.ui.menu.settings.export.label.zone_auto_grow",
+		"label_fallback": "Zone auto-grow",
+		"focusable": false, "disabled": false,
+		"reason_key": "base.ui.menu.settings.export.reason.zone_auto_grow_panel",
+		"reason_fallback": "Changed in the zone growth panel.",
+	},
+	{
+		"section": "input", "key": "input.sensitivity",
+		"source_key": "sensitivity", "kind": "sensitivity",
+		"label_key": "base.ui.menu.settings.sensitivity",
+		"label_fallback": "Mouse sensitivity",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "input", "key": "input.invert_y",
+		"source_key": "invert_y", "kind": "bool",
+		"label_key": "base.ui.menu.settings.invert_y",
+		"label_fallback": "Invert Y",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "notifications", "key": "notifications.construction",
+		"source_key": "notification_prefs", "nested_key": "construction",
+		"kind": "notification",
+		"label_key": "base.ui.menu.settings.notifications.construction",
+		"label_fallback": "Construction",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "notifications", "key": "notifications.economy",
+		"source_key": "notification_prefs", "nested_key": "economy",
+		"kind": "notification",
+		"label_key": "base.ui.menu.settings.notifications.economy",
+		"label_fallback": "Economy",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "notifications", "key": "notifications.citizens",
+		"source_key": "notification_prefs", "nested_key": "citizens",
+		"kind": "notification",
+		"label_key": "base.ui.menu.settings.notifications.citizens",
+		"label_fallback": "Citizens and needs",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "notifications", "key": "notifications.multiplayer",
+		"source_key": "notification_prefs", "nested_key": "multiplayer",
+		"kind": "notification",
+		"label_key": "base.ui.menu.settings.notifications.multiplayer",
+		"label_fallback": "Multiplayer and chat",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "notifications", "key": "notifications.system",
+		"source_key": "notification_prefs", "nested_key": "system",
+		"kind": "notification",
+		"label_key": "base.ui.menu.settings.notifications.system",
+		"label_fallback": "System and errors",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "privacy", "key": "privacy.crash_reports",
+		"source_key": "crash_reports", "kind": "crash_reports",
+		"label_key": "base.ui.menu.settings.privacy",
+		"label_fallback": "Crash reports",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "language", "key": "ui.language",
+		"source_key": "language", "kind": "language",
+		"label_key": "base.ui.menu.settings.language",
+		"label_fallback": "Language",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+]
+
+const SETTINGS_EXPORT_SECTION_FALLBACKS := {
+	"accessibility": "Accessibility",
+	"audio": "Audio",
+	"display": "Display",
+	"gameplay": "Gameplay",
+	"input": "Camera and input",
+	"language": "Language",
+	"notifications": "Notifications",
+	"privacy": "Privacy",
+}
+const SETTINGS_EXPORT_SECTION_GROUPS := {
+	"accessibility": "accessibility",
+	"audio": "audio",
+	"display": "display",
+	"gameplay": "gameplay",
+	"input": "camera",
+	"language": "language",
+	"notifications": "notifications",
+	"privacy": "privacy",
+}
+
+
+static func _settings_export_t(
+	i18n, key: String, fallback: String, params: Dictionary = {}
+) -> String:
+	if i18n != null and i18n.has_method("t"):
+		var value := str(i18n.t(key, params))
+		if not value.is_empty() and not value.begins_with("!"):
+			return value
+	var result := fallback
+	for name in params.keys():
+		result = result.replace("{%s}" % str(name), str(params[name]))
+	return result
+
+
+static func _settings_export_int(i18n, value: int) -> String:
+	if i18n != null and i18n.has_method("format_int"):
+		return str(i18n.format_int(value))
+	return str(value)
+
+
+static func _settings_export_float(i18n, value: float, decimals: int) -> String:
+	if i18n != null and i18n.has_method("format_float"):
+		return str(i18n.format_float(value, decimals))
+	return str(snappedf(value, pow(10.0, -decimals)))
+
+
+static func settings_export_columns(i18n = null) -> Array:
+	return [
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.section", "Section"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.key", "Key"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.label", "Label"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.value", "Value"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.default", "Default"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.override", "Override"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.disabled", "Disabled"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.focusable", "Focusable"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.reason", "Reason"
+		),
+		_settings_export_t(
+			i18n, "base.ui.menu.settings.export.column.missing", "Missing"
+		),
+	]
+
+
+static func _settings_export_lookup(
+	state, descriptor: Dictionary
+) -> Dictionary:
+	if not (state is Dictionary):
+		return {"present": false, "value": null, "container_invalid": false}
+	var dictionary: Dictionary = state
+	var source_key := str(descriptor.get("source_key", ""))
+	if not dictionary.has(source_key):
+		return {"present": false, "value": null, "container_invalid": false}
+	if descriptor.has("nested_key"):
+		var container = dictionary.get(source_key, null)
+		if not (container is Dictionary):
+			return {"present": true, "value": null, "container_invalid": true}
+		var nested := str(descriptor.get("nested_key", ""))
+		if not (container as Dictionary).has(nested):
+			return {"present": false, "value": null, "container_invalid": false}
+		return {
+			"present": true,
+			"value": (container as Dictionary).get(nested, null),
+			"container_invalid": false,
+		}
+	return {
+		"present": true,
+		"value": dictionary.get(source_key, null),
+		"container_invalid": false,
+	}
+
+
+static func _settings_export_number(raw) -> bool:
+	if typeof(raw) == TYPE_INT:
+		return true
+	if typeof(raw) == TYPE_FLOAT:
+		return is_finite(float(raw))
+	return false
+
+
+static func _settings_export_integral(raw) -> bool:
+	if not _settings_export_number(raw):
+		return false
+	var value := float(raw)
+	return is_equal_approx(value, float(roundi(value)))
+
+
+static func _settings_export_valid(kind: String, raw) -> bool:
+	match kind:
+		"bool":
+			return typeof(raw) == TYPE_BOOL
+		"volume":
+			if not _settings_export_integral(raw):
+				return false
+			var volume := float(raw)
+			return volume >= float(MIN_VOLUME) and volume <= float(MAX_VOLUME)
+		"window_mode":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and WINDOW_MODES.has(str(raw))
+			)
+		"fps_cap":
+			return (
+				_settings_export_integral(raw)
+				and FPS_CAPS.has(roundi(float(raw)))
+			)
+		"ui_scale":
+			if not _settings_export_number(raw):
+				return false
+			var scale := float(raw)
+			if scale <= 0.0:
+				return false
+			var percent := roundi(scale * 100.0)
+			if not UI_SCALE_PERCENTS.has(percent):
+				return false
+			return absf(scale - float(percent) / 100.0) < 0.0001
+		"sensitivity":
+			if not _settings_export_number(raw):
+				return false
+			var sensitivity := float(raw)
+			return (
+				sensitivity >= SENSITIVITY_MIN
+				and sensitivity <= SENSITIVITY_MAX
+			)
+		"language":
+			if typeof(raw) != TYPE_STRING and typeof(raw) != TYPE_STRING_NAME:
+				return false
+			var value := str(raw).strip_edges().to_lower().replace("-", "_")
+			if value.is_empty() or value.length() > 16:
+				return false
+			for index in value.length():
+				var code := value.unicode_at(index)
+				var ok := (
+					(code >= 97 and code <= 122)
+					or (code >= 48 and code <= 57)
+					or code == 95
+				)
+				if not ok:
+					return false
+			return true
+		"color_mode":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and ColorMode.MODES.has(str(raw))
+			)
+		"announcements":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and TOAST_ANNOUNCEMENT_MODES.has(str(raw))
+			)
+		"verbosity":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and TOAST_VERBOSITY_LEVELS.has(str(raw))
+			)
+		"notification":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and NOTIFICATION_MODES.has(str(raw))
+			)
+		"autosave":
+			return (
+				_settings_export_integral(raw)
+				and AUTOSAVE_CHOICES.has(roundi(float(raw)))
+			)
+		"slot_sort":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and SLOT_SORTS.has(str(raw))
+			)
+		"crash_reports":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and CRASH_REPORT_MODES.has(str(raw))
+			)
+	return false
+
+
+static func _settings_export_format_value(
+	kind: String, raw, i18n
+) -> String:
+	if not _settings_export_valid(kind, raw):
+		return ""
+	match kind:
+		"bool":
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.export.on"
+				if bool(raw)
+				else "base.ui.menu.settings.export.off",
+				"On" if bool(raw) else "Off"
+			)
+		"volume":
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.volume_value",
+				"{value}%",
+				{"value": _settings_export_int(i18n, roundi(float(raw)))}
+			)
+		"window_mode":
+			var mode := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.window." + mode,
+				mode.capitalize()
+			)
+		"fps_cap":
+			var cap := roundi(float(raw))
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.fps_cap." + str(cap),
+				"Uncapped" if cap == 0 else "%d FPS" % cap
+			)
+		"ui_scale":
+			var percent := roundi(float(raw) * 100.0)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.ui_scale." + str(percent),
+				"%d%%" % percent
+			)
+		"sensitivity":
+			return _settings_export_float(i18n, float(raw), 2) + "x"
+		"language":
+			var code := str(raw).strip_edges().to_lower().replace("-", "_")
+			if i18n != null and i18n.has_method("language_name"):
+				return str(i18n.language_name(code))
+			return code
+		"color_mode":
+			var color := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.color_mode." + color,
+				color.capitalize()
+			)
+		"announcements":
+			var announcements := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.announcements." + announcements,
+				announcements.capitalize()
+			)
+		"verbosity":
+			var verbosity := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.verbosity." + verbosity,
+				verbosity.capitalize()
+			)
+		"notification":
+			var notification := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.notifications.mode." + notification,
+				notification.capitalize()
+			)
+		"autosave":
+			var seconds := roundi(float(raw))
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.autosave." + str(seconds),
+				"Off" if seconds == 0 else "%d s" % seconds
+			)
+		"slot_sort":
+			var sort_mode := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.slots.sort." + sort_mode,
+				sort_mode.capitalize()
+			)
+		"crash_reports":
+			var crash_mode := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.privacy." + crash_mode,
+				crash_mode.capitalize()
+			)
+	return ""
+
+
+static func _settings_export_label(descriptor: Dictionary, i18n) -> String:
+	return _settings_export_t(
+		i18n,
+		str(descriptor.get("label_key", "")),
+		str(descriptor.get("label_fallback", ""))
+	)
+
+
+static func _settings_export_section(descriptor: Dictionary, i18n) -> String:
+	var section := str(descriptor.get("section", ""))
+	var group_id := str(
+		SETTINGS_EXPORT_SECTION_GROUPS.get(section, section)
+	)
+	return _settings_export_t(
+		i18n,
+		"base.ui.menu.settings.search.group." + group_id,
+		str(SETTINGS_EXPORT_SECTION_FALLBACKS.get(section, section))
+	)
+
+
+static func _settings_export_reason(
+	i18n, key: String, fallback: String, label: String
+) -> String:
+	return _settings_export_t(i18n, key, fallback, {"label": label})
+
+
+static func _settings_export_row_data(
+	descriptor: Dictionary, state: Dictionary, defaults: Dictionary, i18n
+) -> Dictionary:
+	var label := _settings_export_label(descriptor, i18n)
+	var kind := str(descriptor.get("kind", ""))
+	var missing_reasons: Array = []
+
+	var current := _settings_export_lookup(state, descriptor)
+	var value_text := SETTINGS_EXPORT_DASH
+	var current_ok := false
+	if not bool(current.get("present", false)):
+		missing_reasons.append(_settings_export_reason(
+			i18n,
+			"base.ui.menu.settings.export.missing.value",
+			"{label} unavailable",
+			label
+		))
+	elif bool(current.get("container_invalid", false)) \
+			or not _settings_export_valid(kind, current.get("value", null)):
+		missing_reasons.append(_settings_export_reason(
+			i18n,
+			"base.ui.menu.settings.export.missing.invalid",
+			"{label} has an invalid value",
+			label
+		))
+	else:
+		value_text = _settings_export_format_value(
+			kind, current.get("value", null), i18n
+		)
+		current_ok = true
+
+	var default_lookup := _settings_export_lookup(defaults, descriptor)
+	var default_text := SETTINGS_EXPORT_DASH
+	var default_ok := false
+	if not bool(default_lookup.get("present", false)):
+		missing_reasons.append(_settings_export_reason(
+			i18n,
+			"base.ui.menu.settings.export.missing.default",
+			"{label} default unavailable",
+			label
+		))
+	elif bool(default_lookup.get("container_invalid", false)) \
+			or not _settings_export_valid(
+				kind, default_lookup.get("value", null)
+			):
+		missing_reasons.append(_settings_export_reason(
+			i18n,
+			"base.ui.menu.settings.export.missing.default_invalid",
+			"{label} default has an invalid value",
+			label
+		))
+	else:
+		default_text = _settings_export_format_value(
+			kind, default_lookup.get("value", null), i18n
+		)
+		default_ok = true
+
+	var yes_text := _settings_export_t(
+		i18n, "base.ui.menu.settings.export.yes", "Yes"
+	)
+	var no_text := _settings_export_t(
+		i18n, "base.ui.menu.settings.export.no", "No"
+	)
+	var override_text := SETTINGS_EXPORT_DASH
+	if current_ok and default_ok:
+		override_text = yes_text if value_text != default_text else no_text
+	var disabled := bool(descriptor.get("disabled", false))
+	var focusable := bool(descriptor.get("focusable", false))
+	var disabled_text := yes_text if disabled else no_text
+	var focusable_text := yes_text if focusable else no_text
+
+	var reasons: Array = []
+	var reason_key := str(descriptor.get("reason_key", ""))
+	if not reason_key.is_empty():
+		reasons.append(_settings_export_t(
+			i18n, reason_key, str(descriptor.get("reason_fallback", ""))
+		))
+	reasons.append_array(missing_reasons)
+	var reason_text := (
+		SETTINGS_EXPORT_DASH
+		if reasons.is_empty()
+		else " · ".join(PackedStringArray(reasons))
+	)
+	var missing_text := yes_text if not missing_reasons.is_empty() else no_text
+	return {
+		"cells": [
+			_settings_export_section(descriptor, i18n),
+			str(descriptor.get("key", "")),
+			label,
+			value_text,
+			default_text,
+			override_text,
+			disabled_text,
+			focusable_text,
+			reason_text,
+			missing_text,
+		],
+		"missing": not missing_reasons.is_empty(),
+		"disabled": disabled,
+	}
+
+
+static func settings_export_stats(
+	state = null, defaults = null, i18n = null
+) -> Dictionary:
+	var state_dict: Dictionary = state if state is Dictionary else {}
+	var defaults_dict: Dictionary = defaults if defaults is Dictionary else {}
+	var rows: Array = []
+	var disabled := 0
+	var missing := 0
+	for descriptor in SETTINGS_EXPORT_ROWS:
+		var data := _settings_export_row_data(
+			descriptor as Dictionary, state_dict, defaults_dict, i18n
+		)
+		rows.append(data.get("cells", []))
+		if bool(data.get("disabled", false)):
+			disabled += 1
+		if bool(data.get("missing", false)):
+			missing += 1
+	return {
+		"rows": rows,
+		"count": rows.size(),
+		"disabled": disabled,
+		"missing": missing,
+	}
+
+
+static func settings_export_rows(
+	state = null, defaults = null, i18n = null
+) -> Array:
+	return settings_export_stats(state, defaults, i18n).get("rows", [])
+
+
+static func settings_export_summary(
+	state = null, defaults = null, i18n = null
+) -> String:
+	var stats := settings_export_stats(state, defaults, i18n)
+	return _settings_export_t(
+		i18n,
+		"base.ui.menu.settings.export.summary",
+		"Settings — {rows} rows · {disabled} disabled · {missing} missing",
+		{
+			"rows": _settings_export_int(i18n, int(stats.get("count", 0))),
+			"disabled": _settings_export_int(
+				i18n, int(stats.get("disabled", 0))
+			),
+			"missing": _settings_export_int(
+				i18n, int(stats.get("missing", 0))
+			),
+		}
+	)
+
+
+static func settings_export_missing_summary(missing: int, i18n = null) -> String:
+	return _settings_export_t(
+		i18n,
+		"base.ui.menu.settings.export.missing_summary",
+		"Missing values: {count}",
+		{"count": _settings_export_int(i18n, missing)}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so row/column shape survives round trips.
+static func settings_tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+static func settings_format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(settings_tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(settings_tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+static func settings_export_build_text(
+	state = null, defaults = null, i18n = null
+) -> String:
+	var stats := settings_export_stats(state, defaults, i18n)
+	if int(stats.get("count", 0)) <= 0:
+		return ""
+	var summary := settings_export_summary(state, defaults, i18n)
+	summary = summary.replace("\r", " ").replace("\n", " ")
+	var missing_line := settings_export_missing_summary(
+		int(stats.get("missing", 0)), i18n
+	)
+	missing_line = missing_line.replace("\r", " ").replace("\n", " ")
+	return (
+		"# " + summary + "\n# " + missing_line + "\n"
+		+ settings_format_tsv(
+			settings_export_columns(i18n), stats.get("rows", [])
+		)
+	)
+
+
+static func settings_export_within_bounds(
+	state = null, defaults = null, i18n = null,
+	max_rows: int = SETTINGS_EXPORT_MAX_ROWS,
+	max_bytes: int = SETTINGS_EXPORT_MAX_BYTES
+) -> bool:
+	var stats := settings_export_stats(state, defaults, i18n)
+	var count := int(stats.get("count", 0))
+	if count <= 0 or count > max_rows:
+		return false
+	var text := settings_export_build_text(state, defaults, i18n)
+	return text.to_utf8_buffer().size() <= max_bytes
