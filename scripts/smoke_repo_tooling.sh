@@ -2,7 +2,7 @@
 # Regression self-test for the local repo tooling bug-hunt fixes:
 # TOOL-01 run.sh recovery hint + docs, TOOL-02 CARGO_TARGET_DIR,
 # TOOL-03 atomic GDExtension replacement, TOOL-04 collect_logs bundle layout,
-# TOOL-05 deterministic support-bundle manifest inventory.
+# TOOL-05 deterministic support-bundle manifest inventory and --json summary.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -297,5 +297,162 @@ check test -f "$OUT5D/manifest.json"
 check test -f "$OUT5D/saves/world.json"
 check python3 "$TMP/validate_manifest.py" "$OUT5D" \
 	"saves/world.json" "saves/slots/slot-1.json" "PRIVACY.txt" "$WEIRD_LOG_NAME"
+
+# TOOL-05 JSON summary: compact deterministic success/error documents and
+# strict CLI rejection. Without --json the LOG_BUNDLE marker is unchanged.
+cat > "$TMP/validate_summary.py" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+mode, raw_path = sys.argv[1], sys.argv[2]
+raw = open(raw_path, "rb").read()
+if raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+    raise SystemExit("summary is not one trailing-newline-terminated line")
+doc = json.loads(raw.decode("utf-8"))
+expected_keys = {
+    "archive", "bundle", "error", "file_bytes", "file_count",
+    "include_saves", "manifest", "manifest_sha256", "output", "status",
+}
+if set(doc) != expected_keys:
+    raise SystemExit(f"unexpected summary keys: {sorted(doc)}")
+canonical = (
+    json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    .encode("utf-8") + b"\n"
+)
+if raw != canonical:
+    raise SystemExit("summary is not canonical compact sorted JSON")
+if mode == "success":
+    out, bundle, archive, saves = sys.argv[3:]
+    if doc["status"] != "ok" or doc["error"] is not None:
+        raise SystemExit(f"unexpected success status/error: {doc}")
+    if doc["output"] != out:
+        raise SystemExit(f"unexpected output: {doc}")
+    if doc["bundle"] != bundle or doc["archive"] != (archive == "1"):
+        raise SystemExit(f"unexpected bundle/archive: {doc}")
+    if doc["include_saves"] != (saves == "1"):
+        raise SystemExit(f"unexpected include_saves: {doc}")
+    manifest_path = os.path.join(out, "manifest.json")
+    if doc["manifest"] != manifest_path:
+        raise SystemExit(f"unexpected manifest path: {doc}")
+    manifest_raw = open(manifest_path, "rb").read()
+    if doc["manifest_sha256"] != hashlib.sha256(manifest_raw).hexdigest():
+        raise SystemExit("manifest_sha256 mismatch")
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    if doc["file_count"] != len(manifest["files"]):
+        raise SystemExit("file_count mismatch")
+    if doc["file_bytes"] != sum(entry["bytes"] for entry in manifest["files"]):
+        raise SystemExit("file_bytes mismatch")
+else:
+    rc, stage, code = int(sys.argv[3]), sys.argv[4], sys.argv[5]
+    if doc["status"] != "error" or rc == 0:
+        raise SystemExit(f"unexpected error status/rc: {doc} rc={rc}")
+    if doc["error"] != {"code": code, "exit": rc, "stage": stage}:
+        raise SystemExit(f"unexpected error object: {doc}")
+    for key in ("bundle", "manifest", "manifest_sha256", "file_count", "file_bytes"):
+        if doc[key] is not None:
+            raise SystemExit(f"expected {key}=null on error: {doc}")
+    if not isinstance(doc["output"], str) or not doc["output"]:
+        raise SystemExit(f"expected bounded output path on error: {doc}")
+PY
+
+# Default stdout stays exactly the legacy marker when --json is absent.
+check test "$(cat "$TMP/collect5a.out")" = "LOG_BUNDLE status=ok path=$OUT5A"
+
+# --no-archive --json: one compact success object; repeat is byte-identical.
+OUT5J="$TMP/bundle-json"
+PATH="$TMP/fakebin:$PATH" TOWNSMITH_USER_DIR="$USER5" \
+	bash "$REPO5/scripts/collect_logs.sh" "$OUT5J" --no-archive --json \
+	--log "$REPO5/logs/$WEIRD_LOG_NAME" >"$TMP/collect5j.out" 2>"$TMP/collect5j.err"
+check test ! -s "$TMP/collect5j.err"
+check test ! -e "$OUT5J.tar.gz"
+check test ! -e "$OUT5J/saves"
+check bash -c '! grep -q "^LOG_BUNDLE " "$1"' _ "$TMP/collect5j.out"
+check python3 "$TMP/validate_summary.py" success "$TMP/collect5j.out" \
+	"$OUT5J" "$OUT5J" 0 0
+check python3 "$TMP/validate_manifest.py" "$OUT5J" \
+	"environment.txt" "saves.txt" "README.txt" "$WEIRD_LOG_NAME"
+PATH="$TMP/fakebin:$PATH" TOWNSMITH_USER_DIR="$USER5" \
+	bash "$REPO5/scripts/collect_logs.sh" "$OUT5J" --no-archive --json \
+	--log "$REPO5/logs/$WEIRD_LOG_NAME" >"$TMP/collect5j2.out"
+check cmp "$TMP/collect5j.out" "$TMP/collect5j2.out"
+
+# Default archive --json points at the tar.gz artifact and keeps manifest inside it.
+OUT5K="$TMP/bundle-json-archive"
+PATH="$TMP/fakebin:$PATH" TOWNSMITH_USER_DIR="$USER5" \
+	bash "$REPO5/scripts/collect_logs.sh" "$OUT5K" --json \
+	--log "$REPO5/logs/$WEIRD_LOG_NAME" >"$TMP/collect5k.out" 2>"$TMP/collect5k.err"
+check test ! -s "$TMP/collect5k.err"
+check test -f "$OUT5K.tar.gz"
+check python3 "$TMP/validate_summary.py" success "$TMP/collect5k.out" \
+	"$OUT5K" "$OUT5K.tar.gz" 1 0
+check bash -c 'tar -xOzf "$1" "$2/manifest.json" | cmp - "$3"' _ \
+	"$OUT5K.tar.gz" "$(basename "$OUT5K")" "$OUT5K/manifest.json"
+
+# --include-saves --json reports the flag and counts the opt-in save files.
+OUT5L="$TMP/bundle-json-saves"
+PATH="$TMP/fakebin:$PATH" TOWNSMITH_USER_DIR="$USER5" \
+	bash "$REPO5/scripts/collect_logs.sh" "$OUT5L" --no-archive --include-saves --json \
+	--log "$REPO5/logs/$WEIRD_LOG_NAME" >"$TMP/collect5l.out" 2>"$TMP/collect5l.err"
+check test ! -s "$TMP/collect5l.err"
+check test -f "$OUT5L/saves/world.json"
+check python3 "$TMP/validate_summary.py" success "$TMP/collect5l.out" \
+	"$OUT5L" "$OUT5L" 0 1
+check python3 "$TMP/validate_manifest.py" "$OUT5L" \
+	"saves/world.json" "saves/slots/slot-1.json" "PRIVACY.txt" "$WEIRD_LOG_NAME"
+
+# Collection error (output path is a file): bounded JSON on stdout, non-zero exit.
+NULL_OUT="$TMP/file-not-a-directory"
+printf 'not a directory\n' > "$NULL_OUT"
+set +e
+TOWNSMITH_USER_DIR="$USER5" bash "$REPO5/scripts/collect_logs.sh" "$NULL_OUT" --json \
+	>"$TMP/collect5err.out" 2>"$TMP/collect5err.err"
+ERR_RC=$?
+set -e
+check test "$ERR_RC" -ne 0
+check test -s "$TMP/collect5err.err"
+check python3 "$TMP/validate_summary.py" error "$TMP/collect5err.out" \
+	"$ERR_RC" collect collection_failed
+check test "$(wc -l < "$TMP/collect5err.out")" -eq 1
+check test "$(wc -c < "$TMP/collect5err.out")" -lt 1024
+
+# Manifest error (manifest.json is a directory): preserves status and stage.
+OUT5MERR="$TMP/bundle-json-manifest-error"
+mkdir -p "$OUT5MERR/manifest.json"
+set +e
+TOWNSMITH_USER_DIR="$USER5" bash "$REPO5/scripts/collect_logs.sh" "$OUT5MERR" 	--no-archive --json >"$TMP/collect5merr.out" 2>"$TMP/collect5merr.err"
+MERR_RC=$?
+set -e
+check test "$MERR_RC" -ne 0
+check python3 "$TMP/validate_summary.py" error "$TMP/collect5merr.out" \
+	"$MERR_RC" manifest manifest_failed
+
+# Archive error (destination tar.gz is a directory): preserves status and stage.
+OUT5AERR="$TMP/bundle-json-archive-error"
+mkdir -p "$OUT5AERR.tar.gz"
+set +e
+TOWNSMITH_USER_DIR="$USER5" bash "$REPO5/scripts/collect_logs.sh" "$OUT5AERR" 	--json >"$TMP/collect5aerr.out" 2>"$TMP/collect5aerr.err"
+AERR_RC=$?
+set -e
+check test "$AERR_RC" -ne 0
+check python3 "$TMP/validate_summary.py" error "$TMP/collect5aerr.out" \
+	"$AERR_RC" archive archive_failed
+
+# Strict CLI parsing: exit 2, empty stdout, and no output directory created.
+CLI_OUT="$TMP/bundle-cli-should-not-exist"
+for cli_case in 	"--json=1 $CLI_OUT" 	"--json $CLI_OUT --json" 	"--bogus $CLI_OUT" 	"$CLI_OUT $TMP/extra-positional"; do
+	set +e
+	# shellcheck disable=SC2086
+	TOWNSMITH_USER_DIR="$USER5" bash "$REPO5/scripts/collect_logs.sh" $cli_case \
+		>"$TMP/collect5cli.out" 2>"$TMP/collect5cli.err"
+	CLI_RC=$?
+	set -e
+	check test "$CLI_RC" -eq 2
+	check test ! -s "$TMP/collect5cli.out"
+	check test -s "$TMP/collect5cli.err"
+	check test ! -e "$CLI_OUT"
+	check test ! -e "$TMP/extra-positional"
+done
 
 echo "REPO_TOOLING_SMOKE status=ok checks=$CHECKS"

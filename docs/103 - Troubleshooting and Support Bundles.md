@@ -2,7 +2,7 @@
 title: Troubleshooting and Support Bundles
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - support
@@ -29,6 +29,7 @@ tags:
 ./scripts/collect_logs.sh /tmp/my-bug --no-archive
 ./scripts/collect_logs.sh --log /path/to/godot.log
 ./scripts/collect_logs.sh --include-saves # opt-in, warns in PRIVACY.txt
+./scripts/collect_logs.sh /tmp/my-bug --no-archive --json # one JSON summary line
 ```
 
 By default the bundle contains:
@@ -105,9 +106,93 @@ print(f"manifest ok: {len(manifest['files'])} files")
 PY
 ```
 
-Run `bash scripts/smoke_repo_tooling.sh` for the TOOL-05 manifest regression
-check (valid JSON, sorted relative paths, exact sizes/checksums, no symlink
-following, deterministic bytes, archive inclusion).
+### JSON summary (`--json`)
+
+`--json` makes `collect_logs.sh` print one compact, sorted-key JSON object on
+stdout after the bundle, manifest, and (when enabled) archive action completes.
+It replaces the `LOG_BUNDLE status=ok ...` marker on stdout; without `--json`
+the default marker, bundle bytes, bundle contents, privacy rules, and exit codes
+are unchanged.
+
+```bash
+./scripts/collect_logs.sh /tmp/my-bug --no-archive --json
+./scripts/collect_logs.sh /tmp/my-bug --include-saves --json
+./scripts/collect_logs.sh /tmp/my-bug --no-archive --json | python3 -m json.tool
+```
+
+Success schema:
+
+```json
+{
+  "archive": false,
+  "bundle": "/tmp/my-bug",
+  "error": null,
+  "file_bytes": 1234,
+  "file_count": 6,
+  "include_saves": false,
+  "manifest": "/tmp/my-bug/manifest.json",
+  "manifest_sha256": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+  "output": "/tmp/my-bug",
+  "status": "ok"
+}
+```
+
+- `status` is `ok` on success.
+- `output` is the resolved absolute bundle directory; `bundle` is the final
+  artifact (`<output>.tar.gz` when `archive` is true, otherwise `<output>`).
+- `manifest` is `<output>/manifest.json`; `manifest_sha256` is the lowercase
+  SHA-256 of the exact manifest bytes.
+- `file_count` and `file_bytes` are the number of regular files and total byte
+  size listed in `manifest.json` (`manifest.json` itself is excluded, as in the
+  manifest inventory).
+- `include_saves` and `archive` reflect `--include-saves` and the absence of
+  `--no-archive`.
+- `error` is `null` on success.
+
+The JSON is written with sorted keys, compact separators, UTF-8, and one
+trailing newline, so the same content and output path produce byte-identical
+stdout across runs. It contains no timestamps, host names, or other environment
+fields; paths vary only with the supplied output directory (or the default
+timestamped `log_bundles/<UTC>` path).
+
+On a collection, manifest, archive, or summary failure with `--json`, stdout
+still contains exactly one bounded JSON error object and the script preserves
+the original non-zero exit status:
+
+```json
+{"archive":true,"bundle":null,"error":{"code":"manifest_failed","exit":1,"stage":"manifest"},"file_bytes":null,"file_count":null,"include_saves":false,"manifest":null,"manifest_sha256":null,"output":"/tmp/my-bug","status":"error"}
+```
+
+`error.stage` is one of `collect`, `manifest`, `archive`, or `summary`;
+`error.code` is `collection_failed`, `manifest_failed`, `archive_failed`, or
+`summary_failed`; and `error.exit` is the preserved non-zero exit code. Fields
+that were not produced stay `null`. No raw stderr, absolute internal paths, or
+unbounded messages are embedded.
+
+CLI parsing is strict: `--json=VALUE` (values are rejected), a duplicate
+`--json`, unknown options, and more than one positional output directory exit
+`2` with a message on stderr and create no bundle. Existing `--help`, `--log`,
+`--include-saves`, and `--no-archive` behavior is preserved. Exit codes remain
+`0` on success (clean archive, `--no-archive`, or even helper skips), `2` on CLI
+usage errors, and the failing command's non-zero status on collection,
+manifest, archive, or summary failures.
+
+```bash
+# Verify the summary hash against the written manifest.
+./scripts/collect_logs.sh /tmp/my-bug --no-archive --json > /tmp/summary.json
+python3 - <<'PY'
+import hashlib, json
+doc = json.load(open("/tmp/summary.json"))
+assert doc["status"] == "ok"
+raw = open(doc["manifest"], "rb").read()
+assert hashlib.sha256(raw).hexdigest() == doc["manifest_sha256"]
+PY
+```
+
+Run `bash scripts/smoke_repo_tooling.sh` for the TOOL-05 manifest and `--json`
+summary regression checks (valid compact JSON, success/error schema, strict
+CLI rejection, archive/`--no-archive`, opt-in saves, deterministic bytes, and
+unchanged default marker).
 
 ## 3. What to attach
 
