@@ -22,6 +22,23 @@ extends Control
 ##     focusable, and hiding the focused row moves focus to a valid ring
 ##     control; refresh keeps the active filter and focused control.
 ##
+## Sort:
+##   - a focusable **Sort** control (between the kind chips and the rows)
+##     cycles deterministic, session-only, presentation-only modes Default,
+##     Time, Kind, Status, and Name; it resets to Default on open and never
+##     mutates a store, save, wire payload, or checksum;
+##   - Default preserves the exact existing model order (upcoming, active,
+##     completed groups, each by start_day / end_day / id); Time sorts by
+##     start_day / end_day / id; Kind and Status sort by canonical token order
+##     (`festival`, `market`, `fair` and `upcoming`, `active`, `completed`)
+##     independent of locale; Name sorts raw event name ascending
+##     (case-insensitive, unnamed last); every mode ends with explicit
+##     start_day / end_day / id / original-sequence tie-breakers;
+##   - visible rows are the kind filter applied to the ordered set, filter
+##     counts stay global, and Copy/Export always cover the full modeled set in
+##     the active deterministic sort order (Default keeps the exact legacy
+##     calendar/model order and bytes).
+##
 ## Location picking:
 ##   - the target defaults to the city centre (X 0, Z 0) and stays there until
 ##     the player picks another cell; scheduling reads `target_cell()`;
@@ -71,6 +88,28 @@ const EVENT_KINDS: Array[String] = ["festival", "market", "fair"]
 const STATUS_ORDER: Array[String] = ["upcoming", "active", "completed"]
 const FILTER_ALL := "all"
 const FILTER_ORDER: Array[String] = [FILTER_ALL, "festival", "market", "fair"]
+const SORT_DEFAULT := "default"
+const SORT_TIME := "time"
+const SORT_KIND := "kind"
+const SORT_STATUS := "status"
+const SORT_NAME := "name"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_TIME, SORT_KIND, SORT_STATUS, SORT_NAME,
+]
+const SORT_KEYS := {
+	"default": "base.ui.events.sort.default",
+	"time": "base.ui.events.sort.time",
+	"kind": "base.ui.events.sort.kind",
+	"status": "base.ui.events.sort.status",
+	"name": "base.ui.events.sort.name",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"time": "Time",
+	"kind": "Kind",
+	"status": "Status",
+	"name": "Name",
+}
 const A11Y_LIVE_POLITE := 1
 const A11Y_DESC_MAX := 120
 const A11Y_STATUS_LIMIT := 160
@@ -116,6 +155,9 @@ var _filter_group: ButtonGroup
 var _filter_buttons: Dictionary = {}
 var _filter_mode := FILTER_ALL
 var _filter_counts: Dictionary = {}
+var _sort_bar: HBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _all_row_count := 0
 var _no_match := false
 var _target_x := 0.0
@@ -263,6 +305,16 @@ func _build_ui() -> void:
 		_filter_bar.add_child(chip)
 		_filter_buttons[mode] = chip
 		_style_filter_chip(chip, false)
+
+	_sort_bar = HBoxContainer.new()
+	_sort_bar.name = "SortBar"
+	_sort_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_sort_bar.add_theme_constant_override("separation", 6)
+	_sort_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_sort_bar)
+	_sort_button = _make_action_button("Sort: Default", "EventsSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_sort_bar.add_child(_sort_button)
 
 	_location_box = HBoxContainer.new()
 	_location_box.name = "Location"
@@ -462,7 +514,7 @@ func _apply_labels() -> void:
 	))
 	_hint.text = _t(
 		"base.ui.events.hint",
-		"Arrows/Tab move · Left/Right filter · Enter/A activates · Esc/B closes"
+		"Arrows/Tab move · Left/Right filter/sort · Enter/A activates · Esc/B closes"
 	)
 	_hint.accessibility_name = _hint.text
 	_hint.accessibility_description = _bounded(_hint.text)
@@ -486,6 +538,7 @@ func _apply_labels() -> void:
 			"Export all scheduled events as a TSV file."
 		))
 	_apply_filter_controls()
+	_refresh_sort_label()
 	accessibility_name = _t("base.ui.events.a11y.title", "Events calendar")
 	accessibility_description = description
 	_panel.accessibility_name = accessibility_name
@@ -555,6 +608,7 @@ func open(state: Dictionary = {}) -> bool:
 	_status_text = ""
 	_status_is_error = false
 	_filter_mode = FILTER_ALL
+	_sort_mode = SORT_DEFAULT
 	_no_match = false
 	_modal.visible = true
 	_pick_banner.visible = false
@@ -702,8 +756,9 @@ func _build_model() -> Dictionary:
 			if counts.has(row_kind):
 				counts[row_kind] = int(counts[row_kind]) + 1
 
+	var ordered_all := _order_rows(all_rows)
 	var rows: Array = []
-	for row in all_rows:
+	for row in ordered_all:
 		if _row_matches_filter(row):
 			rows.append(row)
 
@@ -714,11 +769,12 @@ func _build_model() -> Dictionary:
 	var active_id := int(_state.get("active_event_id", 0))
 	return {
 		"rows": rows,
-		"all_rows": all_rows,
+		"all_rows": ordered_all,
 		"total_rows": all_rows.size(),
 		"filtered_rows": rows.size(),
 		"counts": counts,
 		"filter_mode": _filter_mode,
+		"sort_mode": _sort_mode,
 		"no_match": not all_rows.is_empty() and rows.is_empty(),
 		"kinds": kinds_model,
 		"active_event": active_event,
@@ -738,6 +794,109 @@ func _row_before(a: Dictionary, b: Dictionary) -> bool:
 	if a_end != b_end:
 		return a_end < b_end
 	return int(a.get("id", -1)) < int(b.get("id", -1))
+
+
+## Order rows for the active presentation sort mode. Default returns the exact
+## input (legacy calendar/model) order; every other mode is a total order with
+## start_day / end_day / id / original-sequence tie-breakers.
+func _order_rows(rows: Array) -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return rows.duplicate()
+	var indexed: Array = []
+	for index in rows.size():
+		indexed.append({"row": rows[index], "seq": index})
+	indexed.sort_custom(_sort_entry_before)
+	var ordered: Array = []
+	for entry in indexed:
+		ordered.append((entry as Dictionary).get("row"))
+	return ordered
+
+
+func _sort_entry_before(a: Dictionary, b: Dictionary) -> bool:
+	var result := _compare_sort_rows(
+		(a.get("row", {}) as Dictionary), (b.get("row", {}) as Dictionary)
+	)
+	if result != 0:
+		return result < 0
+	return int(a.get("seq", 0)) < int(b.get("seq", 0))
+
+
+func _compare_sort_rows(a: Dictionary, b: Dictionary) -> int:
+	match _sort_mode:
+		SORT_TIME:
+			return _row_time_compare(a, b)
+		SORT_KIND:
+			var a_kind := str(a.get("kind", ""))
+			var b_kind := str(b.get("kind", ""))
+			var a_rank := _kind_rank(a_kind)
+			var b_rank := _kind_rank(b_kind)
+			if a_rank != b_rank:
+				return -1 if a_rank < b_rank else 1
+			if a_kind != b_kind:
+				return -1 if a_kind < b_kind else 1
+			return _row_time_compare(a, b)
+		SORT_STATUS:
+			var a_status := str(a.get("status", ""))
+			var b_status := str(b.get("status", ""))
+			var a_rank := _status_rank(a_status)
+			var b_rank := _status_rank(b_status)
+			if a_rank != b_rank:
+				return -1 if a_rank < b_rank else 1
+			if a_status != b_status:
+				return -1 if a_status < b_status else 1
+			return _row_time_compare(a, b)
+		SORT_NAME:
+			var a_name := _row_event_name(a)
+			var b_name := _row_event_name(b)
+			var a_lower := a_name.to_lower()
+			var b_lower := b_name.to_lower()
+			var a_empty := a_lower.is_empty()
+			var b_empty := b_lower.is_empty()
+			if a_empty != b_empty:
+				return 1 if a_empty else -1
+			if a_lower != b_lower:
+				return -1 if a_lower < b_lower else 1
+			return _row_time_compare(a, b)
+	return _row_time_compare(a, b)
+
+
+func _row_time_compare(a: Dictionary, b: Dictionary) -> int:
+	var a_start := int(a.get("start_day", 0))
+	var b_start := int(b.get("start_day", 0))
+	if a_start != b_start:
+		return -1 if a_start < b_start else 1
+	var a_end := int(a.get("end_day", 0))
+	var b_end := int(b.get("end_day", 0))
+	if a_end != b_end:
+		return -1 if a_end < b_end else 1
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return -1 if a_id < b_id else 1
+	return 0
+
+
+func _kind_rank(kind: String) -> int:
+	var index := EVENT_KINDS.find(kind)
+	return index if index >= 0 else EVENT_KINDS.size()
+
+
+func _status_rank(status: String) -> int:
+	var index := STATUS_ORDER.find(status)
+	return index if index >= 0 else STATUS_ORDER.size()
+
+
+func _row_event_name(row: Dictionary) -> String:
+	var raw = row.get("raw", {})
+	if not (raw is Dictionary):
+		return ""
+	for key in ["name", "event_name"]:
+		var value = (raw as Dictionary).get(key, null)
+		if value is String:
+			var text := str(value).strip_edges()
+			if not text.is_empty():
+				return text
+	return ""
 
 
 func _row_matches_filter(row: Dictionary) -> bool:
@@ -813,6 +972,7 @@ func _build_signature(model: Dictionary) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	parts.append(str(_locale()))
 	parts.append("filter|%s" % _filter_mode)
+	parts.append("sort|%s" % _sort_mode)
 	var counts: Dictionary = model.get("counts", {})
 	for mode in FILTER_ORDER:
 		parts.append("count|%s|%s" % [mode, str(counts.get(mode, 0))])
@@ -827,7 +987,7 @@ func _build_signature(model: Dictionary) -> String:
 			str(info.get("text", "")),
 		])
 	for row in model.get("all_rows", []):
-		parts.append("%s|%s|%s|%s|%s|%s|%s" % [
+		parts.append("%s|%s|%s|%s|%s|%s|%s|%s" % [
 			str(row.get("id", "")),
 			str(row.get("kind", "")),
 			str(row.get("status", "")),
@@ -835,6 +995,7 @@ func _build_signature(model: Dictionary) -> String:
 			str(row.get("end_day", "")),
 			str(row.get("cost_text", "")),
 			str(row.get("text", "")),
+			_row_event_name(row),
 		])
 	parts.append(str(model.get("active_event", "")))
 	return "\n".join(parts)
@@ -873,6 +1034,9 @@ func _rebuild_rows_and_actions(model: Dictionary) -> void:
 		var filter_id := "filter:%s" % mode
 		_action_ids.append(filter_id)
 		_action_controls[filter_id] = chip
+
+	_action_ids.append("sort")
+	_action_controls["sort"] = _sort_button
 
 	_rows = model.get("rows", [])
 	for row in _rows:
@@ -967,6 +1131,27 @@ func _wire_action_neighbors() -> void:
 	_export_button.focus_neighbor_top = prior.get_path()
 	_copy_button.focus_neighbor_bottom = next.get_path()
 	_export_button.focus_neighbor_bottom = next.get_path()
+	if _sort_button != null:
+		var before: Control = _pick_button
+		var after: Control = _close_button
+		var passed := false
+		for id in _action_ids:
+			if id == "sort":
+				passed = true
+				continue
+			var control = _action_controls.get(id, null)
+			if control == null or not is_instance_valid(control):
+				continue
+			if not passed:
+				before = control as Control
+			elif after == _close_button:
+				after = control as Control
+				if id != "close":
+					break
+		_sort_button.focus_neighbor_left = _sort_button.get_path()
+		_sort_button.focus_neighbor_right = _sort_button.get_path()
+		_sort_button.focus_neighbor_top = before.get_path()
+		_sort_button.focus_neighbor_bottom = after.get_path()
 
 
 func _make_row_button(row: Dictionary, row_id: int) -> Button:
@@ -1099,6 +1284,14 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			KEY_TAB, KEY_HOME, KEY_END:
 				return true
 		return false
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return cycle_sort(1)
+			if code == KEY_LEFT:
+				return _cycle_sort_focus(-1)
+			if code == KEY_RIGHT:
+				return _cycle_sort_focus(1)
 	if has_action_focus():
 		if not shift and not ctrl:
 			if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
@@ -1172,6 +1365,13 @@ func handle_pad(action: String) -> bool:
 				cancel_location_pick()
 				return true
 		return false
+	if has_sort_focus():
+		if action == "ui_left":
+			return _cycle_sort_focus(-1)
+		if action == "ui_right":
+			return _cycle_sort_focus(1)
+		if action == "ui_accept":
+			return cycle_sort(1)
 	if has_action_focus():
 		if action == "ui_left":
 			_switch_action(-1)
@@ -1245,6 +1445,8 @@ func _activate_action(id: String) -> bool:
 		return false
 	if id == "pick_location":
 		return _begin_location_pick()
+	if id == "sort":
+		return cycle_sort(1)
 	if id == "copy":
 		copy_events()
 		return true
@@ -1302,6 +1504,14 @@ func _on_filter_focus_entered(mode: String) -> void:
 		_announce(_bounded(str(chip.accessibility_name)), "focus")
 
 
+func _on_sort_pressed() -> void:
+	if not _open:
+		return
+	if _sort_button != null and not _sort_button.has_focus() and is_inside_tree():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
 func _on_close_pressed() -> void:
 	close()
 
@@ -1339,6 +1549,17 @@ func _cycle_filter_focus(step: int) -> bool:
 	var current := maxi(0, FILTER_ORDER.find(focused_mode))
 	var next := str(FILTER_ORDER[posmod(current + direction, FILTER_ORDER.size())])
 	return select_filter(next)
+
+
+func _cycle_sort_focus(step: int) -> bool:
+	if not _is_sort_focus():
+		return false
+	var direction := -step if is_layout_rtl() else step
+	return cycle_sort(direction)
+
+
+func _is_sort_focus() -> bool:
+	return _open and focused_action_id() == "sort"
 
 
 func _is_filter_focus() -> bool:
@@ -1388,6 +1609,92 @@ func select_filter(mode: String) -> bool:
 			focus_action("filter:%s" % _filter_mode)
 	_announce_filter_result()
 	return true
+
+
+## Select a deterministic presentation sort mode (Default / Time / Kind /
+## Status / Name). Session-only: never mutates a store, save, or wire payload;
+## keeps the focused control (or the Sort button when it was focused) and
+## announces the ordered result politely. Returns false when closed or unknown.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not _open or not SORT_ORDER.has(mode):
+		return false
+	var previous_id := focused_action_id()
+	var keep_sort_focus := previous_id == "sort"
+	_sort_mode = mode
+	_render(true)
+	var still_valid := previous_id != "" and _action_ids.has(previous_id)
+	if keep_sort_focus or (previous_id != "" and not still_valid):
+		if _sort_button != null:
+			focus_action("sort")
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Cycle the session-only sort mode by `step` (forward by default).
+func cycle_sort(step: int = 1, announce_change: bool = true) -> bool:
+	if not _open or _sort_button == null:
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	return select_sort(next, announce_change)
+
+
+func reset_sort(announce_change: bool = false) -> bool:
+	if not _open:
+		_sort_mode = SORT_DEFAULT
+		_refresh_sort_label()
+		return true
+	return select_sort(SORT_DEFAULT, announce_change)
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(
+			str(SORT_KEYS[mode]),
+			str(SORT_FALLBACKS.get(mode, "Default"))
+		)
+	return _t("base.ui.events.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _bounded(_t(
+		"base.ui.events.sort.label",
+		"Sort: {mode}",
+		{"mode": mode_text}
+	))
+	_sort_button.tooltip_text = _sort_button.text
+	_sort_button.accessibility_name = _bounded(_t(
+		"base.ui.events.sort.a11y_name",
+		"Sort events: {mode}",
+		{"mode": mode_text}
+	))
+	_sort_button.accessibility_description = _bounded(_t(
+		"base.ui.events.sort.desc",
+		"Press Enter, Space, A, Left, or Right to change the event sort order."
+	))
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _all_row_count == 0 or _rows.is_empty():
+		return _t(
+			"base.ui.events.sort.announce_empty",
+			"Sorted by {mode}. No events.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.events.sort.announce",
+		"Sorted by {mode}. {count} events.",
+		{"mode": mode_text, "count": _int(_rows.size())}
+	)
 
 
 func _focus_filter_fallback() -> void:
@@ -2515,6 +2822,37 @@ func kind_filter() -> String:
 	return _filter_mode
 
 
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _open and focused_action_id() == "sort"
+
+
+func focus_sort() -> bool:
+	if not _open or _sort_button == null or not _sort_button.is_visible_in_tree() \
+			or _sort_button.disabled:
+		return false
+	return focus_action("sort")
+
+
 func filter_button(mode: String) -> Button:
 	if not _filter_buttons.has(mode):
 		return null
@@ -2687,6 +3025,10 @@ func accessibility_snapshot() -> Dictionary:
 			"selected": chip != null and chip.button_pressed,
 		})
 	return {
+		"sort": _bounded(str(_sort_button.accessibility_name)) if _sort_button != null else "",
+		"sort_desc": _bounded(str(_sort_button.accessibility_description)) if _sort_button != null else "",
+		"sort_text": _bounded(sort_text()),
+		"sort_mode": _sort_mode,
 		"copy": _bounded(str(_copy_button.accessibility_name)) if _copy_button != null else "",
 		"copy_desc": _bounded(str(_copy_button.accessibility_description)) if _copy_button != null else "",
 		"export": _bounded(str(_export_button.accessibility_name)) if _export_button != null else "",
