@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-21
 tags:
   - townsmith
   - modding
@@ -213,4 +213,48 @@ unexpected sections, imports, and unknown exports with stable `sandbox.*` codes.
 No code is executed or downloaded in v1.
 
 `./scripts/check_mod_sandbox.sh` prints `MOD_SANDBOX status=ok checks=19
-imports=0` and fails if a WASM runtime dependency appears in `Cargo.lock`.
+imports=0` (after `MOD_SANDBOX_RUNTIME runtime=none execution=disabled`) and
+fails if a WASM runtime dependency appears in `Cargo.lock`. Default text mode
+keeps the existing failure markers on stderr and exit code 1:
+`MOD_SANDBOX status=failed checks=<n> reason=too_few_tests`,
+`MOD_SANDBOX status=failed reason=import_allowlist_not_empty`, and
+`MOD_SANDBOX status=failed reason=wasm_runtime_dependency`; a failing cargo
+invocation keeps cargo's nonzero exit code and output.
+
+### Machine-readable mode (2026-12-21)
+
+`./scripts/check_mod_sandbox.sh --json` accepts no other arguments and writes
+exactly one deterministic single-line JSON object on stdout; cargo/test chatter
+is captured to a temporary log instead. Success is:
+
+```json
+{"status":"ok","checks":19,"imports":0,"runtime":"none","execution":"disabled"}
+```
+
+Check failures exit 1 and emit one of these bounded objects (no cargo output on
+stdout; `cargo_test_failed` may print at most 20 log lines truncated to 240
+characters each on stderr):
+
+- `{"status":"failed","reason":"too_few_tests","checks":<n>}`
+- `{"status":"failed","reason":"import_allowlist_not_empty","checks":<n>}`
+- `{"status":"failed","reason":"wasm_runtime_dependency","checks":<n>}`
+- `{"status":"failed","reason":"cargo_test_failed"}` (no `checks` key because the
+  test count is unknown)
+
+Any unknown argument, stray positional, duplicate `--json`, or `--json=VALUE`
+exits 2 with a bounded usage/error on stderr. When a JSON request is
+recognizable (any `--json` or `--json=...` token), stdout also carries
+`{"status":"failed","reason":"invalid_arguments"}`; otherwise stdout stays
+empty. No argument writes or downloads anything outside the temporary log.
+
+`./scripts/check_mod_sandbox.sh --self-test` runs 18 fixture cases against a
+temporary copy of the script and a fake `cargo`, covering argument parsing,
+text/JSON success, repeat determinism, all failure reasons, and bounded error
+output; it prints `MOD_SANDBOX_SELF_TEST cases=18 status=ok` and never runs the
+real cargo suite. The real-repo verification commands are:
+
+```bash
+bash scripts/check_mod_sandbox.sh
+bash scripts/check_mod_sandbox.sh --json
+bash scripts/check_mod_sandbox.sh --self-test
+```
