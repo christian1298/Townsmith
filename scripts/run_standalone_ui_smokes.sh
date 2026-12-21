@@ -160,6 +160,21 @@ SMOKES=(
   smoke_blueprint_copy_details
   smoke_age_roadmap_export
   smoke_photo_copy_path
+  smoke_achievements_export
+  smoke_loans_export
+  smoke_demand_export
+  smoke_advisor_export
+  smoke_build_catalog_export
+  smoke_citizen_detail_export
+  smoke_building_detail_export
+  smoke_minimap_export
+  smoke_mod_manager_filter
+  smoke_editor_library_copy_hash
+  smoke_blueprint_export
+  smoke_chat_copy
+  smoke_server_status_copy
+  smoke_dashboard_index_export
+  smoke_time_vote_copy
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"
