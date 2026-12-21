@@ -251,7 +251,8 @@ func _run_main_sort_and_cap() -> void:
 		and gallery.focused_button().has_focus(), "newest.reopen_reset")
 	_check("cache", _delta(cache_reopen_a, cache_reopen_b, "hits") == 24 \
 		and _delta(cache_reopen_a, cache_reopen_b, "misses") == 5 \
-		and _delta(cache_reopen_a, cache_reopen_b, "decodes") == 4 \
+		and _delta(cache_reopen_a, cache_reopen_b, "decodes") == 0 \
+		and _delta(cache_reopen_a, cache_reopen_b, "disk_hits") == 4 \
 		and int(cache_reopen_b["entries"]) == 24, "cache.reopen_newest24")
 	gallery.close()
 
