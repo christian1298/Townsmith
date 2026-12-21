@@ -2,9 +2,12 @@
 //!
 //! A volume is a box of chunks addressed in 10 cm voxel coordinates. Chunks are
 //! allocated on first write, so an empty 16 m × 9.6 m × 16 m volume costs only
-//! the chunk pointer table. [`VoxelVolume::mesh`] meshes the whole volume at
-//! once: faces between adjacent solid voxels are culled across chunk
-//! boundaries, and coplanar greedy rectangles may span chunks.
+//! the chunk pointer table. The same holds for a large sparse volume such as
+//! 512 × 256 × 512 voxels (16 × 8 × 16 chunks): the configured grid costs the
+//! slot table, and only written 32³ chunks hold voxel data.
+//! [`VoxelVolume::mesh`] meshes the whole volume at once: faces between
+//! adjacent solid voxels are culled across chunk boundaries, and coplanar
+//! greedy rectangles may span chunks.
 
 use std::fmt;
 
@@ -22,7 +25,10 @@ pub const MAX_CHUNKS_PER_AXIS: u32 = 32;
 /// Maximum total chunks in one volume.
 ///
 /// Chunks are allocated lazily. At the cap a fully solid volume would hold
-/// 4096 × 32,768 = 134,217,728 voxels (256 MiB at two bytes per voxel).
+/// 4096 × 32,768 = 134,217,728 voxels (256 MiB at two bytes per voxel), but an
+/// empty volume only holds the slot table. The largest cubic volume that fits
+/// is 16 × 16 × 16 chunks = 512 × 512 × 512 voxels (51.2 m per side); the
+/// editor's large preset is 16 × 8 × 16 chunks = 512 × 256 × 512 voxels.
 pub const MAX_CHUNKS: usize = 4096;
 
 /// Default chunks on the X axis.
@@ -931,5 +937,140 @@ mod tests {
         let second = volume.mesh_chunk(ChunkPos::new(0, 0, 0));
         assert_eq!(first.vertices, second.vertices);
         assert_eq!(first.indices, second.indices);
+    }
+
+    // -- Large sparse volumes (docs/99 gap 7) -------------------------------
+
+    fn large_volume() -> VoxelVolume {
+        let config = VolumeConfig::new(16, 8, 16).expect("512 x 256 x 512 fits");
+        VoxelVolume::new(config).expect("large volume")
+    }
+
+    #[test]
+    fn large_volume_config_is_accepted() {
+        let config = VolumeConfig::new(16, 8, 16).expect("large editor volume");
+        assert_eq!(config.chunks(), [16, 8, 16]);
+        assert_eq!(config.chunk_count(), 2048);
+        assert_eq!(config.voxels(), [512, 256, 512]);
+        let bounds = config.bounds_m();
+        assert!((bounds[0] - 51.2).abs() < 1e-4);
+        assert!((bounds[1] - 25.6).abs() < 1e-4);
+        assert!((bounds[2] - 51.2).abs() < 1e-4);
+
+        // The largest cube that fits the total chunk budget is 512³ voxels.
+        let cube = VolumeConfig::new(16, 16, 16).expect("4096 chunks is the cap");
+        assert_eq!(cube.voxels(), [512, 512, 512]);
+    }
+
+    #[test]
+    fn large_volume_indexes_far_corners() {
+        let mut volume = large_volume();
+        let corners = [
+            (VolumePos::new(0, 0, 0), 1),
+            (VolumePos::new(511, 0, 0), 2),
+            (VolumePos::new(0, 255, 0), 3),
+            (VolumePos::new(0, 0, 511), 4),
+            (VolumePos::new(511, 255, 511), 5),
+        ];
+        for (pos, material) in corners {
+            volume.set_voxel(pos, material).expect("in bounds");
+        }
+        for (pos, material) in corners {
+            assert_eq!(volume.get_voxel(pos), Ok(material), "read {pos:?}");
+        }
+        // Five corners live in five distinct chunks; nothing else is allocated.
+        assert_eq!(volume.chunks_allocated(), 5);
+        assert_eq!(volume.solid_count(), 5);
+        assert_eq!(
+            volume
+                .chunk_at(ChunkPos::new(15, 7, 15))
+                .map(VoxelChunk::solid_count),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn large_volume_allocates_only_written_chunks() {
+        let mut volume = large_volume();
+        assert_eq!(volume.chunks_allocated(), 0);
+        assert_eq!(volume.solid_count(), 0);
+        assert!(volume.is_empty());
+
+        volume
+            .set_voxel(VolumePos::new(511, 255, 511), 7)
+            .expect("set");
+        assert_eq!(volume.chunks_allocated(), 1);
+        assert_eq!(volume.get_voxel(VolumePos::new(511, 255, 511)), Ok(7));
+
+        volume.set_voxel(VolumePos::new(0, 0, 0), 1).expect("set");
+        assert_eq!(volume.chunks_allocated(), 2);
+
+        // Writing air keeps an allocated chunk, but clearing drops it.
+        volume
+            .set_voxel(VolumePos::new(511, 255, 511), AIR)
+            .expect("clear cell");
+        assert_eq!(volume.chunks_allocated(), 2);
+        assert!(volume.clear_chunk(ChunkPos::new(15, 7, 15)).is_some());
+        assert_eq!(volume.chunks_allocated(), 1);
+        assert_eq!(volume.get_voxel(VolumePos::new(511, 255, 511)), Ok(AIR));
+    }
+
+    #[test]
+    fn large_volume_boundary_is_exclusive() {
+        let mut volume = large_volume();
+        volume
+            .set_voxel(VolumePos::new(511, 255, 511), 3)
+            .expect("last cell is in bounds");
+        assert_eq!(
+            volume.set_voxel(VolumePos::new(512, 255, 511), 3),
+            Err(VoxelError::OutOfBounds {
+                x: 512,
+                y: 255,
+                z: 511
+            })
+        );
+        assert_eq!(
+            volume.get_voxel(VolumePos::new(511, 256, 511)),
+            Err(VoxelError::OutOfBounds {
+                x: 511,
+                y: 256,
+                z: 511
+            })
+        );
+        assert_eq!(
+            volume.fill_box(VolumePos::new(0, 0, 0), VolumePos::new(513, 1, 1), 1),
+            Err(VoxelError::OutOfBounds { x: 513, y: 0, z: 0 })
+        );
+        assert_eq!(volume.chunks_allocated(), 1);
+        assert_eq!(volume.solid_count(), 1);
+    }
+
+    #[test]
+    fn large_volume_chunk_rle_roundtrip() {
+        let config = VolumeConfig::new(16, 8, 16).expect("large volume");
+        let mut volume = VoxelVolume::new(config).expect("volume");
+        volume
+            .fill_box(
+                VolumePos::new(480, 224, 480),
+                VolumePos::new(512, 256, 512),
+                4,
+            )
+            .expect("far chunk fill");
+
+        let chunk_pos = ChunkPos::new(15, 7, 15);
+        let chunk = volume
+            .chunk_at(chunk_pos)
+            .expect("far chunk is allocated")
+            .clone();
+        let encoded = chunk.encode();
+        let decoded = VoxelChunk::decode(&encoded).expect("decode");
+        assert_eq!(decoded, chunk);
+
+        // The encoded chunk restores at its original large coordinate.
+        let mut restored = VoxelVolume::new(config).expect("volume");
+        restored.insert_chunk(chunk_pos, decoded).expect("insert");
+        assert_eq!(restored.get_voxel(VolumePos::new(480, 224, 480)), Ok(4));
+        assert_eq!(restored.get_voxel(VolumePos::new(511, 255, 511)), Ok(4));
+        assert_eq!(restored.chunks_allocated(), 1);
     }
 }

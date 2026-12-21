@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags: [editor, player-guide]
 ---
 
@@ -16,13 +16,13 @@ tags: [editor, player-guide]
 
 ## 1. What it is
 
-The editor is a capped sandbox volume (160 × 96 × 160 voxels at 10 cm, split into 32³ chunks) on a neutral pad. It is an authoring tool, not the live city; placed world buildings do not change when a blueprint is edited.
+The editor is a capped sandbox volume on a neutral pad. The default is 160 × 96 × 160 voxels at 10 cm (5 × 3 × 5 chunks of 32³); `--volume-chunks XxYxZ` opens any valid larger grid up to the core cap of 4,096 chunks (the large smoke uses 512 × 256 × 512 = 16 × 8 × 16). Chunks are stored sparsely, so an empty large volume costs only its slot table. It is an authoring tool, not the live city; placed world buildings do not change when a blueprint is edited.
 
 Open it from the main menu (**Blueprint Editor**) or the world Architect flow.
 
 ## 2. Controls
 
-Movement uses a fly camera; the volume is only 16 m across, so the default speed is deliberately slow.
+Movement uses a fly camera; the default volume is only 16 m across, so the default speed is deliberately slow.
 
 | Action | Keyboard / mouse |
 |---|---|
@@ -84,7 +84,7 @@ The mesher writes per-material vertex colours; the editor renders them through a
 
 `V` toggles selection mode. In selection mode **right click**, the usual placement button, sets corner A; the next right click sets corner B. Left click does not edit while selection mode is on, and a third right click starts a new A.
 
-Each corner is clamped to the 160 × 96 × 160 voxel volume. The box is capped at **32 × 32 × 32 cells** (one chunk) per axis by pulling B toward A, so a larger sweep becomes a one-chunk box. An `ImmediateMesh` wireframe marks the box while both corners exist.
+Each corner is clamped to the current volume. The box is capped at **32 × 32 × 32 cells** (one chunk) per axis by pulling B toward A, so a larger sweep becomes a one-chunk box. An `ImmediateMesh` wireframe marks the box while both corners exist.
 
 | Action | Key |
 |---|---|
@@ -133,7 +133,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 ## 7. Saving and remeshing
 
 - `F5` saves the current volume as a `.tsbp` package; `F9` loads one.
-- Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, and accept still rebuild all 75 chunks.
+- Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, and accept rebuild every configured chunk (75 for the default volume).
 - The editor does not autosave. The world scene has its own slot autosave.
 
 ## 8. Current limits
@@ -144,6 +144,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 - Saves write a 128×128 thumbnail; the metadata form covers name, author, and tags; a checked `Add to library` box copies each package into the local library (see §16). The library browser is a standalone scene (see §17), not an editor panel.
 - Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
 - **Right-to-left layout.** The 2D editor shell mirrors for RTL locales (docs/16 §11c): panels/buttons/containers, library popup, help/onboarding/objectives modals, and dialogs flip, while the 3D volume/grid/camera and mirror-plane tools stay unchanged. Numeric/coordinate readouts and blueprint text fields stay LTR-readable. Editor strings remain EN/DE only; full RTL translation, glyph review, and a recorded visual pass remain open.
+- **Volume size.** The default volume is 160 × 96 × 160 voxels; `--volume-chunks XxYxZ` accepts any grid inside the core cap of 32 chunks per axis and 4,096 chunks total (for example 16 × 8 × 16 = 512 × 256 × 512, or the largest cube 16 × 16 × 16 = 512³). Memory scales with occupied chunks, not the bounding box. The package's declared grid follows the same 4,096-chunk budget, while solid voxels stay capped at 8M per package.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
 
@@ -288,7 +289,7 @@ With a gamepad the popup owns input until it closes: D-pad Up/Down move a visibl
 
 ## 23. New blueprint (2026-12-08)
 
-**New** in the save bar (also `Ctrl+N`) asks for confirmation, then clears the volume and all undo/redo state, restores the default name, empties author/tags, and rebuilds the mesh. The camera and 160×96×160 volume bounds stay put. The reset is destructive and has no undo path, which is why it always goes through the confirmation dialog.
+**New** in the save bar (also `Ctrl+N`) asks for confirmation, then clears the volume and all undo/redo state, restores the default name, empties author/tags, and rebuilds the mesh. The camera and the current volume bounds stay put. The reset is destructive and has no undo path, which is why it always goes through the confirmation dialog.
 
 `EDITOR_NEW status=ok checks=10 solids=0` covers the clear, empty history, default name, empty metadata, zero-quad remesh, unchanged bounds, EN/DE dialog strings, and the button a11y bound. `scripts/smoke_editor_new.sh` runs it headless.
 

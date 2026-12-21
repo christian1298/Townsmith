@@ -2,7 +2,7 @@
 title: Volume Editor Bridge
 project: Townsmith
 status: active
-updated: 2026-11-20
+updated: 2026-12-21
 tags:
   - townsmith
   - vertical-slice
@@ -22,7 +22,7 @@ tags:
 
 | Method | Returns | Purpose |
 |---|---|---|
-| `create_editor_volume(cx, cy, cz)` | `bool` | Create a volume; `0,0,0` selects the default 5 × 3 × 5 chunks (16 × 9.6 × 16 m). |
+| `create_editor_volume(cx, cy, cz)` | `bool` | Create a volume; `0,0,0` selects the default 5 × 3 × 5 chunks (16 × 9.6 × 16 m). Any grid inside 32 chunks per axis and 4,096 total is accepted, for example 16 × 8 × 16 = 512 × 256 × 512. |
 | `editor_volume_size_voxels()` | `Dictionary` | `created`, `chunks`, `voxels`, `bounds_m`, `chunk_count`, `chunk_size`, `voxel_size_m`. |
 | `editor_volume_bounds()` | `PackedFloat32Array` | `[x, y, z]` metres, empty if no volume. |
 | `editor_set_voxel(x, y, z, material)` | `bool` | Write one 10 cm voxel; `0` clears. |
@@ -64,7 +64,7 @@ The next optimization is a dirty-chunk remesh: only chunks touched by an edit ar
 ## 4. Validation and limits
 
 - Default volume: 5 × 3 × 5 chunks.
-- A single axis: 1–32 chunks; total: 4,096 chunks.
+- A single axis: 1–32 chunks; total: 4,096 chunks. A large sparse volume (for example 16 × 8 × 16 = 2,048 chunks) allocates only its written chunks; the editor's stats readout reports `chunk_capacity` for this volume and `max_chunks` for the global cap.
 - Coordinates are non-negative `u32` voxel positions; negatives and out-of-bounds writes return `false`.
 - Materials are `0..=65535`; out-of-range values return `false`.
 - `fill_box` is all-or-nothing: a rejected box leaves the volume unchanged.

@@ -53,18 +53,17 @@ const ResourcePacks = preload("res://resource_packs.gd")
 const VoxelSurfaceShader = preload("res://voxel_surface.gdshader")
 
 const VOXEL_SIZE_M := 0.1
+## Default editor volume: 5 x 3 x 5 chunks = 160 x 96 x 160 voxels
+## (16 m x 9.6 m x 16 m), the vertical-slice house.
 const VOLUME_CHUNKS := Vector3i(5, 3, 5)
-const VOLUME_VOXELS := Vector3i(160, 96, 160)
-const VOLUME_BOUNDS_M := Vector3(16.0, 9.6, 16.0)
-## World position of the volume's minimum corner. Centered so the default
-## volume spans -8..8 m in X/Z and 0..9.6 m in Y; the pad top is the Y=0 plane.
-const VOLUME_ORIGIN := Vector3(-8.0, 0.0, -8.0)
+## Smallest visual pad, in metres. A larger volume grows the pad to its
+## footprint; the default 16 m volume keeps the original 16 x 16 m pad.
+const PAD_MIN_SIZE_M := Vector2(16.0, 16.0)
 
 const RAY_STEP_M := VOXEL_SIZE_M * 0.5
 const MAX_REACH_M := 20.0
 const REMESH_DEBOUNCE_MS := 250
 
-const PAD_SIZE_M := Vector2(16.0, 16.0)
 const PAD_HEIGHT_M := 2.0
 const PAD_COLOR := Color(0.34, 0.36, 0.33)
 const SURROUND_COLOR := Color(0.20, 0.22, 0.20)
@@ -260,9 +259,13 @@ var _core
 var _i18n
 var _ui_root: Control
 var _status_is_error := false
-var _volume_origin := VOLUME_ORIGIN
-var _volume_voxels := VOLUME_VOXELS
-var _volume_bounds := VOLUME_BOUNDS_M
+## Volume geometry is derived from the live core volume in `_apply_volume_config`
+## (origin, chunk counts, voxel counts, bounds). Only the default chunk counts
+## are a GDScript constant; every limit is the core's.
+var _volume_origin := Vector3.ZERO
+var _volume_chunks := VOLUME_CHUNKS
+var _volume_voxels := Vector3i.ZERO
+var _volume_bounds := Vector3.ZERO
 var _voxel_size_m := VOXEL_SIZE_M
 var _volume_root: Node3D
 var _chunk_meshes: Dictionary = {}
@@ -530,29 +533,23 @@ func _ready() -> void:
 	_core = TownsmithCore.new()
 	print("Townsmith core version: ", _core.version())
 
-	if not _core.create_editor_volume(VOLUME_CHUNKS.x, VOLUME_CHUNKS.y, VOLUME_CHUNKS.z):
-		push_error("Editor: failed to create the default editor volume")
+	var requested_chunks := _volume_chunks_from_args()
+	if not _core.create_editor_volume(
+			requested_chunks.x, requested_chunks.y, requested_chunks.z):
+		push_error("Editor: failed to create the editor volume %s" % requested_chunks)
 		if _is_editor_smoke():
 			print("EDITOR_SMOKE solid=0 quads=0 surfaces=0 status=create_failed")
 			get_tree().quit(1)
 		elif _is_blueprint_smoke():
 			print("BLUEPRINT_SMOKE solid=0 hash= status=create_failed")
 			get_tree().quit(1)
+		else:
+			print("EDITOR_VOLUME status=error chunks=%d,%d,%d" % [
+				requested_chunks.x, requested_chunks.y, requested_chunks.z])
+			get_tree().quit(1)
 		return
 
-	_volume_origin = VOLUME_ORIGIN
-	_volume_voxels = VOLUME_VOXELS
-	_volume_bounds = VOLUME_BOUNDS_M
-	var size: Dictionary = _core.editor_volume_size_voxels()
-	var voxels: PackedInt32Array = size.get("voxels", PackedInt32Array())
-	if voxels.size() == 3:
-		_volume_voxels = Vector3i(voxels[0], voxels[1], voxels[2])
-	var bounds: PackedFloat32Array = _core.editor_volume_bounds()
-	if bounds.size() == 3:
-		_volume_bounds = Vector3(bounds[0], bounds[1], bounds[2])
-	var voxel_size := float(size.get("voxel_size_m", VOXEL_SIZE_M))
-	if voxel_size > 0.0:
-		_voxel_size_m = voxel_size
+	_apply_volume_config()
 
 	if _is_room_overlay_smoke():
 		_run_room_overlay_smoke()
@@ -565,6 +562,9 @@ func _ready() -> void:
 		return
 	if _is_blueprint_smoke():
 		_run_blueprint_smoke()
+		return
+	if _is_large_volume_smoke():
+		_run_large_volume_smoke()
 		return
 	if _is_acceptance_smoke():
 		_run_acceptance_smoke()
@@ -3708,9 +3708,9 @@ func _rebuild_volume_mesh() -> void:
 	var started_usec := Time.get_ticks_usec()
 	_chunk_quads.clear()
 	_mesh_quads_total = 0
-	for x in VOLUME_CHUNKS.x:
-		for y in VOLUME_CHUNKS.y:
-			for z in VOLUME_CHUNKS.z:
+	for x in _volume_chunks.x:
+		for y in _volume_chunks.y:
+			for z in _volume_chunks.z:
 				_assign_chunk_mesh(Vector3i(x, y, z))
 	var wall_ms := float(Time.get_ticks_usec() - started_usec) / 1000.0
 	_refresh_stats_label(wall_ms)
@@ -3749,8 +3749,8 @@ func _mark_dirty_chunks(cells: Array) -> void:
 
 func _chunk_in_range(chunk: Vector3i) -> bool:
 	return chunk.x >= 0 and chunk.y >= 0 and chunk.z >= 0 \
-		and chunk.x < VOLUME_CHUNKS.x and chunk.y < VOLUME_CHUNKS.y \
-		and chunk.z < VOLUME_CHUNKS.z
+		and chunk.x < _volume_chunks.x and chunk.y < _volume_chunks.y \
+		and chunk.z < _volume_chunks.z
 
 func _assign_chunk_mesh(chunk: Vector3i) -> void:
 	_chunk_rebuilds += 1
@@ -4241,7 +4241,10 @@ func _build_shell() -> void:
 	var pad := MeshInstance3D.new()
 	pad.name = "BuildPad"
 	var box := BoxMesh.new()
-	box.size = Vector3(PAD_SIZE_M.x, PAD_HEIGHT_M, PAD_SIZE_M.y)
+	var pad_size := Vector2(
+		maxf(PAD_MIN_SIZE_M.x, _volume_bounds.x),
+		maxf(PAD_MIN_SIZE_M.y, _volume_bounds.z))
+	box.size = Vector3(pad_size.x, PAD_HEIGHT_M, pad_size.y)
 	pad.mesh = box
 	pad.material_override = _flat_material(PAD_COLOR)
 	pad.position = Vector3(0.0, _volume_origin.y - PAD_HEIGHT_M * 0.5, 0.0)
@@ -4267,8 +4270,11 @@ func _build_shell() -> void:
 	_camera.name = "FlyCamera"
 	_camera.far = 256.0
 	add_child(_camera)
-	_camera.position = _volume_origin + Vector3(8.0, 2.4, 13.4)
-	_camera.look_at(_volume_origin + Vector3(8.0, 0.6, 6.0))
+	# Frame the whole footprint from just outside its +Z edge. For the default
+	# 16 m volume this is the original (8.0, 2.4, 13.4) offset.
+	var half := _volume_bounds * 0.5
+	_camera.position = _volume_origin + Vector3(half.x, 2.4, half.z + 5.4)
+	_camera.look_at(_volume_origin + Vector3(half.x, 0.6, half.z - 2.0))
 	_camera.sync_look_from_rotation()
 	_camera.current = true
 
@@ -7136,6 +7142,44 @@ func _user_arg_value(name: String) -> String:
 	return args[index + 1]
 
 
+## Requested editor volume from `--volume-chunks XxYxZ` (or `X,Y,Z`), or the
+## default 5 x 3 x 5. The core validates the axes and the total chunk budget;
+## an invalid value makes `create_editor_volume` fail with the core's message.
+func _volume_chunks_from_args() -> Vector3i:
+	var raw := _user_arg_value("--volume-chunks")
+	if raw.is_empty():
+		return VOLUME_CHUNKS
+	var parts := raw.to_lower().replace("x", ",").split(",", false)
+	if parts.size() != 3:
+		push_error("Editor: --volume-chunks expects XxYxZ, got '%s'" % raw)
+		return Vector3i(-1, -1, -1)
+	var chunks := Vector3i(int(parts[0]), int(parts[1]), int(parts[2]))
+	if chunks.x <= 0 or chunks.y <= 0 or chunks.z <= 0:
+		push_error("Editor: --volume-chunks axes must be positive, got '%s'" % raw)
+		return Vector3i(-1, -1, -1)
+	return chunks
+
+
+## Refresh every volume-derived field from the live core volume. The origin
+## keeps the volume centred on X/Z with its floor at Y=0; for the default
+## 16 m x 16 m volume that is exactly the original (-8, 0, -8).
+func _apply_volume_config() -> void:
+	var size: Dictionary = _core.editor_volume_size_voxels()
+	var chunks: PackedInt32Array = size.get("chunks", PackedInt32Array())
+	if chunks.size() == 3:
+		_volume_chunks = Vector3i(chunks[0], chunks[1], chunks[2])
+	var voxels: PackedInt32Array = size.get("voxels", PackedInt32Array())
+	if voxels.size() == 3:
+		_volume_voxels = Vector3i(voxels[0], voxels[1], voxels[2])
+	var bounds: PackedFloat32Array = _core.editor_volume_bounds()
+	if bounds.size() == 3:
+		_volume_bounds = Vector3(bounds[0], bounds[1], bounds[2])
+	_volume_origin = Vector3(-_volume_bounds.x * 0.5, 0.0, -_volume_bounds.z * 0.5)
+	var voxel_size := float(size.get("voxel_size_m", VOXEL_SIZE_M))
+	if voxel_size > 0.0:
+		_voxel_size_m = voxel_size
+
+
 ## Clear the volume and all authoring state after confirmation. This is
 ## destructive: history is not retained, so there is no undo back to the old
 ## blueprint. The camera and volume bounds stay put.
@@ -7245,6 +7289,9 @@ func _load_blueprint(path: String) -> bool:
 	if bounds.size() == 3:
 		_volume_bounds = Vector3(bounds[0], bounds[1], bounds[2])
 	var size: Dictionary = _core.editor_volume_size_voxels()
+	var chunks: PackedInt32Array = size.get("chunks", PackedInt32Array())
+	if chunks.size() == 3:
+		_volume_chunks = Vector3i(chunks[0], chunks[1], chunks[2])
 	var voxels: PackedInt32Array = size.get("voxels", PackedInt32Array())
 	if voxels.size() == 3:
 		_volume_voxels = Vector3i(voxels[0], voxels[1], voxels[2])
@@ -7472,6 +7519,125 @@ func _run_blueprint_smoke() -> void:
 		status,
 	])
 	get_tree().quit(0 if status == "ok" else 1)
+
+## Large sparse volume contract (docs/99 gap 7).
+##
+## Runs the editor on a 512 x 256 x 512 volume (16 x 8 x 16 chunks) through the
+## `--volume-chunks` path, writes a deterministic pattern at the origin, a
+## chunk boundary, the centre, and the far corner, proves allocation stays
+## sparse, and round-trips a `.tsbp` package through save/clear/load with a
+## stable content hash. Prints
+## `EDITOR_LARGE_VOLUME status=ok checks=N chunks=16,8,16 voxels=512,256,512
+## allocated=4 solid=4 bytes=N hash=blake3:... roundtrip=1`.
+func _run_large_volume_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var writes := [
+		[0, 0, 0, 1],
+		[32, 0, 0, 2],
+		[256, 128, 256, 3],
+		[511, 255, 511, 5],
+	]
+
+	checks += 1
+	if _volume_chunks != Vector3i(16, 8, 16) or _volume_voxels != Vector3i(512, 256, 512):
+		status = "config"
+	checks += 1
+	if status == "ok" and (
+			absf(_volume_bounds.x - 51.2) > 0.001
+			or absf(_volume_bounds.y - 25.6) > 0.001
+			or absf(_volume_bounds.z - 51.2) > 0.001):
+		status = "bounds"
+
+	var empty_stats: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and int(empty_stats.get("allocated_chunks", -1)) != 0:
+		status = "empty_allocated"
+	checks += 1
+	if status == "ok" and int(empty_stats.get("chunk_capacity", -1)) != 2048:
+		status = "capacity"
+
+	for write in writes:
+		if status == "ok" and not _core.editor_set_voxel(
+				write[0], write[1], write[2], write[3]):
+			status = "write"
+		checks += 1
+		if status == "ok" and _core.editor_get_voxel(
+				write[0], write[1], write[2]) != write[3]:
+			status = "read"
+	checks += 1
+	if status == "ok" and _core.editor_set_voxel(512, 255, 511, 1):
+		status = "oob_write"
+	checks += 1
+	if status == "ok" and _core.editor_get_voxel(512, 255, 511) != -1:
+		status = "oob_read"
+
+	var stats: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and int(stats.get("allocated_chunks", -1)) != writes.size():
+		status = "allocated"
+	checks += 1
+	if status == "ok" and int(stats.get("solid_voxels", -1)) != writes.size():
+		status = "solid"
+
+	var path := ProjectSettings.globalize_path("user://large_volume_smoke.tsbp")
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	var saved: Dictionary = _core.editor_save_blueprint(
+		path, "local:large_volume_smoke", "Large Volume Smoke")
+	checks += 1
+	if status == "ok" and not bool(saved.get("ok", false)):
+		status = "save"
+	checks += 1
+	if status == "ok" and int(saved.get("solid_voxels", -1)) != writes.size():
+		status = "save_solid"
+	var saved_hash := str(saved.get("hash", ""))
+	checks += 1
+	if status == "ok" and not saved_hash.begins_with("blake3:"):
+		status = "save_hash"
+	var package_bytes := 0
+	if FileAccess.file_exists(path):
+		var package := FileAccess.open(path, FileAccess.READ)
+		if package != null:
+			package_bytes = package.get_length()
+	checks += 1
+	if status == "ok" and (package_bytes <= 0 or package_bytes > 65536):
+		status = "package_size"
+
+	if status == "ok" and not _core.editor_clear():
+		status = "clear"
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != 0:
+		status = "clear_solid"
+
+	var loaded: Dictionary = _core.editor_load_blueprint(path)
+	checks += 1
+	if status == "ok" and not bool(loaded.get("ok", false)):
+		status = "load"
+	checks += 1
+	if status == "ok" and str(loaded.get("hash", "")) != saved_hash:
+		status = "load_hash"
+	checks += 1
+	if status == "ok" and int(loaded.get("solid_voxels", -1)) != writes.size():
+		status = "load_solid"
+	checks += 1
+	if status == "ok" and _core.editor_get_voxel(511, 255, 511) != 5:
+		status = "load_far"
+	var loaded_size: Dictionary = _core.editor_volume_size_voxels()
+	checks += 1
+	if status == "ok" and loaded_size.get(
+			"voxels", PackedInt32Array()) != PackedInt32Array([512, 256, 512]):
+		status = "load_config"
+	DirAccess.remove_absolute(path)
+
+	if status == "ok":
+		print("EDITOR_LARGE_VOLUME status=ok checks=%d chunks=16,8,16 voxels=512,256,512 allocated=%d solid=%d bytes=%d hash=%s roundtrip=1" % [
+			checks, writes.size(), writes.size(), package_bytes, saved_hash])
+		get_tree().quit(0)
+	else:
+		push_error("Large volume smoke failed: %s" % status)
+		print("EDITOR_LARGE_VOLUME status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 ## End-to-end vertical-slice acceptance check.
 ##
@@ -12206,6 +12372,9 @@ func _is_undo_smoke() -> bool:
 
 func _is_blueprint_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--blueprint-smoke")
+
+func _is_large_volume_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--large-volume-smoke")
 
 func _is_acceptance_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--acceptance-smoke")

@@ -2,7 +2,7 @@
 title: Voxel Volume
 project: Townsmith
 status: active
-updated: 2026-11-20
+updated: 2026-12-21
 tags:
   - townsmith
   - voxel
@@ -18,7 +18,7 @@ tags:
 
 A single 32³ chunk is 3.2 m per side at 10 cm voxels. That is enough for a shed, not a house. The vertical slice needs roughly 16 m × 9.6 m × 16 m for a two-story house, plus walls, floors, roof, and stairs.
 
-`VoxelVolume` stores a fixed 3D grid of chunks and allocates each 32³ chunk lazily on first write. An empty volume costs only the pointer table.
+`VoxelVolume` stores a fixed 3D grid of chunks and allocates each 32³ chunk lazily on first write. An empty volume costs only the pointer table, and a large sparse volume costs the same table plus the chunks actually written. The editor's default is 5 × 3 × 5 chunks (160 × 96 × 160 voxels); `--volume-chunks XxYxZ` opens any valid larger grid, such as the 16 × 8 × 16 (512 × 256 × 512) large smoke volume.
 
 ## 2. API
 
@@ -54,12 +54,15 @@ Key methods:
 | Default chunks | 5 × 3 × 5 |
 | Default voxels | 160 × 96 × 160 |
 | Default meters | 16 m × 9.6 m × 16 m |
-| Max chunks per axis | 32 (102.4 m), but the total cap is 4,096 chunks (for example 16 × 16 × 16) |
+| Large editor chunks (`--volume-chunks 16x8x16`) | 16 × 8 × 16 = 2,048 chunks |
+| Large editor voxels | 512 × 256 × 512 (51.2 m × 25.6 m × 51.2 m) |
+| Max chunks per axis | 32 (102.4 m), but the total cap is 4,096 chunks |
 | Max total chunks | 4,096 |
-| Worst-case dense memory | ~256 MiB |
-| Default dense memory | ~4.69 MiB (75 × 32,768 × 2 bytes) |
+| Largest cubic volume | 16 × 16 × 16 chunks = 512 × 512 × 512 voxels (51.2 m per side) |
+| Worst-case allocated voxel data | ~256 MiB (4,096 × 32,768 × 2 bytes) |
+| Default worst-case voxel data | ~4.69 MiB (75 × 32,768 × 2 bytes) |
 
-Chunk storage is lazy, so an empty editor volume does not pay the dense cost.
+Chunk storage is lazy, so an empty editor volume does not pay the voxel cost. Memory is the chunk slot table (a fixed overhead proportional to the configured grid) plus 64 KiB per **allocated** 32³ chunk: a 2,048-slot volume with four written chunks holds four chunks of voxel data, not 2,048. `MAX_VOLUME_VOXELS` in the blueprint layer follows the same chunk budget (4,096 chunks = 134,217,728 nominal voxels), so a large sparse volume can still be saved as a `.tsbp` package.
 
 ## 4. Meshing
 
@@ -95,7 +98,7 @@ The whole-volume mesh is intentionally a correctness-first implementation. Empty
 
 ## 6. Tests
 
-`core_voxel` now has **52 tests**, including:
+`core_voxel` now has **78 tests**, including:
 
 - cross-chunk set/get and fill;
 - typed out-of-bounds errors and all-or-nothing fill;
@@ -110,12 +113,16 @@ The whole-volume mesh is intentionally a correctness-first implementation. Empty
 - negative-axis sampler culling;
 - fill at the exclusive volume edge;
 - air writes keep an allocated chunk;
-- total-chunk-cap acceptance/rejection.
+- total-chunk-cap acceptance/rejection;
+- a 512 × 256 × 512 (16 × 8 × 16 chunk) config is accepted and reports its meters;
+- far-corner indexing at (511, 255, 511) and the exclusive boundary at 512;
+- sparse allocation: an empty large volume allocates nothing, and only written chunks are allocated;
+- palette + RLE round-trip of a far chunk, reinserted at its original large coordinate.
 
 ## 7. Limitations
 
-- Whole-volume meshing is **O(volume)** and currently ~75 ms for the test house; per-click use would hitch.
-- Empty-volume meshing is short-circuited, but a populated maximum 16 × 16 × 16-chunk volume is seconds, not milliseconds.
+- Whole-volume meshing is **O(bounding box)** and currently ~75 ms for the test house; per-click use would hitch.
+- Empty-volume meshing is short-circuited, but a populated maximum 16 × 16 × 16-chunk volume is seconds, not milliseconds. The editor avoids that path: it remeshes per 32³ chunk (empty chunks return immediately), so a 512 × 256 × 512 volume with a handful of occupied chunks stays fast.
 - No dirty-chunk/region remeshing yet.
 - No undo/redo, selection, copy/paste, or blueprint serialization yet.
 - No room detection, props, or material registry yet.

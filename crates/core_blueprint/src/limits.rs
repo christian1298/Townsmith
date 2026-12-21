@@ -12,14 +12,16 @@ pub const MAX_CHUNKS: usize = core_voxel::volume::MAX_CHUNKS;
 /// Maximum solid voxels in one package (8M).
 pub const MAX_SOLID_VOXELS: u64 = 8_000_000;
 
-/// Maximum voxels the declared volume grid may allocate, including air.
+/// Maximum nominal voxels in the declared volume grid, including air.
 ///
-/// A package may not declare a chunk grid whose dense capacity exceeds the
-/// solid-voxel budget: 8M voxels is 244 chunks of 32³, so an untrusted
-/// `voxels.bin` header can force at most ~16 MiB of chunk storage before the
-/// stream is rejected. This is a decode-safety bound, not a design ceiling;
-/// larger buildings are composed from multiple blueprints.
-pub const MAX_VOLUME_VOXELS: u64 = MAX_SOLID_VOXELS;
+/// The volume stores chunks sparsely, so a declared grid costs only its chunk
+/// slot table; the voxel data is bounded separately by [`MAX_CHUNKS`], the
+/// solid-voxel budget, and the 64 MiB stream cap. The grid cap therefore
+/// follows the chunk budget: 4,096 chunks of 32³ = 134,217,728 nominal voxels
+/// (the largest cube is 512 × 512 × 512). This admits the editor's
+/// 512 × 256 × 512 large volume without letting an untrusted header declare an
+/// unbounded grid.
+pub const MAX_VOLUME_VOXELS: u64 = MAX_CHUNKS as u64 * core_voxel::CHUNK_VOLUME as u64;
 
 /// Maximum total size of one `.tsbp` file accepted by the file-path loaders
 /// and the local library (96 MiB).
