@@ -2,7 +2,7 @@
 title: Save Load Stress
 project: Townsmith
 status: active
-updated: 2026-12-02
+updated: 2026-12-21
 tags:
   - townsmith
   - testing
@@ -281,8 +281,60 @@ atomic `save_to`/`load_from` round-trip with no `.tmp`/`.bak` residue, and the
 two negative cases.
 
 `./scripts/check_save_goldens.sh` prints `SAVE_GOLDEN files=4 roundtrip=4
-status=ok`. Regenerate only after an intentional schema change, then bake the
-printed checksums into `GOLDENS`; see `benchmarks/saves/README.md`.
+status=ok` and ends with `SAVE_GOLDEN_SMOKE status=ok`. Regenerate only after an
+intentional schema change, then bake the printed checksums into `GOLDENS`; see
+`benchmarks/saves/README.md`.
+
+#### JSON report and exit codes
+
+`./scripts/check_save_goldens.sh --json` suppresses the cargo transcript and
+prints exactly one compact, key-sorted JSON object on stdout. The schema is
+stable (`schema=1`, `check="save_goldens"`):
+
+| Key | Meaning |
+|---|---|
+| `schema` | Report schema version, `1` |
+| `check` | Stable check name, `save_goldens` |
+| `status` | `ok`, `failed` (marker missing/non-ok), or `error` (cargo/usage) |
+| `tests` | Total test cases reported by the cargo test result line |
+| `passed` | Passed test count from the cargo test result line |
+| `failed` | Failed test count from the cargo test result line |
+| `results` | `passed + failed` |
+| `goldens` | Golden fixture count, mirroring `files` |
+| `files` | `files=N` parsed from the `SAVE_GOLDEN` marker |
+| `roundtrip` | `roundtrip=N` parsed from the `SAVE_GOLDEN` marker |
+| `exit_code` | Script exit status (`0`, `1`, cargo's status, or `2`) |
+| `error` | `null` on success, otherwise one bounded deterministic string |
+
+Pass example:
+
+```json
+{"check":"save_goldens","error":null,"exit_code":0,"failed":0,"files":4,"goldens":4,"passed":1,"results":1,"roundtrip":4,"schema":1,"status":"ok","tests":1}
+```
+
+Marker failure with `--json` emits a `status="failed"` object and exits `1`;
+cargo failure emits a `status="error"` object, preserves cargo's non-zero exit
+status, and includes the bounded output detail. Error detail strips ANSI
+escapes, collapses whitespace, rewrites the repo root to `.`, and is capped at
+512 characters (tail-truncated with a leading `...`; command detail is first
+bounded to 400 characters after the exit-status prefix).
+
+Default text mode is unchanged when `--json` is absent: cargo output is echoed,
+the pass marker is `SAVE_GOLDEN_SMOKE status=ok`, a missing marker prints
+`Save goldens failed: no marker` to stderr and exits `1`, a non-ok marker prints
+`Save goldens failed: <marker>` and exits `1`, and a cargo failure propagates
+cargo's exit status with no stdout. With `--json`, cargo/check failures write no
+cargo transcript or stderr; usage errors still write a message to stderr and,
+when an exact `--json` was supplied, also print a bounded `status="error"`
+JSON object on stdout.
+
+Argument parsing is strict: only no arguments, `--json`, or `--self-test` are
+accepted. `--json=VALUE`, `--self-test=VALUE`, duplicate flags (`--json
+--json`), unknown flags, and stray positionals all exit `2`. `--self-test`
+runs isolated temporary stub-cargo fixtures (no network, no sleeps) covering
+pass/failure/missing-marker/command/missing-cargo JSON, default text markers
+and exit codes, strict flag rejection, and repeated-run determinism; it ends
+with `SAVE_GOLDEN_SELFTEST status=ok cases=7`.
 
 ### 7.5 Older-shape migration fixture
 

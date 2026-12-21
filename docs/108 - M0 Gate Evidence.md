@@ -2,7 +2,7 @@
 title: M0 Gate Evidence
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-21
 tags:
   - townsmith
   - release
@@ -161,6 +161,11 @@ The `--save-load-smoke` temp directory name varies per run; the bytes/checksum m
 | Check | Result | Evidence |
 |---|---|---|
 | `bash scripts/check_save_goldens.sh` | **Pass** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok` · `SAVE_GOLDEN_SMOKE status=ok` |
+
+`bash scripts/check_save_goldens.sh --json` emits one compact deterministic
+JSON summary (`status=ok`, `tests=1`, `files=4`, `roundtrip=4`) and
+`--self-test` ends with `SAVE_GOLDEN_SELFTEST status=ok cases=7`; see
+[[75 - Save Load Stress]] §7.4 for the schema, bounds, and exit codes.
 | `GODOT=... bash scripts/smoke_world_scene.sh` × 2, compare all 16-hex `checksum=` markers | **Identical** | 9 marker lines per run; `diff` empty. Observed checksums: `DASHBOARD_TAX checksum=f6157dd0a4cde82f`, `DASHBOARD_TAX_PROJECTION checksum=f6157dd0a4cde82f`, `DASHBOARD_CLAIM checksum=f8692652602f56e8`, `DASHBOARD_MEMBERS checksum=9d33da671d6fdf9d`, `DASHBOARD_RENAME checksum=45da94728c590cb4`, `DASHBOARD_RENAME_SMOKE checksum=45da94728c590cb4`, `DASHBOARD_TRANSFER checksum=89b877bb199c2b75`, `DASHBOARD_RELEASE checksum=259bd56e65a71a33`, `HEATMAP_UI checksum=3cba652232a478a0` |
 | `GODOT=... bash scripts/smoke_mp_world_client.sh` × 2 | **Pass, identical** | Works headless (no display). Each script run performs its own internal two-run comparison, then the two external runs matched line-for-line (including session id). Each run printed: `MP_WORLD_CLIENT_SMOKE status=ok runs=2 tick=6 population=3277 balance=100000 roads=6 buildings=4 checksum=6a238e448b0d0d76 road_checksum=48aff8a44b921666 building_checksum=a98d781faa5c1d5b zero_roads=0 zero_buildings=0` |
 
