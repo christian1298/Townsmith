@@ -58,6 +58,19 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## stays out of the tab cycle; the status line is the last stop.
 const FOCUS_ORDER := ["draft", "send", "transcript", "status"]
 
+## Focusable targets: `FOCUS_ORDER` is the pinned legacy tab/focus contract,
+## while the Copy transcript action joins the explicit engine input chain and
+## synthetic focus/action APIs without reshuffling the pinned focus smoke.
+const FOCUS_TARGETS := ["draft", "send", "transcript", "status", "copy"]
+const COPY_TARGET := "copy"
+const MAX_COPY_ROWS := MAX_LINES
+const MAX_COPY_BYTES := 65_536
+const A11Y_NAME_LIMIT := 120
+const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_LIMIT := 120
+const COPY_STATUS_LIMIT := 160
+const NOT_AVAILABLE := "—"
+
 ## Deterministic gamepad actions. `ui_up` / `ui_down` reuse the keyboard focus
 ## cycle, `ui_accept` activates the focused control, `ui_cancel` runs the Escape
 ## contract, and page actions move the transcript view when it owns focus.
@@ -186,6 +199,18 @@ var _help_label: Label
 var _gamepad_label: Label
 var _overlay: Control
 var _focus_ring: Panel
+var _copy_button: Button
+var _copy_status_label: Label
+var _copy_live: Label
+var _copy_status_text := ""
+var _copy_live_text := ""
+var _copy_last_announcement := ""
+var _copy_announce_count := 0
+var _copy_requests := 0
+var _last_copied_transcript := ""
+var _last_copy_result: Dictionary = {}
+var _copy_max_rows := MAX_COPY_ROWS
+var _copy_max_bytes := MAX_COPY_BYTES
 
 
 func _ready() -> void:
@@ -470,6 +495,350 @@ func submit(text: String, origin: String = "draft") -> Dictionary:
 	return result
 
 
+# --- Copy transcript --------------------------------------------------------
+
+## Bounded status/live copy helper used by the panel and the headless smoke.
+func _bounded_copy_text(text: String, limit: int) -> String:
+	var trimmed := text.strip_edges()
+	if limit <= 0 or trimmed.length() <= limit:
+		return trimmed
+	return trimmed.left(maxi(limit - 1, 0)).strip_edges() + "…"
+
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func copy_limits() -> Dictionary:
+	return {"rows": _copy_max_rows, "bytes": _copy_max_bytes}
+
+
+## Test hook: tighten copy bounds so oversize refusals are reachable without a
+## large fixture; non-positive values restore the shipped defaults.
+func set_copy_bounds(max_rows: int, max_bytes: int) -> void:
+	_copy_max_rows = max_rows if max_rows > 0 else MAX_COPY_ROWS
+	_copy_max_bytes = max_bytes if max_bytes > 0 else MAX_COPY_BYTES
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func last_copied_transcript() -> String:
+	return _last_copied_transcript
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func copy_status_text() -> String:
+	return _copy_status_text
+
+
+func copy_status_visible() -> bool:
+	return _copy_status_label != null and _copy_status_label.visible
+
+
+func copy_live_region() -> Label:
+	return _copy_live
+
+
+func copy_live_text() -> String:
+	return _copy_live_text
+
+
+func last_copy_announcement() -> String:
+	return _copy_last_announcement
+
+
+func copy_announcement_count() -> int:
+	return _copy_announce_count
+
+
+func _copy_focusable() -> bool:
+	return (
+		_copy_button != null
+		and is_instance_valid(_copy_button)
+		and not _copy_button.disabled
+		and (not is_inside_tree() or is_visible_in_tree())
+	)
+
+
+func _copy_enabled() -> bool:
+	return _copy_focusable()
+
+
+## Focus the Copy transcript action when it is enabled. Empty panels disable the
+## button and refuse focus instead of trapping focus on a dead control.
+func focus_copy() -> bool:
+	if not _copy_focusable():
+		return false
+	_set_focus(COPY_TARGET, true)
+	return _focus_id == COPY_TARGET
+
+
+func has_copy_focus() -> bool:
+	return _focus_id == COPY_TARGET or (
+		_copy_button != null and _copy_button.has_focus()
+	)
+
+
+func _sync_copy_control() -> void:
+	if _copy_button == null:
+		return
+	var has_entries := not _entries.is_empty()
+	_copy_button.disabled = not has_entries
+	if not has_entries and _focus_id == COPY_TARGET:
+		_set_focus("draft", false)
+
+
+func _modeled_entries() -> Array:
+	var all: Array = []
+	for entry in _entries.values():
+		if entry is Dictionary:
+			all.append(entry)
+	all.sort_custom(_entry_seq_before)
+	return all
+
+
+func _copy_identity_value() -> String:
+	if player_name == "" and player_id == 0:
+		return _i18n.t("base.ui.chat.copy.identity_none")
+	var name_text := player_name if player_name != "" else NOT_AVAILABLE
+	return _i18n.t("base.ui.chat.copy.identity_value", {
+		"name": name_text,
+		"id": _i18n.format_int(player_id),
+	})
+
+
+func _copy_entry_kind(entry: Dictionary) -> String:
+	var kind := str(entry.get("kind", "chat")).strip_edges()
+	match kind.to_lower():
+		"", "chat", "message":
+			return _i18n.t("base.ui.chat.copy.kind_chat")
+		"system":
+			return _i18n.t("base.ui.chat.copy.kind_system")
+		_:
+			return kind
+
+
+func _copy_entry_missing(entry: Dictionary) -> Array:
+	var missing: Array = []
+	if str(entry.get("player", "")).strip_edges() == "":
+		missing.append(_i18n.t("base.ui.chat.copy.missing_sender"))
+	if bool(entry.get("tick_missing", false)):
+		missing.append(_i18n.t("base.ui.chat.copy.missing_tick"))
+	if bool(entry.get("player_id_missing", false)):
+		missing.append(_i18n.t("base.ui.chat.copy.missing_player_id"))
+	return missing
+
+
+## Deterministic localized transcript/value view of every retained message in
+## ascending sequence order, independent of transcript paging and the ignore
+## filter. Ignored messages stay in the copy with an explicit flag/status.
+func copy_transcript_text() -> String:
+	var entries := _modeled_entries()
+	if entries.is_empty():
+		return ""
+	var ignored_messages := 0
+	for entry in entries:
+		if _is_hidden_entry(entry):
+			ignored_messages += 1
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append(_i18n.t("base.ui.chat.copy.heading"))
+	lines.append(_i18n.t("base.ui.chat.copy.summary", {
+		"count": _i18n.format_int(entries.size()),
+		"seq": _i18n.format_int(last_seq),
+		"unread": _i18n.format_int(_unread),
+	}))
+	lines.append(_i18n.t("base.ui.chat.copy.identity", {
+		"value": _copy_identity_value(),
+	}))
+	lines.append(_i18n.t("base.ui.chat.copy.ignored_players", {
+		"count": _i18n.format_int(_ignored.size()),
+	}))
+	lines.append(_i18n.t("base.ui.chat.copy.panel_status", {
+		"status": _status_line(),
+	}))
+	for entry in entries:
+		var seq := int(entry.get("seq", 0))
+		var seq_text := _i18n.format_int(seq)
+		var sender := str(entry.get("player", ""))
+		var sender_ok := sender.strip_edges() != ""
+		var hidden := _is_hidden_entry(entry)
+		var missing := _copy_entry_missing(entry)
+		lines.append("")
+		lines.append(_i18n.t("base.ui.chat.copy.entry", {"seq": seq_text}))
+		lines.append(_i18n.t("base.ui.chat.copy.sequence", {"seq": seq_text}))
+		lines.append(_i18n.t("base.ui.chat.copy.sender", {
+			"name": sender if sender_ok else NOT_AVAILABLE,
+		}))
+		lines.append(_i18n.t("base.ui.chat.copy.body", {
+			"text": str(entry.get("text", "")),
+		}))
+		lines.append(_i18n.t("base.ui.chat.copy.kind", {
+			"kind": _copy_entry_kind(entry),
+		}))
+		lines.append(_i18n.t("base.ui.chat.copy.status", {
+			"status": _i18n.t(
+				"base.ui.chat.copy.status_ignored" if hidden
+				else "base.ui.chat.copy.status_visible"
+			),
+		}))
+		lines.append(_i18n.t("base.ui.chat.copy.ignored", {
+			"value": _i18n.t(
+				"base.ui.chat.copy.yes" if hidden else "base.ui.chat.copy.no"
+			),
+		}))
+		lines.append(_i18n.t("base.ui.chat.copy.missing", {
+			"value": (
+				", ".join(PackedStringArray(missing))
+				if not missing.is_empty()
+				else _i18n.t("base.ui.chat.copy.none")
+			),
+		}))
+	return "\n".join(lines)
+
+
+func copy_transcript() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"reason": "",
+		"text": "",
+		"rows": 0,
+		"bytes": 0,
+		"ignored": 0,
+		"missing": 0,
+		"clipboard": false,
+		"written": false,
+	}
+	var reason := ""
+	if is_inside_tree() and not is_visible_in_tree():
+		reason = "hidden"
+	elif _entries.is_empty():
+		reason = "empty"
+	if reason.is_empty():
+		var entries := _modeled_entries()
+		if entries.size() > _copy_max_rows:
+			reason = "rows"
+		else:
+			var text := copy_transcript_text()
+			var bytes := text.to_utf8_buffer().size()
+			if bytes > _copy_max_bytes:
+				reason = "bytes"
+			else:
+				var clip := _write_clipboard(text)
+				var missing_count := 0
+				var hidden_count := 0
+				for entry in entries:
+					if _is_hidden_entry(entry):
+						hidden_count += 1
+					if not _copy_entry_missing(entry).is_empty():
+						missing_count += 1
+				result["ok"] = true
+				result["text"] = text
+				result["rows"] = entries.size()
+				result["bytes"] = bytes
+				result["ignored"] = hidden_count
+				result["missing"] = missing_count
+				result["clipboard"] = bool(clip.get("clipboard", false))
+				result["written"] = bool(clip.get("written", false))
+				result["reason"] = str(clip.get("reason", ""))
+				result["status"] = (
+					"copied" if bool(clip.get("written", false)) else "unavailable"
+				)
+				_last_copied_transcript = text
+				_last_copy_result = result
+				var ok_message := _copy_message(
+					str(result["status"]), str(result["reason"]), entries.size()
+				)
+				_set_copy_status(ok_message)
+				_announce_copy(ok_message)
+				return result
+	if reason == "hidden":
+		result["status"] = "unavailable"
+	elif reason == "empty":
+		result["status"] = "empty"
+	else:
+		result["status"] = "oversize"
+	result["reason"] = reason
+	_last_copy_result = result
+	var refusal_message := _copy_message(
+		str(result["status"]), reason, _entries.size()
+	)
+	_set_copy_status(refusal_message)
+	_announce_copy(refusal_message)
+	return result
+
+
+func _copy_message(status: String, reason: String, count: int) -> String:
+	var count_text := _i18n.format_int(maxi(count, 0))
+	match status:
+		"copied":
+			return _i18n.t("base.ui.chat.copy.copied", {"count": count_text})
+		"empty":
+			return _i18n.t("base.ui.chat.copy.empty")
+		"oversize":
+			return _i18n.t("base.ui.chat.copy.oversize")
+	if reason == "hidden":
+		return _i18n.t("base.ui.chat.copy.hidden")
+	return _i18n.t(
+		"base.ui.chat.copy.clipboard_unavailable", {"count": count_text}
+	)
+
+
+func _copy_message_for_status(status: String) -> String:
+	return _copy_message(status, "", _entries.size())
+
+
+func _set_copy_status(text: String) -> void:
+	_copy_status_text = _bounded_copy_text(text, COPY_STATUS_LIMIT)
+	if _copy_status_label != null:
+		_copy_status_label.text = _copy_status_text
+		_copy_status_label.visible = not _copy_status_text.is_empty()
+		_copy_status_label.accessibility_description = _bounded_copy_text(
+			_copy_status_text, A11Y_DESCRIPTION_LIMIT
+		)
+
+
+func _announce_copy(text: String) -> void:
+	var message := _bounded_copy_text(text, A11Y_LIVE_LIMIT)
+	_copy_live_text = message
+	if _copy_live != null:
+		_copy_live.text = message
+		_copy_live.accessibility_description = _bounded_copy_text(
+			message, A11Y_DESCRIPTION_LIMIT
+		)
+		_copy_live.accessibility_live = A11Y_LIVE_POLITE
+	_copy_last_announcement = message
+	_copy_announce_count += 1
+
+
+func _on_copy_pressed() -> void:
+	if not _copy_focusable():
+		return
+	copy_transcript()
+
+
+## Write text to the OS clipboard, or report the explicit unavailable reason
+## (headless display server or no clipboard feature). Callers still record the
+## text so headless tests can assert the exact value.
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
 ## Add a name to the local ignore list. Case-insensitive and trimmed; names are
 ## capped at `MAX_IGNORE_NAME` characters and the list at `MAX_IGNORED`.
 ## Returns whether a new name was stored: a duplicate, an empty/over-long name,
@@ -571,6 +940,9 @@ func accessibility_snapshot() -> Dictionary:
 		"help": _a11y_entry(_help_label, "label"),
 		"gamepad": _a11y_entry(_gamepad_label, "label"),
 		"status": _a11y_entry(_status_label, "status"),
+		"copy": _a11y_entry(_copy_button, "button"),
+		"copy_status": _a11y_entry(_copy_status_label, "status"),
+		"copy_live": _a11y_entry(_copy_live, "status"),
 		"tab_order": FOCUS_ORDER.duplicate(),
 	}
 
@@ -591,13 +963,16 @@ func focus_snapshot() -> Dictionary:
 		"vk_requested": _vk_requested,
 		"vk_requests": _vk_requests,
 		"vk_clears": _vk_clears,
+		"copy_focusable": _copy_focusable(),
 	}
 
 
 ## Move focus to a named target, as a click on that control would. Returns
 ## false for an unknown target. Synthetic mode only updates the logical focus.
 func focus_target(target: String) -> bool:
-	if not FOCUS_ORDER.has(target):
+	if not FOCUS_TARGETS.has(target):
+		return false
+	if target == COPY_TARGET and not _copy_focusable():
 		return false
 	_set_focus(target, true)
 	return true
@@ -617,8 +992,10 @@ func focus_step(backwards: bool = false) -> String:
 
 ## Apply one keyboard command to the focus target. Used by the field handlers
 ## and by the synthetic smoke; returns whether the key was consumed.
-func focus_key(keycode: int, shift: bool = false) -> bool:
+func focus_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	_gamepad_active = false
+	if handle_key(keycode, shift, ctrl):
+		return true
 	if keycode == KEY_TAB:
 		focus_step(shift)
 		return true
@@ -627,6 +1004,32 @@ func focus_key(keycode: int, shift: bool = false) -> bool:
 		return true
 	if keycode == KEY_ENTER or keycode == KEY_KP_ENTER:
 		return _submit_from_draft()
+	return false
+
+
+## Copy transcript keyboard contract. Enter/Space/A activate only while the
+## Copy action owns focus; Ctrl+Shift+C copies from anywhere on the panel, and
+## plain Ctrl+C copies while any non-draft stop owns focus so the draft input
+## keeps its native text-copy shortcut.
+func handle_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if not is_inside_tree() or not is_visible_in_tree():
+		return false
+	if ctrl and not shift and keycode == KEY_C:
+		if _focus_id == "draft":
+			return false
+		if _focus_id == "":
+			return false
+		copy_transcript()
+		return true
+	if ctrl and shift and keycode == KEY_C:
+		copy_transcript()
+		return true
+	if _focus_id == COPY_TARGET and not shift and not ctrl:
+		if keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			if not _copy_focusable():
+				return false
+			copy_transcript()
+			return true
 	return false
 
 
@@ -689,9 +1092,32 @@ func _dispatch_gamepad(action: String) -> bool:
 
 
 func _gamepad_step(backwards: bool) -> bool:
+	if backwards:
+		if _focus_id == "draft" and _copy_focusable():
+			_set_focus(COPY_TARGET, true)
+			_sync_virtual_keyboard(false)
+			return true
+		if _focus_id == COPY_TARGET:
+			_set_focus("status", true)
+			_sync_virtual_keyboard(false)
+			return true
+	elif _focus_id == "status" and _copy_focusable():
+		_set_focus(COPY_TARGET, true)
+		_sync_virtual_keyboard(false)
+		return true
+	elif _focus_id == COPY_TARGET:
+		_set_focus("draft", true)
+		_sync_virtual_keyboard(true)
+		return true
 	focus_step(backwards)
 	_sync_virtual_keyboard(_focus_id == "draft")
 	return true
+
+
+## Named gamepad action seam for the Copy transcript contract. Uses the same
+## dispatch as live joypad input and `gamepad_action`.
+func handle_pad(action: String) -> bool:
+	return _dispatch_gamepad(action)
 
 
 ## `ui_accept` activates the focused control exactly once: the draft submits
@@ -709,6 +1135,11 @@ func _gamepad_accept() -> bool:
 			return true
 		"send":
 			_on_send_pressed()
+			return true
+		"copy":
+			if not _copy_focusable():
+				return false
+			copy_transcript()
 			return true
 	return false
 
@@ -843,11 +1274,13 @@ func _focus_control(target: String) -> Control:
 			return _transcript
 		"status":
 			return _status_label
+		"copy":
+			return _copy_button
 	return null
 
 
 func _set_focus(target: String, grab: bool) -> void:
-	if not FOCUS_ORDER.has(target):
+	if not FOCUS_TARGETS.has(target):
 		return
 	# Leaving the draft (keyboard, mouse, API, or gamepad) ends gamepad editing.
 	if target != "draft":
@@ -883,7 +1316,7 @@ func _sync_focus_from_viewport() -> void:
 		return
 	var owner := get_viewport().gui_get_focus_owner()
 	var next := ""
-	for target in FOCUS_ORDER:
+	for target in FOCUS_TARGETS:
 		if _focus_control(target) == owner:
 			next = target
 			break
@@ -998,6 +1431,40 @@ func _build_ui() -> void:
 	_status_label.mouse_filter = Control.MOUSE_FILTER_STOP
 	_box.add_child(_status_label)
 
+	var action_row := HBoxContainer.new()
+	action_row.name = "ChatActions"
+	action_row.add_theme_constant_override("separation", 6)
+	_box.add_child(action_row)
+
+	_copy_button = Button.new()
+	_copy_button.name = "CopyTranscript"
+	_copy_button.text = ""
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.pressed.connect(_on_copy_pressed)
+	action_row.add_child(_copy_button)
+
+	_copy_status_label = Label.new()
+	_copy_status_label.name = "CopyStatus"
+	_copy_status_label.text = ""
+	_copy_status_label.visible = false
+	_copy_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_copy_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_copy_status_label.add_theme_font_size_override("font_size", 11)
+	_copy_status_label.add_theme_color_override("font_color", Color(0.62, 0.67, 0.74))
+	_copy_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_copy_status_label.accessibility_live = A11Y_LIVE_POLITE
+	action_row.add_child(_copy_status_label)
+
+	_copy_live = Label.new()
+	_copy_live.name = "CopyLive"
+	_copy_live.text = ""
+	_copy_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_copy_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_copy_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_copy_live.focus_mode = Control.FOCUS_NONE
+	_copy_live.accessibility_live = A11Y_LIVE_POLITE
+	_box.add_child(_copy_live)
+
 	var draft_row := HBoxContainer.new()
 	draft_row.name = "DraftRow"
 	draft_row.add_theme_constant_override("separation", 6)
@@ -1096,7 +1563,7 @@ func _build_ui() -> void:
 ## logical target and the visible ring in sync with the engine focus owner.
 func _wire_focus_targets() -> void:
 	var controls: Array = []
-	for target in FOCUS_ORDER:
+	for target in FOCUS_TARGETS:
 		var control := _focus_control(target)
 		if control == null:
 			continue
@@ -1125,6 +1592,9 @@ func _refresh_labels() -> void:
 		)
 	if _send_button != null:
 		_send_button.text = _i18n.t("base.ui.chat.send")
+	if _copy_button != null:
+		_copy_button.text = _i18n.t("base.ui.chat.copy_button")
+		_copy_button.tooltip_text = _i18n.t("base.ui.chat.copy_button")
 	if _help_label != null:
 		_help_label.text = _i18n.t("base.ui.chat.help")
 	if _gamepad_label != null:
@@ -1176,6 +1646,27 @@ func _refresh_accessibility() -> void:
 		_status_label.accessibility_name = _i18n.t("base.ui.chat.status")
 		_status_label.accessibility_description = _status_line()
 		_status_label.accessibility_live = A11Y_LIVE_ASSERTIVE
+	if _copy_button != null:
+		_copy_button.accessibility_name = _bounded_copy_text(
+			_i18n.t("base.ui.chat.copy_button"), A11Y_NAME_LIMIT
+		)
+		_copy_button.accessibility_description = _bounded_copy_text(
+			_i18n.t("base.ui.chat.copy_button_desc"), A11Y_DESCRIPTION_LIMIT
+		)
+	if _copy_status_label != null:
+		_copy_status_label.accessibility_name = _bounded_copy_text(
+			_i18n.t("base.ui.chat.copy_status_name"), A11Y_NAME_LIMIT
+		)
+		_copy_status_label.accessibility_description = _bounded_copy_text(
+			_copy_status_text, A11Y_DESCRIPTION_LIMIT
+		)
+	if _copy_live != null:
+		_copy_live.accessibility_name = _bounded_copy_text(
+			_i18n.t("base.ui.chat.copy_live_name"), A11Y_NAME_LIMIT
+		)
+		_copy_live.accessibility_description = _bounded_copy_text(
+			_copy_live_text, A11Y_DESCRIPTION_LIMIT
+		)
 
 
 func _refresh_counter() -> void:
@@ -1205,6 +1696,7 @@ func _unread_text(count: int) -> String:
 
 
 func _refresh() -> void:
+	_sync_copy_control()
 	if _transcript == null:
 		return
 	var lines := transcript_lines()
@@ -1332,6 +1824,24 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		and _focus_id != ""
 	):
 		_set_focus("draft", true)
+		get_viewport().set_input_as_handled()
+	elif (
+		key_event.keycode == KEY_C
+		and key_event.ctrl_pressed
+		and (key_event.shift_pressed or _focus_id != "draft")
+		and is_visible_in_tree()
+	):
+		copy_transcript()
+		get_viewport().set_input_as_handled()
+	elif (
+		_focus_id == COPY_TARGET
+		and not key_event.ctrl_pressed
+		and not key_event.shift_pressed
+		and not key_event.alt_pressed
+		and key_event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]
+		and _copy_focusable()
+	):
+		copy_transcript()
 		get_viewport().set_input_as_handled()
 
 
@@ -1639,11 +2149,19 @@ func _normalized_entry(value) -> Dictionary:
 		"player_id": 0,
 		"player": str(value["player"]),
 		"text": text,
+		"tick_missing": not (value.has("tick") and _is_number(value["tick"])),
+		"player_id_missing": not (
+			value.has("player_id") and _is_number(value["player_id"])
+		),
 	}
 	if value.has("tick") and _is_number(value["tick"]):
 		entry["tick"] = int(value["tick"])
 	if value.has("player_id") and _is_number(value["player_id"]):
 		entry["player_id"] = int(value["player_id"])
+	if value.has("kind") and value["kind"] is String:
+		var kind := str(value["kind"]).strip_edges()
+		if kind != "" and not _has_control_character(kind):
+			entry["kind"] = kind
 	return entry
 
 
