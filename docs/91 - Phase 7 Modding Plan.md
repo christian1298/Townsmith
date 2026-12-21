@@ -200,7 +200,67 @@ manifest, kept outside `content/mods` so the shipped pack order is unchanged.
 `./scripts/check_example_mod.sh` copies the root to a temp directory, runs
 `townsmith-content check`/`validate`, and asserts namespaced IDs and prop/room
 references; it prints `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` and
-runs in the CI content job.
+runs in the CI content job. Default text mode keeps the original output: cargo
+check output including `CONTENT_CHECK status=ok packs=1 ...`, then
+`MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` (validate succeeds through
+`CONTENT_VALIDATE status=ok packs=1` in its captured log without printing it).
+Failures keep their original nonzero exit behavior.
+
+### Machine-readable mode (2026-12-21)
+
+`./scripts/check_example_mod.sh --json` accepts no other arguments and writes
+exactly one deterministic single-line JSON object on stdout; all cargo check,
+validate, and Python validation chatter is captured to temporary files. Success
+is:
+
+```json
+{"status":"ok","pack":"tutorial:town","entries":3,"packs":1}
+```
+
+Validation failures exit 1 and emit one stable failure object with no extra
+fields (`status` is always `"failed"`):
+
+- `{"status":"failed","reason":"content_check_failed"}` — cargo `check` failed
+  or its log lacks `CONTENT_CHECK status=ok packs=1`.
+- `{"status":"failed","reason":"content_validate_failed"}` — cargo `validate`
+  failed or its log lacks `CONTENT_VALIDATE status=ok packs=1`.
+- `{"status":"failed","reason":"invalid_manifest"}` — `mod.json` unreadable or
+  not `tutorial:town`.
+- `{"status":"failed","reason":"invalid_entries"}` — a `materials.json` entry
+  is malformed, not `tutorial:*`, or lacks a `content.*` name key.
+- `{"status":"failed","reason":"invalid_rooms"}` — a `rooms.json` entry is
+  malformed, not `tutorial:*`, or lacks a `content.*` name key.
+- `{"status":"failed","reason":"invalid_props"}` — a `props.json` entry is
+  malformed/namespaced incorrectly or references a room outside the room set.
+- `{"status":"failed","reason":"cargo_unavailable"}` — no `cargo` on `PATH`.
+- `{"status":"failed","reason":"python_unavailable"}` — no `python3` on `PATH`.
+- `{"status":"failed","reason":"example_mod_missing"}` — copying `examples/mod`
+  failed.
+- `{"status":"failed","reason":"validation_failed"}` — unexpected Python
+  validation failure.
+
+On JSON failures, stdout is only the JSON object and stderr carries bounded
+diagnostics (at most 20 lines, each at most 240 characters; cargo logs keep at
+most the last 19 lines truncated to 240 characters). Any unknown argument,
+stray positional, duplicate `--json`, or `--json=VALUE` exits 2 with bounded
+usage/error on stderr. When a JSON request is recognizable (any `--json` or
+`--json=...` token), stdout carries
+`{"status":"failed","reason":"invalid_arguments"}`; otherwise stdout stays
+empty. No argument writes or downloads anything outside the temporary copy
+under `TMPDIR`.
+
+`./scripts/check_example_mod.sh --self-test` runs 24 isolated fixture cases
+against a temporary copy of the script and a fake `cargo`, covering preserved
+text success, text failure, JSON success, repeat determinism, strict argument
+errors, and every failure reason. It prints
+`MOD_EXAMPLE_SELF_TEST cases=24 status=ok` and never runs the real cargo
+commands or network. The real-repo verification commands are:
+
+```bash
+bash scripts/check_example_mod.sh
+bash scripts/check_example_mod.sh --json
+bash scripts/check_example_mod.sh --self-test
+```
 
 ## Sandbox validator v1 (2026-12-10)
 
