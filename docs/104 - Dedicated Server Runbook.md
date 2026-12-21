@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - server
@@ -40,13 +40,30 @@ Before exposing a world:
 SERVER_VERSION version=0.1.0 commit=a1d9a10 dirty=0 status=ok
 ```
 
-The version is the workspace crate version, the commit is the surrounding
-checkout's short SHA, and `dirty=1` means tracked or untracked edits exist. A
-packaged binary with no checkout reports `commit=unknown dirty=0`.
-`TOWNSMITH_VERSION`, `TOWNSMITH_COMMIT`, and `TOWNSMITH_DIRTY` override the
-detection, which is how release builds stamp a clean identity. `--dry-run`
-(`./scripts/package_build.sh --dry-run DIR`) writes the same values to
-`version.json` next to each exported binary.
+`townsmith-server --version --json` (or `--json --version`) prints one
+deterministic compact JSON line instead and exits `0`:
+
+```text
+{"status":"ok","version":"0.1.0","commit":"a1d9a10","dirty":false}
+```
+
+The key order is fixed (`status`, `version`, `commit`, `dirty`) and `dirty` is
+a JSON boolean. Both forms use the same resolved identity, and no secret or
+path is emitted. The version is the workspace crate version, the commit is the
+surrounding checkout's short SHA, and `dirty=1` means tracked or untracked
+edits exist. A packaged binary with no checkout reports `commit=unknown
+dirty=0`. `TOWNSMITH_VERSION`, `TOWNSMITH_COMMIT`, and `TOWNSMITH_DIRTY`
+override the detection, which is how release builds stamp a clean identity.
+`--dry-run` (`./scripts/package_build.sh --dry-run DIR`) writes the same values
+to `version.json` next to each exported binary.
+
+Version mode is strict: only `--version` and one optional `--json` are accepted,
+in any order. Duplicate `--version`/`--json`, `--version=VALUE`,
+`--json=VALUE`, unknown flags, positionals, and extra or dangling values exit
+`2` with `SERVER_VERSION status=error code=version.argument_invalid error=…`
+on stderr (error detail bounded to 512 characters) and nothing on stdout. A
+version invocation never binds a listener, loads a save, or writes a file;
+`--help` keeps its existing precedence and usage output.
 
 `scripts/version.sh` resolves the same fields for build and package scripts:
 
