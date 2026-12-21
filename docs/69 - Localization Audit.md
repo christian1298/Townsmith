@@ -2,7 +2,7 @@
 title: Localization Audit
 project: Townsmith
 status: active
-updated: 2026-12-01
+updated: 2026-12-21
 tags:
   - townsmith
   - localization
@@ -342,7 +342,29 @@ A pseudo-localization gate follows the table check in default mode:
 PSEUDO_LOCALE editor=111 world=665 content=34 long=11 status=ok
 ```
 
-It accents vowels, keeps `{name}`/`{0}` placeholders byte-for-byte, and expands text to 130% of the EN length with a `«…»` marker. It checks EN/DE parity both ways, duplicate/empty keys, placeholder parity, and a 120-character length limit with an explicit 11-key allowlist for long explanatory strings. This catches structural/layout risk before German QA; it is not a translation. `--self-test` covers 17 generator/check cases without writing repository files.
+It accents vowels, keeps `{name}`/`{0}` placeholders byte-for-byte, and expands text to 130% of the EN length with a `«…»` marker. It checks EN/DE parity both ways, duplicate/empty keys, placeholder parity, and a 120-character length limit with an explicit allowlist for long explanatory strings. This catches structural/layout risk before German QA; it is not a translation.
+
+#### `--json` contract
+
+`scripts/check_pseudo_locale.py --json` keeps the default text markers byte-for-byte unchanged when the flag is absent, and replaces the stdout summary line with one deterministic compact JSON object on success or gate failure. It never includes timestamps or checkout paths (`tables.*.file` uses the repo-relative path). Exit codes are preserved: `0` for `status:"ok"`, `1` for `status:"failed"` (checker findings), and `2` for usage/report errors. On failure with `--json`, stderr keeps only the existing `PSEUDO_LOCALE ... status=failed` marker; findings stay in the bounded JSON array.
+
+```json
+{"status":"ok","direction":"ltr","max_length":120,"marker":"«»","counts":{"editor":357,"world":5674,"content":34,"long":14},"tables":{"editor":{"file":"godot/editor_i18n.gd","en":357,"de":357,"long":1,"status":"ok"},"world":{"file":"godot/world_i18n.gd","en":5674,"de":5674,"long":13,"status":"ok"},"content":{"file":"godot/content_i18n.gd","en":34,"de":34,"long":0,"status":"ok"}},"errors":{"parity":0,"missing":0,"placeholder":0,"length":0,"marker":0,"empty":0,"duplicate":0,"parse":0,"allowlist":0,"other":0,"total":0},"allowlist_count":14,"long_keys":["base.editor.help.tools","base.ui.content_mismatch.instruction","base.ui.content_mismatch.safety","base.ui.dashboard.body.civic","base.ui.help.tools","base.ui.hud.city","base.ui.hud.civic_value","base.ui.hud.construction","base.ui.hud.fire_value","base.ui.hud.placements","base.ui.hud.selected","base.ui.hud.structure_valid","base.ui.modal.architect_view","base.ui.modal.saved"],"long_keys_truncated":false,"findings":[],"findings_total":0,"findings_truncated":false}
+```
+
+- Stable top-level keys: `status` (`ok`/`failed`), `direction` (`ltr`/`rtl`), `max_length`, `marker`, `counts` (`editor`, `world`, `content`, `long`), `tables` (per-table `file`, `en`, `de`, `long`, `status`), `errors` (`parity`, `missing`, `placeholder`, `length`, `marker`, `empty`, `duplicate`, `parse`, `allowlist`, `other`, `total`), `allowlist_count`, `long_keys`/`long_keys_truncated`, `findings`/`findings_total`/`findings_truncated`.
+- `findings` and `long_keys` are capped at 64 entries; each finding is capped at 256 characters and each error object message at 512 characters with a trailing `...`. `errors.total` and `findings_total` remain the full untruncated counts.
+- Error objects are compact one-line `{"status":"error","code":"pseudo_locale.usage|pseudo_locale.report_error","error":"…"}` on stdout (the same code appears in the stderr marker), with the existing exit code `2`. `--self-test --json` emits `{"status":"ok|failed","check":"self_test","cases":N,"findings":[...],"findings_total":N,"findings_truncated":false}` with exit `0`/`1`.
+- CLI parsing is strict: `--json=VALUE`, duplicate `--json` (and other repeated options), unknown flags, and unexpected positionals are rejected with exit `2`; when JSON was requested the rejection still emits the bounded usage error object on stdout. The text usage error remains argparse-formatted.
+
+```bash
+./scripts/check_pseudo_locale.py --json
+./scripts/check_pseudo_locale.py --rtl --json
+./scripts/check_pseudo_locale.py --max-length 1 --json  # exit 1, bounded failure object
+./scripts/check_pseudo_locale.py --json --json         # exit 2, pseudo_locale.usage
+```
+
+`--self-test` covers 37 generator/check cases (including JSON success/failure/error, determinism, strict flags, and unchanged text markers) without writing repository files.
 
 `scripts/smoke_locale.sh` parses the last `LOCALE_SMOKE` line and requires:
 

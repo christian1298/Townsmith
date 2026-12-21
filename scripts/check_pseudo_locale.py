@@ -33,6 +33,8 @@ Usage:
     scripts/check_pseudo_locale.py --rtl
     scripts/check_pseudo_locale.py --max-length 140
     scripts/check_pseudo_locale.py --report build/pseudo_locale.json
+    scripts/check_pseudo_locale.py --json
+    scripts/check_pseudo_locale.py --rtl --json
     scripts/check_pseudo_locale.py --self-test
 
 Success prints one summary line and a JSON report is written only when
@@ -41,16 +43,23 @@ Success prints one summary line and a JSON report is written only when
     PSEUDO_LOCALE editor=111 world=211 content=34 long=10 status=ok
     PSEUDO_LOCALE_RTL editor=111 world=211 content=34 long=10 dir=rtl status=ok
 
+``--json`` replaces the stdout summary with one deterministic compact JSON
+object (stable keys, no paths or timestamps, bounded findings). Failure and
+error states keep the existing non-zero exit codes and emit bounded JSON
+objects on stdout.
+
 ``status=failed`` exits 1 and prints the issues on stderr. Bad arguments exit
 2. ``--self-test`` writes no repository files and checks the generator and the
 audit failure paths.
 """
 
 import argparse
+import io
 import json
 import math
 import re
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -70,6 +79,24 @@ MARK_START = "«"
 MARK_STOP = "»"
 FILLER = "·"
 PLACEHOLDER_RE = re.compile(r"\{[A-Za-z0-9_]+\}")
+
+# JSON output bounds: findings are capped in count and characters, and error
+# objects are capped at 512 characters like the other Townsmith CLI reports.
+FINDING_LIMIT = 64
+FINDING_CHARS = 256
+ERROR_CHARS = 512
+ERROR_COUNT_KEYS: Tuple[str, ...] = (
+    "parity",
+    "missing",
+    "placeholder",
+    "length",
+    "marker",
+    "empty",
+    "duplicate",
+    "parse",
+    "allowlist",
+    "other",
+)
 
 # Bidi controls for the pseudo-RTL variant. RLI opens a right-to-left isolate,
 # RLM is the explicit right-to-left mark, and PDI closes the isolate. They are
@@ -467,21 +494,292 @@ def write_report(path: Path, report: Dict[str, object]) -> None:
     )
 
 
-def self_test() -> int:
+class UsageError(Exception):
+    """Strict CLI usage failure carrying the argparse-style message."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class StrictArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that raises instead of exiting so main can format JSON."""
+
+    def error(self, message: str) -> None:
+        raise UsageError(message)
+
+
+class UniqueStoreAction(argparse.Action):
+    """Reject a repeated value option while preserving argparse store behavior."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: Optional[str] = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error("%s may be given only once" % option_string)
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, values)
+
+
+class UniqueFlagAction(argparse.Action):
+    """Reject a repeated presence flag (including duplicate --json)."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        **kwargs: object,
+    ) -> None:
+        kwargs.pop("nargs", None)
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: Optional[str] = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error("%s may be given only once" % option_string)
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, True)
+
+
+def _bound_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _sanitize_json_text(text: str) -> str:
+    """Keep JSON messages free of the checkout's absolute root path."""
+    root = str(ROOT)
+    return text.replace(root + "/", "").replace(root, ".")
+
+
+def _bounded_json_text(text: str, limit: int) -> str:
+    return _bound_text(_sanitize_json_text(text), limit)
+
+
+def format_compact_json(payload: Dict[str, object]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def class_issue(issue: str) -> str:
+    if issue.startswith("EN and DE key sets differ"):
+        return "parity"
+    if "missing in DE:" in issue or "missing in EN:" in issue:
+        return "missing"
+    if "placeholder mismatch" in issue:
+        return "placeholder"
+    if issue.startswith("pseudo too long:"):
+        return "length"
+    if issue.startswith("pseudo marker missing:"):
+        return "marker"
+    if issue.startswith("empty value:"):
+        return "empty"
+    if issue.startswith("duplicate key"):
+        return "duplicate"
+    if issue.startswith("could not parse") or issue.startswith("file not found"):
+        return "parse"
+    if issue.startswith("allowlist key not found"):
+        return "allowlist"
+    return "other"
+
+
+def build_json_summary(
+    results: Sequence[TableResult],
+    issues: Sequence[str],
+    max_length: int,
+    rtl: bool = False,
+) -> Dict[str, object]:
+    counts = {result.name: result.en for result in results}
+    counts["long"] = sum(result.long for result in results)
+    issues_list = [str(issue) for issue in issues]
+    error_counts = {key: 0 for key in ERROR_COUNT_KEYS}
+    for issue in issues_list:
+        error_counts[class_issue(issue)] += 1
+    error_counts["total"] = len(issues_list)
+    all_long_keys = sorted(
+        {key for result in results for key in result.long_keys}
+    )
+    findings = [
+        _bounded_json_text(issue, FINDING_CHARS)
+        for issue in issues_list[:FINDING_LIMIT]
+    ]
+    return {
+        "status": "ok" if not issues_list else "failed",
+        "direction": "rtl" if rtl else "ltr",
+        "max_length": max_length,
+        "marker": MARK_START + MARK_STOP,
+        "counts": counts,
+        "tables": {
+            result.name: {
+                "file": result.file,
+                "en": result.en,
+                "de": result.de,
+                "long": result.long,
+                "status": "failed" if result.failed else "ok",
+            }
+            for result in results
+        },
+        "errors": error_counts,
+        "allowlist_count": len(LONG_ALLOWLIST),
+        "long_keys": all_long_keys[:FINDING_LIMIT],
+        "long_keys_truncated": len(all_long_keys) > FINDING_LIMIT,
+        "findings": findings,
+        "findings_total": len(issues_list),
+        "findings_truncated": len(issues_list) > FINDING_LIMIT,
+    }
+
+
+def build_json_error(code: str, message: str) -> Dict[str, object]:
+    return {
+        "status": "error",
+        "code": code,
+        "error": _bounded_json_text(message, ERROR_CHARS),
+    }
+
+
+def build_self_test_json(
+    status: str, cases: int, findings: Sequence[str]
+) -> Dict[str, object]:
+    finding_list = [str(finding) for finding in findings]
+    return {
+        "status": status,
+        "check": "self_test",
+        "cases": cases,
+        "findings": [
+            _bounded_json_text(finding, FINDING_CHARS)
+            for finding in finding_list[:FINDING_LIMIT]
+        ],
+        "findings_total": len(finding_list),
+        "findings_truncated": len(finding_list) > FINDING_LIMIT,
+    }
+
+
+def format_text_summary(
+    results: Sequence[TableResult],
+    issues: Sequence[str],
+    rtl: bool = False,
+) -> str:
+    counts = {result.name: result.en for result in results}
+    long_count = sum(result.long for result in results)
+    prefix = "PSEUDO_LOCALE_RTL" if rtl else "PSEUDO_LOCALE"
+    suffix = " dir=rtl" if rtl else ""
+    return "%s editor=%d world=%d content=%d long=%d%s status=%s" % (
+        prefix,
+        counts.get("editor", 0),
+        counts.get("world", 0),
+        counts.get("content", 0),
+        long_count,
+        suffix,
+        "ok" if not issues else "failed",
+    )
+
+
+def build_parser() -> StrictArgumentParser:
+    parser = StrictArgumentParser(
+        description="Pseudo-localization gate for the runtime EN/DE locale tables.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--max-length",
+        type=int,
+        default=DEFAULT_MAX_LENGTH,
+        action=UniqueStoreAction,
+        metavar="N",
+        help="maximum pseudo-localized string length in characters (default: %d)"
+        % DEFAULT_MAX_LENGTH,
+    )
+    parser.add_argument(
+        "--report",
+        metavar="PATH",
+        action=UniqueStoreAction,
+        help="write a deterministic JSON report to PATH",
+    )
+    parser.add_argument(
+        "--rtl",
+        action=UniqueFlagAction,
+        default=False,
+        help="generate the bidi pseudo-RTL variant (reversed words, RLI/RLM/PDI)",
+    )
+    parser.add_argument(
+        "--json",
+        action=UniqueFlagAction,
+        default=False,
+        help="print one deterministic compact JSON summary on stdout",
+    )
+    parser.add_argument(
+        "--self-test",
+        action=UniqueFlagAction,
+        default=False,
+        help="check the generator and audit failure paths without touching the repo",
+    )
+    return parser
+
+
+def _wants_json(argv: Sequence[str]) -> bool:
+    return any(
+        argument == "--json" or argument.startswith("--json=")
+        for argument in argv
+    )
+
+
+def _emit_json(payload: Dict[str, object]) -> None:
+    print(format_compact_json(payload))
+
+
+def _usage_failure(
+    parser: StrictArgumentParser, message: str, json_mode: bool
+) -> int:
+    if json_mode:
+        _emit_json(build_json_error("pseudo_locale.usage", message))
+        print(
+            "PSEUDO_LOCALE status=error code=pseudo_locale.usage",
+            file=sys.stderr,
+        )
+        return 2
+    parser.print_usage(sys.stderr)
+    sys.stderr.write("%s: error: %s\n" % (parser.prog, message))
+    return 2
+
+
+class SelfTestFailure(Exception):
+    def __init__(self, case: str, reason: str, cases: int) -> None:
+        super().__init__("%s: %s" % (case, reason))
+        self.case = case
+        self.reason = reason
+        self.cases = cases
+
+
+def _run_self_test_cases() -> int:
     cases = 0
 
     def check(condition: bool, case: str, reason: str) -> None:
         nonlocal cases
         cases += 1
         if not condition:
-            print(
-                "PSEUDO_SELF_TEST case=%s status=fail reason=%s" % (case, reason),
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
+            raise SelfTestFailure(case, reason, cases)
 
     def has_issue(result: TableResult, fragment: str) -> bool:
         return any(fragment in issue for issue in result.issues)
+
+    def invoke(argv: Sequence[str]) -> Tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
 
     # 1. Deterministic accenting and marker wrapping.
     check(pseudo("Undo") == "«Úndó»", "accent", "unexpected pseudo form")
@@ -628,61 +926,259 @@ def self_test() -> int:
         "RTL audit rejected a valid string",
     )
 
+    # 8. JSON success/failure summaries keep stable keys, compact output,
+    #    bounded findings, and no checkout paths or timestamps.
+    ok_results = [
+        TableResult(
+            name="editor",
+            file="godot/editor_i18n.gd",
+            en=2,
+            de=2,
+            long=1,
+            long_keys=["fixture.one"],
+        ),
+        TableResult(
+            name="world",
+            file="godot/world_i18n.gd",
+            en=3,
+            de=3,
+            long=0,
+        ),
+        TableResult(
+            name="content",
+            file="godot/content_i18n.gd",
+            en=1,
+            de=1,
+            long=0,
+        ),
+    ]
+    ok_summary = build_json_summary(ok_results, [], 120, False)
+    check(
+        ok_summary["status"] == "ok"
+        and ok_summary["direction"] == "ltr"
+        and ok_summary["max_length"] == 120
+        and ok_summary["counts"]
+        == {"editor": 2, "world": 3, "content": 1, "long": 1},
+        "json_ok_summary",
+        "JSON success summary fields changed",
+    )
+    check(
+        ok_summary["errors"]["total"] == 0
+        and ok_summary["findings"] == []
+        and ok_summary["findings_truncated"] is False,
+        "json_ok_errors",
+        "JSON success summary reported errors",
+    )
+    ok_line = format_compact_json(ok_summary)
+    check(
+        "\n" not in ok_line
+        and ", " not in ok_line
+        and ": " not in ok_line
+        and ok_line == format_compact_json(build_json_summary(ok_results, [], 120, False)),
+        "json_ok_deterministic",
+        "JSON success output is not compact/deterministic",
+    )
+
+    failure_issues = [
+        "EN and DE key sets differ",
+        "  missing in DE: fixture.missing_de",
+        "  missing in EN: fixture.missing_en",
+        "placeholder mismatch: fixture.p key en=({0}) de=({1})",
+        "pseudo too long: fixture.long len=999 max=40",
+        "could not parse the 'en' table in %s/godot/fixture.gd: bad line"
+        % str(ROOT),
+        "allowlist key not found in EN: fixture.allowed",
+    ] + ["pseudo too long: fixture.bulk%d" % index for index in range(FINDING_LIMIT + 4)]
+    fail_summary = build_json_summary(ok_results, failure_issues, 40, True)
+    fail_line = format_compact_json(fail_summary)
+    fail_errors = fail_summary["errors"]
+    check(
+        fail_summary["status"] == "failed"
+        and fail_summary["direction"] == "rtl"
+        and fail_summary["max_length"] == 40
+        and isinstance(fail_errors, dict)
+        and fail_errors["parity"] == 1
+        and fail_errors["missing"] == 2
+        and fail_errors["placeholder"] == 1
+        and fail_errors["length"] == FINDING_LIMIT + 5
+        and fail_errors["parse"] == 1
+        and fail_errors["allowlist"] == 1
+        and fail_errors["total"] == len(failure_issues),
+        "json_failure_errors",
+        "JSON failure error counts wrong",
+    )
+    findings = fail_summary["findings"]
+    check(
+        isinstance(findings, list)
+        and len(findings) == FINDING_LIMIT
+        and fail_summary["findings_total"] == len(failure_issues)
+        and fail_summary["findings_truncated"] is True
+        and all(isinstance(item, str) and len(item) <= FINDING_CHARS for item in findings),
+        "json_failure_bounded",
+        "JSON failure findings not bounded",
+    )
+    check(
+        str(ROOT) not in fail_line
+        and "godot/fixture.gd" in fail_line
+        and fail_line == format_compact_json(build_json_summary(ok_results, failure_issues, 40, True)),
+        "json_failure_deterministic",
+        "JSON failure output leaked root or changed",
+    )
+
+    # 9. Bounded JSON error objects are deterministic and capped at 512 chars.
+    error_object = build_json_error("pseudo_locale.usage", "x" * 1000)
+    check(
+        error_object["status"] == "error"
+        and error_object["code"] == "pseudo_locale.usage"
+        and isinstance(error_object["error"], str)
+        and len(error_object["error"]) == ERROR_CHARS
+        and error_object["error"].endswith("...")
+        and format_compact_json(error_object)
+        == format_compact_json(build_json_error("pseudo_locale.usage", "x" * 1000)),
+        "json_error_bounded",
+        "JSON error object not bounded/deterministic",
+    )
+
+    # 10. Text mode markers stay byte-for-byte unchanged.
+    check(
+        format_text_summary(ok_results, [], False)
+        == "PSEUDO_LOCALE editor=2 world=3 content=1 long=1 status=ok",
+        "text_summary_ltr",
+        "LTR text summary changed",
+    )
+    check(
+        format_text_summary(ok_results, failure_issues, True)
+        == "PSEUDO_LOCALE_RTL editor=2 world=3 content=1 long=1 dir=rtl status=failed",
+        "text_summary_rtl_failed",
+        "RTL failed text summary changed",
+    )
+
+    # 11. Strict CLI parsing rejects bad spellings/duplicates with exit 2 and,
+    #     when JSON was requested, emits one bounded error object on stdout.
+    focused_rejections = (
+        ("json_equals", ["--json=1"]),
+        ("json_duplicate", ["--json", "--json"]),
+        ("json_unknown_flag", ["--json", "--bogus"]),
+        ("json_positional", ["--json", "extra"]),
+        ("json_bad_max", ["--json", "--max-length", "0"]),
+    )
+    for case_name, argv in focused_rejections:
+        code, out, err = invoke(argv)
+        try:
+            payload = json.loads(out)
+        except json.JSONDecodeError:
+            payload = None
+        check(
+            code == 2
+            and isinstance(payload, dict)
+            and payload.get("status") == "error"
+            and payload.get("code") == "pseudo_locale.usage"
+            and isinstance(payload.get("error"), str)
+            and len(payload.get("error", "")) <= ERROR_CHARS
+            and out.count("\n") == 1
+            and "pseudo_locale.usage" in err,
+            case_name,
+            "strict JSON CLI rejection wrong: code=%r out=%r" % (code, out),
+        )
+    code, out, err = invoke(["--bogus"])
+    check(
+        code == 2
+        and out == ""
+        and "error:" in err
+        and "--bogus" in err,
+        "strict_text_rejection",
+        "text usage error changed",
+    )
+
     print("PSEUDO_SELF_TEST cases=%d status=ok" % cases)
+    return cases
+
+
+def self_test() -> int:
+    try:
+        _run_self_test_cases()
+    except SelfTestFailure as failure:
+        print(
+            "PSEUDO_SELF_TEST case=%s status=fail reason=%s"
+            % (failure.case, failure.reason),
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     return 0
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Pseudo-localization gate for the runtime EN/DE locale tables."
-    )
-    parser.add_argument(
-        "--max-length",
-        type=int,
-        default=DEFAULT_MAX_LENGTH,
-        metavar="N",
-        help="maximum pseudo-localized string length in characters (default: %d)"
-        % DEFAULT_MAX_LENGTH,
-    )
-    parser.add_argument(
-        "--report",
-        metavar="PATH",
-        help="write a deterministic JSON report to PATH",
-    )
-    parser.add_argument(
-        "--rtl",
-        action="store_true",
-        help="generate the bidi pseudo-RTL variant (reversed words, RLI/RLM/PDI)",
-    )
-    parser.add_argument(
-        "--self-test",
-        action="store_true",
-        help="check the generator and audit failure paths without touching the repo",
-    )
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_wanted = _wants_json(raw_argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(raw_argv)
+    except UsageError as error:
+        return _usage_failure(parser, error.message, json_wanted)
 
     if args.max_length <= 0:
-        parser.error("--max-length must be positive")
+        return _usage_failure(
+            parser, "--max-length must be positive", bool(args.json)
+        )
     if args.self_test:
-        return self_test()
+        try:
+            cases = _run_self_test_cases()
+        except SelfTestFailure as failure:
+            if args.json:
+                _emit_json(
+                    build_self_test_json(
+                        "failed",
+                        failure.cases,
+                        [
+                            "case=%s reason=%s"
+                            % (failure.case, failure.reason)
+                        ],
+                    )
+                )
+            else:
+                print(
+                    "PSEUDO_SELF_TEST case=%s status=fail reason=%s"
+                    % (failure.case, failure.reason),
+                    file=sys.stderr,
+                )
+            return 1
+        if args.json:
+            _emit_json(build_self_test_json("ok", cases, []))
+        else:
+            print("PSEUDO_SELF_TEST cases=%d status=ok" % cases)
+        return 0
 
     results, issues = load_tables(args.max_length, LONG_ALLOWLIST, args.rtl)
-    counts = {result.name: result.en for result in results}
-    long_count = sum(result.long for result in results)
-    prefix = "PSEUDO_LOCALE_RTL" if args.rtl else "PSEUDO_LOCALE"
-    suffix = " dir=rtl" if args.rtl else ""
-    summary = "%s editor=%d world=%d content=%d long=%d%s status=%s" % (
-        prefix,
-        counts.get("editor", 0),
-        counts.get("world", 0),
-        counts.get("content", 0),
-        long_count,
-        suffix,
-        "ok" if not issues else "failed",
-    )
-    print(summary)
+    if args.json:
+        if issues:
+            prefix = "PSEUDO_LOCALE_RTL" if args.rtl else "PSEUDO_LOCALE"
+            print("%s status=failed" % prefix, file=sys.stderr)
+        if args.report:
+            report_path = Path(args.report)
+            try:
+                write_report(
+                    report_path,
+                    build_report(results, issues, args.max_length, args.rtl),
+                )
+            except OSError as error:
+                message = "could not write report: %s" % (
+                    error.strerror or "OS error"
+                )
+                _emit_json(build_json_error("pseudo_locale.report_error", message))
+                print(
+                    "PSEUDO_LOCALE status=error code=pseudo_locale.report_error",
+                    file=sys.stderr,
+                )
+                return 2
+        _emit_json(
+            build_json_summary(results, issues, args.max_length, args.rtl)
+        )
+        return 0 if not issues else 1
+
+    print(format_text_summary(results, issues, args.rtl))
 
     if issues:
+        prefix = "PSEUDO_LOCALE_RTL" if args.rtl else "PSEUDO_LOCALE"
         print("%s status=failed" % prefix, file=sys.stderr)
         for issue in issues:
             print("  " + issue, file=sys.stderr)
