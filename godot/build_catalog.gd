@@ -48,6 +48,35 @@ const A11Y_MAX := 120
 const OPEN_SECONDS := 0.10
 const PANEL_MIN_W := 780.0
 const SCROLL_MIN_H := 360.0
+const A11Y_STATUS_MAX := 160
+const A11Y_DESC_MAX := 240
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "build_catalog.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
+const SYSTEM_KEYS := {
+	"tent": "base.ui.placement_stats.system.tent",
+	"timber_shed": "base.ui.placement_stats.system.timber_shed",
+	"timber_frame": "base.ui.placement_stats.system.timber_frame",
+	"load_bearing_stone": "base.ui.placement_stats.system.load_bearing_stone",
+	"half_timber": "base.ui.placement_stats.system.half_timber",
+	"load_bearing_brick": "base.ui.placement_stats.system.load_bearing_brick",
+	"reinforced_concrete": "base.ui.placement_stats.system.reinforced_concrete",
+	"steel_frame": "base.ui.placement_stats.system.steel_frame",
+	"composite_core": "base.ui.placement_stats.system.composite_core",
+}
+const SYSTEM_FALLBACKS := {
+	"tent": "Tent",
+	"timber_shed": "Timber shed",
+	"timber_frame": "Timber frame",
+	"load_bearing_stone": "Load-bearing stone",
+	"half_timber": "Half-timber",
+	"load_bearing_brick": "Load-bearing brick",
+	"reinforced_concrete": "Reinforced concrete",
+	"steel_frame": "Steel frame",
+	"composite_core": "Composite core",
+}
 
 const FILTER_ALL := "all"
 const SORT_DEFAULT := "default"
@@ -152,7 +181,19 @@ var _empty_label: Label
 var _status: Label
 var _hint: Label
 var _close_button: Button
+var _copy_button: Button
+var _export_button: Button
 var _a11y: Label
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _ready() -> void:
@@ -197,6 +238,34 @@ func panel_node() -> PanelContainer:
 
 func close_button() -> Button:
 	return _close_button
+
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func focused_action() -> String:
+	if _open and _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _open and _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func has_action_focus() -> bool:
+	return not focused_action().is_empty()
+
+
+func focus_copy() -> bool:
+	return _focus_copy(false)
+
+
+func focus_export() -> bool:
+	return _focus_export(false)
 
 
 func title_text() -> String:
@@ -410,6 +479,9 @@ func announce_count() -> int:
 func focus_ring_style_ok() -> bool:
 	if _close_button == null or not _close_button.has_theme_stylebox_override("focus"):
 		return false
+	for action in [_copy_button, _export_button]:
+		if action == null or not action.has_theme_stylebox_override("focus"):
+			return false
 	if _search_edit == null or not _search_edit.has_theme_stylebox_override("focus"):
 		return false
 	if _clear_button == null or not _clear_button.has_theme_stylebox_override("focus"):
@@ -487,6 +559,14 @@ func accessibility_snapshot() -> Dictionary:
 		"status": _bounded(_status_text),
 		"live": _bounded(_a11y.accessibility_name) if _a11y != null else "",
 		"close": _bounded(_close_button.accessibility_name) if _close_button != null else "",
+		"copy": _bounded(_copy_button.accessibility_name) if _copy_button != null else "",
+		"copy_desc": _bounded_desc(_copy_button.accessibility_description) if _copy_button != null else "",
+		"export": _bounded(_export_button.accessibility_name) if _export_button != null else "",
+		"export_desc": _bounded_desc(_export_button.accessibility_description) if _export_button != null else "",
+		"copy_visible": _copy_button != null and _copy_button.visible,
+		"export_visible": _export_button != null and _export_button.visible,
+		"copy_enabled": _copy_button != null and not _copy_button.disabled,
+		"export_enabled": _export_button != null and not _export_button.disabled,
 		"search": _bounded(_search_edit.accessibility_name) if _search_edit != null else "",
 		"search_placeholder": _bounded(_search_edit.placeholder_text) if _search_edit != null else "",
 		"search_desc": _bounded(_search_edit.accessibility_description) if _search_edit != null else "",
@@ -540,6 +620,12 @@ func close() -> bool:
 		return false
 	_open = false
 	_content.visible = false
+	if _copy_button != null:
+		_copy_button.visible = false
+		_copy_button.disabled = true
+	if _export_button != null:
+		_export_button.visible = false
+		_export_button.disabled = true
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if is_inside_tree() and get_viewport() != null:
 		var owner := get_viewport().gui_get_focus_owner()
@@ -636,9 +722,12 @@ func report_failure(code: String) -> void:
 
 # --- input -----------------------------------------------------------------
 
-func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_catalog()
+		return true
 	# While the search field owns focus, text-entry keys (letters, digits,
 	# Space, Backspace, Home/End, Left/Right, ...) belong to the field. Only
 	# modal navigation keys are claimed here.
@@ -685,7 +774,7 @@ func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 		KEY_END:
 			_focus_edge(false)
 			return true
-		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			_activate_focused()
 			return true
 	return false
@@ -750,6 +839,14 @@ func _move_rows(step: int) -> void:
 
 
 func _cycle_focus(step: int) -> void:
+	if _focused_kind == "copy" or _focused_kind == "export":
+		if step > 0:
+			_focus_close(true)
+		elif not _row_order.is_empty():
+			_focus_row(_row_order[_row_order.size() - 1], true)
+		else:
+			_focus_close(true)
+		return
 	var ring := _focus_tokens()
 	if ring.is_empty():
 		return
@@ -776,6 +873,12 @@ func _activate_focused() -> void:
 	match _focused_kind:
 		"close":
 			close()
+			return
+		"copy":
+			copy_catalog()
+			return
+		"export":
+			export_catalog()
 			return
 		"search":
 			_submit_search()
@@ -809,6 +912,10 @@ func _submit_search() -> void:
 
 
 func _handle_left_right(step: int) -> void:
+	if _focused_kind == "copy" or _focused_kind == "export" \
+			or (_focused_kind == "close" and _actions_enabled()):
+		_move_action_controls(step)
+		return
 	if not filter_bar_visible():
 		return
 	match _focused_kind:
@@ -889,6 +996,10 @@ func _current_focus_token() -> String:
 			return "row:" + _focused_id
 		"close":
 			return "close"
+		"copy":
+			return "copy"
+		"export":
+			return "export"
 	return ""
 
 
@@ -952,6 +1063,38 @@ func _on_close_focus_entered() -> void:
 	_focused_id = ""
 	if _close_button != null:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
+
+
+func _on_copy_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "copy"
+	_focused_id = ""
+	if _copy_button != null:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+
+
+func _on_export_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "export"
+	_focused_id = ""
+	if _export_button != null:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	_focus_copy(false)
+	copy_catalog()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	_focus_export(false)
+	export_catalog()
 
 
 func _on_search_focus_entered() -> void:
@@ -1147,6 +1290,69 @@ func _focus_close(announce: bool = true) -> void:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
 
 
+func _actions_enabled() -> bool:
+	return _copy_enabled() and _export_enabled()
+
+
+func _copy_enabled() -> bool:
+	return _open and _copy_button != null and is_instance_valid(_copy_button) \
+		and _copy_button.visible and not _copy_button.disabled
+
+
+func _export_enabled() -> bool:
+	return _open and _export_button != null and is_instance_valid(_export_button) \
+		and _export_button.visible and not _export_button.disabled
+
+
+func _focus_copy(announce: bool = true) -> bool:
+	if not _copy_enabled():
+		return false
+	_focused_kind = "copy"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_copy_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_copy_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_export(announce: bool = true) -> bool:
+	if not _export_enabled():
+		return false
+	_focused_kind = "export"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_export_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_export_button.accessibility_name)), "focus")
+	return true
+
+
+func _move_action_controls(step: int) -> bool:
+	if not _open:
+		return false
+	var effective := -step if is_layout_rtl() else step
+	var ring: Array[String] = []
+	if _copy_enabled():
+		ring.append("copy")
+	if _export_enabled():
+		ring.append("export")
+	ring.append("close")
+	var current := _focused_kind
+	if not ring.has(current):
+		current = "close"
+	var index := ring.find(current)
+	var token := str(ring[posmod(index + effective, ring.size())])
+	if token == "copy":
+		return _focus_copy(true)
+	if token == "export":
+		return _focus_export(true)
+	_focus_close(true)
+	return true
+
+
 func _initial_focus(announce: bool) -> void:
 	if _row_order.is_empty():
 		_focus_close(announce)
@@ -1177,6 +1383,16 @@ func _restore_focus() -> void:
 		"sort_chip":
 			if _focus_sort_chip(_focused_id, false):
 				return
+		"copy":
+			if _focus_copy(false):
+				return
+			_focus_close(false)
+			return
+		"export":
+			if _focus_export(false):
+				return
+			_focus_close(false)
+			return
 		"row":
 			if _row_order.has(_focused_id) and _focus_row(_focused_id, false):
 				return
@@ -1383,6 +1599,28 @@ func _build_ui() -> void:
 	actions.add_theme_constant_override("separation", 12)
 	column.add_child(actions)
 
+	_copy_button = Button.new()
+	_copy_button.name = "Copy"
+	_copy_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.visible = false
+	_copy_button.disabled = true
+	_style_action_button(_copy_button)
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	actions.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "ExportTSV"
+	_export_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.visible = false
+	_export_button.disabled = true
+	_style_action_button(_export_button)
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	actions.add_child(_export_button)
+
 	_close_button = Button.new()
 	_close_button.name = "Close"
 	_close_button.custom_minimum_size = Vector2(140.0, 36.0)
@@ -1536,13 +1774,21 @@ func _rebuild_model() -> void:
 		for raw in group_items:
 			var item: Dictionary = raw
 			var id := str(item.get("id", ""))
+			var avail_raw = item.get("available", false)
+			var available := false
+			if avail_raw is bool:
+				available = bool(avail_raw)
+			var cost_raw = item.get("material_cost", 0.0)
+			var cost_value := 0.0
+			if not (cost_raw is bool) and (cost_raw is int or cost_raw is float):
+				cost_value = float(cost_raw)
 			var info := {
 				"id": id,
 				"name": str(item.get("name", id)),
 				"category": str(item.get("category", "")),
 				"age": str(item.get("age", "")),
-				"available": bool(item.get("available", false)),
-				"cost": float(item.get("material_cost", 0.0)),
+				"available": available,
+				"cost": cost_value,
 			}
 			_catalog_items.append(info)
 			_rows_by_id[id] = info
@@ -2060,6 +2306,33 @@ func _apply_labels() -> void:
 		"Close the build catalog and return to the world."
 	))
 
+	var actions_visible := _open and has_catalog_items
+	if _copy_button != null:
+		var copy_text := _t("base.ui.build_catalog.copy_button", "Copy")
+		_copy_button.text = copy_text
+		_copy_button.visible = actions_visible
+		_copy_button.disabled = not actions_visible
+		_copy_button.accessibility_name = _bounded(copy_text)
+		_copy_button.accessibility_description = _bounded_desc(_t(
+			"base.ui.build_catalog.copy_desc",
+			"Copy the full catalog as TSV."
+		))
+	if _export_button != null:
+		var export_text := _t("base.ui.build_catalog.export_button", "Export TSV")
+		_export_button.text = export_text
+		_export_button.visible = actions_visible
+		_export_button.disabled = not actions_visible
+		_export_button.accessibility_name = _bounded(export_text)
+		_export_button.accessibility_description = _bounded_desc(_t(
+			"base.ui.build_catalog.export_desc",
+			"Export the full catalog as a TSV file."
+		))
+	if not actions_visible and has_action_focus():
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+
 	_status.text = _status_text
 	_status.visible = _status_text != ""
 	_status.add_theme_color_override(
@@ -2077,6 +2350,712 @@ func _apply_labels() -> void:
 		))
 		if _last_announcement.is_empty():
 			_a11y.accessibility_name = _a11y.accessibility_description
+
+
+# --- copy / export ---------------------------------------------------------
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func copy_build_catalog() -> Dictionary:
+	return copy_catalog()
+
+
+func export_build_catalog(path: String = "") -> Dictionary:
+	return export_catalog(path)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {
+		"rows": _export_max_rows,
+		"bytes": _export_max_bytes,
+	}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+## Full modeled catalog: every valid item dictionary with a non-empty string
+## id, unique by id, sorted ascending by id so the export is deterministic and
+## independent of category filter, search, sort, selection, UI cap, and payload
+## input order. Duplicate ids collapse deterministically (smallest stable field
+## signature). Invalid entries without a usable id are skipped, never fabricated.
+func _export_entries() -> Array:
+	var raw_value = _state.get("items", [])
+	if not (raw_value is Array):
+		return []
+	var by_id: Dictionary = {}
+	for raw in (raw_value as Array):
+		if not (raw is Dictionary):
+			continue
+		var item: Dictionary = raw
+		var id_value = item.get("id", null)
+		if not (id_value is String or id_value is StringName):
+			continue
+		var id := str(id_value).strip_edges()
+		if id.is_empty():
+			continue
+		var sig := _export_item_signature(item)
+		if not by_id.has(id) or sig < str((by_id[id] as Dictionary).get("sig", "")):
+			by_id[id] = {"id": id, "sig": sig, "item": item}
+	var ids: Array = by_id.keys()
+	ids.sort()
+	var entries: Array = []
+	for id in ids:
+		entries.append(by_id[str(id)])
+	return entries
+
+
+func _export_item_signature(item: Dictionary) -> String:
+	var keys: Array = []
+	for key in item.keys():
+		keys.append(str(key))
+	keys.sort()
+	var parts: PackedStringArray = PackedStringArray()
+	for key in keys:
+		parts.append("%s=%s" % [str(key), _export_signature_value(item.get(key, null))])
+	return "|".join(parts)
+
+
+func _export_signature_value(value) -> String:
+	if value is Dictionary:
+		var dict: Dictionary = value
+		var keys: Array = []
+		for key in dict.keys():
+			keys.append(str(key))
+		keys.sort()
+		var parts: PackedStringArray = PackedStringArray()
+		for key in keys:
+			parts.append("%s=%s" % [str(key), _export_signature_value(dict.get(key, null))])
+		return "{" + ",".join(parts) + "}"
+	if value is Array or value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array:
+		var parts: PackedStringArray = PackedStringArray()
+		for item in value:
+			parts.append(_export_signature_value(item))
+		return "[" + ",".join(parts) + "]"
+	return str(value)
+
+
+func _export_has_model() -> bool:
+	return bool(_state.get("ok", false)) and not _export_entries().is_empty()
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.build_catalog.export.column.id", "ID"),
+		_t("base.ui.build_catalog.export.column.name", "Name"),
+		_t("base.ui.build_catalog.export.column.category", "Category"),
+		_t("base.ui.build_catalog.export.column.age", "Age"),
+		_t("base.ui.build_catalog.export.column.status", "Status"),
+		_t("base.ui.build_catalog.export.column.reason", "Lock / unlock reason"),
+		_t("base.ui.build_catalog.export.column.cost", "Cost"),
+		_t("base.ui.build_catalog.export.column.footprint", "Footprint"),
+		_t("base.ui.build_catalog.export.column.stories", "Stories"),
+		_t("base.ui.build_catalog.export.column.structure", "Structure"),
+		_t("base.ui.build_catalog.export.column.resident_capacity", "Resident capacity"),
+		_t("base.ui.build_catalog.export.column.job_slots", "Job slots"),
+		_t("base.ui.build_catalog.export.column.description", "Description"),
+		_t("base.ui.build_catalog.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled catalog row sorted by ascending id, independent of live filter,
+## search, sort, selection, UI cap, and payload order. Absent, wrong-type,
+## non-finite, or negative fields render `—` with an explicit Missing reason.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not bool(_state.get("ok", false)):
+		return rows
+	for entry in _export_entries():
+		rows.append(_export_row(entry))
+	return rows
+
+
+func _export_text_value(item: Dictionary, key: String) -> String:
+	if not item.has(key):
+		return ""
+	var value = item.get(key, null)
+	if value is String or value is StringName:
+		var text := str(value)
+		if not text.strip_edges().is_empty():
+			return text
+	return ""
+
+
+func _export_nonneg_number(value):
+	if value is bool:
+		return null
+	if value is int:
+		return float(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0:
+			return null
+		return number
+	return null
+
+
+func _export_nonneg_int(value):
+	if value is bool:
+		return null
+	if value is int:
+		return int(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0 or number != floor(number):
+			return null
+		return int(number)
+	return null
+
+
+func _export_footprint(value):
+	if value is bool or value == null:
+		return null
+	if value is Vector2:
+		var vec := value as Vector2
+		value = [vec.x, vec.y]
+	var values: Array = []
+	if value is Array or value is PackedFloat32Array or value is PackedFloat64Array \
+			or value is PackedInt32Array or value is PackedInt64Array:
+		for item in value:
+			values.append(item)
+	else:
+		return null
+	if values.size() < 2:
+		return null
+	var width = _export_nonneg_number(values[0])
+	var depth = _export_nonneg_number(values[1])
+	if width == null or depth == null:
+		return null
+	return [float(width), float(depth)]
+
+
+func _export_add_reason(reasons: Array, key: String) -> void:
+	var code := "base.ui.build_catalog.export.missing.%s" % key
+	if not reasons.has(code):
+		reasons.append(code)
+
+
+func _export_missing_fallback(key: String) -> String:
+	match key:
+		"name":
+			return "name unavailable"
+		"category":
+			return "category unavailable"
+		"age":
+			return "age unavailable"
+		"availability":
+			return "availability unavailable"
+		"reason":
+			return "lock reason unavailable"
+		"cost":
+			return "cost unavailable"
+		"footprint":
+			return "footprint unavailable"
+		"stories":
+			return "stories unavailable"
+		"structure":
+			return "structure unavailable"
+		"resident_capacity":
+			return "resident capacity unavailable"
+		"job_slots":
+			return "job slots unavailable"
+		"description":
+			return "description unavailable"
+	return "value unavailable"
+
+
+func _system_text(system: String) -> String:
+	if system == "unchecked":
+		return _t("base.ui.build_catalog.export.system.unchecked", "Unchecked")
+	if SYSTEM_KEYS.has(system):
+		return _t(
+			str(SYSTEM_KEYS[system]),
+			str(SYSTEM_FALLBACKS.get(system, system))
+		)
+	return system
+
+
+func _format_export_decimal(value: float, decimals: int) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return str(snappedf(value, pow(10.0, -decimals)))
+
+
+func _format_export_dim(value: float) -> String:
+	var rounded := roundf(value)
+	if absf(value - rounded) < 0.05:
+		return _fmt_int(int(rounded))
+	return _format_export_decimal(value, 1)
+
+
+func _export_row(entry: Dictionary) -> Array:
+	var id := str(entry.get("id", ""))
+	var item: Dictionary = entry.get("item", {})
+	var reasons: Array = []
+
+	var name_raw := _export_text_value(item, "name")
+	var name_text := EXPORT_DASH
+	if name_raw.is_empty():
+		_export_add_reason(reasons, "name")
+	else:
+		name_text = _starter_name(id, name_raw)
+
+	var category_raw := _export_text_value(item, "category")
+	var category_text := EXPORT_DASH
+	if category_raw.is_empty():
+		_export_add_reason(reasons, "category")
+	else:
+		category_text = _category_text(category_raw)
+
+	var age_raw := _export_text_value(item, "age")
+	var age_ok := not age_raw.is_empty()
+	var age_text := EXPORT_DASH
+	if age_ok:
+		age_text = _age_text(age_raw)
+	else:
+		_export_add_reason(reasons, "age")
+
+	var avail_raw = item.get("available", null)
+	var avail_ok := avail_raw is bool
+	var status_text := EXPORT_DASH
+	var reason_text := EXPORT_DASH
+	if not avail_ok:
+		_export_add_reason(reasons, "availability")
+	else:
+		var available := bool(avail_raw)
+		status_text = _t(
+			"base.ui.build_catalog.export.state.available" if available
+			else "base.ui.build_catalog.export.state.locked",
+			"Available" if available else "Locked"
+		)
+		if age_ok:
+			var reason_key := "base.ui.build_catalog.export.reason.unlocked" if available \
+				else "base.ui.build_catalog.export.reason.locked"
+			var reason_fallback := "Available in the {age} age" if available \
+				else "Requires the {age} age"
+			reason_text = _t(reason_key, reason_fallback, {"age": age_text})
+		else:
+			_export_add_reason(reasons, "reason")
+
+	var cost_value = _export_nonneg_number(item.get("material_cost", null))
+	var cost_text := EXPORT_DASH
+	if cost_value == null:
+		_export_add_reason(reasons, "cost")
+	else:
+		cost_text = _format_cost(float(cost_value))
+
+	var footprint = _export_footprint(item.get("footprint", null))
+	var footprint_text := EXPORT_DASH
+	if footprint == null:
+		_export_add_reason(reasons, "footprint")
+	else:
+		var dims: Array = footprint
+		footprint_text = _t(
+			"base.ui.build_catalog.export.footprint",
+			"{width} × {depth} m",
+			{
+				"width": _format_export_dim(float(dims[0])),
+				"depth": _format_export_dim(float(dims[1])),
+			}
+		)
+
+	var stories_value = _export_nonneg_int(item.get("stories", null))
+	var stories_text := EXPORT_DASH
+	if stories_value == null:
+		_export_add_reason(reasons, "stories")
+	else:
+		stories_text = _fmt_int(int(stories_value))
+
+	var structure_raw := _export_text_value(item, "system")
+	var structure_text := EXPORT_DASH
+	if structure_raw.is_empty():
+		_export_add_reason(reasons, "structure")
+	else:
+		structure_text = _system_text(structure_raw)
+
+	var residents_value = _export_nonneg_int(item.get("resident_capacity", null))
+	var residents_text := EXPORT_DASH
+	if residents_value == null:
+		_export_add_reason(reasons, "resident_capacity")
+	else:
+		residents_text = _fmt_int(int(residents_value))
+
+	var jobs_value = _export_nonneg_int(item.get("job_slots", null))
+	var jobs_text := EXPORT_DASH
+	if jobs_value == null:
+		_export_add_reason(reasons, "job_slots")
+	else:
+		jobs_text = _fmt_int(int(jobs_value))
+
+	var description_raw := _export_text_value(item, "description")
+	if description_raw.is_empty():
+		description_raw = _export_text_value(item, "details")
+	var description_text := EXPORT_DASH
+	if description_raw.is_empty():
+		_export_add_reason(reasons, "description")
+	else:
+		description_text = description_raw
+
+	var missing_text := ""
+	if not reasons.is_empty():
+		var parts: PackedStringArray = PackedStringArray()
+		for code in reasons:
+			var key := str(code)
+			parts.append(_t(
+				key,
+				_export_missing_fallback(key.trim_prefix("base.ui.build_catalog.export.missing."))
+			))
+		missing_text = " · ".join(parts)
+	return [
+		id,
+		name_text,
+		category_text,
+		age_text,
+		status_text,
+		reason_text,
+		cost_text,
+		footprint_text,
+		stories_text,
+		structure_text,
+		residents_text,
+		jobs_text,
+		description_text,
+		missing_text,
+	]
+
+
+func _export_summary_line() -> String:
+	var entries := _export_entries()
+	var available_count := 0
+	var locked_count := 0
+	for entry in entries:
+		var item: Dictionary = (entry as Dictionary).get("item", {})
+		var avail = item.get("available", null)
+		if avail is bool:
+			if bool(avail):
+				available_count += 1
+			else:
+				locked_count += 1
+	return _t(
+		"base.ui.build_catalog.export.summary",
+		"Build catalog — {total} blueprints · {available} available · {locked} locked",
+		{
+			"total": _fmt_int(entries.size()),
+			"available": _fmt_int(available_count),
+			"locked": _fmt_int(locked_count),
+		}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var summary := _export_summary_line().replace("\r", " ").replace("\n", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	return "# " + summary + "\n" + table
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _missing_status() -> String:
+	if not _open:
+		return "closed"
+	if not visible or not is_visible_in_tree():
+		return "hidden"
+	if not bool(_state.get("ok", false)):
+		return "unavailable"
+	if _export_entries().is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_reason(status: String) -> String:
+	if status == "unavailable":
+		var code := str(_state.get("error_code", _state.get("error", "")))
+		return code if not code.is_empty() else "unavailable"
+	return status
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _t(
+				"base.ui.build_catalog.copy_empty" if is_copy
+				else "base.ui.build_catalog.export_empty",
+				"No blueprints to copy." if is_copy else "No blueprints to export."
+			)
+		"closed":
+			return _t(
+				"base.ui.build_catalog.copy_closed" if is_copy
+				else "base.ui.build_catalog.export_closed",
+				"Catalog closed; nothing to copy." if is_copy
+				else "Catalog closed; nothing to export."
+			)
+		"hidden":
+			return _t(
+				"base.ui.build_catalog.copy_hidden" if is_copy
+				else "base.ui.build_catalog.export_hidden",
+				"Catalog hidden; nothing to copy." if is_copy
+				else "Catalog hidden; nothing to export."
+			)
+	return _t(
+		"base.ui.build_catalog.copy_unavailable" if is_copy
+		else "base.ui.build_catalog.export_unavailable",
+		"Catalog unavailable; nothing to copy." if is_copy
+		else "Catalog unavailable; nothing to export."
+	)
+
+
+## Record the full modeled catalog as TSV in the clipboard (headless reports
+## the unavailable clipboard instead of pretending it wrote). Closed, hidden,
+## empty, or unavailable catalogs refuse with explicit status and no text.
+func copy_catalog() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = _missing_reason(missing_status)
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg)
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _t(
+			"base.ui.build_catalog.copied",
+			"Copied {rows} blueprints.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.build_catalog.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} blueprints recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg)
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled catalog as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Closed/hidden/empty/unavailable/oversized catalogs refuse before any
+## filesystem write; write failures clean the `.tmp` sibling and leave any
+## existing final file untouched. `path` overrides the default
+## `user://exports/build_catalog.tsv`; a trailing slash or existing directory
+## target receives the catalog filename.
+func export_catalog(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = _missing_reason(missing_status)
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg)
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _t(
+			"base.ui.build_catalog.export_too_large",
+			"Catalog too large to export."
+		)
+		_set_status(large_msg)
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _t(
+			"base.ui.build_catalog.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg)
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _t(
+		"base.ui.build_catalog.exported",
+		"Exported {rows} blueprints to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg)
+	_announce(msg, "export")
+	return result
 
 
 func _row_text(info: Dictionary) -> String:
@@ -2154,6 +3133,20 @@ func _bounded(text: String) -> String:
 	return trimmed
 
 
+func _bounded_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_STATUS_MAX:
+		return trimmed.substr(0, A11Y_STATUS_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_desc(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_DESC_MAX:
+		return trimmed.substr(0, A11Y_DESC_MAX).strip_edges()
+	return trimmed
+
+
 func _locale() -> String:
 	if _i18n != null and _i18n.has_method("locale"):
 		return str(_i18n.locale())
@@ -2167,7 +3160,7 @@ func _fmt_int(value: int) -> String:
 
 
 func _set_status(text: String, is_error: bool = false) -> void:
-	_status_text = text.strip_edges()
+	_status_text = _bounded_status(text)
 	_status_is_error = is_error
 	if _status != null:
 		_status.text = _status_text
@@ -2177,7 +3170,7 @@ func _set_status(text: String, is_error: bool = false) -> void:
 			Color(1.0, 0.55, 0.42) if is_error else Color(0.75, 1.0, 0.75)
 		)
 		_status.accessibility_name = _bounded(_status_text)
-		_status.accessibility_description = _bounded(_status_text)
+		_status.accessibility_description = _bounded_desc(_status_text)
 
 
 func _announce(text: String, kind: String) -> void:
