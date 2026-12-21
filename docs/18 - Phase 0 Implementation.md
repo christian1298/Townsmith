@@ -2,7 +2,7 @@
 title: Phase 0 Implementation
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-21
 tags:
   - townsmith
   - implementation
@@ -147,7 +147,9 @@ The core is engine-agnostic. `core_voxel`, `core_world`, `core_sim`, `core_city`
 
 ### Cross-platform CI
 
-- `.github/workflows/ci.yml` runs three jobs: `Rust` (Ubuntu; fmt, clippy, workspace tests, GDExtension build), `Rust (Windows)` (clippy, workspace tests, `cargo build --workspace`, DLL presence check), and `Godot headless smoke` (Ubuntu only).
+- `.github/workflows/ci.yml` runs on every pull request plus manual `workflow_dispatch`; superseded PR runs cancel through a PR-scoped concurrency group, and squash merges do not schedule a duplicate full run on master.
+- The full PR suite includes `Rust` (Ubuntu; shell syntax, tooling self-tests, fmt, clippy, workspace tests, save goldens, soak/rollback/restore/server smokes, GDExtension build), `Rust (Windows)` (clippy, workspace tests, `cargo build --workspace`, DLL presence check), `Content validation`, `Godot headless smoke`, split `Godot editor contract smokes` and `Godot settings contract smokes` jobs, six sharded standalone UI jobs, `Godot network smokes`, and four sharded `Godot M0 smokes` jobs behind the stable `Godot M0 smokes` aggregate check.
+- All Godot jobs share `.github/actions/setup-godot`, which strips the hosted Ubuntu runner's failing Microsoft apt source before updating, installs the runtime libraries and Godot 4.7.2, builds the debug GDExtension once per job, optionally builds the debug server, and imports the project. `scripts/build_godot_ext.sh` reuses that fresh debug copy inside CI (`TOWNSMITH_REUSE_EXT=1`) until a Rust source or manifest is newer, avoiding a cargo metadata/build round-trip for every smoke script.
 - The Windows job runs on `windows-latest` with the MSVC host toolchain, the same `-D warnings` clippy gate, and the same workspace tests as Linux.
 - It proves the workspace and the GDExtension cdylib (`townsmith_core.dll`) compile and link on Windows, which is the Phase 0 exit requirement for a Windows build.
 - `cargo fmt` is enforced once, on Linux; it is platform-independent and duplicating it on Windows only risks CRLF noise.

@@ -89,6 +89,34 @@ REL_OUT="$(cd "$REPO2" && PATH="$BIN:$PATH" CARGO_TARGET_DIR=relative-target bas
 check grep -q "Copied $REPO2/relative-target/release/libtownsmith_core.so ->" <<<"$REL_OUT"
 check test "$(cat "$DEST")" = "new-library-release"
 
+# TOWNSMITH_REUSE_EXT reuses a fresh debug artifact without invoking cargo,
+# but still rebuilds once a Rust source is newer than the copied library.
+REPO3="$TMP/repo-ext-reuse"
+mkdir -p "$REPO3/scripts" "$REPO3/godot/bin" "$REPO3/crates/demo/src"
+cp "$ROOT/scripts/build_godot_ext.sh" "$REPO3/scripts/build_godot_ext.sh"
+: > "$REPO3/Cargo.toml"
+: > "$REPO3/Cargo.lock"
+: > "$REPO3/crates/demo/src/lib.rs"
+ERROR_BIN="$TMP/bin-error"
+mkdir -p "$ERROR_BIN"
+cat > "$ERROR_BIN/cargo" <<'SH'
+#!/usr/bin/env bash
+echo "cargo should not run when the extension is reusable" >&2
+exit 99
+SH
+chmod +x "$ERROR_BIN/cargo"
+REUSE_DEST="$REPO3/godot/bin/libtownsmith_core.so"
+printf 'cached-debug' > "$REUSE_DEST"
+chmod 755 "$REUSE_DEST"
+touch "$REUSE_DEST"
+REUSE_OUT="$(cd "$REPO3" && PATH="$ERROR_BIN:$PATH" TOWNSMITH_REUSE_EXT=1 bash scripts/build_godot_ext.sh debug 2>&1)"
+check test "$(cat "$REUSE_DEST")" = "cached-debug"
+check test -z "$REUSE_OUT"
+touch -d '2030-01-01 00:00:00 UTC' "$REPO3/crates/demo/src/lib.rs"
+REBUILD_OUT="$(cd "$REPO3" && PATH="$BIN:$PATH" TOWNSMITH_REUSE_EXT=1 CARGO_TARGET_DIR="$TMP/reuse-target" bash scripts/build_godot_ext.sh debug)"
+check test "$(cat "$REUSE_DEST")" = "new-library-debug"
+check grep -q "Copied $TMP/reuse-target/debug/libtownsmith_core.so ->" <<<"$REBUILD_OUT"
+
 # Missing artifact fails cleanly and leaves the existing destination intact.
 set +e
 MISSING_OUT="$(cd "$REPO2" && PATH="$BIN:$PATH" FAKE_NO_ARTIFACT=1 CARGO_TARGET_DIR="$TMP/missing-target" bash scripts/build_godot_ext.sh debug 2>&1)"

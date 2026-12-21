@@ -1,9 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -11,6 +14,7 @@ permissions:
 jobs:
   markers:
     name: Conflict markers
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +30,7 @@ jobs:
 
   rust:
     name: Rust
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +141,7 @@ jobs:
   # debugged without renaming the Linux gate.
   content:
     name: Content validation
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -202,6 +208,7 @@ jobs:
 
   windows:
     name: Rust (Windows)
+    timeout-minutes: 30
     runs-on: windows-latest
     steps:
       # The Windows images default to core.autocrlf=true. Pin LF so the
@@ -235,32 +242,13 @@ jobs:
 
   godot-smoke:
     name: Godot headless smoke
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
-            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
-            unzip
-      - name: Install Godot 4.7.2
-        run: |
-          GODOT_VERSION="4.7.2"
-          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          mkdir -p "$RUNNER_TEMP/godot"
-          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
-          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
-          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
-          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
-          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
-      - name: Verify Godot
-        run: '"$GODOT" --version'
+      - uses: ./.github/actions/setup-godot
+        with:
+          build-server: 'true'
       - name: Run headless smoke
         shell: bash
         run: |
@@ -295,116 +283,6 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_editor.sh 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-      - name: Run editor contract smokes
-        shell: bash
-        # Every editor contract (docs/99 §2). The extension and project import
-        # were already done by smoke_godot.sh above, so these are twenty short
-        # headless runs: ~33 s measured cold or warm after the import. Each
-        # script owns its own Godot timeout; this step timeout only guards
-        # against a wedged process. blueprint_browser already runs in the
-        # standalone UI loop below.
-        timeout-minutes: 12
-        run: |
-          set -euo pipefail
-          for smoke in \
-            smoke_editor_palette \
-            smoke_zoning \
-            smoke_zone_brush \
-            smoke_editor_stats \
-            smoke_editor_metadata \
-            smoke_editor_history \
-            smoke_editor_onboarding \
-            smoke_objective_card \
-            smoke_editor_gamepad_dialogs \
-            smoke_gamepad_playthrough \
-            smoke_camera_presets \
-            smoke_editor_library_save \
-            smoke_editor_library_import \
-            smoke_editor_library_delete \
-            smoke_editor_library_export \
-            smoke_editor_snap \
-            smoke_editor_library_bulk \
-            smoke_editor_library_deps \
-            smoke_thumb_repair \
-            smoke_slot_cards \
-            smoke_editor_thumb_repair \
-            smoke_editor_thumbnail \
-            smoke_editor_metrics \
-            smoke_editor_playtest_session \
-            smoke_editor_doors \
-            smoke_editor_shapes \
-            smoke_editor_line \
-            smoke_editor_grid \
-            smoke_editor_selection \
-            smoke_editor_help \
-            smoke_editor_surface \
-            smoke_voxel_texture_array \
-            smoke_day_night \
-            smoke_rp_tiles \
-            smoke_editor_chunk_mesh \
-            smoke_quit_confirm \
-            smoke_controls_overlay \
-            smoke_pack_discovery \
-            smoke_demand_panel \
-            smoke_production_panel \
-            smoke_budget_breakdown \
-            smoke_district_budget \
-            smoke_traffic_overlay \
-            smoke_perf_hud \
-            smoke_toast_center \
-            smoke_toast_a11y \
-            smoke_bulldoze \
-            smoke_toast_prefs \
-            smoke_toast_focus \
-            smoke_notification_actions \
-            smoke_save_thumb \
-            smoke_save_search \
-            smoke_photo_mode \
-            smoke_pack_hot_reload \
-            smoke_demand_hints \
-            smoke_service_overlay \
-            smoke_weather \
-            smoke_zone_heat; do
-            echo "== $smoke =="
-            bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-          done
-      - name: Run settings contract smokes
-        shell: bash
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          for smoke in \
-            smoke_camera_settings \
-            smoke_settings_reset \
-            smoke_display_settings \
-            smoke_vsync_settings \
-            smoke_ui_scale \
-            smoke_layout_150 \
-            smoke_rtl_layout \
-            smoke_keybinds \
-            smoke_action_rebind \
-            smoke_gamepad_rebind \
-            smoke_color_mode \
-            smoke_contrast_audit \
-            smoke_autosave \
-            smoke_autosave_hotswap \
-            smoke_reduced_motion \
-            smoke_privacy_consent \
-            smoke_profile_settings \
-            smoke_profile_picker \
-            smoke_reduced_motion_ui \
-            smoke_mod_selection \
-            smoke_menu_settings \
-            smoke_keybind_conflicts \
-            smoke_pack_fonts \
-            smoke_pack_numbers \
-            smoke_mod_requires \
-            smoke_bug_bundle \
-            smoke_env_settings; do
-            echo "== $smoke =="
-            bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
-          done
-
       - name: Run blueprint save/load smoke
         shell: bash
         run: |
@@ -480,57 +358,164 @@ jobs:
           path: ${{ runner.temp }}/godot-smoke.log
           if-no-files-found: warn
 
-  # Auth/TLS/rollback client smokes run in their own job so a wedged loopback
-  # server or TLS handshake cannot eat the base Godot job's budget or hide its
-  # result. Each script starts (and stops) its own loopback server; the
-  # extension build, Godot install, and runtime libraries match godot-smoke.
+  # Editor contracts are the longest part of the old monolithic headless job;
+  # run them separately so the core Godot gate and this shard finish in
+  # parallel. The shared composite action performs the same Godot setup.
+  godot-editor-smokes:
+    name: Godot editor contract smokes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-godot
+      - name: Run editor contract smokes
+        shell: bash
+        # Every editor contract (docs/99 §2). The shared setup action built the
+        # extension and imported the project once; each script owns its own
+        # Godot timeout, and this step timeout only guards against a wedged
+        # process. blueprint_browser already runs in the standalone UI loop.
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          for smoke in \
+            smoke_editor_palette \
+            smoke_zoning \
+            smoke_zone_brush \
+            smoke_editor_stats \
+            smoke_editor_metadata \
+            smoke_editor_history \
+            smoke_editor_onboarding \
+            smoke_objective_card \
+            smoke_editor_gamepad_dialogs \
+            smoke_gamepad_playthrough \
+            smoke_camera_presets \
+            smoke_editor_library_save \
+            smoke_editor_library_import \
+            smoke_editor_library_delete \
+            smoke_editor_library_export \
+            smoke_editor_snap \
+            smoke_editor_library_bulk \
+            smoke_editor_library_deps \
+            smoke_thumb_repair \
+            smoke_slot_cards \
+            smoke_editor_thumb_repair \
+            smoke_editor_thumbnail \
+            smoke_editor_metrics \
+            smoke_editor_playtest_session \
+            smoke_editor_doors \
+            smoke_editor_shapes \
+            smoke_editor_line \
+            smoke_editor_grid \
+            smoke_editor_selection \
+            smoke_editor_help \
+            smoke_editor_surface \
+            smoke_voxel_texture_array \
+            smoke_day_night \
+            smoke_rp_tiles \
+            smoke_editor_chunk_mesh \
+            smoke_quit_confirm \
+            smoke_controls_overlay \
+            smoke_pack_discovery \
+            smoke_demand_panel \
+            smoke_production_panel \
+            smoke_budget_breakdown \
+            smoke_district_budget \
+            smoke_traffic_overlay \
+            smoke_perf_hud \
+            smoke_toast_center \
+            smoke_toast_a11y \
+            smoke_bulldoze \
+            smoke_toast_prefs \
+            smoke_toast_focus \
+            smoke_notification_actions \
+            smoke_save_thumb \
+            smoke_save_search \
+            smoke_photo_mode \
+            smoke_pack_hot_reload \
+            smoke_demand_hints \
+            smoke_service_overlay \
+            smoke_weather \
+            smoke_zone_heat; do
+            echo "== $smoke =="
+            bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-editor-smoke.log"
+          done
+      - name: Upload editor smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-editor-smoke-log
+          path: ${{ runner.temp }}/godot-editor-smoke.log
+          if-no-files-found: warn
+
+  godot-settings-smokes:
+    name: Godot settings contract smokes
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-godot
+      - name: Run settings contract smokes
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for smoke in \
+            smoke_camera_settings \
+            smoke_settings_reset \
+            smoke_display_settings \
+            smoke_vsync_settings \
+            smoke_ui_scale \
+            smoke_layout_150 \
+            smoke_rtl_layout \
+            smoke_keybinds \
+            smoke_action_rebind \
+            smoke_gamepad_rebind \
+            smoke_color_mode \
+            smoke_contrast_audit \
+            smoke_autosave \
+            smoke_autosave_hotswap \
+            smoke_reduced_motion \
+            smoke_privacy_consent \
+            smoke_profile_settings \
+            smoke_profile_picker \
+            smoke_reduced_motion_ui \
+            smoke_mod_selection \
+            smoke_menu_settings \
+            smoke_keybind_conflicts \
+            smoke_pack_fonts \
+            smoke_pack_numbers \
+            smoke_mod_requires \
+            smoke_bug_bundle \
+            smoke_env_settings; do
+            echo "== $smoke =="
+            bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-settings-smoke.log"
+          done
+
+      - name: Upload settings smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-settings-smoke-log
+          path: ${{ runner.temp }}/godot-settings-smoke.log
+          if-no-files-found: warn
+
   standalone-ui-smokes:
     name: Godot standalone UI smokes (${{ matrix.shard }})
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
-            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
-            unzip
-      - name: Install Godot 4.7.2
-        run: |
-          GODOT_VERSION="4.7.2"
-          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          mkdir -p "$RUNNER_TEMP/godot"
-          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
-          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
-          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
-          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
-          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
-      - name: Verify Godot
-        run: '"$GODOT" --version'
-      - name: Build GDExtension library
-        run: |
-          cargo build -p godot_ext
-          bash ./scripts/build_godot_ext.sh
-      - name: Import Godot project
-        run: |
-          if ! "$GODOT" --headless --path godot --import; then
-            "$GODOT" --headless --path godot --import
-          fi
+      - uses: ./.github/actions/setup-godot
       - name: Run standalone UI contract smoke shard
         shell: bash
         timeout-minutes: 40
         run: |
           set -o pipefail
-          bash ./scripts/run_standalone_ui_smokes.sh "${{ matrix.shard }}" 8 2>&1 \
+          bash ./scripts/run_standalone_ui_smokes.sh "${{ matrix.shard }}" 6 2>&1 \
             | tee -a "$RUNNER_TEMP/standalone-smoke-${{ matrix.shard }}.log"
       - name: Upload standalone UI smoke log (${{ matrix.shard }})
         if: always()
@@ -540,50 +525,18 @@ jobs:
           path: ${{ runner.temp }}/standalone-smoke-${{ matrix.shard }}.log
           if-no-files-found: warn
 
+  # Auth/TLS/rollback client smokes run in their own job so a wedged loopback
+  # server or TLS handshake cannot hide the other Godot results. Each script
+  # starts and stops its own loopback server.
   godot-network-smokes:
     name: Godot network smokes
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
-            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
-            unzip
-      - name: Install Godot 4.7.2
-        run: |
-          GODOT_VERSION="4.7.2"
-          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          mkdir -p "$RUNNER_TEMP/godot"
-          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
-          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
-          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
-          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
-          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
-      - name: Verify Godot
-        run: '"$GODOT" --version'
-      - name: Build GDExtension library
-        # build_godot_ext.sh is the documented build-and-copy path; the
-        # explicit cargo build keeps the compile step named in the log.
-        run: |
-          cargo build -p godot_ext
-          bash ./scripts/build_godot_ext.sh
-      - name: Import Godot project
-        # The first headless import can abort in a clean worktree while it
-        # creates the project cache; retry once, as smoke_godot.sh does.
-        run: |
-          if ! "$GODOT" --headless --path godot --import; then
-            "$GODOT" --headless --path godot --import
-          fi
-      - name: Build server
-        # Every smoke below starts its own loopback server binary.
-        run: cargo build -p townsmith-server
+      - uses: ./.github/actions/setup-godot
+        with:
+          build-server: 'true'
       - name: Auth client smoke
         shell: bash
         timeout-minutes: 20
@@ -629,12 +582,13 @@ jobs:
           if-no-files-found: warn
 
   # M0 first-settlement slice (docs/94 §9). The canonical list lives in
-  # scripts/m0_smoke_list.sh; this list job publishes it as JSON and the
-  # smoke matrix consumes it. scripts/smoke_m0_list.sh guards against drift.
-  # The aggregate "Godot M0 smokes" job below keeps the branch-protection
-  # check name stable while the matrix legs are named per smoke.
+  # scripts/m0_smoke_list.sh; this job guards drift and publishes the canonical
+  # JSON. The four shard jobs below run the same list through
+  # scripts/run_m0_smokes.sh, and the aggregate "Godot M0 smokes" job keeps the
+  # check name stable while the shard legs isolate failures.
   m0-smokes-list:
     name: M0 smoke list
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
       smokes: ${{ steps.list.outputs.smokes }}
@@ -654,65 +608,35 @@ jobs:
           printf '%s\n' "$json"
 
   godot-m0-smokes:
-    name: Godot M0 smokes (${{ matrix.name }})
+    name: Godot M0 smokes (${{ matrix.shard }})
     needs: m0-smokes-list
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.m0-smokes-list.outputs.smokes) }}
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
-            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
-            unzip
-      - name: Install Godot 4.7.2
-        run: |
-          GODOT_VERSION="4.7.2"
-          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          mkdir -p "$RUNNER_TEMP/godot"
-          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
-          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
-          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
-          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
-          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
-      - name: Verify Godot
-        run: '"$GODOT" --version'
-      - name: Build GDExtension library
-        run: |
-          cargo build -p godot_ext
-          bash ./scripts/build_godot_ext.sh
-      - name: Import Godot project
-        # The first headless import can abort in a clean worktree while it
-        # creates the project cache; retry once, as smoke_godot.sh does.
-        run: |
-          if ! "$GODOT" --headless --path godot --import; then
-            "$GODOT" --headless --path godot --import
-          fi
-      - name: ${{ matrix.name }} smoke
+      - uses: ./.github/actions/setup-godot
+      - name: Run M0 smoke shard
         shell: bash
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
           set -o pipefail
-          bash "./${{ matrix.script }}" 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Upload M0 smoke log (${{ matrix.name }})
+          bash ./scripts/run_m0_smokes.sh "${{ matrix.shard }}" 4 2>&1 \
+            | tee "$RUNNER_TEMP/m0-smoke-${{ matrix.shard }}.log"
+      - name: Upload M0 smoke log (${{ matrix.shard }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m0-smoke-log-${{ matrix.name }}
-          path: ${{ runner.temp }}/m0-smoke.log
+          name: m0-smoke-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/m0-smoke-${{ matrix.shard }}.log
           if-no-files-found: warn
 
   godot-m0-smokes-gate:
     name: Godot M0 smokes
+    timeout-minutes: 5
     needs: [m0-smokes-list, godot-m0-smokes]
     if: always()
     runs-on: ubuntu-latest
