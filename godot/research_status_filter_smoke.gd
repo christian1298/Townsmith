@@ -453,7 +453,9 @@ func _run() -> void:
 	_smoke_key(KEY_TAB)
 	_check(_panel.focused_chip() == "locked", "focus.tab_chip_next3")
 	_smoke_key(KEY_TAB)
-	_check(_panel.focused_kind() == "row" and _panel.focused_id() == _panel.row_ids()[0], "focus.tab_to_row")
+	_check(_panel.focused_kind() == "sort_chip" and _panel.focused_sort_chip() == "default", "focus.tab_to_sort")
+	for _i in 5:
+		_smoke_key(KEY_TAB)
 	_smoke_key(KEY_UP)
 	_check(_panel.focused_kind() == "search", "focus.up_row_search")
 	_smoke_key(KEY_DOWN)
