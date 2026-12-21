@@ -260,7 +260,8 @@ func _run() -> void:
 		"nav.tab_wrap_filter")
 	_check(panel.handle_key(KEY_DOWN) and panel.focused_row() == 0
 		and panel.focused_column() == 0, "nav.tab_grid_focus")
-	_check(panel.handle_key(KEY_TAB, true) and panel.clear_has_focus(),
+	_check(panel.handle_key(KEY_TAB, true) and panel.sort_has_focus()
+		and panel.handle_key(KEY_TAB, true) and panel.clear_has_focus(),
 		"nav.shift_tab_from_grid_clear")
 	panel.filter_node().grab_focus()
 	_check(panel.handle_key(KEY_TAB) and panel.clear_has_focus(), "nav.tab_clear_2")

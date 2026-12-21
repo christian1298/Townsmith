@@ -32,6 +32,22 @@ extends RefCounted
 ##     filtered counts while the filter is active. Open resets the filter;
 ##     Clear restores all rows and falls focus back to the filter field.
 ##
+## Sort:
+##   - A focusable Sort button above the grid cycles Default -> each visible
+##     column ascending -> descending (Left/Right step one mode, Enter/Space/A
+##     or click cycle forward). Columns and headers come from the current
+##     table; if an overlay refresh removes the active column the mode falls
+##     back to Default. Sort applies after the filter and before the grid,
+##     focus/navigation indices, Copy, and Export bounds, so every surface
+##     reflects the same deterministic order.
+##   - Cells are compared numeric-aware when both trimmed values are plain
+##     signed decimal numerals (optional single decimal point, optional trailing
+##     `%`), otherwise case-insensitively lexicographically (numeric values
+##     before text in ascending order; descending reverses the comparison).
+##     Equal values always keep the original model row index ascending in both
+##     directions (stable tie-breaker). Sort state is session-only modal
+##     presentation state and resets to Default on Open.
+##
 ## Interaction:
 ##   - Arrows / D-pad move the cell cursor by row and column; Home/End jump to
 ##     the row edges, Page Up/Down move five rows, Up from the first row (or
@@ -93,7 +109,9 @@ var _filter_bar: HBoxContainer
 var _filter_label: Label
 var _filter_edit: LineEdit
 var _clear_filter_button: Button
+var _sort_button: Button
 var _filter_status: Label
+var _sort_status: Label
 var _scroll: ScrollContainer
 var _grid: GridContainer
 var _empty_label: Label
@@ -112,6 +130,8 @@ var _all_rows: Array = []
 var _rows: Array = []
 var _filter_text := ""
 var _filter_updating := false
+var _sort_column := -1
+var _sort_ascending := true
 var _header_labels: Array = []
 var _cells: Array = []
 var _row := 0
@@ -171,6 +191,8 @@ func dispose() -> void:
 	_all_rows.clear()
 	_rows.clear()
 	_filter_text = ""
+	_sort_column = -1
+	_sort_ascending = true
 	_cells.clear()
 	_header_labels.clear()
 
@@ -205,6 +227,35 @@ func filter_node() -> LineEdit:
 
 func clear_filter_button() -> Button:
 	return _clear_filter_button
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_column() -> int:
+	return _sort_column
+
+
+func sort_ascending() -> bool:
+	return _sort_ascending
+
+
+func sort_has_focus() -> bool:
+	return _sort_button != null and is_instance_valid(_sort_button) \
+		and _sort_button.has_focus()
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_status_text() -> String:
+	return _sort_status.text if _sort_status != null else ""
+
+
+func sort_status_visible() -> bool:
+	return _sort_status != null and _sort_status.visible
 
 
 func filter_text() -> String:
@@ -493,6 +544,8 @@ func open(state: Dictionary = {}, overlay: String = "") -> bool:
 		return false
 	_open = true
 	_filter_text = ""
+	_sort_column = -1
+	_sort_ascending = true
 	_sync_filter_field()
 	_last_state = state.duplicate(true)
 	_overlay = ""
@@ -545,6 +598,7 @@ func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 		owner = _root.get_viewport().gui_get_focus_owner()
 	var keep_filter_focus := owner != null and owner == _filter_edit
 	var keep_clear_focus := owner != null and owner == _clear_filter_button
+	var keep_sort_focus := owner != null and owner == _sort_button
 	_last_state = state.duplicate(true)
 	if not overlay.is_empty():
 		_overlay = _resolve_overlay(_last_state, overlay)
@@ -554,6 +608,9 @@ func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 	_overlay = str(table.get("overlay", "city"))
 	_columns = (table.get("columns", []) as Array).duplicate()
 	_all_rows = (table.get("rows", []) as Array).duplicate(true)
+	if _sort_column >= _columns.size() or _columns.is_empty():
+		_sort_column = -1
+		_sort_ascending = true
 	_compute_visible_rows()
 	_row = clampi(_row, 0, maxi(_rows.size() - 1, 0))
 	_col = clampi(_col, 0, maxi(_columns.size() - 1, 0))
@@ -565,6 +622,9 @@ func refresh(state: Dictionary = {}, overlay: String = "") -> int:
 		elif keep_clear_focus and _clear_filter_button != null \
 				and not _clear_filter_button.disabled:
 			_focus_control(_clear_filter_button, false)
+		elif keep_sort_focus and _sort_button != null \
+				and not _sort_button.disabled:
+			_focus_control(_sort_button, false)
 		elif _rows.is_empty():
 			if _all_rows.is_empty() or _normalized_query().is_empty():
 				_focus_control(_close_button, false)
@@ -594,13 +654,115 @@ func _row_matches(row: Array, query: String) -> bool:
 
 func _compute_visible_rows() -> void:
 	var query := _normalized_query()
+	var filtered: Array = []
+	var originals: Array = []
 	if query.is_empty():
-		_rows = _all_rows.duplicate(true)
+		for index in _all_rows.size():
+			var row = _all_rows[index]
+			if row is Array:
+				filtered.append((row as Array).duplicate(true))
+				originals.append(index)
+	else:
+		for index in _all_rows.size():
+			var row = _all_rows[index]
+			if row is Array and _row_matches(row, query):
+				filtered.append((row as Array).duplicate(true))
+				originals.append(index)
+	if _sort_column < 0 or _sort_column >= _columns.size():
+		_rows = filtered
 		return
+	var ordered: Array = []
+	for index in filtered.size():
+		ordered.append({
+			"row": filtered[index],
+			"index": originals[index],
+		})
+	ordered.sort_custom(_sorted_entry_less)
 	_rows = []
-	for row in _all_rows:
-		if row is Array and _row_matches(row, query):
-			_rows.append((row as Array).duplicate(true))
+	for item in ordered:
+		_rows.append(item["row"])
+
+
+## Deterministic sort comparator for the active column and direction. Equal
+## cells always fall back to the original model row index ascending so the
+## result is a strict total order independent of the sort implementation.
+func _sorted_entry_less(a: Dictionary, b: Dictionary) -> bool:
+	var a_row: Array = a["row"]
+	var b_row: Array = b["row"]
+	var cmp := _compare_sort_cells(
+		_sort_cell(a_row, _sort_column),
+		_sort_cell(b_row, _sort_column)
+	)
+	if not _sort_ascending:
+		cmp = -cmp
+	if cmp != 0:
+		return cmp < 0
+	return int(a["index"]) < int(b["index"])
+
+
+func _sort_cell(row: Array, column: int) -> String:
+	if column < 0 or column >= row.size():
+		return ""
+	return str(row[column])
+
+
+## Numeric-aware, locale-independent comparison: both cells numeric -> numeric
+## value; numeric vs text -> numeric first; otherwise trimmed case-insensitive
+## lexicographic order. Equal values return 0 so the original row index breaks
+## ties deterministically.
+func _compare_sort_cells(a: String, b: String) -> int:
+	var a_number := _parse_sort_number(a)
+	var b_number := _parse_sort_number(b)
+	var a_ok := bool(a_number.get("ok", false))
+	var b_ok := bool(b_number.get("ok", false))
+	if a_ok and b_ok:
+		var a_value := float(a_number.get("value", 0.0))
+		var b_value := float(b_number.get("value", 0.0))
+		if a_value < b_value:
+			return -1
+		if a_value > b_value:
+			return 1
+		return 0
+	if a_ok != b_ok:
+		return -1 if a_ok else 1
+	var a_text := a.strip_edges().to_lower()
+	var b_text := b.strip_edges().to_lower()
+	if a_text < b_text:
+		return -1
+	if a_text > b_text:
+		return 1
+	return 0
+
+
+## Parse a plain signed decimal numeral (optional single decimal point and
+## optional trailing `%`) without locale grouping separators. Anything else is
+## treated as text so comparisons stay coherent across EN/DE formatting.
+func _parse_sort_number(text: String) -> Dictionary:
+	var value := text.strip_edges()
+	if value.is_empty():
+		return {"ok": false, "value": 0.0}
+	if value.ends_with("%"):
+		value = value.substr(0, value.length() - 1).strip_edges()
+	var body := value
+	if body.begins_with("+") or body.begins_with("-"):
+		body = body.substr(1)
+	if body.is_empty() or (body.begins_with(".") and body.length() == 1):
+		return {"ok": false, "value": 0.0}
+	var dots := 0
+	for index in body.length():
+		var ch := body.substr(index, 1)
+		if ch == ".":
+			dots += 1
+			if dots > 1:
+				return {"ok": false, "value": 0.0}
+		elif ch < "0" or ch > "9":
+			return {"ok": false, "value": 0.0}
+	if body.ends_with("."):
+		return {"ok": false, "value": 0.0}
+	var parsed := value.to_float()
+	if not is_finite(parsed):
+		return {"ok": false, "value": 0.0}
+	return {"ok": true, "value": parsed}
 
 
 func _sync_filter_field() -> void:
@@ -656,6 +818,7 @@ func _apply_filter_change(announce: bool) -> void:
 		owner = _root.get_viewport().gui_get_focus_owner()
 	var owner_filter := owner != null and owner == _filter_edit
 	var owner_clear := owner != null and owner == _clear_filter_button
+	var owner_sort := owner != null and owner == _sort_button
 	var owner_action: Control = null
 	if owner != null and (owner == _copy_button or owner == _export_button \
 			or owner == _close_button):
@@ -674,6 +837,11 @@ func _apply_filter_change(announce: bool) -> void:
 	elif owner_clear:
 		if _clear_filter_button != null and not _clear_filter_button.disabled:
 			_focus_control(_clear_filter_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	elif owner_sort:
+		if _sort_button != null and not _sort_button.disabled:
+			_focus_control(_sort_button, false)
 		else:
 			_focus_control(_filter_edit, false)
 	elif owner_action != null and not (owner_action is BaseButton \
@@ -711,6 +879,146 @@ func _announce_filter_result() -> void:
 		"Showing {shown} of {total} rows.",
 		{"shown": _fmt_int(_rows.size()), "total": _fmt_int(total)}
 	), "filter")
+
+
+## Cycle the deterministic sort mode: Default -> column 0 ascending/descending
+## -> column 1 ascending/descending -> ... over the visible columns. Session
+## only; resets to Default on Open, applies after the filter, keeps focus on
+## the sort control, and announces politely.
+func cycle_sort(step: int = 1) -> bool:
+	if not _open or _root == null or _sort_button == null \
+			or _sort_button.disabled or _columns.is_empty():
+		return false
+	var total_modes := 1 + _columns.size() * 2
+	var current := 0
+	if _sort_column >= 0 and _sort_column < _columns.size():
+		current = 1 + _sort_column * 2 + (0 if _sort_ascending else 1)
+	var next := posmod(current + step, total_modes)
+	if next == 0:
+		_sort_column = -1
+		_sort_ascending = true
+	else:
+		var zero := next - 1
+		_sort_column = zero >> 1
+		_sort_ascending = (zero & 1) == 0
+	_apply_sort_change(true)
+	return true
+
+
+## Select a visible column directly (column -1 restores Default order).
+func set_sort(column: int, ascending: bool = true, announce: bool = true) -> bool:
+	if not _open or _root == null or _columns.is_empty() \
+			or _sort_button == null or _sort_button.disabled:
+		return false
+	if column < -1 or column >= _columns.size():
+		return false
+	if column == _sort_column and (column < 0 or ascending == _sort_ascending):
+		return false
+	_sort_column = column
+	_sort_ascending = true if column < 0 else ascending
+	_apply_sort_change(announce)
+	return true
+
+
+func _on_sort_pressed() -> void:
+	if not _open or _sort_button == null or _sort_button.disabled:
+		return
+	if not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _apply_sort_change(announce: bool) -> void:
+	if _root == null:
+		return
+	var owner: Control = null
+	if _root.is_inside_tree():
+		owner = _root.get_viewport().gui_get_focus_owner()
+	var owner_filter := owner != null and owner == _filter_edit
+	var owner_clear := owner != null and owner == _clear_filter_button
+	var owner_sort := owner != null and owner == _sort_button
+	var owner_action: Control = null
+	if owner != null and (owner == _copy_button or owner == _export_button \
+			or owner == _close_button):
+		owner_action = owner
+	_compute_visible_rows()
+	_row = clampi(_row, 0, maxi(_rows.size() - 1, 0))
+	_col = clampi(_col, 0, maxi(_columns.size() - 1, 0))
+	_rebuild_grid()
+	_apply_labels()
+	if _scroll != null:
+		_scroll.scroll_vertical = 0
+	if not _open:
+		return
+	if owner_filter:
+		_focus_control(_filter_edit, false)
+	elif owner_clear:
+		if _clear_filter_button != null and not _clear_filter_button.disabled:
+			_focus_control(_clear_filter_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	elif owner_sort:
+		if _sort_button != null and not _sort_button.disabled:
+			_focus_control(_sort_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	elif owner_action != null and not (owner_action is BaseButton \
+			and (owner_action as BaseButton).disabled):
+		_focus_control(owner_action, false)
+	elif _rows.is_empty():
+		if _all_rows.is_empty():
+			_focus_control(_close_button, false)
+		else:
+			_focus_control(_filter_edit, false)
+	else:
+		_focus_cell(_row, _col, false)
+	if announce:
+		_announce_sort_result()
+
+
+func _announce_sort_result() -> void:
+	var shown := _fmt_int(_rows.size())
+	var total := _fmt_int(_all_rows.size())
+	if _sort_column < 0 or _sort_column >= _columns.size():
+		_announce(_t(
+			"base.ui.data_table.sort.announce_default",
+			"Default row order. Showing {shown} of {total} rows.",
+			{"shown": shown, "total": total}
+		), "sort")
+		return
+	_announce(_t(
+		"base.ui.data_table.sort.announce",
+		"Sorted by {column} ({direction}). Showing {shown} of {total} rows.",
+		{
+			"column": str(_columns[_sort_column]),
+			"direction": _sort_direction_text(),
+			"shown": shown,
+			"total": total,
+		}
+	), "sort")
+
+
+func _sort_value_text() -> String:
+	if _sort_column < 0 or _sort_column >= _columns.size():
+		return _t("base.ui.data_table.sort.default", "Default")
+	var column := str(_columns[_sort_column])
+	if _sort_ascending:
+		return _t(
+			"base.ui.data_table.sort.ascending",
+			"{column} ↑",
+			{"column": column}
+		)
+	return _t(
+		"base.ui.data_table.sort.descending",
+		"{column} ↓",
+		{"column": column}
+	)
+
+
+func _sort_direction_text() -> String:
+	if _sort_ascending:
+		return _t("base.ui.data_table.sort.ascending_label", "ascending")
+	return _t("base.ui.data_table.sort.descending_label", "descending")
 
 
 ## Copy the visible table as TSV (only filtered rows while a filter is
@@ -1012,6 +1320,40 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 					_focus_cell(mini(5, _rows.size() - 1), 0, true)
 				return true
 		return false
+	if sort_has_focus():
+		match code:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				cycle_sort(1)
+				return true
+			KEY_LEFT:
+				cycle_sort(-1)
+				return true
+			KEY_RIGHT:
+				cycle_sort(1)
+				return true
+			KEY_UP:
+				_move_direction(-1, 0)
+				return true
+			KEY_DOWN:
+				_move_direction(1, 0)
+				return true
+			KEY_HOME:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_END:
+				if not _rows.is_empty():
+					_focus_cell(_rows.size() - 1, 0, true)
+				return true
+			KEY_PAGEUP:
+				if not _rows.is_empty():
+					_focus_cell(0, 0, true)
+				return true
+			KEY_PAGEDOWN:
+				if not _rows.is_empty():
+					_focus_cell(mini(5, _rows.size() - 1), 0, true)
+				return true
+		return false
 	match code:
 		KEY_LEFT:
 			_move_direction(0, -1)
@@ -1066,6 +1408,24 @@ func handle_pad(action: String) -> bool:
 				return true
 			"ui_accept":
 				_activate_focused()
+				return true
+			"ui_cancel":
+				close()
+				return true
+		return false
+	if sort_has_focus():
+		match action:
+			"ui_left":
+				cycle_sort(-1)
+				return true
+			"ui_right", "ui_accept":
+				cycle_sort(1)
+				return true
+			"ui_up":
+				_move_direction(-1, 0)
+				return true
+			"ui_down":
+				_move_direction(1, 0)
 				return true
 			"ui_cancel":
 				close()
@@ -1165,6 +1525,9 @@ func _cycle_bar_focus(step: int) -> void:
 	if _clear_filter_button != null and is_instance_valid(_clear_filter_button) \
 			and not _clear_filter_button.disabled:
 		ring.append(_clear_filter_button)
+	if _sort_button != null and is_instance_valid(_sort_button) \
+			and not _sort_button.disabled:
+		ring.append(_sort_button)
 	if ring.is_empty():
 		return
 	var owner := _root.get_viewport().gui_get_focus_owner() if _root != null else null
@@ -1177,7 +1540,7 @@ func _cycle_bar_focus(step: int) -> void:
 
 
 func _move_direction(dr: int, dc: int) -> void:
-	if filter_has_focus() or clear_has_focus():
+	if filter_has_focus() or clear_has_focus() or sort_has_focus():
 		_move_from_bar(dr, dc)
 		return
 	if _rows.is_empty():
@@ -1226,6 +1589,9 @@ func _activate_focused() -> void:
 		if _clear_filter_button != null and not _clear_filter_button.disabled:
 			clear_filter(true)
 		return
+	if sort_has_focus():
+		cycle_sort(1)
+		return
 	if _copy_button != null and _copy_button.has_focus():
 		copy_table()
 		return
@@ -1246,6 +1612,9 @@ func _cycle_focus(step: int) -> void:
 	if _clear_filter_button != null and is_instance_valid(_clear_filter_button) \
 			and not _clear_filter_button.disabled:
 		ring.append(_clear_filter_button)
+	if _sort_button != null and is_instance_valid(_sort_button) \
+			and not _sort_button.disabled:
+		ring.append(_sort_button)
 	for row in _cells:
 		for button in (row as Array):
 			if button != null and is_instance_valid(button):
@@ -1266,6 +1635,7 @@ func _cycle_focus(step: int) -> void:
 		index = posmod(index + step, ring.size())
 	var target: Control = ring[index]
 	if target == _filter_edit or target == _clear_filter_button \
+			or target == _sort_button \
 			or target == _copy_button or target == _export_button \
 			or target == _close_button:
 		_focus_control(target, true)
@@ -1346,6 +1716,12 @@ func _on_clear_focus_entered() -> void:
 	if _suppress_focus_announce:
 		return
 	_announce(str(_clear_filter_button.accessibility_name), "focus")
+
+
+func _on_sort_focus_entered() -> void:
+	if _suppress_focus_announce:
+		return
+	_announce(str(_sort_button.accessibility_name), "focus")
 
 
 # --- table builders --------------------------------------------------------
@@ -2045,6 +2421,27 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_clear_filter_button.focus_entered.connect(_on_clear_focus_entered)
 	_filter_bar.add_child(_clear_filter_button)
 
+	_sort_button = Button.new()
+	_sort_button.name = "Sort"
+	_sort_button.custom_minimum_size = Vector2(150.0, 30.0)
+	_sort_button.focus_mode = Control.FOCUS_ALL
+	_sort_button.clip_text = true
+	_sort_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_sort_button.add_theme_font_size_override("font_size", 12)
+	_sort_button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	_sort_button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	_sort_button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	_sort_button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	_sort_button.add_theme_stylebox_override("normal", button_normal)
+	_sort_button.add_theme_stylebox_override("hover", button_hover)
+	_sort_button.add_theme_stylebox_override("pressed", button_hover)
+	_sort_button.add_theme_stylebox_override("disabled", button_disabled)
+	_sort_button.add_theme_stylebox_override("focus", _focus_style())
+	_sort_button.disabled = true
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_sort_button.focus_entered.connect(_on_sort_focus_entered)
+	_filter_bar.add_child(_sort_button)
+
 	_filter_status = Label.new()
 	_filter_status.name = "FilterStatus"
 	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2053,6 +2450,15 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_status.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
 	_filter_status.visible = false
 	column.add_child(_filter_status)
+
+	_sort_status = Label.new()
+	_sort_status.name = "SortStatus"
+	_sort_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sort_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sort_status.add_theme_font_size_override("font_size", 13)
+	_sort_status.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_sort_status.visible = false
+	column.add_child(_sort_status)
 
 
 func _rebuild_grid() -> void:
@@ -2069,6 +2475,8 @@ func _rebuild_grid() -> void:
 	_empty_label.visible = _rows.is_empty()
 	_copy_button.disabled = _rows.is_empty()
 	_export_button.disabled = _rows.is_empty()
+	if _sort_button != null:
+		_sort_button.disabled = _all_rows.is_empty() or _columns.is_empty()
 	if _rows.is_empty():
 		return
 	var col_width := CELL_MIN_W_WIDE if _columns.size() >= 4 else CELL_MIN_W_NARROW
@@ -2177,10 +2585,21 @@ func _wire_focus_neighbors() -> void:
 		_filter_edit.focus_neighbor_bottom = (_cells[0][0] as Button).get_path()
 		if _clear_filter_button != null and not _clear_filter_button.disabled:
 			_filter_edit.focus_neighbor_right = _clear_filter_button.get_path()
+		elif _sort_button != null and not _sort_button.disabled:
+			_filter_edit.focus_neighbor_right = _sort_button.get_path()
 	if _clear_filter_button != null and not _clear_filter_button.disabled:
 		_clear_filter_button.focus_neighbor_left = _filter_edit.get_path()
 		_clear_filter_button.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
 		_clear_filter_button.focus_neighbor_bottom = (_cells[0][0] as Button).get_path()
+		if _sort_button != null and not _sort_button.disabled:
+			_clear_filter_button.focus_neighbor_right = _sort_button.get_path()
+	if _sort_button != null and not _sort_button.disabled:
+		if _clear_filter_button != null and not _clear_filter_button.disabled:
+			_sort_button.focus_neighbor_left = _clear_filter_button.get_path()
+		elif _filter_edit != null:
+			_sort_button.focus_neighbor_left = _filter_edit.get_path()
+		_sort_button.focus_neighbor_top = (_cells[rows - 1][0] as Button).get_path()
+		_sort_button.focus_neighbor_bottom = (_cells[0][0] as Button).get_path()
 
 
 func _on_export_pressed() -> void:
@@ -2200,12 +2619,12 @@ func _apply_labels() -> void:
 	_root.accessibility_name = title
 	_root.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only overlay table. Arrows move; Tab reaches Filter, Copy, Export, Close; Esc/B closes."
+		"Read-only table. Arrows move; Tab: Filter, Sort, Copy, Export, Close; Esc/B closes."
 	))
 	_panel.accessibility_name = title
 	_panel.accessibility_description = _bounded(_t(
 		"base.ui.data_table.a11y.desc",
-		"Read-only overlay table. Arrows move; Tab reaches Filter, Copy, Export, Close; Esc/B closes."
+		"Read-only table. Arrows move; Tab: Filter, Sort, Copy, Export, Close; Esc/B closes."
 	))
 	var overlay_title := _overlay_title(_overlay)
 	var query_active := is_filter_active()
@@ -2252,7 +2671,7 @@ func _apply_labels() -> void:
 	_empty_label.accessibility_description = _bounded(_empty_label.text)
 	_hint.text = _t(
 		"base.ui.data_table.hint",
-		"Arrows: move · Tab: filter/Copy/Export/Close · Ctrl+C: copy · Esc/B: close"
+		"Arrows: move · Tab: filter/sort/Copy/Export/Close · Ctrl+C: copy · Esc/B: close"
 	)
 	_hint.accessibility_name = _bounded(_t("base.ui.data_table.a11y.hint", "Data table controls"))
 	_hint.accessibility_description = _bounded(_hint.text)
@@ -2290,6 +2709,37 @@ func _apply_labels() -> void:
 			"Clear the filter and show every row."
 		))
 		_clear_filter_button.disabled = _filter_text.is_empty()
+	if _sort_button != null:
+		var sort_value := _sort_value_text()
+		var sort_label := _t(
+			"base.ui.data_table.sort.label",
+			"Sort: {value}",
+			{"value": sort_value}
+		)
+		_sort_button.text = sort_label
+		_sort_button.accessibility_name = _bounded(sort_label)
+		_sort_button.accessibility_description = _bounded(_t(
+			"base.ui.data_table.sort.a11y",
+			"Sort order: {value}. Activate or Left/Right to cycle.",
+			{"value": sort_value}
+		))
+		_sort_button.disabled = _all_rows.is_empty() or _columns.is_empty()
+	if _sort_status != null:
+		var sort_active := _sort_column >= 0 and _sort_column < _columns.size()
+		_sort_status.visible = sort_active
+		if sort_active:
+			_sort_status.text = _t(
+				"base.ui.data_table.sort.status",
+				"Sorted by {column} ({direction})",
+				{
+					"column": str(_columns[_sort_column]),
+					"direction": _sort_direction_text(),
+				}
+			)
+		else:
+			_sort_status.text = ""
+		_sort_status.accessibility_name = _bounded(_sort_status.text)
+		_sort_status.accessibility_description = _bounded(_sort_status.text)
 	if _filter_status != null:
 		_filter_status.visible = query_active
 		if query_active:
@@ -2425,6 +2875,10 @@ func accessibility_snapshot() -> Dictionary:
 		"filter_status": _filter_status.accessibility_description if _filter_status != null else "",
 		"clear": _clear_filter_button.accessibility_name if _clear_filter_button != null else "",
 		"clear_desc": _clear_filter_button.accessibility_description if _clear_filter_button != null else "",
+		"sort": _sort_button.accessibility_name if _sort_button != null else "",
+		"sort_desc": _sort_button.accessibility_description if _sort_button != null else "",
+		"sort_text": _sort_button.text if _sort_button != null else "",
+		"sort_status": _sort_status.accessibility_description if _sort_status != null else "",
 		"live": _a11y.accessibility_name if _a11y != null else "",
 		"live_text": _a11y.text if _a11y != null else "",
 		"live_level": _a11y.accessibility_live if _a11y != null else 0,
