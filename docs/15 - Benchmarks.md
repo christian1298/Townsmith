@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-17
+updated: 2026-12-20
 tags:
   - townsmith
   - performance
@@ -488,7 +488,8 @@ Server pins that must stay exact for this slice:
 - **Profiles:** `phase3_city_loop*`, `phase3_industrial_balance`, `phase0_core_summary`, `metropolis_data_1m`, `placements`, and `godot_phase0*` require their expected metrics; unknown JSON compares generically.
 - **Volatile provenance:** `generated_at`, `git_commit`, `git_dirty`, hostnames, and run ids are ignored. Add paths with `--ignore hardware.display_server`; force extra exact keys with `--checksum-key population_checksum`.
 - **Output:** one `MISMATCH ...` line per difference and a final `BENCH_COMPARE pairs=N checks=... mismatches=... status=ok|failed`. Exit status is non-zero on a mismatch.
-- **Self-test:** `./scripts/compare_bench.py --self-test` writes fixtures under the system temp directory and prints `BENCH_COMPARE_SELFTEST cases=... status=ok`.
+- **JSON output:** `--json` replaces the text lines with one deterministic compact, key-sorted JSON object on stdout; the text output and exit codes are unchanged when `--json` is absent. See the JSON schema below.
+- **Self-test:** `./scripts/compare_bench.py --self-test` writes fixtures under the system temp directory and prints `BENCH_COMPARE_SELFTEST cases=... status=ok`. The self-test covers comparison cases plus JSON pass/fail/input-error/usage-error exit codes, deterministic ordering, and unchanged text mode.
 
 The city-loop profile treats top-level `format_version`, `suite`, `seed`, `scene`, `days`, and `step_seconds` as optional. The committed baseline and the `--matrix` runner split the same metadata differently; the per-scenario records are still required and compared. Godot summaries compare the `route` field by file name so a different checkout directory is not a false regression; route ids in a route matrix still compare exactly.
 
@@ -512,6 +513,44 @@ Multiple pairs are supported with `--pair` or by repeating `--baseline`/`--candi
 ```
 
 The comparator is intentionally **not** wired into `scripts/check.sh`: result files are local and optional, and a missing result must not fail correctness CI. Call it explicitly from the benchmark workflow after a run.
+
+#### JSON report (`--json`)
+
+```bash
+./scripts/compare_bench.py --json \
+  --baseline benchmarks/baselines/phase3_city_loop.json \
+  --candidate benchmarks/results/phase3_city_loop_matrix.json
+
+# The wrapper forwards flags unchanged.
+./scripts/bench_compare.sh --json
+```
+
+`--json` emits exactly one compact (`separators=(",",":")`), key-sorted JSON object per run and suppresses all `BENCH_COMPARE*` text lines. Output contains no timestamps or paths beyond the baseline/candidate arguments, so repeated runs on the same inputs are byte-identical. Per-pair `details` preserve input pair order; mismatch message lists are sorted, so output does not depend on JSON object key order inside the input files.
+
+```json
+{
+  "checks": 18,
+  "details": [
+    {
+      "baseline": "benchmarks/baselines/phase3_city_loop.json",
+      "candidate": "benchmarks/results/phase3_city_loop_matrix.json",
+      "checks": 18,
+      "mismatch_count": 0,
+      "mismatches": [],
+      "profile": "city_loop",
+      "status": "ok"
+    }
+  ],
+  "mismatches": 0,
+  "pairs": 1,
+  "status": "ok"
+}
+```
+
+- **Fields:** top-level `status` (`ok`, `failed`, or `error` for a usage error), `pairs`, `checks`, `mismatches` (total mismatch messages), and `details` in command-line order. Each detail has `baseline`, `candidate`, `profile` (`generic` when no named profile applies, `null` for an input error), `checks`, `mismatches` (sorted messages), `mismatch_count`, and `status` (`ok`, `failed`, or `error`). A per-pair input error (missing file, invalid JSON, profile mismatch) adds a bounded `error` text field instead of mismatches.
+- **Usage errors:** when `--json` is requested, CLI usage errors still write one JSON object with `status: "error"`, zeroed summary fields, an empty `details` array, and a bounded `error` message to stdout, and exit 2. This includes unknown options, stray positionals, duplicate `--json`, and `--json=value`. `--self-test` cannot be combined with comparison flags.
+- **Exit codes:** `0` all pairs passed, `1` a mismatch or per-pair input error (`status: "failed"`), `2` CLI usage error (`status: "error"`). These match the text-mode exit codes.
+- **Strict CLI:** long options cannot be abbreviated; unknown options, duplicate `--json`, `--json=value`, mismatched `--baseline`/`--candidate` counts, odd positional counts, and stray arguments with `--self-test` are rejected with exit 2.
 
 ### Compare tool (planned in-game CLI)
 
