@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - ui
@@ -93,6 +93,7 @@ When more than one readable slot exists, **Load Game** opens a modal picker; Con
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Continue path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
 - `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y, plus the sort control and rename-after-sort; it prints `MAIN_MENU_SLOTS status=ok checks=68 slots=3 readable=1` and `SLOT_SORT status=ok name=1 population=1 age=1 saved=1 missing=1 persist=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.
+- The picker footer adds focusable **Copy** and **Export TSV** actions after **Repair previews** (before **Cancel**), preserving the existing search ⇄ sort ⇄ rows ⇄ footer ring. Both read the unfiltered three-slot model in fixed slot order independent of active search, sort, selection, and focus; `Ctrl+C` (including from the search field) copies the same table. The TSV has a localized summary line and 17 localized columns: Slot, ID, State, Name, City, Population, Day, Age, Tier, Buildings, Placements, Size (bytes), Readable, Corrupt, Thumbnail, Metadata, Missing. Absent, wrong-typed, or corrupt fields render `—` with explicit localized Missing reasons (never fabricated zeroes); no wall-clock stamp or save bytes are exported, and standard TSV quoting covers tabs, newlines, carriage returns, and quotes. Copy records the exact text and reports the unavailable clipboard honestly when headless; Export writes atomically through `.tmp` + rename to `user://exports/save_slots.tsv` (injectable directory/bounds, 1,024-row / 1 MiB caps) and refuses closed, hidden, empty, unavailable, oversized, or IO-failed writes without touching any save, sidecar, or preview. Status and polite live/a11y text stay bounded, EN/DE/pseudo labels and columns are localized, and the read-only contract is `SAVE_SLOTS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 search=1 sort=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` plus `SAVE_SLOTS_EXPORT_SMOKE OK ...` via two identical runs of `scripts/smoke_save_slots_export.sh`.
 - `MAIN_MENU checksum=2cf1465e` and `buttons=8` without a save are pinned; the no-save marker also witnesses `continue=1 disabled=1 newest=1 corrupt=1`.
 
 ## 5. Limits

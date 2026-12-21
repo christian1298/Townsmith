@@ -239,6 +239,12 @@ const BACKUP_SUFFIX := ".bak"
 const CORRUPT_ASIDE_SUFFIX := ".corrupt"
 ## Picker copy feedback is one bounded line, like the slot summary.
 const SLOT_STATUS_MAX := 100
+## Read-only save-slot metadata export (docs/86, docs/102). Only the explicit
+## export action writes a file, through a `.tmp` sibling plus rename.
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "save_slots.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
 ## Above this size the probe stops reading: a save this large is treated as
 ## present without parsing, so a pathological file can never stall startup.
 const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
@@ -589,7 +595,27 @@ var _slots_sort: OptionButton
 var _slots_status_label: Label
 var _slots_duplicate: Button
 var _slots_repair: Button
+var _slots_copy: Button
+var _slots_export: Button
 var _slots_cancel: Button
+## Injectable save-slot export seam for deterministic smokes. `null` reads the
+## real slots; a dictionary with `unavailable` refuses, and `states` overrides
+## the modeled rows without touching any save file.
+var _slot_export_model_override = null
+var _slot_export_dir := ""
+var _slot_export_max_rows := MAX_EXPORT_ROWS
+var _slot_export_max_bytes := MAX_EXPORT_BYTES
+var _slot_copy_requests := 0
+var _slot_export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _slot_announcement := ""
+var _slot_announcement_kind := ""
+## Test-only clipboard seam; an invalid Callable falls back to DisplayServer.
+var _clipboard_writer: Callable
 var _slot_rows_box: VBoxContainer
 ## slot number (1..3) -> Button, rebuilt when the row model changes.
 var _slot_buttons: Dictionary = {}
@@ -1042,13 +1068,16 @@ func _clamp_slot_status(text: String) -> String:
 	return trimmed.substr(0, SLOT_STATUS_MAX).strip_edges()
 
 
-func _set_slot_status(text: String) -> void:
+func _set_slot_status(text: String, kind := "status") -> void:
 	if _slots_status_label == null:
 		return
 	_slots_status_label.text = _clamp_slot_status(text)
 	_slots_status_label.visible = not _slots_status_label.text.is_empty()
-	_slots_status_label.accessibility_name = _slots_status_label.text
-	_slots_status_label.accessibility_description = _slots_status_label.text
+	_slots_status_label.accessibility_name = _a11y_clamp(_slots_status_label.text)
+	_slots_status_label.accessibility_description = _a11y_clamp(_slots_status_label.text)
+	_slots_status_label.accessibility_live = A11Y_LIVE_POLITE
+	_slot_announcement = _slots_status_label.text
+	_slot_announcement_kind = kind
 
 
 ## Copy the focused readable slot. The footer button and the `C` key share this
@@ -1095,6 +1124,712 @@ func _repair_slot_previews() -> Dictionary:
 		_set_slot_status(_i18n.t("base.ui.menu.slots.repair_result", {
 			"count": repaired,
 		}))
+	return result
+
+
+## Search-field Ctrl+C copies the full save-slot table instead of being
+## swallowed by the LineEdit; typed text still never triggers actions.
+func _on_slot_search_gui_input(event: InputEvent) -> void:
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	var key := event as InputEventKey
+	if (
+		key.ctrl_pressed
+		and not key.shift_pressed
+		and (key.keycode == KEY_C or key.physical_keycode == KEY_C)
+	):
+		_copy_save_slots()
+		if _slots_search != null:
+			_slots_search.accept_event()
+
+
+# --- save-slot metadata copy / export ------------------------------------
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _slot_copy_requests
+
+
+func export_requests() -> int:
+	return _slot_export_requests
+
+
+func last_slot_announcement() -> String:
+	return _slot_announcement
+
+
+func last_slot_announcement_kind() -> String:
+	return _slot_announcement_kind
+
+
+## Test-only clipboard seam (mirrors the photo gallery): a valid Callable
+## receives the TSV text and returns `{clipboard, written, reason}` or a bool.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+func copy_save_slots() -> Dictionary:
+	return _copy_save_slots()
+
+
+func export_save_slots(path: String = "") -> Dictionary:
+	return _export_save_slots(path)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_slot_export_dir(dir: String) -> void:
+	_slot_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic filesystem; non-positive values restore the shipped constants.
+func set_slot_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_slot_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_slot_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func slot_export_limits() -> Dictionary:
+	return {
+		"rows": _slot_export_max_rows,
+		"bytes": _slot_export_max_bytes,
+	}
+
+
+func slot_export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func slot_export_path() -> String:
+	var root := EXPORT_DIR if _slot_export_dir.is_empty() else _slot_export_dir
+	return root.path_join(slot_export_filename())
+
+
+## Test-only model override: `null` reads the real slots; `{"unavailable": code}`
+## refuses; `{"states": Array}` supplies modeled slot states without touching
+## any save file.
+func set_slot_export_model_override(override) -> void:
+	_slot_export_model_override = override
+
+
+func _slot_export_nonneg_int(value):
+	if typeof(value) == TYPE_BOOL:
+		return null
+	if typeof(value) == TYPE_INT:
+		return int(value) if int(value) >= 0 else null
+	if typeof(value) == TYPE_FLOAT:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0 or number != floor(number):
+			return null
+		return int(number)
+	return null
+
+
+func _slot_export_text_value(entry: Dictionary, key: String) -> String:
+	if not entry.has(key):
+		return ""
+	var value = entry.get(key, null)
+	if value is String or value is StringName:
+		var text := str(value)
+		if not text.strip_edges().is_empty():
+			return text
+	return ""
+
+
+func _slot_export_flag(entry: Dictionary, key: String):
+	if not entry.has(key):
+		return null
+	var value = entry.get(key, null)
+	if typeof(value) == TYPE_BOOL:
+		return bool(value)
+	return null
+
+
+func _slot_export_slot_number(entry: Dictionary) -> int:
+	var value = _slot_export_nonneg_int(entry.get("slot", null))
+	if value == null or int(value) < 1:
+		return -1
+	return int(value)
+
+
+func _slot_export_unavailable_reason() -> String:
+	if _slot_export_model_override is Dictionary:
+		var override: Dictionary = _slot_export_model_override
+		if override.has("unavailable"):
+			var reason := str(override.get("unavailable", "")).strip_edges()
+			return reason if not reason.is_empty() else "unavailable"
+	return ""
+
+
+## Every modeled slot row in ascending slot order, independent of the live
+## search, display sort, selection, and focus. Duplicate slots stay
+## deterministic by input order; malformed entries without a usable slot still
+## render with `—` and explicit reasons rather than being fabricated.
+func _slot_export_entries() -> Array:
+	var source: Array = []
+	if _slot_export_model_override is Dictionary:
+		var override: Dictionary = _slot_export_model_override
+		if override.has("unavailable"):
+			return []
+		if override.has("states") and override["states"] is Array:
+			source = (override["states"] as Array).duplicate()
+		else:
+			return []
+	else:
+		source = _slot_states()
+	var wrapped: Array = []
+	for index in source.size():
+		var raw = source[index]
+		if raw is Dictionary:
+			wrapped.append({
+				"state": raw,
+				"index": index,
+				"slot": _slot_export_slot_number(raw),
+			})
+	wrapped.sort_custom(func(a, b):
+		var a_slot := int(a["slot"])
+		var b_slot := int(b["slot"])
+		if a_slot < 1:
+			a_slot = 1_000_000_000
+		if b_slot < 1:
+			b_slot = 1_000_000_000
+		if a_slot != b_slot:
+			return a_slot < b_slot
+		return int(a["index"]) < int(b["index"])
+	)
+	var entries: Array = []
+	for item in wrapped:
+		entries.append(item["state"])
+	return entries
+
+
+func _slot_export_has_model() -> bool:
+	return (
+		_slot_export_unavailable_reason().is_empty()
+		and not _slot_export_entries().is_empty()
+	)
+
+
+func _slot_export_missing_status() -> String:
+	if _slots_overlay == null or not _slots_overlay.visible:
+		return "closed"
+	if not is_visible_in_tree() or not _slots_overlay.is_visible_in_tree():
+		return "hidden"
+	if not _slot_export_unavailable_reason().is_empty():
+		return "unavailable"
+	if _slot_export_entries().is_empty():
+		return "empty"
+	return ""
+
+
+func _slot_export_missing_reason(status: String) -> String:
+	if status == "unavailable":
+		var code := _slot_export_unavailable_reason()
+		return code if not code.is_empty() else "unavailable"
+	return status
+
+
+func _slot_export_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _i18n.t(
+				"base.ui.menu.slots.copy_empty" if is_copy
+				else "base.ui.menu.slots.export_empty"
+			)
+		"closed":
+			return _i18n.t(
+				"base.ui.menu.slots.copy_closed" if is_copy
+				else "base.ui.menu.slots.export_closed"
+			)
+		"hidden":
+			return _i18n.t(
+				"base.ui.menu.slots.copy_hidden" if is_copy
+				else "base.ui.menu.slots.export_hidden"
+			)
+	return _i18n.t(
+		"base.ui.menu.slots.copy_unavailable" if is_copy
+		else "base.ui.menu.slots.export_unavailable"
+	)
+
+
+func export_columns() -> Array:
+	return [
+		_i18n.t("base.ui.menu.slots.export.column.slot"),
+		_i18n.t("base.ui.menu.slots.export.column.id"),
+		_i18n.t("base.ui.menu.slots.export.column.state"),
+		_i18n.t("base.ui.menu.slots.export.column.name"),
+		_i18n.t("base.ui.menu.slots.export.column.city"),
+		_i18n.t("base.ui.menu.slots.export.column.population"),
+		_i18n.t("base.ui.menu.slots.export.column.day"),
+		_i18n.t("base.ui.menu.slots.export.column.age"),
+		_i18n.t("base.ui.menu.slots.export.column.tier"),
+		_i18n.t("base.ui.menu.slots.export.column.buildings"),
+		_i18n.t("base.ui.menu.slots.export.column.placements"),
+		_i18n.t("base.ui.menu.slots.export.column.size"),
+		_i18n.t("base.ui.menu.slots.export.column.readable"),
+		_i18n.t("base.ui.menu.slots.export.column.corrupt"),
+		_i18n.t("base.ui.menu.slots.export.column.thumbnail"),
+		_i18n.t("base.ui.menu.slots.export.column.metadata"),
+		_i18n.t("base.ui.menu.slots.export.column.missing"),
+	]
+
+
+## Every modeled save-slot row, independent of UI search/sort/selection/scroll.
+## Absent, wrong-typed, or corrupt fields render `—` with explicit localized
+## Missing reasons; no wall-clock or save-byte content is exported.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _slot_export_unavailable_reason().is_empty():
+		return rows
+	for entry in _slot_export_entries():
+		rows.append(_slot_export_row(entry))
+	return rows
+
+
+func _slot_export_add_reason(reasons: Array, key: String) -> void:
+	var code := "base.ui.menu.slots.export.missing.%s" % key
+	if not reasons.has(code):
+		reasons.append(code)
+
+
+func _slot_export_yes_no(value: bool) -> String:
+	return _i18n.t(
+		"base.ui.menu.slots.export.yes" if value
+		else "base.ui.menu.slots.export.no"
+	)
+
+
+func _slot_export_row(entry: Dictionary) -> Array:
+	var reasons: Array = []
+	var slot_number := _slot_export_slot_number(entry)
+	var slot_text := MISSING_FIELD
+	var id_text := MISSING_FIELD
+	if slot_number >= 1:
+		slot_text = _i18n.format_int(slot_number)
+		id_text = "slot-%d" % slot_number
+	else:
+		_slot_export_add_reason(reasons, "slot")
+
+	var present_flag = _slot_export_flag(entry, "present")
+	var corrupt_flag = _slot_export_flag(entry, "corrupt")
+	var readable_flag = _slot_export_flag(entry, "readable")
+	var present_ok: bool = present_flag != null
+	var corrupt_ok: bool = corrupt_flag != null
+	var readable_ok: bool = readable_flag != null
+	var present: bool = bool(present_flag) if present_ok else false
+	var corrupt: bool = bool(corrupt_flag) if corrupt_ok else false
+	var readable: bool = bool(readable_flag) if readable_ok else false
+	if not present_ok:
+		_slot_export_add_reason(reasons, "present")
+	if not corrupt_ok:
+		_slot_export_add_reason(reasons, "corrupt")
+	if not readable_ok:
+		_slot_export_add_reason(reasons, "readable")
+
+	var state_text := MISSING_FIELD
+	if present_ok and not present:
+		state_text = _i18n.t("base.ui.menu.slots.empty")
+		_slot_export_add_reason(reasons, "empty")
+	elif present_ok and corrupt_ok and present and corrupt:
+		state_text = _i18n.t("base.ui.menu.slots.corrupt")
+		_slot_export_add_reason(reasons, "corrupt_save")
+	elif (
+		present_ok and corrupt_ok and readable_ok
+		and present and not corrupt and readable
+	):
+		state_text = _i18n.t("base.ui.menu.slots.export.state.readable")
+	elif present_ok and corrupt_ok and readable_ok and present and not corrupt:
+		_slot_export_add_reason(reasons, "readable")
+
+	var name_raw := _slot_export_text_value(entry, "name")
+	var name_text := MISSING_FIELD
+	if name_raw.is_empty():
+		_slot_export_add_reason(reasons, "name")
+	else:
+		name_text = name_raw
+
+	var city_raw := _slot_export_text_value(entry, "city")
+	var city_text := MISSING_FIELD
+	if city_raw.is_empty():
+		_slot_export_add_reason(reasons, "city")
+	else:
+		city_text = city_raw
+
+	var population_value = _slot_export_nonneg_int(entry.get("population", null))
+	var population_text := MISSING_FIELD
+	if population_value == null:
+		_slot_export_add_reason(reasons, "population")
+	else:
+		population_text = _i18n.format_int(int(population_value))
+
+	var day_value = _slot_export_nonneg_int(entry.get("age_days", null))
+	var day_text := MISSING_FIELD
+	if day_value == null:
+		_slot_export_add_reason(reasons, "day")
+	else:
+		day_text = _i18n.format_int(int(day_value))
+
+	var age_id := _slot_export_text_value(entry, "city_age")
+	var age_text := MISSING_FIELD
+	var age_ok := false
+	if not age_id.is_empty() and SaveSlots.CITY_AGE_IDS.has(age_id):
+		var age_key := "base.ui.build_catalog.age.%s" % age_id
+		if _i18n.has_key(age_key, _i18n.locale()):
+			age_text = _i18n.t(age_key)
+			age_ok = true
+	if not age_ok:
+		_slot_export_add_reason(reasons, "age")
+
+	var tier_value = _slot_export_nonneg_int(entry.get("city_tier", null))
+	var tier_text := MISSING_FIELD
+	if tier_value == null or int(tier_value) < 1:
+		_slot_export_add_reason(reasons, "tier")
+	else:
+		tier_text = _i18n.format_int(int(tier_value))
+
+	var buildings_value = _slot_export_nonneg_int(
+		entry.get("completed_buildings", null))
+	var buildings_text := MISSING_FIELD
+	if buildings_value == null:
+		_slot_export_add_reason(reasons, "buildings")
+	else:
+		buildings_text = _i18n.format_int(int(buildings_value))
+
+	var placements_value = _slot_export_nonneg_int(
+		entry.get("placement_count", null))
+	var placements_text := MISSING_FIELD
+	if placements_value == null:
+		_slot_export_add_reason(reasons, "placements")
+	else:
+		placements_text = _i18n.format_int(int(placements_value))
+
+	var size_text := MISSING_FIELD
+	if present_ok and not present:
+		_slot_export_add_reason(reasons, "save")
+	else:
+		var size_value = _slot_export_nonneg_int(entry.get("size", null))
+		if size_value == null:
+			_slot_export_add_reason(reasons, "size")
+		else:
+			size_text = _i18n.format_int(int(size_value))
+
+	var thumbnail_available := false
+	if present_ok and present and corrupt_ok and not corrupt and slot_number >= 1:
+		var path_text := str(entry.get("path", ""))
+		if not path_text.is_empty():
+			var thumb_path := _slot_thumb_path(slot_number)
+			if FileAccess.file_exists(thumb_path) \
+					and SaveSlots.load_thumbnail(thumb_path) != null:
+				thumbnail_available = true
+	var thumbnail_text := _slot_export_yes_no(thumbnail_available)
+
+	var metadata_available := (
+		not name_raw.is_empty() or not city_raw.is_empty()
+		or population_value != null or day_value != null
+		or age_ok or tier_value != null or buildings_value != null
+		or placements_value != null
+	)
+	var metadata_text: String = str(_i18n.t(
+		"base.ui.menu.slots.export.available" if metadata_available
+		else "base.ui.menu.slots.export.missing"
+	))
+	if not metadata_available:
+		_slot_export_add_reason(reasons, "metadata")
+
+	var missing_parts := PackedStringArray()
+	for code in reasons:
+		missing_parts.append(_i18n.t(str(code)))
+	var missing_text := " · ".join(missing_parts)
+
+	var readable_text := MISSING_FIELD
+	if readable_ok:
+		readable_text = _slot_export_yes_no(readable)
+	var corrupt_text := MISSING_FIELD
+	if corrupt_ok:
+		corrupt_text = _slot_export_yes_no(corrupt)
+
+	return [
+		slot_text,
+		id_text,
+		state_text,
+		name_text,
+		city_text,
+		population_text,
+		day_text,
+		age_text,
+		tier_text,
+		buildings_text,
+		placements_text,
+		size_text,
+		readable_text,
+		corrupt_text,
+		thumbnail_text,
+		metadata_text,
+		missing_text,
+	]
+
+
+func _slot_export_summary_line() -> String:
+	var entries := _slot_export_entries()
+	var readable_count := 0
+	var corrupt_count := 0
+	var empty_count := 0
+	for entry in entries:
+		var present_flag = _slot_export_flag(entry, "present")
+		var corrupt_flag = _slot_export_flag(entry, "corrupt")
+		var readable_flag = _slot_export_flag(entry, "readable")
+		var present: bool = present_flag != null and bool(present_flag)
+		var corrupt: bool = corrupt_flag != null and bool(corrupt_flag)
+		var readable: bool = readable_flag != null and bool(readable_flag)
+		if readable:
+			readable_count += 1
+		if present and corrupt:
+			corrupt_count += 1
+		if present_flag != null and not present:
+			empty_count += 1
+	return _i18n.t("base.ui.menu.slots.export.summary", {
+		"total": _i18n.format_int(entries.size()),
+		"readable": _i18n.format_int(readable_count),
+		"corrupt": _i18n.format_int(corrupt_count),
+		"empty": _i18n.format_int(empty_count),
+	})
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _slot_export_has_model():
+		return ""
+	var summary := _slot_export_summary_line().replace("\r", " ").replace("\n", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	return "# " + summary + "\n" + table
+
+
+func export_within_bounds() -> bool:
+	if not _slot_export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _slot_export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _slot_export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var info: Dictionary = injected
+			return {
+				"clipboard": bool(info.get("clipboard", false)),
+				"written": bool(info.get("written", false)),
+				"reason": str(info.get("reason", "")),
+			}
+		var ok := bool(injected)
+		return {
+			"clipboard": ok,
+			"written": ok,
+			"reason": "" if ok else "refused",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the full modeled save-slot table as TSV in the clipboard (headless
+## reports the unavailable clipboard instead of pretending it wrote). Closed,
+## hidden, empty, or unavailable pickers refuse with explicit status and no text.
+func _copy_save_slots() -> Dictionary:
+	_slot_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _slot_export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = _slot_export_missing_reason(missing_status)
+		_last_copy_result = result
+		_set_slot_status(
+			_slot_export_missing_message(missing_status, "copy"), "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _i18n.t("base.ui.menu.slots.copied", {
+			"rows": _i18n.format_int(rows),
+		})
+	else:
+		msg = _i18n.t("base.ui.menu.slots.copy_clipboard_unavailable", {
+			"rows": _i18n.format_int(rows),
+		})
+	_set_slot_status(msg, "copy")
+	return result
+
+
+## Export the full modeled save-slot table as deterministic TSV. Writes through
+## a `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Closed/hidden/empty/unavailable/oversized pickers refuse before any
+## filesystem write; write failures clean the `.tmp` sibling and leave any
+## existing final file untouched. `path` overrides the default
+## `user://exports/save_slots.tsv`; a trailing slash or existing directory
+## target receives the slot filename.
+func _export_save_slots(path: String = "") -> Dictionary:
+	_slot_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _slot_export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = _slot_export_missing_reason(missing_status)
+		_last_export_result = result
+		_set_slot_status(
+			_slot_export_missing_message(missing_status, "export"), "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		_set_slot_status(
+			_i18n.t("base.ui.menu.slots.export_too_large"), "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = slot_export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(slot_export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_slot_status(
+			_i18n.t("base.ui.menu.slots.export_failed", {
+				"reason": fail_reason,
+			}),
+			"export"
+		)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	_set_slot_status(
+		_i18n.t("base.ui.menu.slots.exported", {
+			"rows": _i18n.format_int(rows),
+			"file": abs_path.get_file(),
+		}),
+		"export"
+	)
 	return result
 
 
@@ -6236,6 +6971,7 @@ func _build_slots_overlay() -> void:
 	_slots_search.add_theme_font_size_override("font_size", 15)
 	_slots_search.max_length = 48
 	_slots_search.text_changed.connect(_on_slot_search_changed)
+	_slots_search.gui_input.connect(_on_slot_search_gui_input)
 	_slots_search.focus_entered.connect(_on_overlay_focus.bind(_slots_search))
 	search_row.add_child(_slots_search)
 
@@ -6309,6 +7045,24 @@ func _build_slots_overlay() -> void:
 	_slots_repair.focus_entered.connect(_on_overlay_focus.bind(_slots_repair))
 	footer.add_child(_slots_repair)
 
+	_slots_copy = Button.new()
+	_slots_copy.name = "SlotsCopy"
+	_slots_copy.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
+	_slots_copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slots_copy.focus_mode = Control.FOCUS_ALL
+	_slots_copy.pressed.connect(_copy_save_slots)
+	_slots_copy.focus_entered.connect(_on_overlay_focus.bind(_slots_copy))
+	footer.add_child(_slots_copy)
+
+	_slots_export = Button.new()
+	_slots_export.name = "SlotsExportTSV"
+	_slots_export.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
+	_slots_export.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slots_export.focus_mode = Control.FOCUS_ALL
+	_slots_export.pressed.connect(_export_save_slots)
+	_slots_export.focus_entered.connect(_on_overlay_focus.bind(_slots_export))
+	footer.add_child(_slots_export)
+
 	_slots_cancel = Button.new()
 	_slots_cancel.name = "SlotsCancel"
 	_slots_cancel.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
@@ -6340,6 +7094,16 @@ func _refresh_slots_locale() -> void:
 		_slots_repair.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.repair")
 		_slots_repair.accessibility_description = _i18n.t(
 			"base.ui.menu.slots.a11y.repair_hint")
+	if _slots_copy != null:
+		_slots_copy.text = _i18n.t("base.ui.menu.slots.copy_button")
+		_slots_copy.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.copy")
+		_slots_copy.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.copy_hint")
+	if _slots_export != null:
+		_slots_export.text = _i18n.t("base.ui.menu.slots.export_button")
+		_slots_export.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.export")
+		_slots_export.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.export_hint")
 	if _slots_sort != null:
 		_slots_sort_label.text = _i18n.t("base.ui.menu.slots.sort")
 		var selected := _slot_sort_index()
@@ -6737,6 +7501,10 @@ func _wire_slot_row_focus() -> void:
 		footer_controls.append(_slots_duplicate)
 	if _slots_repair != null:
 		footer_controls.append(_slots_repair)
+	if _slots_copy != null:
+		footer_controls.append(_slots_copy)
+	if _slots_export != null:
+		footer_controls.append(_slots_export)
 	if _slots_cancel != null:
 		footer_controls.append(_slots_cancel)
 	for index in footer_controls.size():
@@ -9744,8 +10512,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		var key_event := event as InputEventKey
+		if (
+			key_event.ctrl_pressed
+			and not key_event.shift_pressed
+			and (
+				key_event.keycode == KEY_C
+				or key_event.physical_keycode == KEY_C
+			)
+			and _slots_overlay != null
+			and _slots_overlay.visible
+		):
+			_copy_save_slots()
+			get_viewport().set_input_as_handled()
+			return
 		if (
 			event.keycode == KEY_C
+			and not key_event.ctrl_pressed
 			and _slots_overlay != null
 			and _slots_overlay.visible
 			and _rename_slot == 0
