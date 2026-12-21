@@ -144,6 +144,10 @@ written until **Save**; **Cancel** still restores the snapshot taken when the
 overlay opened. `MENU_RESET status=ok checks=7 reset=1 cancel=1` is the contract
 (`scripts/smoke_settings_reset.sh`).
 
+## Settings rows Copy / Export TSV (2026-12-21)
+
+The Settings overlay adds read-only **Copy** and **Export TSV** actions after **Rebind gamepad buttons**. They export all 29 modeled settings rows (display, audio, input, language, accessibility, notifications, gameplay, privacy) in fixed canonical section/key order with localized summary lines and 10 columns (`Section`, `Key`, `Label`, `Value`, `Default`, `Override`, `Disabled`, `Focusable`, `Reason`, `Missing`), standard TSV escaping, and explicit `—` plus localized Missing reasons for absent or invalid values. Copy records the exact text and reports the unavailable headless clipboard honestly; Export writes only atomic `user://exports/settings.tsv` through a `.tmp` sibling plus rename with 1,024-row / 1 MiB caps. The table is independent of search, scroll, focus, locale UI state, and payload order; the pair joins the closed keyboard/pad ring (Left/Right switch, Enter/Space/A/click, `Ctrl+C`) and never writes or mutates settings, controls, live statics, or bindings. Contract: `SETTINGS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 search=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` + `SETTINGS_EXPORT_SMOKE OK ...` (`scripts/smoke_settings_export.sh`; docs/102 §2.3).
+
 ## Corrupt-save recovery (2026-12-10)
 
 A corrupt slot with a readable `<path>.bak` adds a conditional **Restore Backup**
