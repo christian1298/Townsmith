@@ -121,6 +121,24 @@ const STATUS_FILTER_KEYS := {
 const STATUS_FILTER_LOCKED_CODES: Array[String] = [
 	"age_locked", "prerequisites_missing", "not_enough_points",
 ]
+const SORT_DEFAULT := "default"
+const SORT_ORDER: Array[String] = [
+	"default", "name", "status", "cost", "age",
+]
+const SORT_KEYS := {
+	"default": ["base.ui.research.sort.default", "Default"],
+	"name": ["base.ui.research.sort.name", "Name"],
+	"status": ["base.ui.research.sort.status", "Status"],
+	"cost": ["base.ui.research.sort.cost", "Cost"],
+	"age": ["base.ui.research.sort.age", "Age"],
+}
+const STATUS_SORT_RANK := {
+	"available": 0,
+	"completed": 1,
+	"age_locked": 2,
+	"prerequisites_missing": 3,
+	"not_enough_points": 4,
+}
 const NODE_FALLBACKS := {
 	"construction.timber_frame": "Timber framing",
 	"industry.farming": "Crop farming",
@@ -162,8 +180,10 @@ var _last_reveal_instant := true
 var _state: Dictionary = {}
 var _search_text := ""
 var _status_filter := STATUS_FILTER_ALL
+var _sort_mode := SORT_DEFAULT
 var _filter_updating := false
 var _all_order: Array[String] = []
+var _default_rank: Dictionary = {}
 var _group_totals: Dictionary = {}
 var _no_match := false
 var _row_order: Array[String] = []
@@ -213,6 +233,10 @@ var _search_result: Label
 var _status_filter_label: Label
 var _status_chips_row: HBoxContainer
 var _status_chip_buttons: Dictionary = {}
+var _sort_label: Label
+var _sort_indicator: Label
+var _sort_chips_row: HBoxContainer
+var _sort_chip_buttons: Dictionary = {}
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -373,6 +397,49 @@ func status_chip_counts() -> Dictionary:
 
 func focused_chip() -> String:
 	return _focused_chip if _open and _focused_kind == "status_chip" else ""
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_active() -> bool:
+	return _sort_mode != SORT_DEFAULT
+
+
+func sort_chip_ids() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_chip_node(code: String) -> Button:
+	if not _sort_chip_buttons.has(code):
+		return null
+	var button = _sort_chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func sort_chip_text(code: String) -> String:
+	var button := sort_chip_node(code)
+	return button.text if button != null else ""
+
+
+func sort_chip_selected(code: String) -> bool:
+	var button := sort_chip_node(code)
+	return button.button_pressed if button != null else false
+
+
+func sort_label_text() -> String:
+	return _sort_label.text if _sort_label != null else ""
+
+
+func sort_indicator_text() -> String:
+	return _sort_indicator.text if _sort_indicator != null else ""
+
+
+func focused_sort_chip() -> String:
+	return _focused_chip if _open and _focused_kind == "sort_chip" else ""
 
 
 func filter_status_text() -> String:
@@ -580,6 +647,10 @@ func focus_ring_style_ok() -> bool:
 		var chip := status_chip_node(str(code))
 		if chip == null or not chip.has_theme_stylebox_override("focus"):
 			return false
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(str(code))
+		if sort_chip == null or not sort_chip.has_theme_stylebox_override("focus"):
+			return false
 	for id in _row_order:
 		var row_button := _row_button(str(id))
 		if row_button == null or not row_button.has_theme_stylebox_override("focus"):
@@ -631,6 +702,18 @@ func accessibility_snapshot() -> Dictionary:
 				if chip != null else "",
 			"selected": chip.button_pressed if chip != null else false,
 			"count": int(counts.get(str(code), 0)),
+		})
+	var sort_chips: Array = []
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(str(code))
+		sort_chips.append({
+			"id": str(code),
+			"text": _bounded(sort_chip.text) if sort_chip != null else "",
+			"name": _bounded(str(sort_chip.accessibility_name)) \
+				if sort_chip != null else "",
+			"description": _bounded(str(sort_chip.accessibility_description)) \
+				if sort_chip != null else "",
+			"selected": sort_chip.button_pressed if sort_chip != null else false,
 		})
 	var rows: Array = []
 	for id in _row_order:
@@ -684,6 +767,14 @@ func accessibility_snapshot() -> Dictionary:
 		) if _status_filter_label != null else "",
 		"status_chips": status_chips,
 		"status_counts": counts.duplicate(true),
+		"sort": _sort_mode,
+		"sort_label": _bounded(_sort_label.text) if _sort_label != null else "",
+		"sort_label_desc": _bounded(
+			_sort_label.accessibility_description
+		) if _sort_label != null else "",
+		"sort_indicator": _bounded(_sort_indicator.text) \
+			if _sort_indicator != null else "",
+		"sort_chips": sort_chips,
 		"filtered": filter_active(),
 		"no_match": _no_match,
 		"shown": _row_order.size(),
@@ -729,6 +820,7 @@ func open(state: Dictionary = {}) -> bool:
 	_last_announcement_kind = ""
 	_search_text = ""
 	_status_filter = STATUS_FILTER_ALL
+	_sort_mode = SORT_DEFAULT
 	_filter_updating = false
 	_no_match = false
 	_sync_search_field()
@@ -969,6 +1061,41 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 				_activate_status_chip()
 				return true
 		return false
+	if _focused_kind == "sort_chip":
+		match code:
+			KEY_ESCAPE, KEY_B:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_LEFT, KEY_RIGHT:
+				_move_filter_controls(-1 if code == KEY_LEFT else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_PAGEUP:
+				_scroll_by(-SCROLL_PAGE)
+				return true
+			KEY_PAGEDOWN:
+				_scroll_by(SCROLL_PAGE)
+				return true
+			KEY_HOME:
+				_focus_sort_chip(SORT_ORDER[0], true)
+				return true
+			KEY_END:
+				_focus_sort_chip(
+					SORT_ORDER[SORT_ORDER.size() - 1], true
+				)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
+				_activate_sort_chip()
+				return true
+		return false
 	match code:
 		KEY_ESCAPE, KEY_B:
 			close()
@@ -1023,7 +1150,7 @@ func handle_pad(action: String) -> bool:
 				return true
 		return false
 	if _focused_kind == "search" or _focused_kind == "clear" \
-			or _focused_kind == "status_chip":
+			or _focused_kind == "status_chip" or _focused_kind == "sort_chip":
 		match action:
 			"ui_cancel":
 				close()
@@ -1045,6 +1172,8 @@ func handle_pad(action: String) -> bool:
 					_activate_clear()
 				elif _focused_kind == "status_chip":
 					_activate_status_chip()
+				elif _focused_kind == "sort_chip":
+					_activate_sort_chip()
 				elif not _row_order.is_empty():
 					_focus_row(_row_order[0], true)
 				return true
@@ -1126,7 +1255,8 @@ func _move_rows(step: int) -> void:
 		else:
 			_focus_close(true)
 		return
-	if _focused_kind == "search" or _focused_kind == "clear":
+	if _focused_kind == "search" or _focused_kind == "clear" \
+			or _focused_kind == "status_chip" or _focused_kind == "sort_chip":
 		var target := _row_order[0] if step >= 0 else _row_order[_row_order.size() - 1]
 		_focus_row(target, true)
 		return
@@ -1154,6 +1284,27 @@ func _move_rows(step: int) -> void:
 
 
 func _cycle_focus(step: int) -> void:
+	if _focused_kind == "sort_chip":
+		var sort_index := SORT_ORDER.find(_focused_chip)
+		if sort_index < 0:
+			sort_index = 0
+		if step > 0:
+			if sort_index < SORT_ORDER.size() - 1:
+				_focus_sort_chip(SORT_ORDER[sort_index + 1], true)
+			else:
+				_cycle_rows_ring(step)
+		else:
+			if sort_index > 0:
+				_focus_sort_chip(SORT_ORDER[sort_index - 1], true)
+			elif _focus_status_chip(
+				STATUS_FILTER_ORDER[STATUS_FILTER_ORDER.size() - 1], true
+			):
+				pass
+			elif _clear_enabled():
+				_focus_clear(true)
+			else:
+				_focus_search(true)
+		return
 	if _focused_kind == "status_chip":
 		var chip_index := STATUS_FILTER_ORDER.find(_focused_chip)
 		if chip_index < 0:
@@ -1162,6 +1313,9 @@ func _cycle_focus(step: int) -> void:
 			if chip_index < STATUS_FILTER_ORDER.size() - 1:
 				_focus_status_chip(STATUS_FILTER_ORDER[chip_index + 1], true)
 			else:
+				for code in SORT_ORDER:
+					if _focus_sort_chip(str(code), true):
+						return
 				_cycle_rows_ring(step)
 		else:
 			if chip_index > 0:
@@ -1178,6 +1332,9 @@ func _cycle_focus(step: int) -> void:
 				return
 			for code in STATUS_FILTER_ORDER:
 				if _focus_status_chip(str(code), true):
+					return
+			for code in SORT_ORDER:
+				if _focus_sort_chip(str(code), true):
 					return
 			_cycle_rows_ring(step)
 		else:
@@ -1240,6 +1397,10 @@ func _move_filter_controls(step: int) -> bool:
 		var chip := status_chip_node(str(code))
 		if chip != null and not chip.disabled:
 			ring.append("chip:%s" % str(code))
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(str(code))
+		if sort_chip != null and not sort_chip.disabled:
+			ring.append("sort:%s" % str(code))
 	var current := ""
 	match _focused_kind:
 		"search":
@@ -1248,6 +1409,8 @@ func _move_filter_controls(step: int) -> bool:
 			current = "clear"
 		"status_chip":
 			current = "chip:%s" % _focused_chip
+		"sort_chip":
+			current = "sort:%s" % _focused_chip
 		_:
 			return false
 	var index := ring.find(current)
@@ -1260,6 +1423,8 @@ func _move_filter_controls(step: int) -> bool:
 		return _focus_clear(true)
 	if token.begins_with("chip:"):
 		return _focus_status_chip(token.substr(5), true)
+	if token.begins_with("sort:"):
+		return _focus_sort_chip(token.substr(5), true)
 	return false
 
 
@@ -1292,6 +1457,9 @@ func _activate_focused() -> void:
 		return
 	if _focused_kind == "status_chip":
 		_activate_status_chip()
+		return
+	if _focused_kind == "sort_chip":
+		_activate_sort_chip()
 		return
 	var id := _focused_id
 	if id == "" and not _row_order.is_empty():
@@ -1396,6 +1564,18 @@ func _on_status_chip_focus_entered(code: String) -> void:
 	var chip := status_chip_node(code)
 	if chip != null:
 		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_sort_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open or _confirming_id != "":
+		return
+	_focused_kind = "sort_chip"
+	_focused_id = ""
+	_focused_chip = code
+	_apply_hint()
+	var sort_chip := sort_chip_node(code)
+	if sort_chip != null:
+		_announce(_bounded(str(sort_chip.accessibility_name)), "focus")
 
 
 func _on_cancel_focus_entered() -> void:
@@ -1697,6 +1877,24 @@ func _focus_status_chip(code: String, announce: bool = true) -> bool:
 	return true
 
 
+func _focus_sort_chip(code: String, announce: bool = true) -> bool:
+	if not _open or _confirming_id != "" or not filter_bar_visible():
+		return false
+	var sort_chip := sort_chip_node(code)
+	if sort_chip == null or not is_instance_valid(sort_chip) or sort_chip.disabled:
+		return false
+	_focused_kind = "sort_chip"
+	_focused_id = ""
+	_focused_chip = code
+	_suppress_focus_announce = true
+	sort_chip.grab_focus()
+	_suppress_focus_announce = false
+	_apply_hint()
+	if announce:
+		_announce(_bounded(str(sort_chip.accessibility_name)), "focus")
+	return true
+
+
 func _focus_confirm(which: String, announce: bool) -> void:
 	if not _open or _confirming_id == "":
 		return
@@ -1731,6 +1929,11 @@ func _restore_focus() -> void:
 			return
 	elif _focused_kind == "status_chip":
 		if _focused_chip != "" and _focus_status_chip(_focused_chip, false):
+			return
+		if filter_bar_visible() and _focus_search(false):
+			return
+	elif _focused_kind == "sort_chip":
+		if _focused_chip != "" and _focus_sort_chip(_focused_chip, false):
 			return
 		if filter_bar_visible() and _focus_search(false):
 			return
@@ -1839,14 +2042,15 @@ func export_columns() -> Array:
 	]
 
 
-## Every modeled node in the panel's stable age/cost/id order, independent of
-## the live search query, status filter, or scroll visibility. Absent fields
-## render `—` with a reason; nothing is fabricated.
+## Every modeled node independent of the live search query, status filter, or
+## scroll visibility. Default uses the stable age/cost/id order; other sort
+## modes use their deterministic order (id tie-break). Absent fields render
+## `—` with a reason; nothing is fabricated.
 func export_rows() -> Array:
 	var rows: Array = []
 	if not _export_has_model():
 		return rows
-	for raw_id in _all_order:
+	for raw_id in _export_order_ids():
 		var id := str(raw_id)
 		if not _rows_by_id.has(id):
 			continue
@@ -1902,6 +2106,14 @@ func export_rows() -> Array:
 			" · ".join(reasons),
 		])
 	return rows
+
+
+func _export_order_ids() -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return _all_order.duplicate()
+	var ids: Array = _all_order.duplicate()
+	ids.sort_custom(_visible_id_before)
+	return ids
 
 
 func _export_bool(info: Dictionary, present: Dictionary, key: String) -> String:
@@ -2424,6 +2636,44 @@ func _build_ui() -> void:
 		_status_chips_row.add_child(chip)
 		_status_chip_buttons[code] = chip
 
+	var sort_row := HBoxContainer.new()
+	sort_row.name = "SortRow"
+	sort_row.add_theme_constant_override("separation", 8)
+	sort_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_filter_bar.add_child(sort_row)
+
+	_sort_label = Label.new()
+	_sort_label.name = "SortLabel"
+	_sort_label.add_theme_font_size_override("font_size", 13)
+	_sort_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.90))
+	sort_row.add_child(_sort_label)
+
+	_sort_indicator = Label.new()
+	_sort_indicator.name = "SortIndicator"
+	_sort_indicator.add_theme_font_size_override("font_size", 11)
+	_sort_indicator.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
+	sort_row.add_child(_sort_indicator)
+
+	_sort_chips_row = HBoxContainer.new()
+	_sort_chips_row.name = "SortChipsRow"
+	_sort_chips_row.add_theme_constant_override("separation", 6)
+	_sort_chips_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sort_row.add_child(_sort_chips_row)
+	for code in SORT_ORDER:
+		var sort_chip := Button.new()
+		sort_chip.name = "SortChip_%s" % code
+		sort_chip.toggle_mode = true
+		sort_chip.focus_mode = Control.FOCUS_ALL
+		sort_chip.custom_minimum_size = Vector2(0.0, 26.0)
+		sort_chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sort_chip.add_theme_font_size_override("font_size", 11)
+		_style_action_button(sort_chip)
+		_style_status_chip(sort_chip, code == SORT_DEFAULT)
+		sort_chip.pressed.connect(_on_sort_chip_pressed.bind(code))
+		sort_chip.focus_entered.connect(_on_sort_chip_focus_entered.bind(code))
+		_sort_chips_row.add_child(sort_chip)
+		_sort_chip_buttons[code] = sort_chip
+
 	_search_result = Label.new()
 	_search_result.name = "SearchResult"
 	_search_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2684,6 +2934,91 @@ func set_status_filter(code: String, announce: bool = true) -> void:
 	_apply_search_change(announce, "filter")
 
 
+## Select the deterministic row sort mode. Session-only; open resets to
+## Default. Unknown codes are ignored. Never touches the bridge or a store.
+func select_sort(mode: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_apply_search_change(announce, "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce: bool = true) -> void:
+	select_sort(mode, announce)
+
+
+func _on_sort_chip_pressed(code: String) -> void:
+	if not _open or _confirming_id != "":
+		return
+	if not _focus_sort_chip(code, false):
+		return
+	select_sort(code, true)
+
+
+func _activate_sort_chip() -> void:
+	if _focused_kind != "sort_chip" or _focused_chip.is_empty():
+		return
+	select_sort(_focused_chip, true)
+
+
+func _sort_mode_label(code: String) -> String:
+	var spec: Array = SORT_KEYS.get(code, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return code
+
+
+func _status_sort_rank(code: String) -> int:
+	return int(STATUS_SORT_RANK.get(code, STATUS_SORT_RANK.size()))
+
+
+func _visible_id_before(left, right) -> bool:
+	return _sort_compare_ids(str(left), str(right))
+
+
+func _sort_compare_ids(left_id: String, right_id: String) -> bool:
+	var left: Dictionary = _rows_by_id.get(left_id, {})
+	var right: Dictionary = _rows_by_id.get(right_id, {})
+	if _sort_mode == "name":
+		var left_name := _node_name(left).to_lower()
+		var right_name := _node_name(right).to_lower()
+		if left_name != right_name:
+			return left_name < right_name
+	elif _sort_mode == "status":
+		var left_status := _status_sort_rank(_status_code(left))
+		var right_status := _status_sort_rank(_status_code(right))
+		if left_status != right_status:
+			return left_status < right_status
+	elif _sort_mode == "cost":
+		var left_cost := float(left.get("cost", 0.0))
+		var right_cost := float(right.get("cost", 0.0))
+		if not is_equal_approx(left_cost, right_cost):
+			return left_cost < right_cost
+	elif _sort_mode == "age":
+		var left_age := str(left.get("age", ""))
+		var right_age := str(right.get("age", ""))
+		var left_rank := _age_rank(left_age)
+		var right_rank := _age_rank(right_age)
+		if left_rank != right_rank:
+			return left_rank < right_rank
+		if left_rank >= AGE_ORDER.size() and left_age != right_age:
+			return left_age < right_age
+		var left_age_cost := float(left.get("cost", 0.0))
+		var right_age_cost := float(right.get("cost", 0.0))
+		if not is_equal_approx(left_age_cost, right_age_cost):
+			return left_age_cost < right_age_cost
+	else:
+		return int(_default_rank.get(left_id, 0)) \
+			< int(_default_rank.get(right_id, 0))
+	return left_id < right_id
+
+
 func _on_status_chip_pressed(code: String) -> void:
 	if not _open or _confirming_id != "":
 		return
@@ -2845,10 +3180,28 @@ func _announce_search_result(kind: String = "search") -> void:
 			_announce(reason, kind)
 		return
 	if _row_order.is_empty():
+		if kind == "sort":
+			_announce(_t(
+				"base.ui.research.sort.announce_empty",
+				"Sorted by {mode}. No technologies shown.",
+				{"mode": _sort_mode_label(_sort_mode)}
+			), kind)
+			return
 		_announce(_t(
 			"base.ui.research.search.announce_empty",
 			"No matches. Showing 0 of {total} technologies.",
 			{"total": _fmt_int(_all_order.size())}
+		), kind)
+		return
+	if kind == "sort":
+		_announce(_t(
+			"base.ui.research.sort.announce",
+			"Sorted by {mode}. Showing {shown} of {total} technologies.",
+			{
+				"mode": _sort_mode_label(_sort_mode),
+				"shown": _fmt_int(_row_order.size()),
+				"total": _fmt_int(_all_order.size()),
+			}
 		), kind)
 		return
 	_announce(_t(
@@ -2983,6 +3336,7 @@ func _rebuild_rows() -> void:
 	_row_order.clear()
 	_all_order.clear()
 	_rows_by_id.clear()
+	_default_rank.clear()
 	_row_widgets.clear()
 	_group_nodes.clear()
 	_group_totals.clear()
@@ -3037,68 +3391,85 @@ func _rebuild_rows() -> void:
 	normalized.sort_custom(_node_before)
 	for info in normalized:
 		var id := str((info as Dictionary).get("id", ""))
+		_default_rank[id] = _all_order.size()
 		_all_order.append(id)
 		var age := str((info as Dictionary).get("age", ""))
 		_group_totals[age] = int(_group_totals.get(age, 0)) + 1
 	var needle := _search_text.strip_edges().to_lower()
-	var visible_by_age: Dictionary = {}
+	var visible_entries: Array = []
 	for info in normalized:
 		var entry: Dictionary = info
-		var id := str(entry.get("id", ""))
 		if not _row_matches_status(entry):
 			continue
 		if not needle.is_empty() and not _row_matches_search(entry, needle):
 			continue
-		var age := str(entry.get("age", ""))
-		if not visible_by_age.has(age):
-			visible_by_age[age] = []
-		(visible_by_age[age] as Array).append(id)
-	var ages: Array[String] = []
-	for age in AGE_ORDER:
-		if visible_by_age.has(age):
-			ages.append(age)
-	var extras: Array = []
-	for age in visible_by_age.keys():
-		if not AGE_ORDER.has(str(age)):
-			extras.append(str(age))
-	extras.sort()
-	for age in extras:
-		ages.append(str(age))
-	for age in ages:
-		var ages_items: Array = visible_by_age.get(age, [])
-		if ages_items.is_empty():
-			continue
-		var heading := Label.new()
-		heading.name = "Group_%s" % age
-		heading.add_theme_font_size_override("font_size", 15)
-		heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
-		_rows_box.add_child(heading)
-		_group_nodes.append({
-			"id": age,
-			"heading": heading,
-			"count": ages_items.size(),
-			"total": int(_group_totals.get(age, ages_items.size())),
-		})
-		for raw_id in ages_items:
-			var id := str(raw_id)
-			var info: Dictionary = _rows_by_id[id]
-			var code := _status_code(info)
-			var button := Button.new()
-			button.name = "Row_%s" % id.replace(".", "_")
-			button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			button.focus_mode = Control.FOCUS_ALL
-			button.custom_minimum_size = Vector2(0.0, 34.0)
-			button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			button.clip_text = false
-			_style_row_button(button, code)
-			button.pressed.connect(_on_row_pressed.bind(id))
-			button.focus_entered.connect(_on_row_focus_entered.bind(id))
-			_rows_box.add_child(button)
-			_row_order.append(id)
-			_row_widgets[id] = {"button": button, "age": info.get("age", "")}
+		visible_entries.append(entry)
+	if _sort_mode == SORT_DEFAULT:
+		var visible_by_age: Dictionary = {}
+		for entry in visible_entries:
+			var id := str((entry as Dictionary).get("id", ""))
+			var age := str((entry as Dictionary).get("age", ""))
+			if not visible_by_age.has(age):
+				visible_by_age[age] = []
+			(visible_by_age[age] as Array).append(id)
+		var ages: Array[String] = []
+		for age in AGE_ORDER:
+			if visible_by_age.has(age):
+				ages.append(age)
+		var extras: Array = []
+		for age in visible_by_age.keys():
+			if not AGE_ORDER.has(str(age)):
+				extras.append(str(age))
+		extras.sort()
+		for age in extras:
+			ages.append(str(age))
+		for age in ages:
+			var ages_items: Array = visible_by_age.get(age, [])
+			if ages_items.is_empty():
+				continue
+			var heading := Label.new()
+			heading.name = "Group_%s" % age
+			heading.add_theme_font_size_override("font_size", 15)
+			heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+			_rows_box.add_child(heading)
+			_group_nodes.append({
+				"id": age,
+				"heading": heading,
+				"count": ages_items.size(),
+				"total": int(_group_totals.get(age, ages_items.size())),
+			})
+			for raw_id in ages_items:
+				_add_row_widget(str(raw_id))
+	else:
+		var visible_ids: Array = []
+		for entry in visible_entries:
+			visible_ids.append(str((entry as Dictionary).get("id", "")))
+		visible_ids.sort_custom(_visible_id_before)
+		for raw_id in visible_ids:
+			_add_row_widget(str(raw_id))
 	_no_match = not _all_order.is_empty() and _row_order.is_empty()
 	_scroll.visible = not _row_order.is_empty()
 	_empty_label.visible = _row_order.is_empty()
+
+
+func _add_row_widget(id: String) -> void:
+	if not _rows_by_id.has(id):
+		return
+	var info: Dictionary = _rows_by_id[id]
+	var code := _status_code(info)
+	var button := Button.new()
+	button.name = "Row_%s" % id.replace(".", "_")
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.focus_mode = Control.FOCUS_ALL
+	button.custom_minimum_size = Vector2(0.0, 34.0)
+	button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	button.clip_text = false
+	_style_row_button(button, code)
+	button.pressed.connect(_on_row_pressed.bind(id))
+	button.focus_entered.connect(_on_row_focus_entered.bind(id))
+	_rows_box.add_child(button)
+	_row_order.append(id)
+	_row_widgets[id] = {"button": button, "age": info.get("age", "")}
 
 func _apply_hint() -> void:
 	if _hint == null:
@@ -3114,6 +3485,9 @@ func _apply_hint() -> void:
 	elif _focused_kind == "status_chip":
 		hint_key = "base.ui.research.hint_filter"
 		hint_fallback = "Left/Right choose filter · Enter/A apply · Esc/B close"
+	elif _focused_kind == "sort_chip":
+		hint_key = "base.ui.research.hint_sort"
+		hint_fallback = "Left/Right choose sort · Enter/A apply · Esc/B close"
 	elif _focused_kind == "copy" or _focused_kind == "export":
 		hint_key = "base.ui.research.hint_actions"
 		hint_fallback = "Left/Right choose action · Enter/A activate · Esc/B close"
@@ -3259,6 +3633,46 @@ func _apply_labels() -> void:
 		chip.set_pressed_no_signal(str(code) == _status_filter)
 		_style_status_chip(chip, str(code) == _status_filter)
 		chip.disabled = not has_tree
+
+	if _sort_label != null:
+		_sort_label.text = _bounded(_t(
+			"base.ui.research.sort.label",
+			"Sort"
+		))
+		_sort_label.accessibility_name = _bounded(_t(
+			"base.ui.research.sort.a11y_name",
+			"Sort technologies"
+		))
+		_sort_label.accessibility_description = _bounded(_t(
+			"base.ui.research.sort.a11y_desc",
+			"Choose how technologies are ordered. Default keeps age groups."
+		))
+	if _sort_indicator != null:
+		_sort_indicator.text = _bounded(_t(
+			"base.ui.research.sort.indicator",
+			"Order: {mode}",
+			{"mode": _sort_mode_label(_sort_mode)}
+		))
+		_sort_indicator.accessibility_name = _bounded(_sort_indicator.text)
+		_sort_indicator.accessibility_description = _bounded(_sort_indicator.text)
+	for code in SORT_ORDER:
+		var sort_chip := sort_chip_node(str(code))
+		if sort_chip == null:
+			continue
+		var sort_label := _sort_mode_label(str(code))
+		sort_chip.text = _bounded(sort_label)
+		sort_chip.accessibility_name = _bounded(_t(
+			"base.ui.research.sort.chip_a11y",
+			"Sort by {mode}",
+			{"mode": sort_label}
+		))
+		sort_chip.accessibility_description = _bounded(_t(
+			"base.ui.research.sort.chip_desc",
+			"Press Enter, Space, or A to sort rows."
+		))
+		sort_chip.set_pressed_no_signal(str(code) == _sort_mode)
+		_style_status_chip(sort_chip, str(code) == _sort_mode)
+		sort_chip.disabled = not has_tree
 
 	for entry in _group_nodes:
 		var heading: Label = (entry as Dictionary).get("heading", null)
