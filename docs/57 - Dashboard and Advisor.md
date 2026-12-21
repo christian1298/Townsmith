@@ -513,6 +513,8 @@ The selected settlement's detail block now lists the owner id and one row per me
 
 `F10` opens the production settlement shell as a shared-core overlay. The host calls `configure_shared(core, SEED)` before adding the scene, so list paging, detail, names, mutations, and the D-039 tax projection all read the live world store; no second `TownsmithCore` is created. The overlay owns the keyboard while visible, `Esc` or `F10` closes it, and the dashboard refreshes after close. The standalone `settlement_screen.tscn` still creates its own core when launched directly. The shared-core lifecycle is covered by `scripts/smoke_settlement_embed.sh` (`SETTLEMENT_EMBED_SMOKE status=ok ...`), and the full world smoke remains green.
 
+The overlay also carries the read-only **Copy** / **Export TSV** pair as its own `export` focus group after the mutation actions: full-store TSV in ascending id order independent of the visible page/selection, localized headers, `—` + reasons for absent fields, an injectable clipboard seam, and an atomic bounded `user://exports/settlements.tsv` write that never mutates a settlement, store, or save. See [[48 - Settlement Boundaries]] §5 for the contract and `scripts/smoke_settlement_screen_export.sh` for the headless marker.
+
 ### 5.11 Monthly budget breakdown
 
 The dashboard's budget area gains an expandable **Budget breakdown** section (`godot/budget_breakdown.gd`) below the rich-text body. It is refreshed by `_update_dashboard` once per existing 0.5 s rebuild with one `budget_breakdown(SEED)` payload; there is no per-frame recompute and no new save field.
