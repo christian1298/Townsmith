@@ -1,0 +1,44 @@
+{
+  "format_version": 1,
+  "order": ["alpha:core", "bravo:lib", "charlie:app"],
+  "packs": [
+    {
+      "id": "alpha:core",
+      "name": "Alpha Core",
+      "version": "1.0.0",
+      "namespace": "alpha",
+      "hash": "blake3:1111111111111111111111111111111111111111111111111111111111111111",
+      "files": ["z/b.txt", "a.txt", "m/c.txt"],
+      "requires": ["base:content@9.9.9", "base"],
+      "dependencies": ["bravo:lib@1.2.0", "base"],
+      "provides": ["alpha:z", "alpha:api"],
+      "path": "mods/alpha",
+      "status": "ok",
+      "message": "Loaded cleanly"
+    },
+    {
+      "id": "bravo:lib",
+      "name": "A\tB \"q\"\nC",
+      "version": "1.2.0",
+      "namespace": "bravo",
+      "requires": ["alpha:core@1.0.0"],
+      "provides": [],
+      "path": "mods/bravo",
+      "status": "ok"
+    },
+    {
+      "id": "charlie:app",
+      "name": "Charlie App",
+      "version": "1.0.0",
+      "namespace": "charlie",
+      "requires": [],
+      "provides": ["charlie:ui"],
+      "path": "mods/charlie",
+      "status": "error",
+      "message": "missing requires\t\"quoted\"\nsecond line"
+    }
+  ],
+  "errors": [
+    {"code": "content.warning", "message": "synthetic detail fixture"}
+  ]
+}
