@@ -29,6 +29,12 @@ extends Control
 ##   - Esc/B cancels the confirmation first (restoring focus to Delete), then
 ##     closes the editor without writing. There is no Tween: Reduced motion and
 ##     photo mode are inherently safe.
+##   - Focusable **Copy** and **Export TSV** actions (Ctrl+C copies from any
+##     focus while open) serialize every modeled line plus one detail row per
+##     stop in deterministic ascending-id/stop order, independent of the
+##     visible 64-line cap, selection, or scroll. Missing fields render `—`
+##     with localized reasons; export writes atomically to
+##     `user://exports/bus_lines.tsv` under 1,024-row / 1 MiB caps.
 
 signal apply_requested(payload: Dictionary)
 signal delete_requested(payload: Dictionary)
@@ -37,6 +43,13 @@ signal closed
 
 const A11Y_LIVE_POLITE := 1
 const A11Y_MAX_CHARS := 92
+const A11Y_LIVE_LIMIT := 120
+const A11Y_STATUS_LIMIT := 160
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "bus_lines.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
 const MAX_VISIBLE_LINES := 64
 const MAX_NAME_CHARS := 48
 const MIN_HEADWAY_S := 30
@@ -66,6 +79,9 @@ const ERROR_COLOR := Color(0.96, 0.48, 0.42)
 var _i18n
 var _open := false
 var _lines: Array[Dictionary] = []
+var _all_lines: Array[Dictionary] = []
+var _payload_ok := true
+var _payload_open := false
 var _total_lines := 0
 var _taken_names: Dictionary = {}
 var _line_buttons: Dictionary = {}
@@ -99,6 +115,19 @@ var _apply_button: Button
 var _duplicate_button: Button
 var _delete_button: Button
 var _cancel_button: Button
+var _export_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 var _confirm_box: VBoxContainer
 var _confirm_label: Label
 var _confirm_detail_label: Label
@@ -348,6 +377,110 @@ func cancel_text() -> String:
 	return _cancel_button.text if _cancel_button != null else ""
 
 
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_visible() -> bool:
+	return _open and _has_export_model() and is_inside_tree() \
+		and is_visible_in_tree() and _export_bar != null and _export_bar.visible \
+		and _copy_button != null and _copy_button.visible \
+		and _export_button != null and _export_button.visible
+
+
+func focused_action() -> String:
+	if _open and _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _open and _export_button != null and _export_button.has_focus():
+		return "export"
+	return ""
+
+
+func has_action_focus() -> bool:
+	return not focused_action().is_empty()
+
+
+func focus_copy() -> bool:
+	return _focus_copy(false)
+
+
+func focus_export() -> bool:
+	return _focus_export(false)
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null:
+		return false
+	for button in [_copy_button, _export_button]:
+		if not button.has_theme_stylebox_override("focus"):
+			return false
+		if button.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_left.is_empty() \
+				or button.focus_neighbor_right.is_empty() \
+				or button.focus_neighbor_top.is_empty() \
+				or button.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
 func line_text(line_id: int) -> String:
 	var button: Button = _line_buttons.get(line_id, null)
 	return button.text if button != null else ""
@@ -395,6 +528,7 @@ func close_panel() -> void:
 		return
 	_open = false
 	_modal.visible = false
+	_sync_export_actions()
 	_release_panel_focus()
 	closed.emit()
 
@@ -437,9 +571,12 @@ func note_applied(announcement: String, result: Dictionary) -> void:
 
 # --- Input -----------------------------------------------------------------
 
-func handle_key(code: int, shift := false, _ctrl := false) -> bool:
+func handle_key(code: int, shift := false, ctrl := false) -> bool:
 	if not _open:
 		return false
+	if ctrl and not shift and code == KEY_C:
+		copy_bus_lines()
+		return true
 	match code:
 		KEY_ESCAPE, KEY_B:
 			if _confirm_open:
@@ -459,6 +596,10 @@ func handle_key(code: int, shift := false, _ctrl := false) -> bool:
 			return _step_focused(1)
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			return _activate_focused()
+		KEY_A:
+			var focused := _focused_id()
+			if focused == "copy" or focused == "export":
+				return _activate_focused()
 	return false
 
 
@@ -520,6 +661,9 @@ func _focusable_ids() -> Array[String]:
 		ids.append("duplicate")
 		ids.append("delete")
 	ids.append("cancel")
+	if _export_actions_enabled():
+		ids.append("copy")
+		ids.append("export")
 	return ids
 
 
@@ -548,6 +692,10 @@ func _control_for(id: String) -> Control:
 		return _delete_button
 	if id == "cancel":
 		return _cancel_button
+	if id == "copy":
+		return _copy_button
+	if id == "export":
+		return _export_button
 	if id == "confirm_delete" or id == "confirm_duplicate":
 		return _confirm_delete_button
 	if id == "confirm_cancel":
@@ -600,6 +748,12 @@ func _activate_focused() -> bool:
 	if id == "cancel":
 		cancel()
 		return true
+	if id == "copy":
+		_on_copy_pressed()
+		return true
+	if id == "export":
+		_on_export_pressed()
+		return true
 	if id == "confirm_delete":
 		_confirm_delete()
 		return true
@@ -631,6 +785,8 @@ func _step_focused(delta: int) -> bool:
 		return _step_numeric("fare", delta)
 	if id == "service_start" or id == "service_end":
 		return _step_numeric(id, delta)
+	if id == "copy" or id == "export":
+		return _switch_action()
 	if id == "apply" or id == "duplicate" or id == "delete" or id == "cancel" \
 			or id == "confirm_cancel" or id == "confirm_delete" \
 			or id == "confirm_duplicate":
@@ -1190,19 +1346,23 @@ func _release_panel_focus() -> void:
 
 func _load_lines(payload: Dictionary) -> void:
 	_lines.clear()
+	_all_lines.clear()
 	_line_buttons.clear()
 	_taken_names.clear()
 	_total_lines = 0
+	_payload_ok = bool(payload.get("ok", true))
+	_payload_open = bool(payload.get("open", false))
 	for child in _lines_box.get_children():
 		_lines_box.remove_child(child)
 		child.queue_free()
 	# A closed store or malformed payload renders the honest empty state.
 	var raw_lines = payload.get("lines", [])
-	if not bool(payload.get("ok", true)) or not bool(payload.get("open", false)):
+	if not _payload_ok or not _payload_open:
 		raw_lines = []
 	if not (raw_lines is Array):
 		raw_lines = []
 	var parsed: Array[Dictionary] = []
+	var source_index := 0
 	for item in raw_lines:
 		if not (item is Dictionary):
 			continue
@@ -1222,17 +1382,22 @@ func _load_lines(payload: Dictionary) -> void:
 			"fare": float(entry.get("fare", 0.0)),
 			"service_start_min": int(entry.get("service_start_min", -1)),
 			"service_end_min": int(entry.get("service_end_min", -1)),
+			"service_window_min": int(entry.get("service_window_min", 0)),
+			"service_window_s": int(entry.get("service_window_s", 0)),
 			"service_hours": str(entry.get("service_hours", "24h")),
 			"checksum": str(entry.get("checksum", "")),
+			"raw": entry.duplicate(true),
+			"source_index": source_index,
 		})
+		source_index += 1
 		var taken_name := name
 		if taken_name.is_empty():
 			taken_name = _t("base.ui.bus.editor.line_default", {
 				"id": _i18n.format_int(id),
 			})
 		_taken_names[taken_name] = true
-	parsed.sort_custom(func(a, b) -> bool:
-		return int(a.get("id", 0)) < int(b.get("id", 0)))
+	parsed.sort_custom(_line_sort_less)
+	_all_lines = parsed.duplicate()
 	_total_lines = parsed.size()
 	var shown := mini(parsed.size(), MAX_VISIBLE_LINES)
 	for index in shown:
@@ -1259,6 +1424,28 @@ func _load_lines(payload: Dictionary) -> void:
 		"shown": _i18n.format_int(shown),
 		"total": _i18n.format_int(_total_lines),
 	}) if _overflow_label.visible else ""
+
+
+func _line_sort_less(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("id", -1))
+	var id_b := int(b.get("id", -1))
+	if id_a != id_b:
+		return id_a < id_b
+	var raw_a: Dictionary = a.get("raw", {})
+	var raw_b: Dictionary = b.get("raw", {})
+	var name_a := str(raw_a.get("name", ""))
+	var name_b := str(raw_b.get("name", ""))
+	if name_a != name_b:
+		return name_a < name_b
+	var label_a := str(raw_a.get("label", ""))
+	var label_b := str(raw_b.get("label", ""))
+	if label_a != label_b:
+		return label_a < label_b
+	var sum_a := str(raw_a.get("checksum", ""))
+	var sum_b := str(raw_b.get("checksum", ""))
+	if sum_a != sum_b:
+		return sum_a < sum_b
+	return int(a.get("source_index", 0)) < int(b.get("source_index", 0))
 
 
 func _stop_count(stops_payload) -> int:
@@ -1328,6 +1515,7 @@ func _refresh_controls(announce_focus := false) -> void:
 	if _title == null:
 		return
 	_apply_labels()
+	_sync_export_actions()
 	var has_lines := not _lines.is_empty()
 	var has_selection := _selected_id >= 0 and has_lines
 	_empty_label.visible = not has_lines
@@ -1504,6 +1692,20 @@ func _apply_labels() -> void:
 	_cancel_button.text = _t("base.ui.bus.editor.cancel")
 	_confirm_cancel_button.text = _t("base.ui.bus.editor.confirm_cancel")
 	_confirm_delete_button.text = _t("base.ui.bus.editor.confirm_delete")
+	if _copy_button != null:
+		_copy_button.text = _te("base.ui.bus.editor.copy", "Copy")
+		_copy_button.accessibility_name = _clip(_copy_button.text)
+		_copy_button.accessibility_description = _clip(_te(
+			"base.ui.bus.editor.copy_desc",
+			"Copy all bus lines as TSV."
+		))
+	if _export_button != null:
+		_export_button.text = _te("base.ui.bus.editor.export", "Export TSV")
+		_export_button.accessibility_name = _clip(_export_button.text)
+		_export_button.accessibility_description = _clip(_te(
+			"base.ui.bus.editor.export_desc",
+			"Export all bus lines as a TSV file."
+		))
 
 
 func _confirmation_prompt(line: Dictionary) -> String:
@@ -1600,6 +1802,16 @@ func _control_a11y_description(id: String) -> String:
 		return _clip(_t("base.ui.bus.editor.a11y_delete_desc"))
 	if id == "cancel":
 		return _clip(_t("base.ui.bus.editor.a11y_cancel_desc"))
+	if id == "copy":
+		return _clip(_te(
+			"base.ui.bus.editor.copy_desc",
+			"Copy all bus lines as TSV."
+		))
+	if id == "export":
+		return _clip(_te(
+			"base.ui.bus.editor.export_desc",
+			"Export all bus lines as a TSV file."
+		))
 	if id == "confirm_cancel":
 		return _clip(_t("base.ui.bus.editor.a11y_confirm_duplicate_cancel_desc"
 			if _confirm_action == "duplicate"
@@ -1620,6 +1832,778 @@ func _control_a11y_description(id: String) -> String:
 	if FIELD_IDS.has(id):
 		return _field_description(id)
 	return ""
+
+
+# --- copy / export ---------------------------------------------------------
+
+func _has_export_model() -> bool:
+	return _payload_ok and not _all_lines.is_empty()
+
+
+func _export_actions_enabled() -> bool:
+	return _open and _has_export_model() and is_inside_tree() \
+		and is_visible_in_tree() and _copy_button != null \
+		and _export_button != null and _copy_button.visible \
+		and not _copy_button.disabled and _export_button.visible \
+		and not _export_button.disabled
+
+
+func _sync_export_actions() -> void:
+	var visible_now := _open and _has_export_model()
+	if _export_bar != null:
+		_export_bar.visible = visible_now
+	if _copy_button != null:
+		_copy_button.visible = visible_now
+		_copy_button.disabled = not visible_now
+	if _export_button != null:
+		_export_button.visible = visible_now
+		_export_button.disabled = not visible_now
+	if not visible_now and has_action_focus():
+		if _copy_button != null and _copy_button.has_focus():
+			_copy_button.release_focus()
+		if _export_button != null and _export_button.has_focus():
+			_export_button.release_focus()
+
+
+func _focus_copy(announce := true) -> bool:
+	if not _export_actions_enabled() or _copy_button == null:
+		return false
+	_copy_button.grab_focus()
+	if not _copy_button.has_focus():
+		return false
+	if announce:
+		_announce(_clip(_copy_button.accessibility_name), "focus")
+	return true
+
+
+func _focus_export(announce := true) -> bool:
+	if not _export_actions_enabled() or _export_button == null:
+		return false
+	_export_button.grab_focus()
+	if not _export_button.has_focus():
+		return false
+	if announce:
+		_announce(_clip(_export_button.accessibility_name), "focus")
+	return true
+
+
+func _switch_action() -> bool:
+	var current := _focused_id()
+	if current == "copy":
+		return _focus_export(true)
+	if current == "export":
+		return _focus_copy(true)
+	return false
+
+
+func _on_copy_pressed() -> void:
+	if not _open:
+		return
+	copy_bus_lines()
+
+
+func _on_export_pressed() -> void:
+	if not _open:
+		return
+	export_bus_lines()
+
+
+func _missing_status() -> String:
+	if not _open:
+		return "closed"
+	if not visible or not is_visible_in_tree():
+		return "hidden"
+	if not _payload_ok:
+		return "unavailable"
+	if _all_lines.is_empty():
+		return "empty"
+	return ""
+
+
+func _missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _te(
+				"base.ui.bus.editor.copy_empty" if is_copy
+				else "base.ui.bus.editor.export_empty",
+				"No bus lines to copy." if is_copy
+				else "No bus lines to export."
+			)
+		"closed":
+			return _te(
+				"base.ui.bus.editor.copy_closed" if is_copy
+				else "base.ui.bus.editor.export_closed",
+				"Bus line editor closed; nothing to copy." if is_copy
+				else "Bus line editor closed; nothing to export."
+			)
+		"hidden":
+			return _te(
+				"base.ui.bus.editor.copy_hidden" if is_copy
+				else "base.ui.bus.editor.export_hidden",
+				"Bus line editor hidden; nothing to copy." if is_copy
+				else "Bus line editor hidden; nothing to export."
+			)
+	return _te(
+		"base.ui.bus.editor.copy_unavailable" if is_copy
+		else "base.ui.bus.editor.export_unavailable",
+		"Bus line data unavailable; nothing to copy." if is_copy
+		else "Bus line data unavailable; nothing to export."
+	)
+
+
+func _export_missing_text(code: String) -> String:
+	var fallback := "Value unavailable."
+	match code:
+		"name":
+			fallback = "Custom line name unavailable."
+		"label":
+			fallback = "Line label unavailable."
+		"stops":
+			fallback = "Stops unavailable."
+		"stops_empty":
+			fallback = "No stops recorded."
+		"stop_coordinates":
+			fallback = "Stop coordinates unavailable; stop rows omitted."
+		"stop_partial":
+			fallback = "Some stop coordinates unavailable."
+		"stop_x":
+			fallback = "Stop X coordinate unavailable."
+		"stop_z":
+			fallback = "Stop Z coordinate unavailable."
+		"capacity":
+			fallback = "Vehicle capacity unavailable."
+		"headway":
+			fallback = "Headway unavailable."
+		"fare":
+			fallback = "Fare unavailable."
+		"service_start":
+			fallback = "Service start unavailable."
+		"service_end":
+			fallback = "Service end unavailable."
+		"service_start_full_day":
+			fallback = "Full-day service: no start minute."
+		"service_end_full_day":
+			fallback = "Full-day service: no end minute."
+		"service_hours":
+			fallback = "Service hours unavailable."
+		"service_window_min":
+			fallback = "Service window minutes unavailable."
+		"service_window_s":
+			fallback = "Service window seconds unavailable."
+		"checksum":
+			fallback = "Line checksum unavailable."
+	return _te(
+		"base.ui.bus.editor.export.missing.%s" % code,
+		fallback
+	)
+
+
+func _join_missing(reasons: Array) -> String:
+	if reasons.is_empty():
+		return EXPORT_DASH
+	var parts: PackedStringArray = PackedStringArray()
+	for code in reasons:
+		parts.append(_export_missing_text(str(code)))
+	return " ".join(parts)
+
+
+func _export_text_or_null(value):
+	if not (value is String or value is StringName):
+		return null
+	var text := str(value)
+	if text.strip_edges().is_empty():
+		return null
+	return text
+
+
+func _export_int_or_null(value):
+	if value is bool:
+		return null
+	if value is int:
+		return int(value)
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number != floor(number):
+			return null
+		return int(number)
+	if value is String and str(value).is_valid_int():
+		return int(str(value))
+	return null
+
+
+func _export_nonneg_int_or_null(value):
+	var parsed = _export_int_or_null(value)
+	if parsed == null or int(parsed) < 0:
+		return null
+	return int(parsed)
+
+
+func _export_positive_int_or_null(value):
+	var parsed = _export_int_or_null(value)
+	if parsed == null or int(parsed) <= 0:
+		return null
+	return int(parsed)
+
+
+func _export_nonneg_float_or_null(value):
+	if value is bool:
+		return null
+	if value is int:
+		return float(value) if int(value) >= 0 else null
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or number < 0.0:
+			return null
+		return number
+	if value is String and str(value).is_valid_float():
+		var parsed := float(str(value))
+		if is_finite(parsed) and parsed >= 0.0:
+			return parsed
+	return null
+
+
+func _export_coord_or_null(value):
+	if value is bool:
+		return null
+	if value is int:
+		return int(value)
+	if value is float:
+		var number := float(value)
+		if not is_finite(number):
+			return null
+		return number
+	return null
+
+
+func _format_export_coord(value) -> String:
+	if value is int:
+		return _fmt_int(int(value))
+	var number := float(value)
+	var rounded := roundf(number)
+	if absf(number - rounded) < 0.05:
+		return _fmt_int(int(rounded))
+	return _fmt_float(number, 1)
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _fmt_float(value: float, decimals: int = 0) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return ("%." + str(decimals) + "f") % value
+
+
+func _export_stops_info(raw: Dictionary) -> Dictionary:
+	var info := {
+		"present": false,
+		"entries": [],
+		"declared_count": null,
+	}
+	if raw.has("stops_count"):
+		info["declared_count"] = _export_nonneg_int_or_null(raw.get("stops_count", null))
+	if not raw.has("stops"):
+		return info
+	var raw_stops = raw.get("stops", null)
+	var values: Array = []
+	if raw_stops is PackedInt32Array or raw_stops is PackedInt64Array \
+			or raw_stops is PackedFloat32Array or raw_stops is PackedFloat64Array:
+		for value in raw_stops:
+			values.append(value)
+	elif raw_stops is Array:
+		for value in (raw_stops as Array):
+			values.append(value)
+	else:
+		return info
+	info["present"] = true
+	var pair_count := int(values.size() / 2)
+	if values.size() % 2 != 0:
+		pair_count += 1
+	var entries: Array = []
+	for pair_index in pair_count:
+		var x_index := pair_index * 2
+		var z_index := x_index + 1
+		var raw_x = values[x_index] if x_index < values.size() else null
+		var raw_z = values[z_index] if z_index < values.size() else null
+		entries.append({
+			"index": pair_index + 1,
+			"x": _export_coord_or_null(raw_x),
+			"z": _export_coord_or_null(raw_z),
+		})
+	info["entries"] = entries
+	return info
+
+
+func _export_line_context(line_entry: Dictionary) -> Dictionary:
+	var raw: Dictionary = {}
+	var raw_value = line_entry.get("raw", {})
+	if raw_value is Dictionary:
+		raw = raw_value
+	var reasons: Array = []
+	var id_text := _fmt_int(int(line_entry.get("id", -1)))
+
+	var name_text := EXPORT_DASH
+	var name_raw = _export_text_or_null(raw.get("name", null))
+	if name_raw == null:
+		reasons.append("name")
+	else:
+		name_text = str(name_raw)
+
+	var label_text := EXPORT_DASH
+	var label_raw = _export_text_or_null(raw.get("label", null))
+	if label_raw == null:
+		reasons.append("label")
+	else:
+		label_text = str(label_raw)
+
+	var stops_info := _export_stops_info(raw)
+	var stop_entries: Array = stops_info.get("entries", [])
+	var declared = stops_info.get("declared_count", null)
+	var stops_present := bool(stops_info.get("present", false))
+	var stops_text := EXPORT_DASH
+	var stops_count_value := -1
+	if declared != null:
+		stops_count_value = int(declared)
+		stops_text = _fmt_int(stops_count_value)
+	elif stops_present:
+		stops_count_value = stop_entries.size()
+		stops_text = _fmt_int(stops_count_value)
+	else:
+		reasons.append("stops")
+	if stops_present or declared != null:
+		if stops_count_value == 0:
+			reasons.append("stops_empty")
+		if not stops_present and declared != null and int(declared) > 0:
+			reasons.append("stop_coordinates")
+	var partial_stops := false
+	for raw_entry in stop_entries:
+		var stop_entry: Dictionary = raw_entry
+		if stop_entry.get("x", null) == null or stop_entry.get("z", null) == null:
+			partial_stops = true
+			break
+	if partial_stops:
+		reasons.append("stop_partial")
+
+	var capacity_text := EXPORT_DASH
+	var capacity_value = _export_positive_int_or_null(raw.get("capacity", null))
+	if capacity_value == null:
+		reasons.append("capacity")
+	else:
+		capacity_text = _fmt_int(int(capacity_value))
+
+	var headway_text := EXPORT_DASH
+	var headway_value = _export_positive_int_or_null(raw.get("headway_s", null))
+	if headway_value == null:
+		reasons.append("headway")
+	else:
+		headway_text = _fmt_int(int(headway_value))
+
+	var fare_text := EXPORT_DASH
+	var fare_value = _export_nonneg_float_or_null(raw.get("fare", null))
+	if fare_value == null:
+		reasons.append("fare")
+	else:
+		fare_text = _fmt_float(float(fare_value), 2)
+
+	var start_value = _export_int_or_null(raw.get("service_start_min", null))
+	var end_value = _export_int_or_null(raw.get("service_end_min", null))
+	var start_text := EXPORT_DASH
+	var end_text := EXPORT_DASH
+	var full_day := start_value != null and end_value != null \
+		and int(start_value) == -1 and int(end_value) == -1
+	if full_day:
+		reasons.append("service_start_full_day")
+		reasons.append("service_end_full_day")
+	else:
+		var start_ok := start_value != null and int(start_value) >= 0 \
+			and int(start_value) <= MAX_SERVICE_MIN
+		var end_ok := end_value != null and int(end_value) >= 0 \
+			and int(end_value) <= MAX_SERVICE_MIN
+		if not start_ok:
+			reasons.append("service_start")
+		if not end_ok:
+			reasons.append("service_end")
+		if start_ok and end_ok and int(start_value) >= int(end_value):
+			reasons.append("service_start")
+			reasons.append("service_end")
+		elif start_ok and end_ok:
+			start_text = _fmt_int(int(start_value))
+			end_text = _fmt_int(int(end_value))
+
+	var service_hours_text := EXPORT_DASH
+	var hours_raw = _export_text_or_null(raw.get("service_hours", null))
+	if hours_raw == null:
+		reasons.append("service_hours")
+	else:
+		service_hours_text = str(hours_raw)
+
+	var window_min_text := EXPORT_DASH
+	var window_min_value = _export_positive_int_or_null(
+		raw.get("service_window_min", null)
+	)
+	if window_min_value == null:
+		reasons.append("service_window_min")
+	else:
+		window_min_text = _fmt_int(int(window_min_value))
+
+	var window_s_text := EXPORT_DASH
+	var window_s_value = _export_positive_int_or_null(
+		raw.get("service_window_s", null)
+	)
+	if window_s_value == null:
+		reasons.append("service_window_s")
+	else:
+		window_s_text = _fmt_int(int(window_s_value))
+
+	var checksum_text := EXPORT_DASH
+	var checksum_raw = _export_text_or_null(raw.get("checksum", null))
+	if checksum_raw == null:
+		reasons.append("checksum")
+	else:
+		checksum_text = str(checksum_raw)
+
+	return {
+		"id": id_text,
+		"name": name_text,
+		"label": label_text,
+		"reasons": reasons,
+		"stop_entries": stop_entries,
+		"stops": stops_text,
+		"capacity": capacity_text,
+		"headway": headway_text,
+		"fare": fare_text,
+		"service_start": start_text,
+		"service_end": end_text,
+		"service_hours": service_hours_text,
+		"service_window_min": window_min_text,
+		"service_window_s": window_s_text,
+		"checksum": checksum_text,
+	}
+
+
+func _export_columns_for_context(ctx: Dictionary, stop_entry) -> Array:
+	var row_reasons: Array = (ctx.get("reasons", []) as Array).duplicate()
+	var row_type := _te("base.ui.bus.editor.export.type.line", "Line")
+	var stop_text := EXPORT_DASH
+	var x_text := EXPORT_DASH
+	var z_text := EXPORT_DASH
+	if stop_entry != null and stop_entry is Dictionary:
+		row_type = _te("base.ui.bus.editor.export.type.stop", "Stop")
+		var stop_dict: Dictionary = stop_entry
+		stop_text = _fmt_int(int(stop_dict.get("index", 0)))
+		var x_value = stop_dict.get("x", null)
+		var z_value = stop_dict.get("z", null)
+		if x_value == null:
+			row_reasons.append("stop_x")
+		else:
+			x_text = _format_export_coord(x_value)
+		if z_value == null:
+			row_reasons.append("stop_z")
+		else:
+			z_text = _format_export_coord(z_value)
+	return [
+		row_type,
+		str(ctx.get("id", EXPORT_DASH)),
+		str(ctx.get("name", EXPORT_DASH)),
+		str(ctx.get("label", EXPORT_DASH)),
+		stop_text,
+		x_text,
+		z_text,
+		str(ctx.get("stops", EXPORT_DASH)),
+		str(ctx.get("capacity", EXPORT_DASH)),
+		str(ctx.get("headway", EXPORT_DASH)),
+		str(ctx.get("fare", EXPORT_DASH)),
+		str(ctx.get("service_start", EXPORT_DASH)),
+		str(ctx.get("service_end", EXPORT_DASH)),
+		str(ctx.get("service_hours", EXPORT_DASH)),
+		str(ctx.get("service_window_min", EXPORT_DASH)),
+		str(ctx.get("service_window_s", EXPORT_DASH)),
+		str(ctx.get("checksum", EXPORT_DASH)),
+		_join_missing(row_reasons),
+	]
+
+
+func export_columns() -> Array:
+	return [
+		_te("base.ui.bus.editor.export.column.type", "Type"),
+		_te("base.ui.bus.editor.export.column.line_id", "Line ID"),
+		_te("base.ui.bus.editor.export.column.name", "Name"),
+		_te("base.ui.bus.editor.export.column.label", "Label"),
+		_te("base.ui.bus.editor.export.column.stop", "Stop"),
+		_te("base.ui.bus.editor.export.column.x", "X (m)"),
+		_te("base.ui.bus.editor.export.column.z", "Z (m)"),
+		_te("base.ui.bus.editor.export.column.stops", "Stops"),
+		_te("base.ui.bus.editor.export.column.capacity", "Capacity"),
+		_te("base.ui.bus.editor.export.column.headway", "Headway (s)"),
+		_te("base.ui.bus.editor.export.column.fare", "Fare"),
+		_te("base.ui.bus.editor.export.column.service_start", "Service start (min)"),
+		_te("base.ui.bus.editor.export.column.service_end", "Service end (min)"),
+		_te("base.ui.bus.editor.export.column.service_hours", "Service hours"),
+		_te("base.ui.bus.editor.export.column.service_window_min", "Service window (min)"),
+		_te("base.ui.bus.editor.export.column.service_window_s", "Service window (s)"),
+		_te("base.ui.bus.editor.export.column.checksum", "Checksum"),
+		_te("base.ui.bus.editor.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled line (deterministic ascending id; tied ids by name, label,
+## checksum, input order) followed by one detail row per modeled stop, in stop
+## order. Independent of the visible 64-line cap, selection, scroll, and
+## payload input order. Absent/invalid fields render `—` with localized reasons.
+func export_rows() -> Array:
+	var rows: Array = []
+	if not _payload_ok or _all_lines.is_empty():
+		return rows
+	for line_entry in _all_lines:
+		var ctx := _export_line_context(line_entry)
+		rows.append(_export_columns_for_context(ctx, null))
+		var stop_entries: Array = ctx.get("stop_entries", [])
+		for stop_entry in stop_entries:
+			rows.append(_export_columns_for_context(ctx, stop_entry))
+	return rows
+
+
+func _export_summary_line() -> String:
+	var stop_count := 0
+	for line_entry in _all_lines:
+		var raw: Dictionary = {}
+		var raw_value = (line_entry as Dictionary).get("raw", {})
+		if raw_value is Dictionary:
+			raw = raw_value
+		var info := _export_stops_info(raw)
+		var declared = info.get("declared_count", null)
+		if declared != null:
+			stop_count += int(declared)
+		else:
+			stop_count += (info.get("entries", []) as Array).size()
+	return _te(
+		"base.ui.bus.editor.export.summary",
+		"Bus lines — {lines} lines · {stops} stops",
+		{
+			"lines": _fmt_int(_all_lines.size()),
+			"stops": _fmt_int(stop_count),
+		}
+	)
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _has_export_model():
+		return ""
+	var summary := _export_summary_line().replace("\r", " ").replace("\n", " ")
+	var table := format_tsv(export_columns(), export_rows())
+	return "# " + summary + "\n" + table
+
+
+func export_within_bounds() -> bool:
+	if not _has_export_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record every modeled bus line row in the clipboard (headless reports the
+## unavailable clipboard instead of pretending it wrote). Closed, hidden,
+## unavailable, and empty editors refuse with explicit status and no text.
+func copy_bus_lines() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"filtered": false,
+		"reason": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result
+		var missing_msg := _missing_message(missing_status, "copy")
+		_set_status(missing_msg, "warning")
+		_announce(missing_msg, "copy")
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg := ""
+	if result["status"] == "copied":
+		msg = _te(
+			"base.ui.bus.editor.copied",
+			"Copied {rows} bus line rows.",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _te(
+			"base.ui.bus.editor.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} bus line rows recorded.",
+			{"rows": _fmt_int(rows)}
+		)
+	_set_status(msg, "ok")
+	_announce(msg, "copy")
+	return result
+
+
+## Export the full modeled bus line list as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Closed/hidden/unavailable/empty/oversized editors refuse before any
+## filesystem write; write failures clean the `.tmp` sibling and leave any
+## existing final file untouched. `path` overrides the default
+## `user://exports/bus_lines.tsv`; a trailing slash or existing directory
+## target receives the bus line filename.
+func export_bus_lines(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result
+		var missing_msg := _missing_message(missing_status, "export")
+		_set_status(missing_msg, "warning")
+		_announce(missing_msg, "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		var large_msg := _te(
+			"base.ui.bus.editor.export_too_large",
+			"Bus line export too large."
+		)
+		_set_status(large_msg, "warning")
+		_announce(large_msg, "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		var failed_msg := _te(
+			"base.ui.bus.editor.export_failed",
+			"Export failed: {reason}.",
+			{"reason": fail_reason}
+		)
+		_set_status(failed_msg, "error")
+		_announce(failed_msg, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _te(
+		"base.ui.bus.editor.exported",
+		"Exported {rows} bus line rows to {file}.",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	)
+	_set_status(msg, "ok")
+	_announce(msg, "export")
+	return result
 
 
 func _wire_focus_ring() -> void:
@@ -1644,13 +2628,13 @@ func _wire_focus_ring() -> void:
 
 
 func _set_status(text: String, kind: String) -> void:
-	_status_text = text
+	_status_text = str(text).left(A11Y_STATUS_LIMIT)
 	_status_kind = kind
 	_refresh_status_label()
 
 
 func _announce(text: String, kind: String) -> void:
-	var message := str(text).strip_edges()
+	var message := str(text).strip_edges().left(A11Y_LIVE_LIMIT)
 	if message.is_empty():
 		return
 	_last_announcement = message
@@ -1674,6 +2658,15 @@ func _t(key: String, params = null) -> String:
 	return _i18n.t(key)
 
 
+func _te(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _i18n == null:
+		return fallback if params.is_empty() else fallback.format(params)
+	var value := str(_i18n.t(key, params))
+	if value.begins_with("!") and value.ends_with("!"):
+		return fallback if params.is_empty() else fallback.format(params)
+	return value
+
+
 # --- Accessibility snapshot ------------------------------------------------
 
 func accessibility_snapshot() -> Dictionary:
@@ -1694,6 +2687,8 @@ func accessibility_snapshot() -> Dictionary:
 		"duplicate": _duplicate_button,
 		"delete": _delete_button,
 		"cancel": _cancel_button,
+		"copy": _copy_button,
+		"export": _export_button,
 		"confirm": _confirm_label,
 		"confirm_detail": _confirm_detail_label,
 		"confirm_delete": _confirm_delete_button,
@@ -1949,6 +2944,35 @@ func _build_ui() -> void:
 	_cancel_button.add_theme_stylebox_override("focus", _focus_ring())
 	_cancel_button.pressed.connect(cancel)
 	buttons.add_child(_cancel_button)
+
+	_export_bar = HBoxContainer.new()
+	_export_bar.name = "ExportActions"
+	_export_bar.alignment = BoxContainer.ALIGNMENT_END
+	_export_bar.add_theme_constant_override("separation", 8)
+	_export_bar.visible = false
+	column.add_child(_export_bar)
+
+	_copy_button = Button.new()
+	_copy_button.name = "BusLineCopyButton"
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.custom_minimum_size = Vector2(140.0, 34.0)
+	_copy_button.disabled = true
+	_copy_button.visible = false
+	_copy_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_copy_button.add_theme_stylebox_override("focus", _focus_ring())
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_export_bar.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "BusLineExportButton"
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.custom_minimum_size = Vector2(140.0, 34.0)
+	_export_button.disabled = true
+	_export_button.visible = false
+	_export_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_export_button.add_theme_stylebox_override("focus", _focus_ring())
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_bar.add_child(_export_button)
 
 	_hint_label = Label.new()
 	_hint_label.name = "Hint"
