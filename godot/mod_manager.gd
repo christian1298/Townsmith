@@ -111,7 +111,7 @@ const GAMEPAD_ACTIONS := [
 ]
 const EXTRA_ACTIONS := ["save_selection", "reset_selection"]
 const STICK_DEADZONE := 0.5
-const GAMEPAD_FOCUS_RING := ["list", "errors", "reload"]
+const GAMEPAD_FOCUS_RING := ["search", "clear", "list", "errors", "reload"]
 
 var smoke_mode := false
 
@@ -169,9 +169,20 @@ var _last_action := ""
 var _focus := "list"
 var _stick_held := false
 
+## Presentation-only pack filter query text. Filtering never changes the enabled
+## set, persisted mods.cfg selection, closure resolution, or refusal logic.
+var _filter_text := ""
+var _syncing_filter := false
+## Ordered-pack indices matching the current query, in original `order`.
+var _visible_indices: Array = []
+
 var _title_label: Label
 var _subtitle_label: Label
 var _path_label: Label
+var _search_edit: LineEdit
+var _clear_button: Button
+var _filter_status: Label
+var _no_match_label: Label
 var _reload_button: Button
 var _save_button: Button
 var _reset_button: Button
@@ -252,6 +263,57 @@ func set_locale(locale: String) -> String:
 	return resolved
 
 
+## Programmatic pack-filter query text (presentation only). Mirrors the search
+## field and applies the same visible-row update as typed input.
+func set_filter_text(text: String) -> void:
+	_filter_text = text.substr(0, 64)
+	_sync_search_field()
+	_apply_filter_change()
+
+func filter_text() -> String:
+	return _filter_text
+
+func filter_query() -> String:
+	return _normalized_filter_query()
+
+func filter_active() -> bool:
+	return not _normalized_filter_query().is_empty()
+
+func filter_tokens() -> Array:
+	return _normalized_filter_tokens()
+
+func visible_pack_ids() -> Array:
+	var ids: Array = []
+	for index in _visible_indices:
+		if index >= 0 and index < _ordered_packs.size():
+			ids.append(str((_ordered_packs[index] as Dictionary).get("id", "")))
+	return ids
+
+func visible_count() -> int:
+	return _visible_indices.size()
+
+func filter_status_text() -> String:
+	return _filter_status.text if _filter_status != null else ""
+
+func no_match_visible() -> bool:
+	return _no_match_label != null and _no_match_label.visible
+
+func search_node() -> LineEdit:
+	return _search_edit
+
+func clear_button() -> Button:
+	return _clear_button
+
+func clear_filter() -> bool:
+	var changed := not _filter_text.is_empty()
+	_filter_text = ""
+	_sync_search_field()
+	_apply_filter_change()
+	if changed:
+		_set_message("Filter cleared; showing all packs.", false)
+	return changed
+
+
 ## Mirror/unmirror the standalone mod-manager root for `direction`. Columns,
 ## toolbar/footer rows, pack rows, buttons, status, and error sections inherit
 ## `layout_direction` and mirror as a unit. Pack ids/versions/namespaces, paths,
@@ -282,6 +344,7 @@ func _apply_value_direction() -> void:
 		_detail_title, _detail_id, _detail_version, _detail_namespace,
 		_detail_requires, _detail_provides, _detail_path, _detail_status,
 		_state_label, _message_label, _errors_title, _focus_label,
+		_search_edit, _filter_status, _no_match_label,
 	]:
 		if control is Control:
 			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
@@ -940,11 +1003,14 @@ func _stringify_error(value) -> String:
 func _render() -> void:
 	if _selected_index < 0 or _selected_index >= _ordered_packs.size():
 		_selected_index = 0
+	_recompute_visible_indices()
 	_rebuild_rows()
+	_ensure_selection_visible()
 	_render_selection()
 	_render_errors()
 	_refresh_state_label()
 	_refresh_path_label()
+	_refresh_filter_ui()
 	_update_focus_label()
 	_refresh_accessibility()
 
@@ -989,8 +1055,209 @@ func _rebuild_rows() -> void:
 		row.accessibility_description = _row_a11y_description(pack, index)
 		row.toggled.connect(_on_row_toggled.bind(index))
 		row.focus_entered.connect(_on_row_focused.bind(index))
+		var matched := _visible_indices.has(index)
+		row.visible = matched
+		row.focus_mode = Control.FOCUS_ALL if matched else Control.FOCUS_NONE
 		_rows_box.add_child(row)
 		_rows.append(row)
+
+
+# --- Presentation-only pack filter -----------------------------------------
+
+func _normalized_filter_query() -> String:
+	return _filter_text.strip_edges().to_lower()
+
+
+func _normalized_filter_tokens() -> Array:
+	var tokens: Array = []
+	var query := _normalized_filter_query()
+	if query.is_empty():
+		return tokens
+	var spaced := query.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+	for part in spaced.split(" ", false):
+		var token := str(part).strip_edges()
+		if not token.is_empty():
+			tokens.append(token)
+	return tokens
+
+
+func _pack_filter_haystack(pack: Dictionary) -> String:
+	var parts: Array = []
+	for key in ["id", "name", "namespace", "version"]:
+		var value := str(pack.get(key, "")).strip_edges()
+		if not value.is_empty():
+			parts.append(value)
+	for key in ["requires", "provides"]:
+		var listed = pack.get(key, [])
+		if listed is Array or listed is PackedStringArray:
+			for item in listed:
+				var text := str(item).strip_edges()
+				if not text.is_empty():
+					parts.append(text)
+		elif listed != null:
+			var text := str(listed).strip_edges()
+			if not text.is_empty():
+				parts.append(text)
+	return "\n".join(parts).to_lower()
+
+
+func _pack_matches_filter(pack: Dictionary) -> bool:
+	var tokens := _normalized_filter_tokens()
+	if tokens.is_empty():
+		return true
+	var haystack := _pack_filter_haystack(pack)
+	for token in tokens:
+		if not haystack.contains(str(token)):
+			return false
+	return true
+
+
+func _recompute_visible_indices() -> void:
+	_visible_indices = []
+	for index in range(_ordered_packs.size()):
+		if _pack_matches_filter(_ordered_packs[index]):
+			_visible_indices.append(index)
+
+
+## Move the selected/highlighted row to the first visible row when the current
+## selection was filtered out. Never changes enabled flags or selection files.
+func _ensure_selection_visible() -> void:
+	if _visible_indices.is_empty():
+		return
+	if _visible_indices.has(_selected_index):
+		return
+	_selected_index = int(_visible_indices[0])
+
+
+func _apply_row_visibility() -> void:
+	for index in range(_rows.size()):
+		var row = _rows[index]
+		if row == null or not is_instance_valid(row):
+			continue
+		var matched := _visible_indices.has(index)
+		row.visible = matched
+		row.focus_mode = Control.FOCUS_ALL if matched else Control.FOCUS_NONE
+
+
+func _refresh_filter_ui() -> void:
+	var total := _ordered_packs.size()
+	var shown := _visible_indices.size()
+	var active := filter_active()
+	var no_match := active and shown == 0
+	if _filter_status != null:
+		_filter_status.text = "Showing %s of %s %s" % [
+			_i18n.format_int(shown),
+			_i18n.format_int(total),
+			_plural(total, "pack", "packs"),
+		]
+		_filter_status.visible = true
+		_filter_status.accessibility_name = "Pack filter status"
+		_filter_status.accessibility_description = _bounded(_filter_status.text)
+		_filter_status.accessibility_live = A11Y_LIVE_POLITE
+	if _no_match_label != null:
+		_no_match_label.visible = no_match
+		_no_match_label.text = "No packs match this filter."
+		_no_match_label.accessibility_name = "Pack filter no matches"
+		_no_match_label.accessibility_description = _bounded(
+			"No packs match the current filter. Clear the filter or edit the search text."
+		)
+		_no_match_label.accessibility_live = A11Y_LIVE_POLITE
+	if _clear_button != null:
+		_clear_button.disabled = false
+	if _search_edit != null:
+		_search_edit.accessibility_name = "Search packs"
+		_search_edit.accessibility_description = _bounded(
+			"Filter the pack rows by id, name, version, or requirement text. "
+			+ "Filtering changes only which rows are shown, never the saved selection."
+		)
+	if _clear_button != null:
+		_clear_button.accessibility_name = "Clear pack filter"
+		_clear_button.accessibility_description = _bounded(
+			"Clears the search text and shows every pack row in the resolved load order."
+		)
+
+
+func _sync_search_field() -> void:
+	if _search_edit == null or _search_edit.text == _filter_text:
+		return
+	_syncing_filter = true
+	_search_edit.text = _filter_text
+	_syncing_filter = false
+
+
+func _on_search_text_changed(new_text: String) -> void:
+	if _syncing_filter:
+		return
+	_filter_text = new_text.substr(0, 64)
+	_apply_filter_change()
+
+
+func _on_search_submitted(_text: String) -> void:
+	_submit_search()
+
+
+func _on_search_focus_entered() -> void:
+	if _focus != "search":
+		_focus = "search"
+		_update_focus_label()
+
+
+func _on_clear_focus_entered() -> void:
+	if _focus != "clear":
+		_focus = "clear"
+		_update_focus_label()
+
+
+func _on_search_gui_input(event: InputEvent) -> void:
+	if not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.keycode if key.keycode != 0 else key.physical_keycode
+	if not (code in [KEY_ESCAPE, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_KP_ENTER]):
+		return
+	var action := "ui_cancel" if code == KEY_ESCAPE else (
+		"ui_accept" if code == KEY_ENTER or code == KEY_KP_ENTER else (
+			"ui_up" if code == KEY_UP else "ui_down"
+		)
+	)
+	if _dispatch_action(action):
+		get_viewport().set_input_as_handled()
+
+
+func _on_clear_pressed() -> void:
+	if _clear_button != null and _clear_button.visible and is_visible_in_tree():
+		_clear_button.grab_focus()
+	clear_filter()
+
+
+func _submit_search() -> void:
+	if _visible_indices.is_empty():
+		return
+	_focus = "list"
+	_ensure_selection_visible()
+	_focus_selected_row()
+	_update_focus_label()
+	_refresh_accessibility()
+
+
+func _apply_filter_change() -> void:
+	var keep_search_focus := _search_edit != null and _search_edit.has_focus()
+	_recompute_visible_indices()
+	_apply_row_visibility()
+	_ensure_selection_visible()
+	var no_visible := _visible_indices.is_empty()
+	if no_visible and _focus == "list" and not keep_search_focus:
+		_focus = "search"
+		if _search_edit != null:
+			_search_edit.grab_focus()
+	elif keep_search_focus:
+		_focus = "search"
+	_render_selection()
+	_refresh_filter_ui()
+	_update_focus_label()
+	_refresh_accessibility()
 
 
 func _row_a11y_description(pack: Dictionary, index: int) -> String:
@@ -1066,8 +1333,9 @@ func _row_text(pack: Dictionary, index: int) -> String:
 
 
 func _render_selection() -> void:
-	if _ordered_packs.is_empty():
-		_detail_title.text = "No pack selected"
+	if _ordered_packs.is_empty() or _visible_indices.is_empty():
+		var active_no_match := filter_active() and not _ordered_packs.is_empty()
+		_detail_title.text = "No matching packs" if active_no_match else "No pack selected"
 		_detail_id.text = "Id: —"
 		_detail_version.text = "Version: —"
 		_detail_namespace.text = "Namespace: —"
@@ -1076,6 +1344,7 @@ func _render_selection() -> void:
 		_detail_path.text = "Path: —"
 		_detail_status.text = "Status: —"
 		return
+	_ensure_selection_visible()
 	var pack: Dictionary = _ordered_packs[_selected_index]
 	_detail_title.text = "#%s %s" % [
 		str(_selected_index + 1),
@@ -1238,6 +1507,10 @@ func _reload() -> void:
 
 func _focus_display(focus: String) -> String:
 	match focus:
+		"search":
+			return "Search packs"
+		"clear":
+			return "Clear filter"
 		"list":
 			return "Packs"
 		"errors":
@@ -1253,10 +1526,10 @@ func _update_focus_label() -> void:
 	_focus_label.text = "Focus: %s" % _focus_display(_focus)
 	_focus_label.accessibility_name = "Focus"
 	var focus_text := (
-		"Current focus: %s. Up/Down steps packs; "
-		+ "Left/Right moves the focus ring; Enter toggles the focused pack; "
-		+ "S saves the selection, R resets to all; "
-		+ "Escape returns to the pack list."
+		"Current focus: %s. Type to filter packs; Up/Down steps visible packs; "
+		+ "Left/Right moves the focus ring; Enter toggles the focused pack or "
+		+ "submits the search; S saves the selection, R resets to all; "
+		+ "Escape clears a non-empty filter first, then returns to the pack list."
 	) % _focus_display(_focus)
 	_focus_label.accessibility_description = _bounded(focus_text)
 	_focus_label.accessibility_live = A11Y_LIVE_POLITE
@@ -1265,6 +1538,12 @@ func _update_focus_label() -> void:
 func _set_focus(focus: String) -> void:
 	_focus = focus
 	match focus:
+		"search":
+			if _search_edit != null:
+				_search_edit.grab_focus()
+		"clear":
+			if _clear_button != null:
+				_clear_button.grab_focus()
 		"list":
 			_focus_selected_row()
 		"errors":
@@ -1277,15 +1556,19 @@ func _set_focus(focus: String) -> void:
 
 
 func _focus_selected_row() -> void:
+	if _visible_indices.is_empty():
+		return
 	if _selected_index < 0 or _selected_index >= _rows.size():
 		return
 	var row = _rows[_selected_index]
-	if row != null and is_instance_valid(row):
+	if row != null and is_instance_valid(row) and row.visible:
 		row.grab_focus()
 
 
 func _select_index(index: int) -> void:
 	if index < 0 or index >= _ordered_packs.size():
+		return
+	if filter_active() and not _visible_indices.is_empty() and not _visible_indices.has(index):
 		return
 	_selected_index = index
 	if _focus == "list":
@@ -1370,14 +1653,15 @@ func _dispatch_action(action: String) -> bool:
 
 
 func _step_selection(step: int) -> bool:
-	if _ordered_packs.is_empty():
+	if _ordered_packs.is_empty() or _visible_indices.is_empty():
 		return false
 	_focus = "list"
 	var index := _selected_index
-	if index < 0 or index >= _ordered_packs.size():
-		index = 0
+	var pos := _visible_indices.find(index)
+	if pos < 0:
+		index = int(_visible_indices[0])
 	else:
-		index = posmod(index + step, _ordered_packs.size())
+		index = int(_visible_indices[posmod(pos + step, _visible_indices.size())])
 	_select_index(index)
 	_focus_selected_row()
 	_update_focus_label()
@@ -1397,8 +1681,16 @@ func _move_focus(direction: int) -> bool:
 
 func _accept_focused() -> bool:
 	match _focus:
+		"search":
+			_submit_search()
+			return true
+		"clear":
+			clear_filter()
+			return true
 		"list":
-			if _ordered_packs.is_empty():
+			if _ordered_packs.is_empty() or _visible_indices.is_empty():
+				return false
+			if not _visible_indices.has(_selected_index):
 				return false
 			var id := str((_ordered_packs[_selected_index] as Dictionary).get("id", ""))
 			if id.is_empty() or bool((_ordered_packs[_selected_index] as Dictionary).get("_missing", false)):
@@ -1415,6 +1707,9 @@ func _accept_focused() -> bool:
 
 
 func _cancel_focus() -> bool:
+	if not _normalized_filter_query().is_empty():
+		clear_filter()
+		return true
 	_focus = "list"
 	_focus_selected_row()
 	_update_focus_label()
@@ -1434,6 +1729,21 @@ func _action_for_event(event: InputEvent) -> String:
 		var key := event as InputEventKey
 		if not key.pressed or key.echo:
 			return ""
+		# While the search field owns focus, text-entry keys (letters, digits,
+		# Space, Backspace, Home/End, Left/Right, S/R, ...) belong to the field
+		# and never trigger panel or world hotkeys.
+		if _search_edit != null and _search_edit.has_focus():
+			match key.keycode:
+				KEY_UP:
+					return "ui_up"
+				KEY_DOWN:
+					return "ui_down"
+				KEY_ENTER, KEY_KP_ENTER:
+					return "ui_accept"
+				KEY_ESCAPE:
+					return "ui_cancel"
+				_:
+					return ""
 		match key.keycode:
 			KEY_UP:
 				return "ui_up"
@@ -1662,6 +1972,67 @@ func _build_list_panel() -> Control:
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 
+	var filter_bar := HBoxContainer.new()
+	filter_bar.name = "PackFilterBar"
+	filter_bar.add_theme_constant_override("separation", 8)
+	box.add_child(filter_bar)
+
+	_search_edit = LineEdit.new()
+	_search_edit.name = "PackFilterSearch"
+	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_edit.custom_minimum_size = Vector2(0.0, 30.0)
+	_search_edit.max_length = 64
+	_search_edit.focus_mode = Control.FOCUS_ALL
+	_search_edit.placeholder_text = "Search packs by id, name, version, or requirement"
+	_search_edit.add_theme_font_size_override("font_size", 13)
+	_search_edit.add_theme_color_override("font_color", TEXT_COLOR)
+	_search_edit.add_theme_color_override("font_placeholder_color", MUTED_COLOR)
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = Color(0.07, 0.085, 0.105)
+	edit_normal.border_color = Color(0.20, 0.24, 0.30)
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	var edit_focus := edit_normal.duplicate()
+	edit_focus.border_color = Color(0.36, 0.86, 0.55)
+	edit_focus.set_border_width_all(2)
+	_search_edit.add_theme_stylebox_override("normal", edit_normal)
+	_search_edit.add_theme_stylebox_override("focus", edit_focus)
+	_search_edit.text_changed.connect(_on_search_text_changed)
+	_search_edit.text_submitted.connect(_on_search_submitted)
+	_search_edit.gui_input.connect(_on_search_gui_input)
+	_search_edit.focus_entered.connect(_on_search_focus_entered)
+	filter_bar.add_child(_search_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "PackFilterClear"
+	_clear_button.text = "Clear"
+	_clear_button.tooltip_text = "Clears the pack filter and shows every row in load order."
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_clear_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_clear_button.focus_entered.connect(_on_clear_focus_entered)
+	filter_bar.add_child(_clear_button)
+
+	_filter_status = Label.new()
+	_filter_status.name = "PackFilterStatus"
+	_filter_status.text = "Showing 0 of 0 packs"
+	_filter_status.add_theme_color_override("font_color", TEXT_COLOR)
+	_filter_status.add_theme_font_size_override("font_size", 12)
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.focus_mode = Control.FOCUS_NONE
+	box.add_child(_filter_status)
+
+	_no_match_label = Label.new()
+	_no_match_label.name = "PackFilterNoMatch"
+	_no_match_label.text = "No packs match this filter."
+	_no_match_label.add_theme_color_override("font_color", ERROR_COLOR)
+	_no_match_label.add_theme_font_size_override("font_size", 13)
+	_no_match_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_no_match_label.focus_mode = Control.FOCUS_NONE
+	_no_match_label.visible = false
+	box.add_child(_no_match_label)
+
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1799,6 +2170,10 @@ func accessibility_snapshot() -> Dictionary:
 		"subtitle": _a11y_entry(_subtitle_label, "label"),
 		"path": _a11y_entry(_path_label, "status"),
 		"focus": _a11y_entry(_focus_label, "status"),
+		"search": _a11y_entry(_search_edit, "text_field"),
+		"clear_filter": _a11y_entry(_clear_button, "button"),
+		"filter_status": _a11y_entry(_filter_status, "status"),
+		"no_match": _a11y_entry(_no_match_label, "status"),
 		"list": _a11y_entry(_rows_box, "list"),
 		"detail_title": _a11y_entry(_detail_title, "heading"),
 		"detail_id": _a11y_entry(_detail_id, "label"),
@@ -1847,6 +2222,14 @@ func accessibility_snapshot() -> Dictionary:
 		"order": _order.duplicate(),
 		"enabled": _enabled_ids.duplicate(),
 		"applied": _applied_ids.duplicate(),
+		"filter": {
+			"text": _filter_text,
+			"query": _normalized_filter_query(),
+			"active": filter_active(),
+			"visible": _visible_indices.size(),
+			"total": _ordered_packs.size(),
+			"no_match": no_match_visible(),
+		},
 		"counts": {
 			"total": entries.size(),
 			"labelled": entries.size() + toggles.size() - unlabelled.size(),
@@ -1863,7 +2246,7 @@ func accessibility_snapshot() -> Dictionary:
 func _row_texts() -> Array:
 	var rows: Array = []
 	for row in _rows:
-		if row != null and is_instance_valid(row):
+		if row != null and is_instance_valid(row) and row.visible:
 			rows.append(row.text)
 	return rows
 
@@ -1900,6 +2283,25 @@ func _refresh_accessibility() -> void:
 		)
 	if _focus_label != null:
 		_update_focus_label()
+	if _search_edit != null:
+		_search_edit.accessibility_name = "Search packs"
+		_search_edit.accessibility_description = _bounded(
+			"Filter the pack rows by id, name, version, or requirement text. "
+			+ "Filtering changes only which rows are shown, never the saved selection."
+		)
+	if _clear_button != null:
+		_clear_button.accessibility_name = "Clear pack filter"
+		_clear_button.accessibility_description = _bounded(
+			"Clears the search text and shows every pack row in the resolved load order."
+		)
+	if _filter_status != null:
+		_filter_status.accessibility_name = "Pack filter status"
+		_set_a11y_text(_filter_status, "Pack filter status", "Showing pack filter result count.")
+	if _no_match_label != null:
+		_no_match_label.accessibility_name = "Pack filter no matches"
+		_no_match_label.accessibility_description = _bounded(
+			"No packs match the current filter. Clear the filter or edit the search text."
+		)
 	if _rows_box != null:
 		_rows_box.accessibility_name = "Packs in resolved load order"
 		var selected_row := _selected_row_text()
@@ -1989,10 +2391,12 @@ func _refresh_accessibility() -> void:
 
 
 func _selected_row_text() -> String:
+	if _visible_indices.is_empty():
+		return ""
 	if _selected_index < 0 or _selected_index >= _rows.size():
 		return ""
 	var row = _rows[_selected_index]
-	if row == null or not is_instance_valid(row):
+	if row == null or not is_instance_valid(row) or not row.visible:
 		return ""
 	return row.text
 
@@ -2175,7 +2579,7 @@ func _run_gamepad_smoke() -> Dictionary:
 
 	pad = gamepad_action("ui_left")
 	checks += 1
-	if status == "ok" and str(pad["focus"]) != "reload":
+	if status == "ok" and str(pad["focus"]) != "clear":
 		status = "left_wrap"
 	pad = gamepad_action("ui_right")
 	checks += 1
