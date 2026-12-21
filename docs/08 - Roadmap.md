@@ -2,7 +2,7 @@
 title: Roadmap
 project: Townsmith
 status: draft
-updated: 2026-12-01
+updated: 2026-12-21
 tags:
   - townsmith
   - roadmap
@@ -392,7 +392,11 @@ The vertical slice is a small, complete version of the game used to validate the
 
 ## 7. Next tasks
 
-The dependency order, per-slice scope, test level, and exit mapping live in [[80 - Phase 6 Remaining Work]]. The short list at master `b76baed` (2026-12-01):
+The dependency order, per-slice scope, test level, and exit mapping live in [[80 - Phase 6 Remaining Work]].
+
+Phase 6 implementation is complete ([[89 - Phase 6 Exit Summary]]). Done since the 2026-12-01 list: the connected settlement surface, the settlement tax treasury consumer, blueprint-lock reconnect semantics, resource-pack namespace policy, voxel edit sync, journal/rollback, the save schema freeze, and remote transport/auth ([[80 - Phase 6 Remaining Work]] §2). The only open slice is the exit scenarios: the automated four-player runs exist, but the one-hour four-player session, real WAN timing, Q-101, and the 1M/RTX 3060 render gate need people and reference hardware ([[80 - Phase 6 Remaining Work]] §6, [[89 - Phase 6 Exit Summary]] §5).
+
+The list below is the historical short list at master `b76baed` (2026-12-01), kept for context: items 1–8 landed and item 9's automated scenarios landed, leaving its human/hardware proof.
 
 1. **Connected settlement surface** is done (readout, mutations, transfer, paging; #424/#428/#431/#437); the next step is a production UI, not the developer probe.
 2. **Settlement tax treasury consumer**: D-039 is accepted and Q-121/Q-122 are answered; the pure composition helper (#366), read-only preview (#414), persisted accrual (#575), and city-loop matrix (#588) exist, but the rate is data-only today.
