@@ -71,6 +71,52 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn json_stdout(output: &Output) -> serde_json::Value {
+    let text = stdout(output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "expected exactly one JSON line on stdout: {text:?}"
+    );
+    serde_json::from_str(text.trim()).unwrap_or_else(|error| {
+        panic!("stdout must be valid JSON ({error}): {text:?}");
+    })
+}
+
+fn assert_json_error(output: &Output, expected_code: &str) -> serde_json::Value {
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "operator error must exit 2: {}",
+        stderr(output)
+    );
+    let text = stdout(output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "expected exactly one JSON error line: {text:?}"
+    );
+    assert!(
+        text.starts_with(&format!(
+            r#"{{"status":"error","code":"{expected_code}","error":"#
+        )),
+        "stable error keys and order: {text}"
+    );
+    let value = json_stdout(output);
+    let object = value.as_object().expect("error object");
+    assert_eq!(object.len(), 3, "only status/code/error: {value}");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["code"], expected_code);
+    let error = value["error"].as_str().expect("error text");
+    assert!(!error.is_empty(), "error text must not be empty");
+    assert!(
+        error.chars().count() <= 512,
+        "error text must be bounded to 512 chars: {}",
+        error.chars().count()
+    );
+    value
+}
+
 fn create_private(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("write fixture");
     #[cfg(unix)]
@@ -1305,4 +1351,587 @@ fn account_add_role_rejections_are_strict_and_never_mutate() {
         "rejected add must not create a file"
     );
     assert_no_tmp(&missing_path);
+}
+
+#[test]
+fn account_add_json_success_fields_are_stable_deterministic_and_secret_free() {
+    let dir = TempDir::new("add-json");
+    let path = dir.join("accounts.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let password = "json-success-password";
+
+    let added = run_with_password(
+        &["--account-add", "Alice", "--accounts", path_arg, "--json"],
+        password,
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(stderr(&added).is_empty(), "{}", stderr(&added));
+    let text = stdout(&added);
+    assert_no_secrets(&text);
+    assert!(!text.contains(password), "password leaked: {text}");
+    assert!(!text.contains("argon2"), "hash leaked: {text}");
+    let value = json_stdout(&added);
+    let object = value.as_object().expect("success object");
+    assert_eq!(object.len(), 6, "stable JSON keys only: {value}");
+    for key in ["status", "account_id", "name", "role", "accounts", "path"] {
+        assert!(object.contains_key(key), "missing key {key}: {value}");
+    }
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["name"], "Alice");
+    assert_eq!(value["role"], "mayor");
+    assert_eq!(value["accounts"], 1);
+    assert_eq!(value["path"], path_arg);
+    let account_id = value["account_id"].as_str().expect("account id").to_owned();
+    assert!(account_id.starts_with("local:"), "{account_id}");
+    let expected = format!(
+        r#"{{"status":"ok","account_id":"{account_id}","name":"Alice","role":"mayor","accounts":1,"path":{}}}"#,
+        serde_json::to_string(path_arg).expect("path JSON")
+    );
+    assert_eq!(text, format!("{expected}\n"), "compact stable key order");
+    assert_private_file(&path);
+    assert_no_tmp(&path);
+
+    let file = std::fs::read_to_string(&path).expect("read accounts");
+    assert!(!file.contains(password), "password never persisted");
+    let file_value: serde_json::Value = serde_json::from_str(&file).expect("valid file JSON");
+    let hash = file_value["accounts"][0]["argon2id_hash"]
+        .as_str()
+        .expect("stored hash");
+    assert!(!text.contains(hash), "stored hash leaked: {text}");
+    assert!(
+        !file_value["accounts"][0]
+            .as_object()
+            .expect("record")
+            .contains_key("role"),
+        "default mayor keeps the role field omitted: {file}"
+    );
+
+    // The same name in a fresh file gets the same id and non-path fields;
+    // `--json` works before flags too.
+    let other = dir.join("other.json");
+    let other_arg = other.to_str().expect("utf-8 temp path");
+    let repeat = run_with_password(
+        &["--json", "--account-add", "Alice", "--accounts", other_arg],
+        password,
+    );
+    assert!(repeat.status.success(), "{}", stderr(&repeat));
+    assert!(stderr(&repeat).is_empty(), "{}", stderr(&repeat));
+    let repeat_text = stdout(&repeat);
+    assert_no_secrets(&repeat_text);
+    let repeat_value = json_stdout(&repeat);
+    assert_eq!(repeat_value["account_id"], account_id);
+    assert_eq!(repeat_value["role"], "mayor");
+    let repeat_expected = format!(
+        r#"{{"status":"ok","account_id":"{account_id}","name":"Alice","role":"mayor","accounts":1,"path":{}}}"#,
+        serde_json::to_string(other_arg).expect("path JSON")
+    );
+    assert_eq!(repeat_text, format!("{repeat_expected}\n"));
+
+    let bob = run_with_password(
+        &[
+            "--account-add",
+            "Bob",
+            "--accounts",
+            path_arg,
+            "--role",
+            "viewer",
+            "--json",
+        ],
+        password,
+    );
+    assert!(bob.status.success(), "{}", stderr(&bob));
+    let bob_text = stdout(&bob);
+    assert_no_secrets(&bob_text);
+    assert!(!bob_text.contains(password));
+    let bob_value = json_stdout(&bob);
+    assert_eq!(bob_value["status"], "ok");
+    assert_eq!(bob_value["name"], "Bob");
+    assert_eq!(bob_value["role"], "viewer");
+    assert_eq!(bob_value["accounts"], 2);
+    assert_eq!(bob_value["path"], path_arg);
+
+    let carol = run_with_password(
+        &[
+            "--account-add",
+            "Carol",
+            "--role",
+            "admin",
+            "--accounts",
+            path_arg,
+            "--json",
+        ],
+        password,
+    );
+    assert!(carol.status.success(), "{}", stderr(&carol));
+    let carol_text = stdout(&carol);
+    assert_no_secrets(&carol_text);
+    let carol_value = json_stdout(&carol);
+    assert_eq!(carol_value["role"], "admin");
+    assert_eq!(carol_value["accounts"], 3);
+    let carol_id = carol_value["account_id"].as_str().expect("carol id");
+    assert_eq!(
+        carol_text,
+        format!(
+            r#"{{"status":"ok","account_id":"{carol_id}","name":"Carol","role":"admin","accounts":3,"path":{}}}"#,
+            serde_json::to_string(path_arg).expect("path JSON")
+        ) + "\n"
+    );
+    assert_private_file(&path);
+    assert_no_tmp(&path);
+
+    let listed = run(&["--account-list", "--accounts", path_arg, "--json"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let listed_value = json_stdout(&listed);
+    assert_eq!(listed_value["count"], 3);
+    let listed_role = |name: &str| {
+        listed_value["accounts"]
+            .as_array()
+            .expect("accounts array")
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("listed account {name} exists"))
+            .get("role")
+            .and_then(|role| role.as_str())
+            .expect("role")
+            .to_owned()
+    };
+    assert_eq!(listed_role("Alice"), "mayor");
+    assert_eq!(listed_role("Bob"), "viewer");
+    assert_eq!(listed_role("Carol"), "admin");
+}
+
+#[test]
+fn account_add_json_role_defaults_and_explicit_roles_persist() {
+    let dir = TempDir::new("add-json-roles");
+    let password = "json-role-password";
+    let cases: [(&str, Option<&str>, &str, bool); 4] = [
+        ("Default", None, "mayor", false),
+        ("ExplicitMayor", Some("mayor"), "mayor", false),
+        ("Viewer", Some("viewer"), "viewer", true),
+        ("Admin", Some("admin"), "admin", true),
+    ];
+    for (name, role_arg, expected_role, expects_role_field) in cases {
+        let path = dir.join(&format!("{name}.json"));
+        let path_arg = path.to_str().expect("utf-8 temp path");
+        let mut args = vec!["--account-add", name, "--accounts", path_arg];
+        if let Some(role) = role_arg {
+            args.extend(["--role", role]);
+        }
+        args.push("--json");
+        let output = run_with_password(&args, password);
+        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert!(stderr(&output).is_empty(), "{name}: {}", stderr(&output));
+        let text = stdout(&output);
+        assert_no_secrets(&text);
+        assert!(!text.contains(password), "{name}: {text}");
+        let value = json_stdout(&output);
+        assert_eq!(value["status"], "ok", "{name}");
+        assert_eq!(value["name"], name, "{name}");
+        assert_eq!(value["role"], expected_role, "{name}");
+        assert_eq!(value["accounts"], 1, "{name}");
+        assert_eq!(value["path"], path_arg, "{name}");
+        assert_eq!(value.as_object().expect("object").len(), 6, "{name}");
+        assert_private_file(&path);
+        assert_no_tmp(&path);
+
+        let file = std::fs::read_to_string(&path).expect("read accounts");
+        assert!(!file.contains(password), "{name}: password persisted");
+        let file_value: serde_json::Value = serde_json::from_str(&file).expect("valid file JSON");
+        let record = file_value["accounts"][0].as_object().expect("record");
+        if expects_role_field {
+            assert_eq!(
+                record.get("role").and_then(|r| r.as_str()),
+                Some(expected_role)
+            );
+        } else {
+            assert!(
+                !record.contains_key("role"),
+                "{name}: mayor must omit role field: {file}"
+            );
+        }
+
+        let listed = run(&["--account-list", "--accounts", path_arg, "--json"]);
+        assert!(listed.status.success(), "{name}: {}", stderr(&listed));
+        let listed_value = json_stdout(&listed);
+        assert_eq!(listed_value["accounts"][0]["role"], expected_role, "{name}");
+    }
+
+    // Invalid role spellings still exit 2 and emit bounded JSON when requested.
+    let path = dir.join("bad-role.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    for role in ["Admin", "ADMIN", " mayor", "owner", ""] {
+        let output = run_with_password(
+            &[
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--role",
+                role,
+                "--json",
+            ],
+            password,
+        );
+        let err = stderr(&output);
+        assert!(
+            err.starts_with("SERVER_ACCOUNT_ADD status=error code=account.role_invalid "),
+            "role {role:?}: {err}"
+        );
+        let value = assert_json_error(&output, "account.role_invalid");
+        assert!(!value["error"].as_str().expect("error").contains(password));
+        assert!(!path.exists(), "role {role:?} must not create a file");
+    }
+}
+
+#[test]
+fn account_add_json_errors_are_bounded_and_preserve_codes() {
+    let dir = TempDir::new("add-json-errors");
+    let path = dir.join("accounts.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let original = fixture_two_accounts();
+    create_private(&path, original.as_bytes());
+    let password = "json-error-password";
+
+    // Missing password variable.
+    let missing = run_without_password(&["--account-add", "New", "--accounts", path_arg, "--json"]);
+    assert!(stderr(&missing)
+        .starts_with("SERVER_ACCOUNT_ADD status=error code=account.password_missing "));
+    assert_json_error(&missing, "account.password_missing");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+
+    // Duplicate logical name.
+    let duplicate = run_with_password(
+        &["--account-add", "Ada", "--accounts", path_arg, "--json"],
+        password,
+    );
+    assert!(
+        stderr(&duplicate).starts_with("SERVER_ACCOUNT_ADD status=error code=account.duplicate ")
+    );
+    assert_json_error(&duplicate, "account.duplicate");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+
+    // Corrupt existing store.
+    let corrupt = dir.join("corrupt.json");
+    let corrupt_arg = corrupt.to_str().expect("utf-8 temp path");
+    create_private(&corrupt, b"{not json");
+    let invalid = run_with_password(
+        &["--account-add", "New", "--accounts", corrupt_arg, "--json"],
+        password,
+    );
+    assert!(
+        stderr(&invalid).starts_with("SERVER_ACCOUNT_ADD status=error code=account.file_invalid ")
+    );
+    assert_json_error(&invalid, "account.file_invalid");
+    assert_eq!(
+        std::fs::read_to_string(&corrupt).expect("read corrupt"),
+        "{not json"
+    );
+    assert_no_tmp(&corrupt);
+
+    // An oversized unexpected argument is bounded to 512 characters in JSON,
+    // while the human stderr marker keeps the original text.
+    let huge = "x".repeat(700);
+    let bounded = run_with_password(
+        &[
+            "--account-add",
+            "New",
+            "--accounts",
+            path_arg,
+            "--json",
+            &huge,
+        ],
+        password,
+    );
+    let bounded_err = stderr(&bounded);
+    assert!(
+        bounded_err.starts_with("SERVER_ACCOUNT_ADD status=error code=account.argument_invalid "),
+        "{bounded_err}"
+    );
+    assert!(
+        bounded_err.contains(&huge),
+        "stderr keeps the full operator message"
+    );
+    let value = assert_json_error(&bounded, "account.argument_invalid");
+    let error = value["error"].as_str().expect("error text");
+    assert_eq!(error.chars().count(), 512, "{error}");
+    assert!(error.ends_with("..."), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+
+    // Oversized missing password-env diagnostic is bounded too.
+    let huge_env = "E".repeat(700);
+    let missing_env = run_with_password(
+        &[
+            "--account-add",
+            "New",
+            "--accounts",
+            path_arg,
+            "--account-password-env",
+            &huge_env,
+            "--json",
+        ],
+        password,
+    );
+    assert!(stderr(&missing_env)
+        .starts_with("SERVER_ACCOUNT_ADD status=error code=account.password_missing "));
+    let value = assert_json_error(&missing_env, "account.password_missing");
+    let error = value["error"].as_str().expect("error text");
+    assert_eq!(error.chars().count(), 512, "{error}");
+    assert!(error.ends_with("..."), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+    assert_no_tmp(&path);
+}
+
+#[test]
+fn account_add_json_strict_flags_and_mode_isolation() {
+    let dir = TempDir::new("add-json-strict");
+    let path = dir.join("accounts.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let original = fixture_two_accounts();
+    create_private(&path, original.as_bytes());
+    let password = "json-strict-password";
+    let equals_accounts = format!("--accounts={path_arg}");
+
+    let duplicate_json = run_with_password(
+        &[
+            "--account-add",
+            "New",
+            "--accounts",
+            path_arg,
+            "--json",
+            "--json",
+        ],
+        password,
+    );
+    assert_json_error(&duplicate_json, "account.argument_invalid");
+
+    let cases: [(&[&str], &str); 6] = [
+        (
+            &[
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--json",
+                "--bogus",
+            ],
+            "account.argument_invalid",
+        ),
+        (
+            &[
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--json",
+                "--role",
+            ],
+            "account.argument_invalid",
+        ),
+        (
+            &[
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "--role",
+                "viewer",
+                "--role",
+                "admin",
+                "--json",
+            ],
+            "account.argument_invalid",
+        ),
+        (
+            &["--account-add", "New", &equals_accounts, "--json"],
+            "account.argument_invalid",
+        ),
+        (
+            &["--account-add=New", "--accounts", path_arg, "--json"],
+            "account.argument_invalid",
+        ),
+        (
+            &[
+                "--account-add",
+                "New",
+                "--accounts",
+                path_arg,
+                "garbage",
+                "--json",
+            ],
+            "account.argument_invalid",
+        ),
+    ];
+    for (args, code) in cases {
+        let output = run_with_password(args, password);
+        let err = stderr(&output);
+        assert!(
+            err.starts_with(&format!("SERVER_ACCOUNT_ADD status=error code={code} ")),
+            "{args:?}: {err}"
+        );
+        assert_json_error(&output, code);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read fixture"),
+            original,
+            "{args:?} must not rewrite the file"
+        );
+        assert_no_tmp(&path);
+    }
+
+    // Invalid JSON role names keep `account.role_invalid` and still emit JSON.
+    let bad_role = run_with_password(
+        &[
+            "--account-add",
+            "New",
+            "--accounts",
+            path_arg,
+            "--role",
+            "Owner",
+            "--json",
+        ],
+        password,
+    );
+    assert_json_error(&bad_role, "account.role_invalid");
+
+    // `--json=VALUE` is rejected without a JSON object because `--json` was
+    // not requested as a valid presence flag.
+    for args in [
+        vec!["--account-add", "New", "--accounts", path_arg, "--json=1"],
+        vec!["--account-add", "New", "--accounts", path_arg, "--json="],
+        vec![
+            "--account-add",
+            "New",
+            "--accounts",
+            path_arg,
+            "--json=true",
+        ],
+    ] {
+        let output = run_with_password(&args, password);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stdout(&output).is_empty(), "{args:?}: {}", stdout(&output));
+        let err = stderr(&output);
+        assert!(
+            err.starts_with("SERVER_ACCOUNT_ADD status=error code=account.argument_invalid "),
+            "{args:?}: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read fixture"),
+            original,
+            "{args:?} must not rewrite the file"
+        );
+    }
+
+    // Serving's `--role ROLE` and absence of `--account-add` are unchanged:
+    // `--json` belongs only to the offline account mode that typed it.
+    let serving = run(&["--accounts", path_arg, "--role", "viewer"]);
+    assert_eq!(serving.status.code(), Some(0), "{}", stderr(&serving));
+    let serving_text = stdout(&serving);
+    assert!(
+        serving_text.starts_with("SERVER_ACCOUNTS accounts=2 "),
+        "{serving_text}"
+    );
+    assert!(
+        !serving_text.contains("SERVER_ACCOUNT_ADD"),
+        "{serving_text}"
+    );
+    assert!(!serving_text.contains("SERVER_LISTEN"), "{serving_text}");
+}
+
+#[test]
+fn account_add_text_output_stays_byte_for_byte_unchanged_without_json() {
+    let dir = TempDir::new("add-text-pinned");
+    let default_path = dir.join("default.json");
+    let role_path = dir.join("role.json");
+    let explicit_path = dir.join("explicit.json");
+    let default_arg = default_path.to_str().expect("utf-8 temp path");
+    let role_arg = role_path.to_str().expect("utf-8 temp path");
+    let explicit_arg = explicit_path.to_str().expect("utf-8 temp path");
+    let password = "text-pinned-password";
+
+    let default = run_with_password(
+        &["--account-add", "Alice", "--accounts", default_arg],
+        password,
+    );
+    assert!(default.status.success(), "{}", stderr(&default));
+    assert!(stderr(&default).is_empty());
+    let text = stdout(&default);
+    assert_no_secrets(&text);
+    assert!(!text.contains(password));
+    assert!(!text.contains('{'), "text mode is not JSON: {text}");
+    let fields: Vec<&str> = text.trim_end().split(' ').collect();
+    assert_eq!(fields.len(), 6, "{text}");
+    assert_eq!(fields[0], "SERVER_ACCOUNT_ADD");
+    assert!(fields[1].starts_with("account_id=local:"), "{text}");
+    assert_eq!(fields[2], "name=Alice");
+    assert_eq!(fields[3], "accounts=1");
+    assert_eq!(fields[4], "status=ok");
+    assert_eq!(fields[5], format!("path={default_arg}"));
+    assert_eq!(
+        text,
+        format!("{}\n", text.trim_end()),
+        "single text line only"
+    );
+    let default_id = fields[1];
+
+    let explicit = run_with_password(
+        &[
+            "--account-add",
+            "Alice",
+            "--accounts",
+            explicit_arg,
+            "--role",
+            "mayor",
+        ],
+        password,
+    );
+    assert!(explicit.status.success(), "{}", stderr(&explicit));
+    assert!(stderr(&explicit).is_empty());
+    let explicit_text = stdout(&explicit);
+    assert_eq!(
+        explicit_text,
+        format!(
+            "SERVER_ACCOUNT_ADD {default_id} name=Alice accounts=1 status=ok path={explicit_arg}\n"
+        ),
+        "no --json keeps the legacy text marker exactly"
+    );
+
+    let viewer = run_with_password(
+        &[
+            "--account-add",
+            "Bob",
+            "--accounts",
+            role_arg,
+            "--role",
+            "viewer",
+        ],
+        password,
+    );
+    assert!(viewer.status.success(), "{}", stderr(&viewer));
+    let viewer_text = stdout(&viewer);
+    assert_no_secrets(&viewer_text);
+    assert!(
+        viewer_text.starts_with("SERVER_ACCOUNT_ADD account_id=local:"),
+        "{viewer_text}"
+    );
+    assert!(
+        viewer_text.contains(" name=Bob accounts=1 status=ok "),
+        "{viewer_text}"
+    );
+    assert!(
+        viewer_text
+            .trim_end()
+            .ends_with(&format!("path={role_arg}")),
+        "{viewer_text}"
+    );
+    assert!(
+        viewer_text
+            .trim_end()
+            .split(' ')
+            .all(|field| !field.starts_with("role=")),
+        "text marker still omits a role field: {viewer_text}"
+    );
+    assert!(!viewer_text.contains("role=viewer"), "{viewer_text}");
+    assert_private_file(&default_path);
+    assert_private_file(&role_path);
+    assert_no_tmp(&default_path);
+    assert_no_tmp(&role_path);
 }
