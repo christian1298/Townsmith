@@ -3090,12 +3090,127 @@ fn percentile(samples: &[f64], fraction: f64) -> f64 {
     samples[index]
 }
 
+/// Stable CLI code for an unusable `--version` argument list.
+const VERSION_ARGUMENT_INVALID: &str = "version.argument_invalid";
+
+/// Maximum characters of a `--version` failure detail.
+const VERSION_ERROR_CHARS: usize = 512;
+
 /// The exact one-line `--version` marker for resolved build identity values.
 fn version_marker(version: &str, commit: &str, dirty: bool) -> String {
     format!(
         "SERVER_VERSION version={version} commit={commit} dirty={} status=ok",
         if dirty { 1 } else { 0 }
     )
+}
+
+/// Single-line success JSON for `--version --json`.
+#[derive(serde::Serialize)]
+struct VersionJson<'a> {
+    status: &'static str,
+    version: &'a str,
+    commit: &'a str,
+    dirty: bool,
+}
+
+fn version_json(version: &str, commit: &str, dirty: bool) -> String {
+    serde_json::to_string(&VersionJson {
+        status: "ok",
+        version,
+        commit,
+        dirty,
+    })
+    .expect("version JSON is serializable")
+}
+
+/// Trim trailing detail so every version CLI error stays one bounded line.
+fn bounded_version_error(message: &str) -> String {
+    let mut chars = message.chars();
+    let mut bounded: String = chars.by_ref().take(VERSION_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        for _ in 0..3 {
+            bounded.pop();
+        }
+        bounded.push_str("...");
+    }
+    bounded
+}
+
+/// Print the `SERVER_VERSION status=error` marker and exit 2.
+fn version_cli_error(message: &str) -> ! {
+    let bounded = bounded_version_error(message);
+    eprintln!("SERVER_VERSION status=error code={VERSION_ARGUMENT_INVALID} error={bounded}");
+    std::process::exit(2)
+}
+
+/// Parsed `--version [--json]` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VersionCliOptions {
+    json: bool,
+}
+
+/// Strictly parse a version-mode invocation.
+///
+/// Only `--version` and one optional `--json` are accepted, in any order.
+/// Duplicates, `--flag=VALUE` spellings, unknown flags, positionals, and
+/// extra values are rejected before any identity lookup, listener bind, world
+/// load, or file write. `argv[0]` is skipped.
+fn parse_version_cli_args(args: &[String]) -> Result<VersionCliOptions, String> {
+    let mut version_seen = false;
+    let mut json = false;
+    for argument in args.iter().skip(1) {
+        match argument.as_str() {
+            "--version" => {
+                if version_seen {
+                    return Err("--version may be given only once".to_string());
+                }
+                version_seen = true;
+            }
+            "--json" => {
+                if json {
+                    return Err("--json may be given only once".to_string());
+                }
+                json = true;
+            }
+            value if value.starts_with("--version=") => {
+                return Err(format!(
+                    "--version is a presence flag, does not accept `=`, got `{value}`"
+                ));
+            }
+            value if value.starts_with("--json=") => {
+                return Err(format!(
+                    "--json is a presence flag, does not accept `=`, got `{value}`"
+                ));
+            }
+            value if value.starts_with("--") => {
+                return Err(format!("unexpected argument `{value}`"));
+            }
+            value => return Err(format!("unexpected positional argument `{value}`")),
+        }
+    }
+    if !version_seen {
+        return Err("--version is required".to_string());
+    }
+    Ok(VersionCliOptions { json })
+}
+
+/// `--version [--json]`: print the resolved build identity and exit 0.
+///
+/// The historical text marker is unchanged. `--json` prints one deterministic
+/// stable-key object with a boolean `dirty` flag. Neither form loads a save,
+/// binds a listener, or writes a file.
+fn run_version_cli(args: &[String]) -> ! {
+    let options = match parse_version_cli_args(args) {
+        Ok(options) => options,
+        Err(message) => version_cli_error(&message),
+    };
+    let (version, commit, dirty) = build_identity();
+    if options.json {
+        println!("{}", version_json(&version, &commit, dirty));
+    } else {
+        println!("{}", version_marker(&version, &commit, dirty));
+    }
+    std::process::exit(0)
 }
 
 /// A non-empty override from the environment, with surrounding space trimmed.
@@ -3152,7 +3267,7 @@ fn print_usage() {
             "\n",
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
-            "  townsmith-server --version\n",
+            "  townsmith-server --version [--json]\n",
             "  townsmith-server --stats --save PATH [--json]\n",
             "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
@@ -3165,8 +3280,17 @@ fn print_usage() {
             "Build identity:\n",
             "  --version                  Print one line with the crate version, short\n",
             "                             commit, and dirty flag, then exit 0. Never\n",
-            "                             loads a save, binds a listener, or reads env\n",
-            "                             files; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
+            "                             loads a save, binds a listener, or writes a\n",
+            "                             file; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
+            "                             detection. --json prints one deterministic\n",
+            "                             stable-key object\n",
+            "                             {\"status\":\"ok\",\"version\":…,\"commit\":…,\"dirty\":bool}\n",
+            "                             instead. A version invocation accepts only\n",
+            "                             --version and one optional --json in any\n",
+            "                             order; duplicates, `=` values, unknown flags,\n",
+            "                             positionals, and extra values exit 2 with\n",
+            "                             SERVER_VERSION status=error\n",
+            "                             code=version.argument_invalid on stderr\n",
             "\n",
             "Placement pricing smoke (D-045):\n",
             "  --live-pricing-smoke       Price a base-only package by its authored\n",
@@ -3371,10 +3495,12 @@ fn main() {
         print_usage();
         return;
     }
-    if has_flag("--version") {
-        let (version, commit, dirty) = build_identity();
-        println!("{}", version_marker(&version, &commit, dirty));
-        return;
+    if std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--version" || argument.starts_with("--version="))
+    {
+        let args: Vec<String> = std::env::args().collect();
+        run_version_cli(&args);
     }
 
     // One parsed argument list for the modes that need explicit values; every
