@@ -48,6 +48,28 @@ detection, which is how release builds stamp a clean identity. `--dry-run`
 (`./scripts/package_build.sh --dry-run DIR`) writes the same values to
 `version.json` next to each exported binary.
 
+`scripts/version.sh` resolves the same fields for build and package scripts:
+
+```bash
+./scripts/version.sh
+# version=0.1.0 commit=a1d9a10 dirty=0
+./scripts/version.sh --json
+# {"version":"0.1.0","commit":"a1d9a10","dirty":false}
+```
+
+The default text form is unchanged and remains the input for
+`scripts/package_build.sh` and `scripts/build_godot_ext.sh`. `--json` emits one
+compact JSON line with fixed key order (`version`, `commit`, `dirty`); `dirty`
+is a JSON boolean. Both forms honor the environment overrides and the same
+git/no-git fallback (`commit` is `"unknown"` and `dirty` is `false` without a
+checkout). Only no arguments or a single `--json` are accepted: unknown
+arguments, stray positionals, `--json=value`, and duplicate `--json` exit `2`
+with a message on stderr and nothing on stdout. An invalid
+`TOWNSMITH_DIRTY` (anything other than `0` or `1`) or a missing workspace
+version also exits `2`. `scripts/smoke_version.sh` covers text and JSON output,
+overrides, clean/dirty temp repositories, no-git fallback, and invalid
+arguments.
+
 ### Package manifest
 
 Every export or dry-run directory also gets `manifest.json` beside
