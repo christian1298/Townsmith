@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-21
 tags:
   - townsmith
   - playtest
@@ -415,16 +415,18 @@ An export never blocks on missing content. An empty tester name adds `tester_nam
 
 ### Summarizing exports
 
-`./scripts/check_playtest_report.sh` validates and aggregates capture exports with `scripts/summarize_playtest.py` (stdlib Python; no Godot, no display). Both default Q-101 captures (`route.id="q101"`) and `--profile m0` captures (`route.id="m0"`, 40-minute route) are accepted; Q-101-only output keeps the original Q-101 headings and JSON shape, while M0 or mixed runs label the route set and keep M0 stages in M0 order. With no arguments it reads every `*.json` in `docs/playtest/`; otherwise it forwards report paths, `--markdown`, `--json`, and `--self-test` to the Python tool:
+`./scripts/check_playtest_report.sh` validates and aggregates capture exports with `scripts/summarize_playtest.py` (stdlib Python; no Godot, no display). Both default Q-101 captures (`route.id="q101"`) and `--profile m0` captures (`route.id="m0"`, 40-minute route) are accepted; Q-101-only output keeps the original Q-101 headings and JSON shape, while M0 or mixed runs label the route set and keep M0 stages in M0 order. With no arguments it reads every `*.json` in `docs/playtest/`; otherwise it accepts report paths, `--markdown PATH`, `--json`, and `--self-test`. The wrapper parses `--json` as a strict single-line stdout mode (see below); `--markdown` and `--self-test` are forwarded to the Python tool:
 
 ```bash
 # Default: every *.json in docs/playtest/
 ./scripts/check_playtest_report.sh
 
-# One export, with derived outputs
+# One export, with a derived Markdown summary
 ./scripts/check_playtest_report.sh path/to/q101_capture.json \
-	--markdown /tmp/q101_summary.md \
-	--json /tmp/q101_summary.json
+	--markdown /tmp/q101_summary.md
+
+# One export, compact deterministic JSON on stdout
+./scripts/check_playtest_report.sh path/to/q101_capture.json --json
 
 # Exports stay in user:// until copied out:
 mkdir -p docs/playtest
@@ -432,7 +434,7 @@ cp ~/.local/share/godot/app_userdata/"Townsmith Phase 0"/q101_playtest_*.json \
 	docs/playtest/
 ```
 
-`PLAYTEST_DIR` overrides the report directory; `PLAYTEST_MD` and `PLAYTEST_JSON` write the derived outputs when the wrapper runs without arguments. Keep `summary.json` outside the report directory: the summarizer rejects its own aggregate when it finds it as input.
+`PLAYTEST_DIR` overrides the report directory; `PLAYTEST_MD` and `PLAYTEST_JSON` write the derived outputs when the wrapper runs without arguments. `PLAYTEST_JSON` and `scripts/summarize_playtest.py --json PATH` remain the file-output forms. Keep `summary.json` outside the report directory: the summarizer rejects its own aggregate when it finds it as input.
 
 A successful run ends with the machine-readable marker:
 
@@ -451,7 +453,13 @@ Aggregation semantics:
 
 - The text output has one row per report (tester, build, seed, hardware, stages, elapsed, issue count, status), then stage completion (`completed/reports` per segment), warnings by code, issues by severity and area, and the top five issues grouped by identical description. A grouped issue keeps its highest severity and its reproducible count.
 - Elapsed total/mean/min/max are over reports, not route segments. Per-report detail keeps the source path, warnings, notes, and issue rows.
-- The JSON output carries the same numbers in a fixed report order (argument order, or sorted filenames for a directory) with sorted keys, so repeated runs over unchanged files are byte-identical.
+- The file JSON output (`summarize_playtest.py --json PATH` or `PLAYTEST_JSON`) carries the same numbers in a fixed report order (argument order, or sorted filenames for a directory) with sorted keys, so repeated runs over unchanged files are byte-identical.
+- The wrapper `--json` stdout summary carries the same numbers as one compact, key-sorted JSON object on a single line (`check_schema: 1`, `tool: "check_playtest_report"`, `status`, `passed`, `failed`, `marker`, `errors`, `totals`, `stages`, `warnings`, `issues_by_severity`, `issues_by_area`, `top_issues`, `reports`, plus `routes` for M0/mixed runs). `status` is `ok` or `partial`; `passed` is `true` and `failed` is `false` for both valid statuses because the checker exits 0. `reports[]` keeps each report's `source` path, route, stages, warnings, issues, and counts.
+
+```bash
+./scripts/check_playtest_report.sh path/to/q101_capture.json --json
+# {"check_schema":1,"errors":[],"failed":false,...,"marker":"PLAYTEST_SUMMARY reports=1 completed=1 issues=2 status=ok","passed":true,...,"status":"ok","tool":"check_playtest_report",...}
+```
 
 Malformed input is a hard failure: an unreadable file, invalid JSON, a missing schema field, an unsupported `schema`/`format_version`, an unsupported `route.id`, disagreeing counters, or an aggregate passed as input prints one line and exits 2, with no marker:
 
@@ -461,7 +469,22 @@ PLAYTEST_SUMMARY_ERROR /path/to/q101_capture.json: invalid JSON at line 1 column
 
 Fix or remove the offending file. A valid partial report is not an error: it still aggregates, with `status=partial`. With no reports at all, the wrapper prints its usage and exits 2.
 
-`--self-test` runs the built-in complete/partial/malformed/version/multi-report/Q-101/M0/mixed-route fixtures and prints `PLAYTEST_SUMMARY_SELFTEST cases=27 status=ok`.
+With `--json`, an invalid report, missing path, empty report directory, or CLI error prints one bounded deterministic JSON error object on stdout and still exits 2 (the stderr `PLAYTEST_SUMMARY_ERROR` line is preserved for report errors):
+
+```json
+{"check_schema":1,"code":"invalid_report","error":"invalid JSON at line 1 column 2: Expecting property name enclosed in double quotes","failed":true,"marker":"","passed":false,"path":"/path/to/q101_capture.json","status":"error","tool":"check_playtest_report"}
+```
+
+| Error field | Meaning |
+|---|---|
+| `status` | Always `error`; `passed: false`, `failed: true`, `marker: ""`. |
+| `code` | Stable failure token: `invalid_report` for validation/read errors; CLI codes `invalid_json_value`, `duplicate_json`, `unknown_option`, `unexpected_positional`, `no_reports`, `duplicate_self_test`, `duplicate_markdown`, `missing_markdown_value`, or `invalid_argument`. |
+| `path` | Report path or label (for CLI errors `arguments`), collapsed to one line and bounded to 240 characters. |
+| `error` | One-line diagnostic, bounded to 512 characters; longer text ends in `...`. |
+
+`--json` is strict and order-independent: `--json=VALUE` is rejected, at most one `--json` is accepted, unknown flags and stray positionals (for example with `--self-test`) exit 2, and malformed `--json=VALUE` errors still emit the JSON error object when JSON was implied. Report paths, `--json`, and `--markdown PATH` may be given in any order; with no report paths `--json` reads `PLAYTEST_DIR` / `docs/playtest`. Without `--json`, the default text output, markers, exit codes, and `--self-test` behavior are byte-for-byte unchanged. Exit codes are `0` when reports are read (`status=ok` or `partial`), `1` is not used by this tool, and `2` for malformed input, usage errors, or unwritable outputs.
+
+`--self-test` runs the built-in complete/partial/malformed/version/multi-report/Q-101/M0/mixed-route fixtures plus deterministic wrapper JSON fixtures (success, partial, invalid, missing, strict flags, bounded errors, and unchanged text) and prints `PLAYTEST_SUMMARY_SELFTEST cases=27 status=ok`. `--self-test --json` prints the same result as one compact JSON object (`{"cases":27,"status":"ok","wrapper_cases":10}`).
 
 > [!warning] A summary is not a playtest
 > The summarizer only counts what an observer already recorded. It does not run the route, score R1–R5, or answer Q-101; a human must still run the session in §2 and write the record in §8. Q-101 stays open in [[09 - Open Questions]] until that record exists.
