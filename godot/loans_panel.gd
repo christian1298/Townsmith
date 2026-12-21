@@ -31,6 +31,28 @@ const UiMotion = preload("res://ui_motion.gd")
 
 const MAX_ROWS := 8
 const REVEAL_SECONDS := 0.10
+const SORT_DEFAULT := "default"
+const SORT_BALANCE := "balance"
+const SORT_INTEREST := "interest"
+const SORT_PAYOFF := "payoff"
+const SORT_ORIGINAL := "original"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_BALANCE, SORT_INTEREST, SORT_PAYOFF, SORT_ORIGINAL,
+]
+const SORT_KEYS := {
+	"default": "base.ui.debt.sort.default",
+	"balance": "base.ui.debt.sort.balance",
+	"interest": "base.ui.debt.sort.interest",
+	"payoff": "base.ui.debt.sort.payoff",
+	"original": "base.ui.debt.sort.original",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"balance": "Remaining principal",
+	"interest": "Interest/day",
+	"payoff": "Payoff day",
+	"original": "Original amount",
+}
 const REPAY_STEP := 1_000.0
 const BORROW_STEP := 1_000.0
 const BORROW_DEFAULT_AMOUNT := 50_000.0
@@ -148,6 +170,8 @@ var _borrow_amount_error_code := ""
 var _borrow_refusal_code := ""
 var _borrow_tween = null
 var _action_bar: HBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _copy_button: Button
 var _export_button: Button
 var _status: Label
@@ -330,6 +354,10 @@ func _init() -> void:
 	_export_button.pressed.connect(_on_export_pressed)
 	_action_bar.add_child(_export_button)
 
+	_sort_button = _make_action_button("Sort: Default", "LoansSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
+
 	_status = Label.new()
 	_status.name = "LoansStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -454,7 +482,11 @@ func refresh(data: Dictionary) -> Dictionary:
 	var state: Dictionary = data.duplicate(true) if data is Dictionary else {}
 	_state = state
 	_available = bool(state.get("ok", false))
+	var was_open := _open_economy
 	_open_economy = _available and bool(state.get("open", false))
+	# Session-only sort: a closed section or a fresh open starts at Default.
+	if not _open_economy or not was_open:
+		_sort_mode = SORT_DEFAULT
 	_balance = _finite_or(state.get("balance", 0.0), 0.0) if _open_economy else 0.0
 	_bankrupt = _open_economy and bool(state.get("bankrupt", false))
 	_can_borrow = _open_economy and bool(state.get("can_borrow", false))
@@ -477,6 +509,7 @@ func refresh(data: Dictionary) -> Dictionary:
 				var entry := _parse_loan(loan, parsed.size())
 				parsed.append(entry)
 	_loans = parsed
+	_apply_sort()
 	_loan_count = maxi(0, int(state.get("loan_count", parsed.size()))) if _open_economy else 0
 	var computed_debt := 0.0
 	for loan in parsed:
@@ -509,6 +542,9 @@ func refresh(data: Dictionary) -> Dictionary:
 
 
 func reveal() -> void:
+	# Sort is session-only presentation state; opening the dashboard section
+	# always returns to the canonical Default order.
+	reset_sort(false)
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -562,6 +598,82 @@ func borrow_refusal_code() -> String:
 
 func borrow_refusal_text_for(code: String) -> String:
 	return _borrow_reason_text_for(code)
+
+
+# --- sort interface --------------------------------------------------------
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
+func sort_available() -> bool:
+	return _sort_enabled()
+
+
+func focus_sort() -> bool:
+	if not _sort_enabled() or not _sort_button.is_visible_in_tree():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+## Select a deterministic presentation sort mode. Unknown modes and a closed,
+## unavailable, hidden, or form-blocked section are refused without changing
+## state; the mode is session-only and never writes a store or save.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not SORT_ORDER.has(mode) or not _sort_enabled() or any_form_open():
+		return false
+	_sort_mode = mode
+	_apply_sort()
+	_apply_state()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+func cycle_sort(step: int = 1, announce_change: bool = true) -> bool:
+	if not _sort_enabled() or any_form_open():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	return select_sort(
+		str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())]),
+		announce_change)
+
+
+## Reset to Default; returns true only when the mode actually changed.
+func reset_sort(announce_change: bool = false) -> bool:
+	var changed := _sort_mode != SORT_DEFAULT
+	_sort_mode = SORT_DEFAULT
+	_apply_sort()
+	if _title != null:
+		_apply_state()
+	if announce_change and changed:
+		_announce(_sort_announcement(), "sort")
+	return changed
 
 
 # --- smoke / integration interface -----------------------------------------
@@ -656,6 +768,13 @@ func accessibility_snapshot() -> Dictionary:
 		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
 		"export": _export_button.accessibility_name if _export_button != null else "",
 		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"sort": {
+			"text": sort_text(),
+			"name": sort_a11y_name(),
+			"description": sort_a11y_description(),
+			"mode": _sort_mode,
+			"enabled": _sort_enabled(),
+		},
 		"status": _status.accessibility_name if _status != null else "",
 		"status_desc": _status.accessibility_description if _status != null else "",
 		"live": {
@@ -930,6 +1049,8 @@ func focused_control_id() -> String:
 		return "repay_%d" % row
 	if _borrow_button != null and _borrow_button.has_focus():
 		return "borrow"
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -959,6 +1080,8 @@ func focus_first() -> bool:
 
 func focus_last() -> bool:
 	if _export_enabled() and focus_export():
+		return true
+	if _sort_enabled() and focus_sort():
 		return true
 	if _borrow_allowed() and focus_borrow():
 		return true
@@ -1113,12 +1236,12 @@ func live_text() -> String:
 
 
 func has_action_focus() -> bool:
-	if _copy_button != null and _copy_button.has_focus():
-		return true
-	return _export_button != null and _export_button.has_focus()
+	return not focused_action().is_empty()
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -1166,6 +1289,14 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_loans()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				return _cycle_sort_focus(-1)
+			if code == KEY_RIGHT \
+					or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return _cycle_sort_focus(1)
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -1174,6 +1305,9 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 			_switch_action(-1)
 			return true
 		if not shift and not ctrl and code == KEY_RIGHT:
+			if _export_button != null and _export_button.has_focus() \
+					and _sort_enabled() and focus_sort():
+				return true
 			_switch_action(1)
 			return true
 	return false
@@ -1406,6 +1540,8 @@ func is_first_control_focused() -> bool:
 func is_last_control_focused() -> bool:
 	if _actions_enabled():
 		return has_action_focus()
+	if _sort_enabled() and has_sort_focus():
+		return true
 	if _borrow_button != null and _borrow_button.has_focus():
 		return true
 	if _loans.size() > 0:
@@ -1495,12 +1631,40 @@ func handle_pad(action: String) -> bool:
 				_on_borrow_cancel_pressed()
 				return true
 		return false
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return _cycle_sort_focus(-1)
+			"ui_right":
+				return _cycle_sort_focus(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				if _export_enabled() and focus_export():
+					return true
+				if _borrow_allowed() and focus_borrow():
+					return true
+				if _loans.size() > 0:
+					return _focus_row(_loans.size() - 1)
+				return false
+			"ui_down":
+				if _copy_enabled() and focus_copy():
+					return true
+				if _borrow_allowed() and focus_borrow():
+					return true
+				if _loans.size() > 0:
+					return _focus_row(0)
+				return false
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
 				_switch_action(-1)
 				return true
 			"ui_right":
+				if _export_button != null and _export_button.has_focus() \
+						and _sort_enabled() and focus_sort():
+					return true
 				_switch_action(1)
 				return true
 			"ui_accept":
@@ -1513,6 +1677,9 @@ func handle_pad(action: String) -> bool:
 					return _focus_row(_loans.size() - 1)
 				return false
 			"ui_down":
+				if _export_button != null and _export_button.has_focus() \
+						and _sort_enabled() and focus_sort():
+					return true
 				return false
 		return false
 	var row := focused_row()
@@ -1567,6 +1734,13 @@ func focus_neighbors_ok() -> bool:
 	if _borrow_button == null or _borrow_button.focus_neighbor_top.is_empty() \
 			or _borrow_button.focus_neighbor_bottom.is_empty() \
 			or not _borrow_button.has_theme_stylebox_override("focus"):
+		ok = false
+	if _sort_button == null \
+			or _sort_button.focus_neighbor_left.is_empty() \
+			or _sort_button.focus_neighbor_right.is_empty() \
+			or _sort_button.focus_neighbor_top.is_empty() \
+			or _sort_button.focus_neighbor_bottom.is_empty() \
+			or not _sort_button.has_theme_stylebox_override("focus"):
 		ok = false
 	if _copy_button == null or _export_button == null \
 			or _copy_button.focus_neighbor_left.is_empty() \
@@ -1642,6 +1816,7 @@ func _parse_loan(raw: Dictionary, row_index: int) -> Dictionary:
 		"projected_interest": projected_interest,
 		"total_remaining": total_remaining,
 		"payoff_day": payoff_day,
+		"raw": raw,
 	}
 
 
@@ -2102,6 +2277,109 @@ func _apply_borrow() -> void:
 		A11Y_DESCRIPTION_LIMIT)
 
 
+func _sort_enabled() -> bool:
+	return _sort_button != null and _available and _open_economy \
+		and is_inside_tree() and is_visible_in_tree()
+
+
+func _apply_sort() -> void:
+	if _loans.size() < 2:
+		return
+	_loans.sort_custom(_loan_sort_less)
+
+
+## Default keeps the persisted payload order; every other mode compares the
+## numeric primary key ascending, then loan index, then payload position.
+func _loan_sort_less(a: Dictionary, b: Dictionary) -> bool:
+	if _sort_mode == SORT_DEFAULT:
+		return int(a.get("row", 0)) < int(b.get("row", 0))
+	var key_a = _loan_sort_key(a)
+	var key_b = _loan_sort_key(b)
+	var has_a := key_a != null
+	var has_b := key_b != null
+	if has_a != has_b:
+		return has_a
+	if has_a and float(key_a) != float(key_b):
+		return float(key_a) < float(key_b)
+	var index_a := _loan_sort_index(a)
+	var index_b := _loan_sort_index(b)
+	if index_a != index_b:
+		return index_a < index_b
+	return int(a.get("row", 0)) < int(b.get("row", 0))
+
+
+## Numeric-aware primary key for the active mode; null (sorted last) for
+## absent, non-finite, or non-positive values.
+func _loan_sort_key(loan: Dictionary) -> Variant:
+	var value := 0.0
+	match _sort_mode:
+		SORT_BALANCE:
+			value = float(loan.get("balance", 0.0))
+		SORT_INTEREST:
+			value = float(loan.get("interest_per_day", 0.0))
+		SORT_PAYOFF:
+			value = float(loan.get("payoff_day", 0))
+		SORT_ORIGINAL:
+			value = float(loan.get("principal", 0.0))
+		_:
+			return null
+	if not is_finite(value) or value <= 0.0:
+		return null
+	return value
+
+
+func _loan_sort_index(loan: Dictionary) -> int:
+	var index := int(loan.get("index", -1))
+	return index if index >= 0 else 0x7fffffff
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(str(SORT_KEYS[mode]), str(SORT_FALLBACKS.get(mode, "Default")))
+	return _t("base.ui.debt.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(
+		_t("base.ui.debt.sort.label", "Sort: {mode}", {"mode": mode_text}),
+		A11Y_NAME_LIMIT)
+	_sort_button.accessibility_name = _clip(
+		_t("base.ui.debt.sort.a11y_name", "Sort loans: {mode}", {"mode": mode_text}),
+		A11Y_NAME_LIMIT)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.debt.sort.desc",
+			"Press Enter, Space, A, Left, or Right to change the loan sort order."),
+		A11Y_DESCRIPTION_LIMIT)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _loans.is_empty():
+		return _t(
+			"base.ui.debt.sort.announce_empty", "Sorted by {mode}. No loans.",
+			{"mode": mode_text})
+	return _t(
+		"base.ui.debt.sort.announce", "Sorted by {mode}. {count} loans.",
+		{"mode": mode_text, "count": _fmt_int(_loans.size())})
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus() and is_inside_tree():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _cycle_sort_focus(step: int) -> bool:
+	if not has_sort_focus():
+		return false
+	var effective := -step if is_layout_rtl() else step
+	return cycle_sort(effective)
+
+
 func _refresh_labels() -> void:
 	accessibility_name = _clip(_t("base.ui.debt.a11y.title", "Loans & debt"), A11Y_NAME_LIMIT)
 	accessibility_description = _clip(
@@ -2117,6 +2395,7 @@ func _refresh_labels() -> void:
 				"base.ui.debt.a11y.description",
 				"Active loans and early repayment."),
 			A11Y_DESCRIPTION_LIMIT)
+	_refresh_sort_label()
 	if _copy_button != null:
 		_copy_button.text = _t("base.ui.debt.copy", "Copy")
 		_copy_button.accessibility_name = _clip(
@@ -2776,8 +3055,16 @@ func _sync_actions() -> void:
 		_export_button.disabled = not enabled
 		_export_button.focus_mode = (
 			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
-	if not enabled and has_action_focus():
+	var sort_enabled := _sort_enabled()
+	if _sort_button != null:
+		_sort_button.visible = _available and _open_economy
+		_sort_button.disabled = not sort_enabled
+		_sort_button.focus_mode = (
+			Control.FOCUS_ALL if sort_enabled else Control.FOCUS_NONE)
+	if not enabled:
 		_release_action_focus()
+	if not sort_enabled and has_sort_focus() and _sort_button != null:
+		_sort_button.release_focus()
 	_wire_action_neighbors()
 
 
@@ -2798,11 +3085,14 @@ func _switch_action(step: int) -> void:
 	var actions: Array = [_copy_button, _export_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		var control = actions[i]
+		if control != null and (control as Control).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	var target = actions[next]
+	if target != null:
+		(target as Control).grab_focus()
 
 
 func _activate_action() -> void:
@@ -2810,6 +3100,8 @@ func _activate_action() -> void:
 		copy_loans()
 	elif _export_button != null and _export_button.has_focus():
 		export_loans()
+	elif _sort_button != null and _sort_button.has_focus():
+		cycle_sort(1)
 
 
 func _on_copy_pressed() -> void:
@@ -2932,6 +3224,16 @@ func _loan_export_less(a: Dictionary, b: Dictionary) -> bool:
 
 func _ordered_export_loans() -> Array:
 	var ordered: Array = []
+	# Non-Default modes share the exact presentation order of the visible rows
+	# (already filtered and sorted) so display, a11y, and Copy/Export agree.
+	if _sort_mode != SORT_DEFAULT:
+		for loan in _loans:
+			ordered.append({
+				"order": int(loan.get("row", 0)),
+				"index": loan.get("index", null),
+				"raw": loan.get("raw", {}),
+			})
+		return ordered
 	var entries := _raw_loan_entries()
 	for order in entries.size():
 		var raw: Dictionary = entries[order]
@@ -3392,6 +3694,7 @@ func _snapshot() -> Dictionary:
 		"balance": _balance,
 		"row_count": _loans.size(),
 		"empty": _open_economy and _loans.is_empty(),
+		"sort": _sort_mode,
 		"confirm_open": _confirm_open,
 		"confirm_index": _confirm_index,
 		"confirm_amount": _confirm_amount,
@@ -3619,10 +3922,26 @@ func _wire_action_neighbors() -> void:
 			anchor = _row_widgets[visible_rows - 1]["button"]
 	if anchor == null or not is_instance_valid(anchor) or not anchor.is_inside_tree():
 		anchor = _copy_button
-	_copy_button.focus_neighbor_top = anchor.get_path()
-	_export_button.focus_neighbor_top = anchor.get_path()
-	_copy_button.focus_neighbor_bottom = anchor.get_path()
-	_export_button.focus_neighbor_bottom = anchor.get_path()
+	var sort_control: Control = null
+	if _sort_button != null and _sort_button.is_inside_tree():
+		sort_control = _sort_button
+	if sort_control != null:
+		# Copy -> Export -> Sort -> Copy is one closed action ring.
+		_copy_button.focus_neighbor_left = sort_control.get_path()
+		_export_button.focus_neighbor_right = sort_control.get_path()
+		_sort_button.focus_neighbor_left = _export_button.get_path()
+		_sort_button.focus_neighbor_right = _copy_button.get_path()
+		_sort_button.focus_neighbor_top = anchor.get_path()
+		_sort_button.focus_neighbor_bottom = _copy_button.get_path()
+		_copy_button.focus_neighbor_top = sort_control.get_path()
+		_export_button.focus_neighbor_top = sort_control.get_path()
+		_copy_button.focus_neighbor_bottom = sort_control.get_path()
+		_export_button.focus_neighbor_bottom = sort_control.get_path()
+	else:
+		_copy_button.focus_neighbor_top = anchor.get_path()
+		_export_button.focus_neighbor_top = anchor.get_path()
+		_copy_button.focus_neighbor_bottom = anchor.get_path()
+		_export_button.focus_neighbor_bottom = anchor.get_path()
 	if _borrow_button != null and _borrow_button.is_inside_tree():
 		if anchor == _borrow_button and _actions_enabled():
 			_borrow_button.focus_neighbor_bottom = _copy_button.get_path()
