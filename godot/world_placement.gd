@@ -8670,7 +8670,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
 		elif action == "ui_down":
-			if not maintenance_panel.has_action_focus() \
+			if maintenance_panel.has_sort_focus() \
+					and maintenance_panel.handle_pad("ui_down"):
+				handled = true
+			elif not maintenance_panel.has_action_focus() \
 					and maintenance_panel.focus_actions_first():
 				handled = true
 			elif advisor_panel != null and advisor_panel.count() > 0 \
