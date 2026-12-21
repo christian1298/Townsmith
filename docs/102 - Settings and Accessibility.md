@@ -982,6 +982,10 @@ chords in EN/DE, and the boot line.
 
 - **Overlay data table sort:** `Ctrl+T` adds a focusable Sort button cycling Default → each visible column ascending/descending with numeric-aware comparison (plain signed decimals and trailing `%`, numeric before text in ascending order), case-insensitive lexicographic fallback, and original model row index ascending tie-breaks in both directions; sort applies after the 64-char filter and before grid rows, a11y labels, focus/navigation indices, Copy TSV, and Export TSV bounds, disables cleanly on empty/unavailable tables, resets on Open, preserves filter-field typed/caret keys, grid navigation, RTL/focus styles, Copy/Export/Close, and bounded polite status/live announcements; EN/DE keys under `base.ui.data_table.sort.*` (world table 5,732 keys); read-only with no store/save/render checksum changes (`DATA_TABLE_SORT status=ok checks=155 column=1 asc=1 desc=1 filter=1 export=1 tie=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_data_table_sort.sh`).
 
+### Wave 97 loans sort (2026-12-21)
+
+- **F1 Loans & debt sort:** one focusable Sort control cycles Default (exact persisted row order and legacy Copy/Export bytes), Remaining principal, Interest/day, Payoff day, and Original amount with numeric-aware ascending comparison, missing/non-positive values last, and loan-index then payload-position tie-breakers; sorting applies after filtering and before the eight-row display cap, a11y text, and Copy/Export, resets to Default on reveal/open and closed payloads, survives refreshes while open, and is session-only with no store or save writes; Left/Right cycle with RTL mirroring, Enter/Space/A/click cycle forward, Up/Down move to Export/Copy, polite live announcements are bounded, photo mode hides and refuses, and EN/DE keys live under `base.ui.debt.sort.*` (`LOANS_SORT status=ok checks=<n> principal=1 interest=1 payoff=1 amount=1 tie=1 default=1 export=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_loans_sort.sh`, two identical isolated runs).
+
 ## 7. Testing
 
 ```bash
