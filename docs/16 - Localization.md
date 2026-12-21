@@ -699,6 +699,29 @@ byte-identical. `--self-test` runs both phases on throwaway fixtures and ends
 with `LOCALE_JSON_SELFTEST cases=10 status=ok`; `--root DIR` is the documented
 test-only override for fixture tables.
 
+### Standalone UI smoke runner JSON output (2026-12-21)
+
+`scripts/run_standalone_ui_smokes.sh` keeps its text contract (`SHARD SHARDS`
+runs a shard, `--names` lists names) and adds `--json`, which prints exactly
+one compact object on stdout:
+
+```json
+{"status":"ok","shard":0,"shards":180,"total":180,"ran":1}
+```
+
+`total` is the registry size and `ran` is the number of smokes the shard
+executed. In JSON run mode each smoke's verbose output goes to stderr; a
+failure stops the shard and keeps the smoke's exit code (`timeout` stays 124):
+`{"status":"error","shard":0,"shards":180,"name":"smoke_x","exit":7}`.
+`--names --json` prints `{"status":"ok","count":180,"names":[...]}` in registry
+order, and a duplicate name prints
+`{"status":"error","code":"duplicate_smoke","name":"..."}` with exit 1. Strict
+arguments reject duplicate flags, `--json=VALUE`, unknown flags, non-numeric or
+out-of-range shards, and extra positionals with a bounded stderr message and
+exit 2. `--self-test` runs deterministic fixtures through the documented
+test-only `TOWNSMITH_UI_SMOKE_FIXTURES` override and ends with
+`UI_REGISTRY_JSON_SELFTEST cases=17 status=ok`.
+
 ## 13. Roadmap
 
 | Phase | Work |
