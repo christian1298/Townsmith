@@ -113,6 +113,20 @@ const A11Y_DESCRIPTION_MAX := 160
 const NOTIFICATION_A11Y_MAX := 120
 ## "All" choice shared by the notification-history filters.
 const NOTIFICATION_FILTER_ALL := "all"
+## Deterministic read-only presentation sort modes for the notification history.
+const NOTIFICATION_SORT_NEWEST := "newest"
+const NOTIFICATION_SORT_OLDEST := "oldest"
+const NOTIFICATION_SORT_SEVERITY := "severity"
+const NOTIFICATION_SORT_CATEGORY := "category"
+const NOTIFICATION_SORT_NAME := "name"
+const NOTIFICATION_SORT_ORDER := [
+	NOTIFICATION_SORT_NEWEST,
+	NOTIFICATION_SORT_OLDEST,
+	NOTIFICATION_SORT_SEVERITY,
+	NOTIFICATION_SORT_CATEGORY,
+	NOTIFICATION_SORT_NAME,
+]
+const NOTIFICATION_SEVERITY_RANK := {"info": 1, "warning": 2, "error": 3}
 ## Bounded live search query length in the notification history.
 const NOTIFICATION_SEARCH_MAX_LENGTH := 64
 ## Copy/Export bounds and default destination for the notification history.
@@ -205,6 +219,9 @@ var _notifications_clears := 0
 ## never mutates, clears, or reorders stored entries.
 var _notification_category_filter := NOTIFICATION_FILTER_ALL
 var _notification_severity_filter := NOTIFICATION_FILTER_ALL
+## Session-only display sort over the filtered history. Presentation only:
+## never mutates, clears, reorders stored entries, or touches any save/wire/ack.
+var _notification_sort_mode := NOTIFICATION_SORT_NEWEST
 ## Live search query (raw field text; trimmed/case-folded only for matching).
 ## Session-only like the filters: never written to saves or profile files.
 var _notification_search := ""
@@ -220,6 +237,7 @@ var _notifications_list: VBoxContainer
 var _notifications_empty: Label
 var _notifications_category_filter_button: Button
 var _notifications_severity_filter_button: Button
+var _notifications_sort_button: Button
 var _notifications_search_edit: LineEdit
 var _notifications_search_clear: Button
 var _notifications_copy: Button
@@ -1412,6 +1430,19 @@ func _build_notifications_overlay() -> void:
 	)
 	filter_column.add_child(_notifications_severity_filter_button)
 
+	_notifications_sort_button = Button.new()
+	_notifications_sort_button.name = "Sort"
+	_notifications_sort_button.custom_minimum_size = Vector2(460.0, 36.0)
+	_notifications_sort_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_notifications_sort_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_notifications_sort_button.focus_mode = Control.FOCUS_ALL
+	_notifications_sort_button.add_theme_font_size_override("font_size", 15)
+	_notifications_sort_button.pressed.connect(_notification_sort_pressed)
+	_notifications_sort_button.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_sort_button)
+	)
+	filter_column.add_child(_notifications_sort_button)
+
 	var search_row := HBoxContainer.new()
 	search_row.name = "SearchRow"
 	search_row.add_theme_constant_override("separation", 8)
@@ -1673,10 +1704,12 @@ func _build_controls_overlay() -> void:
 
 
 ## Rebuild the scroll list from the filtered history and rewire the closed
-## focus ring (entry rows, the two filter controls, Clear all when enabled,
-## then Close). Filtering keeps the model's chronological order and only
-## chooses which entries render. The newest entry owns the initial focus so a
-## keyboard/pad player lands on the message they missed.
+## focus ring (entry rows, the two filter controls, Sort, search, Clear all
+## when enabled, then Close). Filters and search choose which entries render
+## first, then the session sort applies with a deterministic total order.
+## Default/newest preserves the model's existing arrival order. The newest
+## entry owns the initial focus so a keyboard/pad player lands on the message
+## they missed.
 func _refresh_notifications() -> void:
 	if _notifications_list == null:
 		return
@@ -1691,7 +1724,7 @@ func _refresh_notifications() -> void:
 		history = _toast_center.entries()
 	var now := _notification_now()
 	var search_query := _notification_search_normalized()
-	var display_index := 0
+	var candidates: Array = []
 	for history_index in history.size():
 		var entry: Dictionary = history[history_index]
 		if not _notification_entry_matches_filters(entry):
@@ -1703,6 +1736,20 @@ func _refresh_notifications() -> void:
 					entry, formatted, focus, search_query
 				):
 			continue
+		candidates.append({
+			"history_index": history_index,
+			"entry": entry,
+			"formatted": formatted,
+			"focus": focus,
+		})
+	if _notification_sort_mode != NOTIFICATION_SORT_NEWEST:
+		candidates.sort_custom(_notification_sort_before)
+	var display_index := 0
+	for candidate in candidates:
+		var history_index := int(candidate.get("history_index", 0))
+		var entry: Dictionary = candidate.get("entry", {})
+		var formatted: Dictionary = candidate.get("formatted", {})
+		var focus: Dictionary = candidate.get("focus", {})
 		var actionable := not focus.is_empty()
 		var row := Button.new()
 		row.name = "Notification%d" % display_index
@@ -1774,6 +1821,8 @@ func _refresh_notifications() -> void:
 		_notifications_focusables.append(row)
 	_notifications_focusables.append(_notifications_category_filter_button)
 	_notifications_focusables.append(_notifications_severity_filter_button)
+	if _notifications_sort_button != null:
+		_notifications_focusables.append(_notifications_sort_button)
 	if _notifications_search_edit != null:
 		_notifications_focusables.append(_notifications_search_edit)
 	if _notifications_search_clear != null and not _notifications_search_clear.disabled:
@@ -1914,6 +1963,107 @@ func _notification_filter_value_text(kind: String, value: String) -> String:
 func _severity_fallback(value: String) -> String:
 	var fallback := value.capitalize() if ToastCenter.SEVERITIES.has(value) else "Info"
 	return _t("base.ui.notifications.severity." + value, fallback)
+
+
+func _notification_sort_value_text(mode: String) -> String:
+	var fallback := mode.capitalize()
+	if mode == NOTIFICATION_SORT_NEWEST:
+		fallback = "Newest"
+	elif mode == NOTIFICATION_SORT_OLDEST:
+		fallback = "Oldest"
+	return _t("base.ui.notifications.sort.value." + mode, fallback)
+
+
+## Deterministic tie-breaker for primary sort keys: newer simulated day/time
+## first, then higher sequence, then the stored arrival order. `-1` means `a`
+## sorts before `b`.
+func _notification_compare_newer_first(a: Dictionary, b: Dictionary) -> int:
+	var a_entry: Dictionary = a.get("entry", {})
+	var b_entry: Dictionary = b.get("entry", {})
+	var a_day := int(a_entry.get("day", 1))
+	var b_day := int(b_entry.get("day", 1))
+	if a_day != b_day:
+		return -1 if a_day > b_day else 1
+	var a_at := float(a_entry.get("at_seconds", 0.0))
+	var b_at := float(b_entry.get("at_seconds", 0.0))
+	if not is_equal_approx(a_at, b_at):
+		return -1 if a_at > b_at else 1
+	var a_seq := int(a_entry.get("seq", 0))
+	var b_seq := int(b_entry.get("seq", 0))
+	if a_seq != b_seq:
+		return -1 if a_seq > b_seq else 1
+	var a_time := str(a_entry.get("time", "00:00"))
+	var b_time := str(b_entry.get("time", "00:00"))
+	if a_time != b_time:
+		return -1 if a_time > b_time else 1
+	return 0
+
+
+## Total-order comparator over filtered candidate rows. Equal severity,
+## category, or name never reorders arbitrarily because every branch falls
+## through to the deterministic day/time/seq/arrival tie-breaker.
+func _notification_sort_before(a: Dictionary, b: Dictionary) -> bool:
+	var mode := _notification_sort_mode
+	var compared := 0
+	if mode == NOTIFICATION_SORT_OLDEST:
+		compared = -_notification_compare_newer_first(a, b)
+	elif mode == NOTIFICATION_SORT_SEVERITY:
+		var a_severity := int(NOTIFICATION_SEVERITY_RANK.get(
+			str((a.get("entry", {}) as Dictionary).get("severity", "info")), 0
+		))
+		var b_severity := int(NOTIFICATION_SEVERITY_RANK.get(
+			str((b.get("entry", {}) as Dictionary).get("severity", "info")), 0
+		))
+		if a_severity != b_severity:
+			compared = -1 if a_severity > b_severity else 1
+	elif mode == NOTIFICATION_SORT_CATEGORY:
+		var a_category := str((a.get("entry", {}) as Dictionary).get(
+			"category", ToastCenter.DEFAULT_CATEGORY
+		))
+		var b_category := str((b.get("entry", {}) as Dictionary).get(
+			"category", ToastCenter.DEFAULT_CATEGORY
+		))
+		if a_category != b_category:
+			compared = -1 if a_category < b_category else 1
+	elif mode == NOTIFICATION_SORT_NAME:
+		var a_text := str((a.get("entry", {}) as Dictionary).get("text", ""))
+		var b_text := str((b.get("entry", {}) as Dictionary).get("text", ""))
+		var a_fold := a_text.to_lower()
+		var b_fold := b_text.to_lower()
+		if a_fold != b_fold:
+			compared = -1 if a_fold < b_fold else 1
+		elif a_text != b_text:
+			compared = -1 if a_text < b_text else 1
+	if compared == 0:
+		compared = _notification_compare_newer_first(a, b)
+	var a_index := int(a.get("history_index", 0))
+	var b_index := int(b.get("history_index", 0))
+	if compared == 0:
+		if mode == NOTIFICATION_SORT_OLDEST:
+			compared = -1 if a_index > b_index else (1 if a_index < b_index else 0)
+		else:
+			compared = -1 if a_index < b_index else (1 if a_index > b_index else 0)
+	return compared < 0
+
+
+func _apply_notification_sort_labels() -> void:
+	if _notifications_sort_button == null:
+		return
+	var value := _notification_sort_value_text(_notification_sort_mode)
+	var label := _t(
+		"base.ui.notifications.sort.label",
+		"Sort: {value}",
+		{"value": value}
+	)
+	_notifications_sort_button.text = label
+	_notifications_sort_button.accessibility_name = _notification_bounded(label)
+	_notifications_sort_button.accessibility_description = _notification_bounded(
+		_t(
+			"base.ui.notifications.sort.a11y",
+			"Sort notifications: {value}. Activate or Left/Right to cycle.",
+			{"value": value}
+		)
+	)
 
 
 func _apply_notification_filter_labels() -> void:
@@ -2591,6 +2741,7 @@ func _apply_notifications_labels() -> void:
 			)
 		)
 	_apply_notification_filter_labels()
+	_apply_notification_sort_labels()
 	_apply_notification_search_labels()
 	_apply_notifications_button_labels()
 
@@ -4319,6 +4470,8 @@ func _activate_notifications() -> void:
 		_cycle_notification_category(1)
 	elif control == _notifications_severity_filter_button:
 		_cycle_notification_severity(1)
+	elif control == _notifications_sort_button:
+		_cycle_notification_sort(1)
 	elif control == _notifications_search_edit:
 		# Live search already applied; Enter/A in the field does not fly to a
 		# row or toggle anything.
@@ -4478,6 +4631,9 @@ func _cycle_notification_filter_from_focus(step: int) -> bool:
 	if id == "notifications_severity":
 		_cycle_notification_severity(step)
 		return true
+	if id == "notifications_sort":
+		_cycle_notification_sort(step)
+		return true
 	return false
 
 
@@ -4487,6 +4643,10 @@ func _notification_category_pressed() -> void:
 
 func _notification_severity_pressed() -> void:
 	_cycle_notification_severity(1)
+
+
+func _notification_sort_pressed() -> void:
+	_cycle_notification_sort(1)
 
 
 ## Live search input. The LineEdit stays the source of the visible text while
@@ -4581,6 +4741,48 @@ func _cycle_notification_severity(step: int) -> void:
 	_after_notification_filter_change(_notifications_severity_filter_button)
 
 
+## Cycle the read-only presentation sort (Newest, Oldest, Severity, Category,
+## Name). Focus stays on the sort control across refresh; filters and search
+## stay active and are applied before the sort.
+func _cycle_notification_sort(step: int) -> void:
+	if not _notifications_open:
+		return
+	var current := maxi(0, NOTIFICATION_SORT_ORDER.find(_notification_sort_mode))
+	var next := wrapi(current + step, 0, NOTIFICATION_SORT_ORDER.size())
+	_notification_sort_mode = str(NOTIFICATION_SORT_ORDER[next])
+	_after_notification_sort_change()
+
+
+## Programmatic session sort setter used by deterministic smokes. Unknown
+## modes leave the current selection unchanged; valid modes refresh/announce
+## through the same path as keyboard, pad, and click activation.
+func set_notification_sort_mode(mode: String, announce: bool = true) -> bool:
+	if not NOTIFICATION_SORT_ORDER.has(mode):
+		return false
+	if _notification_sort_mode == mode:
+		if _notifications_open:
+			_apply_notification_sort_labels()
+		return true
+	_notification_sort_mode = mode
+	_apply_notification_sort_labels()
+	if _notifications_open:
+		var previous: Control = _notifications_sort_button
+		_refresh_notifications()
+		if announce:
+			_announce_notification_filter_result()
+		if previous != null and _notifications_focusables.has(previous):
+			_set_notifications_focus(_notifications_focusables.find(previous))
+	return true
+
+
+func _after_notification_sort_change() -> void:
+	_apply_notification_sort_labels()
+	_refresh_notifications()
+	_announce_notification_filter_result()
+	var index := _notifications_focusables.find(_notifications_sort_button)
+	_set_notifications_focus(index if index >= 0 else 0)
+
+
 func _after_notification_filter_change(control: Control) -> void:
 	_apply_notification_filter_labels()
 	_refresh_notifications()
@@ -4592,14 +4794,42 @@ func _after_notification_filter_change(control: Control) -> void:
 func _announce_notification_filter_result() -> void:
 	if _notifications_status == null:
 		return
+	var sort_value := _notification_sort_value_text(_notification_sort_mode)
+	var sorted_active := _notification_sort_mode != NOTIFICATION_SORT_NEWEST
 	if _notifications_filter_empty:
 		_notifications_status.text = _notification_empty_copy(false)
 	elif _notification_search_active():
+		if sorted_active:
+			_notifications_status.text = _t(
+				"base.ui.notifications.sort.result_search",
+				"Search: {query} · Sort: {value} · {count} shown",
+				{
+					"query": _notification_search.strip_edges(),
+					"value": sort_value,
+					"count": str(_notifications_rows.size()),
+				}
+			)
+		else:
+			_notifications_status.text = _t(
+				"base.ui.notifications.filter.result_search",
+				"Search: {query} · Category: {category} · Severity: {severity} · {count} shown",
+				{
+					"query": _notification_search.strip_edges(),
+					"category": _notification_filter_value_text(
+						"category", _notification_category_filter
+					),
+					"severity": _notification_filter_value_text(
+						"severity", _notification_severity_filter
+					),
+					"count": str(_notifications_rows.size()),
+				}
+			)
+	elif sorted_active:
 		_notifications_status.text = _t(
-			"base.ui.notifications.filter.result_search",
-			"Search: {query} · Category: {category} · Severity: {severity} · {count} shown",
+			"base.ui.notifications.sort.result",
+			"Sort: {value} · Category: {category} · Severity: {severity} · {count} shown",
 			{
-				"query": _notification_search.strip_edges(),
+				"value": sort_value,
 				"category": _notification_filter_value_text(
 					"category", _notification_category_filter
 				),
@@ -5129,6 +5359,8 @@ func _notification_focus_id() -> String:
 		return "notifications_category"
 	if control == _notifications_severity_filter_button:
 		return "notifications_severity"
+	if control == _notifications_sort_button:
+		return "notifications_sort"
 	if control == _notifications_search_edit:
 		return "notifications_search"
 	if control == _notifications_search_clear:
@@ -6156,6 +6388,14 @@ func notification_severity_filter() -> String:
 	return _notification_severity_filter
 
 
+func notification_sort_mode() -> String:
+	return _notification_sort_mode
+
+
+func notification_sort_button() -> Button:
+	return _notifications_sort_button
+
+
 func notification_search_text() -> String:
 	return _notification_search
 
@@ -6306,10 +6546,12 @@ func notifications_snapshot() -> Dictionary:
 		"filters": {
 			"category": _a11y_entry(_notifications_category_filter_button),
 			"severity": _a11y_entry(_notifications_severity_filter_button),
+			"sort": _a11y_entry(_notifications_sort_button),
 			"search": _a11y_entry(_notifications_search_edit),
 			"search_clear": _a11y_entry(_notifications_search_clear),
 			"category_value": notification_category_filter(),
 			"severity_value": notification_severity_filter(),
+			"sort_value": notification_sort_mode(),
 			"search_value": notification_search_text(),
 			"search_active": notification_search_active(),
 			"search_clear_enabled": notification_search_clear_enabled(),

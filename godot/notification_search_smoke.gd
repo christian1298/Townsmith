@@ -342,7 +342,7 @@ func _run() -> void:
 
 	# --- keyboard/pad ring, focus restore, Esc/B, reopen persistence ------
 	_check(_menu.handle_key(KEY_UP), "ring.up")
-	_check(_menu.notification_focus_id() == "notifications_severity", "ring.up_severity")
+	_check(_menu.notification_focus_id() == "notifications_sort", "ring.up_severity")
 	_check(_menu.handle_key(KEY_DOWN), "ring.down")
 	_check(_menu.notification_focus_id() == "notifications_search", "ring.down_search")
 	_check(_menu.handle_key(KEY_TAB), "ring.tab_clear_search")
@@ -361,7 +361,7 @@ func _run() -> void:
 	_check(_menu.notification_focus_id() == "notifications_close", "ring.shift_tab_wrap_close")
 	_check(_focus_until("notifications_search"), "pad.focus_search")
 	_check(_menu.handle_joy_button(JOY_BUTTON_DPAD_UP), "pad.up")
-	_check(_menu.notification_focus_id() == "notifications_severity", "pad.up_severity")
+	_check(_menu.notification_focus_id() == "notifications_sort", "pad.up_severity")
 	_check(_menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN), "pad.down")
 	_check(_menu.notification_focus_id() == "notifications_search", "pad.down_search")
 	_check(_menu.handle_joy_button(JOY_BUTTON_A), "pad.a")
