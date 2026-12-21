@@ -2,7 +2,7 @@
 title: Save Schema Freeze
 project: Townsmith
 status: accepted
-updated: 2026-12-10
+updated: 2026-12-21
 tags:
   - townsmith
   - persistence
@@ -104,3 +104,36 @@ The server write path rejects a serialized document above 256 MiB with `save.too
 `--save-rotate N` keeps `world.json.bak.1 … .N` beside the primary. The format is
 unchanged: numbered files are byte-identical older generations and are **never**
 loaded automatically. A load reads `world.json`, then `world.json.bak` only.
+
+## Save migration check JSON (2026-12-21)
+
+`./scripts/check_save_migration.sh` runs the older-shape migration test in
+`crates/server/tests/save_migration.rs` against `benchmarks/saves/migration_v1_min.json`.
+Default text output is unchanged: the cargo transcript, the
+`SAVE_MIGRATION file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`
+marker, then `SAVE_MIGRATION_SMOKE status=ok`.
+
+`--json` suppresses the transcript and prints exactly one compact object on
+stdout:
+
+```json
+{"status":"ok","cases":1,"migrations":1,"failures":0}
+```
+
+`cases` is the test count from the cargo result line, `migrations` the sum of
+`migrated=N` markers, and `failures` the failed test count. Failures keep the
+same exit status as text mode and print
+`{"status":"error","code":"<stable code>","message":"<bounded message>"}` with
+one of `invalid_arguments`, `cargo_unavailable`, `save.corrupt`,
+`save.unsupported_version`, or `migration_failed`. Messages strip ANSI escapes,
+collapse whitespace, rewrite the repository root to `.`, and are capped at 512
+characters.
+
+Arguments are strict: only no arguments, `--json`, or `--self-test` are
+accepted; `--json=VALUE`, duplicate flags, unknown flags, and positionals exit 2.
+`--self-test` copies the committed fixtures into a temporary directory and
+covers ok, unreadable input, an unknown future version, and a failed migration
+assertion (plus unchanged text failures and strict flags), ending with
+`SAVE_MIGRATION_JSON_SELFTEST cases=7 status=ok`. It reads the internal,
+test-only `TOWNSMITH_SAVE_MIGRATION_FIXTURES` override instead of
+`benchmarks/saves`, and never writes the repository.
