@@ -62,6 +62,14 @@ const MinimapLegendControl = preload("res://minimap_legend.gd")
 ## smoke can feed fixed dictionaries without a world, a save, or a server.
 
 const REFRESH_SECONDS := 0.5
+const ACTION_H := 16.0
+const ACTION_FONT_SIZE := 9
+## Minimap legend copy/export caps (matching the research/TSV pattern).
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "minimap.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const STATUS_MAX := 160
 ## Bounded read budgets. A 250k-placement save must not stall the panel.
 const MAX_ROADS := 512
 const MAX_PLACEMENTS := 4096
@@ -111,6 +119,80 @@ const LAYER_EVENTS := "events"
 const LAYER_ORDER: Array[String] = [
 	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES, LAYER_DISTRICTS,
 	LAYER_TRANSIT, LAYER_EVENTS,
+]
+const EXPORT_FIELD_BASE := [
+	["roads", "base.ui.minimap.export.field.roads", "int", "base.ui.minimap.export.unit.count"],
+	["placements", "base.ui.minimap.export.field.placements", "int", "base.ui.minimap.export.unit.count"],
+	["construction", "base.ui.minimap.export.field.construction", "int", "base.ui.minimap.export.unit.count"],
+	["construction_total", "base.ui.minimap.export.field.construction_total", "int", "base.ui.minimap.export.unit.count"],
+	["construction_completed", "base.ui.minimap.export.field.construction_completed", "int", "base.ui.minimap.export.unit.count"],
+	["construction_active", "base.ui.minimap.export.field.construction_active", "int", "base.ui.minimap.export.unit.count"],
+	["construction_skipped", "base.ui.minimap.export.field.construction_skipped", "int", "base.ui.minimap.export.unit.count"],
+	["construction_drawn", "base.ui.minimap.export.field.construction_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["construction_truncated", "base.ui.minimap.export.field.construction_truncated", "int", "base.ui.minimap.export.unit.count"],
+	["construction_state", "base.ui.minimap.export.field.construction_state", "string", ""],
+	["construction_empty", "base.ui.minimap.export.field.construction_empty", "bool", ""],
+	["one_way_segments", "base.ui.minimap.export.field.one_way_segments", "int", "base.ui.minimap.export.unit.count"],
+	["one_way_arrows", "base.ui.minimap.export.field.one_way_arrows", "int", "base.ui.minimap.export.unit.count"],
+	["one_way_short", "base.ui.minimap.export.field.one_way_short", "int", "base.ui.minimap.export.unit.count"],
+	["one_way_malformed", "base.ui.minimap.export.field.one_way_malformed", "int", "base.ui.minimap.export.unit.count"],
+	["one_way_truncated", "base.ui.minimap.export.field.one_way_truncated", "int", "base.ui.minimap.export.unit.count"],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_SERVICES := [
+	["sites", "base.ui.minimap.export.field.sites", "int", "base.ui.minimap.export.unit.count"],
+	["sites_drawn", "base.ui.minimap.export.field.sites_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["homes", "base.ui.minimap.export.field.homes", "int", "base.ui.minimap.export.unit.count"],
+	["served", "base.ui.minimap.export.field.served", "int", "base.ui.minimap.export.unit.count"],
+	["unserved", "base.ui.minimap.export.field.unserved", "int", "base.ui.minimap.export.unit.count"],
+	["none", "base.ui.minimap.export.field.none", "int", "base.ui.minimap.export.unit.count"],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_TRAFFIC := [
+	["edges", "base.ui.minimap.export.field.edges", "int", "base.ui.minimap.export.unit.count"],
+	["loaded", "base.ui.minimap.export.field.loaded", "int", "base.ui.minimap.export.unit.count"],
+	["overloaded", "base.ui.minimap.export.field.overloaded", "int", "base.ui.minimap.export.unit.count"],
+	["peak", "base.ui.minimap.export.field.peak", "float", "base.ui.minimap.export.unit.ratio"],
+	["peak_text", "base.ui.minimap.export.field.peak_text", "string", ""],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_ZONES := [
+	["cells", "base.ui.minimap.export.field.cells", "int", "base.ui.minimap.export.unit.count"],
+	["counts.residential", "base.ui.minimap.legend.residential", "nested_int", "base.ui.minimap.export.unit.count"],
+	["counts.commercial", "base.ui.minimap.legend.commercial", "nested_int", "base.ui.minimap.export.unit.count"],
+	["counts.industrial", "base.ui.minimap.legend.industrial", "nested_int", "base.ui.minimap.export.unit.count"],
+	["counts.park", "base.ui.minimap.legend.park", "nested_int", "base.ui.minimap.export.unit.count"],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_DISTRICTS := [
+	["districts", "base.ui.minimap.export.field.districts", "int", "base.ui.minimap.export.unit.count"],
+	["districts_drawn", "base.ui.minimap.export.field.districts_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["settlements", "base.ui.minimap.export.field.settlements", "int", "base.ui.minimap.export.unit.count"],
+	["settlements_drawn", "base.ui.minimap.export.field.settlements_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["segments", "base.ui.minimap.export.field.segments", "int", "base.ui.minimap.export.unit.count"],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_TRANSIT := [
+	["lines", "base.ui.minimap.export.field.lines", "int", "base.ui.minimap.export.unit.count"],
+	["lines_drawn", "base.ui.minimap.export.field.lines_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["stops", "base.ui.minimap.export.field.stops", "int", "base.ui.minimap.export.unit.count"],
+	["stops_drawn", "base.ui.minimap.export.field.stops_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["segments", "base.ui.minimap.export.field.segments", "int", "base.ui.minimap.export.unit.count"],
+	["segments_drawn", "base.ui.minimap.export.field.segments_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["riders", "base.ui.minimap.export.field.riders", "int", "base.ui.minimap.export.unit.count"],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
+]
+const EXPORT_FIELD_EVENTS := [
+	["events", "base.ui.minimap.export.field.events", "int", "base.ui.minimap.export.unit.count"],
+	["events_total", "base.ui.minimap.export.field.events_total", "int", "base.ui.minimap.export.unit.count"],
+	["active", "base.ui.minimap.export.field.active", "int", "base.ui.minimap.export.unit.count"],
+	["upcoming", "base.ui.minimap.export.field.upcoming", "int", "base.ui.minimap.export.unit.count"],
+	["skipped", "base.ui.minimap.export.field.skipped", "int", "base.ui.minimap.export.unit.count"],
+	["drawn", "base.ui.minimap.export.field.drawn", "int", "base.ui.minimap.export.unit.count"],
+	["active_drawn", "base.ui.minimap.export.field.active_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["upcoming_drawn", "base.ui.minimap.export.field.upcoming_drawn", "int", "base.ui.minimap.export.unit.count"],
+	["event_state", "base.ui.minimap.export.field.event_state", "string", ""],
+	["truncated", "base.ui.minimap.export.field.truncated", "overflow", "base.ui.minimap.export.unit.count"],
 ]
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
@@ -250,6 +332,8 @@ var _layer_button: Button
 var _zoom_in_button: Button
 var _zoom_out_button: Button
 var _reset_button: Button
+var _copy_button: Button
+var _export_button: Button
 var _live_label: Label
 var _zoom_label: Label
 var _counts_label: Label
@@ -302,6 +386,18 @@ var _pan := Vector2.ZERO
 var _panning := false
 var _left_trigger_held := false
 var _right_trigger_held := false
+var _status_text := ""
+var _last_announcement_kind := ""
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _copy_requests := 0
+var _export_requests := 0
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 
 func _init() -> void:
@@ -510,6 +606,23 @@ func _ensure_ui() -> void:
 	_reset_button.pressed.connect(_on_reset_pressed)
 	_reset_button.gui_input.connect(_on_control_gui_input)
 	add_child(_reset_button)
+	# Focusable legend actions below the control row, outside the map square.
+	_copy_button = Button.new()
+	_copy_button.name = "MinimapCopy"
+	_style_action_button(_copy_button)
+	_copy_button.visible = false
+	_copy_button.disabled = true
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.gui_input.connect(_on_control_gui_input)
+	add_child(_copy_button)
+	_export_button = Button.new()
+	_export_button.name = "MinimapExport"
+	_style_action_button(_export_button)
+	_export_button.visible = false
+	_export_button.disabled = true
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.gui_input.connect(_on_control_gui_input)
+	add_child(_export_button)
 	_apply_focus_style()
 	_wire_focus_ring()
 	_layout_zoom_controls()
@@ -526,6 +639,7 @@ func _ensure_ui() -> void:
 	_refresh_zoom_text()
 	_refresh_layer_button()
 	_refresh_legend()
+	_refresh_action_buttons()
 
 
 func _layer_style(bg: Color, border: Color) -> StyleBoxFlat:
@@ -555,18 +669,44 @@ func _style_control_button(button: Button, font_size: int) -> void:
 	)
 
 
+func _style_action_button(button: Button) -> void:
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.add_theme_font_size_override("font_size", ACTION_FONT_SIZE)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	var normal := _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8))
+	normal.content_margin_left = 2.0
+	normal.content_margin_right = 2.0
+	normal.content_margin_top = 0.0
+	normal.content_margin_bottom = 0.0
+	var hover := _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9))
+	hover.content_margin_left = 2.0
+	hover.content_margin_right = 2.0
+	hover.content_margin_top = 0.0
+	hover.content_margin_bottom = 0.0
+	button.add_theme_stylebox_override("normal", normal)
+	button.add_theme_stylebox_override("hover", hover)
+
+
 func _control_buttons() -> Array:
-	return [_layer_button, _zoom_in_button, _zoom_out_button, _reset_button]
+	return [
+		_layer_button, _zoom_in_button, _zoom_out_button, _reset_button,
+		_copy_button, _export_button,
+	]
 
 
 func _ring_order() -> Array[String]:
-	return ["panel", "layer", "zoom_in", "zoom_out", "reset"]
+	return ["panel", "layer", "zoom_in", "zoom_out", "reset", "copy", "export"]
 
 
 func _wire_focus_ring() -> void:
 	if not is_inside_tree():
 		return
-	var controls: Array = [self, _layer_button, _zoom_in_button, _zoom_out_button, _reset_button]
+	var controls: Array = [
+		self, _layer_button, _zoom_in_button, _zoom_out_button, _reset_button,
+		_copy_button, _export_button,
+	]
 	var count := controls.size()
 	for index in count:
 		var control = controls[index]
@@ -617,6 +757,27 @@ func _layout_zoom_controls() -> void:
 			x = inner_left + inner_w - (ltr_x - inner_left) - width
 		button.position = Vector2(x, top)
 		button.size = Vector2(width, LAYER_H)
+	_layout_action_buttons()
+
+
+func _layout_action_buttons() -> void:
+	if _copy_button == null or _export_button == null:
+		return
+	var inner_left := PADDING
+	var inner_w := maxf(4.0, size.x - PADDING * 2.0)
+	var gap := 4.0
+	var width := maxf(8.0, (inner_w - gap) * 0.5)
+	var top := TITLE_H + LAYER_H + 1.0
+	var rtl := is_layout_rtl()
+	var ltr_copy_x := inner_left
+	var ltr_export_x := inner_left + width + gap
+	if rtl:
+		ltr_copy_x = inner_left + inner_w - (ltr_copy_x - inner_left) - width
+		ltr_export_x = inner_left + inner_w - (ltr_export_x - inner_left) - width
+	_copy_button.position = Vector2(ltr_copy_x, top)
+	_copy_button.size = Vector2(width, ACTION_H)
+	_export_button.position = Vector2(ltr_export_x, top)
+	_export_button.size = Vector2(width, ACTION_H)
 
 
 func configure(
@@ -709,7 +870,16 @@ func reset_button() -> Button:
 	return _reset_button
 
 
-## Focusable minimap controls in ring order (Layer, Zoom +, Zoom -, Reset).
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+## Focusable minimap controls in ring order (Layer, Zoom +, Zoom -, Reset,
+## Copy, Export TSV).
 func control_buttons() -> Array:
 	return _control_buttons()
 
@@ -880,6 +1050,7 @@ func set_open(value: bool) -> bool:
 		_right_trigger_held = false
 		_panning = false
 		_release_minimap_focus()
+		_refresh_action_buttons()
 	return _open
 
 
@@ -1195,9 +1366,12 @@ func handle_wheel(button: int) -> bool:
 ## Panel-local key handling. `+`/`=` zoom in, `-` zooms out, `Home`/`0`
 ## resets, the arrow keys pan while the panel itself owns focus, `Enter`
 ## recentres, `L` cycles the layer, and Tab/Shift+Tab walk the local ring.
-func handle_key(keycode: int, shift: bool = false) -> bool:
+func handle_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _can_interact():
 		return false
+	if ctrl and not shift and keycode == KEY_C:
+		copy_minimap()
+		return true
 	var focused := focused_control_id()
 	if focused != "" and focused != "panel":
 		return _handle_button_key(focused, keycode, shift)
@@ -1241,7 +1415,12 @@ func _handle_button_key(control_id: String, keycode: int, shift: bool) -> bool:
 			_cycle_focus(-1)
 		KEY_DOWN:
 			_cycle_focus(1)
-		KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
+		KEY_LEFT, KEY_RIGHT:
+			if control_id == "copy" or control_id == "export":
+				focus_control("copy" if keycode == KEY_LEFT else "export")
+			else:
+				_activate_button(control_id)
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
 			_activate_button(control_id)
 		KEY_HOME, KEY_0, KEY_KP_0:
 			reset_action()
@@ -1271,6 +1450,12 @@ func handle_focused_key(event: InputEvent) -> bool:
 		return false
 	var primary := key.physical_keycode if key.physical_keycode != 0 else key.keycode
 	var secondary := key.keycode
+	if key.ctrl_pressed and not key.shift_pressed and not key.alt_pressed:
+		var copy_code := primary if primary != 0 else secondary
+		if copy_code == KEY_C:
+			# Local to the focused minimap; world Ctrl+C shortcuts never fire.
+			copy_minimap()
+			return true
 	if focused == "panel":
 		if _handle_panel_key(primary, key.shift_pressed):
 			return true
@@ -1297,6 +1482,10 @@ func focused_control_id() -> String:
 		return "zoom_out"
 	if _reset_button != null and _reset_button.has_focus():
 		return "reset"
+	if _copy_button != null and _copy_button.has_focus():
+		return "copy"
+	if _export_button != null and _export_button.has_focus():
+		return "export"
 	return ""
 
 
@@ -1319,6 +1508,10 @@ func focus_control(control_id: String) -> bool:
 			return _focus_button(_zoom_out_button)
 		"reset":
 			return _focus_button(_reset_button)
+		"copy":
+			return _focus_button(_copy_button)
+		"export":
+			return _focus_button(_export_button)
 	return false
 
 
@@ -1351,6 +1544,10 @@ func _activate_button(control_id: String) -> void:
 			zoom_out_action()
 		"reset":
 			reset_action()
+		"copy":
+			copy_minimap()
+		"export":
+			export_minimap()
 
 
 func _release_minimap_focus() -> void:
@@ -1403,12 +1600,18 @@ func handle_pad(event: InputEvent) -> bool:
 				if focused == "panel":
 					pan_by_pixels(Vector2(-PAN_STEP_PX, 0.0))
 					return true
+				if focused == "copy" or focused == "export":
+					focus_control("copy")
+					return true
 				if focused != "":
 					_activate_button(focused)
 					return true
 			JOY_BUTTON_DPAD_RIGHT:
 				if focused == "panel":
 					pan_by_pixels(Vector2(PAN_STEP_PX, 0.0))
+					return true
+				if focused == "copy" or focused == "export":
+					focus_control("export")
 					return true
 				if focused != "":
 					_activate_button(focused)
@@ -1450,6 +1653,14 @@ func _on_zoom_out_pressed() -> void:
 
 func _on_reset_pressed() -> void:
 	reset_action()
+
+
+func _on_copy_pressed() -> void:
+	copy_minimap()
+
+
+func _on_export_pressed() -> void:
+	export_minimap()
 
 
 func _on_layer_button_gui_input(event: InputEvent) -> void:
@@ -2734,6 +2945,7 @@ func _apply_text() -> void:
 	_refresh_layer_button()
 	_refresh_text()
 	_refresh_legend()
+	_refresh_action_buttons()
 	_layout_zoom_controls()
 
 
@@ -3004,6 +3216,7 @@ func _refresh_legend() -> void:
 		_tr("base.ui.minimap.legend_a11y_name")
 	)
 	_legend.accessibility_description = legend_a11y_text()
+	_refresh_action_buttons()
 
 
 func _legend_rect() -> Rect2:
@@ -3030,6 +3243,8 @@ func _notification(what: int) -> void:
 		if what == NOTIFICATION_LAYOUT_DIRECTION_CHANGED:
 			# The direction property can settle after this notification fires.
 			call_deferred("_layout_zoom_controls")
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_refresh_action_buttons()
 
 
 func _refresh_layer_button() -> void:
@@ -3081,6 +3296,842 @@ func _announce_live(text: String) -> void:
 	_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
 	_live_label.accessibility_description = clipped
 
+
+
+## --- copy / export -------------------------------------------------------
+
+func status_text() -> String:
+	return _status_text
+
+
+func last_announcement() -> String:
+	return _live_label.text if _live_label != null else _status_text
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the defaults.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _export_has_model() -> bool:
+	if not _open or not _can_interact():
+		return false
+	if _layer_state.is_empty():
+		return false
+	if not bool(_layer_state.get("available", false)):
+		return false
+	if bool(_layer_state.get("empty", false)):
+		return false
+	return _legend_status == "ok"
+
+
+func _export_refusal_status() -> String:
+	if not _open:
+		return "unavailable"
+	if not visible or (is_inside_tree() and not is_visible_in_tree()):
+		return "unavailable"
+	if _layer_state.is_empty() \
+			or not bool(_layer_state.get("available", false)):
+		return "unavailable"
+	if bool(_layer_state.get("empty", false)) or _legend_status == "empty":
+		return "empty"
+	if _legend_status != "ok":
+		return "unavailable"
+	return ""
+
+
+func _export_refusal_reason() -> String:
+	if not _open:
+		return "closed"
+	if not visible or (is_inside_tree() and not is_visible_in_tree()):
+		return "hidden"
+	if _layer_state.is_empty():
+		return "no_model"
+	if not bool(_layer_state.get("available", false)):
+		return "unavailable"
+	if bool(_layer_state.get("empty", false)) or _legend_status == "empty":
+		return "empty"
+	if _legend_status != "ok":
+		return "unavailable"
+	return ""
+
+
+func _export_refusal_message(action_name: String, status_name: String, reason: String) -> String:
+	if status_name == "empty":
+		return _tr("base.ui.minimap.%s_empty" % action_name)
+	if reason == "closed":
+		return _tr("base.ui.minimap.%s_refused_closed" % action_name)
+	if reason == "hidden":
+		return _tr("base.ui.minimap.%s_refused_hidden" % action_name)
+	return _tr("base.ui.minimap.%s_unavailable" % action_name)
+
+
+func _set_status(text: String, kind: String) -> void:
+	_status_text = _bounded_status(text)
+	_last_announcement_kind = kind
+	_announce_live(_status_text)
+
+
+func _bounded_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > STATUS_MAX:
+		return trimmed.substr(0, STATUS_MAX).strip_edges()
+	return trimmed
+
+
+func export_columns() -> Array:
+	return [
+		_tr("base.ui.minimap.export.column.layer"),
+		_tr("base.ui.minimap.export.column.section"),
+		_tr("base.ui.minimap.export.column.field"),
+		_tr("base.ui.minimap.export.column.value"),
+		_tr("base.ui.minimap.export.column.unit"),
+		_tr("base.ui.minimap.export.column.status"),
+		_tr("base.ui.minimap.export.column.reason"),
+		_tr("base.ui.minimap.export.column.missing"),
+	]
+
+
+func _missing_reason(code: String) -> String:
+	return _tr("base.ui.minimap.export.missing.%s" % code)
+
+
+func _export_number_field(source: Dictionary, key: String, empty_code: String = "") -> Dictionary:
+	if source.is_empty() and not empty_code.is_empty():
+		return {"ok": false, "missing": _missing_reason(empty_code)}
+	if not source.has(key):
+		return {"ok": false, "missing": _missing_reason("absent")}
+	var raw = source.get(key)
+	var kind := typeof(raw)
+	if kind != TYPE_INT and kind != TYPE_FLOAT:
+		return {"ok": false, "missing": _missing_reason("wrong_type")}
+	var value := float(raw)
+	if not is_finite(value):
+		return {"ok": false, "missing": _missing_reason("non_finite")}
+	return {"ok": true, "value": value}
+
+
+func _export_int_field(source: Dictionary, key: String, empty_code: String = "") -> Dictionary:
+	if source.is_empty() and not empty_code.is_empty():
+		return {"ok": false, "missing": _missing_reason(empty_code)}
+	if not source.has(key):
+		return {"ok": false, "missing": _missing_reason("absent")}
+	var raw = source.get(key)
+	var kind := typeof(raw)
+	if kind != TYPE_INT and kind != TYPE_FLOAT:
+		return {"ok": false, "missing": _missing_reason("wrong_type")}
+	var value := float(raw)
+	if not is_finite(value):
+		return {"ok": false, "missing": _missing_reason("non_finite")}
+	if absf(value - roundf(value)) > 0.000001:
+		return {"ok": false, "missing": _missing_reason("invalid")}
+	var integer := int(roundf(value))
+	if integer < 0:
+		return {"ok": false, "missing": _missing_reason("invalid")}
+	return {"ok": true, "value": integer}
+
+
+func _export_positive_number_field(source: Dictionary, key: String) -> Dictionary:
+	var result := _export_number_field(source, key)
+	if bool(result.get("ok", false)) and float(result.get("value", 0.0)) <= 0.0:
+		return {"ok": false, "missing": _missing_reason("invalid")}
+	return result
+
+
+func _export_string_field(
+	source: Dictionary,
+	key: String,
+	empty_code: String = "",
+	allow_empty: bool = false
+) -> Dictionary:
+	if source.is_empty() and not empty_code.is_empty():
+		return {"ok": false, "missing": _missing_reason(empty_code)}
+	if not source.has(key):
+		return {"ok": false, "missing": _missing_reason("absent")}
+	var raw = source.get(key)
+	if typeof(raw) != TYPE_STRING:
+		return {"ok": false, "missing": _missing_reason("wrong_type")}
+	var value := str(raw)
+	if not allow_empty and value.is_empty():
+		return {"ok": false, "missing": _missing_reason("invalid")}
+	return {"ok": true, "value": value}
+
+
+func _export_bool_field(source: Dictionary, key: String) -> Dictionary:
+	if not source.has(key):
+		return {"ok": false, "missing": _missing_reason("absent")}
+	var raw = source.get(key)
+	if typeof(raw) != TYPE_BOOL:
+		return {"ok": false, "missing": _missing_reason("wrong_type")}
+	return {"ok": true, "value": bool(raw)}
+
+
+func _export_state_string(value: String, allow_empty: bool) -> String:
+	if value.is_empty():
+		return _tr("base.ui.minimap.export.none") if allow_empty else NOT_AVAILABLE
+	if value.begins_with("base.ui.minimap."):
+		var localized := _tr(value)
+		if localized != value:
+			return localized
+	return value
+
+
+func _export_status_label(code: String) -> String:
+	match code:
+		"ok":
+			return _tr("base.ui.minimap.export.status.ok")
+		"empty":
+			return _tr("base.ui.minimap.export.status.empty")
+		"unavailable":
+			return _tr("base.ui.minimap.export.status.unavailable")
+	return NOT_AVAILABLE
+
+
+func _append_export_row(
+	rows: Array,
+	layer_label: String,
+	section_key: String,
+	field_key: String,
+	result: Dictionary,
+	kind: String,
+	unit_key: String = ""
+) -> void:
+	var field_text := _tr(field_key)
+	var section_text := _tr(section_key)
+	if not bool(result.get("ok", false)):
+		rows.append([
+			layer_label,
+			section_text,
+			field_text,
+			NOT_AVAILABLE,
+			"" if unit_key.is_empty() else _tr(unit_key),
+			_tr("base.ui.minimap.export.status.missing"),
+			"",
+			str(result.get("missing", _missing_reason("invalid"))),
+		])
+		return
+	var value_text := ""
+	var status_key := "base.ui.minimap.export.status.ok"
+	match kind:
+		"int":
+			value_text = _format_int(int(result.get("value", 0)))
+		"float":
+			value_text = _format_float(float(result.get("value", 0.0)), 2)
+		"bool":
+			value_text = _tr("base.ui.minimap.export.yes") \
+				if bool(result.get("value", false)) \
+				else _tr("base.ui.minimap.export.no")
+		"overflow":
+			var number := int(result.get("value", 0))
+			value_text = _format_int(number)
+			if number > 0:
+				status_key = "base.ui.minimap.export.status.truncated"
+		_:
+			value_text = str(result.get("value", ""))
+	rows.append([
+		layer_label,
+		section_text,
+		field_text,
+		value_text,
+		"" if unit_key.is_empty() else _tr(unit_key),
+		_tr(status_key),
+		"",
+		"",
+	])
+
+
+func _export_state_fields(layer_name: String) -> Array:
+	match layer_name:
+		LAYER_BASE:
+			return EXPORT_FIELD_BASE
+		LAYER_SERVICES:
+			return EXPORT_FIELD_SERVICES
+		LAYER_TRAFFIC:
+			return EXPORT_FIELD_TRAFFIC
+		LAYER_ZONES:
+			return EXPORT_FIELD_ZONES
+		LAYER_DISTRICTS:
+			return EXPORT_FIELD_DISTRICTS
+		LAYER_TRANSIT:
+			return EXPORT_FIELD_TRANSIT
+		LAYER_EVENTS:
+			return EXPORT_FIELD_EVENTS
+	return []
+
+
+func _export_field_result(
+	state: Dictionary,
+	state_key: String,
+	kind: String
+) -> Dictionary:
+	if kind == "nested_int":
+		var dot := state_key.find(".")
+		if dot < 0:
+			return {"ok": false, "missing": _missing_reason("invalid")}
+		var parent_key := state_key.substr(0, dot)
+		var child_key := state_key.substr(dot + 1)
+		if not state.has(parent_key):
+			return {"ok": false, "missing": _missing_reason("absent")}
+		var parent = state.get(parent_key)
+		if typeof(parent) != TYPE_DICTIONARY:
+			return {"ok": false, "missing": _missing_reason("wrong_type")}
+		return _export_int_field(parent, child_key)
+	match kind:
+		"int", "overflow":
+			return _export_int_field(state, state_key)
+		"float":
+			return _export_number_field(state, state_key)
+		"bool":
+			return _export_bool_field(state, state_key)
+		_:
+			var res := _export_string_field(state, state_key)
+			if bool(res.get("ok", false)):
+				res["value"] = _export_state_string(str(res.get("value", "")), false)
+			return res
+
+
+## Deterministic rows for the active layer's full modeled legend/status plus
+## shared map metadata. Independent of focus, selection, or dictionary order.
+## Absent/invalid/non-finite/wrong-type fields render `—` with a localized
+## Missing reason; nothing is fabricated.
+func export_rows() -> Array:
+	var rows: Array = []
+	var state: Dictionary = _layer_state
+	var layer_id_result := _export_string_field(state, "layer")
+	var layer_id := str(layer_id_result.get("value", "")) \
+		if bool(layer_id_result.get("ok", false)) else ""
+	if not LAYER_ORDER.has(layer_id):
+		layer_id_result = {"ok": false, "missing": _missing_reason("invalid")}
+		layer_id = ""
+	var layer_label := _layer_name(layer_id) if layer_id != "" else NOT_AVAILABLE
+
+	# Map metadata.
+	var map_section := "base.ui.minimap.export.section.map"
+	_append_export_row(
+		rows, layer_label, map_section,
+		"base.ui.minimap.export.field.layer_id", layer_id_result, "string"
+	)
+	var label_result := {}
+	if layer_id != "":
+		label_result = {"ok": true, "value": layer_label}
+	else:
+		label_result = {"ok": false, "missing": _missing_reason("invalid")}
+	_append_export_row(
+		rows, layer_label, map_section,
+		"base.ui.minimap.export.field.layer_label", label_result, "string"
+	)
+	_append_export_row(
+		rows, layer_label, map_section,
+		"base.ui.minimap.export.field.palette",
+		_export_string_field({"palette": _palette_mode}, "palette"), "string"
+	)
+
+	# Camera metadata.
+	var camera_section := "base.ui.minimap.export.section.camera"
+	_append_export_row(
+		rows, layer_label, camera_section,
+		"base.ui.minimap.export.field.camera_x",
+		_export_number_field(_camera, "x", "camera"), "float",
+		"base.ui.minimap.export.unit.m"
+	)
+	_append_export_row(
+		rows, layer_label, camera_section,
+		"base.ui.minimap.export.field.camera_z",
+		_export_number_field(_camera, "z", "camera"), "float",
+		"base.ui.minimap.export.unit.m"
+	)
+	_append_export_row(
+		rows, layer_label, camera_section,
+		"base.ui.minimap.export.field.camera_yaw",
+		_export_number_field(_camera, "yaw_deg", "camera"), "float",
+		"base.ui.minimap.export.unit.degrees"
+	)
+
+	# View metadata from the current session view.
+	var view_center := _view.get_center()
+	var view_source := {
+		"center_x": view_center.x,
+		"center_z": view_center.y,
+		"span": _view.size.x,
+		"zoom": _zoom,
+		"pan_x": _pan.x,
+		"pan_z": _pan.y,
+	}
+	var view_section := "base.ui.minimap.export.section.view"
+	for entry in [
+		["center_x", "base.ui.minimap.export.field.view_center_x", "float", "base.ui.minimap.export.unit.m"],
+		["center_z", "base.ui.minimap.export.field.view_center_z", "float", "base.ui.minimap.export.unit.m"],
+		["span", "base.ui.minimap.export.field.view_span", "positive", "base.ui.minimap.export.unit.m"],
+		["zoom", "base.ui.minimap.export.field.zoom", "positive", "base.ui.minimap.export.unit.ratio"],
+		["pan_x", "base.ui.minimap.export.field.pan_x", "float", "base.ui.minimap.export.unit.m"],
+		["pan_z", "base.ui.minimap.export.field.pan_z", "float", "base.ui.minimap.export.unit.m"],
+	]:
+		var view_result: Dictionary
+		if str(entry[2]) == "positive":
+			view_result = _export_positive_number_field(view_source, str(entry[0]))
+		else:
+			view_result = _export_number_field(view_source, str(entry[0]))
+		_append_export_row(
+			rows, layer_label, view_section, str(entry[1]), view_result, "float", str(entry[3])
+		)
+
+	# Layer status metadata.
+	var status_section := "base.ui.minimap.export.section.status"
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.available",
+		_export_bool_field(state, "available"), "bool"
+	)
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.empty",
+		_export_bool_field(state, "empty"), "bool"
+	)
+	var reason_result := _export_string_field(state, "reason", "", true)
+	if bool(reason_result.get("ok", false)):
+		reason_result["value"] = _export_state_string(
+			str(reason_result.get("value", "")), true
+		)
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.reason", reason_result, "string"
+	)
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.truncated",
+		_export_int_field(state, "truncated"), "overflow",
+		"base.ui.minimap.export.unit.count"
+	)
+	var legend_status_result := {}
+	if _legend_status in ["ok", "empty", "unavailable"]:
+		legend_status_result = {
+			"ok": true, "value": _export_status_label(_legend_status),
+		}
+	else:
+		legend_status_result = {"ok": false, "missing": _missing_reason("invalid")}
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.legend_status",
+		legend_status_result, "string"
+	)
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.legend_entries",
+		{"ok": true, "value": _legend_entries.size()}, "int",
+		"base.ui.minimap.export.unit.count"
+	)
+	var legend_summary_result := _export_string_field(state, "legend")
+	_append_export_row(
+		rows, layer_label, status_section,
+		"base.ui.minimap.export.field.legend_summary",
+		legend_summary_result, "string"
+	)
+
+	# Counts for the active layer in fixed schema order.
+	var counts_section := "base.ui.minimap.export.section.counts"
+	for field in _export_state_fields(layer_id):
+		var field_result := _export_field_result(
+			state, str(field[0]), str(field[2])
+		)
+		_append_export_row(
+			rows, layer_label, counts_section, str(field[1]), field_result,
+			str(field[2]) if str(field[2]) != "nested_int" else "int",
+			str(field[3])
+		)
+
+	# Displayed legend key entries in deterministic order.
+	var legend_section := "base.ui.minimap.export.section.legend"
+	for raw_entry in _legend_entries:
+		var missing: PackedStringArray = PackedStringArray()
+		var entry_id := ""
+		var label := ""
+		var kind := ""
+		if not (raw_entry is Dictionary):
+			missing.append(_missing_reason("wrong_type"))
+		else:
+			var entry: Dictionary = raw_entry
+			if entry.has("id") and typeof(entry.get("id")) == TYPE_STRING \
+					and not str(entry.get("id", "")).is_empty():
+				entry_id = str(entry.get("id", ""))
+			else:
+				missing.append(_missing_reason("invalid"))
+			if entry.has("label") and typeof(entry.get("label")) == TYPE_STRING \
+					and not str(entry.get("label", "")).is_empty():
+				label = str(entry.get("label", ""))
+			else:
+				missing.append(_missing_reason("label"))
+			if entry.has("kind") and typeof(entry.get("kind")) == TYPE_STRING \
+					and not str(entry.get("kind", "")).is_empty():
+				kind = str(entry.get("kind", ""))
+			else:
+				missing.append(_missing_reason("invalid"))
+		var missing_text := " · ".join(missing)
+		rows.append([
+			layer_label,
+			_tr(legend_section),
+			entry_id if entry_id != "" else NOT_AVAILABLE,
+			label if label != "" else NOT_AVAILABLE,
+			kind if kind != "" else NOT_AVAILABLE,
+			_tr("base.ui.minimap.export.status.missing") \
+				if not missing.is_empty() \
+				else _tr("base.ui.minimap.export.status.ok"),
+			"",
+			missing_text,
+		])
+	return rows
+
+
+func _export_value_or_dash(result: Dictionary, formatted: String) -> String:
+	return formatted if bool(result.get("ok", false)) else NOT_AVAILABLE
+
+
+func _export_summary_lines(rows: Array) -> PackedStringArray:
+	var lines: PackedStringArray = PackedStringArray()
+	var state: Dictionary = _layer_state
+	var layer_id_result := _export_string_field(state, "layer")
+	var layer_id := str(layer_id_result.get("value", "")) \
+		if bool(layer_id_result.get("ok", false)) else ""
+	var layer_label := _layer_name(layer_id) \
+		if LAYER_ORDER.has(layer_id) else NOT_AVAILABLE
+	var legend_res := _export_string_field(state, "legend")
+	var legend_text := str(legend_res.get("value", "")) \
+		if bool(legend_res.get("ok", false)) else NOT_AVAILABLE
+	lines.append(_tr("base.ui.minimap.export.summary.layer", {
+		"layer": layer_label,
+		"legend": legend_text,
+	}))
+	var camera_x := _export_value_or_dash(
+		_export_number_field(_camera, "x", "camera"),
+		_format_float(float(_export_number_field(_camera, "x", "camera").get("value", 0.0)), 2)
+	)
+	var camera_z := _export_value_or_dash(
+		_export_number_field(_camera, "z", "camera"),
+		_format_float(float(_export_number_field(_camera, "z", "camera").get("value", 0.0)), 2)
+	)
+	var zoom_result := _export_positive_number_field({"zoom": _zoom}, "zoom")
+	var zoom_text := _export_value_or_dash(
+		zoom_result, _format_float(float(zoom_result.get("value", 0.0)), 2)
+	)
+	var pan_x_result := _export_number_field({"pan_x": _pan.x}, "pan_x")
+	var pan_x_text := _export_value_or_dash(
+		pan_x_result, _format_float(float(pan_x_result.get("value", 0.0)), 2)
+	)
+	var pan_z_result := _export_number_field({"pan_z": _pan.y}, "pan_z")
+	var pan_z_text := _export_value_or_dash(
+		pan_z_result, _format_float(float(pan_z_result.get("value", 0.0)), 2)
+	)
+	var span_result := _export_positive_number_field({"span": _view.size.x}, "span")
+	var span_text := _export_value_or_dash(
+		span_result, _format_float(float(span_result.get("value", 0.0)), 2)
+	)
+	lines.append(_tr("base.ui.minimap.export.summary.map", {
+		"cx": camera_x, "cz": camera_z, "zoom": zoom_text,
+		"px": pan_x_text, "pz": pan_z_text, "span": span_text,
+	}))
+	var legend_status_text := _export_status_label(_legend_status)
+	lines.append(_tr("base.ui.minimap.export.summary.legend", {
+		"status": legend_status_text,
+		"entries": _format_int(_legend_entries.size()),
+		"rows": _format_int(rows.size()),
+	}))
+	var overflow := _export_int_field(state, "truncated")
+	if bool(overflow.get("ok", false)) and int(overflow.get("value", 0)) > 0:
+		lines.append(_tr("base.ui.minimap.export.summary.overflow", {
+			"more": _format_int(int(overflow.get("value", 0))),
+		}))
+	var missing_items: PackedStringArray = PackedStringArray()
+	for row in rows:
+		var cells: Array = row
+		if cells.size() >= 8 and not str(cells[7]).is_empty():
+			missing_items.append(_tr("base.ui.minimap.export.missing_item", {
+				"name": str(cells[2]),
+				"reason": str(cells[7]),
+			}))
+	if not missing_items.is_empty():
+		lines.append(_tr("base.ui.minimap.export.summary.missing", {
+			"items": " · ".join(missing_items),
+		}))
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes using
+## standard double-quote escaping.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var rows := export_rows()
+	var lines: PackedStringArray = PackedStringArray()
+	for line in _export_summary_lines(rows):
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	if export_rows().size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Record the active layer's modeled legend as TSV in the clipboard (headless
+## reports the unavailable clipboard instead of pretending it wrote). Empty,
+## closed, hidden, or unavailable layers refuse with explicit localized status.
+func copy_minimap() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	if not _export_has_model():
+		var missing_status := _export_refusal_status()
+		if missing_status.is_empty():
+			missing_status = "unavailable"
+		var missing_reason := _export_refusal_reason()
+		if missing_reason.is_empty():
+			missing_reason = "unavailable"
+		result["status"] = missing_status
+		result["reason"] = missing_reason
+		_last_copy_result = result
+		_set_status(_export_refusal_message("copy", missing_status, missing_reason), "copy")
+		return result
+	var text := export_text()
+	var row_count := export_rows().size()
+	result["ok"] = true
+	result["rows"] = row_count
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	_last_copy_result = result
+	var msg: String
+	if result["status"] == "copied":
+		msg = _tr("base.ui.minimap.copied", {"rows": _format_int(row_count)})
+	else:
+		msg = _tr("base.ui.minimap.copy_clipboard_unavailable", {
+			"rows": _format_int(row_count),
+		})
+	_set_status(msg, "copy")
+	return result
+
+
+## Export the active layer's modeled legend as deterministic TSV atomically via
+## a `.tmp` sibling plus rename. Refuses empty/closed/hidden/unavailable layers,
+## directory targets, oversized output, and write failures without touching an
+## existing final file.
+func export_minimap(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if not _export_has_model():
+		var missing_status := _export_refusal_status()
+		if missing_status.is_empty():
+			missing_status = "unavailable"
+		var missing_reason := _export_refusal_reason()
+		if missing_reason.is_empty():
+			missing_reason = "unavailable"
+		result["status"] = missing_status
+		result["error"] = missing_reason
+		_last_export_result = result
+		_set_status(_export_refusal_message("export", missing_status, missing_reason), "export")
+		return result
+	var row_count := export_rows().size()
+	result["rows"] = row_count
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		_set_status(_tr("base.ui.minimap.export_too_large"), "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	var abs_path := ProjectSettings.globalize_path(target)
+	var fail_reason := ""
+	if target.ends_with("/") or DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "dir_target"
+	else:
+		var abs_dir := abs_path.get_base_dir()
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_status(_tr("base.ui.minimap.export_failed", {"reason": fail_reason}), "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	var msg := _tr("base.ui.minimap.exported", {
+		"rows": _format_int(row_count),
+		"file": abs_path.get_file(),
+	})
+	_set_status(msg, "export")
+	return result
+
+
+func _refresh_action_buttons() -> void:
+	if _copy_button == null or _export_button == null:
+		return
+	var has_model := _export_has_model()
+	var copy_text := _tr("base.ui.minimap.copy_button")
+	var export_text_value := _tr("base.ui.minimap.export_button")
+	_copy_button.text = copy_text
+	_copy_button.accessibility_name = _bounded(_tr("base.ui.minimap.copy_a11y"))
+	var copy_desc := _bounded(_tr("base.ui.minimap.copy_desc"))
+	_copy_button.tooltip_text = copy_desc
+	_copy_button.accessibility_description = copy_desc
+	_copy_button.visible = has_model
+	_copy_button.disabled = not has_model
+	_copy_button.set_meta("unavailable", not has_model)
+	_export_button.text = export_text_value
+	_export_button.accessibility_name = _bounded(_tr("base.ui.minimap.export_a11y"))
+	var export_desc := _bounded(_tr("base.ui.minimap.export_desc"))
+	_export_button.tooltip_text = export_desc
+	_export_button.accessibility_description = export_desc
+	_export_button.visible = has_model
+	_export_button.disabled = not has_model
+	_export_button.set_meta("unavailable", not has_model)
+	_layout_action_buttons()
 
 func _refresh_zoom_text() -> void:
 	if _zoom_label == null:
@@ -3162,12 +4213,19 @@ func _bounded_live(text: String) -> String:
 
 
 func _map_rect() -> Rect2:
-	var width := maxf(4.0, size.x - PADDING * 2.0)
+	var inner_w := maxf(4.0, size.x - PADDING * 2.0)
 	var height := maxf(
 		4.0,
-		size.y - TITLE_H - LAYER_H - FOOTER_H - HINT_H - LEGEND_H - 12.0
+		size.y - TITLE_H - LAYER_H - ACTION_H - FOOTER_H - HINT_H - LEGEND_H - 12.0
 	)
-	return Rect2(Vector2(PADDING, TITLE_H + LAYER_H + 6.0), Vector2(width, height))
+	# Keep the map's historical wide aspect ratio (< 1.9) after the action row
+	# takes vertical space; the square world view fills the centred rect.
+	var width := minf(inner_w, height * 1.9)
+	var x := PADDING + (inner_w - width) * 0.5
+	return Rect2(
+		Vector2(x, TITLE_H + LAYER_H + ACTION_H + 6.0),
+		Vector2(width, height)
+	)
 
 
 func _px_per_m() -> float:
