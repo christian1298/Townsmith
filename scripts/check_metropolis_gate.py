@@ -14,6 +14,7 @@ Usage:
     ./scripts/check_metropolis_gate.py --result late.json --scene late_metropolis_v1
     ./scripts/check_metropolis_gate.py --result late.json --require-hardware
     ./scripts/check_metropolis_gate.py --result late.json --report eval.json
+    ./scripts/check_metropolis_gate.py --result late.json --json
     ./scripts/check_metropolis_gate.py --self-test
 
 Exit status:
@@ -24,16 +25,52 @@ Exit status:
 
 Output: one ``METROPOLIS_GATE_CHECK ...`` line per check, then
 ``METROPOLIS_GATE status=... scenes=N checks=N failed=N hardware_match=...``.
+
+``--json`` replaces that stdout text with exactly one compact JSON object::
+
+    {"checks":18,"failed":0,"hardware_match":"unknown","results":[
+     {"checks":[{"detail":"value=object detail=\\"...\\"","id":"settings",
+      "status":"pass"}, ...],"file":"late_metropolis_v1.json",
+      "scene":"late_metropolis_v1","status":"insufficient"}],
+     "scenes":1,"status":"insufficient"}
+
+(shown wrapped; the real output is one line). Keys are sorted and the output
+is deterministic: ``status`` is the same pass/fail/insufficient verdict as the
+text summary, ``scenes``/``checks``/``failed`` are the same counts,
+``hardware_match`` is ``true``/``false``/``unknown``, and ``results`` follows
+the input order. Each result entry carries the file's base name (never an
+absolute path), the scene, its status, a bounded ``error`` string when the file
+could not be read, and one row per check in text order with ``id`` (check
+name), ``status``, and a bounded ``detail`` string (value, threshold, source,
+note). No timestamps or host data are included.
+
+``--report PATH`` is different: it writes the full evaluation document
+(thresholds, per-result paths, values, sources, details) to a file and does
+not change stdout. It can be combined with ``--json``.
+
+Usage errors keep exit 2. When ``--json`` was requested, a usage error prints
+one bounded error object on stdout instead of the text lines::
+
+    {"code":"metropolis_gate.usage","error":"...","status":"error"}
+
+Duplicate flags and ``--json=VALUE`` are rejected; ``--json`` cannot be
+combined with ``--self-test``.
+
+``--self-test`` also runs the JSON contract cases and, on success, prints
+``METROPOLIS_GATE_JSON_SELFTEST cases=N status=ok`` after the unchanged
+``METROPOLIS_GATE_SELFTEST cases=N status=ok`` line.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import re
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -42,6 +79,11 @@ GIB = 1024.0
 LATE_SCENE = "late_metropolis_v1"
 COHORT_SCENE = "cohort_1m_v1"
 SUPPORTED_SCENES = (LATE_SCENE, COHORT_SCENE)
+
+# Bounded JSON output: one compact object, no paths, no timestamps.
+ERROR_CHARS = 512
+DETAIL_CHARS = 320
+FILE_CHARS = 120
 
 # Late display scene. Source: docs/68 §5.1 (frame), §5.2 (render/memory),
 # §5.4 (streaming/save/overhead/variance), §5.5 (run validity), §8.2 (checks).
@@ -273,6 +315,52 @@ def _fmt(value: Any) -> str:
 def _clean(text: str, limit: int = 220) -> str:
     text = " ".join(str(text).split()).replace('"', "'")
     return text[:limit]
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _compact_json(payload: dict[str, Any]) -> str:
+    """Canonical one-line JSON: sorted keys, ASCII, no optional spaces."""
+
+    return json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+
+
+def _emit_json(payload: dict[str, Any]) -> None:
+    print(_compact_json(payload))
+
+
+def _display_name(path: Path) -> str:
+    """Base name only: JSON output never carries an absolute path."""
+
+    return _truncate(path.name or "result", FILE_CHARS)
+
+
+def _json_error_text(error: str, path: Path | None = None) -> str:
+    text = str(error)
+    if path is not None:
+        text = text.replace(str(path), _display_name(path))
+    return _truncate(" ".join(text.split()), ERROR_CHARS)
+
+
+def _check_detail(check: Check) -> str:
+    """The text line's tail as one bounded field: value, threshold, source, note."""
+
+    parts = [f"value={_fmt(check.value)}"]
+    if check.threshold:
+        parts.append(f'threshold="{check.threshold}"')
+    if check.source:
+        parts.append(f"source={check.source}")
+    if check.detail:
+        parts.append(f'detail="{_clean(check.detail)}"')
+    return _truncate(" ".join(parts), DETAIL_CHARS)
 
 
 class _Evaluator:
@@ -1238,6 +1326,39 @@ def _overall_status(results: Sequence[ResultEval]) -> str:
     return "pass"
 
 
+def _json_summary(results: Sequence[ResultEval]) -> dict[str, Any]:
+    """The --json stdout contract: counts plus ordered per-check rows."""
+
+    return {
+        "status": _overall_status(results),
+        "scenes": len({result.scene for result in results if result.scene}),
+        "checks": sum(len(result.checks) for result in results),
+        "failed": sum(result.failed for result in results),
+        "hardware_match": _aggregate_hardware(results),
+        "results": [
+            {
+                "file": _display_name(result.path),
+                "scene": result.scene,
+                "status": result.status,
+                "checks": [
+                    {
+                        "id": check.name,
+                        "status": check.status,
+                        "detail": _check_detail(check),
+                    }
+                    for check in result.checks
+                ],
+                **(
+                    {"error": _json_error_text(result.error, result.path)}
+                    if result.error
+                    else {}
+                ),
+            }
+            for result in results
+        ],
+    }
+
+
 def _report(
     results: Sequence[ResultEval],
     require_hardware: bool,
@@ -1426,9 +1547,228 @@ def _self_test_case(
     return None
 
 
+def _json_self_test(directory: Path) -> tuple[int, list[str]]:
+    """Exercise the --json contract: shape, insufficient, fail, bad arguments."""
+
+    cases = 0
+    failures: list[str] = []
+
+    def check(name: str, condition: bool, reason: str) -> None:
+        nonlocal cases
+        cases += 1
+        if not condition:
+            failures.append(f"json:{name}: {reason}")
+
+    def invoke(argv: Sequence[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def write(name: str, fixture: Any) -> Path:
+        path = directory / name
+        path.write_text(json.dumps(fixture), encoding="utf-8")
+        return path
+
+    def parse(out: str) -> dict[str, Any] | None:
+        try:
+            payload = json.loads(out)
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def summary_case(
+        name: str,
+        argv: Sequence[str],
+        expect_code: int,
+        expect_status: str,
+        expect_failed: int | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        code, out, err = invoke(argv)
+        payload = parse(out)
+        canonical = _compact_json(payload) + "\n" if payload is not None else ""
+        problems: list[str] = []
+        if code != expect_code:
+            problems.append(f"exit {code} != {expect_code}")
+        if payload is None:
+            problems.append(f"stdout is not a JSON object: {out!r}")
+        else:
+            if payload.get("status") != expect_status:
+                problems.append(
+                    f"status {payload.get('status')!r} != {expect_status!r}"
+                )
+            if expect_failed is not None and payload.get("failed") != expect_failed:
+                problems.append(
+                    f"failed {payload.get('failed')!r} != {expect_failed}"
+                )
+            if out != canonical:
+                problems.append("stdout is not one canonical compact line")
+        if err:
+            problems.append(f"unexpected stderr {err!r}")
+        check(name, not problems, "; ".join(problems))
+        return payload, out
+
+    late_path = write("json_late_pass.json", _late_fixture())
+    payload, first = summary_case(
+        "shape_pass", ["--json", "--result", str(late_path)], 0, "pass", 0
+    )
+    if payload is not None:
+        rows = payload.get("results", [{}])[0].get("checks", [])
+        expected_ids = [check.name for check in evaluate_file(late_path).checks]
+        check(
+            "shape_rows",
+            [row.get("id") for row in rows] == expected_ids
+            and all(set(row) == {"id", "status", "detail"} for row in rows)
+            and all(
+                isinstance(row.get(key), str)
+                for row in rows
+                for key in ("id", "status", "detail")
+            ),
+            "check rows are not id/status/detail in text order",
+        )
+        check(
+            "shape_counts",
+            payload.get("scenes") == 1
+            and payload.get("checks") == len(rows)
+            and payload.get("hardware_match") == "true",
+            "unexpected scenes/checks/hardware_match",
+        )
+        check("shape_no_path", str(directory) not in first, "absolute path leaked")
+        _, second = summary_case(
+            "shape_repeat", ["--json", "--result", str(late_path)], 0, "pass", 0
+        )
+        check("shape_deterministic", first == second, "repeated output differs")
+
+    missing = _late_fixture()
+    del missing["results"]["fps_low_1pct"]
+    summary_case(
+        "insufficient",
+        ["--json", "--result", str(write("json_late_missing.json", missing))],
+        2,
+        "insufficient",
+        0,
+    )
+
+    failing = _late_fixture()
+    failing["results"]["fps_avg"] = 28.0
+    summary_case(
+        "failing",
+        ["--json", "--result", str(write("json_late_fail.json", failing))],
+        1,
+        "fail",
+        1,
+    )
+
+    code, out, err = invoke(
+        ["--json", "--result", str(directory / "json_does_not_exist.json")]
+    )
+    payload = parse(out)
+    entry = payload["results"][0] if payload and payload.get("results") else {}
+    error_text = entry.get("error")
+    check(
+        "error_result",
+        code == 2
+        and payload is not None
+        and payload.get("status") == "insufficient"
+        and isinstance(error_text, str)
+        and bool(error_text)
+        and str(directory) not in out
+        and out.count("\n") == 1
+        and not err,
+        f"unreadable file JSON wrong: code={code} out={out!r} err={err!r}",
+    )
+
+    def usage_case(name: str, argv: Sequence[str]) -> None:
+        code, out, err = invoke(argv)
+        payload = parse(out)
+        canonical = _compact_json(payload) + "\n" if payload is not None else ""
+        check(
+            name,
+            code == 2
+            and payload is not None
+            and payload.get("status") == "error"
+            and payload.get("code") == "metropolis_gate.usage"
+            and isinstance(payload.get("error"), str)
+            and 0 < len(payload["error"]) <= ERROR_CHARS
+            and out == canonical
+            and "metropolis_gate.usage" in err,
+            f"code={code} out={out!r} err={err!r}",
+        )
+
+    usage_case("args_json_equals", ["--json=1", "--result", str(late_path)])
+    usage_case(
+        "args_duplicate_json", ["--json", "--json", "--result", str(late_path)]
+    )
+    usage_case(
+        "args_duplicate_scene",
+        [
+            "--json",
+            "--scene",
+            LATE_SCENE,
+            "--scene",
+            LATE_SCENE,
+            "--result",
+            str(late_path),
+        ],
+    )
+    usage_case("args_unknown", ["--json", "--bogus", "--result", str(late_path)])
+    usage_case("args_json_self_test", ["--json", "--self-test"])
+
+    report_path = directory / "json_report.json"
+    code, out, err = invoke(
+        ["--json", "--result", str(late_path), "--report", str(report_path)]
+    )
+    payload = parse(out)
+    report = (
+        json.loads(report_path.read_text(encoding="utf-8"))
+        if report_path.exists()
+        else None
+    )
+    check(
+        "report_combined",
+        code == 0
+        and payload is not None
+        and payload.get("status") == "pass"
+        and isinstance(report, dict)
+        and report.get("format_version") == 1
+        and report.get("gate") == "G5"
+        and out.count("\n") == 1,
+        f"combined --json --report wrong: code={code} out={out!r} err={err!r}",
+    )
+
+    code, out, err = invoke(["--bogus"])
+    check(
+        "text_usage_unchanged",
+        code == 2 and out == "" and "error:" in err and "--bogus" in err,
+        f"text usage error changed: code={code} out={out!r} err={err!r}",
+    )
+
+    blocked_report = late_path / "report.json"
+    code, out, err = invoke(
+        ["--json", "--result", str(late_path), "--report", str(blocked_report)]
+    )
+    payload = parse(out)
+    check(
+        "report_error",
+        code == 2
+        and payload is not None
+        and payload.get("status") == "error"
+        and payload.get("code") == "metropolis_gate.report"
+        and isinstance(payload.get("error"), str)
+        and str(directory) not in out
+        and out.count("\n") == 1,
+        f"report write error JSON wrong: code={code} out={out!r} err={err!r}",
+    )
+
+    return cases, failures
+
+
 def run_self_test() -> int:
     failures: list[str] = []
     cases = 0
+    json_cases = 0
+    json_failures: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="townsmith-gate-") as raw:
         directory = Path(raw)
@@ -1606,6 +1946,9 @@ def run_self_test() -> int:
         if _overall_status([result]) != "insufficient":
             failures.append("missing_file: expected insufficient")
 
+        json_cases, json_failures = _json_self_test(directory)
+
+    exit_code = 0
     if failures:
         for failure in failures:
             print(f"METROPOLIS_GATE_SELFTEST_FAIL {failure}")
@@ -1613,14 +1956,112 @@ def run_self_test() -> int:
             f"METROPOLIS_GATE_SELFTEST cases={cases} failures={len(failures)} "
             "status=failed"
         )
-        return 1
+        exit_code = 1
+    else:
+        print(f"METROPOLIS_GATE_SELFTEST cases={cases} status=ok")
 
-    print(f"METROPOLIS_GATE_SELFTEST cases={cases} status=ok")
-    return 0
+    if json_failures:
+        for failure in json_failures:
+            print(f"METROPOLIS_GATE_JSON_SELFTEST_FAIL {failure}")
+        print(
+            f"METROPOLIS_GATE_JSON_SELFTEST cases={json_cases} "
+            f"failures={len(json_failures)} status=failed"
+        )
+        exit_code = 1
+    else:
+        print(f"METROPOLIS_GATE_JSON_SELFTEST cases={json_cases} status=ok")
+    return exit_code
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class UsageError(Exception):
+    """A CLI usage error captured so --json can report it on stdout."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class StrictArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that raises instead of exiting so main can format JSON."""
+
+    def error(self, message: str) -> None:
+        raise UsageError(message)
+
+
+class UniqueStoreAction(argparse.Action):
+    """Reject a repeated value option while preserving argparse store behavior."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error(f"{option_string} may be given only once")
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, values)
+
+
+class UniqueFlagAction(argparse.Action):
+    """Reject a repeated presence flag (including duplicate --json)."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        **kwargs: object,
+    ) -> None:
+        kwargs.pop("nargs", None)
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error(f"{option_string} may be given only once")
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, True)
+
+
+def _wants_json(argv: Sequence[str]) -> bool:
+    return any(
+        argument == "--json" or argument.startswith("--json=")
+        for argument in argv
+    )
+
+
+def _usage_failure(
+    parser: argparse.ArgumentParser, message: str, json_mode: bool
+) -> int:
+    message = _truncate(" ".join(str(message).split()), ERROR_CHARS)
+    if json_mode:
+        _emit_json(
+            {
+                "status": "error",
+                "code": "metropolis_gate.usage",
+                "error": message,
+            }
+        )
+        print(
+            "METROPOLIS_GATE status=error code=metropolis_gate.usage",
+            file=sys.stderr,
+        )
+        return 2
+    parser.print_usage(sys.stderr)
+    sys.stderr.write(f"{parser.prog}: error: {message}\n")
+    return 2
+
+
+def _build_parser() -> StrictArgumentParser:
+    parser = StrictArgumentParser(
         description=(
             "Evaluate a docs/68 Metropolis gate (G5) result JSON against the "
             "late-scene and headless 1M thresholds. Measurement-free; stdlib only."
@@ -1630,6 +2071,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Example: check_metropolis_gate.py --result "
             "benchmarks/results/gate/late_metropolis_v1.json"
         ),
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--result",
@@ -1640,12 +2082,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--scene",
+        action=UniqueStoreAction,
         choices=SUPPORTED_SCENES,
         help="require every result to be this scene",
     )
     parser.add_argument(
         "--require-hardware",
-        action="store_true",
+        action=UniqueFlagAction,
+        default=False,
         help=(
             "treat a non-reference CPU/GPU/RAM/display as a failure; without "
             "it the mismatch is a warning and hardware_match=false"
@@ -1653,51 +2097,57 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--report",
+        action=UniqueStoreAction,
         metavar="PATH",
-        help="write the per-check evaluation as JSON",
+        help="write the full per-check evaluation JSON to PATH (stdout unchanged)",
+    )
+    parser.add_argument(
+        "--json",
+        action=UniqueFlagAction,
+        default=False,
+        help=(
+            "print one deterministic compact JSON summary on stdout instead of "
+            "the text lines (not with --self-test)"
+        ),
     )
     parser.add_argument(
         "--self-test",
-        action="store_true",
-        help="run built-in pass/fail/missing/headless/hardware fixtures",
+        action=UniqueFlagAction,
+        default=False,
+        help="run built-in pass/fail/missing/headless/hardware/JSON fixtures",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_wanted = _wants_json(raw_argv)
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(raw_argv)
+    except UsageError as error:
+        return _usage_failure(parser, error.message, json_wanted)
 
     if args.self_test:
+        if args.json:
+            return _usage_failure(
+                parser, "--json cannot be combined with --self-test", True
+            )
         return run_self_test()
 
     if not args.result:
-        parser.error("at least one --result PATH is required (or --self-test)")
+        return _usage_failure(
+            parser,
+            "at least one --result PATH is required (or --self-test)",
+            bool(args.json),
+        )
 
     results = [
         evaluate_file(Path(path), args.scene, args.require_hardware)
         for path in args.result
     ]
 
-    for result in results:
-        if result.error:
-            print(
-                f"METROPOLIS_GATE_ERROR result={result.path} "
-                f'error="{_clean(result.error)}"'
-            )
-            continue
-        for check in result.checks:
-            _print_check(result, check)
-
-    status = _overall_status(results)
-    checks = sum(len(result.checks) for result in results)
-    failed = sum(result.failed for result in results)
-    scenes = len({result.scene for result in results if result.scene})
-    print(
-        f"METROPOLIS_GATE status={status} scenes={scenes} checks={checks} "
-        f"failed={failed} hardware_match={_aggregate_hardware(results)}"
-    )
-
+    report_error: OSError | None = None
     if args.report:
         report = _report(results, args.require_hardware)
         try:
@@ -1705,7 +2155,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         except OSError as error:
-            print(f'METROPOLIS_GATE_ERROR cannot write report: "{_clean(error)}"')
+            report_error = error
+
+    status = _overall_status(results)
+
+    if args.json:
+        if report_error is not None:
+            _emit_json(
+                {
+                    "status": "error",
+                    "code": "metropolis_gate.report",
+                    "error": _json_error_text(
+                        "cannot write report "
+                        f"{Path(args.report).name}: "
+                        f"{report_error.strerror or 'write failed'}"
+                    ),
+                }
+            )
+            return 2
+        _emit_json(_json_summary(results))
+    else:
+        for result in results:
+            if result.error:
+                print(
+                    f"METROPOLIS_GATE_ERROR result={result.path} "
+                    f'error="{_clean(result.error)}"'
+                )
+                continue
+            for check in result.checks:
+                _print_check(result, check)
+
+        checks = sum(len(result.checks) for result in results)
+        failed = sum(result.failed for result in results)
+        scenes = len({result.scene for result in results if result.scene})
+        print(
+            f"METROPOLIS_GATE status={status} scenes={scenes} checks={checks} "
+            f"failed={failed} hardware_match={_aggregate_hardware(results)}"
+        )
+
+        if report_error is not None:
+            print(
+                f'METROPOLIS_GATE_ERROR cannot write report: "{_clean(report_error)}"'
+            )
             return 2
 
     if status == "fail":
