@@ -2,7 +2,7 @@
 title: Voxel Edit Sync
 project: Townsmith
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-21
 tags:
   - townsmith
   - multiplayer
@@ -14,7 +14,7 @@ tags:
 # Voxel Edit Sync
 
 > [!abstract] Accepted design
-> This document specifies the Phase 6 authoritative voxel-edit path for **placed blueprints**. D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered (Option A each); the wire, save, server, bridge, and editor wiring are not yet implemented. It defines a bounded edit batch, optimistic revision checks, a placement-scoped lock, interest replication, save representation, and a deterministic test plan. Arbitrary terrain editing, destruction physics, rollback/history, and upload/fetch stay out of scope.
+> This document specifies the Phase 6 authoritative voxel-edit path for **placed blueprints**. D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered (Option A each); the wire, save, server, bridge, and editor wiring are implemented (see §3 Authoritative model, §4 Wire contract, §7 Persistence, Bridge call, and In-engine voxel editor panel), with add-only undo as the remaining editor limit. It defines a bounded edit batch, optimistic revision checks, a placement-scoped lock, interest replication, save representation, and a deterministic test plan. Arbitrary terrain editing, destruction physics, rollback/history, and upload/fetch stay out of scope.
 
 Related: [[05 - Multiplayer]] §6, [[10 - Decisions]] D-026/D-032/D-033/D-038, [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[35 - Editor Undo Redo]], [[42 - World Placement Bridge]], [[48 - Settlement Boundaries]], [[78 - Code Audit Findings]].
 

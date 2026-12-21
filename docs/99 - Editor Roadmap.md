@@ -127,7 +127,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** `world_save_prepare` serializes on the main thread (~0.4 ms) and a Rust worker owns the durable write; `world_save_poll` finishes on a later frame. Manual saves and exit join, a second start is refused with `save.busy`, and the sticky failure path is unchanged (`AUTOSAVE_ASYNC checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.40`). | Shipped |
 | 7 | **Width.** The editor derives its bounds from the live core volume and `--volume-chunks` opens any valid grid up to 32 chunks per axis / 4,096 total; the large smoke builds 512 × 256 × 512 and round-trips it (`EDITOR_LARGE_VOLUME status=ok ... roundtrip=1`). Storage was already chunk-sparse; the package's declared-grid cap now follows the same chunk budget. | Shipped |
-| 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state; there is no repair/regenerate pass for saves whose thumbnail failed. | Partial |
+| 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state, and #790 regenerates missing previews from packages (`EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0`). | Shipped |
 | 9 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
 ## 4. 2026-12-07 status
@@ -146,7 +146,7 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Shipped (#769): bounded Library popup |
 | 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
 | 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Shipped: `EDITOR_LARGE_VOLUME` (512 × 256 × 512) |
-| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#770: browser gallery; no repair pass) |
+| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Shipped (#770: browser gallery; #790: repair/regenerate pass, `EDITOR_THUMBNAIL_REPAIR checks=14`) |
 | 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |
 
 ## 6. Non-goals for editor v1
