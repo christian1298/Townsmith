@@ -30,6 +30,13 @@ const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "maintenance.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
+const SORT_DEFAULT := "default"
+const SORT_COST := "cost"
+const SORT_CONDITION := "condition"
+const SORT_NAME := "name"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_COST, SORT_CONDITION, SORT_NAME,
+]
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const HEADER_COLOR := Color(0.7, 0.76, 0.85)
@@ -46,6 +53,8 @@ var _cost_label: Label
 var _skips_label: Label
 var _reason_label: Label
 var _repair_button: Button
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _confirm_box: VBoxContainer
 var _confirm_label: Label
 var _confirm_row: HBoxContainer
@@ -140,6 +149,11 @@ func _init() -> void:
 	_repair_button.add_theme_stylebox_override("focus", _make_focus_ring())
 	_repair_button.pressed.connect(_on_repair_pressed)
 	add_child(_repair_button)
+
+	_sort_button = _make_action_button("Sort: Default", "MaintenanceSort")
+	_sort_button.custom_minimum_size = Vector2(0.0, 26.0)
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "MaintenanceActions"
@@ -249,6 +263,10 @@ func refresh(data: Dictionary) -> Dictionary:
 
 
 func reveal() -> void:
+	# Session-only presentation sort: every dashboard open starts at Default,
+	# which keeps the historical item order (placement id ascending).
+	_sort_mode = SORT_DEFAULT
+	_refresh_sort_label()
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -339,6 +357,22 @@ func focus_export() -> bool:
 	return _export_button.has_focus()
 
 
+func focus_sort_available() -> bool:
+	return _sort_button != null and _sort_button.is_visible_in_tree() \
+		and not _sort_button.disabled
+
+
+func focus_sort() -> bool:
+	if not focus_sort_available():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
 func focus_actions_first() -> bool:
 	if focus_copy():
 		return true
@@ -346,12 +380,16 @@ func focus_actions_first() -> bool:
 
 
 func has_action_focus() -> bool:
+	if _sort_button != null and _sort_button.has_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -375,6 +413,8 @@ func has_control_focus() -> bool:
 func focused_control_id() -> String:
 	if _repair_button != null and _repair_button.has_focus():
 		return "repair"
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -453,16 +493,25 @@ func handle_pad(action: String) -> bool:
 	if has_action_focus():
 		match action:
 			"ui_left":
+				if has_sort_focus():
+					return cycle_sort(-1)
 				_switch_action(-1)
 				return true
 			"ui_right":
+				if has_sort_focus():
+					return cycle_sort(1)
 				_switch_action(1)
 				return true
 			"ui_accept":
+				if has_sort_focus():
+					return cycle_sort(1)
 				_activate_action()
 				return true
 			"ui_up":
 				return focus_repair()
+			"ui_down":
+				if has_sort_focus():
+					return focus_copy()
 		return false
 	if action == "ui_left" or action == "ui_right":
 		return _repair_button != null and _repair_button.has_focus()
@@ -482,12 +531,18 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 		return true
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			if has_sort_focus():
+				return cycle_sort(1)
 			_activate_action()
 			return true
 		if not shift and not ctrl and code == KEY_LEFT:
+			if has_sort_focus():
+				return cycle_sort(-1)
 			_switch_action(-1)
 			return true
 		if not shift and not ctrl and code == KEY_RIGHT:
+			if has_sort_focus():
+				return cycle_sort(1)
 			_switch_action(1)
 			return true
 	return false
@@ -620,6 +675,8 @@ func _refresh_labels() -> void:
 			A11Y_NAME_LIMIT)
 		if _last_announcement.is_empty():
 			_live.accessibility_description = _live.accessibility_name
+	if _sort_button != null:
+		_refresh_sort_label()
 
 
 func _apply_state() -> void:
@@ -890,10 +947,95 @@ func live_region() -> Label:
 	return _live
 
 
-func action_focus_neighbors_ok() -> bool:
-	if _copy_button == null or _export_button == null:
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_mode_ids() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+## Cycle the session-only item sort mode: Default -> Cost -> Condition ->
+## Name. Keeps focus on the sort control and announces politely. Empty,
+## unavailable, hidden (photo/dashboard closed), and disabled states refuse
+## without changing the mode.
+func cycle_sort(step: int = 1) -> bool:
+	if not _sort_available():
 		return false
-	for button in [_copy_button, _export_button]:
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	_sort_mode = str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	_after_sort_change(true)
+	return true
+
+
+## Select a known sort mode directly (tests and callers that already know the
+## deterministic choice). Unknown codes are refused; empty means Default.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not _sort_available():
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_after_sort_change(announce_change)
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset the session sort to Default without touching focus.
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_refresh_sort_label()
+	if announce_change and _available and is_visible_in_tree():
+		_announce(_sort_announcement(), "sort")
+
+
+## Item ids in the active sort order (-1 for a missing id). Default is the
+## historical export order: placement id ascending, input order tie, missing
+## ids last.
+func ordered_item_ids() -> Array:
+	var ids: Array = []
+	for entry in _ordered_item_entries():
+		var item: Dictionary = entry.get("item", {})
+		var id_value = _int_or_null(item.get("id", null))
+		ids.append(int(id_value) if id_value != null else -1)
+	return ids
+
+
+## Item names in the active sort order (empty string when the item has none).
+func ordered_item_names() -> Array:
+	var names: Array = []
+	for entry in _ordered_item_entries():
+		names.append(_item_name(entry.get("item", {})))
+	return names
+
+
+func action_focus_neighbors_ok() -> bool:
+	if _copy_button == null or _export_button == null \
+			or _sort_button == null:
+		return false
+	for button in [_copy_button, _export_button, _sort_button]:
 		if not button.has_theme_stylebox_override("focus"):
 			return false
 		if button.focus_mode != Control.FOCUS_ALL:
@@ -1113,6 +1255,130 @@ func _item_sort_less(a, b) -> bool:
 	return int(a.get("order", 0)) < int(b.get("order", 0))
 
 
+func _item_name(item: Dictionary) -> String:
+	var raw = item.get("name", null)
+	if raw is String:
+		return str(raw).strip_edges()
+	return ""
+
+
+## Same condition source as the export rows: `condition_before` first, then
+## the legacy `condition`; invalid/non-finite values are unavailable.
+func _item_condition(item: Dictionary) -> Variant:
+	var value = null
+	if item.has("condition_before"):
+		value = _number_or_null(item.get("condition_before"))
+	if value == null and item.has("condition"):
+		value = _number_or_null(item.get("condition"))
+	return value
+
+
+## Case-insensitive natural comparison: digit runs compare numerically, so
+## "Depot 2" sorts before "Depot 10". Returns -1, 0, or 1.
+func _natural_compare(a: String, b: String) -> int:
+	var left := a.to_lower()
+	var right := b.to_lower()
+	var i := 0
+	var j := 0
+	while i < left.length() and j < right.length():
+		var ch_a := left.substr(i, 1)
+		var ch_b := right.substr(j, 1)
+		if ch_a.is_valid_int() and ch_b.is_valid_int():
+			var start_a := i
+			while i < left.length() and left.substr(i, 1).is_valid_int():
+				i += 1
+			var start_b := j
+			while j < right.length() and right.substr(j, 1).is_valid_int():
+				j += 1
+			var digits_a := left.substr(start_a, i - start_a).lstrip("0")
+			var digits_b := right.substr(start_b, j - start_b).lstrip("0")
+			if digits_a.length() != digits_b.length():
+				return -1 if digits_a.length() < digits_b.length() else 1
+			if digits_a != digits_b:
+				return -1 if digits_a < digits_b else 1
+			continue
+		if ch_a != ch_b:
+			return -1 if ch_a < ch_b else 1
+		i += 1
+		j += 1
+	if i < left.length():
+		return 1
+	if j < right.length():
+		return -1
+	return 0
+
+
+## Deterministic non-Default ordering (placement id ascending is always the
+## final tie-breaker through `_item_sort_less`):
+##   Cost      - repair cost descending; unavailable costs last.
+##   Condition - condition ascending (worst first); unavailable last.
+##   Name      - natural case-insensitive name ascending; empty names last.
+func _entry_sort_less(a, b) -> bool:
+	var item_a: Dictionary = a.get("item", {})
+	var item_b: Dictionary = b.get("item", {})
+	match _sort_mode:
+		SORT_COST:
+			var cost_a = _number_or_null(item_a.get("cost", null))
+			var cost_b = _number_or_null(item_b.get("cost", null))
+			var cost_valid_a := cost_a != null
+			var cost_valid_b := cost_b != null
+			if cost_valid_a != cost_valid_b:
+				return cost_valid_a
+			if cost_valid_a and float(cost_a) != float(cost_b):
+				return float(cost_a) > float(cost_b)
+		SORT_CONDITION:
+			var cond_a = _item_condition(item_a)
+			var cond_b = _item_condition(item_b)
+			var cond_valid_a := cond_a != null
+			var cond_valid_b := cond_b != null
+			if cond_valid_a != cond_valid_b:
+				return cond_valid_a
+			if cond_valid_a and float(cond_a) != float(cond_b):
+				return float(cond_a) < float(cond_b)
+		SORT_NAME:
+			var name_a := _item_name(item_a)
+			var name_b := _item_name(item_b)
+			var name_has_a := not name_a.is_empty()
+			var name_has_b := not name_b.is_empty()
+			if name_has_a != name_has_b:
+				return name_has_a
+			if name_has_a:
+				var compared := _natural_compare(name_a, name_b)
+				if compared != 0:
+					return compared < 0
+	return _item_sort_less(a, b)
+
+
+func _item_count() -> int:
+	var items_value = _state.get("items", null)
+	if not _available or not (items_value is Array):
+		return 0
+	var total := 0
+	for raw in items_value:
+		if raw is Dictionary:
+			total += 1
+	return total
+
+
+## One ordered item list for every consumer (display cap, a11y labels, Copy,
+## Export). Default is the historical export order; other modes sort after the
+## bridge's eligibility filter and before any cap.
+func _ordered_item_entries() -> Array:
+	var entries: Array = []
+	var items_value = _state.get("items", null)
+	if _available and items_value is Array:
+		var order := 0
+		for raw in items_value:
+			if raw is Dictionary:
+				entries.append({"item": raw, "order": order})
+			order += 1
+		if _sort_mode == SORT_DEFAULT:
+			entries.sort_custom(_item_sort_less)
+		else:
+			entries.sort_custom(_entry_sort_less)
+	return entries
+
+
 ## All modeled maintenance preview fields as deterministic localized TSV rows.
 ## Summary metrics come first in a fixed schema order, then every eligible item
 ## ascending by placement id (input order tie; missing ids last) as its own
@@ -1266,14 +1532,8 @@ func export_rows() -> Array:
 		str(income["value"]), str(income["missing"]))
 
 	var items_value = _state.get("items", null)
-	var entries: Array = []
+	var entries: Array = _ordered_item_entries()
 	if _available and items_value is Array:
-		var order := 0
-		for raw in items_value:
-			if raw is Dictionary:
-				entries.append({"item": raw, "order": order})
-			order += 1
-		entries.sort_custom(_item_sort_less)
 		var item_count := _fmt_int(entries.size())
 		_export_add(
 			rows, section_summary, DASH,
@@ -1599,11 +1859,82 @@ func _on_export_pressed() -> void:
 	export_maintenance()
 
 
+func _sort_available() -> bool:
+	if _sort_button == null or _sort_button.disabled:
+		return false
+	if not _available or not _has_preview_data() or _item_count() <= 0:
+		return false
+	return is_visible_in_tree()
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button == null or _sort_button.disabled:
+		return
+	if not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _after_sort_change(announce_change: bool) -> void:
+	_refresh_sort_label()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+
+
+func _sort_mode_text(mode: String) -> String:
+	match mode:
+		SORT_COST:
+			return _t("base.ui.maintenance.sort.cost", "Cost")
+		SORT_CONDITION:
+			return _t("base.ui.maintenance.sort.condition", "Condition")
+		SORT_NAME:
+			return _t("base.ui.maintenance.sort.name", "Name")
+	return _t("base.ui.maintenance.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	var count_text := _fmt_int(_item_count())
+	_sort_button.text = _clip(
+		_t(
+			"base.ui.maintenance.sort.label",
+			"Sort: {mode} ({count})",
+			{"mode": mode_text, "count": count_text}),
+		A11Y_NAME_LIMIT)
+	_sort_button.accessibility_name = _clip(
+		_t(
+			"base.ui.maintenance.sort.a11y_name",
+			"Sort maintenance items: {mode}, {count} eligible",
+			{"mode": mode_text, "count": count_text}),
+		A11Y_NAME_LIMIT)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.maintenance.sort.a11y_desc",
+			"Press Enter, Space, A, Left, or Right to change the item sort order."),
+		A11Y_DESCRIPTION_LIMIT)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	var count_text := _fmt_int(_item_count())
+	if _item_count() <= 0:
+		return _t(
+			"base.ui.maintenance.sort.announce_empty",
+			"Sorted by {mode}. No eligible buildings.",
+			{"mode": mode_text})
+	return _t(
+		"base.ui.maintenance.sort.announce",
+		"Sorted by {mode}. {count} eligible buildings.",
+		{"mode": mode_text, "count": count_text})
+
+
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_copy_button, _export_button, _sort_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		if actions[i] != null and (actions[i] as Button).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
@@ -1611,7 +1942,9 @@ func _switch_action(step: int) -> void:
 
 
 func _activate_action() -> void:
-	if _copy_button != null and _copy_button.has_focus():
+	if _sort_button != null and _sort_button.has_focus():
+		cycle_sort(1)
+	elif _copy_button != null and _copy_button.has_focus():
 		copy_maintenance()
 	elif _export_button != null and _export_button.has_focus():
 		export_maintenance()
@@ -1627,11 +1960,16 @@ func _update_action_availability() -> void:
 		_copy_button.disabled = not populated or not open
 	if _export_button != null:
 		_export_button.disabled = not populated or not open
+	if _sort_button != null:
+		_sort_button.disabled = not populated or not open \
+			or _item_count() <= 0
 	if (not populated or not open) and has_action_focus():
 		if _copy_button != null and _copy_button.has_focus():
 			_copy_button.release_focus()
 		if _export_button != null and _export_button.has_focus():
 			_export_button.release_focus()
+		if _sort_button != null and _sort_button.has_focus():
+			_sort_button.release_focus()
 
 
 func _set_status(text: String) -> void:
@@ -1719,18 +2057,24 @@ func _wire_focus_ring() -> void:
 		_repair_button.focus_neighbor_top = _repair_button.get_path()
 		_repair_button.focus_neighbor_bottom = _repair_button.get_path()
 	if _copy_button != null and _export_button != null:
-		_copy_button.focus_neighbor_left = _export_button.get_path()
-		_copy_button.focus_neighbor_right = _export_button.get_path()
-		_export_button.focus_neighbor_left = _copy_button.get_path()
-		_export_button.focus_neighbor_right = _copy_button.get_path()
 		var action_top := _repair_button.get_path() if _repair_button != null \
 			else _copy_button.get_path()
-		var action_bottom := _repair_button.get_path() if _repair_button != null \
-			else _copy_button.get_path()
+		if _sort_button != null:
+			_copy_button.focus_neighbor_left = _sort_button.get_path()
+			_export_button.focus_neighbor_right = _sort_button.get_path()
+			_sort_button.focus_neighbor_left = _export_button.get_path()
+			_sort_button.focus_neighbor_right = _copy_button.get_path()
+			_sort_button.focus_neighbor_top = action_top
+			_sort_button.focus_neighbor_bottom = _copy_button.get_path()
+		else:
+			_copy_button.focus_neighbor_left = _export_button.get_path()
+			_export_button.focus_neighbor_right = _copy_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
 		_copy_button.focus_neighbor_top = action_top
-		_copy_button.focus_neighbor_bottom = action_bottom
+		_copy_button.focus_neighbor_bottom = action_top
 		_export_button.focus_neighbor_top = action_top
-		_export_button.focus_neighbor_bottom = action_bottom
+		_export_button.focus_neighbor_bottom = action_top
 	if _confirm_button != null and _cancel_button != null:
 		_confirm_button.focus_neighbor_left = _cancel_button.get_path()
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
