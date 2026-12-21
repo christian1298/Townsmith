@@ -40,12 +40,15 @@ content/
 
 ```bash
 ./scripts/check_content_schema.py
+./scripts/check_content_schema.py --json
 ./scripts/check_content_schema.py --self-test
 ```
 
 The validator checks namespaced IDs, required fields/types, duplicate IDs,
 schema file presence, and prop -> room references. The final line is
-`CONTENT_SCHEMA files=4 entries=41 status=ok`. It covers the material, room,
+`CONTENT_SCHEMA files=4 entries=41 status=ok`. `--json` emits one deterministic
+compact single-line JSON report (see [[06 - Modding and Resource Packs]] for
+keys, bounds, and exit codes). It covers the material, room,
 and prop documents; pack recipe, building, and tech documents are validated by
 `townsmith-content validate`.
 

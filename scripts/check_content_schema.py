@@ -12,11 +12,14 @@ it does not resolve arbitrary manifest content paths on disk.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Any, Sequence
 
 ID_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9_./-]+$")
 MOD_ID_RE = re.compile(r"^[a-z0-9_]+(:[a-z0-9_]+)?$")
@@ -25,17 +28,24 @@ TAG_RE = re.compile(r"^[a-z0-9_./-]+$")
 MATERIAL_CATEGORIES = {"wood", "masonry", "concrete", "metal", "glass", "earth", "other"}
 ROOM_CATEGORIES = {"living", "service", "work", "circulation", "storage", "other"}
 SCHEMA_FILES = ("material.schema.json", "room.schema.json", "prop.schema.json", "mod.schema.json")
+REPORT_SCHEMA = 1
+MAX_JSON_ERRORS = 50
+MAX_JSON_ERROR_WHERE_CHARS = 256
+MAX_JSON_ERROR_MESSAGE_CHARS = 512
 
 
 class Checker:
     def __init__(self) -> None:
         self.errors: list[str] = []
+        self.error_details: list[tuple[str, str]] = []
+        self.documents = 0
         self.ids: dict[str, str] = {}
         self.room_ids: set[str] = set()
         self.mod_ids: dict[str, str] = {}
 
     def error(self, where: str, message: str) -> None:
         self.errors.append(f"{where}: {message}")
+        self.error_details.append((where, message))
 
     def object(self, where: str, value: object, required: list[str]) -> dict | None:
         if not isinstance(value, dict):
@@ -313,6 +323,7 @@ def check_mod_content(checker: Checker, manifest_path: Path, manifest_doc: dict)
         doc = load_json(checker, path)
         if doc is None:
             continue
+        checker.documents += 1
         if collection == "materials":
             total += check_materials(checker, path, doc)
         elif collection == "rooms":
@@ -372,7 +383,7 @@ def check_props(checker: Checker, path: Path, doc: dict, *, room_ids: set[str] |
     return len(entries)
 
 
-def validate_root(root: Path) -> tuple[list[str], int, int]:
+def _validate_root(root: Path) -> tuple[Checker, dict[str, int]]:
     checker = Checker()
     schema_dir = root / "content" / "schema"
     schema_count = 0
@@ -392,16 +403,21 @@ def validate_root(root: Path) -> tuple[list[str], int, int]:
     material_count = 0
     material = load_json(checker, root / "content/base/materials.json")
     if material is not None:
+        checker.documents += 1
         material_count = check_materials(checker, root / "content/base/materials.json", material)
     room_count = 0
     room = load_json(checker, root / "content/base/rooms.json")
     if room is not None:
+        checker.documents += 1
         room_count = check_rooms(checker, root / "content/base/rooms.json", room)
     prop_count = 0
     prop = load_json(checker, root / "content/base/props.json")
     if prop is not None:
+        checker.documents += 1
         prop_count = check_props(checker, root / "content/base/props.json", prop)
-    mod_count = 0
+    definitions = material_count + room_count + prop_count
+    pack_count = 0
+    entries = definitions
     mods_dir = root / "content" / "mods"
     if not mods_dir.is_dir():
         checker.error(str(mods_dir), "missing mods directory")
@@ -409,9 +425,91 @@ def validate_root(root: Path) -> tuple[list[str], int, int]:
         for manifest_path in sorted(mods_dir.glob("*.mod.json")):
             manifest = load_json(checker, manifest_path)
             if manifest is not None:
-                mod_count += check_manifest(checker, manifest_path, manifest)
-                mod_count += check_mod_content(checker, manifest_path, manifest)
-    return checker.errors, schema_count, material_count + room_count + prop_count + mod_count
+                checker.documents += 1
+                pack_count += 1
+                entries += check_manifest(checker, manifest_path, manifest)
+                pack_definitions = check_mod_content(checker, manifest_path, manifest)
+                definitions += pack_definitions
+                entries += pack_definitions
+    counts = {
+        "files": schema_count,
+        "packs": pack_count,
+        "documents": checker.documents,
+        "definitions": definitions,
+        "entries": entries,
+    }
+    return checker, counts
+
+
+def validate_root(root: Path) -> tuple[list[str], int, int]:
+    checker, counts = _validate_root(root)
+    return checker.errors, counts["files"], counts["entries"]
+
+
+def bounded_text(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    if limit <= 3:
+        return value[:limit]
+    return value[: limit - 3] + "..."
+
+
+def bounded_error_records(details: list[tuple[str, str]], limit: int) -> tuple[list[dict[str, str]], bool]:
+    shown = details[:limit]
+    records = [
+        {
+            "where": bounded_text(where, MAX_JSON_ERROR_WHERE_CHARS),
+            "message": bounded_text(message, MAX_JSON_ERROR_MESSAGE_CHARS),
+        }
+        for where, message in shown
+    ]
+    return records, len(details) > len(shown)
+
+
+def build_report(checker: Checker, counts: dict[str, int]) -> dict[str, Any]:
+    errors, errors_truncated = bounded_error_records(checker.error_details, MAX_JSON_ERRORS)
+    warnings: list[dict[str, str]] = []
+    return {
+        "schema": REPORT_SCHEMA,
+        "status": "failed" if checker.errors else "ok",
+        "files": counts["files"],
+        "packs": counts["packs"],
+        "documents": counts["documents"],
+        "definitions": counts["definitions"],
+        "entries": counts["entries"],
+        "errors": errors,
+        "errors_count": len(checker.error_details),
+        "errors_truncated": errors_truncated,
+        "warnings": warnings,
+        "warnings_count": len(warnings),
+        "warnings_truncated": False,
+    }
+
+
+def error_report(code: str, message: str, *, where: str = "arguments") -> dict[str, Any]:
+    bounded_message = bounded_text(message, MAX_JSON_ERROR_MESSAGE_CHARS)
+    bounded_where = bounded_text(where, MAX_JSON_ERROR_WHERE_CHARS)
+    return {
+        "schema": REPORT_SCHEMA,
+        "status": "error",
+        "code": code,
+        "message": bounded_message,
+        "files": 0,
+        "packs": 0,
+        "documents": 0,
+        "definitions": 0,
+        "entries": 0,
+        "errors": [{"where": bounded_where, "message": bounded_message}],
+        "errors_count": 1,
+        "errors_truncated": False,
+        "warnings": [],
+        "warnings_count": 0,
+        "warnings_truncated": False,
+    }
+
+
+def emit_json(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False))
 
 
 def write_fixture(
@@ -491,6 +589,32 @@ def write_fixture(
         (pack / "props.json").write_text(json.dumps(pack_props))
 
 
+def run_main_capture(argv: Sequence[str]) -> tuple[int, str, str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            code = main(argv)
+        except SystemExit as error:
+            if error.code is None:
+                code = 0
+            elif isinstance(error.code, int):
+                code = error.code
+            else:
+                code = 2
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def parse_json_line(stdout: str) -> dict[str, Any] | None:
+    if stdout.count("\n") != 1 or not stdout.endswith("\n"):
+        return None
+    try:
+        value = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def self_test() -> int:
     cases = 0
     with tempfile.TemporaryDirectory(prefix="townsmith_content_") as tmp:
@@ -522,24 +646,288 @@ def self_test() -> int:
             if not errors:
                 print(f"self-test {name} fixture unexpectedly passed", file=sys.stderr)
                 return 1
+
+        expected_keys = {
+            "schema",
+            "status",
+            "files",
+            "packs",
+            "documents",
+            "definitions",
+            "entries",
+            "errors",
+            "errors_count",
+            "errors_truncated",
+            "warnings",
+            "warnings_count",
+            "warnings_truncated",
+        }
+        code, stdout, stderr = run_main_capture(["--root", str(root), "--json"])
+        cases += 1
+        payload = parse_json_line(stdout)
+        if (
+            code != 0
+            or stderr
+            or payload is None
+            or set(payload) != expected_keys
+            or "CONTENT_SCHEMA" in stdout
+            or payload["schema"] != REPORT_SCHEMA
+            or payload["status"] != "ok"
+            or payload["files"] != 4
+            or payload["packs"] != 1
+            or payload["documents"] != 7
+            or payload["definitions"] != 6
+            or payload["entries"] != 7
+            or payload["errors"] != []
+            or payload["errors_count"] != 0
+            or payload["errors_truncated"] is not False
+            or payload["warnings"] != []
+            or payload["warnings_count"] != 0
+            or payload["warnings_truncated"] is not False
+        ):
+            print(f"self-test json success failed: code={code} stderr={stderr!r} stdout={stdout!r}", file=sys.stderr)
+            return 1
+
+        second_code, second_stdout, second_stderr = run_main_capture(["--root", str(root), "--json"])
+        cases += 1
+        if (second_code, second_stdout, second_stderr) != (code, stdout, stderr):
+            print("self-test json determinism failed", file=sys.stderr)
+            return 1
+
+        text_code, text_stdout, text_stderr = run_main_capture(["--root", str(root)])
+        cases += 1
+        if (
+            text_code != 0
+            or text_stdout != "CONTENT_SCHEMA files=4 entries=7 status=ok\n"
+            or text_stderr != ""
+        ):
+            print("self-test text success output changed", file=sys.stderr)
+            return 1
+
+        failure_root = root / "json_failure"
+        write_fixture(failure_root, bad_room_ref=True)
+        failure_errors, _, _ = validate_root(failure_root)
+        code, stdout, stderr = run_main_capture(["--root", str(failure_root), "--json"])
+        cases += 1
+        payload = parse_json_line(stdout)
+        if (
+            code != 1
+            or stderr
+            or payload is None
+            or set(payload) != expected_keys
+            or payload["status"] != "failed"
+            or payload["files"] != 4
+            or payload["packs"] != 1
+            or payload["documents"] != 7
+            or payload["definitions"] != 6
+            or payload["entries"] != 7
+            or payload["errors_count"] != len(failure_errors)
+            or len(failure_errors) == 0
+            or len(payload["errors"]) != len(failure_errors)
+            or payload["errors_truncated"] is not False
+            or payload["warnings"] != []
+            or any(
+                set(record) != {"where", "message"}
+                or not isinstance(record["where"], str)
+                or not isinstance(record["message"], str)
+                or len(record["where"]) > MAX_JSON_ERROR_WHERE_CHARS
+                or len(record["message"]) > MAX_JSON_ERROR_MESSAGE_CHARS
+                for record in payload["errors"]
+            )
+        ):
+            print(f"self-test json schema failure failed: code={code} stderr={stderr!r} stdout={stdout!r}", file=sys.stderr)
+            return 1
+
+        text_code, text_stdout, text_stderr = run_main_capture(["--root", str(failure_root)])
+        cases += 1
+        expected_text_stderr = "".join(f"CONTENT_SCHEMA_ERROR {error}\n" for error in failure_errors)
+        if (
+            text_code != 1
+            or text_stdout
+            != f"CONTENT_SCHEMA files=4 entries=7 errors={len(failure_errors)} status=failed\n"
+            or text_stderr != expected_text_stderr
+        ):
+            print("self-test text failure output changed", file=sys.stderr)
+            return 1
+
+        missing_root = root / "missing_root"
+        code, stdout, stderr = run_main_capture(["--root", str(missing_root), "--json"])
+        cases += 1
+        payload = parse_json_line(stdout)
+        if (
+            code != 1
+            or stderr
+            or payload is None
+            or payload["status"] != "failed"
+            or payload["files"] != 0
+            or payload["packs"] != 0
+            or payload["documents"] != 0
+            or payload["definitions"] != 0
+            or payload["entries"] != 0
+            or payload["errors_count"] <= 0
+            or len(payload["errors"]) != payload["errors_count"]
+            or payload["errors_truncated"] is not False
+        ):
+            print(f"self-test json io failure failed: code={code} stderr={stderr!r} stdout={stdout!r}", file=sys.stderr)
+            return 1
+
+        malformed_root = root / "json_malformed"
+        write_fixture(malformed_root)
+        (malformed_root / "content/base/materials.json").write_text("{")
+        code, stdout, stderr = run_main_capture(["--root", str(malformed_root), "--json"])
+        cases += 1
+        payload = parse_json_line(stdout)
+        if (
+            code != 1
+            or stderr
+            or payload is None
+            or payload["status"] != "failed"
+            or not any(
+                "cannot read JSON" in record["message"] for record in payload["errors"]
+            )
+        ):
+            print(f"self-test json malformed failure failed: code={code} stderr={stderr!r} stdout={stdout!r}", file=sys.stderr)
+            return 1
+
+        for argv in (
+            ["--json=1"],
+            ["--json", "--json"],
+            ["--json", "--unknown"],
+            ["--json", "stray"],
+            ["--root", str(root), "--json", "stray"],
+            ["--self-test", "--json"],
+        ):
+            code, stdout, stderr = run_main_capture(argv)
+            cases += 1
+            payload = parse_json_line(stdout)
+            if (
+                code != 2
+                or stderr
+                or payload is None
+                or payload["status"] != "error"
+                or payload["code"] != "invalid_arguments"
+                or not isinstance(payload["message"], str)
+                or not payload["message"]
+                or len(payload["errors"]) != 1
+                or payload["errors"][0]["where"] != "arguments"
+                or payload["errors"][0]["message"] != payload["message"]
+                or payload["errors_count"] != 1
+                or payload["warnings"] != []
+            ):
+                print(f"self-test strict flag failed for {argv}: code={code} stderr={stderr!r} stdout={stdout!r}", file=sys.stderr)
+                return 1
+
+        text_code, text_stdout, text_stderr = run_main_capture(["--unknown"])
+        cases += 1
+        if (
+            text_code != 2
+            or text_stdout != ""
+            or "usage:" not in text_stderr
+            or "error:" not in text_stderr
+        ):
+            print("self-test text strict flag output changed", file=sys.stderr)
+            return 1
+
+        bounds_root = root / "bounds"
+        write_fixture(bounds_root)
+        materials_path = bounds_root / "content/base/materials.json"
+        materials_doc = json.loads(materials_path.read_text())
+        long_bad = dict(materials_doc["materials"][0])
+        long_bad["id"] = "Bad " + ("x" * 600)
+        materials_doc["materials"].insert(0, long_bad)
+        materials_doc["materials"].extend(dict(materials_doc["materials"][1]) for _ in range(60))
+        materials_path.write_text(json.dumps(materials_doc))
+        code, stdout, stderr = run_main_capture(["--root", str(bounds_root), "--json"])
+        cases += 1
+        payload = parse_json_line(stdout)
+        if (
+            code != 1
+            or stderr
+            or payload is None
+            or payload["status"] != "failed"
+            or payload["errors_count"] <= MAX_JSON_ERRORS
+            or len(payload["errors"]) != MAX_JSON_ERRORS
+            or payload["errors_truncated"] is not True
+            or any(
+                len(record["where"]) > MAX_JSON_ERROR_WHERE_CHARS
+                or len(record["message"]) > MAX_JSON_ERROR_MESSAGE_CHARS
+                for record in payload["errors"]
+            )
+            or not any(record["message"].endswith("...") for record in payload["errors"])
+        ):
+            print(f"self-test json error bounds failed: code={code} stderr={stderr!r}", file=sys.stderr)
+            return 1
     print(f"CONTENT_SCHEMA_SELFTEST cases={cases} status=ok")
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+class CliUsageError(Exception):
+    pass
+
+
+class StrictArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise CliUsageError(message)
+
+
+def _json_requested(argv: Sequence[str]) -> bool:
+    return any(argument == "--json" or argument.startswith("--json=") for argument in argv)
+
+
+def _strict_json_error(argv: Sequence[str]) -> str | None:
+    if any(argument.startswith("--json=") for argument in argv):
+        return "--json does not take a value"
+    if sum(1 for argument in argv if argument == "--json") > 1:
+        return "duplicate --json option"
+    return None
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = StrictArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("--json", action="store_true", help="emit a deterministic single-line JSON report")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    json_requested = _json_requested(raw_args)
+    parser = _build_parser()
+    try:
+        strict_problem = _strict_json_error(raw_args)
+        if strict_problem is not None:
+            raise CliUsageError(strict_problem)
+        args = parser.parse_args(raw_args)
+    except CliUsageError as error:
+        message = str(error)
+        if json_requested:
+            emit_json(error_report("invalid_arguments", message))
+            return 2
+        parser.print_usage(sys.stderr)
+        print(f"{parser.prog}: error: {message}", file=sys.stderr)
+        return 2
     if args.self_test:
+        if args.json:
+            emit_json(error_report("invalid_arguments", "--self-test cannot be combined with --json"))
+            return 2
         return self_test()
-    errors, schemas, entries = validate_root(args.root)
-    for error in errors:
+    try:
+        checker, counts = _validate_root(args.root)
+    except OSError as error:
+        if args.json:
+            emit_json(error_report("io_error", f"cannot read root: {error}", where="io"))
+            return 2
+        raise
+    if args.json:
+        emit_json(build_report(checker, counts))
+        return 1 if checker.errors else 0
+    for error in checker.errors:
         print(f"CONTENT_SCHEMA_ERROR {error}", file=sys.stderr)
-    if errors:
-        print(f"CONTENT_SCHEMA files={schemas} entries={entries} errors={len(errors)} status=failed")
+    if checker.errors:
+        print(f"CONTENT_SCHEMA files={counts['files']} entries={counts['entries']} errors={len(checker.errors)} status=failed")
         return 1
-    print(f"CONTENT_SCHEMA files={schemas} entries={entries} status=ok")
+    print(f"CONTENT_SCHEMA files={counts['files']} entries={counts['entries']} status=ok")
     return 0
 
 

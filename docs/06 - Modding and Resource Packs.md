@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - modding
@@ -86,11 +86,49 @@ The first data contracts are in `content/`:
 
 - `content/schema/{material,room,prop}.schema.json` — draft 2020-12 schemas with namespaced IDs (`^[a-z0-9_]+:[a-z0-9_./-]+$`), required `format_version: 1`, `name_key`, and draft markers.
 - `content/base/{materials,rooms,props}.json` — 8 materials, 7 room types, and 8 props tagged `draft: true`; prop `allowed_rooms` references room IDs.
-- `scripts/check_content_schema.py` — stdlib validator for structure, duplicate IDs, namespaced IDs, prop -> room cross-references, mod manifests, and pack content. `--self-test` covers valid, duplicate, bad-reference, bad-density, bad-version, wrong-namespace, duplicate-with-base, missing-pack, and bad-pack-room fixtures.
+- `scripts/check_content_schema.py` — stdlib validator for structure, duplicate IDs, namespaced IDs, prop -> room cross-references, mod manifests, and pack content. `--json` emits one deterministic compact single-line JSON report; default text markers and exit codes are unchanged. `--self-test` covers valid, duplicate, bad-reference, bad-density, bad-version, wrong-namespace, duplicate-with-base, missing-pack, and bad-pack-room fixtures plus JSON success, schema/IO failure, strict flags, determinism, bounds, and unchanged text output.
 - `scripts/check.sh` runs it after the locale gate.
 - `core_city::registry` loads the same three base documents at compile time (`ContentRegistry::base()`), validates namespaced IDs, duplicate IDs, numbers, tags, and prop → room references, and indexes definitions by ID. Stable base checksum `c2df0f242f5e78d2`; 14 registry tests.
 
-Current output: `CONTENT_SCHEMA files=4 entries=41 errors=0 status=ok`; self-test `cases=13 status=ok`. Entries are 23 base definitions, two authoring manifests, and 16 pack material/room/prop definitions (8 example, 8 Copper Age demo); the Copper Age recipe, building, and tech documents are validated by `townsmith-content validate`, not by this material/room/prop gate. The script counts material, room, and prop entries only; the Copper Age pack also ships one recipe, one building, and one tech node, which `townsmith-content validate` checks.
+Current output: `CONTENT_SCHEMA files=4 entries=41 status=ok`; self-test `cases=28 status=ok`. Entries are 23 base definitions, two authoring manifests, and 16 pack material/room/prop definitions (8 example, 8 Copper Age demo); the Copper Age recipe, building, and tech documents are validated by `townsmith-content validate`, not by this material/room/prop gate. The script counts material, room, and prop entries only; the Copper Age pack also ships one recipe, one building, and one tech node, which `townsmith-content validate` checks.
+
+#### Schema check JSON report (`--json`)
+
+`./scripts/check_content_schema.py --json` replaces the text markers with one compact, single-line JSON object on stdout (sorted keys, no timestamps, no root path on success):
+
+```json
+{"definitions":39,"documents":11,"entries":41,"errors":[],"errors_count":0,"errors_truncated":false,"files":4,"packs":2,"schema":1,"status":"ok","warnings":[],"warnings_count":0,"warnings_truncated":false}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `schema` | JSON report schema version, currently `1`. |
+| `status` | `ok`, `failed` (validator errors; exit 1), or `error` (argument/operational error; exit 2). |
+| `files` | Schema files loaded and checked (same `files` count as the text marker). |
+| `packs` | Authoring pack manifests loaded and checked. |
+| `documents` | Content documents loaded and checked: base documents, manifests, and pack content documents (schema files are counted by `files`). |
+| `definitions` | Material, room, and prop definitions checked. |
+| `entries` | Legacy text-marker total: `definitions` plus loaded manifests. |
+| `errors` | Bounded list of deterministic error objects `{where, message}` in checker order. |
+| `errors_count` | Total error count before truncation. |
+| `errors_truncated` | `true` when `errors` was capped at 50 entries. |
+| `warnings`, `warnings_count`, `warnings_truncated` | Reserved warning list/counts; the current checker emits no warnings. |
+
+Error fields are bounded (`where` to 256 characters, `message` to 512 characters, with `...` truncation) and error entries are capped at 50 in existing checker order; `packs`, `documents`, `definitions`, `entries`, and `errors_count` stay exact even when the list is truncated.
+
+Validation failures (bad schema/content, missing files, malformed JSON, unreadable root) exit 1 and produce a `status: "failed"` report with the same checker error order:
+
+```json
+{"definitions":6,"documents":7,"entries":7,"errors":[{"message":"allowed_rooms references unknown room 'base:missing'","where":"<root>/content/base/props.json props[0]"}],"errors_count":1,"errors_truncated":false,"files":4,"packs":1,"schema":1,"status":"failed","warnings":[],"warnings_count":0,"warnings_truncated":false}
+```
+
+Argument and operational errors exit 2 and produce a compact bounded object:
+
+```json
+{"code":"invalid_arguments","definitions":0,"documents":0,"entries":0,"errors":[{"message":"--json does not take a value","where":"arguments"}],"errors_count":1,"errors_truncated":false,"files":0,"message":"--json does not take a value","packs":0,"schema":1,"status":"error","warnings":[],"warnings_count":0,"warnings_truncated":false}
+```
+
+Strict CLI parsing rejects `--json=VALUE`, duplicate `--json`, unknown flags, and stray positional arguments with exit 2. `--self-test` cannot be combined with `--json` (exit 2). Without `--json`, the existing text markers (`CONTENT_SCHEMA ...`, `CONTENT_SCHEMA_ERROR ...`, `CONTENT_SCHEMA_SELFTEST ...`) and exit codes are unchanged.
 
 > [!warning] Contract, not runtime
 > The runtime registry loads and validates the bundled base content. A v0 mod manifest (`core_city::manifest`) parses `content/mods/*.mod.json`, validates namespaced IDs, semver-like versions, safe relative content paths, dependency sets/cycles, and duplicate content IDs across registries; `validate_set`/`merged_content` are in-memory only (checksum `7d907860f7e7d20d` for the example). `validate_set` also caps a set at 10,000 manifests (`TooManyManifests`) and a dependency chain at 512 manifests (`DependencyDepthExceeded`), so oversized or deeply chained graphs fail with a stable error before the recursive cycle walk can exhaust the stack.
