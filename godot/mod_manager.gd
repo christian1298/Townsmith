@@ -95,6 +95,12 @@ const A11Y_LIVE_POLITE := 1
 const A11Y_LIVE_ASSERTIVE := 2
 
 const MAX_A11Y_DESCRIPTION := 200
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "mod_detail.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1048576
+const MAX_DETAIL_STATUS := 160
+const NOT_AVAILABLE := "—"
 
 ## Deterministic focus/navigation actions. Up/Down step the pack selection in
 ## the payload's `order` sequence with wrap, Left/Right walk the focus ring,
@@ -109,9 +115,16 @@ const GAMEPAD_ACTIONS := [
 	"ui_accept",
 	"ui_cancel",
 ]
-const EXTRA_ACTIONS := ["save_selection", "reset_selection"]
+const EXTRA_ACTIONS := [
+	"save_selection",
+	"reset_selection",
+	"copy_detail",
+	"export_detail",
+	"focus_next",
+	"focus_prev",
+]
 const STICK_DEADZONE := 0.5
-const GAMEPAD_FOCUS_RING := ["search", "clear", "list", "errors", "reload"]
+const GAMEPAD_FOCUS_RING := ["search", "clear", "list", "copy", "export", "errors", "reload"]
 
 var smoke_mode := false
 
@@ -200,6 +213,24 @@ var _detail_requires: Label
 var _detail_provides: Label
 var _detail_path: Label
 var _detail_status: Label
+var _detail_action_row: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _detail_status_label: Label
+var _detail_status_text := ""
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 var _errors_title: Label
 var _errors_list: ItemList
 var _footer_label: Label
@@ -343,6 +374,7 @@ func _apply_value_direction() -> void:
 	for control in [
 		_detail_title, _detail_id, _detail_version, _detail_namespace,
 		_detail_requires, _detail_provides, _detail_path, _detail_status,
+		_copy_button, _export_button, _detail_status_label,
 		_state_label, _message_label, _errors_title, _focus_label,
 		_search_edit, _filter_status, _no_match_label,
 	]:
@@ -1208,6 +1240,18 @@ func _on_clear_focus_entered() -> void:
 		_update_focus_label()
 
 
+func _on_copy_focus_entered() -> void:
+	if _focus != "copy":
+		_focus = "copy"
+		_update_focus_label()
+
+
+func _on_export_focus_entered() -> void:
+	if _focus != "export":
+		_focus = "export"
+		_update_focus_label()
+
+
 func _on_search_gui_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
@@ -1343,6 +1387,7 @@ func _render_selection() -> void:
 		_detail_provides.text = "Provides: —"
 		_detail_path.text = "Path: —"
 		_detail_status.text = "Status: —"
+		_update_detail_actions()
 		return
 	_ensure_selection_visible()
 	var pack: Dictionary = _ordered_packs[_selected_index]
@@ -1361,6 +1406,535 @@ func _render_selection() -> void:
 	if bool(pack.get("_missing", false)):
 		selection = "not selectable (missing from packs)"
 	_detail_status.text = "Status: %s · selection: %s" % [_status_text(pack), selection]
+	_update_detail_actions()
+
+
+# --- Read-only manifest detail Copy / Export TSV -----------------------------
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func detail_actions_visible() -> bool:
+	return (
+		_copy_button != null and _copy_button.visible and not _copy_button.disabled
+		and _export_button != null and _export_button.visible and not _export_button.disabled
+	)
+
+
+func detail_status_text() -> String:
+	return _detail_status_text
+
+
+func detail_status_visible() -> bool:
+	return _detail_status_label != null and _detail_status_label.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic pack; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func export_columns() -> Array:
+	return ["Field", "Value"]
+
+
+func _detail_pack() -> Dictionary:
+	if _selected_index < 0 or _selected_index >= _ordered_packs.size():
+		return {}
+	var pack = _ordered_packs[_selected_index]
+	return pack if pack is Dictionary else {}
+
+
+## Explicit refusal for absent/no pack/empty/unavailable states. Never reads
+## pack directories or touches mods.cfg; the selected index is used even while
+## the list filter/search hides the pack from the visible rows.
+func _detail_refusal() -> Dictionary:
+	if not _load_error.is_empty():
+		return {"status": "unavailable", "reason": _load_error}
+	if _ordered_packs.is_empty():
+		return {"status": "empty", "reason": "empty"}
+	if _selected_index < 0 or _selected_index >= _ordered_packs.size():
+		return {"status": "absent", "reason": "no_pack"}
+	if _detail_pack().is_empty():
+		return {"status": "absent", "reason": "no_pack"}
+	return {}
+
+
+func _manifest_scalar(pack: Dictionary, key: String, label: String) -> Dictionary:
+	if not pack.has(key) or pack[key] == null:
+		return {"value": "", "missing": "Payload does not model %s." % label}
+	var raw = pack[key]
+	if raw is String or raw is StringName:
+		var text := str(raw).strip_edges()
+		if text.is_empty():
+			return {"value": "", "missing": "Payload field %s is empty." % label}
+		return {"value": text, "missing": ""}
+	if raw is bool:
+		return {"value": "yes" if raw else "no", "missing": ""}
+	if raw is int or raw is float:
+		return {"value": str(raw), "missing": ""}
+	return {"value": "", "missing": "Payload field %s has an unsupported type." % label}
+
+
+func _manifest_list(pack: Dictionary, key: String, label: String) -> Dictionary:
+	if not pack.has(key) or pack[key] == null:
+		return {"value": "", "missing": "Payload does not model %s." % label}
+	var raw = pack[key]
+	if raw is Array or raw is PackedStringArray:
+		var sorted: Array = []
+		for item in raw:
+			var item_text := str(item).strip_edges()
+			if not item_text.is_empty():
+				sorted.append(item_text)
+		sorted.sort()
+		if sorted.is_empty():
+			return {"value": "none", "missing": ""}
+		var parts := PackedStringArray()
+		for item in sorted:
+			parts.append(str(item))
+		return {"value": ", ".join(parts), "missing": ""}
+	if raw is String or raw is StringName:
+		var text := str(raw).strip_edges()
+		if text.is_empty():
+			return {"value": "", "missing": "Payload field %s is empty." % label}
+		return {"value": text, "missing": ""}
+	return {"value": "", "missing": "Payload field %s has an unsupported type." % label}
+
+
+func _manifest_cell(result: Dictionary) -> String:
+	var missing := str(result.get("missing", ""))
+	if not missing.is_empty():
+		return "%s [Missing: %s]" % [NOT_AVAILABLE, missing]
+	return str(result.get("value", ""))
+
+
+func _manifest_missing_count(rows: Array) -> int:
+	var count := 0
+	for raw in rows:
+		var cells: Array = raw if raw is Array else []
+		if cells.size() >= 2 and str(cells[1]).begins_with(NOT_AVAILABLE + " [Missing: "):
+			count += 1
+	return count
+
+
+## Canonical 2-column Field/Value rows for the selected pack model. Lists are
+## sorted ascending; absent/unmodeled fields render `—` plus an explicit
+## Missing reason instead of a fabricated value.
+func export_rows() -> Array:
+	if not _detail_refusal().is_empty():
+		return []
+	var pack := _detail_pack()
+	if pack.is_empty():
+		return []
+	var rows: Array = []
+	var pack_id := str(pack.get("id", "")).strip_edges()
+	var id_result := _manifest_scalar(pack, "id", "pack id")
+	var name_result := _manifest_scalar(pack, "name", "pack name")
+	var version_result := _manifest_scalar(pack, "version", "pack version")
+	var namespace_result := _manifest_scalar(pack, "namespace", "pack namespace")
+	var hash_result := _manifest_scalar(pack, "hash", "pack hash")
+	var files_result := _manifest_list(pack, "files", "pack files")
+	var enabled := _enabled_ids.has(pack_id) and not bool(pack.get("_missing", false))
+	var state := "enabled" if enabled else "disabled"
+	if bool(pack.get("_missing", false)):
+		state = "not selectable (missing from packs)"
+	var status_result := _manifest_scalar(pack, "status", "pack status")
+	var message_result := _manifest_scalar(pack, "message", "pack message")
+	var requires_result := _manifest_list(pack, "requires", "requires")
+	var dependencies_result := _manifest_list(pack, "dependencies", "dependencies")
+	var provides_result := _manifest_list(pack, "provides", "provides")
+	var path_result := _manifest_scalar(pack, "path", "pack path")
+	var requires_count := 0
+	var provides_count := 0
+	if pack.has("requires") and (pack["requires"] is Array or pack["requires"] is PackedStringArray):
+		for item in pack["requires"]:
+			if not str(item).strip_edges().is_empty():
+				requires_count += 1
+	if pack.has("provides") and (pack["provides"] is Array or pack["provides"] is PackedStringArray):
+		for item in pack["provides"]:
+			if not str(item).strip_edges().is_empty():
+				provides_count += 1
+	var related_errors := PackedStringArray()
+	for error in _errors:
+		if not pack_id.is_empty() and str(error).contains(pack_id):
+			related_errors.append(str(error))
+	var pack_errors := "none" if related_errors.is_empty() else " | ".join(related_errors)
+	rows.append(["id", _manifest_cell(id_result)])
+	rows.append(["name", _manifest_cell(name_result)])
+	rows.append(["version", _manifest_cell(version_result)])
+	rows.append(["namespace", _manifest_cell(namespace_result)])
+	rows.append(["hash", _manifest_cell(hash_result)])
+	rows.append(["files", _manifest_cell(files_result)])
+	rows.append(["enabled", "yes" if enabled else "no"])
+	rows.append(["selected", "yes"])
+	rows.append(["state", state])
+	rows.append(["status", _manifest_cell(status_result)])
+	rows.append(["detail", _status_text(pack)])
+	rows.append(["message", _manifest_cell(message_result)])
+	rows.append(["order_index", str(_selected_index + 1)])
+	rows.append(["order_total", str(_ordered_packs.size())])
+	rows.append(["requires", _manifest_cell(requires_result)])
+	rows.append(["requires_count", str(requires_count)])
+	rows.append(["dependencies", _manifest_cell(dependencies_result)])
+	rows.append(["provides", _manifest_cell(provides_result)])
+	rows.append(["provides_count", str(provides_count)])
+	rows.append(["path", _manifest_cell(path_result)])
+	rows.append(["missing_from_packs", "yes" if bool(pack.get("_missing", false)) else "no"])
+	rows.append(["pack_errors", pack_errors])
+	rows.append(["error_count", str(_errors.size())])
+	rows.append(["total_packs", str(_ordered_packs.size())])
+	rows.append(["enabled_count", str(_enabled_ids.size())])
+	rows.append(["applied_count", str(_applied_ids.size())])
+	rows.append(["selection_configured", "yes" if _selection_configured else "no"])
+	rows.append(["format_version", str(_format_version)])
+	rows.append(["source", _source])
+	return rows
+
+
+func _export_summary_lines(rows: Array) -> PackedStringArray:
+	var pack := _detail_pack()
+	var id := str(pack.get("id", "")).strip_edges()
+	if id.is_empty():
+		id = NOT_AVAILABLE
+	id = id.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+	var lines := PackedStringArray()
+	lines.append("Mod pack manifest detail — %s" % id)
+	lines.append("Rows: %d · Missing: %d · Order: %d of %d" % [
+		rows.size(),
+		_manifest_missing_count(rows),
+		_selected_index + 1,
+		_ordered_packs.size(),
+	])
+	lines.append("Scope: selected pack model; independent of list filter and search")
+	return lines
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, or quotes with
+## standard doubled-quote escaping so column shape survives round trips.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	if not _detail_refusal().is_empty():
+		return ""
+	var rows := export_rows()
+	if rows.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	for line in _export_summary_lines(rows):
+		lines.append("# " + line)
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _detail_refusal().is_empty():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _update_detail_actions() -> void:
+	if _copy_button == null or _export_button == null:
+		return
+	var available := _detail_refusal().is_empty()
+	for button in [_copy_button, _export_button]:
+		button.visible = true
+		button.disabled = not available
+		button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+		if not available and button.has_focus():
+			button.release_focus()
+	if not available and (_focus == "copy" or _focus == "export"):
+		_focus = "list"
+		_focus_selected_row()
+		_update_focus_label()
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _bounded_detail_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_DETAIL_STATUS:
+		return trimmed
+	return trimmed.left(MAX_DETAIL_STATUS - 1).strip_edges() + "…"
+
+
+func _set_detail_status(text: String, kind: String) -> void:
+	var bounded := _bounded_detail_status(text)
+	_detail_status_text = bounded
+	_last_announcement = bounded
+	_last_announcement_kind = kind
+	_announce_count += 1
+	if _detail_status_label != null:
+		_detail_status_label.text = bounded
+		_detail_status_label.visible = true
+		_detail_status_label.accessibility_name = "Manifest action status"
+		_detail_status_label.accessibility_description = _bounded(bounded)
+		_detail_status_label.accessibility_live = A11Y_LIVE_POLITE
+
+
+func _manifest_refusal_message(status: String, reason: String, kind: String) -> String:
+	var verb := "copy" if kind == "copy" else "export"
+	if status == "empty":
+		return "No pack manifest to %s." % verb
+	if status == "absent":
+		return "No pack selected; nothing to %s." % verb
+	if reason == "too_large":
+		return "Pack manifest detail too large to %s." % verb
+	return "Pack manifest unavailable; nothing to %s." % verb
+
+
+## Record the selected pack manifest summary in the clipboard. Headless reports
+## the unavailable clipboard instead of pretending it wrote; no pack/empty/
+## unavailable/oversize states refuse with explicit status and write nothing.
+func copy_manifest_detail() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var refusal := _detail_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["reason"] = reason
+		_last_copy_result = result
+		_set_detail_status(_manifest_refusal_message(status, reason, "copy"), "copy")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["reason"] = "too_large"
+		_last_copy_result = result
+		_set_detail_status(_manifest_refusal_message("too_large", "too_large", "copy"), "copy")
+		return result
+	var content := export_text()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = content
+	var clip := _write_clipboard(content)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = content
+	_last_copy_result = result
+	var message := ""
+	if str(result["status"]) == "copied":
+		message = "Copied %d manifest rows." % rows
+	else:
+		message = "Clipboard unavailable; %d manifest rows recorded." % rows
+	_set_detail_status(message, "copy")
+	return result
+
+
+## Export the selected pack manifest summary as deterministic TSV. Writes
+## through a `.tmp` sibling plus rename so a partial file never appears under
+## the final name. Empty/absent/unavailable/oversized states refuse before any
+## filesystem write, and failed writes remove their temp file without touching
+## the final file. `path` overrides `user://exports/mod_detail.tsv`.
+func export_manifest_detail(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var refusal := _detail_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["error"] = reason
+		_last_export_result = result
+		_set_detail_status(_manifest_refusal_message(status, reason, "export"), "export")
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result
+		_set_detail_status(_manifest_refusal_message("too_large", "too_large", "export"), "export")
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/"):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	if DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "target_is_directory"
+	else:
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_detail_status("Export failed: %s." % fail_reason, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result
+	_set_detail_status(
+		"Exported %d manifest rows to %s." % [rows, abs_path.get_file()], "export"
+	)
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_manifest_detail()
+
+
+func _on_export_pressed() -> void:
+	export_manifest_detail()
 
 
 func _render_errors() -> void:
@@ -1513,6 +2087,10 @@ func _focus_display(focus: String) -> String:
 			return "Clear filter"
 		"list":
 			return "Packs"
+		"copy":
+			return "Copy manifest detail"
+		"export":
+			return "Export manifest TSV"
 		"errors":
 			return "Load errors"
 		"reload":
@@ -1527,8 +2105,9 @@ func _update_focus_label() -> void:
 	_focus_label.accessibility_name = "Focus"
 	var focus_text := (
 		"Current focus: %s. Type to filter packs; Up/Down steps visible packs; "
-		+ "Left/Right moves the focus ring; Enter toggles the focused pack or "
-		+ "submits the search; S saves the selection, R resets to all; "
+		+ "Left/Right or Tab moves the focus ring; Enter toggles the focused pack, "
+		+ "submits the search, or activates Copy/Export TSV; Ctrl+C copies the "
+		+ "selected pack manifest detail; S saves the selection, R resets to all; "
 		+ "Escape clears a non-empty filter first, then returns to the pack list."
 	) % _focus_display(_focus)
 	_focus_label.accessibility_description = _bounded(focus_text)
@@ -1546,6 +2125,12 @@ func _set_focus(focus: String) -> void:
 				_clear_button.grab_focus()
 		"list":
 			_focus_selected_row()
+		"copy":
+			if _copy_button != null and not _copy_button.disabled:
+				_copy_button.grab_focus()
+		"export":
+			if _export_button != null and not _export_button.disabled:
+				_export_button.grab_focus()
 		"errors":
 			if _errors_list != null:
 				_errors_list.grab_focus()
@@ -1645,6 +2230,16 @@ func _dispatch_action(action: String) -> bool:
 			handled = save_selection()
 		"reset_selection":
 			handled = reset_selection()
+		"copy_detail":
+			copy_manifest_detail()
+			handled = true
+		"export_detail":
+			export_manifest_detail()
+			handled = true
+		"focus_next":
+			handled = _move_focus(1)
+		"focus_prev":
+			handled = _move_focus(-1)
 	if not handled:
 		return false
 	_gamepad_active = action != "ui_cancel"
@@ -1669,14 +2264,26 @@ func _step_selection(step: int) -> bool:
 
 
 func _move_focus(direction: int) -> bool:
-	var index := GAMEPAD_FOCUS_RING.find(_focus)
+	var ring := _focus_ring_entries()
+	var index := ring.find(_focus)
 	if index < 0:
 		index = 0
-	var focus: String = GAMEPAD_FOCUS_RING[
-		posmod(index + direction, GAMEPAD_FOCUS_RING.size())
-	]
+	var focus: String = ring[posmod(index + direction, ring.size())]
 	_set_focus(focus)
 	return true
+
+
+func _focus_ring_entries() -> Array:
+	var ring: Array = []
+	for entry in GAMEPAD_FOCUS_RING:
+		if entry == "copy" and (_copy_button == null or _copy_button.disabled):
+			continue
+		if entry == "export" and (_export_button == null or _export_button.disabled):
+			continue
+		ring.append(entry)
+	if ring.is_empty():
+		ring = ["list"]
+	return ring
 
 
 func _accept_focused() -> bool:
@@ -1696,6 +2303,12 @@ func _accept_focused() -> bool:
 			if id.is_empty() or bool((_ordered_packs[_selected_index] as Dictionary).get("_missing", false)):
 				return false
 			return set_pack_enabled(id, not _enabled_ids.has(id))
+		"copy":
+			copy_manifest_detail()
+			return true
+		"export":
+			export_manifest_detail()
+			return true
 		"errors":
 			if _errors_list != null:
 				_errors_list.grab_focus()
@@ -1742,8 +2355,12 @@ func _action_for_event(event: InputEvent) -> String:
 					return "ui_accept"
 				KEY_ESCAPE:
 					return "ui_cancel"
+				KEY_TAB:
+					return "focus_prev" if key.shift_pressed else "focus_next"
 				_:
 					return ""
+		if _focus != "search" and key.ctrl_pressed and key.keycode == KEY_C:
+			return "copy_detail"
 		match key.keycode:
 			KEY_UP:
 				return "ui_up"
@@ -1753,8 +2370,10 @@ func _action_for_event(event: InputEvent) -> String:
 				return "ui_left"
 			KEY_RIGHT:
 				return "ui_right"
-			KEY_ENTER, KEY_KP_ENTER:
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				return "ui_accept"
+			KEY_TAB:
+				return "focus_prev" if key.shift_pressed else "focus_next"
 			KEY_ESCAPE:
 				return "ui_cancel"
 			KEY_S:
@@ -2077,6 +2696,44 @@ func _build_detail_panel() -> Control:
 	_detail_path = _add_detail_label(box, "Path: —")
 	_detail_status = _add_detail_label(box, "Status: —")
 
+	_detail_action_row = HBoxContainer.new()
+	_detail_action_row.name = "DetailActions"
+	_detail_action_row.add_theme_constant_override("separation", 8)
+	box.add_child(_detail_action_row)
+
+	_copy_button = Button.new()
+	_copy_button.name = "DetailCopy"
+	_copy_button.text = "Copy"
+	_copy_button.tooltip_text = (
+		"Copy the selected pack manifest summary as deterministic TSV. Read-only; "
+		+ "never changes mods.cfg or reads pack directories."
+	)
+	_copy_button.focus_mode = Control.FOCUS_ALL
+	_copy_button.pressed.connect(_on_copy_pressed)
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	_detail_action_row.add_child(_copy_button)
+
+	_export_button = Button.new()
+	_export_button.name = "DetailExport"
+	_export_button.text = "Export TSV"
+	_export_button.tooltip_text = (
+		"Write the selected pack manifest summary to user://exports/mod_detail.tsv. "
+		+ "Read-only; only the export file is written when activated."
+	)
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	_detail_action_row.add_child(_export_button)
+
+	_detail_status_label = Label.new()
+	_detail_status_label.name = "DetailStatus"
+	_detail_status_label.text = "No manifest action yet."
+	_detail_status_label.add_theme_font_size_override("font_size", 12)
+	_detail_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_detail_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_detail_status_label.accessibility_live = A11Y_LIVE_POLITE
+	box.add_child(_detail_status_label)
+
 	_errors_title = Label.new()
 	_errors_title.text = "Load errors (0)"
 	_errors_title.add_theme_font_size_override("font_size", 16)
@@ -2183,6 +2840,9 @@ func accessibility_snapshot() -> Dictionary:
 		"detail_provides": _a11y_entry(_detail_provides, "label"),
 		"detail_path": _a11y_entry(_detail_path, "label"),
 		"detail_status": _a11y_entry(_detail_status, "status"),
+		"detail_copy": _a11y_entry(_copy_button, "button"),
+		"detail_export": _a11y_entry(_export_button, "button"),
+		"detail_action_status": _a11y_entry(_detail_status_label, "status"),
 		"errors_title": _a11y_entry(_errors_title, "heading"),
 		"errors": _a11y_entry(_errors_list, "list"),
 		"save_selection": _a11y_entry(_save_button, "button"),
@@ -2340,6 +3000,22 @@ func _refresh_accessibility() -> void:
 		_set_a11y_text(
 			_detail_status, "Selected pack status", "Pack status and error message."
 		)
+	if _copy_button != null:
+		_copy_button.accessibility_name = "Copy manifest detail"
+		_copy_button.accessibility_description = _bounded(
+			"Copies the selected pack manifest summary as TSV. Read-only; never changes mods.cfg."
+		)
+	if _export_button != null:
+		_export_button.accessibility_name = "Export manifest TSV"
+		_export_button.accessibility_description = _bounded(
+			"Writes the selected pack manifest summary to user://exports/mod_detail.tsv. Read-only; only the export file is written."
+		)
+	if _detail_status_label != null:
+		_detail_status_label.accessibility_name = "Manifest action status"
+		_detail_status_label.accessibility_description = _bounded(
+			_detail_status_text if not _detail_status_text.is_empty() else "No manifest action yet."
+		)
+		_detail_status_label.accessibility_live = A11Y_LIVE_POLITE
 	if _errors_title != null:
 		_errors_title.accessibility_name = "Load errors heading"
 		_set_a11y_text(_errors_title, "Load errors heading", _errors_title.text)
@@ -2585,6 +3261,9 @@ func _run_gamepad_smoke() -> Dictionary:
 	checks += 1
 	if status == "ok" and str(pad["focus"]) != "list":
 		status = "right_wrap"
+	# Detail action ring entries (copy, export) sit between list and errors.
+	pad = gamepad_action("ui_right")
+	pad = gamepad_action("ui_right")
 	pad = gamepad_action("ui_right")
 	checks += 1
 	if status == "ok" and str(pad["focus"]) != "errors":

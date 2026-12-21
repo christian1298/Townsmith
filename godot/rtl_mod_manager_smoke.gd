@@ -565,7 +565,7 @@ func _check_a11y(phase: String, compare_baseline: bool) -> void:
 	_check(_panel._a11y_no_leak(snap), phase + ".no_leak")
 	var entries: Dictionary = snap["entries"]
 	var counts: Dictionary = snap["counts"]
-	_check(int(counts["total"]) == 26, phase + ".entry_count")
+	_check(int(counts["total"]) == 29, phase + ".entry_count")
 	_check((counts["unlabelled"] as Array).is_empty(), phase + ".all_labelled")
 	_check(int(counts["max_description"]) <= 200, phase + ".bound")
 	if compare_baseline:
@@ -637,6 +637,9 @@ func _check_focus_and_pad() -> void:
 	_check(str(pad["focus"]) == "list", "focus.pad_right_list")
 	_check(_panel.get_viewport().gui_get_focus_owner() == _panel._rows[0],
 		"focus.list_owner_again")
+	# Detail action ring entries (copy, export) sit between list and errors.
+	_panel.gamepad_action("ui_right")
+	_panel.gamepad_action("ui_right")
 	pad = _panel.gamepad_action("ui_right")
 	_check(str(pad["focus"]) == "errors", "focus.pad_right_errors")
 	_check(_panel._focus_label.text == "Focus: Load errors", "focus.label_errors")

@@ -313,6 +313,9 @@ func _run() -> void:
 	focus_ok = _focus_step(focus_ok,
 		panel.get_viewport().gui_get_focus_owner() == panel._rows[panel._selected_index],
 		"focus.list_owner")
+	# Detail action ring entries (copy, export) sit between list and errors.
+	panel.gamepad_action("ui_right")
+	panel.gamepad_action("ui_right")
 	ring = panel.gamepad_action("ui_right")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "errors", "focus.right_errors")
 	ring = panel.gamepad_action("ui_right")
