@@ -175,6 +175,18 @@ SMOKES=(
   smoke_server_status_copy
   smoke_dashboard_index_export
   smoke_time_vote_copy
+  smoke_bus_line_export
+  smoke_district_panel_export
+  smoke_policy_export
+  smoke_photo_metadata_export
+  smoke_save_slots_export
+  smoke_settings_export
+  smoke_campaign_objectives_export
+  smoke_notification_sort
+  smoke_research_sort
+  smoke_data_table_sort
+  smoke_events_sort
+  smoke_mod_detail_export
 )
 if [[ "${1:-}" == "--names" ]]; then
   printf '%s\n' "${SMOKES[@]}"

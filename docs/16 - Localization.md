@@ -455,7 +455,7 @@ remains open.
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=365 world=5968 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=365 world=6428 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.
@@ -660,12 +660,16 @@ Wave 94 adds EN/DE strings under `base.ui.production.*`, `base.ui.service_staffi
 Wave 95 adds EN/DE strings under `base.ui.achievements.*`, `base.ui.loans.*`, `base.ui.demand.*`, `base.ui.advisor.*`, `base.ui.build_catalog.*`, `base.ui.building_detail.*`, `base.ui.minimap.*`, `base.ui.chat.*`, `base.ui.server_status.*`, `base.ui.dashboard.index.*`, and `base.ui.time_vote.*` (plus bounded citizen-detail a11y copy), with EN/DE parity and pseudo-locale 120/240 bounds. Editor gains `base.editor.library.*` copy-hash keys (editor table **365** keys); content stays at 34 keys. The world table holds **5968** keys; Wave 95 floors are `editor=365`, `world=5968`, `content=34`.
 
 
+### Wave 96 localization additions (2026-12-21)
+
+Wave 96 adds EN/DE strings under `base.ui.bus.editor.*`, `base.ui.district_panel.*`, `base.ui.policy_editor.*`, `base.ui.photo.gallery.*`, `base.ui.menu.slots.*`, `base.ui.menu.settings.*`, `base.ui.campaign.*`, `base.ui.notifications.sort.*`, `base.ui.research.sort.*`, `base.ui.data_table.sort.*`, and `base.ui.events.sort.*` with EN/DE parity and pseudo-locale 120/240 bounds; the mod-manager detail export stays English-only per GD-03. No editor keys were added (editor table stays **365** keys) and content stays at 34 keys. The world table holds **6428** keys; Wave 96 floors are `editor=365`, `world=6428`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=365 world=5968 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=365 world=6428 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.
