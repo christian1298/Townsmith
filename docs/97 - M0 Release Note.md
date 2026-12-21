@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-21
 tags: [release, m0, vertical-slice]
 ---
 
@@ -545,3 +545,10 @@ The Wave 94 integration train merged nineteen further slices; details, markers, 
 - **Copy/export and sorting** — deterministic TSV Copy/Export actions for production sites (`PRODUCTION_EXPORT checks=151`, B-234), service staffing (`SERVICE_STAFFING_EXPORT checks=172`, B-235), locate (`LOCATE_EXPORT checks=205`, B-236), city events (`EVENTS_EXPORT checks=87`, B-238), maintenance preview (`MAINTENANCE_EXPORT checks=85`, B-239), happiness breakdown (`HAPPINESS_EXPORT checks=131`, B-241), zone mix (`ZONE_MIX_EXPORT checks=150`, B-242), zone growth (`ZONE_GROWTH_EXPORT checks=264`, B-244), season weather (`SEASON_EXPORT checks=325`, B-246), and age roadmap (`AGE_ROADMAP_EXPORT checks=99`, B-248); achievements sort modes (`ACHIEVEMENTS_SORT checks=303`, B-237) and budget breakdown sort modes (`BUDGET_SORT checks=138`, B-240).
 - **Minimap, editor, blueprints, and photos** — focusable minimap Zoom +/−/Reset controls with keyboard zoom/reset (`MINIMAP_ZOOM checks=387`, B-245), editor controls-help live filter (`EDITOR_HELP_FILTER checks=195`, B-243; editor table 357 keys), blueprint browser Copy details (`BLUEPRINT_COPY_DETAILS checks=74`, B-247), and photo gallery Copy path (`PHOTO_COPY_PATH checks=55`, B-249).
 - **Server and tooling** — offline account `--account-add --role viewer|mayor|admin` provisioning, ban-mutation `--json` output, and deterministic support-bundle `manifest.json` (`REPO_TOOLING_SMOKE checks=38`; E-16–E-18, docs/83/103/104).
+
+### Wave 95 integration wave (2026-12-21)
+
+The Wave 95 integration train merged twenty further slices; details, markers, and follow-ups stay in [[101 - Phase 8 Release Readiness]] and manual routes B-250–B-264 / E-19–E-23 in [[100 - Manual Test Checklist]].
+
+- **Copy/export, filters, and sorting** — deterministic TSV Copy/Export actions for achievements (`ACHIEVEMENTS_EXPORT checks=110`, B-250), loans/debt (`LOANS_EXPORT checks=90`, B-251), demand (`DEMAND_EXPORT checks=523`, B-252), advisor (`ADVISOR_EXPORT checks=94`, B-253), build catalog (`BUILD_CATALOG_EXPORT checks=168`, B-254), citizen details (`CITIZEN_DETAIL_EXPORT checks=83`, B-255), building details (`BUILDING_DETAIL_EXPORT checks=76`, B-256), minimap legend/status (`MINIMAP_EXPORT checks=108`, B-257), blueprint browser (`BLUEPRINT_EXPORT checks=125`, B-260), chat transcript (`CHAT_COPY checks=65`, B-261), server status snapshot (`SERVER_STATUS_COPY checks=49`, B-262), dashboard sections index (`DASHBOARD_INDEX_EXPORT checks=130`, B-263), and time-vote status (`TIME_VOTE_COPY checks=56`, B-264); mod manager pack filter (`MOD_MANAGER_FILTER checks=69`, B-258); and editor Library popup Copy hash (`EDITOR_LIBRARY_COPY_HASH checks=78`, B-259; editor table 365 keys).
+- **Server and tooling JSON output** — `--journal-check --json` with bounded errors/strict flags and unchanged text/read-only behavior (E-19), `--account-add --json` with secret-free schema and strict flags (E-20), `scripts/version.sh --json` (E-21), `scripts/compare_bench.py --json` with 24-case self-test (E-22), and `scripts/smoke_m0_list.sh --json` with drift/error JSON and 14-case self-test (E-23).
