@@ -43,6 +43,13 @@ extends RefCounted
 ##   live region), stays static so Reduced motion needs no branch, and is hidden
 ##   for captures exactly like the lens/filter captions. Exit restores the
 ##   normal day/night state, including after scene loads/cleanup.
+## - The overlay carries a focusable **Copy** / **Export TSV** pair for the
+##   modeled settings (fixed row order, localized header, `—` plus Missing
+##   reasons, atomic `user://exports/photo_mode.tsv`, 1,024-row / 1 MiB caps).
+##   The ring is `Copy → Export`: `Tab`/`Shift+Tab` or `Left`/`Right` (while the
+##   pair owns focus) wrap it, `Enter`/`Space`/pad A activate, and `Ctrl+C`
+##   copies. Neither action changes the camera, filter, time, capture counter,
+##   save, or a screenshot, and both are hidden for every capture.
 ## - Entry and exit each announce once through a zero-alpha polite live region.
 ##
 ## This module owns no input, no file naming policy beyond the slug and the
@@ -83,6 +90,18 @@ const A11Y_MAX := 120
 ## A never-overwrite name gets `-2`, `-3`, ... up to this many attempts, then
 ## the write fails instead of replacing anything.
 const MAX_NAME_ATTEMPTS := 1000
+## Read-only Copy / Export TSV of the photo-mode settings. Rows come from the
+## fixed `_export_model` order, never from focus or the visible captions.
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "photo_mode.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DASH := "—"
+const A11Y_STATUS_MAX := 160
+const A11Y_DESC_MAX := 240
+## Focus ring for the two export actions. Tab / Shift+Tab and Left/Right
+## (while an action owns focus) wrap inside the pair; pointer clicks focus too.
+const ACTION_RING: Array[String] = ["copy", "export"]
 
 ## Colour filters. `G` cycles this order and every entry resets to `none`, so
 ## the list order *is* the contract the smoke pins. The look lives in one
@@ -183,6 +202,23 @@ var _time_override_applied := false
 var _count_label: Label
 var _last_screenshot_path := ""
 var _screenshot_count := 0
+var _export_actions: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status_label: Label
+var _status_text := ""
+var _focus_area := "copy"
+var _clipboard_writer: Callable
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_copy_result: Dictionary = {}
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
 
 
 ## Build the hint and live region. `hud_items` and `world_items` are any nodes
@@ -374,6 +410,71 @@ func setup(
 	_count_label.visible = false
 	_root.add_child(_count_label)
 
+	# Read-only Copy / Export TSV actions for the modeled photo-mode settings.
+	# They join the overlay like the captions and are hidden for every capture,
+	# so neither the buttons nor the status line can appear in a screenshot.
+	_export_actions = HBoxContainer.new()
+	_export_actions.name = "PhotoModeExportActions"
+	_export_actions.anchor_left = 0.0
+	_export_actions.anchor_right = 0.0
+	_export_actions.anchor_top = 1.0
+	_export_actions.anchor_bottom = 1.0
+	_export_actions.offset_left = 16.0
+	_export_actions.offset_right = 336.0
+	_export_actions.offset_top = -96.0
+	_export_actions.offset_bottom = -56.0
+	_export_actions.add_theme_constant_override("separation", 8)
+	_export_actions.visible = false
+	_root.add_child(_export_actions)
+	_copy_button = _make_export_button(
+		"PhotoModeCopy", "base.ui.photo.export.copy", "Copy",
+		"base.ui.photo.export.copy_a11y", "Copy photo mode settings",
+		"base.ui.photo.export.copy_a11y_desc",
+		"Copies the current photo-mode settings as TSV. Never changes the view or saves a photo."
+	)
+	_copy_button.pressed.connect(copy_settings)
+	_export_actions.add_child(_copy_button)
+	_export_button = _make_export_button(
+		"PhotoModeExport", "base.ui.photo.export.export", "Export TSV",
+		"base.ui.photo.export.export_a11y", "Export photo mode settings",
+		"base.ui.photo.export.export_a11y_desc",
+		"Exports the current photo-mode settings as a TSV file. Never changes the view or saves a photo."
+	)
+	_export_button.pressed.connect(export_settings)
+	_export_actions.add_child(_export_button)
+	# The pair is the whole ring; Tab/arrow navigation wraps inside it.
+	_copy_button.focus_neighbor_left = _export_button.get_path()
+	_copy_button.focus_neighbor_right = _export_button.get_path()
+	_export_button.focus_neighbor_left = _copy_button.get_path()
+	_export_button.focus_neighbor_right = _copy_button.get_path()
+	_copy_button.focus_entered.connect(_on_copy_focus_entered)
+	_export_button.focus_entered.connect(_on_export_focus_entered)
+	_status_label = Label.new()
+	_status_label.name = "PhotoModeExportStatus"
+	_status_label.anchor_left = 0.0
+	_status_label.anchor_right = 0.0
+	_status_label.anchor_top = 1.0
+	_status_label.anchor_bottom = 1.0
+	_status_label.offset_left = 16.0
+	_status_label.offset_right = 520.0
+	_status_label.offset_top = -128.0
+	_status_label.offset_bottom = -104.0
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_label.focus_mode = Control.FOCUS_NONE
+	_status_label.add_theme_font_size_override("font_size", 12)
+	_status_label.add_theme_color_override("font_color", Color(0.9, 0.93, 0.98))
+	_status_label.add_theme_constant_override("outline_size", 4)
+	_status_label.add_theme_color_override(
+		"font_outline_color", Color(0.04, 0.06, 0.09, 0.9)
+	)
+	_status_label.accessibility_name = _bounded(_t(
+		"base.ui.photo.export.status_a11y", "Photo mode export status"
+	))
+	_status_label.visible = false
+	_root.add_child(_status_label)
+
 	# Zero-alpha polite live region: present in the accessibility tree, absent
 	# from the rendered frame, pointer input, focus order, and screenshots.
 	_a11y = Label.new()
@@ -387,6 +488,8 @@ func setup(
 		"base.ui.photo.a11y_desc", "Photo mode announcements"
 	)
 	_root.add_child(_a11y)
+	# Start outside the mode: actions hidden, disabled, and unfocusable.
+	_sync_export_actions()
 
 
 func is_active() -> bool:
@@ -581,8 +684,7 @@ static func wrap_fraction(fraction: float) -> float:
 ## `HH:MM` on the 24-hour clock for the current photo fraction. Whole-hour
 ## steps land on exact hours; other values round to the nearest minute.
 func time_text() -> String:
-	var total_minutes := int(round(wrap_fraction(_time_fraction) * 24.0 * 60.0)) % (24 * 60)
-	return "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+	return time_text_for(_time_fraction)
 
 
 ## `Time · 12:00 · Z/X or LB/RB scrub` while active, empty when hidden.
@@ -867,6 +969,7 @@ func enter() -> bool:
 	_apply_count()
 	if _count_label != null:
 		_count_label.visible = true
+	_sync_export_actions()
 	_announce("base.ui.photo.enter", "Photo mode on")
 	return true
 
@@ -912,6 +1015,12 @@ func exit() -> bool:
 	if _count_label != null:
 		_count_label.visible = false
 	_active = false
+	_status_text = ""
+	if _copy_button != null and _copy_button.has_focus():
+		_copy_button.release_focus()
+	if _export_button != null and _export_button.has_focus():
+		_export_button.release_focus()
+	_sync_export_actions()
 	_announce("base.ui.photo.exit", "Photo mode off")
 	return true
 
@@ -1009,6 +1118,17 @@ func begin_capture() -> void:
 			{"item": _time_caption, "visible": _time_caption.visible}
 		)
 		_time_caption.visible = false
+	# The Copy/Export pair and its status line are HUD too, never in the frame.
+	if _export_actions != null:
+		_capture_entries.append(
+			{"item": _export_actions, "visible": _export_actions.visible}
+		)
+		_export_actions.visible = false
+	if _status_label != null:
+		_capture_entries.append(
+			{"item": _status_label, "visible": _status_label.visible}
+		)
+		_status_label.visible = false
 	_capture_hint_hidden = not _hint.visible
 
 
@@ -1121,6 +1241,821 @@ func screenshot_count() -> int:
 	return _screenshot_count
 
 
+## --- Copy / Export TSV ------------------------------------------------------
+## Read-only settings dump. Every cell comes from the modeled fields above; the
+## fixed row order in `export_rows` is the contract, independent of focus, the
+## visible captions, or which filter is active. Nothing here writes a camera,
+## filter, time, counter, save, or screenshot: only the export bookkeeping
+## (`_last_*`, status, request counts) changes.
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func actions_row() -> HBoxContainer:
+	return _export_actions
+
+
+func copy_label_text() -> String:
+	return _copy_button.text if _copy_button != null else ""
+
+
+func export_label_text() -> String:
+	return _export_button.text if _export_button != null else ""
+
+
+func copy_enabled() -> bool:
+	return _overlay_shown() and _copy_button != null \
+		and not _copy_button.disabled and _copy_button.visible
+
+
+func export_enabled() -> bool:
+	return _overlay_shown() and _export_button != null \
+		and not _export_button.disabled and _export_button.visible
+
+
+func actions_enabled() -> bool:
+	return copy_enabled() and export_enabled()
+
+
+func copy_focused() -> bool:
+	return _copy_button != null and _copy_button.has_focus()
+
+
+func export_focused() -> bool:
+	return _export_button != null and _export_button.has_focus()
+
+
+## The action that currently owns focus, or "" when the ring is not focused.
+func focused_action() -> String:
+	if copy_focused():
+		return "copy"
+	if export_focused():
+		return "export"
+	return ""
+
+
+func focus_area_name() -> String:
+	return _focus_area
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_label() -> Label:
+	return _status_label
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+## Injectable clipboard seam for tests: `writer` receives the exact text and
+## returns a Dictionary `{clipboard, written, reason}` or a bool (written).
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore defaults.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+## Move the action ring by `step` (wrapping) and focus the new action. Returns
+## the focused action name, or "" when neither action can take focus.
+func cycle_focus(step: int) -> String:
+	if step == 0:
+		return focused_action()
+	var current := _focus_area if ACTION_RING.has(_focus_area) else "copy"
+	var index := ACTION_RING.find(current)
+	var next := str(ACTION_RING[posmod(index + step, ACTION_RING.size())])
+	if not focus_action(next):
+		return ""
+	return next
+
+
+func focus_action(action: String) -> bool:
+	var button := _action_button(action)
+	if button == null or not button.is_visible_in_tree() or button.disabled:
+		return false
+	button.grab_focus()
+	_focus_area = action
+	return button.has_focus()
+
+
+func focus_copy() -> bool:
+	return focus_action("copy")
+
+
+func focus_export() -> bool:
+	return focus_action("export")
+
+
+## Activate the focused action. Returns its result Dictionary, or {} when no
+## action owns focus.
+func activate_focused() -> Dictionary:
+	match focused_action():
+		"copy":
+			return copy_settings()
+		"export":
+			return export_settings()
+	return {}
+
+
+## Keyboard routing owned by the world scene (photo mode owns no input).
+## Tab/Shift+Tab cycle the pair, Enter/Space activate the focused action,
+## Ctrl+C copies, and Left/Right cycle only while an action owns focus so the
+## camera arrows keep working otherwise. Returns true when consumed.
+func handle_key(keycode: int, ctrl := false, shift := false) -> bool:
+	if not _active:
+		return false
+	if ctrl and keycode == KEY_C:
+		copy_settings()
+		return true
+	if keycode == KEY_TAB:
+		cycle_focus(-1 if shift else 1)
+		return true
+	if keycode == KEY_LEFT or keycode == KEY_RIGHT:
+		if focused_action().is_empty():
+			return false
+		cycle_focus(-1 if keycode == KEY_LEFT else 1)
+		return true
+	if keycode == KEY_ENTER or keycode == KEY_KP_ENTER or keycode == KEY_SPACE:
+		if focused_action().is_empty():
+			return false
+		activate_focused()
+		return true
+	return false
+
+
+## Pad routing: `accept` activates the focused action; ring steps are explicit
+## so the D-pad keeps its lens meaning.
+func handle_pad(action: String) -> bool:
+	if not _active:
+		return false
+	match action:
+		"accept":
+			# First accept enters the ring without activating; later accepts
+			# activate the focused action. Camera arrows stay live either way
+			# because the camera polls input instead of waiting for events.
+			if focused_action().is_empty():
+				focus_action("copy")
+				return true
+			activate_focused()
+			return true
+		"focus_next":
+			cycle_focus(1)
+			return true
+		"focus_prev":
+			cycle_focus(-1)
+			return true
+	return false
+
+
+func _action_button(action: String) -> Button:
+	match action:
+		"copy":
+			return _copy_button
+		"export":
+			return _export_button
+	return null
+
+
+func _on_copy_focus_entered() -> void:
+	_focus_area = "copy"
+
+
+func _on_export_focus_entered() -> void:
+	_focus_area = "export"
+
+
+func _make_export_button(
+	node_name: String,
+	label_key: String,
+	label_fallback: String,
+	a11y_key: String,
+	a11y_fallback: String,
+	desc_key: String,
+	desc_fallback: String
+) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = _t(label_key, label_fallback)
+	button.tooltip_text = button.text
+	button.focus_mode = Control.FOCUS_ALL
+	button.custom_minimum_size = Vector2(150.0, 36.0)
+	button.add_theme_font_size_override("font_size", 14)
+	var focus_box := StyleBoxFlat.new()
+	focus_box.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	focus_box.border_color = Color(0.95, 0.78, 0.25, 0.95)
+	focus_box.set_border_width_all(2)
+	focus_box.set_corner_radius_all(4)
+	button.add_theme_stylebox_override("focus", focus_box)
+	button.accessibility_name = _bounded(_t(a11y_key, a11y_fallback))
+	button.accessibility_description = _bounded_desc(_t(desc_key, desc_fallback))
+	return button
+
+
+## Show or hide the pair with the mode. Disabled and unfocusable outside the
+## mode, so a stale focus owner can never activate an export from the world.
+func _sync_export_actions() -> void:
+	var ready := _export_actions_ready()
+	if _export_actions != null:
+		_export_actions.visible = ready
+	for button in [_copy_button, _export_button]:
+		if button == null:
+			continue
+		button.visible = ready
+		button.disabled = not ready
+		button.focus_mode = Control.FOCUS_ALL if ready else Control.FOCUS_NONE
+	if not ready:
+		if _status_label != null:
+			_status_label.visible = false
+		_focus_area = "copy"
+
+
+func _export_actions_ready() -> bool:
+	return _active
+
+
+## The overlay must be on screen, not just the mode active: a hidden photo HUD
+## refuses exactly like a closed one.
+func _overlay_shown() -> bool:
+	return _active and _root != null and _root.visible
+
+
+func _export_has_model() -> bool:
+	return _active
+
+
+func _export_missing_status() -> String:
+	if not _active:
+		return "closed"
+	if not _overlay_shown():
+		return "hidden"
+	if not _export_has_model():
+		return "empty"
+	return ""
+
+
+func _export_missing_message(status: String) -> String:
+	var fallback := ""
+	match status:
+		"hidden":
+			fallback = "Photo mode is hidden"
+		"empty":
+			fallback = "No photo mode settings to export"
+		_:
+			fallback = "Photo mode is closed"
+	return _bounded_status(_t("base.ui.photo.export.refuse_" + status, fallback))
+
+
+## Record the modeled settings as localized TSV in the clipboard. Headless
+## runs report the unavailable clipboard honestly while recording the exact
+## text; a closed/hidden mode refuses with no text.
+func copy_settings() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"reason": "",
+		"text": "",
+		"rows": 0,
+		"clipboard": false,
+		"written": false,
+		"message": "",
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		var missing_msg := _export_missing_message(missing_status)
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		result["message"] = missing_msg
+		_last_copy_result = result
+		_set_status(missing_msg)
+		_announce_settings(missing_msg)
+		return result
+	var text := export_text()
+	var rows := export_rows().size()
+	result["ok"] = true
+	result["rows"] = rows
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) \
+		else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copied_text = text
+	var msg := ""
+	if str(result["status"]) == "copied":
+		msg = _t(
+			"base.ui.photo.export.copied",
+			"Copied {rows} photo mode settings",
+			{"rows": _fmt_int(rows)}
+		)
+	else:
+		msg = _t(
+			"base.ui.photo.export.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} photo mode settings recorded",
+			{"rows": _fmt_int(rows)}
+		)
+	msg = _bounded_status(msg)
+	result["message"] = msg
+	_last_copy_result = result
+	_set_status(msg)
+	_announce_settings(msg)
+	return result
+
+
+## Export the same TSV atomically to `user://exports/photo_mode.tsv` (or
+## `path`) through a `.tmp` sibling plus rename. Refusals never touch the final
+## file and failed writes clean up the temporary sibling.
+func export_settings(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"message": "",
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		var missing_msg := _export_missing_message(missing_status)
+		result["status"] = missing_status
+		result["error"] = missing_status
+		result["message"] = missing_msg
+		_last_export_result = result
+		_set_status(missing_msg)
+		_announce_settings(missing_msg)
+		return result
+	var rows := export_rows().size()
+	result["rows"] = rows
+	if not export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		var large_msg := _bounded_status(_t(
+			"base.ui.photo.export.too_large",
+			"Photo mode settings too large to export"
+		))
+		result["message"] = large_msg
+		_last_export_result = result
+		_set_status(large_msg)
+		_announce_settings(large_msg)
+		return result
+	var content := export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	if DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "target_is_directory"
+	else:
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		var failed_msg := _bounded_status(_t(
+			"base.ui.photo.export.failed",
+			"Export failed: {reason}",
+			{"reason": fail_reason}
+		))
+		result["message"] = failed_msg
+		_last_export_result = result
+		_set_status(failed_msg)
+		_announce_settings(failed_msg)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	var msg := _bounded_status(_t(
+		"base.ui.photo.export.exported",
+		"Exported {rows} photo mode settings to {file}",
+		{"rows": _fmt_int(rows), "file": abs_path.get_file()}
+	))
+	result["message"] = msg
+	_last_export_result = result
+	_set_status(msg)
+	_announce_settings(msg)
+	return result
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.photo.export.column.field", "Field"),
+		_t("base.ui.photo.export.column.label", "Label"),
+		_t("base.ui.photo.export.column.value", "Value"),
+		_t("base.ui.photo.export.column.default", "Default"),
+		_t("base.ui.photo.export.column.state", "State"),
+		_t("base.ui.photo.export.column.missing", "Missing"),
+	]
+
+
+## Fixed model order: mode, speed, filter, lens, time, capture counters, hint,
+## environment guard. Values read the live modeled fields; the default column
+## is the entry/reset value. Absent values render `—` with an explicit reason.
+func export_rows() -> Array:
+	var rows: Array = []
+	var filter_spec: Dictionary = FILTERS[clampi(_filter_index, 0, FILTERS.size() - 1)]
+	var filter_name := _t(str(filter_spec["key"]), str(filter_spec["fallback"]))
+	var none_spec: Dictionary = FILTERS[0]
+	var none_name := _t(str(none_spec["key"]), str(none_spec["fallback"]))
+	var fov_base := clamp_fov(_lens_base_fov)
+	var last_photo := _last_screenshot_path.strip_edges()
+	var last_photo_missing: Array = []
+	if last_photo.is_empty():
+		last_photo = EXPORT_DASH
+		last_photo_missing.append("last_photo")
+	var env_fields := environment_snapshot().size()
+	var env_missing: Array = []
+	if env_fields == 0:
+		env_missing.append("environment")
+	rows.append(_export_row(
+		"mode", _row_label("mode", "Mode"),
+		_state("active") if _active else _state("inactive"),
+		_state("inactive"),
+		_state("editing_blocked") if editing_blocked() else _state("editable"),
+		[]
+	))
+	rows.append(_export_row(
+		"simulation_speed", _row_label("simulation_speed", "Simulation speed"),
+		_speed_text(_speed), _speed_text(1.0),
+		_state("frozen") if _active else _state("live"), []
+	))
+	rows.append(_export_row(
+		"filter", _row_label("filter", "Filter"),
+		filter_name, none_name,
+		_state("default") if _filter_index == 0 else _state("changed"), []
+	))
+	rows.append(_export_row(
+		"filter_index", _row_label("filter_index", "Filter index"),
+		_fmt_int(_filter_index), _fmt_int(0),
+		_state("default") if _filter_index == 0 else _state("changed"), []
+	))
+	rows.append(_export_row(
+		"field_of_view", _row_label("field_of_view", "Field of view"),
+		_degrees_text(_fov), _degrees_text(fov_base),
+		_state("default") if is_equal_approx(_fov, fov_base) else _state("changed"),
+		[]
+	))
+	rows.append(_export_row(
+		"tilt", _row_label("tilt", "Tilt"),
+		_tilt_text(_tilt), _tilt_text(0.0),
+		_state("default") if is_equal_approx(_tilt, 0.0) else _state("changed"),
+		[]
+	))
+	rows.append(_export_row(
+		"time_of_day", _row_label("time_of_day", "Time of day"),
+		time_text(), time_text_for(_time_base_fraction),
+		_state("base") if not time_dirty() else _state("scrubbed"), []
+	))
+	rows.append(_export_row(
+		"photos_taken", _row_label("photos_taken", "Photos taken"),
+		_fmt_int(_screenshot_count), _fmt_int(0),
+		_state("empty") if _screenshot_count == 0 else _state("recorded"), []
+	))
+	rows.append(_export_row(
+		"last_photo", _row_label("last_photo", "Last photo"),
+		last_photo, _state("none"),
+		_state("none") if last_photo == EXPORT_DASH else _state("saved"),
+		last_photo_missing
+	))
+	rows.append(_export_row(
+		"announcements", _row_label("announcements", "Announcements"),
+		_fmt_int(_announce_count), _fmt_int(0),
+		_state("silent") if _announce_count == 0 else _state("announced"), []
+	))
+	rows.append(_export_row(
+		"hint", _row_label("hint", "Hint"),
+		hint_text(), _t("base.ui.photo.hint", "Photo mode · P to exit · L gallery"),
+		_state("visible") if hint_visible() else _state("hidden"), []
+	))
+	rows.append(_export_row(
+		"environment_guard", _row_label("environment_guard", "Environment guard"),
+		_fields_text(env_fields) if env_fields > 0 else EXPORT_DASH,
+		_fields_text(0),
+		_state("captured") if env_fields > 0 else _state("not_captured"),
+		env_missing
+	))
+	return rows
+
+
+func _export_row(
+	field: String,
+	label: String,
+	value: String,
+	default_value: String,
+	state: String,
+	missing_keys: Array
+) -> Array:
+	var missing_text := ""
+	if not missing_keys.is_empty():
+		var parts := PackedStringArray()
+		for key in missing_keys:
+			parts.append(_missing_reason(str(key)))
+		missing_text = " · ".join(parts)
+	return [field, label, value, default_value, state, missing_text]
+
+
+func _row_label(name: String, fallback: String) -> String:
+	return _t("base.ui.photo.export.row." + name, fallback)
+
+
+func _state(name: String) -> String:
+	return _t(
+		"base.ui.photo.export.state." + name,
+		name.replace("_", " ").capitalize()
+	)
+
+
+func _missing_reason(key: String) -> String:
+	match key:
+		"last_photo":
+			return _t(
+				"base.ui.photo.export.missing.last_photo", "no capture yet"
+			)
+		"environment":
+			return _t(
+				"base.ui.photo.export.missing.environment",
+				"no environment supplied"
+			)
+	return _t("base.ui.photo.export.missing.value", "value unavailable")
+
+
+func _speed_text(value: float) -> String:
+	return _t(
+		"base.ui.photo.export.value.speed", "{speed}×",
+		{"speed": "%d" % int(round(value))}
+	)
+
+
+func _degrees_text(value: float) -> String:
+	return _t(
+		"base.ui.photo.export.value.degrees", "{value}°",
+		{"value": "%d" % int(round(value))}
+	)
+
+
+func _tilt_text(value: float) -> String:
+	return _t(
+		"base.ui.photo.export.value.tilt", "{tilt}°",
+		{"tilt": tilt_label(value)}
+	)
+
+
+func _fields_text(value: int) -> String:
+	return _t(
+		"base.ui.photo.export.value.fields", "{count} fields",
+		{"count": _fmt_int(value)}
+	)
+
+
+func _export_summary_text(rows: Array) -> String:
+	var changed := 0
+	for row in rows:
+		var cells: Array = row
+		if cells.size() > 3 and str(cells[2]) != str(cells[3]):
+			changed += 1
+	return _t(
+		"base.ui.photo.export.summary",
+		"Photo mode settings — {rows} rows · {changed} changed",
+		{"rows": _fmt_int(rows.size()), "changed": _fmt_int(changed)}
+	)
+
+
+func _export_missing_summary_text(rows: Array) -> String:
+	var count := 0
+	for row in rows:
+		var cells: Array = row
+		if cells.size() > 5 and not str(cells[5]).is_empty():
+			count += 1
+	return _t(
+		"base.ui.photo.export.missing_summary",
+		"Missing values: {count}",
+		{"count": _fmt_int(count)}
+	)
+
+
+## Quote a TSV cell when it contains a tab, LF, CR, quote, or backslash: quotes
+## double and backslashes become `\\`, so a literal `\t` can never be mistaken
+## for an escaped tab.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+		or value.contains("\\")
+	):
+		return value
+	var escaped := value.replace("\\", "\\\\").replace("\"", "\"\"")
+	return "\"" + escaped + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+## Localized summary comments, the localized header row, and every modeled row
+## with LF endings and a deterministic trailing newline.
+func export_text() -> String:
+	if not _export_has_model():
+		return ""
+	var rows := export_rows()
+	var lines := PackedStringArray()
+	lines.append("# " + _one_line(_export_summary_text(rows)))
+	lines.append("# " + _one_line(_export_missing_summary_text(rows)))
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	if not table.is_empty():
+		lines.append(table)
+	return "\n".join(lines) + "\n"
+
+
+func export_within_bounds() -> bool:
+	if not _export_has_model():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _one_line(text: String) -> String:
+	return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var injected_dict: Dictionary = injected
+			var written := bool(injected_dict.get(
+				"written", injected_dict.get("clipboard", false)
+			))
+			return {
+				"clipboard": bool(injected_dict.get("clipboard", written)),
+				"written": written,
+				"reason": str(injected_dict.get(
+					"reason", "" if written else "no_clipboard"
+				)),
+			}
+		var accepted := bool(injected)
+		return {
+			"clipboard": accepted,
+			"written": accepted,
+			"reason": "" if accepted else "no_clipboard",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+func _set_status(text: String) -> void:
+	_status_text = _bounded_status(text)
+	if _status_label == null:
+		return
+	_status_label.text = _status_text
+	_status_label.visible = not _status_text.is_empty() and _active
+	_status_label.accessibility_name = _bounded(_status_text)
+
+
+## The shared polite live region, without touching `_announce_count` (that
+## counter is the entry/exit contract): changing the text is the announcement.
+func _announce_settings(text: String) -> void:
+	if _a11y == null:
+		return
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	_a11y.text = _bounded(text)
+
+
+func _bounded_status(text: String) -> String:
+	if text.length() <= A11Y_STATUS_MAX:
+		return text
+	return text.substr(0, A11Y_STATUS_MAX)
+
+
+func _bounded_desc(text: String) -> String:
+	if text.length() <= A11Y_DESC_MAX:
+		return text
+	return text.substr(0, A11Y_DESC_MAX)
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+## `HH:MM` on the 24-hour clock for an arbitrary wrapped fraction.
+static func time_text_for(fraction: float) -> String:
+	var total_minutes := int(round(wrap_fraction(fraction) * 24.0 * 60.0)) % (24 * 60)
+	return "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+
+
 func announce_count() -> int:
 	return _announce_count
 
@@ -1160,6 +2095,10 @@ func snapshot() -> Dictionary:
 		"time_caption_visible": time_caption_visible(),
 		"time_fade": time_fade_seconds(),
 		"environment": environment_snapshot(),
+		"copy_enabled": copy_enabled(),
+		"export_enabled": export_enabled(),
+		"export_path": export_path(),
+		"export_status": _status_text,
 	}
 
 
