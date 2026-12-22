@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [editor, player-guide]
 ---
 
@@ -65,7 +65,7 @@ Gamepad: the palette takes `D-pad`/left stick, `A` selects, `B` cancels, and `X`
 | 4 | `4` | glass |
 | 5 | `5` | door |
 
-The mesher writes per-material vertex colours; the editor renders them through a procedural surface shader that adds mortar/grain detail. This is **not** an authored texture atlas yet.
+The mesher writes per-material vertex colours and oriented per-face UVs; the editor samples a palette texture array with an authored 16×16 tile per material (timber boards, stone courses, roof shingles, glass pane, door leaf) and adds procedural mortar/grain on top. Tiles are generated in code, not committed as art, and a resource pack can override them.
 
 ## 4. Brushes
 
@@ -138,7 +138,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 
 ## 8. Current limits
 
-- Surface detail is procedural; there is no texture atlas or per-material authored texture.
+- Surface detail comes from a code-generated palette texture array (one authored pattern per material) sampled at per-face UVs plus a procedural grain/mortar overlay. Tiles are 16×16 and can be overridden by a resource pack; there is no imported art pipeline.
 - Doors are functional entities placed by the door brush (`E` toggles open/closed).
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
 - Saves write a 128×128 thumbnail; the metadata form covers name, author, and tags; a checked `Add to library` box copies each package into the local library (see §16). The library browser is a standalone scene (see §17), not an editor panel.
@@ -153,7 +153,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 | Symptom | Cause / fix |
 |---|---|
 | Camera feels too fast | The editor default is 2 m/s. Do not hold `Shift` unless you want 3×. |
-| Blocks all look the same | Materials are per-material flat colours plus procedural detail; select a different material with `1`–`5`. |
+| Blocks all look the same | Each material has its own generated tile pattern, but a colour-blindness mode can flatten contrast; switch the colour mode in Settings or select a different material with `1`–`5`. |
 | A block will not place | The brush crosses the volume boundary or a prop occupies the cell. |
 | The door brush is unavailable | Press `X`; the status line names the active brush. |
 | Paste does nothing | Copy or cut first, aim at an empty placement cell, and remember paste skips occupied and out-of-bounds cells. |

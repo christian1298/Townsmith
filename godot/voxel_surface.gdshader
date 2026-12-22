@@ -1,20 +1,23 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
-// Procedural voxel surface detail (docs/94 §31) plus the per-material texture
-// array (docs/03 §6, docs/101).
+// Voxel surface pass (docs/03 §6, docs/94 §31).
 //
-// The editor and blueprint volume meshes carry one vertex colour per material,
-// no useful per-face UVs, and a per-vertex layer selector in UV2. This shader
-// samples the material tile at voxel scale, then rebuilds detail from world
-// position and normal for grain and mortar. The array is nearest-filtered so a
-// 16-pixel tile stays crisp on a 10 cm face; it is sampled as linear data, not
-// sRGB, because the mesh vertex colours it replaces are linear too.
+// The editor writes per-face planar UVs in metres, a per-vertex layer selector
+// in UV2.x, and one vertex colour per material. When the material carries the
+// palette atlas this shader samples `atlas` at the face UV; otherwise (no
+// atlas bound, or a layer outside the array) it falls back to the vertex
+// colour. A small world-space grain/mortar overlay stays on both paths so a
+// surface without an authored tile still reads as a material.
 //
 // `UV2.x` is the layer index (an integer float), written by `editor.gd` when a
-// chunk mesh is built. A mesh without UV2 samples layer 0.
+// chunk mesh is built. `atlas_layers` is the array layer count; 0 disables the
+// atlas. A mesh without UV2 samples layer 0.
 
 uniform sampler2DArray atlas : filter_nearest, repeat_enable;
+// Layer count of `atlas`. The editor sets this beside the atlas; 0 keeps the
+// procedural-only fallback for a material with no palette array.
+uniform int atlas_layers = 0;
 // Multiplied into the sampled tile. Default is neutral; a caller may tint a
 // whole surface (hover, selection, construction state) without editing colours.
 uniform vec3 tint : source_color = vec3(1.0);
@@ -64,9 +67,13 @@ void fragment() {
 		+ cell_detail(world_pos.xz * detail_scale) * weight.y
 		+ cell_detail(world_pos.xy * detail_scale) * weight.z;
 
-	vec3 tile = texture(atlas, vec3(UV * uv_scale, floor(UV2.x + 0.5))).rgb;
+	int layer = int(floor(UV2.x + 0.5));
+	vec3 albedo = COLOR.rgb;
+	if (atlas_layers > 0 && layer >= 0 && layer < atlas_layers) {
+		albedo = texture(atlas, vec3(UV * uv_scale, float(layer))).rgb;
+	}
 
-	ALBEDO = tile * tint * detail;
+	ALBEDO = albedo * tint * detail;
 	ROUGHNESS = 1.0;
 	METALLIC = 0.0;
 	SPECULAR = 0.25;
