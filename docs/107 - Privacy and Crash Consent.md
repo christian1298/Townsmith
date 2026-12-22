@@ -2,7 +2,7 @@
 title: Privacy and Crash Consent
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-22
 tags:
   - townsmith
   - privacy
@@ -135,6 +135,26 @@ PRIVACY_CONSENT status=ok default=ask off=1 ask=1 always=1 persist=1 capture=1
 ```
 
 It asserts the missing key defaults to `ask`, each value round-trips through `settings.cfg`, an invalid value falls back to `ask`, and `off` suppresses capture through the same shell predicate `crash_report.sh` sources. The wrapper smoke also covers the `off` marker and the `ask` capture path. CI runs the privacy smoke with the other settings contracts.
+
+### 7.1 Consent predicate CLI
+
+`scripts/privacy_consent.sh` is the shared shell predicate behind `crash_report.sh`. `--json` prints exactly one compact object on stdout:
+
+```bash
+./scripts/privacy_consent.sh --mode [settings.cfg] --json
+./scripts/privacy_consent.sh --capture [settings.cfg] --json
+# {"status":"ok","mode":"ask","capture":true}
+```
+
+`--mode --json` exits 0. `--capture --json` keeps the capture exit status (0 when allowed, 1 when `off`) and reports it as `capture`; `status` describes the query, not the consent decision. The optional settings path is never echoed, so the object is deterministic and has no absolute paths or timestamps.
+
+Bad arguments exit 2 with a bounded stderr diagnostic. When an exact `--json` (or a malformed `--json=VALUE`) was supplied, stdout also gets one bounded error object:
+
+```json
+{"status":"error","code":"invalid_arguments","message":"duplicate argument: --json"}
+```
+
+Duplicate flags, `--json=VALUE`, `--mode=VALUE`, `--capture=VALUE`, unknown flags, a second settings path, and a settings path without `--mode`/`--capture` are rejected. Without `--json`, the `off|ask|always` text output and the `--capture` exit status are unchanged; `--help`/`-h` still prints the text usage and exits 0.
 
 ## 8. Manual bug-report bundle (player-initiated)
 
