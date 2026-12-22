@@ -5,6 +5,7 @@
 #   GODOT=/path/to/godot ./scripts/crash_report.sh [godot args...]
 #   GODOT=/path/to/godot ./scripts/crash_report.sh --out /tmp/incidents --headless
 #   ./scripts/crash_report.sh --settings /path/settings.cfg [godot args...]
+#   ./scripts/crash_report.sh --json --out /tmp/incidents -- --headless
 #   ./scripts/crash_report.sh --self-test
 #
 # Every run tees stdout/stderr to crash_reports/logs/godot_<UTC>.log. A non-zero
@@ -17,6 +18,26 @@
 # wrapper. `off` runs the child, writes no log or report, and prints
 # `CRASH_CONSENT skipped=1 reason=off`. The settings path comes from
 # `--settings`, then `TOWNSMITH_SETTINGS`, then the Godot user data directory.
+#
+# `--json` prints exactly one compact JSON object on stdout instead of the
+# CRASH_REPORT markers; child output and diagnostics move to stderr. Stable key
+# order:
+#   {"status":"clean|captured|skipped","crash_id":null|"crash_<UTC>",
+#    "crash_count":0|1,"exit":N,"signal":"none|TERM","reason":null|"off",
+#    "files":[{"path":"<path relative to the report root>","bytes":N,
+#    "sha256":"<hex>"}],"bytes":N,"manifest_sha256":"<hex>"|null}
+# `files` is sorted by path, `bytes` is their total, and `manifest_sha256` is
+# the SHA-256 of the sorted `path<TAB>sha256` lines (null when no file was
+# produced). `crash_id` is the report directory name and no captured-at
+# timestamp field is added; paths are relative to the report root, never
+# absolute.
+# Failures print one bounded object instead:
+#   {"status":"error","code":"<stable code>","message":"<bounded>"}
+# Stable codes: invalid_arguments (exit 2), godot_missing (127), internal_error.
+# Arguments are strict: duplicate wrapper flags, `--json=VALUE`, and, in
+# `--json` mode, unknown flags or stray positionals exit 2. Without `--json`,
+# unrecognized arguments still pass through to Godot as before; in `--json`
+# mode pass Godot arguments after `--`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,34 +48,201 @@ GODOT_BIN="${GODOT:-godot}"
 OUT_ROOT="${TOWNSMITH_CRASH_DIR:-$ROOT/crash_reports}"
 SETTINGS_FILE="${TOWNSMITH_SETTINGS:-}"
 SELF_TEST=0
+JSON=0
+JSON_HINT=0
+JSON_EMITTED=0
+JSON_RUNNING=0
+OUT_SET=0
+SETTINGS_SET=0
 GODOT_ARGS=()
 
 usage() {
-	sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' \
+		"${BASH_SOURCE[0]}"
 }
+
+# Collapse a diagnostic into one line and bound it.
+bounded_text() {
+	local text="$1" max="${2:-240}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if (( ${#text} > max )); then
+		text="${text:0:max-3}..."
+	fi
+	printf '%s' "$text"
+}
+
+# Rewrite machine-specific roots to `.` and hide remaining absolute paths so a
+# JSON diagnostic is bounded and carries no checkout, temp, or home path.
+sanitize_text() {
+	local text="$1" max="${2:-240}" root
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	for root in "$ROOT" "$OUT_ROOT" "${TMPDIR:-/tmp}" "${HOME:-}"; do
+		# Only absolute roots: a short relative --out value must not rewrite
+		# ordinary words in the diagnostic.
+		[[ "$root" == /* && "$root" != "/" ]] || continue
+		text="${text//"$root"/.}"
+	done
+	text="$(sed -E 's#(^|[[:space:]"=(])/[^[:space:]"]*#\1<path>#g' <<<"$text")"
+	bounded_text "$text" "$max"
+}
+
+# One bounded error object with a stable key order.
+emit_error_json() {
+	local code="$1" message="$2"
+	JSON_CODE="$code" JSON_MESSAGE="$message" python3 - <<'PY'
+import json
+import os
+
+print(json.dumps(
+    {
+        "status": "error",
+        "code": os.environ["JSON_CODE"],
+        "message": os.environ["JSON_MESSAGE"],
+    },
+    separators=(",", ":"),
+    ensure_ascii=True,
+))
+PY
+	JSON_EMITTED=1
+}
+
+# Strict CLI failure: one bounded stderr line, plus the JSON error object when
+# an exact --json was requested. Always exits 2.
+cli_error() {
+	local message
+	message="$(sanitize_text "$1" 240)"
+	printf 'crash_report: %s\n' "$message" >&2
+	if (( JSON_HINT )); then
+		emit_error_json invalid_arguments "$message"
+	fi
+	exit 2
+}
+
+# --- JSON result ------------------------------------------------------------
+# Entries are collected in sorted path order; the manifest hash covers the
+# sorted `path<TAB>sha256` lines, so equal file sets at equal paths hash
+# equally.
+JSON_FILE_PATHS=()
+JSON_FILE_BYTES=()
+JSON_FILE_SHA=()
+JSON_FILE_COUNT=0
+JSON_FILE_TOTAL=0
+JSON_MANIFEST_LINES=""
+
+json_reset_files() {
+	JSON_FILE_PATHS=()
+	JSON_FILE_BYTES=()
+	JSON_FILE_SHA=()
+	JSON_FILE_COUNT=0
+	JSON_FILE_TOTAL=0
+	JSON_MANIFEST_LINES=""
+}
+
+json_add_file() { # relative path, actual path
+	local rel="$1" file="$2" size sha
+	size="$(wc -c < "$file" | tr -d ' ')"
+	sha="$(sha256sum "$file" | cut -d' ' -f1)"
+	JSON_FILE_PATHS[$JSON_FILE_COUNT]="$rel"
+	JSON_FILE_BYTES[$JSON_FILE_COUNT]="$size"
+	JSON_FILE_SHA[$JSON_FILE_COUNT]="$sha"
+	JSON_FILE_COUNT=$((JSON_FILE_COUNT + 1))
+	JSON_FILE_TOTAL=$((JSON_FILE_TOTAL + size))
+	JSON_MANIFEST_LINES+="$rel"$'\t'"$sha"$'\n'
+}
+
+json_manifest_sha() {
+	if [[ "$JSON_FILE_COUNT" -eq 0 ]]; then
+		printf 'null\n'
+		return 0
+	fi
+	printf '"%s"\n' \
+		"$(printf '%s' "$JSON_MANIFEST_LINES" | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
+}
+
+emit_result_json() { # status crash_id crash_count exit signal reason
+	local status="$1" crash_id="$2" crash_count="$3" code="$4" sig="$5" reason="$6"
+	local idx id_json=null reason_json=null
+	[[ "$crash_id" == "-" ]] || id_json="\"$crash_id\""
+	[[ "$reason" == "-" ]] || reason_json="\"$reason\""
+	printf '{"status":"%s","crash_id":%s,"crash_count":%s,"exit":%s,"signal":"%s","reason":%s,"files":[' \
+		"$status" "$id_json" "$crash_count" "$code" "$sig" "$reason_json"
+	for (( idx = 0; idx < JSON_FILE_COUNT; idx++ )); do
+		(( idx == 0 )) || printf ','
+		printf '{"path":"%s","bytes":%s,"sha256":"%s"}' \
+			"${JSON_FILE_PATHS[$idx]}" "${JSON_FILE_BYTES[$idx]}" "${JSON_FILE_SHA[$idx]}"
+	done
+	printf '],"bytes":%s,"manifest_sha256":%s}\n' "$JSON_FILE_TOTAL" "$(json_manifest_sha)"
+	JSON_EMITTED=1
+}
+
+# Unexpected `set -e` failure while --json is active: still emit one object.
+# The wrapped child runs under `set +e`, so its non-zero exit is expected and
+# must not be reported as an internal failure.
+json_on_error() {
+	local rc=$?
+	if (( JSON_RUNNING )); then
+		return 0
+	fi
+	trap - ERR
+	if (( JSON && ! JSON_EMITTED )); then
+		emit_error_json internal_error "unexpected failure (exit $rc)"
+	fi
+	exit "$rc"
+}
+
+# An exact --json before `--` means usage errors also get the JSON object.
+for arg in "$@"; do
+	[[ "$arg" == "--" ]] && break
+	case "$arg" in
+		--json | --json=*) JSON_HINT=1 ;;
+	esac
+done
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+		--json)
+			(( JSON == 0 )) || cli_error "duplicate argument: --json"
+			JSON=1
+			shift
+			;;
+		--json=*)
+			cli_error "invalid argument: --json does not take a value"
+			;;
 		--self-test)
+			(( SELF_TEST == 0 )) || cli_error "duplicate argument: --self-test"
 			SELF_TEST=1
 			shift
 			;;
 		--out)
-			[[ $# -ge 2 ]] || { echo "--out needs a directory" >&2; exit 2; }
+			(( OUT_SET == 0 )) || cli_error "duplicate argument: --out"
+			[[ $# -ge 2 && "$2" != --* ]] || cli_error "--out needs a directory"
 			OUT_ROOT="$2"
+			OUT_SET=1
 			shift 2
 			;;
 		--out=*)
+			(( OUT_SET == 0 )) || cli_error "duplicate argument: --out"
 			OUT_ROOT="${1#--out=}"
+			[[ -n "$OUT_ROOT" ]] || cli_error "--out needs a directory"
+			OUT_SET=1
 			shift
 			;;
 		--settings)
-			[[ $# -ge 2 ]] || { echo "--settings needs a path" >&2; exit 2; }
+			(( SETTINGS_SET == 0 )) || cli_error "duplicate argument: --settings"
+			[[ $# -ge 2 && "$2" != --* ]] || cli_error "--settings needs a path"
 			SETTINGS_FILE="$2"
+			SETTINGS_SET=1
 			shift 2
 			;;
 		--settings=*)
+			(( SETTINGS_SET == 0 )) || cli_error "duplicate argument: --settings"
 			SETTINGS_FILE="${1#--settings=}"
+			[[ -n "$SETTINGS_FILE" ]] || cli_error "--settings needs a path"
+			SETTINGS_SET=1
 			shift
 			;;
 		--help|-h)
@@ -67,11 +255,24 @@ while [[ $# -gt 0 ]]; do
 			break
 			;;
 		*)
+			if (( JSON_HINT )); then
+				cli_error "unexpected argument: $1"
+			fi
 			GODOT_ARGS+=("$1")
 			shift
 			;;
 	esac
 done
+
+if (( SELF_TEST && JSON )); then
+	cli_error "invalid combination: --self-test and --json"
+fi
+if (( SELF_TEST )) && [[ ${#GODOT_ARGS[@]} -gt 0 ]]; then
+	cli_error "invalid combination: --self-test and Godot arguments"
+fi
+if (( JSON )); then
+	trap json_on_error ERR
+fi
 
 utc_stamp() {
 	date -u +%Y%m%dT%H%M%S%3NZ
@@ -190,9 +391,212 @@ write_report() {
 	} > "$report"
 }
 
+# --- JSON self-test ---------------------------------------------------------
+# Deterministic cases: clean, captured, signal, consent-off, Godot-argument
+# pass-through after `--`, repeated-run manifest determinism, and strict
+# argument rejection.
+json_self_test() {
+	local tmp="$1" failures=0 cases=0 status
+	local json_out="$tmp/json_out"
+	local -a JSON_ENV=()
+	mkdir -p "$json_out"
+
+	json_fail() {
+		echo "CRASH_REPORT_JSON_SELFTEST case=$CASE status=failed check=$1" >&2
+		failures=$((failures + 1))
+	}
+
+	# One LF-terminated object in the documented key order, path-free, with a
+	# consistent file list and manifest hash.
+	check_success_json() { # file status exit files crash_count reason id
+		JSON_FILE="$1" JSON_EXPECT_STATUS="$2" JSON_EXPECT_EXIT="$3" \
+			JSON_EXPECT_FILES="$4" JSON_EXPECT_CRASHES="$5" \
+			JSON_EXPECT_REASON="$6" JSON_EXPECT_ID="$7" JSON_FORBIDDEN="$tmp" \
+			python3 - <<'PY'
+import hashlib
+import json
+import os
+import re
+
+raw = open(os.environ["JSON_FILE"], "rb").read()
+if not raw.endswith(b"\n") or b"\n" in raw[:-1]:
+    raise SystemExit("not one LF-terminated line")
+doc = json.loads(raw)
+order = ["status", "crash_id", "crash_count", "exit", "signal", "reason",
+         "files", "bytes", "manifest_sha256"]
+if list(doc) != order:
+    raise SystemExit("unexpected key order")
+if doc["status"] != os.environ["JSON_EXPECT_STATUS"]:
+    raise SystemExit("unexpected status")
+if doc["exit"] != int(os.environ["JSON_EXPECT_EXIT"]):
+    raise SystemExit("unexpected exit")
+if doc["crash_count"] != int(os.environ["JSON_EXPECT_CRASHES"]):
+    raise SystemExit("unexpected crash count")
+if len(doc["files"]) != int(os.environ["JSON_EXPECT_FILES"]):
+    raise SystemExit("unexpected file count")
+reason = os.environ["JSON_EXPECT_REASON"]
+if doc["reason"] != (None if reason == "null" else reason):
+    raise SystemExit("unexpected reason")
+if os.environ["JSON_EXPECT_ID"] == "null":
+    if doc["crash_id"] is not None:
+        raise SystemExit("unexpected crash id")
+elif not re.fullmatch(r"crash_[0-9]{8}T[0-9]{6}[0-9]{3}Z(_[0-9]+)?", doc["crash_id"] or ""):
+    raise SystemExit("bad crash id")
+
+forbidden = os.environ["JSON_FORBIDDEN"]
+
+def walk(value):
+    if isinstance(value, str):
+        if value.startswith("/") or forbidden in value:
+            raise SystemExit("absolute path leaked")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in ("captured_at", "collected_at", "timestamp"):
+                raise SystemExit("timestamp field")
+            walk(item)
+    elif isinstance(value, list):
+        for item in value:
+            walk(item)
+
+walk(doc)
+lines = []
+total = 0
+paths = []
+for entry in doc["files"]:
+    if list(entry) != ["path", "bytes", "sha256"]:
+        raise SystemExit("unexpected file entry keys")
+    if entry["path"].startswith("/") or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
+        raise SystemExit("bad file entry")
+    paths.append(entry["path"])
+    total += entry["bytes"]
+    lines.append(entry["path"] + "\t" + entry["sha256"] + "\n")
+if paths != sorted(paths):
+    raise SystemExit("files not sorted")
+if total != doc["bytes"]:
+    raise SystemExit("byte total mismatch")
+if lines:
+    expected = hashlib.sha256("".join(sorted(lines)).encode()).hexdigest()
+    if doc["manifest_sha256"] != expected:
+        raise SystemExit("manifest mismatch")
+elif doc["manifest_sha256"] is not None:
+    raise SystemExit("manifest should be null")
+PY
+	}
+
+	json_success_case() { # label child expected_status expected_exit args...
+		local label="$1" child="$2" expected_status="$3" expected_exit="$4"
+		shift 4
+		local file="$tmp/json_$label.out" errfile="$tmp/json_$label.err"
+		local files crashes reason id
+		case "$expected_status" in
+			clean) files=1 crashes=0 reason=null id=null ;;
+			captured) files=3 crashes=1 reason=null id=crash ;;
+			skipped) files=0 crashes=0 reason=off id=null ;;
+			*) files=0 crashes=0 reason=null id=null ;;
+		esac
+		CASE="$label"
+		status=0
+		set +e
+		env CRASH_REPORT_TEST_CHILD="$child" ${JSON_ENV[@]+"${JSON_ENV[@]}"} \
+			"$SELF" --json --out "$json_out" "$@" >"$file" 2>"$errfile"
+		status=$?
+		set -e
+		[[ "$status" -eq "$expected_exit" ]] || json_fail "exit=$status want=$expected_exit"
+		check_success_json "$file" "$expected_status" "$expected_exit" \
+			"$files" "$crashes" "$reason" "$id" || json_fail "schema"
+		grep -q "$CHILD_MARKER" "$errfile" || json_fail "stderr-marker"
+		cases=$((cases + 1))
+	}
+
+	EXPECTED_SIGNAL=none CHILD_MARKER='json-clean-marker'
+	json_success_case clean 'printf "json-clean-marker\n"; exit 0' clean 0
+	EXPECTED_SIGNAL=none CHILD_MARKER='json-fail-marker'
+	json_success_case captured 'printf "json-fail-marker\n"; printf "simulated failure\n" >&2; exit 7' captured 7
+	EXPECTED_SIGNAL=TERM CHILD_MARKER='json-signal-marker'
+	json_success_case signal 'printf "json-signal-marker\n"; kill -TERM $$' captured 143
+
+	# Consent off: no files, reason off, child still runs, marker on stderr.
+	local off_settings="$tmp/json_off.cfg"
+	printf '[settings]\nversion=1\n\n[privacy]\ncrash_reports="off"\n' > "$off_settings"
+	JSON_ENV=(TOWNSMITH_SETTINGS="$off_settings")
+	EXPECTED_SIGNAL=none CHILD_MARKER='json-off-marker'
+	json_success_case consent_off 'printf "json-off-marker\n"; exit 9' skipped 9
+	JSON_ENV=()
+
+	# Godot arguments after `--` are passed through, not parsed as wrapper flags.
+	EXPECTED_SIGNAL=none CHILD_MARKER='json-passthrough-marker'
+	json_success_case passthrough 'printf "json-passthrough-marker\n"; exit 0' clean 0 -- --playtest
+
+	# Same child and content: the byte total and per-file hash repeat even
+	# though the timestamped log path differs.
+	local first second
+	first="$(CRASH_REPORT_TEST_CHILD='printf "json-repeat-marker\n"; exit 0' "$SELF" --json --out "$json_out" 2>/dev/null)"
+	second="$(CRASH_REPORT_TEST_CHILD='printf "json-repeat-marker\n"; exit 0' "$SELF" --json --out "$json_out" 2>/dev/null)"
+	CASE=determinism
+	if [[ "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["bytes"], d["files"][0]["sha256"])' "$first")" != \
+		"$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["bytes"], d["files"][0]["sha256"])' "$second")" ]]; then
+		json_fail "output-changed"
+	fi
+	cases=$((cases + 1))
+
+	# Strict arguments: exit 2, bounded stderr, and the JSON error object only
+	# when an exact --json was on the command line.
+	json_arg_case() { # label expected_exit want_json args...
+		local label="$1" expected="$2" want="$3"
+		shift 3
+		local file="$tmp/json_arg_$label.out" errfile="$tmp/json_arg_$label.err"
+		CASE="arg_$label"
+		status=0
+		set +e
+		"$SELF" "$@" >"$file" 2>"$errfile"
+		status=$?
+		set -e
+		[[ "$status" -eq "$expected" ]] || json_fail "exit=$status want=$expected"
+		[[ -s "$errfile" ]] || json_fail "stderr-empty"
+		[[ "$(wc -c < "$errfile" | tr -d ' ')" -le 1024 ]] || json_fail "stderr-not-bounded"
+		if [[ "$want" == json ]]; then
+			JSON_FILE="$file" python3 - <<'PY' || json_fail "error-object"
+import json
+import os
+
+raw = open(os.environ["JSON_FILE"], "rb").read()
+if not raw.endswith(b"\n") or b"\n" in raw[:-1]:
+    raise SystemExit("not one line")
+doc = json.loads(raw)
+if list(doc) != ["status", "code", "message"]:
+    raise SystemExit("unexpected key order")
+if doc["status"] != "error" or doc["code"] != "invalid_arguments":
+    raise SystemExit("unexpected error object")
+if not doc["message"] or len(doc["message"]) > 240:
+    raise SystemExit("message not bounded")
+PY
+		else
+			[[ ! -s "$file" ]] || json_fail "unexpected-stdout"
+		fi
+		cases=$((cases + 1))
+	}
+
+	json_arg_case duplicate_json 2 json --json --json
+	json_arg_case json_value 2 json --json=yes
+	json_arg_case unknown_flag 2 json --json --bogus
+	json_arg_case stray_positional 2 json --json stray
+	json_arg_case duplicate_out 2 json --json --out a --out b
+	json_arg_case missing_out 2 json --json --out
+	json_arg_case self_test_json 2 json --self-test --json
+	json_arg_case self_test_args 2 none --self-test -- --playtest
+	json_arg_case text_duplicate_out 2 none --out a --out b
+
+	if (( failures != 0 )); then
+		echo "CRASH_REPORT_JSON_SELFTEST status=failed failures=$failures" >&2
+		return 1
+	fi
+	echo "CRASH_REPORT_JSON_SELFTEST cases=$cases status=ok"
+}
+
 # --- self-test -------------------------------------------------------------
 # Runs the wrapper twice against simulated children (fail, clean) and once
-# against a self-signalling child, then asserts the files and markers.
+# against a self-signalling child, then asserts the files and markers. The JSON
+# phase then covers the machine-readable contract and strict arguments.
 self_test() {
 	local tmp failures=0
 	tmp="$(mktemp -d "${TMPDIR:-/tmp}/townsmith-crash-report.XXXXXX")"
@@ -289,6 +693,10 @@ self_test() {
 	[[ "$(find "$tmp/out" -mindepth 1 -maxdepth 1 -type f -name 'godot_*' | wc -l)" -eq 0 ]] ||
 		fail "consent-off-log"
 
+	if ! json_self_test "$tmp"; then
+		failures=$((failures + 1))
+	fi
+
 	if [[ $failures -ne 0 ]]; then
 		echo "CRASH_REPORT_SELFTEST status=failed failures=$failures" >&2
 		exit 1
@@ -322,6 +730,10 @@ if [[ -n "${CRASH_REPORT_TEST_CHILD:-}" ]]; then
 else
 	CHILD_DISPLAY="$(describe_command ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"})"
 	if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
+		if (( JSON )); then
+			emit_error_json godot_missing \
+				"$(sanitize_text "Godot binary not found: $GODOT_BIN (set GODOT)")"
+		fi
 		echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
 		exit 127
 	fi
@@ -331,16 +743,34 @@ fi
 # create the log directory or a report, but the wrapped process still runs.
 CRASH_MODE="$(privacy_mode_from_settings "$(settings_path)")"
 if ! privacy_capture_enabled "$CRASH_MODE"; then
-	echo "CRASH_CONSENT skipped=1 reason=off"
+	if (( JSON )); then
+		echo "CRASH_CONSENT skipped=1 reason=off" >&2
+	else
+		echo "CRASH_CONSENT skipped=1 reason=off"
+	fi
 	set +e
+	JSON_RUNNING=1
 	if [[ -n "${CRASH_REPORT_TEST_CHILD:-}" ]]; then
-		bash -c "$CRASH_REPORT_TEST_CHILD"
+		if (( JSON )); then
+			bash -c "$CRASH_REPORT_TEST_CHILD" >&2 2>&1
+		else
+			bash -c "$CRASH_REPORT_TEST_CHILD"
+		fi
 		STATUS=$?
 	else
-		"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"}
+		if (( JSON )); then
+			"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"} >&2 2>&1
+		else
+			"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"}
+		fi
 		STATUS=$?
 	fi
+	JSON_RUNNING=0
 	set -e
+	if (( JSON )); then
+		json_reset_files
+		emit_result_json skipped - 0 "$STATUS" "$(signal_name "$STATUS")" off
+	fi
 	exit "$STATUS"
 fi
 
@@ -355,19 +785,35 @@ REPORT="$OUT_ROOT/crash_$STAMP"
 echo "CRASH_REPORT_RUN status=started log=$RUN_LOG commit=$BUILD_COMMIT" >&2
 
 set +e
+JSON_RUNNING=1
 if [[ -n "${CRASH_REPORT_TEST_CHILD:-}" ]]; then
-	bash -c "$CRASH_REPORT_TEST_CHILD" 2>&1 | tee "$RUN_LOG"
+	if (( JSON )); then
+		bash -c "$CRASH_REPORT_TEST_CHILD" 2>&1 | tee "$RUN_LOG" >&2
+	else
+		bash -c "$CRASH_REPORT_TEST_CHILD" 2>&1 | tee "$RUN_LOG"
+	fi
 	STATUS=${PIPESTATUS[0]}
 else
-	"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"} 2>&1 | tee "$RUN_LOG"
+	if (( JSON )); then
+		"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"} 2>&1 | tee "$RUN_LOG" >&2
+	else
+		"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"} 2>&1 | tee "$RUN_LOG"
+	fi
 	STATUS=${PIPESTATUS[0]}
 fi
+JSON_RUNNING=0
 set -e
 
 SIGNAL="$(signal_name "$STATUS")"
 
 if [[ $STATUS -eq 0 ]]; then
-	echo "CRASH_REPORT status=clean path=$RUN_LOG"
+	if (( JSON )); then
+		json_reset_files
+		json_add_file "${RUN_LOG#"$OUT_ROOT"/}" "$RUN_LOG"
+		emit_result_json clean - 0 0 none -
+	else
+		echo "CRASH_REPORT status=clean path=$RUN_LOG"
+	fi
 	exit 0
 fi
 
@@ -376,6 +822,13 @@ mv "$RUN_LOG" "$REPORT/godot.log"
 LOG="$REPORT/godot.log"
 write_environment "$REPORT/environment.txt" "$STATUS" "$SIGNAL"
 write_report "$REPORT/report.md" "$STATUS" "$SIGNAL" "$LOG"
+
+if (( JSON )); then
+	json_reset_files
+	for f in environment.txt godot.log report.md; do
+		json_add_file "${REPORT#"$OUT_ROOT"/}/$f" "$REPORT/$f"
+	done
+fi
 
 # `ask` shows the consent copy on the first captured crash. The same copy is
 # in Settings; the menu reads the setting, this file is the local record.
@@ -386,8 +839,16 @@ if [[ "$CRASH_MODE" == "ask" && ! -e "$OUT_ROOT/CONSENT.txt" ]]; then
 		echo "This build has no telemetry or network upload path."
 		echo "Delete crash_reports/ and log_bundles/ to remove local evidence."
 	} > "$OUT_ROOT/CONSENT.txt"
-	echo "CRASH_CONSENT mode=ask notice=first"
+	if (( JSON )); then
+		echo "CRASH_CONSENT mode=ask notice=first" >&2
+	else
+		echo "CRASH_CONSENT mode=ask notice=first"
+	fi
 fi
 
-echo "CRASH_REPORT status=captured path=$REPORT exit=$STATUS"
+if (( JSON )); then
+	emit_result_json captured "$(basename "$REPORT")" 1 "$STATUS" "$SIGNAL" -
+else
+	echo "CRASH_REPORT status=captured path=$REPORT exit=$STATUS"
+fi
 exit "$STATUS"

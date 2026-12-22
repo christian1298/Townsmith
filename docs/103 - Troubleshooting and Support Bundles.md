@@ -2,7 +2,7 @@
 title: Troubleshooting and Support Bundles
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - support
@@ -255,6 +255,23 @@ Rust target directory and the Godot import cache. After the cache is rebuilt,
 The wrapper reads `[privacy] crash_reports` from the settings file (`--settings`, then `TOWNSMITH_SETTINGS`, then the Godot user directory). With `off` it runs the game but writes no log or report and prints `CRASH_CONSENT skipped=1 reason=off`; `ask` (default) and `always` capture locally. There is no upload path in this build.
 
 On success it prints `CRASH_REPORT status=clean path=<log>` and creates no report directory. On failure it prints `CRASH_REPORT status=captured path=<dir> exit=N` and writes `report.md`, `godot.log`, and `environment.txt` under `crash_reports/crash_<UTC>/` (gitignored). The wrapper is local-only: no network, no automatic upload, and no save copying. Attach the report directory to a bug report after reviewing it.
+
+### JSON summary
+
+`--json` replaces the markers with exactly one compact JSON object on stdout; child output and diagnostics move to stderr. Stable key order:
+
+```json
+{"status":"captured","crash_id":"crash_<UTC>","crash_count":1,"exit":7,"signal":"none","reason":null,"files":[{"path":"crash_<UTC>/environment.txt","bytes":580,"sha256":"<hex>"},{"path":"crash_<UTC>/godot.log","bytes":5,"sha256":"<hex>"},{"path":"crash_<UTC>/report.md","bytes":1501,"sha256":"<hex>"}],"bytes":2086,"manifest_sha256":"<hex>"}
+```
+
+- `status` is `clean` (exit 0), `captured` (non-zero exit or signal), or `skipped` (consent `off`: `reason` is `"off"`, the child still runs, and `exit` is its status).
+- `crash_id` is the `crash_<UTC>` report directory name (`null` when nothing was captured) and `crash_count` is `0` or `1`.
+- `files` lists the written files by path relative to the report root (`crash_reports/` or `--out`), sorted by path, with byte size and SHA-256; `bytes` is their total and `manifest_sha256` is the SHA-256 of the sorted `path<TAB>sha256` lines (`null` when no file was written).
+- No separate captured-at timestamp field or absolute path is emitted.
+
+Failures print one bounded object instead: `{"status":"error","code":"<stable code>","message":"<bounded>"}`. Stable codes are `invalid_arguments` (exit 2), `godot_missing` (exit 127), and `internal_error`. Arguments are strict: duplicate wrapper flags (`--json`, `--out`, `--settings`, `--self-test`), `--json=VALUE`, and, in `--json` mode, unknown flags or stray positionals exit 2. Without `--json`, unrecognized arguments still pass through to Godot; with `--json`, pass Godot arguments after `--`.
+
+`--self-test` also runs the JSON contract cases and prints `CRASH_REPORT_JSON_SELFTEST cases=<n> status=ok` alongside the unchanged `CRASH_REPORT_SELFTEST` text marker.
 
 ## 6. Related
 
