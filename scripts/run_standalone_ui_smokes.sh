@@ -163,6 +163,7 @@ SMOKES=(
   smoke_controls_copy_export
   smoke_controls_help_export
   smoke_notifications_export
+  smoke_bug_bundle_export
   smoke_construction_queue_sort
   smoke_service_staffing_filter
   smoke_research_status_filter
