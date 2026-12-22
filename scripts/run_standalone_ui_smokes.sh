@@ -160,6 +160,7 @@ SMOKES=(
   smoke_minimap_oneway_arrows
   smoke_rtl_mp_panels
   smoke_controls_copy_export
+  smoke_controls_help_export
   smoke_notifications_export
   smoke_construction_queue_sort
   smoke_service_staffing_filter
