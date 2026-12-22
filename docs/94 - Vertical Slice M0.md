@@ -376,7 +376,11 @@ The hint is hidden when the tutorial is complete, is not a focus stop, and has a
 | Simulation | F2 citizens, Shift+F3/F6/F7/F8 views, N found, M Mayor |
 | System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
 
-`CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is part of `scripts/smoke_m0.sh`.
+`CONTROLS_HELP status=ok checks=19 rows=45` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is part of `scripts/smoke_m0.sh`.
+
+**Copy / Export TSV.** Copy and Export are focusable buttons in the overlay's short focus ring: Tab/Shift+Tab walk root → Copy → Export → root, pad Left/Right walk the same ring, A activates (from the root it enters the ring), Enter/Space activate the focused button, and Up/Down still scroll while a button keeps focus. Both actions read the full modeled list in render order (`Movement`…`System`, row order), independent of scroll offset, focus, or selection. The export has a localized six-column header (`Group`, `Action`, `ID`, `Keyboard`, `Gamepad`, `Missing`); action ids are the stable `base.ui.controls.row.*` suffixes, the gamepad cell resolves the live pad map, and an absent binding stays `—` with a localized reason in `Missing`. Copy uses the same text with an honest headless/no-clipboard fallback. Export writes atomically (`.tmp` + rename) to `user://exports/controls_help.tsv`, supports an injected directory and 1,024-row / 1 MiB test bounds, and refuses empty/unavailable/oversized/IO-failed writes without clobbering the existing file. Copy/export never mutate bindings, the overlay model, or focus. New strings live under `base.ui.controls.*` in EN and DE.
+
+`CONTROLS_HELP_EXPORT status=ok checks=105 copy=1 export=1 order=1 escape=1 refuse=1 focus=1 i18n=1 readonly=1` covers order, escaping, refusals, focus/pad, EN/DE/pseudo bounds, and read-only behavior; `scripts/smoke_controls_help_export.sh` runs it twice with isolated user data and requires identical markers.
 
 ## 25. Save slots (2026-12-05)
 
