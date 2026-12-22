@@ -59,7 +59,7 @@ use core_city::happiness::{
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::production::{
     production_overview as derive_production_overview, ProductionInput, ProductionOverview,
-    ProductionWaste,
+    ProductionWaste, RecipeFlow, RecipeSiteStatus, RecipeStatusRow,
 };
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
@@ -11851,7 +11851,7 @@ impl TownsmithCore {
         let Some(kind) = IndustryKind::parse(&kind.to_string()) else {
             return placement_simple_error(
                 "invalid_industry",
-                "industry kind must be lumberjack, farm, or hunt",
+                "industry kind must be lumberjack, farm, hunt, or workshop",
             );
         };
         {
@@ -28130,7 +28130,23 @@ fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary
         }
         item.set("stock_tracked", site.stock_tracked);
         item.set("stock_reason", &GString::from("city_stockpile_only"));
+        if let Some(recipe) = &site.recipe {
+            item.set("recipe", &recipe_site_payload(recipe).to_variant());
+            let mut inputs = VarDictionary::new();
+            for flow in &recipe.inputs_per_day {
+                inputs.set(flow.good, flow.amount);
+            }
+            item.set("input_per_day", &inputs);
+        } else {
+            item.set("recipe", &Variant::nil());
+            item.set("input_per_day", &Variant::nil());
+        }
         sites.push(&item);
+    }
+
+    let mut recipes: Array<VarDictionary> = Array::new();
+    for row in &overview.recipes {
+        recipes.push(&recipe_status_payload(row));
     }
 
     let mut supplies = VarDictionary::new();
@@ -28168,12 +28184,69 @@ fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary
     }
     result.set("stockpile", &stockpile.to_variant());
     result.set("sites", &sites.to_variant());
+    result.set("recipes", &recipes.to_variant());
     result.set("supplies", &supplies);
     result.set(
         "waste",
         &production_waste_payload(overview.waste).to_variant(),
     );
     result
+}
+
+fn recipe_flow_array(flows: &[RecipeFlow]) -> Array<VarDictionary> {
+    let mut array: Array<VarDictionary> = Array::new();
+    for flow in flows {
+        let mut item = VarDictionary::new();
+        item.set("good", &GString::from(flow.good));
+        item.set("name", &GString::from(flow.name));
+        item.set("amount", flow.amount);
+        array.push(&item);
+    }
+    array
+}
+
+fn recipe_site_payload(status: &RecipeSiteStatus) -> VarDictionary {
+    let mut item = VarDictionary::new();
+    item.set("id", &GString::from(status.id));
+    item.set("name", &GString::from(status.name));
+    item.set(
+        "inputs_per_day",
+        &recipe_flow_array(&status.inputs_per_day).to_variant(),
+    );
+    item.set(
+        "outputs_per_day",
+        &recipe_flow_array(&status.outputs_per_day).to_variant(),
+    );
+    item.set("produced_per_day", status.produced_per_day);
+    item.set("consumed_per_day", status.consumed_per_day);
+    if let Some(reason) = status.stalled_reason {
+        item.set("stalled_reason", &GString::from(reason));
+    } else {
+        item.set("stalled_reason", &Variant::nil());
+    }
+    item
+}
+
+fn recipe_status_payload(row: &RecipeStatusRow) -> VarDictionary {
+    let mut item = VarDictionary::new();
+    item.set("id", &GString::from(row.id));
+    item.set("name", &GString::from(row.name));
+    item.set("workshop", row.workshop);
+    item.set("work_per_unit", row.work_per_unit);
+    item.set("inputs", &recipe_flow_array(&row.inputs).to_variant());
+    item.set("outputs", &recipe_flow_array(&row.outputs).to_variant());
+    item.set("sites", row.sites as i64);
+    item.set("working_sites", row.working_sites as i64);
+    item.set("stalled_sites", row.stalled_sites as i64);
+    item.set("produced_per_day", row.produced_per_day);
+    item.set("consumed_per_day", row.consumed_per_day);
+    item.set("stock", &recipe_flow_array(&row.stock).to_variant());
+    if let Some(reason) = row.reason {
+        item.set("reason", &GString::from(reason));
+    } else {
+        item.set("reason", &Variant::nil());
+    }
+    item
 }
 
 fn production_waste_payload(waste: Option<ProductionWaste>) -> VarDictionary {
@@ -33915,6 +33988,71 @@ mod tests {
         let waste = first.waste.expect("waste summary");
         assert!(waste.generated > 0.0);
         assert!(waste.recycling_capacity > 0.0);
+    }
+
+    #[test]
+    fn production_state_exposes_workshop_recipes_additively() {
+        let core = production_harness(2026);
+        {
+            let mut industry = core.industry.lock().expect("industry");
+            let store = industry.as_mut().expect("industry");
+            store.stockpile.wood = 100.0;
+            store
+                .add_workshop_site(1, "planks")
+                .expect("workshop replaces the farm site");
+        }
+        let before = production_checksums(&core);
+        let overview = core.production_overview_report(2026).expect("overview");
+        let again = core.production_overview_report(2026).expect("repeat");
+        assert_eq!(
+            before,
+            production_checksums(&core),
+            "workshop overview is read-only"
+        );
+        assert_eq!(overview.recipes, again.recipes);
+        assert_eq!(overview.recipes.len(), 1);
+        let row = &overview.recipes[0];
+        assert_eq!(row.id, "planks");
+        assert_eq!(row.name, "Planks");
+        assert!(row.workshop);
+        assert_eq!(row.sites, 1);
+        assert_eq!(row.working_sites, 1);
+        assert_eq!(row.stalled_sites, 0);
+        // 4 workers * 0.5 power / 0.5 work per batch = 4 batches:
+        // 8 wood consumed, 4 planks produced per day.
+        assert!((row.produced_per_day - 4.0).abs() < 1e-9);
+        assert!((row.consumed_per_day - 8.0).abs() < 1e-9);
+        assert_eq!(row.stock[0].good, "planks");
+        assert_eq!(row.reason, None);
+        let site = overview
+            .sites
+            .iter()
+            .find(|site| site.placement_id == 1)
+            .expect("workshop site");
+        let recipe = site.recipe.as_ref().expect("recipe status");
+        assert_eq!(recipe.id, "planks");
+        assert_eq!(recipe.stalled_reason, None);
+        assert!((recipe.produced_per_day - 4.0).abs() < 1e-9);
+        assert!((recipe.consumed_per_day - 8.0).abs() < 1e-9);
+
+        core.industry
+            .lock()
+            .expect("industry")
+            .as_mut()
+            .expect("industry")
+            .stockpile
+            .wood = 0.0;
+        let stalled = core.production_overview_report(2026).expect("stalled");
+        assert_eq!(stalled.recipes[0].reason, Some("missing_inputs"));
+        assert_eq!(stalled.recipes[0].produced_per_day, 0.0);
+        assert_eq!(
+            stalled.sites[0]
+                .recipe
+                .as_ref()
+                .expect("recipe")
+                .stalled_reason,
+            Some("missing_inputs")
+        );
     }
 
     #[test]

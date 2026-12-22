@@ -8,7 +8,7 @@ extends Control
 ## or checksum changes.
 ##
 ## Marker (printed once):
-##   PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1
+##   PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1 recipe=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -126,6 +126,69 @@ func _populated_payload() -> Dictionary:
 	}
 
 
+func _recipe_payload() -> Dictionary:
+	return {
+		"ok": true,
+		"seed": SEED,
+		"open": true,
+		"empty": false,
+		"site_count": 1,
+		"shown_sites": 1,
+		"overflow_sites": 0,
+		"working_sites": 1,
+		"stalled_sites": 0,
+		"no_worker_sites": 0,
+		"total_workers": 3,
+		"total_slots": 4,
+		"materials_stock": 50000,
+		"stockpile": [
+			{
+				"id": "wood", "key": "wood", "name_key": "base.ui.production.resource.wood",
+				"name": "Wood", "unit": "units", "available": true, "missing": false,
+				"status": "deficit", "amount": 10.0, "produced_per_day": 0.0,
+				"consumed_per_day": 6.0, "net_per_day": -6.0,
+			},
+		],
+		"recipes": [
+			{
+				"id": "planks", "name": "Planks", "workshop": true,
+				"work_per_unit": 0.5,
+				"inputs": [{"good": "wood", "name": "Wood", "amount": 2.0}],
+				"outputs": [{"good": "planks", "name": "Planks", "amount": 1.0}],
+				"sites": 1, "working_sites": 1, "stalled_sites": 0,
+				"produced_per_day": 3.0, "consumed_per_day": 6.0,
+				"stock": [{"good": "planks", "name": "Planks", "amount": 12.0}],
+				"reason": null,
+			},
+		],
+		"sites": [
+			{
+				"placement_id": 4, "name": "Carpenter", "blueprint_id": "test:workshop",
+				"kind": "workshop", "workers": 3, "slots": 4, "condition": 1.0,
+				"condition_factor": 1.0, "status": "working", "reason": null,
+				"output_per_worker_day": {"wood": 0.0, "food": 0.0, "hides": 0.0},
+				"output_per_day": {"wood": 0.0, "food": 0.0, "hides": 0.0},
+				"produced_per_day": 3.0, "lifetime_produced": 9.0,
+				"input_per_day": {"wood": 6.0},
+				"stock": null, "stock_tracked": false,
+				"recipe": {
+					"id": "planks", "name": "Planks",
+					"inputs_per_day": [{"good": "wood", "name": "Wood", "amount": 6.0}],
+					"outputs_per_day": [{"good": "planks", "name": "Planks", "amount": 3.0}],
+					"produced_per_day": 3.0, "consumed_per_day": 6.0,
+					"stalled_reason": null,
+				},
+			},
+		],
+		"supplies": {
+			"food_available": true, "food_supply": 0.9,
+			"water_available": true, "water_supply": 1.0,
+			"power_available": true, "power_supply": 1.0,
+		},
+		"waste": {"open": false},
+	}
+
+
 func _closed_payload() -> Dictionary:
 	return {
 		"ok": true,
@@ -240,6 +303,7 @@ func _run() -> void:
 	var readonly_ok := true
 	var pad_ok := true
 	var i18n_ok := true
+	var recipe_ok := true
 
 	# 1. Real bridge closed-store payload + invalid seed are read-only and honest.
 	var real_core = TownsmithCore.new()
@@ -452,7 +516,33 @@ func _run() -> void:
 	sites_ok = _check(panel.overflow_text().contains("1 more sites not shown"), "overflow.text") and sites_ok
 	# Restore the marker fixture.
 
-	# 4. Pad focus ring, a11y bounds, EN/DE, and pseudo expansion.
+	# 4. Workshop recipe status is additive: aggregate line, site detail, and
+	# existing Inputs/day export column.
+	var recipe_state: Dictionary = panel.refresh(_recipe_payload())
+	recipe_ok = _check(bool(recipe_state.get("ok", false)), "recipe.state") and recipe_ok
+	recipe_ok = _check(panel.recipes_text().contains("Planks"), "recipe.aggregate_name") and recipe_ok
+	recipe_ok = _check(
+		panel.recipes_text().contains("3/d") and panel.recipes_text().contains("in 6/d"),
+		"recipe.aggregate_rates"
+	) and recipe_ok
+	recipe_ok = _check(panel.site_row_text(0).contains("Workshop"), "recipe.site_kind") and recipe_ok
+	recipe_ok = _check(panel.toggle_site(0), "recipe.site_expand") and recipe_ok
+	var recipe_detail := panel.site_detail_text(0)
+	recipe_ok = _check(
+		recipe_detail.contains("Recipe Planks")
+			and recipe_detail.contains("in Wood 6")
+			and recipe_detail.contains("out Planks 3"),
+		"recipe.site_detail"
+	) and recipe_ok
+	var recipe_export: Array = panel.export_rows()
+	recipe_ok = _check(recipe_export.size() == 1, "recipe.export_rows") and recipe_ok
+	if recipe_export.size() == 1:
+		var export_row: Array = recipe_export[0]
+		recipe_ok = _check(str(export_row[15]).contains("Wood 6"), "recipe.export_inputs") and recipe_ok
+	panel.toggle_site(0)
+	panel.refresh(_populated_payload())
+
+	# 5. Pad focus ring, a11y bounds, EN/DE, and pseudo expansion.
 	i18n.set_locale("de")
 	panel.configure(i18n)
 	var de_state: Dictionary = panel.refresh(_populated_payload())
@@ -514,7 +604,7 @@ func _run() -> void:
 	var panel_node = _world.production_panel
 	var world_ok := _check(panel_node != null, "world.panel") and true
 	if panel_node == null:
-		_report(stock_ok, sites_ok, net_ok, stalled_ok, empty_ok, missing_ok, readonly_ok, pad_ok, i18n_ok)
+		_report(stock_ok, sites_ok, net_ok, stalled_ok, empty_ok, missing_ok, readonly_ok, pad_ok, i18n_ok, recipe_ok)
 		return
 	var before_world_checksums := _checksums(_world.core)
 	var open_ok: bool = _world._toggle_dashboard()
@@ -552,7 +642,7 @@ func _run() -> void:
 	missing_ok = _check(panel.stock_row_text("wood").contains("—"), "bridge_panel.closed_dash") and missing_ok
 	missing_ok = _check(panel.reason_text().contains("No industry store yet"), "bridge_panel.closed_reason") and missing_ok
 
-	_report(stock_ok, sites_ok, net_ok, stalled_ok, empty_ok, missing_ok, readonly_ok, pad_ok, i18n_ok)
+	_report(stock_ok, sites_ok, net_ok, stalled_ok, empty_ok, missing_ok, readonly_ok, pad_ok, i18n_ok, recipe_ok)
 
 
 func _report(
@@ -564,7 +654,8 @@ func _report(
 	missing_ok: bool,
 	readonly_ok: bool,
 	pad_ok: bool,
-	i18n_ok: bool
+	i18n_ok: bool,
+	recipe_ok: bool
 ) -> void:
 	var flags := {
 		"stock": 1 if stock_ok else 0,
@@ -576,10 +667,11 @@ func _report(
 		"readonly": 1 if readonly_ok else 0,
 		"pad": 1 if pad_ok else 0,
 		"i18n": 1 if i18n_ok else 0,
+		"recipe": 1 if recipe_ok else 0,
 	}
-	if _failures.is_empty() and stock_ok and sites_ok and net_ok and stalled_ok and empty_ok and missing_ok and readonly_ok and pad_ok and i18n_ok:
+	if _failures.is_empty() and stock_ok and sites_ok and net_ok and stalled_ok and empty_ok and missing_ok and readonly_ok and pad_ok and i18n_ok and recipe_ok:
 		print(
-			"PRODUCTION_PANEL status=ok checks=%d stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1"
+			"PRODUCTION_PANEL status=ok checks=%d stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1 recipe=1"
 			% _checks
 		)
 		get_tree().quit(0)
@@ -587,11 +679,11 @@ func _report(
 		for failure in _failures:
 			printerr("PRODUCTION_PANEL_FAIL %s" % failure)
 		print(
-			"PRODUCTION_PANEL status=failed checks=%d stock=%d sites=%d net=%d stalled=%d empty=%d missing=%d readonly=%d pad=%d i18n=%d"
+			"PRODUCTION_PANEL status=failed checks=%d stock=%d sites=%d net=%d stalled=%d empty=%d missing=%d readonly=%d pad=%d i18n=%d recipe=%d"
 			% [
 				_checks, flags["stock"], flags["sites"], flags["net"],
 				flags["stalled"], flags["empty"], flags["missing"],
-				flags["readonly"], flags["pad"], flags["i18n"],
+				flags["readonly"], flags["pad"], flags["i18n"], flags["recipe"],
 			]
 		)
 		get_tree().quit(1)
