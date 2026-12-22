@@ -586,6 +586,24 @@ var _keybind_export_max_rows := KeybindProfiles.EXPORT_MAX_ROWS
 var _keybind_export_max_bytes := KeybindProfiles.EXPORT_MAX_BYTES
 var _keybind_export_last_announcement_kind := ""
 var _keybind_export_force_unavailable := false
+## Keybind conflicts Copy / Export TSV actions beside the conflict list. The
+## export model is the conflict catalog, so the Settings list's selection,
+## scroll, search, and focus never change the text (docs/102 §5).
+var _settings_conflicts_export_row: HBoxContainer
+var _settings_conflicts_copy_tsv: Button
+var _settings_conflicts_export_tsv: Button
+var _conflicts_export_copy_requests := 0
+var _conflicts_export_requests := 0
+var _conflicts_export_last_copied_text := ""
+var _conflicts_export_last_exported_text := ""
+var _conflicts_export_last_export_path := ""
+var _conflicts_export_last_copy_result: Dictionary = {}
+var _conflicts_export_last_export_result: Dictionary = {}
+var _conflicts_export_dir := ""
+var _conflicts_export_max_rows := KeybindConflicts.EXPORT_MAX_ROWS
+var _conflicts_export_max_bytes := KeybindConflicts.EXPORT_MAX_BYTES
+var _conflicts_export_last_announcement_kind := ""
+var _conflicts_export_force_unavailable := false
 ## Language-pack details Copy / Export TSV actions in the LanguageRow area.
 var _language_copy_button: Button
 var _language_export_button: Button
@@ -4718,6 +4736,79 @@ func _build_settings_overlay() -> void:
 	_settings_conflicts.visible = false
 	conflicts_row.add_child(_settings_conflicts)
 
+	# Keybind conflicts Copy / Export TSV: read-only pair beside the conflict
+	# list. Hidden until the list opens; exports the whole catalog conflict scan,
+	# never the visible rows only.
+	var conflicts_export_row := HBoxContainer.new()
+	conflicts_export_row.name = "KeybindConflictsExportRow"
+	conflicts_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	conflicts_export_row.add_theme_constant_override("separation", 8)
+	conflicts_export_row.visible = false
+	column.add_child(conflicts_export_row)
+	_settings_conflicts_export_row = conflicts_export_row
+	_settings_conflicts_copy_tsv = Button.new()
+	_settings_conflicts_copy_tsv.name = "KeybindConflictsCopyTSV"
+	_settings_conflicts_copy_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_conflicts_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_conflicts_copy_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_conflicts_copy_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_conflicts_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_conflicts_copy_tsv.add_theme_color_override(
+		"font_hover_color", TITLE_COLOR
+	)
+	_settings_conflicts_copy_tsv.add_theme_color_override(
+		"font_focus_color", TITLE_COLOR
+	)
+	_settings_conflicts_copy_tsv.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.copy"
+	)
+	_settings_conflicts_copy_tsv.accessibility_name = (
+		_settings_conflicts_copy_tsv.text
+	)
+	_settings_conflicts_copy_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.a11y.copy"
+	)
+	_settings_conflicts_copy_tsv.pressed.connect(
+		_on_conflicts_copy_tsv_pressed
+	)
+	_settings_conflicts_copy_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_conflicts_copy_tsv)
+	)
+	conflicts_export_row.add_child(_settings_conflicts_copy_tsv)
+	_settings_conflicts_export_tsv = Button.new()
+	_settings_conflicts_export_tsv.name = "KeybindConflictsExportTSV"
+	_settings_conflicts_export_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_conflicts_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_conflicts_export_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_conflicts_export_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_conflicts_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_conflicts_export_tsv.add_theme_color_override(
+		"font_hover_color", TITLE_COLOR
+	)
+	_settings_conflicts_export_tsv.add_theme_color_override(
+		"font_focus_color", TITLE_COLOR
+	)
+	_settings_conflicts_export_tsv.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.export"
+	)
+	_settings_conflicts_export_tsv.accessibility_name = (
+		_settings_conflicts_export_tsv.text
+	)
+	_settings_conflicts_export_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.a11y.export"
+	)
+	_settings_conflicts_export_tsv.pressed.connect(
+		_on_conflicts_export_tsv_pressed
+	)
+	_settings_conflicts_export_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_conflicts_export_tsv)
+	)
+	conflicts_export_row.add_child(_settings_conflicts_export_tsv)
+
 	# Controls reference: a read-only key list that works before a city exists.
 	var reference_row := HBoxContainer.new()
 	reference_row.name = "ControlsReferenceRow"
@@ -5037,6 +5128,20 @@ func _build_settings_overlay() -> void:
 	_settings_keybind_export_tsv.focus_neighbor_right = (
 		_settings_keybind_copy_tsv.get_path()
 	)
+	_settings_conflicts_copy_tsv.focus_neighbor_top = _settings_conflicts.get_path()
+	_settings_conflicts_export_tsv.focus_neighbor_top = _settings_conflicts.get_path()
+	_settings_conflicts_copy_tsv.focus_neighbor_left = (
+		_settings_conflicts_export_tsv.get_path()
+	)
+	_settings_conflicts_copy_tsv.focus_neighbor_right = (
+		_settings_conflicts_export_tsv.get_path()
+	)
+	_settings_conflicts_export_tsv.focus_neighbor_left = (
+		_settings_conflicts_copy_tsv.get_path()
+	)
+	_settings_conflicts_export_tsv.focus_neighbor_right = (
+		_settings_conflicts_copy_tsv.get_path()
+	)
 	_settings_reference.focus_neighbor_top = _settings_export.get_path()
 	_settings_reference.focus_neighbor_bottom = _settings_transfer_export.get_path()
 	_settings_transfer_export.focus_neighbor_top = _settings_reference.get_path()
@@ -5311,7 +5416,8 @@ func _build_settings_search_entries() -> void:
 	(_settings_search_entries[-1] as Dictionary)["counted"] = false
 	_register_settings_search_entry(
 		"conflicts", ["KeybindConflictsRow"],
-		["controls", "conflicts", "keybind", "conflict", "reset", "KeybindConflicts"],
+		["controls", "conflicts", "keybind", "conflict", "reset", "copy",
+			"export", "tsv", "KeybindConflicts", "KeybindConflictsExportRow"],
 		"controls"
 	)
 	_register_settings_search_entry(
@@ -5584,6 +5690,12 @@ func _apply_settings_search() -> void:
 		)
 	if _conflicts_panel != null:
 		_conflicts_panel.visible = (
+			_conflicts_open
+			and _settings_conflicts_available
+			and (not active or conflicts_matched)
+		)
+	if _settings_conflicts_export_row != null:
+		_settings_conflicts_export_row.visible = (
 			_conflicts_open
 			and _settings_conflicts_available
 			and (not active or conflicts_matched)
@@ -6867,6 +6979,12 @@ func accessibility_snapshot() -> Dictionary:
 			"actions": _a11y_entry(_settings_actions, "button"),
 			"pad_actions": _a11y_entry(_settings_pad_actions, "button"),
 			"conflicts": _a11y_entry(_settings_conflicts, "button"),
+			"conflicts_export_copy": _a11y_entry(
+				_settings_conflicts_copy_tsv, "button"
+			),
+			"conflicts_export_tsv": _a11y_entry(
+				_settings_conflicts_export_tsv, "button"
+			),
 			"action_keys": _action_a11y_entries(),
 			"actions_reset": _a11y_entry(_actions_reset, "button"),
 			"pad_action_keys": _pad_action_a11y_entries(),
@@ -9653,6 +9771,8 @@ func _set_conflicts_open(open: bool) -> void:
 	_conflicts_panel.visible = _conflicts_open
 	if _settings_search_active:
 		_apply_settings_search()
+	elif _settings_conflicts_export_row != null:
+		_settings_conflicts_export_row.visible = _conflicts_open
 	if _conflicts_open:
 		_rebuild_conflict_rows(KeybindConflicts.scan())
 		var first := _first_conflict_reset()
@@ -9661,6 +9781,28 @@ func _set_conflicts_open(open: bool) -> void:
 	elif _settings_overlay != null and _settings_overlay.visible \
 			and _settings_conflicts != null and _settings_conflicts.visible:
 		_settings_conflicts.grab_focus()
+	_conflicts_export_neighbors()
+
+
+## Keep the read-only Copy/Export pair between the conflict toggle and the
+## first Reset row (or the controls reference when the list is closed).
+func _conflicts_export_neighbors() -> void:
+	if _settings_conflicts_copy_tsv == null \
+			or _settings_conflicts_export_tsv == null:
+		return
+	var top := _settings_conflicts.get_path()
+	_settings_conflicts_copy_tsv.focus_neighbor_top = top
+	_settings_conflicts_export_tsv.focus_neighbor_top = top
+	var bottom := _settings_reference.get_path()
+	var first := _first_conflict_reset() if _conflicts_open else null
+	if first != null:
+		bottom = first.get_path()
+	_settings_conflicts_copy_tsv.focus_neighbor_bottom = bottom
+	_settings_conflicts_export_tsv.focus_neighbor_bottom = bottom
+	_settings_conflicts.focus_neighbor_bottom = (
+		_settings_conflicts_copy_tsv.get_path()
+		if _conflicts_open else _settings_reference.get_path()
+	)
 
 
 ## Rebuild the "Keybind conflicts" row from the live catalog. Hidden when the
@@ -9679,7 +9821,6 @@ func _refresh_conflicts() -> void:
 	if _conflicts_panel != null:
 		if _settings_conflicts.visible:
 			_settings_conflicts.focus_neighbor_top = _settings_pad_actions.get_path()
-			_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
 			_settings_pad_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
 			_settings_copy_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
@@ -9711,6 +9852,16 @@ func _refresh_conflicts() -> void:
 			_set_conflicts_open(false)
 		elif _conflicts_open:
 			_rebuild_conflict_rows(conflicts)
+		if _settings_conflicts_export_row != null:
+			_settings_conflicts_export_row.visible = (
+				_conflicts_open
+				and _settings_conflicts_available
+				and (
+					not _settings_search_active
+					or bool(_settings_search_matched.get("conflicts", true))
+				)
+			)
+		_conflicts_export_neighbors()
 	if _settings_search != null:
 		_apply_settings_search()
 
@@ -10283,6 +10434,29 @@ func _refresh_settings_export_locale() -> void:
 		)
 	_refresh_settings_export_a11y()
 	_refresh_keybind_export_locale()
+	_refresh_conflicts_export_locale()
+
+
+func _refresh_conflicts_export_locale() -> void:
+	if _settings_conflicts_copy_tsv == null \
+			or _settings_conflicts_export_tsv == null:
+		return
+	_settings_conflicts_copy_tsv.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.copy"
+	)
+	_settings_conflicts_export_tsv.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.export.export"
+	)
+	_a11y_set(
+		_settings_conflicts_copy_tsv,
+		_settings_conflicts_copy_tsv.text,
+		_i18n.t("base.ui.menu.settings.conflicts.export.a11y.copy")
+	)
+	_a11y_set(
+		_settings_conflicts_export_tsv,
+		_settings_conflicts_export_tsv.text,
+		_i18n.t("base.ui.menu.settings.conflicts.export.a11y.export")
+	)
 
 
 func _refresh_keybind_export_locale() -> void:
@@ -10400,6 +10574,22 @@ func _set_keybind_export_status(text: String, kind: String) -> void:
 	if _settings_export_live != null:
 		_settings_export_live.accessibility_name = _settings_export_clamp(
 			_i18n.t("base.ui.menu.settings.profiles.export.a11y.live"),
+			SETTINGS_EXPORT_LIVE_MAX
+		)
+		_settings_export_live.accessibility_description = (
+			_settings_export_clamp(bounded, SETTINGS_EXPORT_LIVE_MAX)
+		)
+
+
+func _set_conflicts_export_status(text: String, kind: String) -> void:
+	_conflicts_export_last_announcement_kind = kind
+	var bounded := _settings_export_clamp(text, SETTINGS_EXPORT_STATUS_MAX)
+	if _settings_status != null:
+		_settings_status.text = bounded
+		_settings_status.accessibility_description = _a11y_clamp(bounded)
+	if _settings_export_live != null:
+		_settings_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.menu.settings.conflicts.export.a11y.live"),
 			SETTINGS_EXPORT_LIVE_MAX
 		)
 		_settings_export_live.accessibility_description = (
@@ -11156,6 +11346,329 @@ func keybind_profiles_handle_pad(action: String) -> bool:
 				_on_keybind_profiles_copy_tsv_pressed()
 			else:
 				_on_keybind_profiles_export_tsv_pressed()
+			return true
+		"ui_cancel":
+			_back()
+			return true
+	return false
+
+
+# --- keybind conflicts copy / export ---------------------------------------
+
+func keybind_conflicts_set_export_dir(dir: String) -> void:
+	_conflicts_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore constants.
+func keybind_conflicts_set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_conflicts_export_max_rows = (
+		max_rows if max_rows > 0 else KeybindConflicts.EXPORT_MAX_ROWS
+	)
+	_conflicts_export_max_bytes = (
+		max_bytes if max_bytes > 0 else KeybindConflicts.EXPORT_MAX_BYTES
+	)
+
+
+func keybind_conflicts_set_export_unavailable_for_smoke(flag: bool) -> void:
+	_conflicts_export_force_unavailable = flag
+
+
+func keybind_conflicts_export_limits() -> Dictionary:
+	return {
+		"rows": _conflicts_export_max_rows,
+		"bytes": _conflicts_export_max_bytes,
+	}
+
+
+func keybind_conflicts_export_filename() -> String:
+	return KeybindConflicts.EXPORT_FILENAME
+
+
+func keybind_conflicts_export_path() -> String:
+	var root := (
+		KeybindConflicts.EXPORT_DIR
+		if _conflicts_export_dir.is_empty()
+		else _conflicts_export_dir
+	)
+	return root.path_join(keybind_conflicts_export_filename())
+
+
+func keybind_conflicts_copy_button() -> Button:
+	return _settings_conflicts_copy_tsv
+
+
+func keybind_conflicts_export_button() -> Button:
+	return _settings_conflicts_export_tsv
+
+
+func keybind_conflicts_copy_requests() -> int:
+	return _conflicts_export_copy_requests
+
+
+func keybind_conflicts_export_requests() -> int:
+	return _conflicts_export_requests
+
+
+func keybind_conflicts_export_last_announcement_kind() -> String:
+	return _conflicts_export_last_announcement_kind
+
+
+func keybind_conflicts_export_snapshot() -> Dictionary:
+	return {
+		"open": _settings_overlay != null and _settings_overlay.visible,
+		"panel_open": _conflicts_open,
+		"status": _settings_status.text if _settings_status != null else "",
+		"live": (
+			_settings_export_live.accessibility_description
+			if _settings_export_live != null else ""
+		),
+		"live_mode": _a11y_live_name(_settings_export_live),
+		"last_kind": _conflicts_export_last_announcement_kind,
+		"copy_requests": _conflicts_export_copy_requests,
+		"export_requests": _conflicts_export_requests,
+		"last_copied_text": _conflicts_export_last_copied_text,
+		"last_exported_text": _conflicts_export_last_exported_text,
+		"last_export_path": _conflicts_export_last_export_path,
+		"last_copy_result": _conflicts_export_last_copy_result.duplicate(true),
+		"last_export_result": _conflicts_export_last_export_result.duplicate(true),
+		"limits": keybind_conflicts_export_limits(),
+		"path": keybind_conflicts_export_path(),
+		"copy_text": (
+			_settings_conflicts_copy_tsv.text
+			if _settings_conflicts_copy_tsv != null else ""
+		),
+		"export_text": (
+			_settings_conflicts_export_tsv.text
+			if _settings_conflicts_export_tsv != null else ""
+		),
+	}
+
+
+func _conflicts_export_pair_owns_focus() -> bool:
+	if not is_inside_tree():
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	return (
+		owner != null
+		and (
+			owner == _settings_conflicts_copy_tsv
+			or owner == _settings_conflicts_export_tsv
+		)
+	)
+
+
+func _conflicts_export_missing_status() -> String:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return "closed"
+	if (
+		not _settings_overlay.is_visible_in_tree()
+		or not _conflicts_open
+		or _settings_conflicts_export_row == null
+		or not _settings_conflicts_export_row.is_visible_in_tree()
+	):
+		return "hidden"
+	if _conflicts_export_force_unavailable:
+		return "unavailable"
+	if keybind_conflicts_export_rows().is_empty():
+		return "empty"
+	return ""
+
+
+func _conflicts_export_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _i18n.t(
+				"base.ui.menu.settings.conflicts.export.copy_empty"
+				if is_copy
+				else "base.ui.menu.settings.conflicts.export.export_empty"
+			)
+		"closed":
+			return _i18n.t(
+				"base.ui.menu.settings.conflicts.export.copy_closed"
+				if is_copy
+				else "base.ui.menu.settings.conflicts.export.export_closed"
+			)
+		"hidden":
+			return _i18n.t(
+				"base.ui.menu.settings.conflicts.export.copy_hidden"
+				if is_copy
+				else "base.ui.menu.settings.conflicts.export.export_hidden"
+			)
+	return _i18n.t(
+		"base.ui.menu.settings.conflicts.export.copy_unavailable"
+		if is_copy
+		else "base.ui.menu.settings.conflicts.export.export_unavailable"
+	)
+
+
+func keybind_conflicts_export_columns() -> Array:
+	return KeybindConflicts.export_columns(_i18n)
+
+
+func keybind_conflicts_export_rows() -> Array:
+	return KeybindConflicts.export_rows(null, _i18n)
+
+
+func keybind_conflicts_export_summary() -> String:
+	return KeybindConflicts.export_summary(null, _i18n)
+
+
+func keybind_conflicts_export_text() -> String:
+	return KeybindConflicts.export_build_text(null, _i18n)
+
+
+func keybind_conflicts_export_within_bounds() -> bool:
+	return KeybindConflicts.export_within_bounds(
+		null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes
+	)
+
+
+## Copy the modeled conflict table. The optional seam is the headless test
+## hook; without it the real clipboard is used only when available.
+func copy_keybind_conflicts_export(clipboard_seam := Callable()) -> Dictionary:
+	_conflicts_export_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"rows": 0,
+		"bytes": 0,
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"reason": "",
+	}
+	var missing_status := _conflicts_export_missing_status()
+	if not missing_status.is_empty():
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_conflicts_export_last_copy_result = result.duplicate(true)
+		_set_conflicts_export_status(
+			_conflicts_export_missing_message(missing_status, "copy"), "copy"
+		)
+		return result
+	var copied := KeybindConflicts.copy_tsv(null, _i18n, clipboard_seam)
+	result.merge(copied, true)
+	_conflicts_export_last_copy_result = copied.duplicate(true)
+	_conflicts_export_last_copied_text = str(copied.get("text", ""))
+	var rows := int(copied.get("rows", 0))
+	var message := ""
+	if rows <= 0:
+		message = _i18n.t(
+			"base.ui.menu.settings.conflicts.export.copy_empty"
+		)
+	elif str(copied.get("status", "")) == "copied":
+		message = _i18n.t(
+			"base.ui.menu.settings.conflicts.export.copied",
+			{"rows": _i18n.format_int(rows)}
+		)
+	else:
+		message = _i18n.t(
+			"base.ui.menu.settings.conflicts.export.copy_clipboard_unavailable",
+			{"rows": _i18n.format_int(rows)}
+		)
+	_set_conflicts_export_status(message, "copy")
+	return result
+
+
+## Export the modeled conflict table atomically. `path` overrides the default
+## `user://exports/keybind_conflicts.tsv`; injectable bounds refuse safely.
+func export_keybind_conflicts_tsv(path: String = "") -> Dictionary:
+	_conflicts_export_requests += 1
+	var target := path
+	if target.strip_edges().is_empty():
+		target = keybind_conflicts_export_path()
+	var missing_status := _conflicts_export_missing_status()
+	if not missing_status.is_empty():
+		var refused := {
+			"ok": false,
+			"status": missing_status,
+			"path": "",
+			"file": "",
+			"rows": 0,
+			"missing": 0,
+			"bytes": 0,
+			"written": false,
+			"text": "",
+			"error": missing_status,
+		}
+		_conflicts_export_last_export_result = refused.duplicate(true)
+		_set_conflicts_export_status(
+			_conflicts_export_missing_message(missing_status, "export"), "export"
+		)
+		return refused
+	var exported := KeybindConflicts.export_tsv(
+		target, null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes
+	)
+	_conflicts_export_last_export_result = exported.duplicate(true)
+	var message := ""
+	match str(exported.get("status", "")):
+		"exported":
+			_conflicts_export_last_export_path = str(exported.get("path", ""))
+			_conflicts_export_last_exported_text = str(exported.get("text", ""))
+			message = _i18n.t(
+				"base.ui.menu.settings.conflicts.export.exported",
+				{
+					"rows": _i18n.format_int(int(exported.get("rows", 0))),
+					"file": str(exported.get("path", "")).get_file(),
+				}
+			)
+		"too_large":
+			message = _i18n.t(
+				"base.ui.menu.settings.conflicts.export.too_large"
+			)
+		"empty":
+			message = _i18n.t(
+				"base.ui.menu.settings.conflicts.export.export_empty"
+			)
+		_:
+			message = _i18n.t(
+				"base.ui.menu.settings.conflicts.export.export_failed",
+				{"reason": str(exported.get("error", "io"))}
+			)
+	_set_conflicts_export_status(message, "export")
+	return exported
+
+
+func _on_conflicts_copy_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	copy_keybind_conflicts_export()
+
+
+func _on_conflicts_export_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	export_keybind_conflicts_tsv()
+
+
+## Deterministic pad/keyboard routing while the conflict Copy/Export pair owns
+## focus; mirrors the other export pairs.
+func keybind_conflicts_handle_pad(action: String) -> bool:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	var on_copy := owner == _settings_conflicts_copy_tsv
+	var on_export := owner == _settings_conflicts_export_tsv
+	if not on_copy and not on_export:
+		return false
+	match action:
+		"ui_left", "ui_right":
+			var target: Button = (
+				_settings_conflicts_export_tsv
+				if on_copy else _settings_conflicts_copy_tsv
+			)
+			if target == null or not target.is_visible_in_tree():
+				return false
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			return true
+		"ui_accept":
+			if on_copy:
+				_on_conflicts_copy_tsv_pressed()
+			else:
+				_on_conflicts_export_tsv_pressed()
 			return true
 		"ui_cancel":
 			_back()
@@ -11999,6 +12512,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	):
 		if _keybind_export_pair_owns_focus():
 			copy_keybind_profiles_export()
+		elif _conflicts_export_pair_owns_focus():
+			copy_keybind_conflicts_export()
 		elif _language_copy_button != null and (
 			_language_copy_button.has_focus()
 			or _language_export_button.has_focus()

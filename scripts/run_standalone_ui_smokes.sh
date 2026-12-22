@@ -247,6 +247,7 @@ SMOKES=(
   smoke_camera_presets_export
   smoke_district_policy_export
   smoke_keybind_profiles_export
+  smoke_keybind_conflicts_export
   smoke_minimap_legend_export
 )
 
