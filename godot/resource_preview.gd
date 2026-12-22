@@ -21,11 +21,21 @@ extends Control
 ## presentation-only: it never writes a pack, changes the loaded stack, or
 ## touches a settings file; the only write is the explicit atomic TSV file.
 ##
+## The same scene hosts the keyboard-focusable resource-pack sort list: a
+## focusable Sort row cycles Default / Name / Source / Files / Size and the
+## read-only pack list always shows the active order. The dedicated sort smoke
+## sets `smoke_mode` before adding the scene, so `_ready` builds the controls
+## without running the self-check above, then drives them directly. The list,
+## Copy, and Export all share the active order; Default is the loader's ID
+## order. Sorting and focus are session-only: nothing is written to a pack,
+## save, or settings file.
+##
 ## Run:
 ##   godot --headless --path godot res://resource_preview.tscn
 ##
 ## See `godot/resource_packs.gd`, `scripts/smoke_resource_apply.sh`,
-## `scripts/smoke_resource_packs_export.sh`, and
+## `scripts/smoke_resource_packs_export.sh`,
+## `scripts/smoke_resource_packs_sort.sh`, and
 ## `docs/06 - Modding and Resource Packs.md` §6.
 
 const ResourcePacks = preload("res://resource_packs.gd")
@@ -52,6 +62,9 @@ var smoke_mode := false
 var _packs: ResourcePacks = null
 var _i18n = null
 var _pack_list: ItemList = null
+var _sort_mode := ResourcePacks.DEFAULT_SORT
+var _sort_button: Button = null
+var _sort_live_label: Label = null
 var _copy_button: Button = null
 var _export_button: Button = null
 var _status_label: Label = null
@@ -166,6 +179,13 @@ func _build_export_ui() -> void:
 	column.add_theme_constant_override("separation", 8)
 	add_child(column)
 
+	_sort_button = Button.new()
+	_sort_button.name = "ResourceSortButton"
+	_sort_button.focus_mode = Control.FOCUS_ALL
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_sort_button.gui_input.connect(_on_sort_gui_input)
+	column.add_child(_sort_button)
+
 	_pack_list = ItemList.new()
 	_pack_list.name = "ResourcePackList"
 	_pack_list.focus_mode = Control.FOCUS_ALL
@@ -205,20 +225,40 @@ func _build_export_ui() -> void:
 	_live_label.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_live_label)
 
-	_wire_focus_ring()
-	_refresh_export_texts()
+	_sort_live_label = Label.new()
+	_sort_live_label.name = "ResourceSortLive"
+	_sort_live_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_sort_live_label.custom_minimum_size = Vector2(1.0, 1.0)
+	_sort_live_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sort_live_label.focus_mode = Control.FOCUS_NONE
+	_sort_live_label.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_sort_live_label)
 
-## Ring: list -> copy <-> export -> list. Focus neighbors are relative paths,
-## so the trap survives the scene being embedded anywhere.
+	_wire_focus_ring()
+	_refresh_pack_view()
+
+## Ring: Sort -> list -> Copy <-> Export -> Sort. Focus neighbors are relative
+## paths, so the trap survives the scene being embedded anywhere.
 func _wire_focus_ring() -> void:
+	_sort_button.focus_neighbor_top = _sort_button.get_path_to(_export_button)
+	_sort_button.focus_neighbor_bottom = _sort_button.get_path_to(_pack_list)
+	_pack_list.focus_neighbor_top = _pack_list.get_path_to(_sort_button)
 	_pack_list.focus_neighbor_bottom = _pack_list.get_path_to(_copy_button)
-	_pack_list.focus_neighbor_top = _pack_list.get_path_to(_export_button)
 	_copy_button.focus_neighbor_top = _copy_button.get_path_to(_pack_list)
 	_copy_button.focus_neighbor_right = _copy_button.get_path_to(_export_button)
 	_copy_button.focus_neighbor_bottom = _copy_button.get_path_to(_export_button)
 	_export_button.focus_neighbor_left = _export_button.get_path_to(_copy_button)
 	_export_button.focus_neighbor_top = _export_button.get_path_to(_copy_button)
-	_export_button.focus_neighbor_bottom = _export_button.get_path_to(_pack_list)
+	_export_button.focus_neighbor_bottom = _export_button.get_path_to(_sort_button)
+	# Explicit Tab order mirrors the ring; tree order alone would stop at Export.
+	_sort_button.focus_previous = _sort_button.get_path_to(_export_button)
+	_sort_button.focus_next = _sort_button.get_path_to(_pack_list)
+	_pack_list.focus_previous = _pack_list.get_path_to(_sort_button)
+	_pack_list.focus_next = _pack_list.get_path_to(_copy_button)
+	_copy_button.focus_previous = _copy_button.get_path_to(_pack_list)
+	_copy_button.focus_next = _copy_button.get_path_to(_export_button)
+	_export_button.focus_previous = _export_button.get_path_to(_copy_button)
+	_export_button.focus_next = _export_button.get_path_to(_sort_button)
 
 func _refresh_export_texts() -> void:
 	if _copy_button == null or _export_button == null:
@@ -250,6 +290,29 @@ func _refresh_export_texts() -> void:
 			A11Y_LIVE_MAX
 		)
 
+func _refresh_sort_texts() -> void:
+	if _sort_button == null or _i18n == null:
+		return
+	var mode_text: String = _i18n.t(ResourcePacks.sort_label_key(_sort_mode))
+	_sort_button.text = _clamp_text(
+		_i18n.t("base.ui.resource_packs.sort", {"mode": mode_text}),
+		A11Y_NAME_MAX,
+	)
+	_sort_button.accessibility_name = _clamp_text(
+		_i18n.t("base.ui.resource_packs.sort.a11y"), A11Y_NAME_MAX
+	)
+	_sort_button.accessibility_description = _clamp_text(
+		_i18n.t("base.ui.resource_packs.sort.a11y_desc"), A11Y_DESC_MAX
+	)
+	if _sort_live_label != null:
+		_sort_live_label.accessibility_name = _clamp_text(
+			_i18n.t("base.ui.resource_packs.sort.announce", {
+				"mode": mode_text,
+				"count": _pack_list.item_count if _pack_list != null else 0,
+			}),
+			A11Y_NAME_MAX,
+		)
+
 func _a11y_set(control: Control, name_text: String, description: String) -> void:
 	if control == null:
 		return
@@ -264,12 +327,18 @@ func _clamp_text(text: String, limit: int) -> String:
 		return trimmed
 	return trimmed.substr(0, limit - 1) + "…"
 
-## Load a pack stack into the preview controls. The export table follows the
-## loader's ID order, never the order passed here.
+## Load a pack stack into the preview controls. The list and the export table
+## share the active sort order; Default is the loader's ID order, never the
+## order passed here.
 func load_packs(paths: Array) -> Dictionary:
 	var status := _packs.load_stack(paths)
-	_refresh_pack_list()
+	_refresh_pack_view()
 	return status
+
+func _refresh_pack_view() -> void:
+	_refresh_pack_list()
+	_refresh_export_texts()
+	_refresh_sort_texts()
 
 func _refresh_pack_list() -> void:
 	if _pack_list == null:
@@ -277,20 +346,28 @@ func _refresh_pack_list() -> void:
 	var selected := _pack_list.get_selected_items()
 	var keep := int(selected[0]) if not selected.is_empty() else 0
 	_pack_list.clear()
-	for pack in _packs.pack_models():
-		_pack_list.add_item("%s · %s · %s" % [
-			String(pack.get("id", "")),
-			String(pack.get("name", "")),
-			String(pack.get("version", "")),
-		])
+	var rows: Array = []
+	if _packs != null:
+		rows = _packs.sorted_pack_rows(_sort_mode)
+	for row in rows:
+		var index := _pack_list.add_item(_row_text(row))
+		_pack_list.set_item_metadata(index, String(row["id"]))
 	if _pack_list.item_count > 0:
 		_pack_list.select(mini(keep, _pack_list.item_count - 1))
 
+func _row_text(row: Dictionary) -> String:
+	return _i18n.t("base.ui.resource_packs.row", {
+		"id": String(row.get("id", "")),
+		"name": String(row.get("name", "")),
+		"version": String(row.get("version", "")),
+		"files": int(row.get("files", 0)),
+	})
+
 ## Switch the UI language for a test (the real panel follows the active
-## locale). Rebuilds button texts and a11y only.
+## locale). Rebuilds button texts, list rows, and a11y only.
 func set_export_locale(code: String) -> void:
 	_i18n = WorldI18n.new(code)
-	_refresh_export_texts()
+	_refresh_pack_view()
 
 func _set_export_status(text: String) -> void:
 	if _status_label == null:
@@ -314,7 +391,9 @@ func _on_export_pressed() -> void:
 ## unavailable clipboard honestly; `_clipboard_seam` is the smoke hook.
 func copy_export() -> Dictionary:
 	_copy_requests += 1
-	var result := _packs.copy_export(_i18n, _clipboard_seam)
+	var result := _packs.copy_export(
+		_i18n, _clipboard_seam, [], _packs.sorted_pack_ids(_sort_mode)
+	)
 	_last_kind = "copy"
 	_set_export_status(ResourcePacks.copy_status_text(_i18n, result))
 	return result
@@ -326,15 +405,37 @@ func export_tsv(path: String = "") -> Dictionary:
 	var target := path
 	if target.strip_edges().is_empty():
 		target = ResourcePacks.export_path()
-	var result := _packs.export_tsv(_i18n, target)
+	var result := _packs.export_tsv(
+		_i18n, target, [], _packs.sorted_pack_ids(_sort_mode)
+	)
 	_last_kind = "export"
 	_set_export_status(ResourcePacks.export_status_text(_i18n, result))
 	return result
 
-## Deterministic pad routing while the Copy/Export pair or the list owns focus.
+## Deterministic pad routing while the Sort row, the pack list, or the
+## Copy/Export pair owns focus.
 func handle_pad(action: String) -> bool:
 	var owner := get_viewport().gui_get_focus_owner()
-	if owner == _copy_button:
+	if owner == _sort_button:
+		match action:
+			"ui_left", "ui_right":
+				cycle_sort()
+				return true
+			"ui_up":
+				_export_button.grab_focus()
+				return true
+			"ui_down":
+				_pack_list.grab_focus()
+				return true
+	elif owner == _pack_list:
+		match action:
+			"ui_up":
+				_sort_button.grab_focus()
+				return true
+			"ui_down":
+				_copy_button.grab_focus()
+				return true
+	elif owner == _copy_button:
 		match action:
 			"ui_right":
 				_export_button.grab_focus()
@@ -351,20 +452,38 @@ func handle_pad(action: String) -> bool:
 				_copy_button.grab_focus()
 				return true
 			"ui_down":
-				_pack_list.grab_focus()
+				_sort_button.grab_focus()
 				return true
 			"ui_accept":
 				export_tsv()
 				return true
-	elif owner == _pack_list:
-		match action:
-			"ui_down":
-				_copy_button.grab_focus()
-				return true
-			"ui_up":
-				_export_button.grab_focus()
-				return true
 	return false
+
+func _on_sort_pressed() -> void:
+	cycle_sort()
+
+func _on_sort_gui_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
+		cycle_sort()
+		_sort_button.accept_event()
+
+## Select a sort mode; an empty string is the Default alias. Unknown modes are
+## rejected and leave the active mode unchanged.
+func set_sort_mode(mode: String) -> bool:
+	var value := mode
+	if value.is_empty():
+		value = ResourcePacks.DEFAULT_SORT
+	if not ResourcePacks.SORT_MODES.has(value):
+		return false
+	_sort_mode = value
+	_refresh_pack_view()
+	return true
+
+## Advance the fixed cycle and return the new mode.
+func cycle_sort() -> String:
+	_sort_mode = ResourcePacks.next_sort_mode(_sort_mode)
+	_refresh_pack_view()
+	return _sort_mode
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -391,6 +510,46 @@ func status_label() -> Label:
 
 func live_label() -> Label:
 	return _live_label
+
+func sort_button() -> Button:
+	return _sort_button
+
+func sort_mode() -> String:
+	return _sort_mode
+
+func sort_indicator_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+func sort_mode_text(mode: String) -> String:
+	return _i18n.t(ResourcePacks.sort_label_key(mode)) if _i18n != null else ""
+
+func sorted_pack_ids(mode: String = "") -> Array:
+	var active := _sort_mode if mode.is_empty() else mode
+	return _packs.sorted_pack_ids(active) if _packs != null else []
+
+## IDs in displayed row order (the list metadata, not a recomputation).
+func displayed_pack_ids() -> Array:
+	var ids: Array = []
+	if _pack_list == null:
+		return ids
+	for index in _pack_list.item_count:
+		ids.append(String(_pack_list.get_item_metadata(index)))
+	return ids
+
+func sort_a11y_snapshot() -> Dictionary:
+	return {
+		"button_name": _sort_button.accessibility_name if _sort_button != null else "",
+		"button_desc": (
+			_sort_button.accessibility_description if _sort_button != null else ""
+		),
+		"list_name": _pack_list.accessibility_name if _pack_list != null else "",
+		"list_desc": (
+			_pack_list.accessibility_description if _pack_list != null else ""
+		),
+		"live_name": (
+			_sort_live_label.accessibility_name if _sort_live_label != null else ""
+		),
+	}
 
 func copy_requests() -> int:
 	return _copy_requests
@@ -425,10 +584,14 @@ func export_columns() -> Array:
 	return ResourcePacks.export_columns(_i18n)
 
 func export_rows(enabled_ids := []) -> Array:
-	return _packs.export_rows(_i18n, enabled_ids)
+	return _packs.export_rows(
+		_i18n, enabled_ids, _packs.sorted_pack_ids(_sort_mode)
+	)
 
 func export_text(enabled_ids := []) -> String:
-	return _packs.build_export_text(_i18n, enabled_ids)
+	return _packs.build_export_text(
+		_i18n, enabled_ids, _packs.sorted_pack_ids(_sort_mode)
+	)
 
 ## Snapshot for the smoke's status/a11y assertions.
 func export_snapshot() -> Dictionary:

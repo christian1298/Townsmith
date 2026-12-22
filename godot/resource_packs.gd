@@ -44,6 +44,12 @@ const MANIFEST_FILE := "resource_pack.json"
 const FORMAT_VERSION := 1
 const MAX_OVERRIDES := 2048
 
+## Sort modes for the resource-pack list, in cycle order. `default` keeps the
+## loader's ID order; the rest are presentation-only reorderings of the same
+## set. The list models loaded packs only, so there is no enabled-state mode.
+const SORT_MODES := ["default", "name", "source", "files", "size"]
+const DEFAULT_SORT := "default"
+
 ## Logical key for the optional voxel tile document.
 const TILES_KEY := "voxel/tiles"
 const TILE_DOC_FORMAT_VERSION := 1
@@ -223,6 +229,51 @@ func pack_ids() -> Array:
 		ids.append(String(pack["id"]))
 	return ids
 
+## Display rows for the loaded packs, in loader (ID) order.
+##
+## Each row is a copy of the manifest summary plus the declared override count,
+## its sorted logical keys, and the summed byte size of the override files that
+## exist on disk (missing assets count zero and are already reported by
+## `status()`). Nothing here reads outside the validated pack root or writes.
+func pack_sort_rows() -> Array:
+	var rows: Array = []
+	for pack in _packs:
+		var overrides: Dictionary = pack["overrides"]
+		var keys: Array = overrides.keys()
+		keys.sort()
+		var bytes := 0
+		for key in keys:
+			var path := String(pack["root"]).path_join(String(overrides[key]))
+			if not FileAccess.file_exists(path):
+				continue
+			var file := FileAccess.open(path, FileAccess.READ)
+			if file != null:
+				bytes += file.get_length()
+				file.close()
+		rows.append({
+			"id": String(pack["id"]),
+			"name": String(pack["name"]),
+			"version": String(pack["version"]),
+			"namespace": String(pack["namespace"]),
+			"root": String(pack["root"]),
+			"files": keys.size(),
+			"size": bytes,
+			"keys": keys,
+		})
+	return rows
+
+## Pack IDs in the active display order. `default` is exactly `pack_ids()`.
+func sorted_pack_ids(mode: String = DEFAULT_SORT) -> Array:
+	var ids: Array = []
+	for row in sorted_pack_rows(mode):
+		ids.append(String(row["id"]))
+	return ids
+
+## Display rows in the active sort order. This is the one order shared by the
+## list and any copy/export surface built on it.
+func sorted_pack_rows(mode: String = DEFAULT_SORT) -> Array:
+	return sort_pack_rows(pack_sort_rows(), mode)
+
 ## Copy of the last `load_stack` status.
 func status() -> Dictionary:
 	return _status.duplicate(true)
@@ -238,6 +289,63 @@ func pack_models() -> Array:
 ## Display shorthand used by the preview: `icon/build` -> `icon:build`.
 static func display_key(key: String) -> String:
 	return key.replace("/", ":")
+
+## i18n key for one sort mode's short label (shared by the sort indicator).
+static func sort_label_key(mode: String) -> String:
+	return "base.ui.resource_packs.sort." + sanitize_sort_mode(mode)
+
+## Unknown or non-string modes fall back to `default`.
+static func sanitize_sort_mode(mode) -> String:
+	var value := str(mode)
+	return value if SORT_MODES.has(value) else DEFAULT_SORT
+
+## Next mode in the fixed cycle, wrapping back to `default`.
+static func next_sort_mode(mode: String) -> String:
+	var index := SORT_MODES.find(sanitize_sort_mode(mode))
+	return str(SORT_MODES[(index + 1) % SORT_MODES.size()])
+
+## Reorder display rows without changing the set. `default` returns the exact
+## loader order. Name compares case-insensitively ascending, Source compares the
+## namespace ascending, and Files/Size compare descending. Every mode finishes
+## on pack ID then name, so equal primary keys never depend on input order.
+static func sort_pack_rows(rows: Array, mode: String) -> Array:
+	var result: Array = rows.duplicate(true)
+	var active := sanitize_sort_mode(mode)
+	if active == DEFAULT_SORT:
+		return result
+	result.sort_custom(func(left, right): return _sort_row_less(left, right, active))
+	return result
+
+static func _sort_row_less(left, right, mode: String) -> bool:
+	var a: Dictionary = left
+	var b: Dictionary = right
+	var primary := 0
+	match mode:
+		"name":
+			primary = _compare_text(
+				str(a.get("name", "")).to_lower(),
+				str(b.get("name", "")).to_lower(),
+			)
+		"source":
+			primary = _compare_text(
+				str(a.get("namespace", "")),
+				str(b.get("namespace", "")),
+			)
+		"files":
+			primary = int(b.get("files", 0)) - int(a.get("files", 0))
+		"size":
+			primary = int(b.get("size", 0)) - int(a.get("size", 0))
+	if primary != 0:
+		return primary < 0
+	var by_id := _compare_text(str(a.get("id", "")), str(b.get("id", "")))
+	if by_id != 0:
+		return by_id < 0
+	return _compare_text(str(a.get("name", "")), str(b.get("name", ""))) < 0
+
+static func _compare_text(a: String, b: String) -> int:
+	if a == b:
+		return 0
+	return -1 if a < b else 1
 
 func _reset() -> void:
 	_packs = []
@@ -818,17 +926,38 @@ func _pack_export_row(i18n, pack: Dictionary, enabled: Dictionary) -> Array:
 	]
 
 
-## Every modeled row in fixed ID order. `enabled_ids` marks the local
-## selection; an empty list means the whole loaded stack is enabled. Payload
-## order, selection, and scroll never reach this table.
-func export_rows(i18n, enabled_ids := []) -> Array:
+## Every modeled row. `enabled_ids` marks the local selection; an empty list
+## means the whole loaded stack is enabled. `order_ids` is an optional
+## presentation order (the UI's active sort): listed IDs come first in that
+## sequence, and any remaining pack follows in ID order, so the table always
+## carries the full set. Payload order, selection, and scroll never reach it.
+func export_rows(i18n, enabled_ids := [], order_ids := []) -> Array:
 	var packs: Array = _packs.duplicate()
 	packs.sort_custom(func(left: Dictionary, right: Dictionary) -> bool:
 		return String(left["id"]) < String(right["id"])
 	)
+	var ordered: Array = []
+	var requested: Array = []
+	var raw_order: Variant = order_ids
+	if raw_order is Array or raw_order is PackedStringArray:
+		for raw in raw_order:
+			requested.append(str(raw))
+	if not requested.is_empty():
+		var by_id := {}
+		for pack in packs:
+			by_id[String(pack["id"])] = pack
+		for id in requested:
+			if by_id.has(id):
+				ordered.append(by_id[id])
+				by_id.erase(id)
+		for pack in packs:
+			if by_id.has(String(pack["id"])):
+				ordered.append(pack)
+	else:
+		ordered = packs
 	var enabled := _enabled_set(enabled_ids)
 	var rows: Array = []
-	for pack in packs:
+	for pack in ordered:
 		rows.append(_pack_export_row(i18n, pack, enabled))
 	return rows
 
@@ -848,17 +977,17 @@ func export_summary(i18n) -> String:
 
 ## Summary comment plus localized header and every modeled row, LF endings,
 ## trailing newline. Empty when the stack has no modeled packs.
-func build_export_text(i18n, enabled_ids := []) -> String:
+func build_export_text(i18n, enabled_ids := [], order_ids := []) -> String:
 	var columns := export_columns(i18n)
-	var rows := export_rows(i18n, enabled_ids)
+	var rows := export_rows(i18n, enabled_ids, order_ids)
 	if columns.is_empty() or rows.is_empty():
 		return ""
 	var summary := export_header_safe(export_summary(i18n))
 	return "# " + summary + "\n" + format_tsv(columns, rows) + "\n"
 
 
-func export_text(i18n, enabled_ids := []) -> String:
-	return build_export_text(i18n, enabled_ids)
+func export_text(i18n, enabled_ids := [], order_ids := []) -> String:
+	return build_export_text(i18n, enabled_ids, order_ids)
 
 
 ## Test hook: override the export directory; empty restores `user://exports`.
@@ -924,9 +1053,10 @@ static func reset_export_state() -> void:
 func copy_export(
 	i18n,
 	clipboard_seam := Callable(),
-	enabled_ids := []
+	enabled_ids := [],
+	order_ids := []
 ) -> Dictionary:
-	var rows := export_rows(i18n, enabled_ids)
+	var rows := export_rows(i18n, enabled_ids, order_ids)
 	var result := {
 		"ok": false,
 		"status": "empty",
@@ -940,7 +1070,7 @@ func copy_export(
 		result["reason"] = "no_rows"
 		_last_copy_result = result.duplicate(true)
 		return result
-	var text := build_export_text(i18n, enabled_ids)
+	var text := build_export_text(i18n, enabled_ids, order_ids)
 	result["ok"] = true
 	result["text"] = text
 	_last_copied_text = text
@@ -974,9 +1104,10 @@ func copy_export(
 func export_tsv(
 	i18n,
 	path := "",
-	enabled_ids := []
+	enabled_ids := [],
+	order_ids := []
 ) -> Dictionary:
-	var rows := export_rows(i18n, enabled_ids)
+	var rows := export_rows(i18n, enabled_ids, order_ids)
 	var result := {
 		"ok": false,
 		"status": "empty",
@@ -992,7 +1123,7 @@ func export_tsv(
 		result["reason"] = "no_rows"
 		_last_export_result = result.duplicate(true)
 		return result
-	var content := build_export_text(i18n, enabled_ids)
+	var content := build_export_text(i18n, enabled_ids, order_ids)
 	if rows.size() > _export_max_rows:
 		result["status"] = "too_large"
 		result["reason"] = "rows_cap"
