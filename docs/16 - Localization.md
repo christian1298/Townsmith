@@ -716,6 +716,10 @@ Wave 98 adds EN/DE strings under `base.ui.settlement_editor.export.*`, `base.ui.
 
 Wave 99 adds EN/DE strings under `base.ui.bus.lines.sort.*` (bus lines sort), `base.ui.district_policy.*` (policy editor Copy/Export), `base.ui.minimap.legend_export.*`, `base.ui.placement_stats.*`, `base.ui.camera.export.*`, `base.ui.chat.export*`, `base.ui.overlay_palette.*`, `base.ui.advisor.history.sort.*`, `base.ui.events_summary.sort.*`, `base.ui.demand.sort.*`, keybind-profile export strings, and `base.ui.language_packs.export.*`, with EN/DE parity and pseudo-locale 120/240 bounds. No editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **7154** keys; Wave 99 floors are `editor=365`, `world=7154`, `content=34`.
 
+### Wave 100 localization additions (2026-12-22)
+
+Wave 100 adds EN/DE strings for the server status Copy/Export, resource packs Copy/Export and sort, mod selection export, keybind conflicts export and sort, stalled sites export, controls help export, objective card export (in the editor table under its existing `base.editor.*` namespace), color mode export, photo mode settings export, bug bundle export, first-hour guide export, and language/keybind export surfaces, with EN/DE parity and pseudo-locale 120/240 bounds. The editor table grows to **399** keys and content stays at 34. The world table holds **7556** keys; Wave 100 floors are `editor=399`, `world=7556`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
