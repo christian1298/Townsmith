@@ -9031,7 +9031,8 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" \
 				and (events_summary_panel.focused_index() == events_summary_panel.rows().size() - 1 \
-					or events_summary_panel.has_action_focus()):
+					or (events_summary_panel.has_action_focus() \
+						and not events_summary_panel.has_sort_focus())):
 			if construction_queue_panel != null and construction_queue_panel.focus_first():
 				handled = true
 			else:

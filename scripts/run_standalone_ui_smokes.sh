@@ -222,6 +222,7 @@ SMOKES=(
   smoke_research_sort
   smoke_data_table_sort
   smoke_events_sort
+  smoke_events_summary_sort
   smoke_mod_detail_export
   smoke_time_vote_export
   smoke_loans_sort
