@@ -664,6 +664,10 @@ Wave 95 adds EN/DE strings under `base.ui.achievements.*`, `base.ui.loans.*`, `b
 
 Wave 96 adds EN/DE strings under `base.ui.bus.editor.*`, `base.ui.district_panel.*`, `base.ui.policy_editor.*`, `base.ui.photo.gallery.*`, `base.ui.menu.slots.*`, `base.ui.menu.settings.*`, `base.ui.campaign.*`, `base.ui.notifications.sort.*`, `base.ui.research.sort.*`, `base.ui.data_table.sort.*`, and `base.ui.events.sort.*` with EN/DE parity and pseudo-locale 120/240 bounds; the mod-manager detail export stays English-only per GD-03. No editor keys were added (editor table stays **365** keys) and content stays at 34 keys. The world table holds **6428** keys; Wave 96 floors are `editor=365`, `world=6428`, `content=34`.
 
+### Wave 97 localization additions (2026-12-22)
+
+Wave 97 adds EN/DE strings under `base.ui.time_vote.*` (time-vote Copy/Export), `base.ui.settlement_screen.export.*` (settlement-screen Copy/Export), and the sort rows `base.ui.debt.sort.*`, `base.ui.maintenance.sort.*`, and `base.ui.season.sort.*`, with EN/DE parity and pseudo-locale 120/240 bounds. The photo thumbnail cache and blueprint dependency activation reuse existing strings, so no editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **6564** keys; Wave 97 floors are `editor=365`, `world=6564`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
