@@ -221,6 +221,7 @@ SMOKES=(
   smoke_settings_export
   smoke_language_packs_export
   smoke_campaign_objectives_export
+  smoke_objective_card_export
   smoke_notification_sort
   smoke_research_sort
   smoke_data_table_sort
