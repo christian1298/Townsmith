@@ -59,12 +59,17 @@ const A11Y_LIVE_ASSERTIVE := 2
 const FOCUS_ORDER := ["draft", "send", "transcript", "status"]
 
 ## Focusable targets: `FOCUS_ORDER` is the pinned legacy tab/focus contract,
-## while the Copy transcript action joins the explicit engine input chain and
+## while the Copy/Export actions join the explicit engine input chain and
 ## synthetic focus/action APIs without reshuffling the pinned focus smoke.
-const FOCUS_TARGETS := ["draft", "send", "transcript", "status", "copy"]
+const FOCUS_TARGETS := ["draft", "send", "transcript", "status", "copy", "export"]
 const COPY_TARGET := "copy"
+const EXPORT_TARGET := "export"
 const MAX_COPY_ROWS := MAX_LINES
 const MAX_COPY_BYTES := 65_536
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "chat.tsv"
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
 const A11Y_LIVE_LIMIT := 120
@@ -79,6 +84,8 @@ const GAMEPAD_ACTIONS := [
 	"ui_down",
 	"ui_accept",
 	"ui_cancel",
+	"ui_left",
+	"ui_right",
 	"ui_page_up",
 	"ui_page_down",
 ]
@@ -211,6 +218,14 @@ var _last_copied_transcript := ""
 var _last_copy_result: Dictionary = {}
 var _copy_max_rows := MAX_COPY_ROWS
 var _copy_max_bytes := MAX_COPY_BYTES
+var _export_button: Button
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _export_requests := 0
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
 
 
 func _ready() -> void:
@@ -589,8 +604,34 @@ func _sync_copy_control() -> void:
 		return
 	var has_entries := not _entries.is_empty()
 	_copy_button.disabled = not has_entries
-	if not has_entries and _focus_id == COPY_TARGET:
+	if _export_button != null:
+		_export_button.disabled = not has_entries
+	if not has_entries and (_focus_id == COPY_TARGET or _focus_id == EXPORT_TARGET):
 		_set_focus("draft", false)
+
+
+func _export_focusable() -> bool:
+	return (
+		_export_button != null
+		and is_instance_valid(_export_button)
+		and not _export_button.disabled
+		and (not is_inside_tree() or is_visible_in_tree())
+	)
+
+
+## Focus the Export TSV action when it is enabled. Empty panels disable the
+## button and refuse focus instead of trapping focus on a dead control.
+func focus_export() -> bool:
+	if not _export_focusable():
+		return false
+	_set_focus(EXPORT_TARGET, true)
+	return _focus_id == EXPORT_TARGET
+
+
+func has_export_focus() -> bool:
+	return _focus_id == EXPORT_TARGET or (
+		_export_button != null and _export_button.has_focus()
+	)
 
 
 func _modeled_entries() -> Array:
@@ -839,6 +880,264 @@ func _write_clipboard(text: String) -> Dictionary:
 	}
 
 
+# --- Export TSV -------------------------------------------------------------
+
+func export_button() -> Button:
+	return _export_button
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+## Test hook: tighten export bounds so oversize refusals are reachable; a
+## non-positive value restores the shipped constant.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+## Shared bounded status/live line: Copy and Export report through it.
+func export_status_text() -> String:
+	return _copy_status_text
+
+
+func export_live_text() -> String:
+	return _copy_live_text
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+## Quote TSV fields containing tabs, newlines, carriage returns, quotes, or
+## backslashes. TSV has no backslash escape, so the field is quoted and only
+## quotes are doubled; backslashes stay verbatim.
+func tsv_escape(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n")
+		or value.contains("\r") or value.contains("\"")
+		or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_columns() -> Array:
+	return [
+		_i18n.t("base.ui.chat.export.column.index"),
+		_i18n.t("base.ui.chat.export.column.time"),
+		_i18n.t("base.ui.chat.export.column.kind"),
+		_i18n.t("base.ui.chat.export.column.sender"),
+		_i18n.t("base.ui.chat.export.column.message"),
+		_i18n.t("base.ui.chat.export.column.missing"),
+	]
+
+
+## One row per retained message in ascending sequence order (the same modeled
+## order as the Copy transcript), independent of transcript paging, selection,
+## and the ignore filter. Ignored lines stay in the export. Missing fields are
+## `—` plus a localized reason in the trailing Missing column.
+func export_rows() -> Array:
+	var rows: Array = []
+	for entry in _modeled_entries():
+		var seq := int(entry.get("seq", 0))
+		var tick_missing := bool(entry.get("tick_missing", false))
+		var sender := str(entry.get("player", ""))
+		var sender_ok := sender.strip_edges() != ""
+		var missing := _copy_entry_missing(entry)
+		rows.append([
+			_i18n.format_int(seq),
+			NOT_AVAILABLE if tick_missing
+				else _i18n.format_int(int(entry.get("tick", 0))),
+			_copy_entry_kind(entry),
+			sender if sender_ok else NOT_AVAILABLE,
+			str(entry.get("text", "")),
+			", ".join(PackedStringArray(missing)) if not missing.is_empty()
+				else _i18n.t("base.ui.chat.copy.none"),
+		])
+	return rows
+
+
+func export_text() -> String:
+	var rows := export_rows()
+	if rows.is_empty():
+		return ""
+	return format_tsv(export_columns(), rows)
+
+
+func export_within_bounds() -> bool:
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func _export_message(
+	status: String, reason: String, count: int, file: String
+) -> String:
+	var count_text := _i18n.format_int(maxi(count, 0))
+	match status:
+		"exported":
+			return _i18n.t(
+				"base.ui.chat.export.exported",
+				{"count": count_text, "file": file}
+			)
+		"empty":
+			return _i18n.t("base.ui.chat.export.empty")
+		"too_large":
+			return _i18n.t("base.ui.chat.export.oversize")
+		"failed":
+			return _i18n.t("base.ui.chat.export.failed", {"reason": reason})
+	if reason == "hidden":
+		return _i18n.t("base.ui.chat.export.hidden")
+	return _i18n.t("base.ui.chat.export.oversize")
+
+
+## Export the modeled chat log as deterministic localized TSV, atomically
+## (`.tmp` sibling plus rename). Read-only presentation action: the export file
+## is the only write; it never emits `command_issued` or mutates entries,
+## unread, ignores, draft, status, or any checksum.
+func export_tsv(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false, "status": "unavailable", "reason": "", "path": "", "file": "",
+		"rows": 0, "bytes": 0, "written": false, "text": "", "error": "",
+		"message": "",
+	}
+	var reason := ""
+	if is_inside_tree() and not is_visible_in_tree():
+		reason = "hidden"
+	elif _entries.is_empty():
+		reason = "empty"
+	if not reason.is_empty():
+		result["status"] = "unavailable" if reason == "hidden" else "empty"
+		result["reason"] = reason
+		result["error"] = reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status(_export_message(str(result["status"]), reason, 0, ""))
+		_announce_copy(_copy_status_text)
+		result["message"] = _copy_status_text
+		return result
+	var rows := export_rows()
+	result["rows"] = rows.size()
+	var content := export_text()
+	var byte_count := content.to_utf8_buffer().size()
+	if rows.size() > _export_max_rows or byte_count > _export_max_bytes:
+		reason = "rows" if rows.size() > _export_max_rows else "bytes"
+		result["status"] = "too_large"
+		result["reason"] = reason
+		result["error"] = reason
+		result["bytes"] = byte_count
+		_last_export_result = result.duplicate(true)
+		_set_copy_status(_export_message("too_large", reason, rows.size(), ""))
+		_announce_copy(_copy_status_text)
+		result["message"] = _copy_status_text
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status(_export_message("failed", fail_reason, rows.size(), ""))
+		_announce_copy(_copy_status_text)
+		result["message"] = _copy_status_text
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = byte_count
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	_set_copy_status(_export_message("exported", "", rows.size(), abs_path.get_file()))
+	_announce_copy(_copy_status_text)
+	result["message"] = _copy_status_text
+	return result
+
+
+func _on_export_pressed() -> void:
+	if not _export_focusable():
+		return
+	export_tsv()
+
+
 ## Add a name to the local ignore list. Case-insensitive and trimmed; names are
 ## capped at `MAX_IGNORE_NAME` characters and the list at `MAX_IGNORED`.
 ## Returns whether a new name was stored: a duplicate, an empty/over-long name,
@@ -943,6 +1242,9 @@ func accessibility_snapshot() -> Dictionary:
 		"copy": _a11y_entry(_copy_button, "button"),
 		"copy_status": _a11y_entry(_copy_status_label, "status"),
 		"copy_live": _a11y_entry(_copy_live, "status"),
+		"export": _a11y_entry(_export_button, "button"),
+		"export_status": _a11y_entry(_copy_status_label, "status"),
+		"export_live": _a11y_entry(_copy_live, "status"),
 		"tab_order": FOCUS_ORDER.duplicate(),
 	}
 
@@ -964,6 +1266,7 @@ func focus_snapshot() -> Dictionary:
 		"vk_requests": _vk_requests,
 		"vk_clears": _vk_clears,
 		"copy_focusable": _copy_focusable(),
+		"export_focusable": _export_focusable(),
 	}
 
 
@@ -1007,10 +1310,10 @@ func focus_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	return false
 
 
-## Copy transcript keyboard contract. Enter/Space/A activate only while the
-## Copy action owns focus; Ctrl+Shift+C copies from anywhere on the panel, and
-## plain Ctrl+C copies while any non-draft stop owns focus so the draft input
-## keeps its native text-copy shortcut.
+## Copy/Export keyboard contract. Enter/Space/A activate only while the matching
+## action owns focus; Left/Right switch between the pair; Ctrl+Shift+C copies
+## from anywhere on the panel, and plain Ctrl+C copies while any non-draft stop
+## owns focus so the draft input keeps its native text-copy shortcut.
 func handle_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_inside_tree() or not is_visible_in_tree():
 		return false
@@ -1024,11 +1327,20 @@ func handle_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and shift and keycode == KEY_C:
 		copy_transcript()
 		return true
-	if _focus_id == COPY_TARGET and not shift and not ctrl:
-		if keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+	if not shift and not ctrl:
+		if keycode == KEY_LEFT and _focus_id in [COPY_TARGET, EXPORT_TARGET]:
+			return _focus_action_pair(-1)
+		if keycode == KEY_RIGHT and _focus_id in [COPY_TARGET, EXPORT_TARGET]:
+			return _focus_action_pair(1)
+		if _focus_id == COPY_TARGET and keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			if not _copy_focusable():
 				return false
 			copy_transcript()
+			return true
+		if _focus_id == EXPORT_TARGET and keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			if not _export_focusable():
+				return false
+			export_tsv()
 			return true
 	return false
 
@@ -1079,6 +1391,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _gamepad_accept()
 		"ui_cancel":
 			handled = _handle_escape()
+		"ui_left":
+			handled = _focus_action_pair(-1)
+		"ui_right":
+			handled = _focus_action_pair(1)
 		"ui_page_up":
 			handled = _page_transcript(true)
 		"ui_page_down":
@@ -1114,6 +1430,16 @@ func _gamepad_step(backwards: bool) -> bool:
 	return true
 
 
+## Closed Copy/Export pair for Left/Right. The pinned Up/Down focus cycle is
+## untouched; only a stop that is already on one of the two actions switches.
+func _focus_action_pair(delta: int) -> bool:
+	if _focus_id == COPY_TARGET and delta > 0:
+		return focus_export()
+	if _focus_id == EXPORT_TARGET and delta < 0:
+		return focus_copy()
+	return _focus_id == COPY_TARGET or _focus_id == EXPORT_TARGET
+
+
 ## Named gamepad action seam for the Copy transcript contract. Uses the same
 ## dispatch as live joypad input and `gamepad_action`.
 func handle_pad(action: String) -> bool:
@@ -1140,6 +1466,11 @@ func _gamepad_accept() -> bool:
 			if not _copy_focusable():
 				return false
 			copy_transcript()
+			return true
+		"export":
+			if not _export_focusable():
+				return false
+			export_tsv()
 			return true
 	return false
 
@@ -1276,6 +1607,8 @@ func _focus_control(target: String) -> Control:
 			return _status_label
 		"copy":
 			return _copy_button
+		"export":
+			return _export_button
 	return null
 
 
@@ -1443,6 +1776,13 @@ func _build_ui() -> void:
 	_copy_button.pressed.connect(_on_copy_pressed)
 	action_row.add_child(_copy_button)
 
+	_export_button = Button.new()
+	_export_button.name = "ExportTSV"
+	_export_button.text = ""
+	_export_button.focus_mode = Control.FOCUS_ALL
+	_export_button.pressed.connect(_on_export_pressed)
+	action_row.add_child(_export_button)
+
 	_copy_status_label = Label.new()
 	_copy_status_label.name = "CopyStatus"
 	_copy_status_label.text = ""
@@ -1595,6 +1935,9 @@ func _refresh_labels() -> void:
 	if _copy_button != null:
 		_copy_button.text = _i18n.t("base.ui.chat.copy_button")
 		_copy_button.tooltip_text = _i18n.t("base.ui.chat.copy_button")
+	if _export_button != null:
+		_export_button.text = _i18n.t("base.ui.chat.export_button")
+		_export_button.tooltip_text = _i18n.t("base.ui.chat.export_button")
 	if _help_label != null:
 		_help_label.text = _i18n.t("base.ui.chat.help")
 	if _gamepad_label != null:
@@ -1652,6 +1995,13 @@ func _refresh_accessibility() -> void:
 		)
 		_copy_button.accessibility_description = _bounded_copy_text(
 			_i18n.t("base.ui.chat.copy_button_desc"), A11Y_DESCRIPTION_LIMIT
+		)
+	if _export_button != null:
+		_export_button.accessibility_name = _bounded_copy_text(
+			_i18n.t("base.ui.chat.export_button"), A11Y_NAME_LIMIT
+		)
+		_export_button.accessibility_description = _bounded_copy_text(
+			_i18n.t("base.ui.chat.export_button_desc"), A11Y_DESCRIPTION_LIMIT
 		)
 	if _copy_status_label != null:
 		_copy_status_label.accessibility_name = _bounded_copy_text(
@@ -1834,6 +2184,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		copy_transcript()
 		get_viewport().set_input_as_handled()
 	elif (
+		_focus_id in [COPY_TARGET, EXPORT_TARGET]
+		and not key_event.ctrl_pressed
+		and not key_event.shift_pressed
+		and not key_event.alt_pressed
+		and key_event.keycode in [KEY_LEFT, KEY_RIGHT]
+	):
+		_focus_action_pair(-1 if key_event.keycode == KEY_LEFT else 1)
+		get_viewport().set_input_as_handled()
+	elif (
 		_focus_id == COPY_TARGET
 		and not key_event.ctrl_pressed
 		and not key_event.shift_pressed
@@ -1842,6 +2201,16 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		and _copy_focusable()
 	):
 		copy_transcript()
+		get_viewport().set_input_as_handled()
+	elif (
+		_focus_id == EXPORT_TARGET
+		and not key_event.ctrl_pressed
+		and not key_event.shift_pressed
+		and not key_event.alt_pressed
+		and key_event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]
+		and _export_focusable()
+	):
+		export_tsv()
 		get_viewport().set_input_as_handled()
 
 

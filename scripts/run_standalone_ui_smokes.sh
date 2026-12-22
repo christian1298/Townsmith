@@ -207,6 +207,7 @@ SMOKES=(
   smoke_editor_library_copy_hash
   smoke_blueprint_export
   smoke_chat_copy
+  smoke_chat_panel_export
   smoke_server_status_copy
   smoke_dashboard_index_export
   smoke_time_vote_copy
