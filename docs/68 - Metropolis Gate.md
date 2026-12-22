@@ -943,6 +943,50 @@ pass. It never writes under `benchmarks/results/`, never invents FPS/VRAM/draw
 calls, and closes none of G-01/G-03/G-07/G-08/G-11: the render run, C1/C2, and
 the §10.2 sign-off are still required.
 
+### 8.6 RTX 4080 extrapolation (accepted estimate, 2026-12-22)
+
+> [!warning] Not gate evidence
+> This is the 250k-box rendering stress fixture, not `late_metropolis_v1`.
+> `scripts/check_metropolis_gate.py` returns `insufficient` for it
+> (`scene=metropolis_gate_boxes_250k ... unsupported scene id`). The formal gate
+> remains open; see [[10 - Decisions]] D-057.
+
+Measured on the development rig (**RTX 4080**, Ryzen 9 7950X, Godot 4.7.2,
+GL Compatibility, 1920x1080, 30 s + 5 s warm-up, 250k boxes, route
+`metropolis_gate_v1`, layout checksum `69388f60`, 17,589 frames):
+
+| Metric | Measured (4080) | Late-gate threshold |
+|---|---|---|
+| FPS average | **586.29** | >= 30 |
+| FPS 1% low | **289.60** | >= 22 |
+| FPS 0.1% low | **249.81** | >= 15 |
+| p99 frame time | **3.45 ms** | <= 45 ms |
+| p99.9 frame time | **4.00 ms** | <= 67 ms |
+| > 50 ms hitches | **0** | <= 3 per 120 s |
+| > 250 ms stalls | **0** | 0 |
+
+Conservative extrapolation to a 3060-class rig (uniform slowdown applied to FPS):
+
+| Factor | Avg FPS | 1% low | 0.1% low | Against 30/22/15 |
+|---|---|---|---|---|
+| 2.5x (4080 -> 3060 raster ratio at 1080p) | 234.5 | 115.8 | 99.9 | pass |
+| 4x (adds a slower 8c/16t CPU) | 146.6 | 72.4 | 62.5 | pass |
+| 10x (extreme bound) | 58.6 | 29.0 | 25.0 | pass |
+
+**Method and limits.** The 2.5x factor approximates the 4080 -> 3060 raster
+ratio at 1080p; 4x adds the target CPU; 10x is an extreme bound. Even at 10x
+the average is ~2x the 30 FPS target. The fixture is synthetic boxes: the late
+scene's real blueprint buildings, roads, terrain, streaming, VRAM (<= 12 GB),
+draw calls (< 2,000), triangles (5-10M), memory (<= 10.5 GB), simulation, and
+save/load are **not** measured here, so this estimate says nothing about those
+gate dimensions.
+
+Command (display required; `XAUTHORITY` must match the running Xwayland):
+
+```bash
+GODOT=/path/to/godot ./scripts/bench_metropolis_gate.sh --duration 30 --warmup 5 --runs 1
+```
+
 ## 9. Fallback tiers
 
 If the gate misses, diagnose first. The wrong fallback wastes weeks.

@@ -74,6 +74,7 @@ tags:
 | D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
 | D-055 | TLS channel binding: enforce the exporter and re-authenticate cross-connection resume | Proposed | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[05 - Multiplayer]] |
 | D-056 | Pack adoption, switching, and dropping are explicit offline rebinds | Proposed | 2026-12-22 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[84 - Content Registry Modes]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
+| D-057 | The M5 render gate uses the RTX 4080 extrapolation as an accepted planning estimate; the formal gate stays open | Accepted | 2026-12-22 | [[68 - Metropolis Gate]], [[23 - City Rendering Benchmark]], [[15 - Benchmarks]] |
 
 ---
 
@@ -3260,6 +3261,41 @@ SAVE_REBIND status=ok from=<pack@version|base> to=<pack@version|base> checksum_p
 Accept before the first world is rebound or the mod manager offers a pack change. Revisit if D-036/D-037 are accepted, if a second live pack is allowed, if players need in-session switching (then Option C), or if a usage manifest makes drops provable.
 
 ---
+
+## D-057 — The M5 render gate uses the RTX 4080 extrapolation as an accepted planning estimate
+
+**Status:** Accepted (2026-12-22) · **Affects:** [[68 - Metropolis Gate]], [[23 - City Rendering Benchmark]], [[15 - Benchmarks]]
+
+### Context
+
+- The M5 render gate (`late_metropolis_v1`) requires the fixed 1M-city save and RTX 3060-class reference hardware ([[68 - Metropolis Gate]] §5).
+- The development rig has an **RTX 4080** and a Ryzen 9 7950X; no 3060-class machine and no committed late-save fixture are available.
+- The 250k-box fixture (`scripts/bench_metropolis_gate.sh`) runs on the 4080 and its own frame-budget thresholds are met, but `check_metropolis_gate.py` correctly refuses it as gate evidence: scene `metropolis_gate_boxes_250k` is not one of the evaluated 1M gate scenes.
+- The project owner decided on 2026-12-22 to accept the 4080-based estimate for now instead of blocking on 3060 hardware.
+
+### Decision
+
+1. Record the RTX 4080 box-fixture measurement in [[68 - Metropolis Gate]] §8.6 as **supporting evidence**, never as a gate pass.
+2. Use a documented conservative extrapolation (2.5x, 4x, and 10x uniform slowdown) as the **planning estimate** for a 3060-class rig on the FPS dimension.
+3. The formal M5 render gate stays **open / insufficient**: it still requires `late_metropolis_v1` on reference hardware plus VRAM, draw-call, triangle, memory, save/load, and C1/C2 measurements.
+4. Review this ADR when 3060-class hardware or the late-save fixture becomes available, or when a renderer change invalidates the recorded margin.
+
+### Consequences
+
+**Positive**
+
+- Planning is unblocked and the FPS dimension has a large, visible margin.
+- The decision is explicit, dated, and reversible; the gate is not silently marked passed.
+
+**Negative**
+
+- The estimate covers only raw FPS on a synthetic box fixture: not the real late scene, VRAM, draw calls, streaming, simulation, or save/load.
+- It must never be cited as a gate pass or as 3060 proof.
+
+**Test plan**
+
+- Rerun `bench_metropolis_gate.sh` after any renderer change and refresh §8.6.
+- Run the full gate when 3060-class hardware and the late save exist; the evaluator requires `--require-hardware`.
 
 ## How to add a decision
 
