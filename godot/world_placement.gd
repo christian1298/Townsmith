@@ -3917,6 +3917,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
+	elif args.has("--camera-presets-export-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("camera_presets_export_smoke")
 	elif args.has("--minimap-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
 	elif args.has("--sound-cues-smoke"):
@@ -3939,7 +3941,7 @@ func _resolve_paths() -> void:
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
-	if args.has("--camera-presets-smoke"):
+	if args.has("--camera-presets-smoke") or args.has("--camera-presets-export-smoke"):
 		var settings := CameraPresets.settings_path(world_root)
 		if FileAccess.file_exists(settings):
 			DirAccess.remove_absolute(settings)
@@ -4875,7 +4877,8 @@ func _setup_ui() -> void:
 		Callable(self, "_pause_report_context"),
 		Callable(self, "focus_notification"),
 		Callable(self, "_pause_reload_content"),
-		Callable(self, "_pause_new_city")
+		Callable(self, "_pause_new_city"),
+		Callable(self, "_pause_camera_views")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -24760,6 +24763,16 @@ func _pause_world_dirty() -> bool:
 	return _autosave_should_write()
 
 
+## Pause-menu camera-view Copy/Export source: the active slot and its four
+## already-loaded preset views. Read-only; the menu formats the TSV and writes
+## the export, nothing here stores, recalls, or clears a view.
+func _pause_camera_views() -> Dictionary:
+	return {
+		"slot": selected_slot,
+		"views": camera_presets.duplicate(true),
+	}
+
+
 ## Pause-menu Report a problem: the live tick/day, the current save target, and
 ## the active profile. The bundle writer owns redaction and consent; this only
 ## names the files the player is already looking at.
@@ -28216,7 +28229,7 @@ func _run_pause_smoke() -> void:
 		status = "tab_cycle"
 	checks += 1
 	pause_menu.handle_key(KEY_TAB, true)
-	if pause_menu.focused_id() != "zoom_cursor":
+	if pause_menu.focused_id() != "camera_views_export":
 		status = "tab_reverse"
 	pause_menu.handle_key(KEY_TAB)
 	if pause_menu.focused_id() != "resume":
@@ -28419,7 +28432,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 7 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 9 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -28541,7 +28554,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor", "camera_views_copy", "camera_views_export"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

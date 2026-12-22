@@ -86,6 +86,7 @@ extends CanvasLayer
 
 const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const CameraPresets = preload("res://camera_presets.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
@@ -141,8 +142,9 @@ const A11Y_LIVE_POLITE := 1
 
 const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
 ## Focus ring order: the action buttons, then volume, autosave, mute, sound
-## cues, sound cue volume, edge scroll, and zoom to cursor.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor"]
+## cues, sound cue volume, edge scroll, zoom to cursor, and the camera-view
+## Copy/Export pair.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "sound_cues", "sound_cue_volume", "edge_scroll", "zoom_cursor", "camera_views_copy", "camera_views_export"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -387,6 +389,17 @@ var _edge_scroll_label: Label
 var _edge_scroll_option: OptionButton
 var _zoom_cursor_label: Label
 var _zoom_cursor_option: OptionButton
+## Camera-view Copy/Export pair (docs/102). The world supplies the active
+## slot's four views through `_camera_views_callback`; the pause menu only
+## formats the read-only TSV and writes it through `CameraPresets`.
+var _camera_views_copy: Button
+var _camera_views_export: Button
+var _camera_views_status: Label
+var _camera_views_callback := Callable()
+## Headless test hook for the clipboard; empty uses the DisplayServer path.
+var _clipboard_writer := Callable()
+var _camera_views_last_copy: Dictionary = {}
+var _camera_views_last_export: Dictionary = {}
 var _reload_panel: VBoxContainer
 var _reload_reason_labels: Array[Label] = []
 
@@ -484,7 +497,8 @@ func configure(
 	p_report_callback := Callable(),
 	p_notification_focus := Callable(),
 	p_reload_callback := Callable(),
-	p_new_city_callback := Callable()
+	p_new_city_callback := Callable(),
+	p_camera_views_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -499,6 +513,8 @@ func configure(
 	_dirty_callback = p_dirty_callback
 	_report_callback = p_report_callback
 	_reload_callback = p_reload_callback
+	if p_camera_views_callback.is_valid():
+		_camera_views_callback = p_camera_views_callback
 	_reload_pending = false
 	# Keep the injected model on a later configure() that omits it (the
 	# pause-menu smoke reconfigures stubs without the notifications panel).
@@ -668,6 +684,8 @@ func _build_ui() -> void:
 	_focusables.append(_sound_cue_volume_slider)
 	_focusables.append(_edge_scroll_option)
 	_focusables.append(_zoom_cursor_option)
+	_focusables.append(_camera_views_copy)
+	_focusables.append(_camera_views_export)
 	for index in _focusables.size():
 		var previous := _focusables[(index - 1 + _focusables.size()) % _focusables.size()]
 		var next := _focusables[(index + 1) % _focusables.size()]
@@ -916,6 +934,46 @@ func _build_settings_row(column: VBoxContainer) -> void:
 		_on_focus_entered.bind(BUTTON_IDS.size() + 6)
 	)
 	zoom_cursor_row.add_child(_zoom_cursor_option)
+
+	# Read-only camera-view Copy/Export pair. The world injects the active
+	# slot's views; with no provider the actions stay focusable and refuse with
+	# a localized status instead of pretending there is data.
+	var views_row := HBoxContainer.new()
+	views_row.name = "CameraViewsRow"
+	views_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	views_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(views_row)
+
+	_camera_views_copy = Button.new()
+	_camera_views_copy.name = "CameraViewsCopy"
+	_camera_views_copy.custom_minimum_size = Vector2(150.0, 32.0)
+	_camera_views_copy.focus_mode = Control.FOCUS_ALL
+	_camera_views_copy.add_theme_font_size_override("font_size", 14)
+	_camera_views_copy.pressed.connect(_copy_camera_views)
+	_camera_views_copy.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 7)
+	)
+	views_row.add_child(_camera_views_copy)
+
+	_camera_views_export = Button.new()
+	_camera_views_export.name = "CameraViewsExport"
+	_camera_views_export.custom_minimum_size = Vector2(150.0, 32.0)
+	_camera_views_export.focus_mode = Control.FOCUS_ALL
+	_camera_views_export.add_theme_font_size_override("font_size", 14)
+	_camera_views_export.pressed.connect(_export_camera_views)
+	_camera_views_export.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 8)
+	)
+	views_row.add_child(_camera_views_export)
+
+	_camera_views_status = Label.new()
+	_camera_views_status.name = "CameraViewsStatus"
+	_camera_views_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_camera_views_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_camera_views_status.add_theme_font_size_override("font_size", 13)
+	_camera_views_status.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+	_camera_views_status.accessibility_live = A11Y_LIVE_POLITE
+	_settings_panel.add_child(_camera_views_status)
 
 
 ## Second modal layer for "Restart City". It sits above the main panel, blocks
@@ -2254,6 +2312,7 @@ func _apply_labels() -> void:
 		"base.ui.menu.a11y.camera_zoom_to_cursor_hint",
 		"Zooming keeps the ground point under the pointer fixed; Off zooms toward the screen centre"
 	))
+	_update_camera_views_text()
 	_update_autosave_option_text()
 	_update_camera_option_text()
 	_update_sound_option_text()
@@ -2387,6 +2446,123 @@ func _update_camera_option_text() -> void:
 	)
 	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
+
+
+## Localized labels and bounded a11y copy for the camera-view Copy/Export pair.
+func _update_camera_views_text() -> void:
+	if _camera_views_copy == null or _camera_views_export == null:
+		return
+	var a11y: Dictionary = CameraPresets.action_a11y(_i18n)
+	var copy_a11y: Dictionary = a11y.get("copy", {}) as Dictionary
+	var export_a11y: Dictionary = a11y.get("export", {}) as Dictionary
+	_camera_views_copy.text = _t(
+		"base.ui.camera.export.copy", "Copy views"
+	)
+	_camera_views_copy.accessibility_name = _bounded(
+		str(copy_a11y.get("name", _camera_views_copy.text))
+	)
+	_camera_views_copy.accessibility_description = _bounded(
+		str(copy_a11y.get("description", ""))
+	)
+	_camera_views_export.text = _t(
+		"base.ui.camera.export.export", "Export views"
+	)
+	_camera_views_export.accessibility_name = _bounded(
+		str(export_a11y.get("name", _camera_views_export.text))
+	)
+	_camera_views_export.accessibility_description = _bounded(
+		str(export_a11y.get("description", ""))
+	)
+	if _camera_views_status != null:
+		_camera_views_status.accessibility_name = _bounded(_t(
+			"base.ui.camera.export.a11y_status",
+			"Camera view export status"
+		))
+
+
+## The active slot's views from the world provider, or an empty dictionary
+## when no world wired one. The provider is read-only: this never stores,
+## recalls, or clears a preset.
+func _camera_views_data() -> Dictionary:
+	if not _camera_views_callback.is_valid():
+		return {}
+	var data = _camera_views_callback.call()
+	if not (data is Dictionary):
+		return {}
+	var views = (data as Dictionary).get("views", [])
+	if not (views is Array):
+		views = []
+	return {
+		"slot": int((data as Dictionary).get("slot", 0)),
+		"views": (views as Array).duplicate(true),
+	}
+
+
+func _set_camera_views_status(text: String) -> void:
+	if _camera_views_status == null:
+		return
+	_camera_views_status.text = text.strip_edges()
+	_camera_views_status.accessibility_description = _bounded(
+		_camera_views_status.text
+	)
+
+
+## Copy every modeled camera view of the active slot as TSV. Headless or a
+## refused seam reports the honest unavailable status.
+func _copy_camera_views() -> Dictionary:
+	var data := _camera_views_data()
+	if data.is_empty():
+		_set_camera_views_status(_t(
+			"base.ui.camera.export.unavailable", "Camera views unavailable."
+		))
+		return {}
+	var result: Dictionary = CameraPresets.copy_export(
+		_i18n,
+		int(data.get("slot", 0)),
+		data.get("views", []),
+		_clipboard_writer
+	)
+	_camera_views_last_copy = result.duplicate(true)
+	_set_camera_views_status(CameraPresets.copy_status_text(_i18n, result))
+	return result
+
+
+## Export every modeled camera view of the active slot through the atomic
+## `.tmp` + rename path in `CameraPresets`.
+func _export_camera_views() -> Dictionary:
+	var data := _camera_views_data()
+	if data.is_empty():
+		_set_camera_views_status(_t(
+			"base.ui.camera.export.unavailable", "Camera views unavailable."
+		))
+		return {}
+	var result: Dictionary = CameraPresets.export_tsv(
+		_i18n, int(data.get("slot", 0)), data.get("views", [])
+	)
+	_camera_views_last_export = result.duplicate(true)
+	_set_camera_views_status(CameraPresets.export_status_text(_i18n, result))
+	return result
+
+
+## Headless test hook for the clipboard; an invalid Callable restores the
+## DisplayServer path.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+func camera_views_snapshot() -> Dictionary:
+	var data := _camera_views_data()
+	var views: Array = data.get("views", []) if not data.is_empty() else []
+	return {
+		"available": not data.is_empty(),
+		"slot": int(data.get("slot", 0)) if not data.is_empty() else 0,
+		"views": views.size(),
+		"copy": _camera_views_last_copy.duplicate(true),
+		"export": _camera_views_last_export.duplicate(true),
+		"status": _camera_views_status.text if _camera_views_status != null else "",
+		"text": CameraPresets.last_copied_text(),
+		"path": CameraPresets.last_export_path(),
+	}
 
 
 func _update_sound_option_text() -> void:
@@ -3704,6 +3880,10 @@ func _on_button_pressed(id: String) -> void:
 			open_quit_confirm()
 		"quit":
 			_quit()
+		"camera_views_copy":
+			_copy_camera_views()
+		"camera_views_export":
+			_export_camera_views()
 
 
 ## One press with a dirty world arms the action and states that the reload
@@ -5623,6 +5803,10 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 				close_new_city_confirm()
 				return true
 		return false
+	if ctrl and code == KEY_C \
+			and focused_id() in ["camera_views_copy", "camera_views_export"]:
+		_copy_camera_views()
+		return true
 	match code:
 		KEY_UP:
 			_move_focus(-1)
@@ -6580,6 +6764,9 @@ func accessibility_snapshot() -> Dictionary:
 			"sound_cue_volume": _a11y_entry(_sound_cue_volume_slider),
 			"edge_scroll": _a11y_entry(_edge_scroll_option),
 			"zoom_cursor": _a11y_entry(_zoom_cursor_option),
+			"camera_views_copy": _a11y_entry(_camera_views_copy),
+			"camera_views_export": _a11y_entry(_camera_views_export),
+			"camera_views_status": _a11y_entry(_camera_views_status),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
 			"autosave_label": _a11y_entry(_autosave_label),

@@ -401,8 +401,8 @@ func _run() -> void:
 	)
 	var pause_cycle: Dictionary = pause_menu.focus_cycle()
 	_check(
-		pause_cycle["order"].slice(-2, pause_cycle["order"].size())
-			== ["edge_scroll", "zoom_cursor"]
+		pause_cycle["order"].slice(-4, pause_cycle["order"].size())
+			== ["edge_scroll", "zoom_cursor", "camera_views_copy", "camera_views_export"]
 			and bool(pause_cycle.get("top", false))
 			and bool(pause_cycle.get("bottom", false))
 			and bool(pause_cycle.get("left", false))
