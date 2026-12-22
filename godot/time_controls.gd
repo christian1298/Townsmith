@@ -31,6 +31,11 @@ signal pause_requested(paused: bool)
 signal rate_requested(rate: int)
 signal vote_requested()
 
+const Design = preload("res://ui_theme.gd")
+## Compact button padding: the cluster keeps its fixed 64 px HUD slot while
+## the shared preset supplies the surface, border, radius, and focus ring.
+const COMPACT_MARGINS := Vector4(Design.SPACE_S, 2, Design.SPACE_S, 2)
+
 const MODE_LOCAL := "local"
 const MODE_SERVER := "server"
 const RATES := [1, 2, 4]
@@ -255,52 +260,58 @@ func accessibility_snapshot() -> Dictionary:
 
 func _build_ui() -> void:
 	custom_minimum_size = Vector2(360.0, 0.0)
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.06, 0.08, 0.11, 0.9)
-	panel_style.border_color = Color(0.35, 0.42, 0.5, 0.9)
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	add_theme_stylebox_override("panel", panel_style)
+	add_theme_stylebox_override("panel", Design.card())
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
-	margin.add_theme_constant_override("margin_left", 10)
-	margin.add_theme_constant_override("margin_top", 5)
-	margin.add_theme_constant_override("margin_right", 10)
-	margin.add_theme_constant_override("margin_bottom", 5)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_M)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_XS)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_M)
+	margin.add_theme_constant_override("margin_bottom", Design.SPACE_XS)
 	add_child(margin)
 
 	_box = VBoxContainer.new()
 	_box.name = "TimeBox"
-	_box.add_theme_constant_override("separation", 2)
+	_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	margin.add_child(_box)
 
 	_top_row = HBoxContainer.new()
 	_top_row.name = "ClockRow"
-	_top_row.add_theme_constant_override("separation", 8)
+	_top_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_box.add_child(_top_row)
 	_clock_label = Label.new()
 	_clock_label.name = "Clock"
-	_clock_label.add_theme_color_override("font_color", Color(0.86, 0.9, 0.96))
-	_clock_label.add_theme_font_size_override("font_size", 14)
+	_clock_label.add_theme_color_override("font_color", Design.TEXT)
+	_clock_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_top_row.add_child(_clock_label)
 	_paused_banner = Label.new()
 	_paused_banner.name = "PausedBanner"
-	_paused_banner.add_theme_color_override("font_color", Color(1.0, 0.78, 0.32))
-	_paused_banner.add_theme_font_size_override("font_size", 14)
-	_paused_banner.add_theme_constant_override("outline_size", 3)
-	_paused_banner.add_theme_color_override("font_outline_color", Color(0.05, 0.06, 0.08, 0.9))
+	# Warning state: the design system has no separate warning hue, so the
+	# paused banner uses the brand accent on a tinted chip instead of an
+	# outlined floating label.
+	_paused_banner.add_theme_color_override("font_color", Design.ACCENT)
+	_paused_banner.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_paused_banner.add_theme_stylebox_override(
+		"normal",
+		Design.box(
+			Color(Design.ACCENT, 0.14),
+			Design.ACCENT,
+			1,
+			Design.RADIUS_SMALL,
+			Vector4(Design.SPACE_S, 0, Design.SPACE_S, 0)
+		)
+	)
 	_top_row.add_child(_paused_banner)
 	_authority_label = Label.new()
 	_authority_label.name = "Authority"
-	_authority_label.add_theme_color_override("font_color", Color(0.62, 0.7, 0.8))
-	_authority_label.add_theme_font_size_override("font_size", 12)
+	_authority_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	_authority_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_authority_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_box.add_child(_authority_label)
 
 	_button_row = HBoxContainer.new()
 	_button_row.name = "Buttons"
-	_button_row.add_theme_constant_override("separation", 4)
+	_button_row.add_theme_constant_override("separation", Design.SPACE_XS)
 	_box.add_child(_button_row)
 	_pause_button = _add_button("Pause", func() -> void: press_pause())
 	for value in RATES:
@@ -318,12 +329,35 @@ func _build_ui() -> void:
 	_box.add_child(_live_label)
 
 
+## Shared toggle button: ghost resting state, accent while the option is
+## active (Pause pressed / current speed), and the design system's disabled
+## and 2 px focus ring states.
 func _add_button(text: String, callback: Callable) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	button.add_theme_font_size_override("font_size", 13)
+	var styles: Dictionary = Design.button_styles(Design.BUTTON_GHOST)
+	styles["pressed"] = Design.box(
+		Design.ACCENT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
+	)
+	styles["hover_pressed"] = Design.box(
+		Design.ACCENT_HOVER, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
+	)
+	for state in styles:
+		var style: StyleBoxFlat = styles[state]
+		if state != "focus":
+			style.content_margin_left = COMPACT_MARGINS.x
+			style.content_margin_top = COMPACT_MARGINS.y
+			style.content_margin_right = COMPACT_MARGINS.z
+			style.content_margin_bottom = COMPACT_MARGINS.w
+		button.add_theme_stylebox_override(state, style)
+	var colors: Dictionary = Design.button_colors(Design.BUTTON_GHOST)
+	colors["font_pressed_color"] = Design.ON_ACCENT
+	colors["font_hover_pressed_color"] = Design.ON_ACCENT
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	button.pressed.connect(callback)
 	_button_row.add_child(button)
 	return button
