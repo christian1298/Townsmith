@@ -71,8 +71,8 @@ tags:
 | D-051 | Building condition scales tax income and industry output on a linear 25–100% band | Proposed | 2026-12-27 | [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]] |
 | D-052 | Early loan repayment caps at outstanding principal and carries no interest penalty | Proposed | 2026-12-27 | [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]] |
 | D-053 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
-| D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
-| D-055 | TLS channel binding: enforce the exporter and re-authenticate cross-connection resume | Proposed | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[05 - Multiplayer]] |
+| D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-19 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
+| D-055 | TLS channel binding: enforce the exporter and re-authenticate cross-connection resume | Proposed | 2026-12-21 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[05 - Multiplayer]] |
 | D-056 | Pack adoption, switching, and dropping are explicit offline rebinds | Proposed | 2026-12-22 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[84 - Content Registry Modes]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-057 | The M5 render gate uses the RTX 4080 extrapolation as an accepted planning estimate; the formal gate stays open | Accepted | 2026-12-22 | [[68 - Metropolis Gate]], [[23 - City Rendering Benchmark]], [[15 - Benchmarks]] |
 
@@ -3009,7 +3009,7 @@ Revisit when staffing starts affecting coverage, research, upkeep, or service qu
 
 ## D-054 — Per-IP failed handshake and authentication attempt budget rejects with `auth.rate_limited`
 
-**Status:** Accepted · **Date:** 2026-12-31 · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]]
+**Status:** Accepted · **Date:** 2026-12-19 · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]]
 
 ### Context
 
@@ -3042,7 +3042,7 @@ Revisit when public dedicated-server deployments, reverse-proxy/NAT operations, 
 
 ## D-055 — TLS channel binding: enforce the exporter and re-authenticate cross-connection resume
 
-**Status:** Proposed (2026-12-31) · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]] Q-131, [[95 - Code Audit Findings]] AUTH-03, [[05 - Multiplayer]]
+**Status:** Proposed (2026-12-21) · **Affects:** [[83 - Remote Transport and Authentication]], [[09 - Open Questions]] Q-131, [[95 - Code Audit Findings]] AUTH-03, [[05 - Multiplayer]]
 
 ### Context
 

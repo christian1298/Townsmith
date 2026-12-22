@@ -384,7 +384,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 
 **Current assumption:** the listener enforces a bounded per-IP failed-handshake/auth-attempt budget (10 failures per 60 s window, 4,096-entry cap, IPv4-mapped IPv6 canonicalized to IPv4) charged on failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume`, and pre-auth deadline expiry. Exhaustion rejects at accept or on the next pre-auth frame with `auth.rate_limited`; successful auth and existing caps/cooldown are unchanged.
 **Recommendation:** keep the budget process-local and deterministic; revisit thresholds and proxy/NAT deployment shape if public scale requires operator configuration.
-**Status:** **Answered 2026-12-31 by D-054.**
+**Status:** **Answered 2026-12-19 by D-054.**
 
 ## Construction questions
 
@@ -518,7 +518,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-118** | How are renamed or removed content IDs migrated in saves and blueprints, and who owns the mapping? | Every pack manifest declares a monotonic `content_version` and explicit per-format `from -> to` maps; base migrations ship with the game. Unmapped IDs fail the load with no substitution or deletion. Applying a migration is an explicit save rewrite with a result summary, and saves and blueprints share the same map. **Proposed (D-037); no loader code yet.** **Plan:** [[92 - Content Documents and Merge]] § Content-ID migration plan (D-036/D-037, proposed); still open. | 2026-11-24 | D-037 |
 | **Q-134** | Which content kinds may the script host `read_definition` return, and how is that view versioned when a live pack changes? | Exactly six kinds, named by their pack document section: `materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`. Each carries schema version 1 (`READ_DEFINITION_SCHEMA_VERSION`), matching `CONTENT_DOC_FORMAT_VERSION`. The view is pinned to the world's single live-pack identity at host construction, so a pack change is invisible until reload. Unknown kind, malformed ID, and absent ID return `abi.unknown_kind`, `abi.invalid_id`, and `abi.unknown_id` with no partial read. | 2026-12-12 | D-047 |
 | **Q-135** | Does `emit_event` need a per-tick queue bound, and what happens on overflow? | Yes: 256 events per script instance per tick and 4096 globally per tick. FIFO drop-newest, with a per-instance per-tick dropped counter surfaced in the host result and one warn log per instance per session. Overflow never fails the tick; drain order is `(script id, emission index)`. | 2026-12-12 | D-048 |
-| **Q-132** | Should a per-IP failed-handshake or failed-auth attempt budget be added on top of the shipped concurrent pre-auth caps? | Yes: listener-local `IpAttemptBudget` allows 10 failures per 60 s window, tracks at most 4,096 canonical IPs, charges failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume` and pre-auth deadline expiry, and rejects with `auth.rate_limited` without charging successful auth or normal transitions; existing caps/cooldown stay in force. | 2026-12-31 | D-054 |
+| **Q-132** | Should a per-IP failed-handshake or failed-auth attempt budget be added on top of the shipped concurrent pre-auth caps? | Yes: listener-local `IpAttemptBudget` allows 10 failures per 60 s window, tracks at most 4,096 canonical IPs, charges failed TLS handshakes, rejected pre-auth `hello`/`auth_join`/`resume` and pre-auth deadline expiry, and rejects with `auth.rate_limited` without charging successful auth or normal transitions; existing caps/cooldown stay in force. | 2026-12-19 | D-054 |
 | **Q-133** | How do the M0 smoke aggregate (`scripts/smoke_m0.sh`) and the CI `godot-m0-smokes` job stay in sync? | One canonical list in `scripts/m0_smoke_list.sh` (`--names` for the aggregate, `--json` for CI). The CI `m0-smokes-list` job publishes it as a matrix include for `godot-m0-smokes`, and `scripts/smoke_m0_list.sh` fails when a marked `# m0-smoke` script is missing from the list or a listed entry is absent, unmarked, untracked, or not mode 100755. Process-only; no ADR. | 2026-12-12 | — |
 
 ## How to answer a question
@@ -558,7 +558,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-129 | Missing-content server CLI, local mismatch screen, and read-only freeze list recorded; bridge-wide freeze and mismatch repair remain open |
 | Q-130 | Live content pack adoption, switching, and dropping (D-045; D-056 proposed) |
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred; D-055 proposed) |
-| Q-132 | Per-IP handshake-attempt budget (answered 2026-12-31 by D-054) |
+| Q-132 | Per-IP handshake-attempt budget (answered 2026-12-19 by D-054) |
 | Q-133 | M0 smoke aggregate versus CI step-list parity (answered 2026-12-12; one canonical list, process-only) |
 | Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (answered 2026-12-12 by D-047) |
 | Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (answered 2026-12-12 by D-048) |
