@@ -121,6 +121,15 @@ Esc/B releases focus without dismissing. **Show me** appears only where a
 stable target exists: it selects the nearest completed job building for the
 utility and service rows, and opens the dashboard for the budget row.
 
+**Copy** and **Export TSV** project every modeled row of both pages in fixed
+order (step index, ID, page, localized title and hint, state, done, Show me,
+Missing, Reason) with a localized header. The projection is read-only and
+independent of the active page, current step, collapse state, and focus; an
+unrenderable field becomes `—` with a localized Missing reason. Export writes
+`user://exports/first_hour_guide.tsv` atomically under 1,024-row / 1 MiB caps,
+and a headless clipboard reports unavailable while still recording the exact
+text. `scripts/smoke_first_hour_guide_export.sh` covers the contract.
+
 If the selected hut's 3% first installment is above the treasury balance, the
 card names the real way forward: `L` for the emergency loan when one is
 available, and the cheaper available starter (the Tent) when one exists.

@@ -52,6 +52,15 @@ extends Control
 ## sculpting (`Shift+T`), and a bus line (`Shift+L`). It keeps the same
 ## per-slot objective list, Show me signal, Reset, and a11y contract; the
 ## first-hour rows and their indices are unchanged while that page is active.
+##
+## Copy / Export TSV (docs/94 §6a) is read-only: every modeled row of both pages
+## is emitted in fixed STEPS-then-NEXT_STEPS order regardless of the active
+## page, current step, collapse state, or focus. The TSV has a localized header
+## and escapes tabs/newlines/quotes/backslashes; a field the model cannot
+## render becomes `—` and contributes a localized reason to Missing. Export
+## writes `user://exports/first_hour_guide.tsv` atomically (`.tmp` + rename)
+## under 1,024-row / 1 MiB caps. Copy uses an injectable clipboard seam so the
+## headless smoke can prove the exact text without a display server.
 
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
@@ -66,6 +75,13 @@ const OPEN_SECONDS := 0.12
 const A11Y_DESCRIPTION_MAX := 160
 const RESIDENT_TARGET := 5
 const SLOT_COUNT := 3
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "first_hour_guide.tsv"
+const EXPORT_MAX_ROWS := 1024
+const EXPORT_MAX_BYTES := 1048576
+const NOT_AVAILABLE := "—"
+const A11Y_NAME_MAX := 120
+const STATUS_MAX := 160
 
 ## Stable step ids, localized title keys, and the exact control for each row.
 const STEPS := [
@@ -204,6 +220,21 @@ var _residents_label: Label
 var _page_button: Button
 var _reset: LinkButton
 var _skip: LinkButton
+var _copy: Button
+var _export: Button
+var _status: Label
+var _status_text := ""
+var _clipboard_writer: Callable
+var _export_dir := ""
+var _export_max_rows := EXPORT_MAX_ROWS
+var _export_max_bytes := EXPORT_MAX_BYTES
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
 
 var _state := {
 	"road": false,
@@ -472,6 +503,34 @@ func _build_ui() -> void:
 	_skip.pressed.connect(skip)
 	footer.add_child(_skip)
 
+	var export_row := HBoxContainer.new()
+	export_row.name = "ExportRow"
+	export_row.add_theme_constant_override("separation", 8)
+	column.add_child(export_row)
+
+	_copy = Button.new()
+	_copy.name = "Copy"
+	_copy.focus_mode = Control.FOCUS_ALL
+	_copy.pressed.connect(copy_steps)
+	export_row.add_child(_copy)
+
+	_export = Button.new()
+	_export.name = "Export"
+	_export.focus_mode = Control.FOCUS_ALL
+	_export.pressed.connect(export_steps)
+	export_row.add_child(_export)
+
+	_status = Label.new()
+	_status.name = "ExportStatus"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status.focus_mode = Control.FOCUS_NONE
+	_status.accessibility_live = 1
+	_status.visible = false
+	column.add_child(_status)
+
 	accessibility_name = "First-hour guide"
 	_panel.accessibility_name = "First-hour guide"
 	for entry in _main_rows + _next_rows:
@@ -585,6 +644,22 @@ func _apply_labels() -> void:
 	_skip.accessibility_name = _skip.text
 	_skip.accessibility_description = _bounded(_t(
 		"base.ui.first_hour.a11y.skip", "Ends the first-hour guide for this profile"))
+
+	var copy_text := _t("base.ui.first_hour.copy", "Copy")
+	_copy.text = copy_text
+	_copy.accessibility_name = _clip(copy_text, A11Y_NAME_MAX)
+	_copy.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.copy", "Copy every guide row as TSV text."))
+
+	var export_text := _t("base.ui.first_hour.export", "Export TSV")
+	_export.text = export_text
+	_export.accessibility_name = _clip(export_text, A11Y_NAME_MAX)
+	_export.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.export", "Write every guide row to a TSV file."))
+
+	_status.accessibility_name = _clip(_t(
+		"base.ui.first_hour.a11y.status", "Guide export status"), A11Y_NAME_MAX)
+	_status.accessibility_description = _bounded(_status_text)
 
 	_page_button.text = _t(
 		"base.ui.first_hour.next.back" if next_page else "base.ui.first_hour.next.open",
@@ -945,6 +1020,10 @@ func focus_inside() -> bool:
 		return true
 	if _reset != null and _reset.has_focus():
 		return true
+	if _copy != null and _copy.has_focus():
+		return true
+	if _export != null and _export.has_focus():
+		return true
 	if _page_button != null and _page_button.visible and _page_button.has_focus():
 		return true
 	for entry in _rows:
@@ -1055,7 +1134,8 @@ func handle_action(action: String) -> bool:
 	if not _open:
 		return false
 	if action == "ui_cancel" and focus_inside():
-		release_focus()
+		# The focus owner is a child button, not this FOCUS_NONE root.
+		get_viewport().gui_release_focus()
 		return true
 	return false
 
@@ -1064,8 +1144,399 @@ func _input(event: InputEvent) -> void:
 	if not _open or not focus_inside():
 		return
 	if event.is_action_pressed("ui_cancel"):
-		release_focus()
+		get_viewport().gui_release_focus()
 		get_viewport().set_input_as_handled()
+
+
+# --- copy / export ---------------------------------------------------------
+#
+# Read-only projection of the guide model. Rows are always STEPS followed by
+# NEXT_STEPS; the active page, current step, collapse state, and focus never
+# reorder, filter, or hide a row. Nothing here calls `_save_progress()`,
+# `mark_dismissed()`, or `set_step_done()`.
+
+## Every modeled step row of both pages in fixed order as export cells. A
+## field the active locale cannot render becomes `—` and contributes a
+## localized reason to Missing. State is Done, Current step (the first open row
+## in export order), or Pending; Show me mirrors the row's live target.
+func export_rows() -> Array:
+	if _panel == null:
+		return []
+	var ordered: Array = []
+	for step in STEPS:
+		ordered.append({"step": step, "page": PAGE_FIRST})
+	for step in NEXT_STEPS:
+		ordered.append({"step": step, "page": PAGE_NEXT})
+	var current_id := ""
+	for entry in ordered:
+		var id := str((entry["step"] as Dictionary)["id"])
+		if not bool(_state.get(id, false)):
+			current_id = id
+			break
+	var rows: Array = []
+	for index in ordered.size():
+		var entry: Dictionary = ordered[index]
+		var step: Dictionary = entry["step"]
+		var page := str(entry["page"])
+		var id := str(step["id"])
+		var done := bool(_state.get(id, false))
+		var missing: Array[String] = []
+		var page_title := _export_value(
+			"base.ui.first_hour.next.title" if page == PAGE_NEXT
+			else "base.ui.first_hour.title", missing, "page")
+		var title := _export_value(str(step["title_key"]), missing, "title")
+		var hint := _export_value(str(step["hint_key"]), missing, "hint")
+		var state := _export_value(
+			"base.ui.first_hour.a11y.done" if done else (
+				"base.ui.first_hour.a11y.active" if id == current_id
+				else "base.ui.first_hour.a11y.pending"),
+			missing, "state")
+		rows.append([
+			str(index + 1),
+			id,
+			page_title if not page_title.is_empty() else NOT_AVAILABLE,
+			title if not title.is_empty() else NOT_AVAILABLE,
+			hint if not hint.is_empty() else NOT_AVAILABLE,
+			state if not state.is_empty() else NOT_AVAILABLE,
+			_yes_no(done),
+			_yes_no(bool(_targets.get(id, false)) and not done),
+			_yes_no(not missing.is_empty()),
+			" · ".join(missing) if not missing.is_empty() else "",
+		])
+	return rows
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.first_hour.export.column.order", "Order"),
+		_t("base.ui.first_hour.export.column.id", "ID"),
+		_t("base.ui.first_hour.export.column.page", "Page"),
+		_t("base.ui.first_hour.export.column.title", "Title"),
+		_t("base.ui.first_hour.export.column.hint", "Hint"),
+		_t("base.ui.first_hour.export.column.state", "State"),
+		_t("base.ui.first_hour.export.column.done", "Done"),
+		_t("base.ui.first_hour.export.column.show_me", "Show me"),
+		_t("base.ui.first_hour.export.column.missing", "Missing"),
+		_t("base.ui.first_hour.export.column.reason", "Reason"),
+	]
+
+
+func _export_summary_lines() -> PackedStringArray:
+	var lines := PackedStringArray()
+	var total := STEPS.size() + NEXT_STEPS.size()
+	var done := 0
+	for step in STEPS + NEXT_STEPS:
+		if bool(_state.get(str(step["id"]), false)):
+			done += 1
+	var missing_rows := 0
+	for row in export_rows():
+		if not str((row as Array)[9]).is_empty():
+			missing_rows += 1
+	lines.append(_summary_line(_t(
+		"base.ui.first_hour.export.summary",
+		"{title} — {rows} steps · {done}/{total} done",
+		{
+			"title": _t("base.ui.first_hour.title", "First hour"),
+			"rows": str(total),
+			"done": str(done),
+			"total": str(total),
+		})))
+	lines.append(_summary_line(_t(
+		"base.ui.first_hour.export.summary_rows",
+		"Rows: {rows} · Missing: {missing}",
+		{"rows": str(total), "missing": str(missing_rows)})))
+	return lines
+
+
+## A comment line never carries a raw tab or newline into the TSV.
+func _summary_line(text: String) -> String:
+	return text.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip_edges()
+
+
+## Summary comments plus the localized header and every modeled row, LF
+## endings, one trailing newline. An unready guide exports nothing so callers
+## refuse instead of writing a header-only file.
+func export_text() -> String:
+	var rows := export_rows()
+	if rows.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	for line in _export_summary_lines():
+		lines.append("# " + line)
+	lines.append(format_tsv(export_columns(), rows))
+	return "\n".join(lines) + "\n"
+
+
+## Quote a TSV cell containing a tab, newline, carriage return, quote, or
+## backslash. Quotes double and backslashes become `\\`, so a literal `\t`
+## can never be mistaken for a column break. Plain cells stay byte-identical.
+func escape_tsv(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n") or value.contains("\r")
+		or value.contains("\"") or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+func _export_value(key: String, missing: Array[String], field: String) -> String:
+	var value := _t(key, "").strip_edges()
+	if value.is_empty() or _is_missing_marker(value):
+		missing.append(_missing_reason(field))
+		return ""
+	return value
+
+
+## `WorldI18n.t()` returns `!key!` for an absent translation; that marker is
+## not modeled text and must never leak into a cell or a Missing reason.
+func _is_missing_marker(text: String) -> bool:
+	return text.begins_with("!") and text.ends_with("!") and text.contains("base.")
+
+
+func _missing_reason(field: String) -> String:
+	return _t(
+		"base.ui.first_hour.export.missing.%s" % field,
+		"%s unavailable." % field.capitalize())
+
+
+func _yes_no(value: bool) -> String:
+	return _t(
+		"base.ui.first_hour.export.yes" if value else "base.ui.first_hour.export.no",
+		"Yes" if value else "No")
+
+
+func _clip(text: String, limit: int) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > limit:
+		return trimmed.substr(0, limit).strip_edges()
+	return trimmed
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without a
+## synthetic model; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else EXPORT_MAX_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else EXPORT_MAX_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+## Test hook for the headless clipboard. The callable receives the exact TSV
+## text and returns true (or null) when it accepted the write.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+func clear_clipboard_writer() -> void:
+	_clipboard_writer = Callable()
+
+
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var accepted = _clipboard_writer.call(text)
+		if accepted == null or accepted == true:
+			return {"clipboard": true, "written": true, "reason": ""}
+		return {"clipboard": false, "written": false, "reason": "seam_refused"}
+	var headless := DisplayServer.get_name() == "headless"
+	if not headless and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy every modeled row as TSV. The exact text is always recorded locally;
+## a headless or refused clipboard reports an honest unavailable status. A
+## closed guide refuses without touching the clipboard or profile.
+func copy_steps() -> Dictionary:
+	_copy_requests += 1
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+	}
+	if rows.is_empty():
+		result["reason"] = "empty"
+		_last_copy_result = result.duplicate(true)
+		_set_status(_t("base.ui.first_hour.copy_empty", "No guide steps to copy."))
+		return result
+	if not _open:
+		result["status"] = "unavailable"
+		result["reason"] = "closed"
+		_last_copy_result = result.duplicate(true)
+		_set_status(_t(
+			"base.ui.first_hour.copy_closed",
+			"First-hour guide closed; nothing to copy."))
+		return result
+	var text := export_text()
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(clip.get("written", false)) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_copy_result = result.duplicate(true)
+	var message := ""
+	if str(result["status"]) == "copied":
+		message = _t(
+			"base.ui.first_hour.copied", "Copied {rows} guide rows.",
+			{"rows": str(rows.size())})
+	else:
+		message = _t(
+			"base.ui.first_hour.copy_unavailable",
+			"Clipboard unavailable; {rows} guide rows recorded.",
+			{"rows": str(rows.size())})
+	_set_status(message)
+	return result
+
+
+## Export every modeled row as deterministic TSV through a `.tmp` sibling plus
+## rename. Empty/closed/oversized models refuse before any filesystem write.
+## `path` overrides `user://exports/first_hour_guide.tsv`; a directory target
+## joins the filename. Never writes guide progress.
+func export_steps(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"error": "",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+	}
+	if rows.is_empty():
+		result["error"] = "empty"
+		_last_export_result = result.duplicate(true)
+		_set_status(_t("base.ui.first_hour.export_empty", "No guide steps to export."))
+		return result
+	if not _open:
+		result["status"] = "unavailable"
+		result["error"] = "closed"
+		_last_export_result = result.duplicate(true)
+		_set_status(_t(
+			"base.ui.first_hour.export_closed",
+			"First-hour guide closed; nothing to export."))
+		return result
+	var content := export_text()
+	if rows.size() > _export_max_rows or content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["error"] = "rows_cap" if rows.size() > _export_max_rows else "bytes_cap"
+		_last_export_result = result.duplicate(true)
+		_set_status(_t(
+			"base.ui.first_hour.export_too_large", "Guide data too large to export."))
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	if DirAccess.dir_exists_absolute(abs_path):
+		fail_reason = "target_is_directory"
+	else:
+		var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+		if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+			fail_reason = "mkdir_failed"
+		else:
+			var tmp_path := abs_path + ".tmp"
+			var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+			if file == null:
+				fail_reason = "open_failed"
+			else:
+				file.store_string(content)
+				file.flush()
+				var write_error := file.get_error()
+				file.close()
+				if write_error != OK:
+					fail_reason = "write_failed"
+					DirAccess.remove_absolute(tmp_path)
+				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+					fail_reason = "rename_failed"
+					DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		_set_status(_t(
+			"base.ui.first_hour.export_failed", "Export failed: {reason}.",
+			{"reason": fail_reason}))
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	_set_status(_t(
+		"base.ui.first_hour.exported", "Exported {rows} guide rows to {file}.",
+		{"rows": str(rows.size()), "file": abs_path.get_file()}))
+	return result
+
+
+func _set_status(text: String) -> void:
+	_status_text = _clip(text, STATUS_MAX)
+	if _status != null:
+		_status.text = _status_text
+		_status.visible = not _status_text.is_empty()
+		_status.accessibility_name = _clip(_t(
+			"base.ui.first_hour.a11y.status", "Guide export status"), A11Y_NAME_MAX)
+		_status.accessibility_description = _bounded(_status_text)
 
 
 # --- smoke interface -------------------------------------------------------
@@ -1171,6 +1642,80 @@ func focus_owner_path() -> String:
 	return "" if owner == null else str(owner.get_path())
 
 
+func copy_button() -> Button:
+	return _copy
+
+
+func export_button() -> Button:
+	return _export
+
+
+func status_text() -> String:
+	return _status_text
+
+
+func status_visible() -> bool:
+	return _status != null and _status.visible
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func focused_action() -> String:
+	if _copy != null and _copy.has_focus():
+		return "copy"
+	if _export != null and _export.has_focus():
+		return "export"
+	if _collapse != null and _collapse.has_focus():
+		return "collapse"
+	if _page_button != null and _page_button.has_focus():
+		return "page"
+	if _reset != null and _reset.has_focus():
+		return "reset"
+	if _skip != null and _skip.has_focus():
+		return "skip"
+	return ""
+
+
+func focus_copy() -> bool:
+	if _copy == null or not _copy.is_visible_in_tree():
+		return false
+	_copy.grab_focus()
+	return _copy.has_focus()
+
+
+func focus_export() -> bool:
+	if _export == null or not _export.is_visible_in_tree():
+		return false
+	_export.grab_focus()
+	return _export.has_focus()
+
+
 func accessibility_snapshot() -> Dictionary:
 	var rows: Array = []
 	for index in _rows.size():
@@ -1228,6 +1773,21 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _collapse.accessibility_name,
 			"description": _collapse.accessibility_description,
 			"focus_mode": _collapse.focus_mode,
+		},
+		"copy": {
+			"name": _copy.accessibility_name,
+			"description": _copy.accessibility_description,
+			"focus_mode": _copy.focus_mode,
+		},
+		"export": {
+			"name": _export.accessibility_name,
+			"description": _export.accessibility_description,
+			"focus_mode": _export.focus_mode,
+		},
+		"status": {
+			"name": _status.accessibility_name,
+			"description": _status.accessibility_description,
+			"live": _status.accessibility_live,
 		},
 		"rows": rows,
 	}

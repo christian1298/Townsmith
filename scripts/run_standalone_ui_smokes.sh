@@ -57,6 +57,7 @@ SMOKES=(
   smoke_time_rebind
   smoke_first_hour
   smoke_first_hour_service
+  smoke_first_hour_guide_export
   smoke_building_detail
   smoke_building_ops
   smoke_building_context
