@@ -112,6 +112,7 @@ SMOKES=(
   smoke_dashboard_index
   smoke_happiness_breakdown
   smoke_placement_stats
+  smoke_placement_stats_export
   smoke_service_staffing
   smoke_age_transition
   smoke_age_roadmap

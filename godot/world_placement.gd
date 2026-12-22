@@ -3204,6 +3204,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				event.ctrl_pressed
 			):
 				return
+		# Placement preview Copy/Export actions own Ctrl+C, Enter/Space/A,
+		# Left/Right, and Esc/B only while the action pair has focus.
+		if placement_stats != null and placement_stats.has_action_focus():
+			if placement_stats.handle_key(
+				event.physical_keycode,
+				event.shift_pressed,
+				event.ctrl_pressed
+			):
+				return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -8310,6 +8319,11 @@ func _dispatch_gamepad(action: String) -> bool:
 	if campaign_panel != null and campaign_panel.has_action_focus():
 		if action in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel"]:
 			return campaign_panel.handle_pad(action)
+	# The placement preview Copy/Export pair owns D-pad/A/B only while one of
+	# its actions has focus, so the ghost never moves underneath the card.
+	if placement_stats != null and placement_stats.has_action_focus():
+		if action in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel"]:
+			return placement_stats.handle_pad(action)
 	# The focused stalled-chip button consumes A/B itself so a focus user can
 	# cycle with the pad without also placing a building underneath it.
 	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
