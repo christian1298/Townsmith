@@ -29,6 +29,10 @@ extends VBoxContainer
 
 const UiMotion = preload("res://ui_motion.gd")
 const ContentI18n = preload("res://content_i18n.gd")
+const Design = preload("res://ui_theme.gd")
+## Compact padding for the dashboard's dense action buttons; the shared preset
+## supplies the surface, border, radius, and focus ring.
+const COMPACT_MARGINS := Vector4(Design.SPACE_S, Design.SPACE_XS, Design.SPACE_S, Design.SPACE_XS)
 
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
@@ -82,15 +86,15 @@ const STATUS_SORT_RANK := {
 	"reached": 3,
 }
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const CURRENT_COLOR := Color(0.98, 0.82, 0.45)
-const NEXT_COLOR := Color(0.72, 0.86, 0.95)
-const REACHED_COLOR := Color(0.58, 0.82, 0.62)
-const LOCKED_COLOR := Color(0.66, 0.71, 0.78)
-const REASON_COLOR := Color(0.94, 0.78, 0.58)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+## Semantic row tones from the design system: current is the accent, next is
+## informational, reached is success, and locked/unavailable recede to muted.
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const CURRENT_COLOR := Design.ACCENT
+const NEXT_COLOR := Design.INFO
+const REACHED_COLOR := Design.SUCCESS
+const LOCKED_COLOR := Design.TEXT_MUTED
+const REASON_COLOR := Design.ACCENT
 
 var _i18n
 var _title: Label
@@ -134,11 +138,11 @@ var _reveal_tween = null
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
-	add_theme_constant_override("separation", 3)
+	add_theme_constant_override("separation", Design.SPACE_XS)
 
 	_title = Label.new()
 	_title.name = "AgeRoadmapTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -147,7 +151,7 @@ func _init() -> void:
 	_summary = Label.new()
 	_summary.name = "AgeRoadmapSummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_summary.add_theme_font_size_override("font_size", 13)
+	_summary.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_summary.add_theme_color_override("font_color", TEXT_COLOR)
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
@@ -156,7 +160,7 @@ func _init() -> void:
 	_reason = Label.new()
 	_reason.name = "AgeRoadmapReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_reason.add_theme_font_size_override("font_size", 12)
+	_reason.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_reason.add_theme_color_override("font_color", REASON_COLOR)
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
@@ -176,14 +180,14 @@ func _init() -> void:
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
-		button.add_theme_font_size_override("font_size", 13)
+		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.set_meta("age_roadmap_age", age)
 		button.pressed.connect(_on_row_pressed.bind(age))
 		block.add_child(button)
@@ -191,7 +195,7 @@ func _init() -> void:
 		var detail := Label.new()
 		detail.name = "%sDetail" % age.capitalize()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		detail.add_theme_font_size_override("font_size", 11)
+		detail.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		detail.add_theme_color_override("font_color", DETAIL_COLOR)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
@@ -212,7 +216,7 @@ func _init() -> void:
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "AgeRoadmapActions"
-	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	_action_bar.visible = false
 	add_child(_action_bar)
 
@@ -227,7 +231,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "AgeRoadmapStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", CURRENT_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -2483,24 +2487,19 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		var style: StyleBoxFlat = styles[state]
+		if state != "focus":
+			style.content_margin_left = COMPACT_MARGINS.x
+			style.content_margin_top = COMPACT_MARGINS.y
+			style.content_margin_right = COMPACT_MARGINS.z
+			style.content_margin_bottom = COMPACT_MARGINS.w
+		button.add_theme_stylebox_override(state, style)
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2534,15 +2533,6 @@ func _wire_focus_ring() -> void:
 		for action in actions:
 			(action as Button).focus_neighbor_top = action_top
 			(action as Button).focus_neighbor_bottom = action_bottom
-
-
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 func _age_label(age: String) -> String:
