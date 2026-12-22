@@ -241,6 +241,11 @@ SMOKES=(
   smoke_bus_lines_export
   smoke_bus_lines_sort
   smoke_advisor_history_export
+  smoke_advisor_history_sort
+  smoke_camera_presets_export
+  smoke_district_policy_export
+  smoke_keybind_profiles_export
+  smoke_minimap_legend_export
 )
 
 # --- shared helpers --------------------------------------------------------

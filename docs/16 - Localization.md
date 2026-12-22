@@ -707,6 +707,10 @@ Wave 97 adds EN/DE strings under `base.ui.time_vote.*` (time-vote Copy/Export), 
 
 Wave 98 adds EN/DE strings under `base.ui.settlement_editor.export.*`, `base.ui.notifications.export.*`, `base.ui.age_roadmap.sort.*`, `base.ui.happiness.sort.*`, `base.ui.bus.lines.*`, `base.ui.advisor.history.*`, and the workshop-recipe labels in the production panel, with EN/DE parity and pseudo-locale 120/240 bounds. The editor texture-atlas pass and the photo cache sweep added no UI strings. No editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **6762** keys; Wave 98 floors are `editor=365`, `world=6762`, `content=34`.
 
+### Wave 99 localization additions (2026-12-22)
+
+Wave 99 adds EN/DE strings under `base.ui.bus.lines.sort.*` (bus lines sort), `base.ui.district_policy.*` (policy editor Copy/Export), `base.ui.minimap.legend_export.*`, `base.ui.placement_stats.*`, `base.ui.camera.export.*`, `base.ui.chat.export*`, `base.ui.overlay_palette.*`, `base.ui.advisor.history.sort.*`, `base.ui.events_summary.sort.*`, `base.ui.demand.sort.*`, keybind-profile export strings, and `base.ui.language_packs.export.*`, with EN/DE parity and pseudo-locale 120/240 bounds. No editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **7154** keys; Wave 99 floors are `editor=365`, `world=7154`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.
