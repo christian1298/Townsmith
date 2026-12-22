@@ -15,6 +15,17 @@ extends VBoxContainer
 ## `refresh()` only rewrites text and accessibility properties. The panel
 ## reveal goes through `UiMotion`, so Reduced motion is respected. Nothing is
 ## charged, simulated, or written to a store, save, or checksum.
+##
+## A focusable Sort control below the five age rows cycles presentation-only
+## modes (Default, Name, Status, Threshold) over the modeled age rows. Default
+## keeps the exact chronological Wood -> Information order and Copy/Export
+## bytes; Name compares localized age labels case-insensitively and
+## numeric-aware, Status ranks Current, Next, Locked, then Reached, and
+## Threshold compares the population threshold numerically. Every mode ends
+## with the age id as a stable tie-breaker, and the sorted order feeds the
+## displayed blocks, the accessibility tree, focus traversal, and Copy/Export
+## together. Sort is session-only, resets to Default on reveal, refuses while
+## the roadmap is unavailable, and never writes a store or save.
 
 const UiMotion = preload("res://ui_motion.gd")
 const ContentI18n = preload("res://content_i18n.gd")
@@ -49,6 +60,28 @@ const STATE_FALLBACKS := {
 	"locked": "Locked",
 }
 
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_STATUS := "status"
+const SORT_THRESHOLD := "threshold"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_NAME, SORT_STATUS, SORT_THRESHOLD,
+]
+const SORT_KEYS := {
+	"default": ["base.ui.age_roadmap.sort.default", "Default"],
+	"name": ["base.ui.age_roadmap.sort.name", "Name"],
+	"status": ["base.ui.age_roadmap.sort.status", "Status"],
+	"threshold": ["base.ui.age_roadmap.sort.threshold", "Threshold"],
+}
+## Status sort rank: the age the city is in first, then the next age, then
+## locked ages, and already reached ages last.
+const STATUS_SORT_RANK := {
+	"current": 0,
+	"next": 1,
+	"locked": 2,
+	"reached": 3,
+}
+
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
 const CURRENT_COLOR := Color(0.98, 0.82, 0.45)
@@ -64,13 +97,17 @@ var _title: Label
 var _summary: Label
 var _reason: Label
 var _rows: Array[Button] = []
+var _row_order: Array[String] = []
 var _row_by_age: Dictionary = {}
+var _block_by_age: Dictionary = {}
 var _detail_by_age: Dictionary = {}
 var _texts: Dictionary = {}
 var _details: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
 var _action_bar: HBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _copy_button: Button
 var _export_button: Button
 var _status: Label
@@ -162,11 +199,16 @@ func _init() -> void:
 
 		_rows.append(button)
 		_row_by_age[age] = button
+		_block_by_age[age] = block
 		_detail_by_age[age] = detail
 		_texts[age] = ""
 		_details[age] = ""
 		_a11y_names[age] = ""
 		_a11y_descriptions[age] = ""
+
+	_sort_button = _make_action_button("Sort: Default", "AgeRoadmapSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "AgeRoadmapActions"
@@ -236,6 +278,7 @@ func refresh(progression: Dictionary, catalog: Dictionary = {}) -> Dictionary:
 
 
 func reveal() -> void:
+	reset_sort(false)
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -283,6 +326,48 @@ func rows() -> Array[Button]:
 
 func row_count() -> int:
 	return _rows.size()
+
+
+## Age ids in current display order (Default is the chronological age order).
+func age_order() -> Array:
+	return _row_order.duplicate()
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_active() -> bool:
+	return _sort_mode != SORT_DEFAULT
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) \
+		if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
+func focus_sort() -> bool:
+	if _sort_button == null or not _sort_button.is_visible_in_tree() \
+			or _sort_button.disabled:
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
 
 
 func live_region() -> Label:
@@ -334,10 +419,14 @@ func focus_export() -> bool:
 func focus_actions_first() -> bool:
 	if focus_copy():
 		return true
-	return focus_export()
+	if focus_export():
+		return true
+	return focus_sort()
 
 
 func has_action_focus() -> bool:
+	if _sort_button != null and _sort_button.has_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
@@ -348,6 +437,8 @@ func has_control_focus() -> bool:
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -382,6 +473,27 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right":
+				return cycle_sort(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				if _rows.is_empty():
+					return false
+				_rows[_rows.size() - 1].grab_focus()
+				return true
+			"ui_down":
+				if focus_copy():
+					return true
+				if _rows.is_empty():
+					return false
+				_rows[0].grab_focus()
+				return true
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -408,9 +520,9 @@ func handle_pad(action: String) -> bool:
 			return true
 		"ui_accept":
 			var index := focused_index()
-			if index < 0:
+			if index < 0 or index >= _row_order.size():
 				return false
-			_announce_row(str(AGE_ORDER[index]))
+			_announce_row(_row_order[index])
 			return true
 	return false
 
@@ -421,6 +533,14 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_age_roadmap()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				return cycle_sort(-1)
+			if code == KEY_RIGHT \
+					or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return cycle_sort(1)
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -479,6 +599,13 @@ func accessibility_snapshot() -> Dictionary:
 		"export_desc": (
 			_export_button.accessibility_description
 			if _export_button != null else ""),
+		"sort": _sort_button.accessibility_name if _sort_button != null else "",
+		"sort_desc": (
+			_sort_button.accessibility_description
+			if _sort_button != null else ""),
+		"sort_text": _sort_button.text if _sort_button != null else "",
+		"sort_mode": _sort_mode,
+		"order": _row_order.duplicate(),
 		"status": _status.accessibility_name if _status != null else "",
 		"status_desc": (
 			_status.accessibility_description if _status != null else ""),
@@ -727,6 +854,7 @@ func _render_state(state: Dictionary) -> void:
 			)
 		_state = state
 		_update_action_availability()
+		_apply_order()
 		return
 
 	var population := int(state.get("population", 0))
@@ -874,6 +1002,7 @@ func _render_state(state: Dictionary) -> void:
 		_set_row(age, header, detail, status, row_name, detail)
 	_state = state
 	_update_action_availability()
+	_apply_order()
 
 
 func _set_row(
@@ -975,6 +1104,263 @@ func _on_row_pressed(age: String) -> void:
 		_announce_row(age)
 
 
+# --- sort -----------------------------------------------------------------
+
+## Cycle the session-only presentation sort mode. Refuses (no state change,
+## no announcement) while the roadmap has no modeled rows.
+func cycle_sort(step: int = 1) -> bool:
+	if not _has_roadmap_data() or _sort_button == null:
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	_sort_mode = str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	_apply_order()
+	_announce(_sort_announcement(), "sort")
+	return true
+
+
+## Select a known deterministic sort mode. Unknown codes and empty/unavailable
+## states are refused; an empty alias selects Default. Session-only: never
+## writes a store, save, or export.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not _has_roadmap_data() or _sort_button == null:
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_apply_order()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset session sort to Default. Called when the dashboard opens (reveal),
+## when the roadmap becomes unavailable, and by tests. Never writes a save.
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_apply_order()
+	if announce_change and _has_roadmap_data():
+		_announce(_sort_announcement(), "sort")
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+## Re-derive the display order from the current mode/state, reorder the age
+## blocks, and keep the row ring in the same order so display, a11y, focus,
+## and Copy/Export all agree. Default is a no-op beyond refreshing the label.
+func _apply_order() -> void:
+	if not bool(_state.get("available", false)):
+		_sort_mode = SORT_DEFAULT
+	var order := _display_order()
+	if order != _row_order:
+		_row_order.clear()
+		for age in order:
+			_row_order.append(str(age))
+		_rows.clear()
+		for age in _row_order:
+			_rows.append(_row_by_age[age] as Button)
+		_reorder_blocks(_row_order)
+		if is_inside_tree():
+			_wire_focus_ring()
+	_refresh_sort_label()
+
+
+## Age ids in deterministic display order. Default (and every unavailable
+## state) keeps the chronological AGE_ORDER exactly as before.
+func _display_order() -> Array:
+	var order: Array = []
+	for age in AGE_ORDER:
+		order.append(age)
+	if _sort_mode == SORT_DEFAULT or not bool(_state.get("available", false)):
+		return order
+	order.sort_custom(_age_before)
+	return order
+
+
+## Move the age blocks (button + detail) into display order while keeping the
+## non-age children (title, summary, reason, sort, actions, status, live) in
+## place.
+func _reorder_blocks(order: Array) -> void:
+	if _block_by_age.is_empty():
+		return
+	var base := 0x7fffffff
+	for age in AGE_ORDER:
+		var block = _block_by_age.get(age, null)
+		if block == null:
+			return
+		base = mini(base, (block as Node).get_index())
+	for position in order.size():
+		var target = _block_by_age.get(str(order[position]), null)
+		if target != null:
+			move_child(target, base + position)
+
+
+func _ages_by_id() -> Dictionary:
+	var by_age: Dictionary = {}
+	var raw_ages = _state.get("ages", null)
+	if raw_ages is Array:
+		for raw in raw_ages:
+			if raw is Dictionary:
+				var age := str(raw.get("age", ""))
+				if AGE_ORDER.has(age) and not by_age.has(age):
+					by_age[age] = raw
+	return by_age
+
+
+## Primary sort value for one age. `present=false` means the compared field is
+## absent/invalid; those rows always sort last.
+func _age_primary(age: String, by_age: Dictionary) -> Dictionary:
+	var entry: Dictionary = by_age.get(age, {})
+	match _sort_mode:
+		SORT_NAME:
+			var label := _age_label(age)
+			return {
+				"present": not label.strip_edges().is_empty(),
+				"text": label,
+				"value": 0.0,
+			}
+		SORT_STATUS:
+			var code := str(entry.get("state", ""))
+			return {
+				"present": STATUS_SORT_RANK.has(code),
+				"text": "",
+				"value": float(STATUS_SORT_RANK.get(
+					code, STATUS_SORT_RANK.size())),
+			}
+		SORT_THRESHOLD:
+			var threshold = _int_or_null(entry.get("threshold", null))
+			return {
+				"present": threshold != null and int(threshold) >= 0,
+				"text": "",
+				"value": float(threshold) if threshold != null else 0.0,
+			}
+	return {"present": true, "text": "", "value": float(AGE_ORDER.find(age))}
+
+
+## Stable comparator: present values first, then the mode's primary compare,
+## then the age id (AGE_ORDER index) so equal keys never reorder arbitrarily.
+func _age_before(left, right) -> bool:
+	var left_age := str(left)
+	var right_age := str(right)
+	var by_age := _ages_by_id()
+	var a := _age_primary(left_age, by_age)
+	var b := _age_primary(right_age, by_age)
+	var a_present := bool(a.get("present", false))
+	var b_present := bool(b.get("present", false))
+	if a_present != b_present:
+		return a_present
+	if a_present:
+		var compared := 0
+		if _sort_mode == SORT_NAME:
+			compared = _natural_compare(
+				str(a.get("text", "")), str(b.get("text", ""))
+			)
+		else:
+			compared = _numeric_compare(
+				float(a.get("value", 0.0)), float(b.get("value", 0.0))
+			)
+		if compared != 0:
+			return compared < 0
+	return AGE_ORDER.find(left_age) < AGE_ORDER.find(right_age)
+
+
+func _numeric_compare(left: float, right: float) -> int:
+	if left == right:
+		return 0
+	return -1 if left < right else 1
+
+
+## Case-insensitive natural comparison: digit runs compare numerically, so
+## "Age 2" precedes "Age 10" instead of sorting lexically.
+func _natural_compare(left: String, right: String) -> int:
+	var a := left.to_lower()
+	var b := right.to_lower()
+	var i := 0
+	var j := 0
+	while i < a.length() and j < b.length():
+		var ca := a.substr(i, 1)
+		var cb := b.substr(j, 1)
+		if ca.is_valid_int() and cb.is_valid_int():
+			var start_a := i
+			while i < a.length() and a.substr(i, 1).is_valid_int():
+				i += 1
+			var start_b := j
+			while j < b.length() and b.substr(j, 1).is_valid_int():
+				j += 1
+			var na := a.substr(start_a, i - start_a).to_int()
+			var nb := b.substr(start_b, j - start_b).to_int()
+			if na != nb:
+				return -1 if na < nb else 1
+		else:
+			if ca != cb:
+				return -1 if ca < cb else 1
+			i += 1
+			j += 1
+	if i < a.length():
+		return 1
+	if j < b.length():
+		return -1
+	return 0
+
+
+func _sort_mode_text(mode: String) -> String:
+	var spec: Array = SORT_KEYS.get(mode, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return _t("base.ui.age_roadmap.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(
+		_t("base.ui.age_roadmap.sort.label", "Sort: {mode}", {"mode": mode_text}),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_name = _clip(
+		_t(
+			"base.ui.age_roadmap.sort.a11y_name",
+			"Sort age rows: {mode}",
+			{"mode": mode_text}
+		),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.age_roadmap.sort.a11y_desc",
+			"Press Enter, Space, A, Left, or Right to change the age sort order."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	var count := _row_order.size()
+	if count == 0:
+		return _t(
+			"base.ui.age_roadmap.sort.announce_empty",
+			"Sorted by {mode}. No age rows.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.age_roadmap.sort.announce",
+		"Sorted by {mode}. {count} ages.",
+		{"mode": mode_text, "count": _fmt_int(count)}
+	)
+
+
 # --- copy / export ---------------------------------------------------------
 
 func copy_button() -> Button:
@@ -1043,9 +1429,9 @@ func last_announcement_kind() -> String:
 
 
 func action_focus_neighbors_ok() -> bool:
-	if _copy_button == null or _export_button == null:
+	if _sort_button == null or _copy_button == null or _export_button == null:
 		return false
-	for button in [_copy_button, _export_button]:
+	for button in [_sort_button, _copy_button, _export_button]:
 		if not button.has_theme_stylebox_override("focus"):
 			return false
 		if button.focus_mode != Control.FOCUS_ALL:
@@ -1463,7 +1849,7 @@ func export_rows() -> Array:
 				var age_key := str(raw_entry.get("age", ""))
 				if AGE_ORDER.has(age_key) and not by_age.has(age_key):
 					by_age[age_key] = raw_entry
-	for age_key in AGE_ORDER:
+	for age_key in _display_order():
 		if not by_age.has(age_key):
 			_export_add(
 				rows, section_age, age_key,
@@ -2022,18 +2408,21 @@ func _on_export_pressed() -> void:
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_sort_button, _copy_button, _export_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		if actions[i] != null and (actions[i] as Button).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	if actions[next] != null:
+		(actions[next] as Button).grab_focus()
 
 
 func _activate_action() -> void:
-	if _copy_button != null and _copy_button.has_focus():
+	if _sort_button != null and _sort_button.has_focus():
+		cycle_sort(1)
+	elif _copy_button != null and _copy_button.has_focus():
 		copy_age_roadmap()
 	elif _export_button != null and _export_button.has_focus():
 		export_age_roadmap()
@@ -2045,11 +2434,15 @@ func _update_action_availability() -> void:
 	var populated := _has_roadmap_data()
 	_action_bar.visible = populated
 	var open := is_visible_in_tree()
+	if _sort_button != null:
+		_sort_button.disabled = not populated or not open
 	if _copy_button != null:
 		_copy_button.disabled = not populated or not open
 	if _export_button != null:
 		_export_button.disabled = not populated or not open
 	if (not populated or not open) and has_action_focus():
+		if _sort_button != null and _sort_button.has_focus():
+			_sort_button.release_focus()
 		if _copy_button != null and _copy_button.has_focus():
 			_copy_button.release_focus()
 		if _export_button != null and _export_button.has_focus():
@@ -2119,20 +2512,28 @@ func _wire_focus_ring() -> void:
 		var next := _rows[(index + 1) % _rows.size()]
 		_rows[index].focus_neighbor_top = previous.get_path()
 		_rows[index].focus_neighbor_bottom = next.get_path()
-	if _copy_button != null and _export_button != null:
-		_copy_button.focus_neighbor_left = _export_button.get_path()
-		_copy_button.focus_neighbor_right = _export_button.get_path()
-		_export_button.focus_neighbor_left = _copy_button.get_path()
-		_export_button.focus_neighbor_right = _copy_button.get_path()
-		var action_top: NodePath = _copy_button.get_path()
-		var action_bottom: NodePath = _export_button.get_path()
+	var actions: Array = []
+	if _sort_button != null:
+		actions.append(_sort_button)
+	if _copy_button != null:
+		actions.append(_copy_button)
+	if _export_button != null:
+		actions.append(_export_button)
+	if actions.size() >= 2:
+		for index in actions.size():
+			var previous = actions[
+				(index - 1 + actions.size()) % actions.size()]
+			var next = actions[(index + 1) % actions.size()]
+			(actions[index] as Button).focus_neighbor_left = previous.get_path()
+			(actions[index] as Button).focus_neighbor_right = next.get_path()
+		var action_top: NodePath = (actions[0] as Button).get_path()
+		var action_bottom: NodePath = (actions[0] as Button).get_path()
 		if not _rows.is_empty():
 			action_top = _rows[_rows.size() - 1].get_path()
 			action_bottom = _rows[0].get_path()
-		_copy_button.focus_neighbor_top = action_top
-		_copy_button.focus_neighbor_bottom = action_bottom
-		_export_button.focus_neighbor_top = action_top
-		_export_button.focus_neighbor_bottom = action_bottom
+		for action in actions:
+			(action as Button).focus_neighbor_top = action_top
+			(action as Button).focus_neighbor_bottom = action_bottom
 
 
 func _make_focus_ring() -> StyleBoxFlat:
