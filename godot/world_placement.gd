@@ -3039,7 +3039,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					advisor_panel.copy_advisor()
 				return
-			if advisor_panel.has_action_focus() \
+			if (advisor_panel.has_action_focus() \
+					or advisor_panel.has_history_sort_focus()) \
 					and not event.shift_pressed and not event.ctrl_pressed \
 					and not event.alt_pressed \
 					and event.physical_keycode in [
@@ -3388,10 +3389,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				if advisor_panel.handle_accept():
 					return
 				return
-			# A activates a focused history Copy/Export action (the row A
+			# A activates a focused history Sort/Copy/Export action (the row A
 			# binding above stays acknowledge-only).
 			if dashboard_visible and advisor_panel != null \
-					and advisor_panel.has_history_action_focus() \
+					and (advisor_panel.has_history_action_focus() \
+						or advisor_panel.has_history_sort_focus()) \
 					and event.physical_keycode == KEY_A \
 					and not event.shift_pressed and not event.ctrl_pressed \
 					and not event.alt_pressed:

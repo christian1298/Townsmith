@@ -31,13 +31,17 @@ extends RefCounted
 ## state without creating or deleting anything.
 ##
 ## The same class owns the advisor-history Copy / Export TSV model
-## (`base.ui.advisor.history.*`): every modeled history entry in displayed
-## (newest-first) order independent of the visible four-row slice, scroll, or
-## focus, with localized headers, `—` plus a Missing reason for absent fields,
-## standard TSV quoting, an injectable clipboard seam, and a bounded atomic
-## `user://exports/advisor_history.tsv` write. Exporting is read-only: it never
-## mutates the entries, acknowledgements, mutes, dismissals, profile file, save,
-## or checksum.
+## (`base.ui.advisor.history.*`): every modeled history entry in the active
+## display order independent of the visible four-row slice, scroll, or focus,
+## with localized headers, `—` plus a Missing reason for absent fields, standard
+## TSV quoting, an injectable clipboard seam, and a bounded atomic
+## `user://exports/advisor_history.tsv` write. The session-only sort modes
+## (Default, Newest, Oldest, Severity, Advisor, Name) reorder the same modeled
+## set the panel displays; Default keeps the stored newest-first order, and
+## every mode ends on deterministic sequence/recency tie-breakers so equal keys
+## never depend on hash order. Exporting is read-only: it never mutates the
+## entries, acknowledgements, mutes, dismissals, profile file, save, checksum,
+## or the active sort.
 
 const Profile = preload("res://profile.gd")
 
@@ -52,6 +56,21 @@ const MAX_TARGET_LENGTH := 80
 const MAX_FILE_BYTES := 65536
 const ACTIONS := ["ack", "dismiss"]
 const SEVERITIES := ["critical", "warning", "info"]
+
+## Session-only history display sorts. Default is the stored newest-first
+## order; every other mode shares the same modeled set with the panel rows and
+## Copy/Export.
+const SORT_ORDER := ["default", "newest", "oldest", "severity", "advisor", "name"]
+const SORT_KEYS := {
+	"default": ["base.ui.advisor.history.sort.default", "Default"],
+	"newest": ["base.ui.advisor.history.sort.newest", "Newest first"],
+	"oldest": ["base.ui.advisor.history.sort.oldest", "Oldest first"],
+	"severity": ["base.ui.advisor.history.sort.severity", "Severity"],
+	"advisor": ["base.ui.advisor.history.sort.advisor", "Advisor"],
+	"name": ["base.ui.advisor.history.sort.name", "Name"],
+}
+## Attention-first severity rank for the Severity sort; unknown values last.
+const SEVERITY_RANK := {"critical": 0, "warning": 1, "info": 2}
 
 ## History export model (mirrors the toast-centre full-history contract).
 const NOT_AVAILABLE := "—"
@@ -484,6 +503,7 @@ var _export_dismissed: Dictionary = {}
 var _export_dir := ""
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
+var _sort_mode := "default"
 var _last_copied_text := ""
 var _last_exported_text := ""
 var _last_export_path := ""
@@ -493,6 +513,7 @@ var _last_export_result: Dictionary = {}
 
 ## Bind one snapshot of history entries and state key sets. The entries are
 ## copied, never retained by reference, so an export can never mutate them.
+## The active sort mode is session state and is deliberately preserved.
 func configure(
 	entries: Array,
 	i18n = null,
@@ -520,11 +541,192 @@ func entry_count() -> int:
 	return _export_entries.size()
 
 
-## Every modeled entry in displayed order: newest first, the same order as the
-## panel's history rows and the profile file. Independent of the four-row
-## visible slice, scroll, and focus.
+# --- sort ------------------------------------------------------------------
+#
+# Session-only display order shared by the panel's four-row slice and Copy /
+# Export. `configure()` never resets it; callers reset explicitly on reload or
+# New City. No sort mode writes a file, save, or checksum.
+
+func sort_modes() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+## Select a known deterministic sort mode directly. Unknown codes are refused
+## and an empty string aliases Default.
+func select_sort(mode: String) -> bool:
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = "default"
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	return true
+
+
+## Cycle Default -> Newest -> Oldest -> Severity -> Advisor -> Name -> Default.
+func cycle_sort(step: int = 1) -> bool:
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	_sort_mode = str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	return true
+
+
+func reset_sort() -> void:
+	_sort_mode = "default"
+
+
+func sort_mode_text(mode: String = "") -> String:
+	var active := _sort_mode if mode.is_empty() else mode
+	var spec: Array = SORT_KEYS.get(active, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return _t("base.ui.advisor.history.sort.default", "Default")
+
+
+func sort_text() -> String:
+	return _t(
+		"base.ui.advisor.history.sort.label",
+		"Sort: {mode}",
+		{"mode": sort_mode_text()}
+	)
+
+
+func sort_announcement() -> String:
+	if _export_entries.is_empty():
+		return _t(
+			"base.ui.advisor.history.sort.announce_empty",
+			"Sorted by {mode}. No history rows.",
+			{"mode": sort_mode_text()}
+		)
+	return _t(
+		"base.ui.advisor.history.sort.announce",
+		"Sorted by {mode}. {rows} history rows.",
+		{"mode": sort_mode_text(), "rows": str(_export_entries.size())}
+	)
+
+
+## Bounded a11y name/description for the focusable Sort control.
+func sort_a11y() -> Dictionary:
+	return {
+		"name": _bounded_a11y(_t(
+			"base.ui.advisor.history.sort.a11y_name",
+			"Sort advisor history: {mode}",
+			{"mode": sort_mode_text()}
+		)),
+		"description": _bounded_a11y(_t(
+			"base.ui.advisor.history.sort.a11y_desc",
+			"Press Enter, Space, A, Left, or Right to change the history sort order."
+		)),
+	}
+
+
+## Every modeled entry in the active order. Default returns the stored
+## newest-first order unchanged; the other modes sort a decorated copy whose
+## final tie-breaker is the stored sequence, so equal keys never depend on
+## payload or dictionary order. Independent of the four-row visible slice,
+## scroll, and focus.
 func ordered_entries() -> Array:
-	return _export_entries.duplicate(true)
+	var decorated: Array = []
+	for index in _export_entries.size():
+		var raw = _export_entries[index]
+		if raw is Dictionary:
+			decorated.append({"entry": raw, "sequence": index})
+	if _sort_mode != "default":
+		decorated.sort_custom(_entry_less)
+	var ordered: Array = []
+	for item in decorated:
+		ordered.append((item["entry"] as Dictionary).duplicate(true))
+	return ordered
+
+
+## Deterministic per-mode order for one decorated `{entry, sequence}` pair:
+##   Newest - simulated stamp descending (day, then time), unstamped last.
+##   Oldest - simulated stamp ascending, unstamped last.
+##   Severity - attention-first critical -> warning -> info -> unknown.
+##   Advisor - advisor code ascending.
+##   Name   - localized advisor title, case-insensitive, then code.
+## Every mode falls through to recency (newest first) and finally the stored
+## sequence, so equal keys keep a stable, payload-independent order.
+func _entry_less(left: Dictionary, right: Dictionary) -> bool:
+	var a: Dictionary = left.get("entry", {})
+	var b: Dictionary = right.get("entry", {})
+	match _sort_mode:
+		"newest":
+			return _recency_less(left, right)
+		"oldest":
+			var a_stamp := _stamp_minutes(a)
+			var b_stamp := _stamp_minutes(b)
+			if (a_stamp >= 0) != (b_stamp >= 0):
+				return a_stamp >= 0
+			if a_stamp >= 0 and a_stamp != b_stamp:
+				return a_stamp < b_stamp
+		"severity":
+			var a_rank := int(SEVERITY_RANK.get(
+				str(a.get("severity", "")), SEVERITY_RANK.size()))
+			var b_rank := int(SEVERITY_RANK.get(
+				str(b.get("severity", "")), SEVERITY_RANK.size()))
+			if a_rank != b_rank:
+				return a_rank < b_rank
+			return _recency_less(left, right)
+		"advisor":
+			var a_code := _entry_code(a)
+			var b_code := _entry_code(b)
+			if a_code != b_code:
+				return a_code < b_code
+			return _recency_less(left, right)
+		"name":
+			var a_name := _entry_name(a).to_lower()
+			var b_name := _entry_name(b).to_lower()
+			if a_name != b_name:
+				return a_name < b_name
+			var a_name_code := _entry_code(a)
+			var b_name_code := _entry_code(b)
+			if a_name_code != b_name_code:
+				return a_name_code < b_name_code
+			return _recency_less(left, right)
+	return int(left.get("sequence", 0)) < int(right.get("sequence", 0))
+
+
+## Newest-first recency: stamped entries by descending simulated stamp,
+## unstamped entries after them, then the stored sequence.
+func _recency_less(left: Dictionary, right: Dictionary) -> bool:
+	var a_entry: Dictionary = left.get("entry", {})
+	var b_entry: Dictionary = right.get("entry", {})
+	var a_stamp := _stamp_minutes(a_entry)
+	var b_stamp := _stamp_minutes(b_entry)
+	if (a_stamp >= 0) != (b_stamp >= 0):
+		return a_stamp >= 0
+	if a_stamp >= 0 and a_stamp != b_stamp:
+		return a_stamp > b_stamp
+	return int(left.get("sequence", 0)) < int(right.get("sequence", 0))
+
+
+## Absolute simulated minutes for a valid day/HH:MM pair, or -1 when absent.
+func _stamp_minutes(entry: Dictionary) -> int:
+	var day := valid_day(entry.get("day", -1))
+	var time_text := valid_time(entry.get("time", ""))
+	if day < 0 or time_text.is_empty():
+		return -1
+	var parts := time_text.split(":", true)
+	return (day - 1) * MINUTES_PER_DAY + int(parts[0]) * 60 + int(parts[1])
+
+
+func _entry_code(entry: Dictionary) -> String:
+	var code := str(entry.get("code", "")).strip_edges()
+	if code.is_empty():
+		code = key_code(str(entry.get("key", "")))
+	return code
+
+
+func _entry_name(entry: Dictionary) -> String:
+	var code := _entry_code(entry)
+	var title := ""
+	if not code.is_empty() and _export_i18n != null:
+		title = str(_export_i18n.advisor_title(code, "")).strip_edges()
+	return title if not title.is_empty() else code
 
 
 func set_export_dir(dir: String) -> void:
