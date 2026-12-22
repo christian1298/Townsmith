@@ -16,6 +16,14 @@ Regenerate after changing the generator:
 python3 scripts/gen_pack_test_font.py
 ```
 
+`--json` prints one deterministic compact JSON object (base names, glyph and
+codepoint counts, codepoint ranges, byte sizes, SHA-256) instead of the size
+lines; `--output DIR` writes to another directory, e.g. for a throwaway run:
+
+```bash
+python3 scripts/gen_pack_test_font.py --output /tmp/pack_fonts --json
+```
+
 Both files stay far below the 20 KB test-binary budget. Do not replace them
 with a real font family: a large binary would make the smoke fixture hard to
 audit and would hide the synthetic-glyph fallback assertion.
