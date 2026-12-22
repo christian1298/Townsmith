@@ -39,6 +39,7 @@ extends RefCounted
 ## See docs/102 §5 for the conflict rules, contexts, and the allowed pair.
 
 const InputBindings = preload("res://input_bindings.gd")
+const Profile = preload("res://profile.gd")
 
 ## Groups only label the catalog for docs and the audit; conflict checks use
 ## contexts. Every table entry belongs to exactly one group.
@@ -750,6 +751,463 @@ static func startup_line(bindings = null) -> String:
 		"warn" if count > 0 else "ok",
 		count,
 	]
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# Read-only table over every modeled conflict (docs/102 §5). One row per
+# `scan()` entry in its deterministic slot-then-catalog order, so the Settings
+# list's selection, scroll, search, focus, and locale UI state can neither
+# reorder nor filter it. The columns mirror only what the panel models: the
+# active profile, both action ids and labels, the shared binding, the shared
+# contexts, the binding kind, and an explicit Missing reason.
+
+const EXPORT_FILENAME := "keybind_conflicts.tsv"
+const EXPORT_DIR := "user://exports"
+const EXPORT_MAX_ROWS := 1024
+const EXPORT_MAX_BYTES := 1_048_576
+const EXPORT_DASH := "—"
+const EXPORT_COLUMN_IDS := [
+	"profile", "action", "label", "binding", "conflicts_with",
+	"conflict_label", "contexts", "kind", "missing",
+]
+const EXPORT_COLUMN_FALLBACKS := {
+	"profile": "Profile",
+	"action": "Action",
+	"label": "Label",
+	"binding": "Binding",
+	"conflicts_with": "Conflicts with",
+	"conflict_label": "Conflicting action",
+	"contexts": "Contexts",
+	"kind": "Kind",
+	"missing": "Missing",
+}
+
+
+## Localized header row, in the fixed `EXPORT_COLUMN_IDS` order.
+static func export_columns(i18n = null) -> Array:
+	var columns: Array = []
+	for raw_id in EXPORT_COLUMN_IDS:
+		var column_id := str(raw_id)
+		columns.append(_export_t(
+			i18n,
+			"base.ui.menu.settings.conflicts.export.column." + column_id,
+			str(EXPORT_COLUMN_FALLBACKS.get(column_id, column_id))
+		))
+	return columns
+
+
+## Every modeled conflict row plus its counts. `conflicts` defaults to
+## `scan(bindings)`; the seam lets a smoke feed a malformed row without
+## touching a profile. Missing values carry an explicit reason.
+static func export_stats(
+	bindings = null, i18n = null, conflicts = null
+) -> Dictionary:
+	var map: Dictionary = (
+		(bindings as Dictionary).duplicate(true)
+		if bindings is Dictionary else live_bindings()
+	)
+	var items: Array = conflicts if conflicts is Array else scan(map)
+	var none_text := _export_t(
+		i18n, "base.ui.menu.settings.conflicts.export.none", "None"
+	)
+	var profile := Profile.active_profile()
+	var rows: Array = []
+	var missing := 0
+	for raw in items:
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		var reasons: Array = []
+		var action_id := _export_action(
+			str(entry.get("a", "")), i18n, reasons
+		)
+		var other_id := _export_action(
+			str(entry.get("b", "")), i18n, reasons
+		)
+		var label := _export_label(str(entry.get("a", "")), i18n, reasons)
+		var other_label := _export_label(
+			str(entry.get("b", "")), i18n, reasons
+		)
+		var slot := {
+			"kind": str(entry.get("kind", "key")),
+			"code": int(entry.get("code", 0)),
+			"mod": str(entry.get("mod", "none")),
+		}
+		var binding := _export_slot(slot, i18n, reasons)
+		var kind := _export_kind(str(slot["kind"]), i18n, reasons)
+		var contexts: Array = []
+		for context in entry.get("contexts", []):
+			contexts.append(str(context))
+		contexts.sort()
+		var context_text := ", ".join(PackedStringArray(contexts))
+		if contexts.is_empty():
+			context_text = EXPORT_DASH
+			reasons.append(_export_t(
+				i18n,
+				"base.ui.menu.settings.conflicts.export.missing.context",
+				"No shared context"
+			))
+		rows.append([
+			profile,
+			action_id,
+			label,
+			binding,
+			other_id,
+			other_label,
+			context_text,
+			kind,
+			(
+				" · ".join(PackedStringArray(reasons))
+				if not reasons.is_empty() else none_text
+			),
+		])
+		if not reasons.is_empty():
+			missing += 1
+	return {
+		"rows": rows,
+		"count": rows.size(),
+		"missing": missing,
+		"profile": profile,
+	}
+
+
+static func export_rows(bindings = null, i18n = null, conflicts = null) -> Array:
+	return export_stats(bindings, i18n, conflicts).get("rows", [])
+
+
+static func export_summary(bindings = null, i18n = null, conflicts = null) -> String:
+	var stats := export_stats(bindings, i18n, conflicts)
+	return _export_t(
+		i18n,
+		"base.ui.menu.settings.conflicts.export.summary",
+		"Keybind conflicts — {profile} · {rows} rows · {missing} missing",
+		{
+			"profile": str(stats.get("profile", "")),
+			"rows": _export_int(i18n, int(stats.get("count", 0))),
+			"missing": _export_int(i18n, int(stats.get("missing", 0))),
+		}
+	)
+
+
+static func export_missing_summary(missing: int, i18n = null) -> String:
+	return _export_t(
+		i18n,
+		"base.ui.menu.settings.conflicts.export.missing_summary",
+		"Missing values: {count}",
+		{"count": _export_int(i18n, missing)}
+	)
+
+
+## Localized summary lines plus the escaped header and rows, LF endings, and a
+## trailing newline. Empty when there is nothing modeled to export.
+static func export_build_text(
+	bindings = null, i18n = null, conflicts = null
+) -> String:
+	var stats := export_stats(bindings, i18n, conflicts)
+	if int(stats.get("count", 0)) <= 0:
+		return ""
+	var summary := export_summary(bindings, i18n, conflicts).replace(
+		"\r", " "
+	).replace("\n", " ")
+	var missing_line := export_missing_summary(
+		int(stats.get("missing", 0)), i18n
+	).replace("\r", " ").replace("\n", " ")
+	return (
+		"# " + summary + "\n# " + missing_line + "\n"
+		+ format_tsv(export_columns(i18n), stats.get("rows", []))
+	)
+
+
+static func export_within_bounds(
+	bindings = null, i18n = null,
+	max_rows: int = EXPORT_MAX_ROWS, max_bytes: int = EXPORT_MAX_BYTES,
+	conflicts = null
+) -> bool:
+	var stats := export_stats(bindings, i18n, conflicts)
+	var count := int(stats.get("count", 0))
+	var limit_rows := max_rows if max_rows > 0 else EXPORT_MAX_ROWS
+	var limit_bytes := max_bytes if max_bytes > 0 else EXPORT_MAX_BYTES
+	if count <= 0 or count > limit_rows:
+		return false
+	return (
+		export_build_text(bindings, i18n, conflicts)
+		.to_utf8_buffer().size() <= limit_bytes
+	)
+
+
+## Standard TSV field escaping: backslashes are doubled so an escaped tab can
+## never be mistaken for a literal one; fields with tabs, newlines, carriage
+## returns, or quotes are double-quoted with quotes doubled.
+static func tsv_escape(value: String) -> String:
+	var text := value.replace("\\", "\\\\")
+	if not (
+		text.contains("\t") or text.contains("\n")
+		or text.contains("\r") or text.contains("\"")
+	):
+		return text
+	return "\"" + text.replace("\"", "\"\"") + "\""
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for raw_row in rows:
+		var row: Array = raw_row if raw_row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for index in columns.size():
+			var cell := str(row[index]) if index < row.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+## Write the modeled table atomically through a `.tmp` sibling plus rename.
+## `path` may be a file, a directory, or a trailing-slash directory. Only the
+## export file is written. Row/byte caps refuse before any file is touched.
+static func export_tsv(
+	path: String = "",
+	bindings = null,
+	i18n = null,
+	max_rows: int = EXPORT_MAX_ROWS,
+	max_bytes: int = EXPORT_MAX_BYTES
+) -> Dictionary:
+	var stats := export_stats(bindings, i18n)
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": int(stats.get("count", 0)),
+		"missing": int(stats.get("missing", 0)),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	if int(stats.get("count", 0)) <= 0:
+		result["status"] = "empty"
+		result["error"] = "empty"
+		return result
+	var limit_rows := max_rows if max_rows > 0 else EXPORT_MAX_ROWS
+	var limit_bytes := max_bytes if max_bytes > 0 else EXPORT_MAX_BYTES
+	if int(stats.get("count", 0)) > limit_rows:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		return result
+	var content := export_build_text(bindings, i18n)
+	result["bytes"] = content.to_utf8_buffer().size()
+	if int(result["bytes"]) > limit_bytes:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = EXPORT_DIR.path_join(EXPORT_FILENAME)
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	elif not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["text"] = content
+	return result
+
+
+## Copy the modeled table. The injectable `clipboard_seam(text) -> bool` is the
+## headless test hook; the real DisplayServer clipboard is used only when
+## available. A refused or headless clipboard reports unavailable honestly
+## while the exact text stays recorded in the result.
+static func copy_tsv(
+	bindings = null, i18n = null, clipboard_seam := Callable()
+) -> Dictionary:
+	var stats := export_stats(bindings, i18n)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"rows": int(stats.get("count", 0)),
+		"bytes": 0,
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"reason": "",
+	}
+	if int(stats.get("count", 0)) <= 0:
+		return result
+	var text := export_build_text(bindings, i18n)
+	result["bytes"] = text.to_utf8_buffer().size()
+	result["text"] = text
+	if clipboard_seam.is_valid():
+		var accepted = clipboard_seam.call(text)
+		var copied := bool(accepted)
+		result["clipboard"] = copied
+		result["written"] = copied
+		result["status"] = "copied" if copied else "unavailable"
+		if not copied:
+			result["reason"] = "refused"
+	else:
+		var headless := DisplayServer.get_name() == "headless"
+		if not headless and DisplayServer.has_feature(
+				DisplayServer.FEATURE_CLIPBOARD):
+			DisplayServer.clipboard_set(text)
+			result["clipboard"] = true
+			result["written"] = true
+			result["status"] = "copied"
+		else:
+			result["status"] = "unavailable"
+			result["reason"] = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	return result
+
+
+static func _export_action(action_id: String, i18n, reasons: Array) -> String:
+	var text := action_id.strip_edges()
+	if text.is_empty():
+		reasons.append(_export_t(
+			i18n,
+			"base.ui.menu.settings.conflicts.export.missing.action",
+			"No action"
+		))
+		return EXPORT_DASH
+	return text
+
+
+static func _export_label(action_id: String, i18n, reasons: Array) -> String:
+	var text := _export_t(i18n, label_key(action_id), "")
+	if text.is_empty() or text.begins_with("!") or not exists(action_id):
+		reasons.append(_export_t(
+			i18n,
+			"base.ui.menu.settings.conflicts.export.missing.label",
+			"No action label"
+		))
+		return EXPORT_DASH
+	return text
+
+
+static func _export_slot(slot: Dictionary, i18n, reasons: Array) -> String:
+	var kind := str(slot.get("kind", "key"))
+	var code := int(slot.get("code", 0))
+	if kind == "pad":
+		var pad := InputBindings.pad_button_label(code)
+		if pad.is_empty():
+			reasons.append(_export_t(
+				i18n,
+				"base.ui.menu.settings.conflicts.export.missing.binding",
+				"No binding"
+			))
+			return EXPORT_DASH
+		return pad
+	if kind == "axis":
+		return _export_t(
+			i18n,
+			"base.ui.menu.settings.conflicts.export.axis",
+			"Axis {axis}",
+			{"axis": str(code)}
+		)
+	if kind != "key" or code <= 0:
+		reasons.append(_export_t(
+			i18n,
+			"base.ui.menu.settings.conflicts.export.missing.binding",
+			"No binding"
+		))
+		return EXPORT_DASH
+	var label := OS.get_keycode_string(code)
+	if label.is_empty():
+		label = "#%d" % code
+	return _export_mod_prefix(str(slot.get("mod", "none"))) + label
+
+
+static func _export_kind(kind: String, i18n, reasons: Array) -> String:
+	match kind:
+		"key":
+			return _export_t(
+				i18n, "base.ui.menu.settings.conflicts.export.kind.key", "Key"
+			)
+		"pad":
+			return _export_t(
+				i18n,
+				"base.ui.menu.settings.conflicts.export.kind.pad",
+				"Gamepad"
+			)
+		"axis":
+			return _export_t(
+				i18n, "base.ui.menu.settings.conflicts.export.kind.axis", "Axis"
+			)
+	reasons.append(_export_t(
+		i18n,
+		"base.ui.menu.settings.conflicts.export.missing.kind",
+		"Unknown binding kind"
+	))
+	return EXPORT_DASH
+
+
+static func _export_mod_prefix(mod: String) -> String:
+	match mod:
+		"ctrl":
+			return "Ctrl+"
+		"shift":
+			return "Shift+"
+		"alt":
+			return "Alt+"
+		"meta":
+			return "Meta+"
+	return ""
+
+
+## Localized text with an English fallback, so the model also works without an
+## i18n object (headless model tests) and never leaks a raw `!key!`.
+static func _export_t(
+	i18n, key: String, fallback: String, params: Dictionary = {}
+) -> String:
+	if i18n != null and i18n.has_method("t"):
+		var text := str(i18n.t(key, params))
+		if not text.is_empty() and not text.begins_with("!"):
+			return text
+	var out := fallback
+	for name in params.keys():
+		out = out.replace("{%s}" % str(name), str(params[name]))
+	return out
+
+
+static func _export_int(i18n, value: int) -> String:
+	if i18n != null and i18n.has_method("format_int"):
+		return str(i18n.format_int(value))
+	return str(value)
 
 
 static func _signature(action_id: String, bindings) -> String:

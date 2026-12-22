@@ -444,6 +444,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | City age transitions | `AGE_TRANSITION status=ok checks=<n> edge=1 baseline=1 once=1 jump=1 pref=1 history=1 readonly=1 i18n=1` | Once-only System announcements name the new age, unlock, and locale-formatted threshold through the existing toast/history/live-region sink; baseline no-replay on load, edge-only upward transitions, final-age-only multi-age jump, paused/photo behavior, System Off/Banner/Banner+history semantics, Reduced motion text, EN/DE strings, pseudo ≤120, and unchanged store checksums/save bytes (`scripts/smoke_age_transition.sh`) |
 | Settings rows Copy/Export TSV | `SETTINGS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 search=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` | Shared Settings **Copy** / **Export TSV** actions: focusable ring pair with Left/Right switch, Enter/Space/A/click activation, and Ctrl+C; all 29 modeled settings rows in canonical section/key order independent of search/scroll/focus/payload order, 10 localized columns with `—` + localized Missing reasons for absent/invalid fields, TSV quoting/trailing newline, atomic `user://exports/settings.tsv` overwrite with 1,024-row/1 MiB bounds and closed/hidden/empty/unavailable/IO-failure refusals, headless clipboard fallback, bounded status/live/a11y EN/DE/pseudo text, and unchanged settings file/statics/controls/bindings (`scripts/smoke_settings_export.sh`) |
 | Keybind profiles Copy/Export TSV | `KEYBIND_PROFILES_EXPORT status=ok checks=<n> copy=1 export=1 full=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` | Keybind profiles **Copy** / **Export TSV** actions: focusable ring pair with Left/Right switch, pad accept, and Ctrl+C while the pair owns focus; all 132 catalog actions in ascending action-id order with 13 localized columns, independent of import-picker selection/scroll, search, scroll, focus, locale UI state, and payload order; `None` for unbound optional slots and `—` + localized Missing reasons for absent primary bindings; conflict state and other action ids; TSV quoting for tabs/newlines/CR/quotes plus doubled backslashes, LF endings, and a trailing newline; headless clipboard fallback; atomic `user://exports/keybind_profiles.tsv` overwrite with 1,024-row/1 MiB caps and closed/hidden/empty/unavailable/oversize/IO-failure refusals; bounded status/live/a11y EN/DE/pseudo text; unchanged bindings, settings file, and saved profiles (`scripts/smoke_keybind_profiles_export.sh`) |
+| Keybind conflicts Copy/Export TSV | `KEYBIND_CONFLICTS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 order=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` | Conflict list **Copy** / **Export TSV** actions: focusable pair below the conflict toggle with Left/Right switch, pad accept, and Ctrl+C while the pair owns focus; every catalog conflict in deterministic slot-then-action order with nine localized columns, independent of list selection/scroll/search/focus/locale UI state; `—` + localized Missing reasons for absent action/label/binding/kind/context; TSV quoting for tabs/newlines/CR/quotes plus doubled backslashes, LF endings, and a trailing newline; headless clipboard fallback; atomic `user://exports/keybind_conflicts.tsv` overwrite with 1,024-row/1 MiB caps and closed/hidden/empty/unavailable/oversize/IO-failure refusals; bounded status/live/a11y EN/DE/pseudo text; unchanged bindings, settings file, and saved profiles (`scripts/smoke_keybind_conflicts_export.sh`) |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu profile picker | `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` | Active id shown before Settings; existing profiles discovered under `user://profiles/<id>` plus `default` cycle; sanitized bounded create/validation/persistence; Settings retarget and restart pickup; only `user://profile.cfg` changes (settings/saves/blueprints byte-identical); CLI/env override locks and never overwrites; malformed/future preference fallback; D-pad/A/B focus ring and Reduced-motion instant open; EN/DE/pseudo bounded a11y with polite status (`scripts/smoke_profile_picker.sh`) |
 | Main-menu profile delete | `PROFILE_DELETE status=ok checks=39 confirm=1 refuse=1 remove=1 refresh=1 pad=1 i18n=1` | Helper refuses `default`, active, invalid/traversal ids, and non-directories; removes only an inactive named `user://profiles/<id>` recursively; nested symlinks are unlinked without traversing/deleting external targets; missing dir is idempotent; global saves/slots/blueprints and preference stay unchanged; picker disable/report for active/default/locked targets, Cancel-default confirmation modal with Cancel/`Esc`/pad `B` focus restoration, list refresh after confirm, 150% scroll layout, EN/DE bounded a11y (`scripts/smoke_profile_picker.sh`) |
@@ -940,6 +941,30 @@ Behavior:
   line in headless runs: `KEYBIND_CONFLICTS status=ok conflicts=0`, or
   `status=warn conflicts=N` when a saved file conflicts. It never quits, never
   blocks the menu, and the Settings row is the only additional affordance.
+- **Copy / Export TSV.** Opening the list reveals a read-only **Copy** /
+  **Export TSV** pair between the **Keybind conflicts (N)** toggle and the
+  first Reset row. Both export the whole catalog conflict scan, not just the
+  rows on screen: one row per conflict in the catalog's deterministic
+  slot-then-action order, with nine localized columns (`Profile`, `Action`,
+  `Label`, `Binding`, `Conflicts with`, `Conflicting action`, `Contexts`,
+  `Kind`, `Missing`). Action labels come from the same catalog; the binding is
+  the shared key or pad button with its modifier prefix; `Kind` is Key or
+  Gamepad; and an absent action, label, binding, kind, or shared context
+  renders `—` with an explicit Missing reason. The table is independent of the
+  list's selection, scroll, active search, focus, and locale UI state, and it
+  never reads or writes a binding or profile. It starts with localized summary
+  lines (`# Keybind conflicts — <profile> · <rows> rows · <missing> missing`
+  and `# Missing values: <n>`), uses LF endings and a trailing newline, and
+  quotes fields containing tabs, newlines, carriage returns, or quotes while
+  doubling backslashes. Copy records the exact text and reports the unavailable
+  clipboard honestly on headless; Export writes only the atomic
+  `user://exports/keybind_conflicts.tsv` (injectable directory/bounds) through
+  a `.tmp` sibling plus rename with 1,024-row / 1 MiB caps. Closed, hidden,
+  empty, unavailable, oversize, and IO-failure paths refuse with localized
+  bounded status/live/a11y text and never create or clobber the export. The
+  pair joins the Settings ring (Left/Right switches, Enter/Space/A/click
+  activates, `Ctrl+C` copies while the pair owns focus), stays EN/DE/pseudo
+  bounded, and is hidden again when the list closes or the catalog is clean.
 
 Headless contract: `scripts/smoke_keybind_conflicts.sh` runs with the isolated
 `--profile keybind_conflicts_smoke` profile and prints
@@ -952,6 +977,19 @@ and their default conflict-free mapping, a saved duplicate
 UI assignment that names Rotate, menu/world/editor/photo context separation, pad
 duplicate detection, the allowed pairs, that `base.ui.help.tools` names the new
 chords in EN/DE, and the boot line.
+
+`scripts/smoke_keybind_conflicts_export.sh` runs
+`godot/keybind_conflicts_export_smoke.tscn` twice under isolated
+`XDG_DATA_HOME` directories with `--profile keybind_conflicts_export_smoke` and
+requires identical markers
+`KEYBIND_CONFLICTS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 order=1
+escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` plus
+`KEYBIND_CONFLICTS_EXPORT_SMOKE OK ...`. It covers the full conflict table in
+catalog order, dictionary-order independence, `—` + Missing reasons, TSV
+escaping, selection/scroll/search independence, headless and injected
+clipboard copy, atomic capped export with overwrite/directory/IO refusals, the
+focus/pad/Ctrl+C pair routing, EN/DE plus pseudo bounds, and unchanged
+bindings, settings file, and profile directory.
 
 ## 6. What is not shipped yet
 
@@ -1082,6 +1120,7 @@ GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_import_picker.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
+GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts_export.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
