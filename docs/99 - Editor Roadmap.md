@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -27,7 +27,7 @@ tags: [editor, roadmap, phase-7]
 | History | Undo/redo 500 steps; shapes and selection are one batch each; visible history panel lists the last eight entries |
 | Onboarding | First-run card with Start building / Open controls, dismissed once |
 | Remesh | Only the edited chunk plus a boundary neighbour; 75-chunk full rebuild on load/accept |
-| Surface | Triplanar procedural grain/mortar over per-material vertex colours |
+| Surface | Palette texture array sampled at oriented per-face UVs, with an authored pattern per material and a procedural grain/mortar fallback |
 | Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
 | Save/load | F5/F9, three slots, metadata, save-to-library |
 | Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes), has a focusable **Copy hash** action (`Enter`/`Space`/`A`/click or `Ctrl+C` while open), and offers Export/Delete/Repair; standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview, with deterministic Copy hash (`Y`/`Ctrl+C`) and Copy details (`Ctrl+Shift+C` or focused click/Enter/Space/A) actions |
@@ -48,7 +48,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_SELECTION status=ok checks=13 copy=1 cut=1 paste=1` | Selection copy/cut/paste |
 | `EDITOR_SHAPES status=ok checks=16 line=1 box=1 mirror=1` | Line, box, mirror |
 | `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1` | Chunk-local remesh |
-| `EDITOR_SURFACE status=ok checks=8 shader=ok` | Procedural surface |
+| `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` | Palette atlas, per-face UVs, procedural fallback |
 | `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` | Grid and ruler |
 | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
 | `EDITOR_HELP status=ok checks=8 rows=19` | In-editor help |
@@ -120,7 +120,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 
 | # | Gap | Status |
 |---|---|---|
-| 1 | **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass. | Open |
+| 1 | **Textures.** Surfaces sample a code-generated palette texture array at oriented per-face UVs, with an authored pattern per material (boards, courses, shingles, pane, door leaf) and a procedural grain/mortar fallback. Painted art and per-material roughness/emissive remain follow-ups. | Shipped (v1): `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` |
 | 2 | **Stats readout.** The live solid/quad/room/footprint/cost panel shipped in #763 (`EDITOR_STATS checks=27`). | Shipped |
 | 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
 | 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
@@ -144,7 +144,7 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 | 4 | Async world save to remove the ~20 ms hitch | M | Performance | Dirty signature | Open |
 | 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Shipped (#769): `EDITOR_LIBRARY_IMPORT checks=19` |
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Shipped (#769): bounded Library popup |
-| 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
+| 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Shipped (v1): `EDITOR_SURFACE ... atlas=1 uv=1 fallback=1` |
 | 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Shipped: `EDITOR_LARGE_VOLUME` (512 × 256 × 512) |
 | 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Shipped (#770: browser gallery; #790: repair/regenerate pass, `EDITOR_THUMBNAIL_REPAIR checks=14`) |
 | 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |

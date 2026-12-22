@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -471,7 +471,16 @@ The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a
 - Uniforms: `tint` (neutral by default, reserved for selection), `detail_scale`, `grain_strength`, `mortar_strength`.
 - `world_placement` was deliberately not switched: its pins assert a `StandardMaterial3D` override and `vertex_color_use_as_albedo`, so moving it needs a separate pin review.
 
-`EDITOR_SURFACE status=ok checks=8 shader=ok` checks the shader loads, the volume material is a `ShaderMaterial`, five palette materials are distinct, and the mesh surface is readable. This is procedural detail, not authored textures; a real texture atlas is still a later rendering slice. The shipped inventory and remaining editor work are tracked in [[99 - Editor Roadmap]].
+`EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` checks the shader loads, the volume material is a `ShaderMaterial`, the palette array is bound with one layer per material, every vertex has an oriented per-face UV and a UV2 layer selector, the no-atlas fallback path is intact, and five palette materials are distinct. The shipped inventory and remaining editor work are tracked in [[99 - Editor Roadmap]].
+
+### Authored palette pass (2026-12-22)
+
+The surface pass now uses the palette array as the primary albedo instead of relying only on world-space triplanar detail:
+
+- `godot/voxel_materials.gd` assigns each palette material an authored pattern (`MATERIAL_PATTERNS`: timber boards, stone courses, roof shingles, a glass pane, a door leaf) drawn from `TILE_PATTERNS` and normalised to mean 1. Tiles are still generated in code; no binary art is committed.
+- `godot/editor.gd` rebuilds `ARRAY_TEX_UV` per vertex from the position and face normal (dominant axis picks the plane, the sign flips the horizontal axis so the tile is not mirrored when seen from outside) and keeps `UV2.x` as the array layer. Greedy quads stay continuous because the UV is position-based.
+- `godot/voxel_surface.gdshader` samples the array at that UV when `atlas_layers > 0` and the layer is in range; otherwise it shades `COLOR.rgb` plus the procedural grain/mortar. The editor sets `atlas_layers` beside `atlas`, so resource-pack tile overrides keep working.
+- Saved blueprint bytes, the volume size, and editor controls are untouched: the UV/layer pass is render-only. `BLUEPRINT_SMOKE` keeps its committed hash.
 
 ## 34. Doors in the editor (2026-12-06)
 

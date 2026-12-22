@@ -316,6 +316,7 @@ func _apply_tiles(overrides: Dictionary) -> int:
 	var material := _chunk.material_override as ShaderMaterial
 	if material != null:
 		material.set_shader_parameter("atlas", atlas)
+		material.set_shader_parameter("atlas_layers", atlas.get_layers())
 		if material.get_shader_parameter("atlas") is Texture2DArray:
 			_atlas_assignments += 1
 	_chunk.set_meta("atlas", atlas)
@@ -350,6 +351,7 @@ func _build_chunk() -> void:
 	var material := ShaderMaterial.new()
 	material.shader = VoxelSurfaceShader
 	material.set_shader_parameter("atlas", VoxelMaterials.build_texture_array("off"))
+	material.set_shader_parameter("atlas_layers", VoxelMaterials.tile_count())
 
 	_chunk = MeshInstance3D.new()
 	_chunk.name = "VisibleVoxelChunk"

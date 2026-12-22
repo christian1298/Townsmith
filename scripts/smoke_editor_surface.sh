@@ -12,7 +12,7 @@ if [[ ! -f "$ROOT/godot/bin/libtownsmith_core.so" ]]; then
 fi
 OUTPUT="$("$GODOT_BIN" --headless --path "$ROOT/godot" res://editor.tscn -- --surface-smoke 2>&1)"
 printf '%s\n' "$OUTPUT"
-if ! grep -qE '^EDITOR_SURFACE status=ok checks=[0-9]+ shader=ok$' <<<"$OUTPUT"; then
+if ! grep -qE '^EDITOR_SURFACE status=ok checks=[0-9]+ shader=ok atlas=1 uv=1 fallback=1$' <<<"$OUTPUT"; then
 	echo "Voxel surface smoke failed: marker mismatch" >&2
 	exit 1
 fi

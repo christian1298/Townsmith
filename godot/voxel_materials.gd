@@ -2,13 +2,15 @@ extends RefCounted
 
 ## Procedural voxel material atlas (docs/03 §6, docs/101).
 ##
-## Five 16x16 RGBA tiles, one per editor palette material, built in code so no
+## Five 16x16 RGBA8 tiles, one per editor palette material, built in code so no
 ## binary art asset is committed. Each tile is the material's palette colour
-## plus a fixed-seed, zero-sum grain: every channel has exactly as many
-## `+amplitude` texels as `-amplitude` ones, so the tile average equals the
-## flat colour and a nearest-filtered surface stays within 0.02 of the old
-## look. `ColorMode` owns the palette itself; this file only lays it out as a
-## `Texture2DArray`.
+## with an authored pattern (timber boards, stone courses, roof shingles, a
+## glass pane, a door leaf) plus a fixed-seed, zero-sum grain. The pattern field
+## is normalised to mean 1 and every grain channel has exactly as many
+## `+amplitude` texels as `-amplitude` ones, so the tile average equals the flat
+## colour: a nearest-filtered surface keeps the shipped palette tone while
+## reading as a distinct material. `ColorMode` owns the palette itself; this
+## file only lays it out as a `Texture2DArray`.
 ##
 ## Resource packs may override a palette tile with a data-only spec (docs/17
 ## §10.1). `build_texture_array(mode, overrides)` validates each entry, uses a
@@ -23,10 +25,22 @@ const ColorMode = preload("res://color_mode.gd")
 ## Same ids and order as `godot/color_mode.gd`. Layer index is the position in
 ## this list, so id 1 is layer 0 and id 5 is layer 4.
 const MATERIAL_IDS := [1, 2, 3, 4, 5]
+## Authored pattern per palette material: timber boards, stone courses, roof
+## shingles, a glass pane, and a door leaf. Each entry is a `TILE_PATTERNS`
+## name; a resource-pack override may name any pattern instead.
+const MATERIAL_PATTERNS := {
+	1: "planks",
+	2: "bricks",
+	3: "shingles",
+	4: "glass",
+	5: "door",
+}
 const TILE_SIZE := 16
 ## Closed set of named tile patterns. `rows`/`cells` are the deterministic
 ## string alternative to a named pattern.
-const TILE_PATTERNS := ["solid", "checker", "noise", "bricks", "planks"]
+const TILE_PATTERNS := [
+	"solid", "checker", "noise", "bricks", "planks", "shingles", "glass", "door",
+]
 const HEX_DIGITS := "0123456789abcdef"
 ## `rows`/`cells` characters map `0..f` to this fraction of the base colour,
 ## so a zero texel stays visible instead of collapsing to black.
@@ -62,6 +76,12 @@ static func layer_for(material_id: int) -> int:
 ## the atlas and the UI accent palette cannot drift apart.
 static func tile_base_color(material_id: int, mode: String = "off") -> Color:
 	return ColorMode.editor_material_color(mode, material_id)
+
+
+## Authored pattern name for a palette material. Unknown ids use `solid`, the
+## same neutral tile an unrecognised override falls back to.
+static func material_pattern(material_id: int) -> String:
+	return String(MATERIAL_PATTERNS.get(material_id, "solid"))
 
 
 ## Build the deterministic texture array for `mode`. The array has one layer per
@@ -165,9 +185,10 @@ static func tile_override_error(material_id: int, spec: Variant) -> String:
 
 
 ## One RGBA8 tile for `material_id`: a validated pack override when present,
-## otherwise the base colour plus the balanced grain. `build_texture_array`
-## uses exactly these images, and the headless smoke checks their means because
-## the dummy renderer cannot read layers back.
+## otherwise the material's authored pattern plus the balanced grain. The
+## pattern is normalised to mean 1, so the tile average stays the palette
+## colour. `build_texture_array` uses exactly these images, and the headless
+## smoke checks their means because the dummy renderer cannot read layers back.
 static func tile_image(material_id: int, mode: String = "off", override: Variant = {}) -> Image:
 	if typeof(override) == TYPE_DICTIONARY:
 		var spec: Dictionary = override
@@ -177,13 +198,19 @@ static func tile_image(material_id: int, mode: String = "off", override: Variant
 	var image := Image.create(TILE_SIZE, TILE_SIZE, false, Image.FORMAT_RGBA8)
 	var signs := _balanced_signs()
 	var texels := TILE_SIZE * TILE_SIZE
+	var factors := _pattern_factors(material_pattern(material_id), material_id)
+	var mean := 0.0
+	for factor in factors:
+		mean += factor
+	mean /= float(texels)
 	for y in TILE_SIZE:
 		for x in TILE_SIZE:
 			var index := y * TILE_SIZE + x
+			var shade := factors[index] / mean
 			var color := Color(
-				base.r + signs[index] * GRAIN_AMPLITUDE,
-				base.g + signs[texels + index] * GRAIN_AMPLITUDE,
-				base.b + signs[texels * 2 + index] * GRAIN_AMPLITUDE,
+				base.r * shade + signs[index] * GRAIN_AMPLITUDE,
+				base.g * shade + signs[texels + index] * GRAIN_AMPLITUDE,
+				base.b * shade + signs[texels * 2 + index] * GRAIN_AMPLITUDE,
 				1.0)
 			image.set_pixel(x, y, color)
 	return image
@@ -242,26 +269,68 @@ static func tile_override_image(material_id: int, spec: Dictionary) -> Image:
 
 
 static func _pattern_color(base: Color, pattern: String, x: int, y: int, material_id: int) -> Color:
+	return _shade(base, _pattern_factor(pattern, x, y, material_id))
+
+
+## Flattened 16x16 pattern field, `y * TILE_SIZE + x`. Values are multipliers
+## around 1.0; `tile_image` divides them by their mean before shading.
+static func _pattern_factors(pattern: String, material_id: int) -> PackedFloat32Array:
+	var factors := PackedFloat32Array()
+	factors.resize(TILE_SIZE * TILE_SIZE)
+	for y in TILE_SIZE:
+		for x in TILE_SIZE:
+			factors[y * TILE_SIZE + x] = _pattern_factor(pattern, x, y, material_id)
+	return factors
+
+
+## Deterministic pattern multiplier for one texel. The shapes stay small and
+## explicit so the same field feeds both the palette tiles and pack overrides.
+static func _pattern_factor(pattern: String, x: int, y: int, material_id: int) -> float:
 	match pattern:
-		"solid":
-			return base
 		"checker":
 			var even := ((x >> 1) + (y >> 1)) % 2 == 0
-			return _shade(base, 1.0 if even else 0.82)
+			return 1.0 if even else 0.82
 		"noise":
-			return _shade(base, 0.86 + _tile_hash(x, y, material_id) * 0.28)
+			return 0.86 + _tile_hash(x, y, material_id) * 0.28
 		"bricks":
 			var row := y >> 2
 			var mortar := y % 4 == 0 or (x + (row & 1) * 4) % 8 == 0
 			if mortar:
-				return _shade(base, 0.72)
-			return _shade(base, 0.92 if ((x >> 2) + row) % 2 == 0 else 1.0)
+				return 0.72
+			return 0.92 if ((x >> 2) + row) % 2 == 0 else 1.0
 		"planks":
 			if y % 4 == 3:
-				return _shade(base, 0.78)
+				return 0.78
 			var grain := (_tile_hash(x, y, material_id) - 0.5) * 0.10
-			return _shade(base, (0.94 if (y >> 2) % 2 == 0 else 1.0) + grain)
-	return base
+			return (0.94 if (y >> 2) % 2 == 0 else 1.0) + grain
+		"shingles":
+			var shingle_row := y >> 2
+			if y % 4 == 3:
+				return 0.74
+			if (x + (shingle_row & 1) * 4) % 8 == 0:
+				return 0.80
+			var lift := 0.05 if y % 4 == 0 else 0.0
+			return (0.90 if (shingle_row & 1) == 0 else 1.0) + lift
+		"glass":
+			var edge := x == 0 or y == 0 or x == TILE_SIZE - 1 or y == TILE_SIZE - 1
+			if edge:
+				return 0.78
+			if x == (TILE_SIZE >> 1) or y == (TILE_SIZE >> 1):
+				return 0.84
+			if x == y:
+				return 1.05
+			return 0.94 + 0.04 * float(y) / float(TILE_SIZE - 1)
+		"door":
+			if x == 0 or y == 0 or x == TILE_SIZE - 1 or y == TILE_SIZE - 1:
+				return 0.70
+			if x == (TILE_SIZE >> 1) or y == 4 or y == 11:
+				return 0.82
+			if y >= 6 and y <= 9 and ((x >= 2 and x <= 6) or (x >= 10 and x <= 14)):
+				return 0.90
+			if y == 8 and (x == 12 or x == 13):
+				return 1.18
+			return 1.0
+	return 1.0
 
 
 static func _cells_string(spec: Dictionary) -> String:

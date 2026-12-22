@@ -46,10 +46,10 @@ const Profile = preload("res://profile.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const EditorVoxelMaterials = preload("res://voxel_materials.gd")
 const ResourcePacks = preload("res://resource_packs.gd")
-## Procedural world-space detail plus a per-material texture array for the
-## voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every chunk;
-## each chunk gets its own material so a future hover/selection tint stays
-## scoped to one chunk.
+## Palette texture array at per-face UVs plus procedural world-space detail for
+## the voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every
+## chunk; each chunk gets its own material so a future hover/selection tint
+## stays scoped to one chunk.
 const VoxelSurfaceShader = preload("res://voxel_surface.gdshader")
 
 const VOXEL_SIZE_M := 0.1
@@ -274,7 +274,7 @@ var _chunk_meshes: Dictionary = {}
 var _chunk_quads: Dictionary = {}
 ## Shared procedural atlas for every chunk material. Built once from the
 ## applied color mode; `_layer_by_rgba` caches the vertex-colour → layer map
-## used when a freshly built chunk mesh gets its UV2 selector.
+## used when a freshly built chunk mesh gets its face UVs and UV2 selector.
 var _voxel_atlas: Texture2DArray
 ## Opt-in resource-pack stack. `tile_overrides()` feeds the atlas builder;
 ## `refresh_resource_packs()` re-reads the same roots after a pack change.
@@ -3755,7 +3755,7 @@ func _chunk_in_range(chunk: Vector3i) -> bool:
 func _assign_chunk_mesh(chunk: Vector3i) -> void:
 	_chunk_rebuilds += 1
 	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
-	_apply_voxel_layers(mesh)
+	_apply_voxel_surface(mesh)
 	var node: MeshInstance3D = _chunk_meshes.get(chunk)
 	var previous_quads := int(_chunk_quads.get(chunk, 0))
 	if mesh.get_surface_count() == 0:
@@ -5405,16 +5405,19 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	parent.add_child(label)
 	return label
 
-## The volume mesh carries one vertex colour per material and a per-vertex
-## texture-array layer in UV2. The surface shader samples the procedural tile
-## and adds world-space grain/mortar on top, so timber, stone, roof, glass, and
-## door stay distinct without committing art. `tint` stays neutral here; a
-## future hover/selection highlight can set it per chunk without rebuilding
-## colours. The atlas is nearest-filtered by the shader's sampler hint.
+## The volume mesh carries one vertex colour per material, per-face planar UVs,
+## and a per-vertex texture-array layer in UV2. The surface shader samples the
+## palette tile at the face UV and adds world-space grain/mortar on top, so
+## timber, stone, roof, glass, and door stay distinct without committing art.
+## `tint` stays neutral here; a future hover/selection highlight can set it per
+## chunk without rebuilding colours. The atlas is nearest-filtered by the
+## shader's sampler hint.
 func _vertex_color_material() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = VoxelSurfaceShader
-	material.set_shader_parameter("atlas", _voxel_atlas_texture())
+	var atlas := _voxel_atlas_texture()
+	material.set_shader_parameter("atlas", atlas)
+	material.set_shader_parameter("atlas_layers", atlas.get_layers())
 	return material
 
 
@@ -5492,7 +5495,9 @@ func _apply_atlas_to_chunks() -> void:
 	var atlas := _voxel_atlas_texture()
 	for node in _chunk_meshes.values():
 		if node != null and node.material_override is ShaderMaterial:
-			(node.material_override as ShaderMaterial).set_shader_parameter("atlas", atlas)
+			var material: ShaderMaterial = node.material_override
+			material.set_shader_parameter("atlas", atlas)
+			material.set_shader_parameter("atlas_layers", atlas.get_layers())
 
 
 ## Translate an operator-supplied pack directory into a safe `res://` path.
@@ -5548,24 +5553,40 @@ func _discover_resource_pack_roots(dir: String) -> Array:
 	return roots
 
 
-## Add the `UV2.x` layer selector to every surface of a freshly built chunk.
-## The core mesh only has face UVs and flat vertex colours, so the layer is
-## recovered from each colour's nearest palette tile. This keeps the Rust mesh
-## contract unchanged and leaves the existing vertex colours (and the
+## Add the per-face planar UVs and the `UV2.x` layer selector to a freshly
+## built chunk. The core mesh already has face UVs, but they are the raw
+## in-plane grid coordinates: the same projection on both sides of a face, so
+## the tile mirrors on the negative side. This pass rebuilds them from the
+## vertex position and normal with a per-axis orientation (right/up as seen
+## from outside the face), keeping tiling continuous across greedy quads. The
+## layer is recovered from each colour's nearest palette tile, which keeps the
+## Rust mesh contract unchanged and leaves the existing vertex colours (and the
 ## `--surface-smoke` distinct-colour assertion) intact.
-func _apply_voxel_layers(mesh: ArrayMesh) -> void:
+func _apply_voxel_surface(mesh: ArrayMesh) -> void:
 	var rebuilt: Array[Array] = []
 	for index in mesh.get_surface_count():
 		var arrays: Array = mesh.surface_get_arrays(index)
 		if typeof(arrays[Mesh.ARRAY_COLOR]) != TYPE_PACKED_COLOR_ARRAY:
 			continue
-		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
-		if colors.is_empty():
+		if typeof(arrays[Mesh.ARRAY_VERTEX]) != TYPE_PACKED_VECTOR3_ARRAY:
 			continue
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		if colors.is_empty() or colors.size() != vertices.size():
+			continue
+		var normals := PackedVector3Array()
+		normals.resize(vertices.size())
+		if typeof(arrays[Mesh.ARRAY_NORMAL]) == TYPE_PACKED_VECTOR3_ARRAY:
+			normals = arrays[Mesh.ARRAY_NORMAL]
+		var uvs := PackedVector2Array()
 		var uv2 := PackedVector2Array()
-		uv2.resize(colors.size())
-		for vertex in colors.size():
+		uvs.resize(vertices.size())
+		uv2.resize(vertices.size())
+		for vertex in vertices.size():
+			var normal := normals[vertex] if vertex < normals.size() else Vector3.UP
+			uvs[vertex] = _face_uv(vertices[vertex], normal)
 			uv2[vertex] = Vector2(float(_layer_for_color(colors[vertex])), 0.0)
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
 		arrays[Mesh.ARRAY_TEX_UV2] = uv2
 		rebuilt.append(arrays)
 	if rebuilt.is_empty():
@@ -5573,6 +5594,23 @@ func _apply_voxel_layers(mesh: ArrayMesh) -> void:
 	mesh.clear_surfaces()
 	for arrays in rebuilt:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+
+## Planar UV for one face vertex, in metres. The dominant normal axis picks
+## the two in-plane world axes; the sign flips the horizontal axis so the tile
+## is not mirrored when the face is viewed from outside. Repeat sampling in the
+## shader wraps the negative coordinates.
+func _face_uv(position: Vector3, normal: Vector3) -> Vector2:
+	var axis := 0
+	if absf(normal.y) > absf(normal[axis]):
+		axis = 1
+	if absf(normal.z) > absf(normal[axis]):
+		axis = 2
+	if axis == 0:
+		return Vector2(-position.z if normal.x > 0.0 else position.z, position.y)
+	if axis == 1:
+		return Vector2(position.x, -position.z if normal.y > 0.0 else position.z)
+	return Vector2(position.x if normal.z > 0.0 else -position.x, position.y)
 
 
 ## Nearest palette tile for a mesh vertex colour. The core writes the `off`
@@ -9205,16 +9243,23 @@ func _run_chunk_mesh_smoke() -> void:
 func _is_surface_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--surface-smoke")
 
-## Headless contract check for the procedural voxel surface (docs/94 §31).
+## Headless contract check for the voxel surface pass (docs/94 §31).
 ##
 ## Places one voxel of each palette material, remeshes their chunk, and asserts
-## the chunk override is a `ShaderMaterial` with a loaded shader. Also reads the
-## mesh's vertex colours back and requires five distinct palette colours, so a
-## future shader change cannot quietly collapse materials into one tone.
+## the chunk override is a `ShaderMaterial` with a loaded shader. It also pins
+## the three-path contract: the palette array is bound with one layer per
+## material (`atlas=1`), every vertex carries the per-face planar UV and the
+## UV2 layer selector (`uv=1`), and a material with no atlas stays on the
+## vertex-colour fallback the shader declares (`fallback=1`). Finally it reads
+## the mesh's vertex colours back and requires five distinct palette colours,
+## so a future shader change cannot quietly collapse materials into one tone.
 func _run_surface_smoke() -> void:
 	var checks := 0
 	var status := "ok"
 	var shader_status := "missing"
+	var atlas_ok := false
+	var uv_ok := false
+	var fallback_ok := false
 	checks += 1
 	if _volume_root == null:
 		status = "no_root"
@@ -9246,11 +9291,87 @@ func _run_surface_smoke() -> void:
 			status = "shader_not_loaded"
 		else:
 			shader_status = "ok"
+	# atlas=1: the palette array is bound with exactly one layer per material.
 	checks += 1
+	if status == "ok":
+		var atlas: Variant = surface.get_shader_parameter("atlas")
+		var layers: Variant = surface.get_shader_parameter("atlas_layers")
+		if not (atlas is Texture2DArray):
+			status = "atlas_missing"
+		elif (atlas as Texture2DArray).get_layers() != EditorVoxelMaterials.tile_count():
+			status = "atlas_layers"
+		elif layers == null or int(layers) != EditorVoxelMaterials.tile_count():
+			status = "atlas_uniform"
+		else:
+			atlas_ok = true
+	# uv=1: per-face planar UVs (oriented by the face normal) plus the UV2
+	# layer selector on every vertex.
+	var uvs := PackedVector2Array()
+	var uv2 := PackedVector2Array()
+	var normals := PackedVector3Array()
+	var vertices := PackedVector3Array()
 	var colors := PackedColorArray()
 	if status == "ok" and node.mesh != null and node.mesh.get_surface_count() > 0:
 		var arrays: Array = node.mesh.surface_get_arrays(0)
-		colors = arrays[Mesh.ARRAY_COLOR]
+		if typeof(arrays[Mesh.ARRAY_TEX_UV]) == TYPE_PACKED_VECTOR2_ARRAY:
+			uvs = arrays[Mesh.ARRAY_TEX_UV]
+		if typeof(arrays[Mesh.ARRAY_TEX_UV2]) == TYPE_PACKED_VECTOR2_ARRAY:
+			uv2 = arrays[Mesh.ARRAY_TEX_UV2]
+		if typeof(arrays[Mesh.ARRAY_NORMAL]) == TYPE_PACKED_VECTOR3_ARRAY:
+			normals = arrays[Mesh.ARRAY_NORMAL]
+		if typeof(arrays[Mesh.ARRAY_VERTEX]) == TYPE_PACKED_VECTOR3_ARRAY:
+			vertices = arrays[Mesh.ARRAY_VERTEX]
+		if typeof(arrays[Mesh.ARRAY_COLOR]) == TYPE_PACKED_COLOR_ARRAY:
+			colors = arrays[Mesh.ARRAY_COLOR]
+	checks += 1
+	if status == "ok":
+		if uvs.size() != vertices.size() or uvs.is_empty():
+			status = "uv_missing"
+		elif uv2.size() != vertices.size():
+			status = "uv2_missing"
+		elif normals.size() != vertices.size() or colors.size() != vertices.size():
+			status = "uv_attributes"
+		else:
+			for vertex in vertices.size():
+				if not uvs[vertex].is_equal_approx(_face_uv(vertices[vertex], normals[vertex])):
+					status = "uv_mismatch"
+					break
+				if int(uv2[vertex].x) != _layer_for_color(colors[vertex]):
+					status = "uv2_layer"
+					break
+	checks += 1
+	if status == "ok":
+		# A quad's UV area must not collapse, and the two sides of an axis must
+		# not share the same horizontal orientation.
+		for quad in range(0, vertices.size() - 3, 4):
+			var area := absf((uvs[quad + 1] - uvs[quad]).cross(uvs[quad + 3] - uvs[quad]))
+			if area < 0.000001:
+				status = "uv_degenerate"
+				break
+		if status == "ok":
+			if not is_equal_approx(_face_uv(Vector3(0, 0, 1), Vector3.RIGHT).x, -1.0):
+				status = "uv_orientation"
+			elif not is_equal_approx(_face_uv(Vector3(0, 0, 1), Vector3.LEFT).x, 1.0):
+				status = "uv_orientation"
+			else:
+				uv_ok = true
+	# fallback=1: a material with no atlas bound stays on the vertex-colour
+	# path, and the shader names that path explicitly.
+	checks += 1
+	if status == "ok":
+		var fallback := ShaderMaterial.new()
+		fallback.shader = VoxelSurfaceShader
+		var fallback_atlas: Variant = fallback.get_shader_parameter("atlas")
+		var fallback_layers: Variant = fallback.get_shader_parameter("atlas_layers")
+		var code := VoxelSurfaceShader.code
+		if fallback_atlas != null:
+			status = "fallback_atlas"
+		elif fallback_layers != null and int(fallback_layers) != 0:
+			status = "fallback_layers"
+		elif not code.contains("COLOR.rgb") or not code.contains("atlas_layers"):
+			status = "fallback_shader"
+		else:
+			fallback_ok = true
 	checks += 1
 	if status == "ok":
 		var distinct := {}
@@ -9258,8 +9379,8 @@ func _run_surface_smoke() -> void:
 			distinct["%.4f_%.4f_%.4f" % [color.r, color.g, color.b]] = true
 		if distinct.size() != MATERIALS.size():
 			status = "palette_colours"
-	if status == "ok":
-		print("EDITOR_SURFACE status=ok checks=%d shader=ok" % checks)
+	if status == "ok" and atlas_ok and uv_ok and fallback_ok:
+		print("EDITOR_SURFACE status=ok checks=%d shader=ok atlas=1 uv=1 fallback=1" % checks)
 		get_tree().quit(0)
 	else:
 		print("EDITOR_SURFACE status=error checks=%d problem=%s shader=%s" % [
