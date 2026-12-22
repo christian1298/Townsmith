@@ -3583,7 +3583,7 @@ func _refresh_save_as_rows() -> void:
 			)
 			if thumb_image != null and not thumb_image.is_empty():
 				button.icon = ImageTexture.create_from_image(thumb_image)
-				button.icon_max_width = 64
+				button.add_theme_constant_override("icon_max_width", 64)
 
 
 func _save_as_state(slot: int) -> Dictionary:

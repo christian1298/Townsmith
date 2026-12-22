@@ -1464,7 +1464,7 @@ func _on_row_pressed(index: int) -> void:
 
 
 func _wire_focus_ring() -> void:
-	if _active.is_empty():
+	if _active.is_empty() or not is_inside_tree():
 		return
 	for index in _active.size():
 		var previous: Button = _active[(index - 1 + _active.size()) % _active.size()]
@@ -1475,7 +1475,7 @@ func _wire_focus_ring() -> void:
 
 
 func _wire_action_neighbors() -> void:
-	if _copy_button == null or _export_button == null:
+	if _copy_button == null or _export_button == null or not is_inside_tree():
 		return
 	_copy_button.focus_neighbor_left = _export_button.get_path()
 	_copy_button.focus_neighbor_right = _export_button.get_path()
