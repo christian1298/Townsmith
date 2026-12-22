@@ -53,6 +53,8 @@ extends Control
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
 const UiMotion = preload("res://ui_motion.gd")
+## Shared design system (docs/13 §7).
+const Design = preload("res://ui_theme.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
 
@@ -72,7 +74,7 @@ const GALLERY_COLUMNS := 3
 const GALLERY_CARD_WIDTH := 176
 const GALLERY_CARD_HEIGHT := 196
 const GALLERY_THUMBNAIL_SIZE := 96
-const GALLERY_PLACEHOLDER_COLOR := Color(0.16, 0.18, 0.22)
+const GALLERY_PLACEHOLDER_COLOR := Design.SURFACE_ALT
 const VIEW_LIST := "list"
 const VIEW_GALLERY := "gallery"
 ## Explicit missing value for a field or dependency the selected entry does not
@@ -96,11 +98,11 @@ const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 const A11Y_LIVE_ASSERTIVE := 2
 
-const OK_COLOR := Color(0.36, 0.86, 0.55)
-const ERROR_COLOR := Color(0.96, 0.42, 0.38)
-const MUTED_COLOR := Color(0.66, 0.71, 0.78)
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const FOCUS_COLOR := Color(0.42, 0.74, 1.0)
+const OK_COLOR := Design.SUCCESS
+const ERROR_COLOR := Design.DANGER
+const MUTED_COLOR := Design.TEXT_MUTED
+const TEXT_COLOR := Design.TEXT
+const FOCUS_COLOR := Design.FOCUS
 
 ## Keyboard ownership rule: while the filter owns focus it keeps Up/Down/Home/
 ## End for text navigation; only Tab/Shift+Tab, Enter, and Esc leave the field.
@@ -998,6 +1000,10 @@ func _build_gallery_card(entry: Dictionary) -> Button:
 	card.focus_mode = Control.FOCUS_ALL
 	card.custom_minimum_size = Vector2(GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	card.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	card.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	card.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 	card.set_meta("hash", hash)
 	card.pressed.connect(_on_card_pressed.bind(hash))
 	var description := _t("gallery_aria")
@@ -1040,14 +1046,14 @@ func _build_gallery_card(entry: Dictionary) -> Button:
 	name_label.name = "Name"
 	name_label.text = entry_name
 	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	name_label.add_theme_font_size_override("font_size", 13)
+	name_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	name_label.add_theme_color_override("font_color", TEXT_COLOR)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
 	var hash_label := Label.new()
 	hash_label.name = "ShortHash"
 	hash_label.text = _short_hash(hash)
-	hash_label.add_theme_font_size_override("font_size", 11)
+	hash_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	hash_label.add_theme_color_override("font_color", MUTED_COLOR)
 	hash_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(hash_label)
@@ -1055,7 +1061,7 @@ func _build_gallery_card(entry: Dictionary) -> Button:
 		var deps_label := Label.new()
 		deps_label.name = "Deps"
 		deps_label.text = _t("row_deps_suffix").strip_edges()
-		deps_label.add_theme_font_size_override("font_size", 11)
+		deps_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		deps_label.add_theme_color_override("font_color", ERROR_COLOR)
 		deps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		box.add_child(deps_label)
@@ -3126,56 +3132,56 @@ func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var background := ColorRect.new()
-	background.color = Color(0.055, 0.065, 0.08)
+	background.color = Design.BG
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(background)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 28)
-	margin.add_theme_constant_override("margin_top", 22)
-	margin.add_theme_constant_override("margin_right", 28)
-	margin.add_theme_constant_override("margin_bottom", 20)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_bottom", Design.SPACE_L)
 	add_child(margin)
 
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 10)
+	root.add_theme_constant_override("separation", Design.SPACE_S)
 	margin.add_child(root)
 
 	_title_label = Label.new()
-	_title_label.add_theme_font_size_override("font_size", 30)
+	_title_label.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
 	root.add_child(_title_label)
 
 	_subtitle_label = Label.new()
 	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_subtitle_label.add_theme_font_size_override("font_size", 14)
+	_subtitle_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_subtitle_label)
 
 	root.add_child(_build_toolbar())
 
 	_summary_label = Label.new()
-	_summary_label.add_theme_font_size_override("font_size", 14)
+	_summary_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_summary_label)
 
 	var columns := HBoxContainer.new()
-	columns.add_theme_constant_override("separation", 16)
+	columns.add_theme_constant_override("separation", Design.SPACE_L)
 	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(columns)
 	columns.add_child(_build_list_panel())
 	columns.add_child(_build_details_panel())
 
 	_message_label = Label.new()
-	_message_label.add_theme_font_size_override("font_size", 13)
+	_message_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_message_label)
 
 
 func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
@@ -3190,6 +3196,8 @@ func _build_toolbar() -> Control:
 
 	_root_edit = LineEdit.new()
 	_root_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_root_edit.add_theme_stylebox_override("normal", Design.input())
+	_root_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_root_edit.text_submitted.connect(_on_root_submitted)
 	row.add_child(_root_edit)
 
@@ -3211,6 +3219,8 @@ func _build_toolbar() -> Control:
 
 	_filter_edit = LineEdit.new()
 	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_filter_edit.add_theme_stylebox_override("normal", Design.input())
+	_filter_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	_filter_edit.gui_input.connect(_on_filter_gui_input)
 	filter_row.add_child(_filter_edit)
@@ -3236,36 +3246,43 @@ func _build_list_panel() -> Control:
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 8)
+	box.add_theme_constant_override("separation", Design.SPACE_S)
 	panel.add_child(box)
 
 	_entries_heading = Label.new()
-	_entries_heading.add_theme_font_size_override("font_size", 18)
+	_entries_heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	box.add_child(_entries_heading)
 
 	_entries_hint = Label.new()
 	_entries_hint.add_theme_color_override("font_color", MUTED_COLOR)
-	_entries_hint.add_theme_font_size_override("font_size", 12)
+	_entries_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_entries_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_entries_hint)
 
 	_list_state_label = Label.new()
-	_list_state_label.add_theme_font_size_override("font_size", 13)
+	_list_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_list_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_list_state_label)
 
 	_current_label = Label.new()
 	_current_label.add_theme_color_override("font_color", FOCUS_COLOR)
-	_current_label.add_theme_font_size_override("font_size", 13)
+	_current_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_current_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_current_label)
 
 	_list = ItemList.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_list.add_theme_stylebox_override("focus", Design.focus_ring(Design.RADIUS_CARD))
+	_list.add_theme_stylebox_override("hovered", Design.row_style(Design.ROW_HOVER))
+	_list.add_theme_stylebox_override("selected", Design.row_style(Design.ROW_SELECTED))
+	_list.add_theme_stylebox_override("selected_focus", Design.row_style(Design.ROW_FOCUS))
+	_list.add_theme_color_override("font_color", TEXT_COLOR)
+	_list.add_theme_color_override("font_selected_color", TEXT_COLOR)
+	_list.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_list.item_selected.connect(_on_list_selected)
 	_list.focus_mode = Control.FOCUS_ALL
 	box.add_child(_list)
@@ -3288,7 +3305,7 @@ func _build_list_panel() -> Control:
 
 	_keys_hint_label = Label.new()
 	_keys_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_keys_hint_label.add_theme_font_size_override("font_size", 12)
+	_keys_hint_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_keys_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_keys_hint_label)
 	_list_panel = panel
@@ -3300,14 +3317,14 @@ func _build_details_panel() -> Control:
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.custom_minimum_size = Vector2(360.0, 0.0)
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 8)
+	box.add_theme_constant_override("separation", Design.SPACE_S)
 	panel.add_child(box)
 
 	_details_heading = Label.new()
-	_details_heading.add_theme_font_size_override("font_size", 18)
+	_details_heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	box.add_child(_details_heading)
 
 	_preview_rect = TextureRect.new()
@@ -3322,7 +3339,7 @@ func _build_details_panel() -> Control:
 
 	_preview_state_label = Label.new()
 	_preview_state_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_preview_state_label.add_theme_font_size_override("font_size", 12)
+	_preview_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_preview_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_preview_state_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_preview_state_label.accessibility_name = _t("a11y_preview_state_name")
@@ -3333,7 +3350,7 @@ func _build_details_panel() -> Control:
 
 	_details_label = Label.new()
 	_details_label.add_theme_color_override("font_color", TEXT_COLOR)
-	_details_label.add_theme_font_size_override("font_size", 14)
+	_details_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_details_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_details_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_child(_details_label)
@@ -3384,15 +3401,15 @@ func _build_details_panel() -> Control:
 	_activation_confirm = PanelContainer.new()
 	_activation_confirm.name = "ActivateConfirm"
 	_activation_confirm.visible = false
-	_activation_confirm.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(_activation_confirm)
 	box.add_child(_activation_confirm)
 	var confirm_box := VBoxContainer.new()
-	confirm_box.add_theme_constant_override("separation", 8)
+	confirm_box.add_theme_constant_override("separation", Design.SPACE_S)
 	_activation_confirm.add_child(confirm_box)
 	_activation_confirm_label = Label.new()
 	_activation_confirm_label.name = "Plan"
 	_activation_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_activation_confirm_label.add_theme_font_size_override("font_size", 13)
+	_activation_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	confirm_box.add_child(_activation_confirm_label)
 	var confirm_actions := HBoxContainer.new()
 	confirm_actions.name = "ConfirmActions"
@@ -3428,19 +3445,6 @@ func _build_details_panel() -> Control:
 ## a stale filter region cannot swallow Enter/Space/A or Y/Ctrl+C.
 func _on_action_focus_entered() -> void:
 	_set_focus_region(FOCUS_LIST)
-
-
-func _panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.09, 0.105, 0.125)
-	style.border_color = Color(0.20, 0.24, 0.30)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.content_margin_left = 14.0
-	style.content_margin_top = 12.0
-	style.content_margin_right = 14.0
-	style.content_margin_bottom = 12.0
-	return style
 
 
 func _on_root_submitted(_text: String) -> void:
