@@ -110,6 +110,15 @@ var _muted_buttons: Array[Button] = []
 var _muted_infos: Array[Dictionary] = []
 var _muted_visible_count := 0
 var _unmute_all_button: Button
+var _history_action_bar: HBoxContainer
+var _history_copy_button: Button
+var _history_export_button: Button
+var _history_status: Label
+var _history_export = null
+var _history_status_text := ""
+var _history_copy_requests := 0
+var _history_export_requests := 0
+var _now_seconds := -1.0
 var _live: Label
 var _refresh_serial := 0
 var _scan_cache: Dictionary = {}
@@ -320,6 +329,31 @@ func _init() -> void:
 	_clear_button.pressed.connect(_on_clear_pressed)
 	add_child(_clear_button)
 
+	_history_action_bar = HBoxContainer.new()
+	_history_action_bar.name = "AdvisorHistoryExportActions"
+	_history_action_bar.add_theme_constant_override("separation", 6)
+	add_child(_history_action_bar)
+
+	_history_copy_button = _make_action_button("Copy", "AdvisorHistoryCopy")
+	_history_copy_button.pressed.connect(_on_history_copy_pressed)
+	_history_action_bar.add_child(_history_copy_button)
+
+	_history_export_button = _make_action_button("Export TSV", "AdvisorHistoryExport")
+	_history_export_button.pressed.connect(_on_history_export_pressed)
+	_history_action_bar.add_child(_history_export_button)
+
+	_history_status = Label.new()
+	_history_status.name = "AdvisorHistoryExportStatus"
+	_history_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_history_status.add_theme_font_size_override("font_size", 11)
+	_history_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	_history_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_history_status.focus_mode = Control.FOCUS_NONE
+	_history_status.visible = false
+	add_child(_history_status)
+
+	_history_export = AdvisorHistory.new()
+
 	_muted_title = Label.new()
 	_muted_title.name = "AdvisorMutedTitle"
 	_muted_title.add_theme_font_size_override("font_size", 13)
@@ -483,6 +517,30 @@ func _refresh_labels() -> void:
 		_status.accessibility_name = _clip(status_label, A11Y_NAME_LIMIT)
 		_status.accessibility_description = _clip(
 			status_label, A11Y_DESCRIPTION_LIMIT)
+	if _history_export != null:
+		var history_a11y: Dictionary = _history_export.action_a11y()
+		if _history_copy_button != null:
+			_history_copy_button.text = _t(
+				"base.ui.advisor.history.copy", "Copy")
+			_history_copy_button.accessibility_name = str(
+				(history_a11y.get("copy", {}) as Dictionary).get("name", ""))
+			_history_copy_button.accessibility_description = str(
+				(history_a11y.get("copy", {}) as Dictionary).get("description", ""))
+		if _history_export_button != null:
+			_history_export_button.text = _t(
+				"base.ui.advisor.history.export", "Export TSV")
+			_history_export_button.accessibility_name = str(
+				(history_a11y.get("export", {}) as Dictionary).get("name", ""))
+			_history_export_button.accessibility_description = str(
+				(history_a11y.get("export", {}) as Dictionary).get("description", ""))
+	if _history_status != null:
+		var history_status_label := _history_status_text \
+			if not _history_status_text.is_empty() \
+			else _t("base.ui.advisor.history.status", "Advisor history status")
+		_history_status.accessibility_name = _clip(
+			history_status_label, A11Y_NAME_LIMIT)
+		_history_status.accessibility_description = _clip(
+			history_status_label, A11Y_DESCRIPTION_LIMIT)
 	_refresh_history_labels()
 	_refresh_muted_labels()
 	_refresh_empty_state()
@@ -562,6 +620,11 @@ func _refresh_empty_state() -> void:
 func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	_refresh_labels()
 	_refresh_serial += 1
+	_now_seconds = -1.0
+	var now_value = context.get("now_seconds", null)
+	if (now_value is int or now_value is float) \
+			and is_finite(float(now_value)) and float(now_value) >= 0.0:
+		_now_seconds = float(now_value)
 	_scan_cache = {"serial": _refresh_serial, "ready": false}
 	_last_messages = messages.duplicate()
 	_last_context = context
@@ -1310,14 +1373,52 @@ func focused_mute_index() -> int:
 
 
 func focus_history_position(position: int) -> bool:
-	if position < 0 or position > _history_visible_count:
+	if position < 0 or position >= history_ring_size():
 		return false
-	var target: Button = _clear_button if position == _history_visible_count \
-		else _history_buttons[position]
-	if target == null or not target.visible:
+	var target: Button = null
+	if position < _history_visible_count:
+		target = _history_buttons[position]
+	elif position == _history_visible_count:
+		target = _clear_button
+	elif position == _history_visible_count + 1:
+		target = _history_copy_button
+	else:
+		target = _history_export_button
+	if target == null or not target.visible \
+			or target.focus_mode == Control.FOCUS_NONE:
 		return false
 	target.grab_focus()
 	return target.has_focus()
+
+
+## Ring size for the history block: bounded visible rows, Clear, and the
+## Copy/Export pair while it is available.
+func history_ring_size() -> int:
+	var size := _history_visible_count + 1
+	if history_export_available():
+		size += 2
+	return size
+
+
+func history_export_available() -> bool:
+	return _available and not _history_entries.is_empty() \
+		and is_inside_tree() and is_visible_in_tree() \
+		and _history_copy_button != null and _history_export_button != null
+
+
+func has_history_action_focus() -> bool:
+	if _history_copy_button != null and _history_copy_button.has_focus():
+		return true
+	return _history_export_button != null and _history_export_button.has_focus()
+
+
+func history_action_focus() -> String:
+	if _history_copy_button != null and _history_copy_button.has_focus():
+		return "copy"
+	if _history_export_button != null and _history_export_button.has_focus():
+		return "export"
+	return ""
+
 
 
 func focus_history_first() -> bool:
@@ -1345,6 +1446,10 @@ func history_control_position() -> int:
 			return index
 	if has_clear_focus():
 		return _history_visible_count
+	if _history_copy_button != null and _history_copy_button.has_focus():
+		return _history_visible_count + 1
+	if _history_export_button != null and _history_export_button.has_focus():
+		return _history_visible_count + 2
 	return -1
 
 
@@ -1434,7 +1539,7 @@ func _move_focus_column(step: int, column: String = "row") -> int:
 
 
 func _move_history_focus(step: int) -> int:
-	var count := _history_visible_count + 1
+	var count := history_ring_size()
 	var position := history_control_position()
 	if position < 0:
 		position = 0 if step >= 0 else count - 1
@@ -1488,7 +1593,13 @@ func handle_pad(action: String) -> bool:
 				return true
 			"ui_accept":
 				return handle_history_accept()
-			"ui_left", "ui_right":
+			"ui_left":
+				if has_history_action_focus():
+					_switch_history_action(-1)
+				return true
+			"ui_right":
+				if has_history_action_focus():
+					_switch_history_action(1)
 				return true
 		return false
 	if has_muted_control_focus():
@@ -1561,6 +1672,12 @@ func handle_accept() -> bool:
 func handle_history_accept() -> bool:
 	if has_clear_focus():
 		return clear_history()
+	if _history_copy_button != null and _history_copy_button.has_focus():
+		copy_advisor_history()
+		return true
+	if _history_export_button != null and _history_export_button.has_focus():
+		export_advisor_history()
+		return true
 	if has_history_row_focus():
 		# Read-only history rows swallow activation without mutating anything.
 		return true
@@ -1995,7 +2112,13 @@ func _persist_history() -> bool:
 
 
 func _record_history(action: String, key: String) -> void:
-	var entry: Dictionary = AdvisorHistory.entry_for(action, key)
+	var day := -1
+	var time_text := ""
+	if _now_seconds >= 0.0:
+		var clock := AdvisorHistory.clock_at(_now_seconds)
+		day = int(clock.get("day", -1))
+		time_text = str(clock.get("time", ""))
+	var entry: Dictionary = AdvisorHistory.entry_for(action, key, day, time_text)
 	if entry.is_empty():
 		return
 	var next: Array = [entry]
@@ -2119,7 +2242,13 @@ func _refresh_history_ui() -> void:
 			_history_infos[index] = {}
 	if _clear_button != null:
 		_clear_button.visible = true
+	if _history_export != null:
+		_history_export.configure(
+			_history_entries, _i18n, acknowledged_keys(), muted_keys(), dismissed_keys()
+		)
 	_refresh_history_labels()
+	_sync_history_actions()
+	_refresh_history_status()
 	_refresh_muted_ui()
 	_sync_actions()
 
@@ -2215,6 +2344,10 @@ func _release_focus() -> void:
 			muted_button.release_focus()
 	if _clear_button != null and _clear_button.has_focus():
 		_clear_button.release_focus()
+	if _history_copy_button != null and _history_copy_button.has_focus():
+		_history_copy_button.release_focus()
+	if _history_export_button != null and _history_export_button.has_focus():
+		_history_export_button.release_focus()
 	if _unmute_all_button != null and _unmute_all_button.has_focus():
 		_unmute_all_button.release_focus()
 	if _copy_button != null and _copy_button.has_focus():
@@ -2431,6 +2564,7 @@ func _sync_actions() -> void:
 			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
 	if not enabled and has_action_focus():
 		_release_action_focus()
+	_sync_history_actions()
 
 
 func _on_visibility_changed() -> void:
@@ -2479,7 +2613,10 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
 	if ctrl and not shift and code == KEY_C:
-		copy_advisor()
+		if has_history_control_focus():
+			copy_advisor_history()
+		else:
+			copy_advisor()
 		return true
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
@@ -3251,6 +3388,237 @@ func export_advisor(path: String = "") -> Dictionary:
 	return result
 
 
+# --- history copy / export -------------------------------------------------
+
+func history_copy_button() -> Button:
+	return _history_copy_button
+
+
+func history_export_button() -> Button:
+	return _history_export_button
+
+
+func history_status_text() -> String:
+	return _history_status_text
+
+
+func history_status_visible() -> bool:
+	return _history_status != null and _history_status.visible
+
+
+func history_export_text() -> String:
+	return _history_export.export_text() if _history_export != null else ""
+
+
+func history_export_rows() -> Array:
+	return _history_export.export_rows() if _history_export != null else []
+
+
+func history_export_columns() -> Array:
+	return _history_export.export_columns() if _history_export != null else []
+
+
+func history_export_model():
+	return _history_export
+
+
+func history_copy_requests() -> int:
+	return _history_copy_requests
+
+
+func history_export_requests() -> int:
+	return _history_export_requests
+
+
+## Override the history export directory for tests; empty restores
+## `user://exports`.
+func set_history_export_dir(dir: String) -> void:
+	if _history_export != null:
+		_history_export.set_export_dir(dir)
+
+
+## Test hook: tighten history export bounds; non-positive values restore the
+## shipped 1,024-row / 1 MiB constants.
+func set_history_export_bounds(max_rows: int, max_bytes: int) -> void:
+	if _history_export != null:
+		_history_export.set_export_bounds(max_rows, max_bytes)
+
+
+func history_export_limits() -> Dictionary:
+	return _history_export.export_limits() if _history_export != null \
+		else {"rows": MAX_EXPORT_ROWS, "bytes": MAX_EXPORT_BYTES}
+
+
+func history_export_filename() -> String:
+	return _history_export.export_filename() if _history_export != null \
+		else AdvisorHistory.EXPORT_FILENAME
+
+
+func history_export_path() -> String:
+	return _history_export.export_path() if _history_export != null else ""
+
+
+func _history_missing_status() -> String:
+	if not _available:
+		return "unavailable"
+	if _history_entries.is_empty():
+		return "empty"
+	if not is_visible_in_tree():
+		return "closed"
+	return ""
+
+
+func _history_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	if status == "empty":
+		return _t(
+			"base.ui.advisor.history.copy_empty" if is_copy \
+			else "base.ui.advisor.history.export_empty",
+			"No advisor history to copy." if is_copy \
+			else "No advisor history to export."
+		)
+	if status == "closed":
+		return _t(
+			"base.ui.advisor.history.copy_closed" if is_copy \
+			else "base.ui.advisor.history.export_closed",
+			"Advisor history closed; nothing to copy." if is_copy \
+			else "Advisor history closed; nothing to export."
+		)
+	return _t(
+		"base.ui.advisor.history.copy_unavailable" if is_copy \
+		else "base.ui.advisor.history.export_unavailable",
+		"Advisor history unavailable; nothing to copy." if is_copy \
+		else "Advisor history unavailable; nothing to export."
+	)
+
+
+## Copy every modeled history row as TSV. The injectable clipboard seam is the
+## headless test hook; the real clipboard is used only when available. Never
+## mutates the history, profile file, save, or checksum.
+func copy_advisor_history(clipboard_seam := Callable()) -> Dictionary:
+	_history_copy_requests += 1
+	var missing_status := _history_missing_status()
+	if not missing_status.is_empty():
+		var refused := {
+			"ok": false,
+			"status": missing_status,
+			"reason": missing_status,
+			"text": "",
+			"rows": 0,
+			"clipboard": false,
+			"written": false,
+		}
+		_set_history_status(_history_missing_message(missing_status, "copy"))
+		return refused
+	var result: Dictionary = _history_export.copy_export(clipboard_seam)
+	_set_history_status(_history_export.copy_status_text(result))
+	return result
+
+
+## Export every modeled history row as deterministic TSV through a `.tmp`
+## sibling plus rename. `path` overrides `user://exports/advisor_history.tsv`.
+func export_advisor_history(path: String = "") -> Dictionary:
+	_history_export_requests += 1
+	var missing_status := _history_missing_status()
+	if not missing_status.is_empty():
+		var refused := {
+			"ok": false,
+			"status": missing_status,
+			"reason": missing_status,
+			"path": "",
+			"file": "",
+			"rows": 0,
+			"bytes": 0,
+			"written": false,
+			"text": "",
+		}
+		_set_history_status(_history_missing_message(missing_status, "export"))
+		return refused
+	var result: Dictionary = _history_export.export_tsv(path)
+	_set_history_status(_history_export.export_status_text(result))
+	return result
+
+
+func _on_history_copy_pressed() -> void:
+	if _history_copy_button != null and is_inside_tree():
+		_history_copy_button.grab_focus()
+	copy_advisor_history()
+
+
+func _on_history_export_pressed() -> void:
+	if _history_export_button != null and is_inside_tree():
+		_history_export_button.grab_focus()
+	export_advisor_history()
+
+
+func _switch_history_action(step: int) -> void:
+	if not history_export_available():
+		return
+	var actions: Array[Button] = [_history_copy_button, _history_export_button]
+	var index := 0
+	for i in actions.size():
+		if actions[i].has_focus():
+			index = i
+			break
+	actions[posmod(index + step, actions.size())].grab_focus()
+
+
+func _sync_history_actions() -> void:
+	var enabled := history_export_available()
+	if _history_action_bar != null:
+		_history_action_bar.visible = enabled
+	for button in [_history_copy_button, _history_export_button]:
+		if button == null:
+			continue
+		button.visible = enabled
+		button.disabled = not enabled
+		button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+	if not enabled:
+		for button in [_history_copy_button, _history_export_button]:
+			if button != null and button.has_focus():
+				button.release_focus()
+
+
+func _wire_history_neighbors() -> void:
+	if _history_copy_button == null or _history_export_button == null:
+		return
+	if not is_inside_tree():
+		return
+	var history_controls: Array[Button] = []
+	for button in _history_buttons:
+		history_controls.append(button)
+	history_controls.append(_clear_button)
+	history_controls.append(_history_copy_button)
+	history_controls.append(_history_export_button)
+	for index in history_controls.size():
+		var previous := history_controls[(index - 1 + history_controls.size()) % history_controls.size()]
+		var next := history_controls[(index + 1) % history_controls.size()]
+		history_controls[index].focus_neighbor_top = previous.get_path()
+		history_controls[index].focus_neighbor_bottom = next.get_path()
+	_history_copy_button.focus_neighbor_left = _history_export_button.get_path()
+	_history_copy_button.focus_neighbor_right = _history_export_button.get_path()
+	_history_export_button.focus_neighbor_left = _history_copy_button.get_path()
+	_history_export_button.focus_neighbor_right = _history_copy_button.get_path()
+
+
+func _set_history_status(text: String) -> void:
+	_history_status_text = _clip(text, A11Y_STATUS_LIMIT)
+	_refresh_history_status()
+	_announce(_history_status_text)
+
+
+func _refresh_history_status() -> void:
+	if _history_status == null:
+		return
+	_history_status.visible = not _history_status_text.is_empty()
+	_history_status.text = _history_status_text
+	var label := _history_status_text if not _history_status_text.is_empty() \
+		else _t("base.ui.advisor.history.status", "Advisor history status")
+	_history_status.accessibility_name = _clip(label, A11Y_NAME_LIMIT)
+	_history_status.accessibility_description = _clip(
+		label, A11Y_DESCRIPTION_LIMIT)
+
+
 func _announce(text: String) -> void:
 	_set_live_announcement(text)
 
@@ -3305,6 +3673,18 @@ func accessibility_snapshot() -> Dictionary:
 		"clear": {
 			"name": _clear_button.accessibility_name,
 			"description": _clear_button.accessibility_description,
+		},
+		"history_copy": {
+			"name": _history_copy_button.accessibility_name if _history_copy_button != null else "",
+			"description": _history_copy_button.accessibility_description if _history_copy_button != null else "",
+		},
+		"history_export": {
+			"name": _history_export_button.accessibility_name if _history_export_button != null else "",
+			"description": _history_export_button.accessibility_description if _history_export_button != null else "",
+		},
+		"history_status": {
+			"name": _history_status.accessibility_name if _history_status != null else "",
+			"description": _history_status.accessibility_description if _history_status != null else "",
 		},
 		"empty": {
 			"name": _empty_label.accessibility_name,
@@ -3428,11 +3808,18 @@ func _wire_focus_ring() -> void:
 	for button in _history_buttons:
 		history_controls.append(button)
 	history_controls.append(_clear_button)
+	history_controls.append(_history_copy_button)
+	history_controls.append(_history_export_button)
 	for index in history_controls.size():
 		var previous := history_controls[(index - 1 + history_controls.size()) % history_controls.size()]
 		var next := history_controls[(index + 1) % history_controls.size()]
 		history_controls[index].focus_neighbor_top = previous.get_path()
 		history_controls[index].focus_neighbor_bottom = next.get_path()
+	if _history_copy_button != null and _history_export_button != null:
+		_history_copy_button.focus_neighbor_left = _history_export_button.get_path()
+		_history_copy_button.focus_neighbor_right = _history_export_button.get_path()
+		_history_export_button.focus_neighbor_left = _history_copy_button.get_path()
+		_history_export_button.focus_neighbor_right = _history_copy_button.get_path()
 	var muted_controls: Array[Button] = []
 	for button in _muted_buttons:
 		muted_controls.append(button)
