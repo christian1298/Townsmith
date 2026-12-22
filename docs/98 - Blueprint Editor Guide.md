@@ -301,7 +301,15 @@ With a gamepad the confirmation window takes focus on its confirm button when it
 
 `scripts/editor_playtest_session.sh [output-directory]` launches the editor with `--editor-playtest`, tees the run to `godot.log`, moves `editor_metrics.json` into the session directory, and writes `editor_session.md`: a **Session** table (build, start/end, wall and editor durations, actions total, history max), an **Actions** table sorted by count, a **Details** table for material/brush tags, a **Last saved package** block (solid voxels/rooms or an explicit "no save this session"), a privacy note, and a bug-report skeleton. Pipes and newlines are escaped, missing legacy keys render zero/`_None_`, and a fixed snapshot renders deterministically. The default directory is `editor_playtest_sessions/<UTC>/` (gitignored). `--smoke` runs headless for about two seconds with an isolated `XDG_DATA_HOME`, which is how CI checks the wrapper without opening a window.
 
-`EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` and `EDITOR_PLAYTEST_SESSION_SMOKE status=ok` are the markers; `scripts/smoke_editor_playtest_session.sh` runs the headless check. The wrapper stores the same privacy-safe counters as §21: no coordinates, names, or free text.
+`EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` and `EDITOR_PLAYTEST_SESSION_SMOKE status=ok` are the text markers; `scripts/smoke_editor_playtest_session.sh` runs the headless check. The wrapper stores the same privacy-safe counters as §21: no coordinates, names, or free text.
+
+`--json [--smoke] [output-directory]` replaces the wrapper's text markers with one compact deterministic object on stdout, for tooling that consumes a session:
+
+```json
+{"actions":6,"duration_s":12.5,"files":["editor_metrics.json","editor_session.md"],"history_max":7,"last_save":{"rooms":3,"solid_voxels":128},"session":"editor","status":"ok"}
+```
+
+`files` lists the captured files that exist, relative to the session directory (a render-only run has no `godot.log`), and `last_save` is `null` when nothing was saved. The object carries no timestamp or absolute path, so repeated runs over one snapshot are byte-identical. Godot output moves to stderr and `godot.log`. Errors print one bounded `{"code":"...","message":"...","status":"error","step":"..."}` object on stdout, keep a bounded diagnostic on stderr, and keep the text exit code. Arguments are strict: duplicate flags, `--json=VALUE`, unknown flags, and a second positional exit 2.
 
 ## 25. Back to the main menu (2026-12-08)
 
