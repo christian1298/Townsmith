@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rehearse the documented save-restore procedure against a real rotation chain.
 #
-#   ./scripts/restore_drill.sh [WORKDIR] [--keep]
+#   ./scripts/restore_drill.sh [WORKDIR] [--keep] [--json]
 #   ./scripts/restore_drill.sh --self-test
 #
 # The drill:
@@ -21,6 +21,29 @@
 # Every external command is echoed as `RESTORE_DRILL_CMD …` on stderr so the
 # drill can be replayed by hand.
 #
+# --json prints exactly one compact JSON object on stdout instead of the text
+# markers (the RESTORE_DRILL_CMD echoes stay on stderr). Success:
+#
+#   {"status":"ok","steps":[{"step":1,"name":"binary","status":"pass"},...],
+#    "saves":[{"index":0,"path":"world.json","checksum":"<hex>"},...],
+#    "backups":[{"index":0,"path":"world.json.bak","checksum":"<hex>"},...],
+#    "restores":[{"attempt":1,"backup":"world.json.bak","checksum":"<hex>",
+#                 "verify":"pass","load":"pass"},...],
+#    "corrupt_refusals":2,"checksum":"<hex>","verdict":"ok"}
+#
+# (shown wrapped; the real output is one line). Save and backup paths are base
+# names relative to the drill workspace, the checksums are the ones the drill
+# already compares, and nothing is timestamped. A failure keeps the same exit
+# status and prints one object instead:
+#
+#   {"status":"error","code":"<stable code>","message":"<bounded message>"}
+#
+# The message rewrites the repository, drill, temp, and home roots to `.`,
+# hides any remaining absolute path as `<path>`, collapses whitespace, and is
+# capped at 240 characters. Strict arguments: duplicate flags, `--json=VALUE`,
+# unknown flags, and extra positionals exit 2 with a bounded stderr message
+# (plus the error object when an exact --json was supplied).
+#
 # Marker: RESTORE_DRILL status=ok steps=<n> backups=<n> corrupt=1 restore=1
 #         verify=1 checksum=<hex>
 # Exit: 0 success, 2 usage/binary/session failure, 3 missing backup,
@@ -31,6 +54,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
 SAVES=5
 KEEP_BACKUPS=4
@@ -39,25 +63,121 @@ LANE_SPACING=8
 WORK_BASE=""
 KEEP=0
 SELF_TEST=0
+JSON=0
+JSON_REQUESTED=0
+JSON_EMITTED=0
 DRILL_DIR=""
 SERVER=""
 CLIENT=""
 STEPS=0
 BACKUP_COUNT=0
+CORRUPT_REFUSALS=0
+ERROR_CODE=""
+ERROR_MESSAGE=""
 HISTORY=()
 SAVE=""
+FINAL_CHECKSUM=""
+
+# Structured drill results, collected in both modes and emitted by --json.
+STEP_NAMES=()
+STEP_STATUS=()
+SAVE_INDEXES=()
+SAVE_NAMES=()
+SAVE_CHECKSUMS=()
+BACKUP_INDEXES=()
+BACKUP_NAMES=()
+BACKUP_CHECKSUMS=()
+RESTORE_ATTEMPTS=()
+RESTORE_BACKUPS=()
+RESTORE_CHECKSUMS=()
 
 usage() {
 	cat >&2 <<'EOF'
-usage: restore_drill.sh [WORKDIR] [--keep]
+usage: restore_drill.sh [WORKDIR] [--keep] [--json]
        restore_drill.sh --self-test
 
   WORKDIR    base directory for the drill; a unique subdirectory is created
              and removed on success (default: $TMPDIR)
   --keep     keep the workspace on success (always kept on failure)
-  --self-test  exercise the happy path and the three failure paths with a stub
-               verifier; prints RESTORE_DRILL_SELFTEST status=ok cases=4
+  --json     print one compact JSON result instead of the text markers
+  --self-test  exercise the happy path and the failure paths with a stub
+               verifier; prints RESTORE_DRILL_SELFTEST status=ok cases=4 and
+               RESTORE_DRILL_JSON_SELFTEST cases=<n> status=ok
 EOF
+}
+
+# Collapse a diagnostic into one line and bound it.
+bounded_text() {
+	local text="$1" max="${2:-240}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if ((${#text} > max)); then
+		text="${text:0:max-3}..."
+	fi
+	printf '%s' "$text"
+}
+
+json_escape() {
+	local value="$1"
+	value="${value//\\/\\\\}"
+	value="${value//\"/\\\"}"
+	printf '%s' "$value"
+}
+
+# Rewrite machine-specific roots to `.`, hide remaining absolute paths, and
+# bound the result so a JSON error never leaks a path or an unbounded log.
+sanitize_detail() {
+	local text="$1" max="${2:-240}" root
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	for root in "$DRILL_DIR" "$ROOT" "${TMPDIR:-/tmp}" "${HOME:-}"; do
+		[[ -n "$root" && "$root" != "/" ]] || continue
+		text="${text//"$root"/.}"
+	done
+	text="$(sed -E 's#(^|[[:space:]"=(])/[^[:space:]"]*#\1<path>#g' <<<"$text")"
+	bounded_text "$text" "$max"
+}
+
+emit_error_json() {
+	local code="$1" message="$2"
+	printf '{"status":"error","code":"%s","message":"%s"}\n' \
+		"$(json_escape "$code")" \
+		"$(json_escape "$(sanitize_detail "$message" 240)")"
+}
+
+emit_success_json() {
+	local idx
+	printf '{"status":"ok","steps":['
+	for idx in "${!STEP_NAMES[@]}"; do
+		[[ "$idx" -gt 0 ]] && printf ','
+		printf '{"step":%d,"name":"%s","status":"%s"}' \
+			"$((idx + 1))" "$(json_escape "${STEP_NAMES[$idx]}")" "${STEP_STATUS[$idx]}"
+	done
+	printf '],"saves":['
+	for idx in "${!SAVE_INDEXES[@]}"; do
+		[[ "$idx" -gt 0 ]] && printf ','
+		printf '{"index":%d,"path":"%s","checksum":"%s"}' \
+			"${SAVE_INDEXES[$idx]}" "$(json_escape "${SAVE_NAMES[$idx]}")" \
+			"$(json_escape "${SAVE_CHECKSUMS[$idx]}")"
+	done
+	printf '],"backups":['
+	for idx in "${!BACKUP_INDEXES[@]}"; do
+		[[ "$idx" -gt 0 ]] && printf ','
+		printf '{"index":%d,"path":"%s","checksum":"%s"}' \
+			"${BACKUP_INDEXES[$idx]}" "$(json_escape "${BACKUP_NAMES[$idx]}")" \
+			"$(json_escape "${BACKUP_CHECKSUMS[$idx]}")"
+	done
+	printf '],"restores":['
+	for idx in "${!RESTORE_ATTEMPTS[@]}"; do
+		[[ "$idx" -gt 0 ]] && printf ','
+		printf '{"attempt":%d,"backup":"%s","checksum":"%s","verify":"pass","load":"pass"}' \
+			"${RESTORE_ATTEMPTS[$idx]}" "$(json_escape "${RESTORE_BACKUPS[$idx]}")" \
+			"$(json_escape "${RESTORE_CHECKSUMS[$idx]}")"
+	done
+	printf '],"corrupt_refusals":%d,"checksum":"%s","verdict":"ok"}\n' \
+		"$CORRUPT_REFUSALS" "$(json_escape "$FINAL_CHECKSUM")"
 }
 
 die() {
@@ -70,14 +190,41 @@ die() {
 	corrupt_chain) status=5 ;;
 	*) status=2 ;;
 	esac
+	ERROR_CODE="$code"
+	ERROR_MESSAGE="$*"
 	printf 'RESTORE_DRILL status=error code=%s message=%s\n' "$code" "$*" >&2
+	if [[ "$JSON" -eq 1 ]]; then
+		JSON_EMITTED=1
+		emit_error_json "$code" "$*"
+	fi
 	exit "$status"
 }
 
-die_usage() {
-	echo "restore_drill: $1" >&2
+usage_error() {
+	local message
+	message="$(bounded_text "$1" 240)"
+	echo "restore_drill: $message" >&2
+	if [[ "$JSON_REQUESTED" -eq 1 ]]; then
+		emit_error_json invalid_arguments "$message"
+	fi
 	usage
 	exit 2
+}
+
+die_usage() {
+	usage_error "$1"
+}
+
+# Unexpected `set -e` failure in JSON mode: still print exactly one object.
+on_error() {
+	local rc=$?
+	trap - ERR
+	if [[ "$JSON" -eq 1 && "$JSON_EMITTED" -eq 0 ]]; then
+		JSON_EMITTED=1
+		emit_error_json "${ERROR_CODE:-internal_error}" \
+			"${ERROR_MESSAGE:-unexpected failure (exit $rc)}"
+	fi
+	exit "$rc"
 }
 
 trace() {
@@ -89,9 +236,21 @@ trace() {
 	printf '%s\n' "$out" >&2
 }
 
+# Text-mode progress only; --json keeps stdout for the single result object.
+note() {
+	[[ "$JSON" -eq 1 ]] && return 0
+	# shellcheck disable=SC2059
+	printf "$@"
+}
+
 step() {
+	local name="$1" detail="${2:-$1}"
 	STEPS=$((STEPS + 1))
-	printf 'RESTORE_DRILL_STEP step=%d %s\n' "$STEPS" "$1"
+	STEP_NAMES+=("$name")
+	STEP_STATUS+=(pass)
+	if [[ "$JSON" -eq 0 ]]; then
+		printf 'RESTORE_DRILL_STEP step=%d %s\n' "$STEPS" "$detail"
+	fi
 }
 
 cleanup() {
@@ -110,30 +269,49 @@ cleanup() {
 # Argument parsing
 # ---------------------------------------------------------------------------
 
+# An exact --json anywhere means usage errors also get the JSON error object.
+for arg in "$@"; do
+	[[ "$arg" == "--json" ]] && JSON_REQUESTED=1
+done
+
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--self-test)
+		[[ "$SELF_TEST" -eq 0 ]] || usage_error "duplicate --self-test"
 		SELF_TEST=1
 		shift
 		;;
 	--keep)
+		[[ "$KEEP" -eq 0 ]] || usage_error "duplicate --keep"
 		KEEP=1
 		shift
+		;;
+	--json)
+		[[ "$JSON" -eq 0 ]] || usage_error "duplicate --json"
+		JSON=1
+		shift
+		;;
+	--json=* | --keep=* | --self-test=*)
+		usage_error "flag does not take a value: $1"
 		;;
 	-h | --help)
 		usage
 		exit 0
 		;;
 	--*)
-		die_usage "unknown argument: $1"
+		usage_error "unknown argument: $1"
 		;;
 	*)
-		[[ -z "$WORK_BASE" ]] || die_usage "only one WORKDIR may be given"
+		[[ -z "$WORK_BASE" ]] || usage_error "only one WORKDIR may be given"
 		WORK_BASE="$1"
 		shift
 		;;
 	esac
 done
+
+if [[ "$SELF_TEST" -eq 1 && "$JSON" -eq 1 ]]; then
+	usage_error "--self-test cannot be combined with --json"
+fi
 
 # ---------------------------------------------------------------------------
 # Binary and workspace
@@ -229,7 +407,7 @@ def main():
 if __name__ == "__main__":
     main()
 PY
-	printf 'RESTORE_DRILL_NOTE workspace=%s\n' "$DRILL_DIR"
+	note 'RESTORE_DRILL_NOTE workspace=%s\n' "$DRILL_DIR"
 }
 
 # ---------------------------------------------------------------------------
@@ -315,7 +493,7 @@ run_session() {
 }
 
 # Select the first verifying backup at or after `start_index`.
-# Prints "<index> <checksum>"; the caller derives the path.
+# Sets SELECTED_INDEX and SELECTED_CHECKSUM; the caller derives the path.
 select_verified_backup() {
 	local save="$1" start_index="$2"
 	local index="$start_index" path checksum seen=0
@@ -324,7 +502,8 @@ select_verified_backup() {
 		if [[ -f "$path" ]]; then
 			seen=$((seen + 1))
 			if checksum="$(verify_file "$path")"; then
-				printf '%d %s\n' "$index" "$checksum"
+				SELECTED_INDEX="$index"
+				SELECTED_CHECKSUM="$checksum"
 				return 0
 			fi
 		fi
@@ -364,7 +543,7 @@ quarantine_primary() {
 	fi
 	trace mv "$save" "$target"
 	mv "$save" "$target"
-	printf 'RESTORE_DRILL_QUARANTINE path=%s kept=1\n' "$target"
+	note 'RESTORE_DRILL_QUARANTINE path=%s kept=1\n' "$target"
 }
 
 # Load one file through the server's real `--load` path and require success.
@@ -379,6 +558,7 @@ load_file() {
 }
 
 # Copy one verified backup into place through `.tmp` + rename (docs/106 §3).
+# Sets RESTORED_CHECKSUM to the checksum of the restored, loadable primary.
 restore_copy() {
 	local save="$1" candidate="$2" checksum
 	checksum="$(verify_file "$candidate")" ||
@@ -393,7 +573,7 @@ restore_copy() {
 	[[ "$restored" == "$checksum" ]] ||
 		die restore_failed "restored checksum $restored != backup checksum $checksum"
 	load_file "$save" || die restore_failed "restored primary does not load: $save"
-	printf '%s' "$restored"
+	RESTORED_CHECKSUM="$restored"
 }
 
 # ---------------------------------------------------------------------------
@@ -424,7 +604,7 @@ STUB
 	KEEP_BACKUPS=4
 	STEPS=0
 
-	local cases=0
+	local cases=0 json_cases=0
 	fail() {
 		printf 'RESTORE_DRILL_SELFTEST status=error case=%s expected=%s got=%s\n' \
 			"$1" "$2" "$3" >&2
@@ -452,12 +632,11 @@ STUB
 	want="$(sha256sum "$case_dir/world.json.bak" | cut -c1-16)"
 	(
 		corrupt_primary "$save" >/dev/null
-		local picked
-		picked="$(select_verified_backup "$save" 0)"
-		[[ "$picked" == "0 $want" ]] || exit 9
+		select_verified_backup "$save" 0
+		[[ "$SELECTED_INDEX $SELECTED_CHECKSUM" == "0 $want" ]] || exit 9
 		quarantine_primary "$save" >/dev/null
-		restored="$(restore_copy "$save" "$case_dir/world.json.bak")"
-		[[ "$restored" == "$want" ]] || exit 9
+		restore_copy "$save" "$case_dir/world.json.bak"
+		[[ "$RESTORED_CHECKSUM" == "$want" ]] || exit 9
 	) || rc=$?
 	expect_rc happy 0 "$rc"
 	[[ -f "$save.corrupt" ]] || fail happy "world.json.corrupt" "missing"
@@ -494,7 +673,130 @@ STUB
 	expect_has corrupt-chain "code=corrupt_chain" "$out"
 	cases=$((cases + 1))
 
+	# 5. Checksum mismatch: the restored primary verifies to a different
+	# checksum than the backup it came from -> exit 2, one JSON error object.
+	case_dir="$DRILL_DIR/mismatch"
+	mkdir -p "$case_dir"
+	printf 'good' >"$case_dir/world.json"
+	printf 'good' >"$case_dir/world.json.bak"
+	local mismatch_server="$DRILL_DIR/mismatch-server"
+	cat >"$mismatch_server" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+path="${!#}"
+if [[ "$(basename "$path")" == "world.json" ]]; then
+	checksum=deadbeefdeadbeef
+else
+	checksum="$(sha256sum "$path" | cut -c1-16)"
+fi
+if [[ "${1:-}" == "--load" ]]; then
+	echo "SERVER_SAVE status=ok action=load path=$path bytes=$(stat -c %s "$path") tick=0 checksum=$checksum recovered_from_backup=0"
+	exit 0
+fi
+echo "SERVER_VERIFY status=ok version=1 content=base placements=0 roads=0 citizens=1 buildings=1 tick=0 checksum=$checksum bytes=$(stat -c %s "$path")"
+STUB
+	chmod +x "$mismatch_server"
+	out="$( (JSON=1; SERVER="$mismatch_server"; restore_copy "$case_dir/world.json" "$case_dir/world.json.bak") 2>"$DRILL_DIR/mismatch.err")" && rc=0 || rc=$?
+	expect_rc checksum-mismatch 2 "$rc"
+	python3 - "$out" <<'PY' || fail checksum-mismatch "restore_failed JSON" "$out"
+import json
+import sys
+
+doc = json.loads(sys.argv[1])
+assert set(doc) == {"status", "code", "message"}, doc
+assert doc["status"] == "error" and doc["code"] == "restore_failed", doc
+assert 0 < len(doc["message"]) <= 240, doc
+PY
+	json_cases=$((json_cases + 1))
+
+	# 6. JSON success object: fixture saves/backups produce one compact object
+	# with drill-relative paths, the compared checksums, and a verdict.
+	STEP_NAMES=(binary chain verified_backups corrupt_primary restore_newest corrupt_restored restore_next_older)
+	STEP_STATUS=(pass pass pass pass pass pass pass)
+	SAVE_INDEXES=(0 1)
+	SAVE_NAMES=(world.json world.json)
+	SAVE_CHECKSUMS=(aaaa1111 bbbb2222)
+	BACKUP_INDEXES=(0 1)
+	BACKUP_NAMES=(world.json.bak world.json.bak.1)
+	BACKUP_CHECKSUMS=(aaaa1111 9999aaaa)
+	RESTORE_ATTEMPTS=(1 2)
+	RESTORE_BACKUPS=(world.json.bak world.json.bak.1)
+	RESTORE_CHECKSUMS=(aaaa1111 9999aaaa)
+	CORRUPT_REFUSALS=2
+	FINAL_CHECKSUM=9999aaaa
+	out="$(emit_success_json)"
+	python3 - "$out" "$DRILL_DIR" <<'PY' || fail json-success "one path-free object" "$out"
+import json
+import sys
+
+raw, drill = sys.argv[1], sys.argv[2]
+doc = json.loads(raw)
+assert doc["status"] == "ok" and doc["verdict"] == "ok", doc
+assert [step["step"] for step in doc["steps"]] == list(range(1, 8)), doc
+assert all(step["status"] == "pass" for step in doc["steps"]), doc
+assert [save["path"] for save in doc["saves"]] == ["world.json", "world.json"] , doc
+assert [backup["path"] for backup in doc["backups"]] == ["world.json.bak", "world.json.bak.1"], doc
+assert [restore["backup"] for restore in doc["restores"]] == ["world.json.bak", "world.json.bak.1"], doc
+assert doc["restores"][1] == {"attempt": 2, "backup": "world.json.bak.1", "checksum": "9999aaaa", "verify": "pass", "load": "pass"}, doc
+assert doc["checksum"] == "9999aaaa" and doc["corrupt_refusals"] == 2, doc
+assert drill not in raw and "/" not in raw, raw
+assert "timestamp" not in raw, raw
+PY
+	[[ "$(emit_success_json)" == "$out" ]] || fail json-success "deterministic repeat" "differs"
+	json_cases=$((json_cases + 1))
+
+	# 7. JSON error object: exactly three keys, a stable code, and a bounded
+	# message that rewrites the drill root.
+	out="$(emit_error_json missing_backup "no backup found beside $DRILL_DIR/fixture/world.json")"
+	python3 - "$out" "$DRILL_DIR" <<'PY' || fail json-error "bounded error object" "$out"
+import json
+import sys
+
+raw, drill = sys.argv[1], sys.argv[2]
+doc = json.loads(raw)
+assert set(doc) == {"status", "code", "message"}, doc
+assert doc["status"] == "error" and doc["code"] == "missing_backup", doc
+assert 0 < len(doc["message"]) <= 240, doc
+assert drill not in doc["message"], doc
+assert "\n" not in raw and "\t" not in raw, raw
+PY
+	json_cases=$((json_cases + 1))
+
+	# 8. Strict flags: duplicates, values, unknown flags, and extra positionals
+	# exit 2 with a bounded message; an exact --json also gets the error object.
+	strict() {
+		local label="$1" want_stdout="$2"
+		shift 2
+		rc=0
+		out="$(bash "$SELF" "$@" 2>"$DRILL_DIR/strict.err")" || rc=$?
+		err="$(cat "$DRILL_DIR/strict.err")"
+		expect_rc "$label" 2 "$rc"
+		[[ -n "$err" ]] || fail "$label" "stderr message" "empty"
+		((${#err} <= 4096)) || fail "$label" "bounded stderr" "${#err} bytes"
+		if [[ "$want_stdout" == json ]]; then
+			python3 - "$out" <<'PY' || fail "$label" "one JSON error object" "$out"
+import json
+import sys
+
+doc = json.loads(sys.argv[1])
+assert doc["status"] == "error" and doc["code"] == "invalid_arguments", doc
+assert 0 < len(doc["message"]) <= 240, doc
+PY
+		else
+			[[ -z "$out" ]] || fail "$label" "empty stdout" "$out"
+		fi
+	}
+	strict duplicate-json json --json --json
+	strict json-value text --json=1
+	strict duplicate-keep text --keep --keep
+	strict selftest-value text --self-test=1
+	strict selftest-json json --self-test --json
+	strict unknown-flag text --bogus
+	strict extra-positional text one two
+	json_cases=$((json_cases + 1))
+
 	echo "RESTORE_DRILL_SELFTEST status=ok cases=$cases"
+	echo "RESTORE_DRILL_JSON_SELFTEST cases=$json_cases status=ok"
 }
 
 # ---------------------------------------------------------------------------
@@ -508,12 +810,13 @@ if [[ "$SELF_TEST" -eq 1 ]]; then
 fi
 
 trap cleanup EXIT
+trap on_error ERR
 
 resolve_server
-step "binary path=$SERVER"
+step binary "binary path=$SERVER"
 
 prepare_workspace
-printf 'RESTORE_DRILL_NOTE seed=%d saves=%d keep=%d\n' "$SEED" "$SAVES" "$KEEP_BACKUPS"
+note 'RESTORE_DRILL_NOTE seed=%d saves=%d keep=%d\n' "$SEED" "$SAVES" "$KEEP_BACKUPS"
 
 # 2. Build the rotation chain with one accepted road per session.
 lane=0
@@ -522,11 +825,14 @@ while [[ "$index" -lt "$SAVES" ]]; do
 	run_session "$SAVE" "$KEEP_BACKUPS" "$lane"
 	checksum="$(verify_file "$SAVE")" || die session_failed "fresh save does not verify: $SAVE"
 	HISTORY+=("$checksum")
-	printf 'RESTORE_DRILL_SAVE index=%d lane=%d checksum=%s\n' "$index" "$lane" "$checksum"
+	SAVE_INDEXES+=("$index")
+	SAVE_NAMES+=("$(basename "$SAVE")")
+	SAVE_CHECKSUMS+=("$checksum")
+	note 'RESTORE_DRILL_SAVE index=%d lane=%d checksum=%s\n' "$index" "$lane" "$checksum"
 	index=$((index + 1))
 	lane=$((lane + LANE_SPACING))
 done
-step "chain saves=$SAVES keep=$KEEP_BACKUPS"
+step chain "chain saves=$SAVES keep=$KEEP_BACKUPS"
 
 # 3. Prove rotation order by checksum before trusting any restore.
 index=0
@@ -537,46 +843,66 @@ while [[ "$index" -lt "$KEEP_BACKUPS" ]]; do
 	expected="${HISTORY[$((SAVES - 2 - index))]}"
 	[[ "$checksum" == "$expected" ]] ||
 		die rotation_order "$(basename "$path") checksum $checksum != expected $expected"
-	printf 'RESTORE_DRILL_BACKUP index=%d path=%s checksum=%s\n' \
+	BACKUP_INDEXES+=("$index")
+	BACKUP_NAMES+=("$(basename "$path")")
+	BACKUP_CHECKSUMS+=("$checksum")
+	note 'RESTORE_DRILL_BACKUP index=%d path=%s checksum=%s\n' \
 		"$index" "$(basename "$path")" "$checksum"
 	BACKUP_COUNT=$((BACKUP_COUNT + 1))
 	index=$((index + 1))
 done
-step "verified backups=$BACKUP_COUNT order=newest-first"
+step verified_backups "verified backups=$BACKUP_COUNT order=newest-first"
 
 # 4. Corrupt the primary and require the server to refuse it.
 corrupt_primary "$SAVE"
-printf 'RESTORE_DRILL_CORRUPT refusals=1 path=%s\n' "$SAVE"
-step "corrupt primary refused=1"
+CORRUPT_REFUSALS=$((CORRUPT_REFUSALS + 1))
+note 'RESTORE_DRILL_CORRUPT refusals=1 path=%s\n' "$SAVE"
+step corrupt_primary "corrupt primary refused=1"
 
 # 5. Restore the newest verified `.bak` exactly as docs/106 describes.
-picked="$(select_verified_backup "$SAVE" 0)"
-read -r picked_index picked_checksum <<<"$picked"
+select_verified_backup "$SAVE" 0
+picked_index="$SELECTED_INDEX"
+picked_checksum="$SELECTED_CHECKSUM"
 picked_path="$(backup_path "$SAVE" "$picked_index")"
 quarantine_primary "$SAVE"
-restored="$(restore_copy "$SAVE" "$picked_path")"
+restore_copy "$SAVE" "$picked_path"
+restored="$RESTORED_CHECKSUM"
 [[ "$restored" == "$picked_checksum" ]] || die restore_failed "newest restore checksum mismatch"
 [[ "$restored" == "${HISTORY[$((SAVES - 2))]}" ]] ||
 	die rotation_order "newest restore is not the previous save"
-printf 'RESTORE_DRILL_RESTORE attempt=1 backup=%s checksum=%s verify=1\n' \
+RESTORE_ATTEMPTS+=(1)
+RESTORE_BACKUPS+=("$(basename "$picked_path")")
+RESTORE_CHECKSUMS+=("$restored")
+note 'RESTORE_DRILL_RESTORE attempt=1 backup=%s checksum=%s verify=1\n' \
 	"$(basename "$picked_path")" "$restored"
-step "restore newest=$(basename "$picked_path")"
+step restore_newest "restore newest=$(basename "$picked_path")"
 
 # 6. Corrupt again and fall back to the next-older rotated backup.
 corrupt_primary "$SAVE"
-printf 'RESTORE_DRILL_CORRUPT refusals=2 path=%s\n' "$SAVE"
-step "corrupt restored primary refused=1"
+CORRUPT_REFUSALS=$((CORRUPT_REFUSALS + 1))
+note 'RESTORE_DRILL_CORRUPT refusals=2 path=%s\n' "$SAVE"
+step corrupt_restored "corrupt restored primary refused=1"
 quarantine_primary "$SAVE" 1
-picked="$(select_verified_backup "$SAVE" 1)"
-read -r picked_index picked_checksum <<<"$picked"
+select_verified_backup "$SAVE" 1
+picked_index="$SELECTED_INDEX"
+picked_checksum="$SELECTED_CHECKSUM"
 picked_path="$(backup_path "$SAVE" "$picked_index")"
-restored="$(restore_copy "$SAVE" "$picked_path")"
+restore_copy "$SAVE" "$picked_path"
+restored="$RESTORED_CHECKSUM"
 [[ "$restored" == "$picked_checksum" ]] || die restore_failed "older restore checksum mismatch"
 [[ "$restored" == "${HISTORY[$((SAVES - 3))]}" ]] ||
 	die rotation_order "older restore is not the expected generation"
-printf 'RESTORE_DRILL_RESTORE attempt=2 backup=%s checksum=%s verify=1\n' \
+RESTORE_ATTEMPTS+=(2)
+RESTORE_BACKUPS+=("$(basename "$picked_path")")
+RESTORE_CHECKSUMS+=("$restored")
+note 'RESTORE_DRILL_RESTORE attempt=2 backup=%s checksum=%s verify=1\n' \
 	"$(basename "$picked_path")" "$restored"
-step "restore next-older=$(basename "$picked_path")"
+step restore_next_older "restore next-older=$(basename "$picked_path")"
 
-printf 'RESTORE_DRILL status=ok steps=%d backups=%d corrupt=1 restore=1 verify=1 checksum=%s\n' \
-	"$STEPS" "$BACKUP_COUNT" "$restored"
+FINAL_CHECKSUM="$restored"
+if [[ "$JSON" -eq 1 ]]; then
+	emit_success_json
+else
+	printf 'RESTORE_DRILL status=ok steps=%d backups=%d corrupt=1 restore=1 verify=1 checksum=%s\n' \
+		"$STEPS" "$BACKUP_COUNT" "$restored"
+fi
