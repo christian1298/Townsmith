@@ -194,6 +194,37 @@ summary regression checks (valid compact JSON, success/error schema, strict
 CLI rejection, archive/`--no-archive`, opt-in saves, deterministic bytes, and
 unchanged default marker).
 
+### In-game report bundle (Copy / Export TSV)
+
+The pause menu's **Report a problem** dialog writes a local folder under
+`user://reports/<UTC>/` ([[107 - Privacy and Crash Consent]] §8). Its **Copy**
+and **Export TSV** actions describe the file list the dialog would write
+without writing a bundle, copying the save, or touching a log:
+
+| Column | Contents |
+|---|---|
+| File | `manifest.json`, `save.json` or `save-note.txt`, `log.txt`, `screenshot.png` |
+| Kind | Manifest, Save, Log, Screenshot |
+| Bytes | Byte size when known before writing (the save); `—` otherwise |
+| State | Included or Skipped |
+| Reason | Always included / Included / Selected / Crash reports are Off / Declined for this bundle / City not saved / Save too large / Log not found / Not selected |
+| Missing | A localized reason for every `—` cell, or None |
+
+Rows are always the four artifacts in that fixed order (manifest, save, log,
+screenshot), independent of focus, selection, or scroll; the screenshot and
+consent toggles only change a row's state. Cells are tab-separated, and
+tabs/newlines/backslashes are quoted. The header row and every reason are
+localized (EN/DE).
+
+Export writes `user://exports/bug_bundle.tsv` atomically (`.tmp` + rename) and
+refuses lists above 1,024 rows or 1 MiB before writing anything. Copy uses the
+system clipboard when one exists and reports an honest "clipboard unavailable"
+status on headless runs instead of pretending.
+
+`GODOT=/path/to/godot bash scripts/smoke_bug_bundle_export.sh` covers the
+model, the dialog focus ring, EN/DE text, caps, and read-only behavior;
+`scripts/smoke_bug_bundle.sh` still covers the writer and consent matrix.
+
 ## 3. What to attach
 
 - The bundle tarball (or the individual `environment.txt`, `saves.txt`, and log).

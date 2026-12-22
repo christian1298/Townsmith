@@ -365,8 +365,12 @@ var _report_privacy: Label
 var _report_status: Label
 var _report_screenshot_toggle: CheckButton
 var _report_consent_toggle: CheckButton
+var _report_copy: Button
+var _report_export: Button
 var _report_write: Button
 var _report_cancel: Button
+var _report_last_copy: Dictionary = {}
+var _report_last_export: Dictionary = {}
 var _report_focusables: Array[Control] = []
 var _report_tween: Tween = null
 var _report_panel_tween: Tween = null
@@ -1707,6 +1711,30 @@ func _build_report_overlay() -> void:
 	_report_preview.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
 	column.add_child(_report_preview)
 
+	# Copy / Export TSV over the complete bundle file list (docs/103). Both are
+	# read-only: they never write a bundle, copy the save, or touch the log.
+	var export_row := HBoxContainer.new()
+	export_row.name = "ExportRow"
+	export_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	export_row.add_theme_constant_override("separation", 12)
+	column.add_child(export_row)
+
+	_report_copy = Button.new()
+	_report_copy.name = "Copy"
+	_report_copy.custom_minimum_size = Vector2(160.0, 36.0)
+	_report_copy.focus_mode = Control.FOCUS_ALL
+	_report_copy.add_theme_font_size_override("font_size", 15)
+	_report_copy.pressed.connect(_copy_report_pressed)
+	export_row.add_child(_report_copy)
+
+	_report_export = Button.new()
+	_report_export.name = "Export"
+	_report_export.custom_minimum_size = Vector2(160.0, 36.0)
+	_report_export.focus_mode = Control.FOCUS_ALL
+	_report_export.add_theme_font_size_override("font_size", 15)
+	_report_export.pressed.connect(_export_report_pressed)
+	export_row.add_child(_report_export)
+
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1738,16 +1766,21 @@ func _build_report_overlay() -> void:
 	_report_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_report_status)
 
+	# The ring is rebuilt on every preview refresh (the ask consent row can
+	# disappear), so focus handlers bind the control, not a stale index.
+	for control in [
+		_report_screenshot_toggle, _report_consent_toggle, _report_copy,
+		_report_export, _report_write, _report_cancel,
+	]:
+		control.focus_entered.connect(_on_report_focus_entered.bind(control))
 	_report_focusables = [
 		_report_screenshot_toggle,
 		_report_consent_toggle,
+		_report_copy,
+		_report_export,
 		_report_write,
 		_report_cancel,
 	]
-	for index in _report_focusables.size():
-		_report_focusables[index].focus_entered.connect(
-			_on_report_focus_entered.bind(index)
-		)
 	_wire_closed_ring(_report_focusables)
 	_report_root_panel.visible = false
 ## Fifth modal layer: the read-only **Controls** reference (docs/102 §2.2).
@@ -2988,6 +3021,26 @@ func _apply_report_labels() -> void:
 	_report_consent_toggle.text = _t(
 		"base.ui.pause.report.consent", "Include the current save and recent logs"
 	)
+	_report_copy.text = _t("base.ui.pause.report.copy", "Copy")
+	_report_copy.accessibility_name = _bounded(
+		_t("base.ui.pause.report.export.a11y.copy", "Copy the bundle file list")
+	)
+	_report_copy.accessibility_description = _bounded(
+		_t(
+			"base.ui.pause.report.export.a11y.copy_desc",
+			"Copies every bundle file row as TSV text."
+		)
+	)
+	_report_export.text = _t("base.ui.pause.report.export", "Export TSV")
+	_report_export.accessibility_name = _bounded(
+		_t("base.ui.pause.report.export.a11y.export", "Export the bundle file list")
+	)
+	_report_export.accessibility_description = _bounded(
+		_t(
+			"base.ui.pause.report.export.a11y.export_desc",
+			"Writes every bundle file row to a TSV file."
+		)
+	)
 	_report_write.text = _t("base.ui.pause.report.write", "Write bundle")
 	_report_write.accessibility_name = _report_write.text
 	_report_write.accessibility_description = _bounded(
@@ -3029,37 +3082,39 @@ func _report_context() -> Dictionary:
 	return context
 
 
-## `{present, size, fits}` for the current save, without copying anything.
-func _report_save_info() -> Dictionary:
-	var save_path := str(_report_context().get("save_path", ""))
-	var present := not save_path.is_empty() and FileAccess.file_exists(save_path)
-	var size := -1
-	if present:
-		var file := FileAccess.open(save_path, FileAccess.READ)
-		if file != null:
-			size = file.get_length()
-			file.close()
-	return {"present": present, "size": size, "fits": BugBundle.save_fits(size)}
+## The shared read-only plan behind the preview and the Copy / Export TSV
+## model. Resolves the log path the same way the writer does, without writing.
+func _report_plan() -> Dictionary:
+	var context := _report_context()
+	var log_path := str(context.get("log_path", ""))
+	if log_path.is_empty():
+		log_path = BugBundle.new().find_log_path()
+	context["log_path"] = log_path
+	return BugBundle.plan({
+		"context": context,
+		"mode": _report_mode(),
+		"include_save_logs": _report_include_save_logs(),
+		"screenshot": _report_screenshot_toggle != null \
+			and _report_screenshot_toggle.button_pressed,
+	})
 
 
 ## The exact list the manifest/write step will produce for the current toggles.
 func _report_preview_items() -> Array:
+	var plan_data := _report_plan()
 	var items: Array = ["manifest.json"]
-	if _report_screenshot_toggle != null and _report_screenshot_toggle.button_pressed:
+	if bool((plan_data.get("screenshot", {}) as Dictionary).get("included", false)):
 		items.append("screenshot.png")
-	var include := _report_include_save_logs()
-	if include:
-		var save := _report_save_info()
-		if not bool(save.get("present", false)):
-			items.append(_t("base.ui.pause.report.save_unsaved", "save (city not saved yet)"))
-		elif not bool(save.get("fits", true)):
-			items.append(_t("base.ui.pause.report.save_too_large", "save (too large; noted instead)"))
-		else:
+	var save: Dictionary = plan_data.get("save", {})
+	match str(save.get("reason", "")):
+		"included":
 			items.append("save.json")
-		var log_path := str(_report_context().get("log_path", ""))
-		if log_path.is_empty():
-			log_path = BugBundle.new().find_log_path()
-		if not log_path.is_empty() and FileAccess.file_exists(log_path):
+		"unsaved":
+			items.append(_t("base.ui.pause.report.save_unsaved", "save (city not saved yet)"))
+		"too_large":
+			items.append(_t("base.ui.pause.report.save_too_large", "save (too large; noted instead)"))
+	if _report_include_save_logs():
+		if bool((plan_data.get("log", {}) as Dictionary).get("included", false)):
 			items.append("log.txt")
 		else:
 			items.append(_t("base.ui.pause.report.log_unavailable", "log (none found)"))
@@ -3125,6 +3180,8 @@ func _refresh_report_preview() -> void:
 	_report_focusables.append(_report_screenshot_toggle)
 	if mode == "ask":
 		_report_focusables.append(_report_consent_toggle)
+	_report_focusables.append(_report_copy)
+	_report_focusables.append(_report_export)
 	_report_focusables.append(_report_write)
 	_report_focusables.append(_report_cancel)
 	_wire_closed_ring(_report_focusables)
@@ -3152,6 +3209,8 @@ func open_report() -> bool:
 	_report_open = true
 	_report_screenshot_toggle.set_pressed_no_signal(false)
 	_report_consent_toggle.set_pressed_no_signal(false)
+	_report_last_copy = {}
+	_report_last_export = {}
 	_report_status.text = _t(
 		"base.ui.pause.report.ready",
 		"Review the list, then choose Write bundle. Nothing is written yet."
@@ -3216,6 +3275,43 @@ func _write_report() -> void:
 	_report_status.accessibility_description = _bounded(_report_status.text)
 
 
+## Copy the complete bundle file list as TSV through the shared read-only
+## model. Headless or a refused seam reports the honest unavailable status.
+func copy_report_tsv() -> Dictionary:
+	if not _report_open:
+		return {}
+	var result := BugBundle.copy_bundle(_i18n, _report_plan(), _clipboard_writer)
+	_report_last_copy = result.duplicate(true)
+	_set_report_status(str(result.get("message", "")))
+	return result
+
+
+## Export the complete bundle file list atomically. `path` overrides
+## `user://exports/bug_bundle.tsv` for the smoke.
+func export_report_tsv(path := "") -> Dictionary:
+	if not _report_open:
+		return {}
+	var result := BugBundle.export_bundle(path, _i18n, _report_plan())
+	_report_last_export = result.duplicate(true)
+	_set_report_status(str(result.get("message", "")))
+	return result
+
+
+func _set_report_status(text: String) -> void:
+	if _report_status == null:
+		return
+	_report_status.text = text.strip_edges()
+	_report_status.accessibility_description = _bounded(_report_status.text)
+
+
+func _copy_report_pressed() -> void:
+	copy_report_tsv()
+
+
+func _export_report_pressed() -> void:
+	export_report_tsv()
+
+
 ## Hide the dialog for one drawn frame so the screenshot is the game, not the
 ## report dialog. The response is captured after the frame is presented.
 func _capture_frame() -> Image:
@@ -3238,8 +3334,10 @@ func _move_report_focus(step: int) -> void:
 	_set_report_focus(_report_focus + step)
 
 
-func _on_report_focus_entered(index: int) -> void:
-	_report_focus = index
+func _on_report_focus_entered(control: Control) -> void:
+	var index := _report_focusables.find(control)
+	if index >= 0:
+		_report_focus = index
 
 
 func _report_focus_id() -> String:
@@ -3250,6 +3348,10 @@ func _report_focus_id() -> String:
 		return "report_screenshot"
 	if control == _report_consent_toggle:
 		return "report_consent"
+	if control == _report_copy:
+		return "report_copy"
+	if control == _report_export:
+		return "report_export"
 	if control == _report_write:
 		return "report_write"
 	if control == _report_cancel:
@@ -3264,6 +3366,10 @@ func _activate_report() -> void:
 			_report_screenshot_toggle.button_pressed = not _report_screenshot_toggle.button_pressed
 		"report_consent":
 			_report_consent_toggle.button_pressed = not _report_consent_toggle.button_pressed
+		"report_copy":
+			copy_report_tsv()
+		"report_export":
+			export_report_tsv()
 		"report_write":
 			_write_report()
 		"report_cancel":
@@ -6313,6 +6419,10 @@ func report_focus_order() -> Array:
 			ids.append("report_screenshot")
 		elif control == _report_consent_toggle:
 			ids.append("report_consent")
+		elif control == _report_copy:
+			ids.append("report_copy")
+		elif control == _report_export:
+			ids.append("report_export")
 		elif control == _report_write:
 			ids.append("report_write")
 		elif control == _report_cancel:
@@ -6328,8 +6438,24 @@ func report_a11y() -> Dictionary:
 		"status": _a11y_entry(_report_status),
 		"screenshot": _a11y_entry(_report_screenshot_toggle),
 		"consent": _a11y_entry(_report_consent_toggle),
+		"copy": _a11y_entry(_report_copy),
+		"export": _a11y_entry(_report_export),
 		"write": _a11y_entry(_report_write),
 		"cancel": _a11y_entry(_report_cancel),
+	}
+
+
+## Stable view of the Copy / Export TSV model for the smoke: the exact text
+## currently modeled, the row count, and the last action results.
+func report_export_snapshot() -> Dictionary:
+	var plan_data := _report_plan()
+	var rows := BugBundle.export_rows(_i18n, plan_data)
+	return {
+		"text": BugBundle.export_text(_i18n, plan_data),
+		"rows": rows.size(),
+		"kinds": BugBundle.EXPORT_KINDS.duplicate(),
+		"copy": _report_last_copy.duplicate(true),
+		"export": _report_last_export.duplicate(true),
 	}
 
 

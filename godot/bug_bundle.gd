@@ -52,6 +52,9 @@ const SECRET_KEY_TOKENS := [
 ]
 const SECRET_SECTIONS := ["server", "auth", "account", "network", "credentials"]
 const MODES := ["off", "ask", "always"]
+## Written instead of a save when the city is unsaved; the export plan reports
+## its exact byte size.
+const SAVE_NOTE_TEXT := "The city was not saved when this bundle was written.\n"
 
 var reports_root := DEFAULT_ROOT
 ## Test seam: force a timestamp (ISO) instead of reading the clock.
@@ -156,8 +159,7 @@ func write(options: Dictionary) -> Dictionary:
 	if include_save_logs:
 		if not save_present:
 			save_info = {"included": false, "reason": "unsaved"}
-			var note := "The city was not saved when this bundle was written.\n"
-			if _write_text(partial_dir.path_join("save-note.txt"), note, homes):
+			if _write_text(partial_dir.path_join("save-note.txt"), SAVE_NOTE_TEXT, homes):
 				files.append("save-note.txt")
 			else:
 				return _fail(partial_dir, "save_note")
@@ -275,6 +277,492 @@ func find_log_path() -> String:
 ## to reveal the folder without writing anything.
 static func absolute_path(path: String) -> String:
 	return ProjectSettings.globalize_path(path)
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# The Report a problem dialog can copy or export the bundle file list as TSV.
+# Rows come from `plan()`, a read-only projection of the same inclusion rules
+# `write()` applies, in the fixed `EXPORT_KINDS` order: never a focus,
+# selection, scroll, or dictionary insertion order. Copy/export is read-only:
+# it never writes a bundle, copies the save, truncates a log, or mutates the
+# plan it was given.
+
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "bug_bundle.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_STATUS_LIMIT := 160
+const NOT_AVAILABLE := "—"
+## Fixed artifact order: manifest first, optional screenshot last.
+const EXPORT_KINDS := ["manifest", "save", "log", "screenshot"]
+const EXPORT_COLUMNS := [
+	["file", "base.ui.pause.report.export.column.file", "File"],
+	["kind", "base.ui.pause.report.export.column.kind", "Kind"],
+	["bytes", "base.ui.pause.report.export.column.bytes", "Bytes"],
+	["state", "base.ui.pause.report.export.column.state", "State"],
+	["reason", "base.ui.pause.report.export.column.reason", "Reason"],
+	["missing", "base.ui.pause.report.export.column.missing", "Missing"],
+]
+
+
+static func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+static func export_path() -> String:
+	return EXPORT_DIR.path_join(EXPORT_FILENAME)
+
+
+static func _export_t(
+	i18n, key: String, fallback: String, params := {}
+) -> String:
+	if i18n != null and i18n.has_method("t"):
+		return str(i18n.t(key, params))
+	var text := fallback
+	for name in params:
+		text = text.replace("{%s}" % str(name), str(params[name]))
+	return text
+
+
+static func _export_bounded(text: String, limit := EXPORT_STATUS_LIMIT) -> String:
+	var one_line := text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+	one_line = one_line.strip_edges()
+	if one_line.length() > limit:
+		one_line = one_line.substr(0, limit)
+	return one_line
+
+
+## Read-only projection of the bundle artifacts the current options select.
+## `options` mirrors `write()`: context (save_path/log_path), mode,
+## include_save_logs, and screenshot (bool or Image). Each entry is
+## `{included, file, bytes, reason, limit_bytes}` with `bytes` -1 when the
+## size cannot be known before writing.
+static func plan(options: Dictionary) -> Dictionary:
+	var context: Dictionary = options.get("context", {})
+	var mode := sanitize_mode(options.get("mode", "ask"))
+	var include_save_logs := mode == "always" or (
+		mode == "ask" and bool(options.get("include_save_logs", false))
+	)
+	var excluded_reason := "consent_off" if mode == "off" else "consent_declined"
+	var save_path := str(context.get("save_path", ""))
+	var save_present := not save_path.is_empty() and FileAccess.file_exists(save_path)
+	var save_size := -1
+	if save_present:
+		var save_file := FileAccess.open(save_path, FileAccess.READ)
+		if save_file != null:
+			save_size = save_file.get_length()
+			save_file.close()
+	var save_entry := {
+		"included": false,
+		"file": "",
+		"bytes": -1,
+		"reason": excluded_reason,
+		"limit_bytes": 0,
+	}
+	if include_save_logs:
+		if not save_present:
+			save_entry = {
+				"included": true,
+				"file": "save-note.txt",
+				"bytes": SAVE_NOTE_TEXT.to_utf8_buffer().size(),
+				"reason": "unsaved",
+				"limit_bytes": 0,
+			}
+		elif not save_fits(save_size):
+			save_entry = {
+				"included": false,
+				"file": "",
+				"bytes": save_size,
+				"reason": "too_large",
+				"limit_bytes": MAX_SAVE_BYTES,
+			}
+		else:
+			save_entry = {
+				"included": true,
+				"file": "save.json",
+				"bytes": save_size,
+				"reason": "included",
+				"limit_bytes": 0,
+			}
+	var log_path := str(options.get("log_path", context.get("log_path", "")))
+	var log_present := not log_path.is_empty() and FileAccess.file_exists(log_path)
+	var log_entry := {
+		"included": false,
+		"file": "",
+		"bytes": -1,
+		"reason": excluded_reason,
+		"limit_bytes": 0,
+	}
+	if include_save_logs:
+		if log_present:
+			log_entry = {
+				"included": true,
+				"file": "log.txt",
+				"bytes": -1,
+				"reason": "included",
+				"limit_bytes": LOG_TAIL_MAX_BYTES,
+			}
+		else:
+			log_entry = {
+				"included": false,
+				"file": "",
+				"bytes": -1,
+				"reason": "unavailable",
+				"limit_bytes": 0,
+			}
+	var shot_value = options.get("screenshot", false)
+	var shot_wanted := false
+	if shot_value is bool:
+		shot_wanted = bool(shot_value)
+	elif shot_value is Image:
+		shot_wanted = not (shot_value as Image).is_empty()
+	return {
+		"mode": mode,
+		"include_save_logs": include_save_logs,
+		"manifest": {
+			"included": true,
+			"file": "manifest.json",
+			"bytes": -1,
+			"reason": "always",
+			"limit_bytes": 0,
+		},
+		"save": save_entry,
+		"log": log_entry,
+		"screenshot": {
+			"included": shot_wanted,
+			"file": "screenshot.png" if shot_wanted else "",
+			"bytes": -1,
+			"reason": "selected" if shot_wanted else "not_selected",
+			"limit_bytes": 0,
+		},
+	}
+
+
+static func _kind_label(i18n, kind: String) -> String:
+	var fallback := kind.capitalize()
+	return _export_t(
+		i18n, "base.ui.pause.report.export.kind." + kind, fallback
+	)
+
+
+static func _reason_label(i18n, reason: String) -> String:
+	var fallbacks := {
+		"always": "Always included",
+		"included": "Included",
+		"selected": "Selected",
+		"not_selected": "Not selected",
+		"consent_off": "Crash reports are Off",
+		"consent_declined": "Declined for this bundle",
+		"unsaved": "City not saved",
+		"too_large": "Save too large",
+		"unavailable": "Log not found",
+		"unreadable": "Log unreadable",
+	}
+	var fallback := str(fallbacks.get(reason, "Unknown reason"))
+	return _export_t(
+		i18n, "base.ui.pause.report.export.reason." + reason, fallback
+	)
+
+
+static func _state_label(i18n, included: bool) -> String:
+	return _export_t(
+		i18n,
+		"base.ui.pause.report.export.state.included" if included
+			else "base.ui.pause.report.export.state.skipped",
+		"Included" if included else "Skipped"
+	)
+
+
+static func _missing_label(i18n, code: String) -> String:
+	var fallbacks := {
+		"file": "No bundle file",
+		"bytes": "Byte size unavailable",
+	}
+	return _export_t(
+		i18n,
+		"base.ui.pause.report.export.missing." + code,
+		str(fallbacks.get(code, "Unavailable"))
+	)
+
+
+static func _export_row(i18n, kind: String, entry: Dictionary) -> Array:
+	var missing: Array = []
+	var file_text := str(entry.get("file", ""))
+	if file_text.is_empty():
+		file_text = NOT_AVAILABLE
+		missing.append(_missing_label(i18n, "file"))
+	var bytes_value := int(entry.get("bytes", -1))
+	var bytes_text := NOT_AVAILABLE
+	if bytes_value >= 0:
+		bytes_text = str(bytes_value)
+	else:
+		missing.append(_missing_label(i18n, "bytes"))
+	var missing_text := _export_t(
+		i18n, "base.ui.pause.report.export.missing.none", "None"
+	)
+	if not missing.is_empty():
+		missing_text = " · ".join(missing)
+	return [
+		file_text,
+		_kind_label(i18n, kind),
+		bytes_text,
+		_state_label(i18n, bool(entry.get("included", false))),
+		_reason_label(i18n, str(entry.get("reason", ""))),
+		missing_text,
+	]
+
+
+## Localized header row in the fixed `EXPORT_COLUMNS` order.
+static func export_columns(i18n = null) -> Array:
+	var columns: Array = []
+	for column in EXPORT_COLUMNS:
+		columns.append(_export_t(i18n, str(column[1]), str(column[2])))
+	return columns
+
+
+## One row per modeled artifact in the fixed `EXPORT_KINDS` order. An empty
+## plan exports nothing; a partial plan keeps every row and marks absent
+## values with `—` plus a localized Missing reason.
+static func export_rows(i18n = null, plan_data: Dictionary = {}) -> Array:
+	if plan_data.is_empty():
+		return []
+	var rows: Array = []
+	for kind in EXPORT_KINDS:
+		var value = plan_data.get(kind, {})
+		var entry: Dictionary = value if value is Dictionary else {}
+		rows.append(_export_row(i18n, str(kind), entry))
+	return rows
+
+
+## Quote a TSV cell when it contains a tab, LF, CR, quote, or backslash:
+## quotes double and backslashes become `\\`, so a literal `\t` can never be
+## mistaken for a column break. Plain cells stay byte-identical.
+static func escape_tsv(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n") or value.contains("\r")
+		or value.contains("\"") or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\"\"") + "\""
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## Summary comment plus header and rows, LF endings and a trailing newline.
+static func export_text(i18n = null, plan_data: Dictionary = {}) -> String:
+	var rows := export_rows(i18n, plan_data)
+	if rows.is_empty():
+		return ""
+	var included := 0
+	for kind in EXPORT_KINDS:
+		var entry = plan_data.get(kind, {})
+		if entry is Dictionary and bool((entry as Dictionary).get("included", false)):
+			included += 1
+	var summary := _export_t(
+		i18n,
+		"base.ui.pause.report.export.summary",
+		"Bug report bundle · {rows} rows · {included} included · {skipped} skipped",
+		{
+			"rows": str(rows.size()),
+			"included": str(included),
+			"skipped": str(rows.size() - included),
+		}
+	)
+	summary = summary.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+	summary = summary.strip_edges()
+	return "# " + summary + "\n" + format_tsv(export_columns(i18n), rows) + "\n"
+
+
+static func export_within_bounds(
+	i18n = null,
+	plan_data: Dictionary = {},
+	max_rows := MAX_EXPORT_ROWS,
+	max_bytes := MAX_EXPORT_BYTES
+) -> bool:
+	var row_cap := max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	var byte_cap := max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+	var rows := export_rows(i18n, plan_data)
+	if rows.is_empty() or rows.size() > row_cap:
+		return false
+	return export_text(i18n, plan_data).to_utf8_buffer().size() <= byte_cap
+
+
+## Copy the bundle TSV. The exact text is always recorded in the result;
+## `clipboard_seam(text) -> bool` is the headless test hook, and the real
+## DisplayServer clipboard is used only when it exists. A refused or headless
+## clipboard reports an honest unavailable status instead of pretending.
+static func copy_bundle(
+	i18n = null,
+	plan_data: Dictionary = {},
+	clipboard_seam := Callable()
+) -> Dictionary:
+	var rows := export_rows(i18n, plan_data)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+		"message": "",
+	}
+	if rows.is_empty():
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.copy_empty",
+			"No bundle rows to copy."
+		))
+		return result
+	var text := export_text(i18n, plan_data)
+	result["text"] = text
+	var written := false
+	var reason := ""
+	if clipboard_seam.is_valid():
+		result["clipboard"] = true
+		var accepted = clipboard_seam.call(text)
+		written = bool(accepted) if accepted is bool else true
+		if not written:
+			reason = "refused"
+	else:
+		var headless := DisplayServer.get_name() == "headless"
+		var has_clipboard := DisplayServer.has_feature(
+			DisplayServer.FEATURE_CLIPBOARD
+		)
+		if not headless and has_clipboard:
+			DisplayServer.clipboard_set(text)
+			result["clipboard"] = true
+			written = true
+		else:
+			reason = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	result["written"] = written
+	result["status"] = "copied" if written else "unavailable"
+	result["reason"] = reason
+	if written:
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.copied",
+			"Copied {rows} bundle rows.",
+			{"rows": str(rows.size())}
+		))
+	else:
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.copy_unavailable",
+			"Clipboard unavailable; {rows} bundle rows recorded.",
+			{"rows": str(rows.size())}
+		))
+	return result
+
+
+## Export the bundle TSV atomically: write a `.tmp` sibling, then rename, so a
+## partial file never appears under the final name. Oversize plans refuse
+## before any filesystem write. `path` overrides
+## `user://exports/bug_bundle.tsv`; a trailing slash or existing directory
+## target gets the filename appended.
+static func export_bundle(
+	path := "",
+	i18n = null,
+	plan_data: Dictionary = {},
+	max_rows := MAX_EXPORT_ROWS,
+	max_bytes := MAX_EXPORT_BYTES
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"message": "",
+	}
+	var row_cap := max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	var byte_cap := max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+	var rows := export_rows(i18n, plan_data)
+	result["rows"] = rows.size()
+	if rows.is_empty():
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.empty",
+			"No bundle rows to export."
+		))
+		return result
+	var content := export_text(i18n, plan_data)
+	var content_bytes := content.to_utf8_buffer().size()
+	if rows.size() > row_cap or content_bytes > byte_cap:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.too_large",
+			"Bundle file list too large to export."
+		))
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = EXPORT_DIR.path_join(EXPORT_FILENAME)
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		result["message"] = _export_bounded(_export_t(
+			i18n, "base.ui.pause.report.export.failed",
+			"Export failed: {reason}.", {"reason": fail_reason}
+		))
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content_bytes
+	result["text"] = content
+	result["message"] = _export_bounded(_export_t(
+		i18n, "base.ui.pause.report.export.exported",
+		"Exported {rows} bundle rows to {file}.",
+		{"rows": str(rows.size()), "file": abs_path.get_file()}
+	))
+	return result
 
 
 # --- internals -------------------------------------------------------------

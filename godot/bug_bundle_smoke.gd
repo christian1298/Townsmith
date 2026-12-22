@@ -436,11 +436,16 @@ func _pad_contract() -> bool:
 	_check(opened, "pad_report_open")
 	_check(menu.focused_id() == "report_cancel", "pad_cancel_default")
 	_check(menu.report_focus_order() == [
-		"report_screenshot", "report_consent", "report_write", "report_cancel",
+		"report_screenshot", "report_consent", "report_copy", "report_export",
+		"report_write", "report_cancel",
 	], "pad_ring")
-	# Up → Write, Up → Consent, Up → Screenshot; Down reverses.
+	# Up → Write, Export, Copy, Consent, Screenshot; Down reverses.
 	menu.handle_joy_button(JOY_BUTTON_DPAD_UP)
 	_check(menu.focused_id() == "report_write", "pad_write_focus")
+	menu.handle_joy_button(JOY_BUTTON_DPAD_UP)
+	_check(menu.focused_id() == "report_export", "pad_export_focus")
+	menu.handle_joy_button(JOY_BUTTON_DPAD_UP)
+	_check(menu.focused_id() == "report_copy", "pad_copy_focus")
 	menu.handle_joy_button(JOY_BUTTON_DPAD_UP)
 	_check(menu.focused_id() == "report_consent", "pad_consent_focus")
 
@@ -464,8 +469,8 @@ func _pad_contract() -> bool:
 	_check(not menu.report_preview().get("items", []).has("screenshot.png"), "preview_screenshot_off")
 
 	# Write with the pad; the write is synchronous because the shot is off.
-	menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
-	menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
+	for _step in 4:
+		menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
 	_check(menu.focused_id() == "report_write", "pad_write_again")
 	menu.handle_joy_button(JOY_BUTTON_A)
 	_check(not menu.report_open(), "pad_write_closes")
@@ -480,7 +485,10 @@ func _pad_contract() -> bool:
 
 	# a11y: every report control names itself and stays under the 160-char cap.
 	var a11y: Dictionary = menu.report_a11y()
-	for key in ["title", "hint", "preview", "status", "screenshot", "consent", "write", "cancel"]:
+	for key in [
+		"title", "hint", "preview", "status", "screenshot", "consent",
+		"copy", "export", "write", "cancel",
+	]:
 		var entry: Dictionary = a11y.get(key, {})
 		var name_text := str(entry.get("name", ""))
 		var desc_text := str(entry.get("description", ""))
@@ -530,7 +538,8 @@ func _pad_contract() -> bool:
 		Callable(self, "_ui_report_context")
 	)
 	_check(menu.report_focus_order() == [
-		"report_screenshot", "report_write", "report_cancel",
+		"report_screenshot", "report_copy", "report_export",
+		"report_write", "report_cancel",
 	], "pad_off_ring")
 	var off_preview: Dictionary = menu.report_preview()
 	_check(not off_preview.get("items", []).has("save.json"), "pad_off_no_save_preview")
