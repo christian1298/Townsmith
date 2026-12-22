@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - server
@@ -114,6 +114,29 @@ byte counts, and sha256 values:
 ```text
 PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1
 ```
+
+### Package build JSON
+
+`scripts/package_build.sh --json` prints one compact object on stdout
+instead of the text markers; the build itself is unchanged:
+
+```text
+{"status":"ok","package":"townsmith","version":"0.1.0","commit":"a1d9a10","dirty":false,"mode":"export","target":"linux","presets":2,"templates":"yes","godot_version":"4.7.2.stable.official","artifacts":["build/linux/townsmith.x86_64"],"file_count":2,"total_bytes":95157216,"checksum":"sha256:..."}
+```
+
+- `mode` is `check`, `dryrun`, or `export`; `target` is `linux`, `windows`,
+  `all`, or `dryrun` for a dry run.
+- `artifacts` is the sorted list of repo-relative exported binaries (empty for
+  check and dry-run). There are no timestamps or absolute paths.
+- `file_count`, `total_bytes`, and `checksum` aggregate the `manifest.json`
+  entries. `checksum` is the single-file sha256, otherwise the sha256 of the
+  sorted `<target>/<path>:<sha256>` lines, or `null` with no files.
+- Failures print `{"status":"error","code":"...","message":"..."}` on stdout
+  and keep the text-mode exit code. Argument errors (duplicate flags or
+  targets, `--json=VALUE`, unknown flags, extra positionals) exit `2` with a
+  bounded stderr message and nothing on stdout.
+- `--self-test` runs fixture builds in a temp directory (stub Godot and version
+  source) and prints `PACKAGE_BUILD_JSON_SELFTEST cases=N status=ok`.
 
 ## 2. Start
 
