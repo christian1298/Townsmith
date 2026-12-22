@@ -233,6 +233,7 @@ SMOKES=(
   smoke_toast_export
   smoke_happiness_sort
   smoke_bus_lines_export
+  smoke_bus_lines_sort
   smoke_advisor_history_export
 )
 

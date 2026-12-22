@@ -380,7 +380,7 @@ func _run() -> void:
 	await get_tree().process_frame
 	full_ok = _check(
 		_overlay.overview_open() and _overlay.overview_visible()
-			and _overlay.overview_action_ids() == ["copy", "export", "close"]
+			and _overlay.overview_action_ids() == ["sort", "copy", "export", "close"]
 			and _overlay.overview_focused_id() == "copy"
 			and _overlay.overview_action_text("copy") == "Copy"
 			and _overlay.overview_action_text("export") == "Export TSV",

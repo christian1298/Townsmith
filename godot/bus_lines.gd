@@ -49,6 +49,20 @@ const MAX_EXPORT_BYTES := 1_048_576
 const EXPORT_DASH := "—"
 const MAX_OVERVIEW_ROWS := 64
 
+## Session-only overview sort: Default keeps the historical ascending-id
+## order; the other modes rank the modeled per-line fields.
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_STOPS := "stops"
+const SORT_LENGTH := "length"
+const SORT_ORDER: Array[String] = [SORT_DEFAULT, SORT_NAME, SORT_STOPS, SORT_LENGTH]
+const SORT_KEYS := {
+	"default": ["base.ui.bus.lines.sort.default", "Default"],
+	"name": ["base.ui.bus.lines.sort.name", "Name"],
+	"stops": ["base.ui.bus.lines.sort.stops", "Stops"],
+	"length": ["base.ui.bus.lines.sort.length", "Length"],
+}
+
 var _i18n
 var _core
 var _seed := 2026
@@ -89,12 +103,14 @@ var _overview_overflow: Label
 var _overview_hint: Label
 var _overview_status: Label
 var _overview_action_bar: HBoxContainer
+var _overview_sort_button: Button
 var _overview_copy_button: Button
 var _overview_export_button: Button
 var _overview_close_button: Button
 var _overview_a11y: Label
 var _overview_open := false
 var _overview_controls: Dictionary = {}
+var _sort_mode := SORT_DEFAULT
 var _overview_status_text := ""
 var _last_announcement := ""
 var _last_announcement_kind := ""
@@ -671,6 +687,89 @@ func overview_action_disabled(id: String) -> bool:
 	return (control as Button).disabled if control != null else true
 
 
+# --- Overview sort ---------------------------------------------------------
+
+func sort_modes() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _overview_sort_button
+
+
+func sort_text() -> String:
+	return _overview_sort_button.text if _overview_sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_overview_sort_button.accessibility_name) \
+		if _overview_sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_overview_sort_button.accessibility_description) \
+		if _overview_sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _overview_sort_button != null and _overview_sort_button.has_focus()
+
+
+## True while sorting can change the overview: open, visible, modeled lines.
+func sort_available() -> bool:
+	return _overview_sort_button != null and not _overview_sort_button.disabled \
+		and _overview_open and _has_export_model() and is_visible_in_tree()
+
+
+func focus_sort() -> bool:
+	if not sort_available():
+		return false
+	return focus_overview_action("sort")
+
+
+## Cycle the session-only overview order (Default -> Name -> Stops -> Length),
+## keeping focus on the Sort control and reordering both the displayed rows and
+## the Copy/Export model through the shared `_sorted_lines()` order.
+func cycle_sort(step: int = 1) -> bool:
+	if not sort_available():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	return select_sort(str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())]))
+
+
+## Select a known sort mode directly; unknown codes are refused and empty
+## aliases Default. Session-only: never writes a line, store, or save.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not sort_available():
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_refresh_overview()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset to Default without touching focus unless the reorder drops it.
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_refresh_overview()
+	if announce_change and _has_export_model() and is_visible_in_tree():
+		_announce(_sort_announcement(), "sort")
+
+
 func overview_live_region() -> Label:
 	return _overview_a11y
 
@@ -751,6 +850,7 @@ func open_overview() -> bool:
 	_overview_open = true
 	_sync_overview_visibility()
 	_overview_status_text = ""
+	_sort_mode = SORT_DEFAULT
 	_refresh_overview()
 	_sync_overview_actions()
 	var first := "copy" if _overview_actions_enabled() else "close"
@@ -791,10 +891,14 @@ func handle_key(code: int, shift := false, ctrl := false) -> bool:
 		KEY_DOWN:
 			return _move_overview_focus(1)
 		KEY_LEFT:
+			if focused_overview_id() == "sort":
+				return cycle_sort(-1)
 			if _is_overview_action_focus():
 				return _switch_overview_action(-1)
 			return _move_overview_focus(-1)
 		KEY_RIGHT:
+			if focused_overview_id() == "sort":
+				return cycle_sort(1)
 			if _is_overview_action_focus():
 				return _switch_overview_action(1)
 			return _move_overview_focus(1)
@@ -815,10 +919,14 @@ func handle_pad(action: String) -> bool:
 		"ui_down":
 			return _move_overview_focus(1)
 		"ui_left":
+			if focused_overview_id() == "sort":
+				return cycle_sort(-1)
 			if _is_overview_action_focus():
 				return _switch_overview_action(-1)
 			return _move_overview_focus(-1)
 		"ui_right":
+			if focused_overview_id() == "sort":
+				return cycle_sort(1)
 			if _is_overview_action_focus():
 				return _switch_overview_action(1)
 			return _move_overview_focus(1)
@@ -1076,6 +1184,7 @@ func accessibility_snapshot() -> Dictionary:
 		"overflow": _overview_overflow,
 		"hint": _overview_hint,
 		"status": _overview_status,
+		"sort": _overview_sort_button,
 		"copy": _overview_copy_button,
 		"export": _overview_export_button,
 		"close": _overview_close_button,
@@ -1110,26 +1219,94 @@ func _sorted_lines() -> Array[Dictionary]:
 	var sorted: Array[Dictionary] = []
 	for line in _lines:
 		sorted.append(line.duplicate(true))
-	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var id_a := int(a.get("id", -1))
-		var id_b := int(b.get("id", -1))
-		if id_a != id_b:
-			return id_a < id_b
-		var name_a := str(a.get("name", ""))
-		var name_b := str(b.get("name", ""))
-		if name_a != name_b:
-			return name_a < name_b
-		var label_a := str(a.get("label", ""))
-		var label_b := str(b.get("label", ""))
-		if label_a != label_b:
-			return label_a < label_b
-		var sum_a := str(a.get("checksum", ""))
-		var sum_b := str(b.get("checksum", ""))
-		if sum_a != sum_b:
-			return sum_a < sum_b
-		return int(a.get("source_index", 0)) < int(b.get("source_index", 0))
-	)
+	sorted.sort_custom(_line_less)
 	return sorted
+
+
+## Shared active order for the displayed rows and Copy/Export. Default keeps
+## the historical ascending-id order; every other mode falls back to that same
+## comparator as its final tie-breaker, so equal keys never depend on payload
+## or dictionary order.
+func _line_less(a: Dictionary, b: Dictionary) -> bool:
+	if _sort_mode == SORT_NAME:
+		return _name_line_less(a, b)
+	if _sort_mode == SORT_STOPS:
+		return _stops_line_less(a, b)
+	if _sort_mode == SORT_LENGTH:
+		return _length_line_less(a, b)
+	return _default_line_less(a, b)
+
+
+## Name - visible line name ascending, case-insensitive and numeric-aware
+## ("Line 2" before "Line 10"), id tie via the default comparator.
+func _name_line_less(a: Dictionary, b: Dictionary) -> bool:
+	var compared := _line_sort_name(a).naturalnocasecmp_to(_line_sort_name(b))
+	if compared != 0:
+		return compared < 0
+	return _default_line_less(a, b)
+
+
+## Stops - stop count descending (most stops first), name then id tie.
+func _stops_line_less(a: Dictionary, b: Dictionary) -> bool:
+	var count_a := _line_stop_count(a)
+	var count_b := _line_stop_count(b)
+	if count_a != count_b:
+		return count_a > count_b
+	return _named_tie_less(a, b)
+
+
+## Length - route length descending (longest first, unmeasured last), name
+## then id tie.
+func _length_line_less(a: Dictionary, b: Dictionary) -> bool:
+	var length_a = _route_length_m(a.get("stops", []))
+	var length_b = _route_length_m(b.get("stops", []))
+	if length_a != null and length_b != null:
+		if not is_equal_approx(float(length_a), float(length_b)):
+			return float(length_a) > float(length_b)
+	elif length_a != null or length_b != null:
+		return length_a != null
+	return _named_tie_less(a, b)
+
+
+func _named_tie_less(a: Dictionary, b: Dictionary) -> bool:
+	var compared := _line_sort_name(a).naturalnocasecmp_to(_line_sort_name(b))
+	if compared != 0:
+		return compared < 0
+	return _default_line_less(a, b)
+
+
+## Deterministic, locale-independent sort name: label first (what the row
+## shows), then the optional custom name, then id through the final tie-break.
+func _line_sort_name(line: Dictionary) -> String:
+	var label := str(line.get("label", "")).strip_edges()
+	if not label.is_empty():
+		return label
+	return str(line.get("name", "")).strip_edges()
+
+
+func _line_stop_count(line: Dictionary) -> int:
+	var cells = line.get("stops", [])
+	return cells.size() if cells is Array else 0
+
+
+func _default_line_less(a: Dictionary, b: Dictionary) -> bool:
+	var id_a := int(a.get("id", -1))
+	var id_b := int(b.get("id", -1))
+	if id_a != id_b:
+		return id_a < id_b
+	var name_a := str(a.get("name", ""))
+	var name_b := str(b.get("name", ""))
+	if name_a != name_b:
+		return name_a < name_b
+	var label_a := str(a.get("label", ""))
+	var label_b := str(b.get("label", ""))
+	if label_a != label_b:
+		return label_a < label_b
+	var sum_a := str(a.get("checksum", ""))
+	var sum_b := str(b.get("checksum", ""))
+	if sum_a != sum_b:
+		return sum_a < sum_b
+	return int(a.get("source_index", 0)) < int(b.get("source_index", 0))
 
 
 func _export_line_row(line: Dictionary) -> Array:
@@ -1508,6 +1685,7 @@ func _overview_ring_ids() -> Array[String]:
 	if not _overview_open:
 		return ids
 	if _overview_actions_enabled():
+		ids.append("sort")
 		ids.append("copy")
 		ids.append("export")
 	ids.append("close")
@@ -1543,6 +1721,8 @@ func _switch_overview_action(step: int) -> bool:
 
 func _activate_overview_focused() -> bool:
 	var id := focused_overview_id()
+	if id == "sort":
+		return cycle_sort(1)
 	if id == "copy":
 		return _activate_overview_action("copy")
 	if id == "export":
@@ -1553,6 +1733,8 @@ func _activate_overview_focused() -> bool:
 
 
 func _activate_overview_action(id: String) -> bool:
+	if id == "sort":
+		return cycle_sort(1)
 	if id == "copy":
 		copy_bus_lines()
 		return true
@@ -1560,6 +1742,14 @@ func _activate_overview_action(id: String) -> bool:
 		export_bus_lines()
 		return true
 	return false
+
+
+func _on_overview_sort_pressed() -> void:
+	if not _overview_open:
+		return
+	if _overview_sort_button != null and not _overview_sort_button.has_focus():
+		_overview_sort_button.grab_focus()
+	cycle_sort(1)
 
 
 func _on_overview_copy_pressed() -> void:
@@ -1615,14 +1805,14 @@ func _sync_overview_actions() -> void:
 		return
 	var enabled := _overview_actions_enabled()
 	_overview_action_bar.visible = _overview_open
-	for button in [_overview_copy_button, _overview_export_button]:
+	for button in [_overview_sort_button, _overview_copy_button, _overview_export_button]:
 		if button == null:
 			continue
 		(button as Button).disabled = not enabled
 	if _overview_close_button != null:
 		_overview_close_button.disabled = false
 	if not enabled:
-		for button in [_overview_copy_button, _overview_export_button]:
+		for button in [_overview_sort_button, _overview_copy_button, _overview_export_button]:
 			if button != null and (button as Button).has_focus():
 				(button as Button).release_focus()
 	_wire_overview_neighbors()
@@ -1631,6 +1821,7 @@ func _sync_overview_actions() -> void:
 func _refresh_overview() -> void:
 	if _overview_rows_box == null:
 		return
+	_refresh_sort_label()
 	var focused := focused_overview_id()
 	for child in _overview_rows_box.get_children():
 		_overview_rows_box.remove_child(child)
@@ -1698,6 +1889,42 @@ func _overview_summary_text() -> String:
 	)
 
 
+func _sort_mode_text(mode: String) -> String:
+	var spec: Array = SORT_KEYS.get(mode, [])
+	if spec.size() == 2:
+		return _te(str(spec[0]), str(spec[1]))
+	return _te("base.ui.bus.lines.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _overview_sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_overview_sort_button.text = _clip(_te(
+		"base.ui.bus.lines.sort.label", "Sort: {mode}", {"mode": mode_text}
+	))
+	_overview_sort_button.accessibility_name = _clip(_te(
+		"base.ui.bus.lines.sort.a11y_name", "Sort bus lines: {mode}", {"mode": mode_text}
+	))
+	_overview_sort_button.accessibility_description = _clip(_te(
+		"base.ui.bus.lines.sort.desc",
+		"Press Enter, Space, A, Left, or Right to change the line sort order."
+	))
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _lines.is_empty():
+		return _te(
+			"base.ui.bus.lines.sort.announce_empty", "Sorted by {mode}. No lines.",
+			{"mode": mode_text}
+		)
+	return _te(
+		"base.ui.bus.lines.sort.announce", "Sorted by {mode}. {count} lines.",
+		{"mode": mode_text, "count": _fmt_int(_lines.size())}
+	)
+
+
 func _overview_row_text(line: Dictionary) -> String:
 	var id := int(line.get("id", -1))
 	var label := str(line.get("label", "")).strip_edges()
@@ -1739,7 +1966,7 @@ func _apply_overview_labels() -> void:
 	_overview_empty.text = _te("base.ui.bus.lines.empty", "No bus lines yet.")
 	_overview_hint.text = _te(
 		"base.ui.bus.lines.hint",
-		"Arrows/Tab move · Left/Right switch Copy/Export · Enter/A activates · Esc/B closes"
+		"Arrows/Tab move · Left/Right switches sort or Copy/Export · Enter/A activates · Esc/B closes"
 	)
 	_overview_hint.accessibility_name = _clip(
 		_te("base.ui.bus.lines.a11y_hint", "Bus line overview controls")
@@ -1747,6 +1974,7 @@ func _apply_overview_labels() -> void:
 	_overview_hint.accessibility_description = _clip(
 		_te("base.ui.bus.lines.a11y_hint", "Bus line overview controls")
 	)
+	_refresh_sort_label()
 	_overview_copy_button.text = _te("base.ui.bus.lines.copy", "Copy")
 	_overview_copy_button.accessibility_name = _clip(_overview_copy_button.text)
 	_overview_copy_button.accessibility_description = _clip(
@@ -1874,6 +2102,11 @@ func _build_overview_ui() -> void:
 	_overview_action_bar.alignment = BoxContainer.ALIGNMENT_END
 	_overview_action_bar.add_theme_constant_override("separation", 8)
 	column.add_child(_overview_action_bar)
+
+	_overview_sort_button = _make_overview_button("BusLinesSortButton")
+	_overview_sort_button.pressed.connect(_on_overview_sort_pressed)
+	_overview_action_bar.add_child(_overview_sort_button)
+	_overview_controls["sort"] = _overview_sort_button
 
 	_overview_copy_button = _make_overview_button("BusLinesCopyButton")
 	_overview_copy_button.pressed.connect(_on_overview_copy_pressed)
