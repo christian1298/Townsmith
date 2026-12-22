@@ -230,6 +230,11 @@ const BUDGET_SORT_PAD_ACTIONS := [
 const HAPPINESS_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_accept", "ui_left", "ui_right", "ui_cancel",
 ]
+## Pad actions the Happiness breakdown Sort control owns while focused;
+## Left/Right cycle the presentation sort mode, Up/Down enter rows/actions.
+const HAPPINESS_SORT_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's read-only Zone mix rows and Copy/Export
 ## controls own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := [
@@ -2661,10 +2666,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.alt_pressed:
 				if zone_mix_panel.handle_key(event.physical_keycode):
 					return
-		# Happiness breakdown Copy/Export controls: Ctrl+C copies while the
-		# panel owns focus; focused actions activate on Enter/Space/A and
-		# Left/Right switch between Copy and Export. Row Up/Down/Enter and
-		# Esc/B keep their existing dashboard behavior.
+		# Happiness breakdown Sort/Copy/Export controls: Ctrl+C copies while
+		# the panel owns focus; focused Sort cycles on Enter/Space/A and Left/
+		# Right, focused actions activate on Enter/Space/A and Left/Right
+		# switch between them. Row Up/Down/Enter and Esc/B keep their existing
+		# dashboard behavior.
 		if dashboard_visible and happiness_panel != null \
 				and happiness_panel.has_control_focus():
 			if event.ctrl_pressed and not event.shift_pressed \
@@ -2672,7 +2678,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					and event.physical_keycode == KEY_C:
 				happiness_panel.copy_happiness()
 				return
-			if happiness_panel.has_action_focus() and not event.shift_pressed \
+			if (happiness_panel.has_action_focus() or happiness_panel.has_sort_focus()) \
+					and not event.shift_pressed \
 					and not event.ctrl_pressed and not event.alt_pressed:
 				if event.physical_keycode in [
 					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A,
@@ -8529,6 +8536,13 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = production_panel.handle_pad(action)
 		else:
 			handled = production_panel.handle_pad(action)
+	elif dashboard_visible and happiness_panel != null \
+			and happiness_panel.has_sort_focus() \
+			and HAPPINESS_SORT_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		else:
+			handled = happiness_panel.handle_pad(action)
 	elif dashboard_visible and happiness_panel != null \
 			and happiness_panel.has_control_focus() \
 			and HAPPINESS_PANEL_PAD_ACTIONS.has(action) \

@@ -23,9 +23,15 @@ extends VBoxContainer
 ## `UiMotion`, so Reduced motion is instant.
 ##
 ## Focusable Copy and Export TSV actions write every modeled city happiness
-## factor (all 18 fixed rows, in deterministic model order) as localized TSV,
-## independent of accordion expansion, the active row ring, and payload order;
-## Ctrl+C copies while the section owns focus.
+## factor (all 18 fixed rows) in the active display sort order as localized
+## TSV, independent of accordion expansion, the active row ring, and payload
+## order; Default keeps the deterministic model order. Ctrl+C copies while the
+## section owns focus.
+##
+## The focusable Sort control cycles Default -> Contribution -> Weight -> Name
+## -> Status over the existing row blocks (stable factor-id tie-breakers) and
+## is session-only: it resets on open, never writes a store or save, and the
+## top-driver summary always keeps its absolute-contribution meaning.
 
 const UiMotion = preload("res://ui_motion.gd")
 
@@ -46,6 +52,29 @@ const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "happiness_breakdown.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
+const SORT_DEFAULT := "default"
+const SORT_CONTRIBUTION := "contribution"
+const SORT_WEIGHT := "weight"
+const SORT_NAME := "name"
+const SORT_STATUS := "status"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_CONTRIBUTION, SORT_WEIGHT, SORT_NAME, SORT_STATUS,
+]
+const SORT_KEYS := {
+	"default": ["base.ui.happiness.sort.default", "Default"],
+	"contribution": ["base.ui.happiness.sort.contribution", "Contribution"],
+	"weight": ["base.ui.happiness.sort.weight", "Weight"],
+	"name": ["base.ui.happiness.sort.name", "Name"],
+	"status": ["base.ui.happiness.sort.status", "Status"],
+}
+## Attention-first status order for the Status sort; unknown codes rank last.
+const STATUS_SORT_RANK := {
+	"bad": 0,
+	"warn": 1,
+	"neutral": 2,
+	"good": 3,
+	"unavailable": 4,
+}
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -64,6 +93,7 @@ var _top_driver: Label
 var _empty: Label
 var _hint: Label
 var _live: Label
+var _rows_box: VBoxContainer
 var _rows: Array[Button] = []
 var _row_blocks: Dictionary = {}
 var _factors: Dictionary = {}
@@ -79,6 +109,9 @@ var _last_reveal_instant := true
 var _reveal_tween = null
 var _has_rendered := false
 var _action_bar: HBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
+var _model_open := false
 var _copy_button: Button
 var _export_button: Button
 var _status: Label
@@ -118,6 +151,11 @@ func _init() -> void:
 	_empty.visible = false
 	add_child(_empty)
 
+	_rows_box = VBoxContainer.new()
+	_rows_box.name = "HappinessRows"
+	_rows_box.add_theme_constant_override("separation", 3)
+	add_child(_rows_box)
+
 	for key in FACTOR_IDS:
 		var block := VBoxContainer.new()
 		block.name = "%sBlock" % _pascal(key)
@@ -152,12 +190,16 @@ func _init() -> void:
 		detail.visible = false
 		block.add_child(detail)
 
-		add_child(block)
+		_rows_box.add_child(block)
 		_rows.append(button)
 		_row_blocks[key] = {"block": block, "button": button, "detail": detail}
 		_expanded[key] = false
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
+
+	_sort_button = _make_action_button("Sort: Default", "HappinessSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	add_child(_sort_button)
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "HappinessActions"
@@ -203,7 +245,10 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_VISIBILITY_CHANGED and _action_bar != null:
 		var previous_action := focused_action() if has_action_focus() else ""
+		var previous_sort := has_sort_focus()
 		_apply_action_availability(previous_action)
+		if previous_sort and is_visible_in_tree() and sort_available():
+			_sort_button.grab_focus()
 
 
 func configure(i18n) -> void:
@@ -217,6 +262,7 @@ func configure(i18n) -> void:
 ## the normalized state for callers and the smoke.
 func refresh(data: Dictionary) -> Dictionary:
 	_refresh_titles()
+	var was_model_open := _model_open
 	var previous_action := focused_action() if has_action_focus() else ""
 	var ok := bool(data.get("ok", false))
 	var available := ok and bool(data.get("available", false))
@@ -291,6 +337,12 @@ func refresh(data: Dictionary) -> Dictionary:
 		"reconcile": _bool_or_null(data.get("reconcile", null)) if ok else null,
 		"top_driver_id": str(data.get("top_driver_id", "")) if ok else "",
 	}
+	# Session-only sort: an unavailable/empty section or a fresh model always
+	# starts at Default, so a reopened dashboard never inherits a stale order.
+	_model_open = _has_model()
+	if not _model_open or not was_model_open:
+		_sort_mode = SORT_DEFAULT
+		_refresh_sort_label()
 	_render_state(previous_action)
 	_announce_state_if_changed()
 	_has_rendered = true
@@ -298,6 +350,7 @@ func refresh(data: Dictionary) -> Dictionary:
 
 
 func reveal() -> void:
+	reset_sort(false)
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -464,6 +517,19 @@ func move_focus(step: int) -> int:
 ## Handle the pad actions this section owns. `ui_cancel` returns false so the
 ## host closes the dashboard exactly like the other F1 panels.
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right":
+				return cycle_sort(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				return focus_copy()
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -508,6 +574,15 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_happiness()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				cycle_sort(-1)
+				return true
+			if code == KEY_RIGHT or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				cycle_sort(1)
+				return true
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -534,6 +609,297 @@ func focus_neighbors_ok() -> bool:
 		if row.focus_neighbor_top.is_empty() or row.focus_neighbor_bottom.is_empty():
 			return false
 	return true
+
+
+# --- sort ------------------------------------------------------------------
+
+func sort_modes() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.has_focus()
+
+
+## True while sorting can change something: modeled data, panel open/visible,
+## and the Sort control enabled.
+func sort_available() -> bool:
+	return _sort_button != null and not _sort_button.disabled \
+		and _has_model() and is_visible_in_tree()
+
+
+func focus_sort() -> bool:
+	if not sort_available():
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
+## Cycle the session-only display sort (Default -> Contribution -> Weight ->
+## Name -> Status). Keeps focus on the Sort control, preserves row focus and
+## expansion by stable factor id, and announces politely. Refuses when the
+## section has no modeled data or is closed/hidden.
+func cycle_sort(step: int = 1) -> bool:
+	if not sort_available():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := posmod(current + step, SORT_ORDER.size())
+	_sort_mode = str(SORT_ORDER[next])
+	_after_sort_change(true)
+	return true
+
+
+## Select a known deterministic sort mode directly. Unknown codes are refused;
+## empty aliases Default. Session-only: never touches a store, save, or export.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not sort_available():
+		return false
+	var normalized := str(mode).strip_edges().to_lower()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized):
+		return false
+	_sort_mode = normalized
+	_after_sort_change(announce_change)
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Reset to Default without touching focus unless the reorder moves a focused
+## row (which stays focused by factor id). Used on open and dashboard toggle.
+func reset_sort(announce_change: bool = false) -> void:
+	_sort_mode = SORT_DEFAULT
+	_apply_display_order()
+	_refresh_sort_label()
+	if announce_change and _has_model() and is_visible_in_tree():
+		_announce(_sort_announcement(), "sort")
+
+
+## Factor ids in current display order (Default is the fixed model order).
+func displayed_factor_ids() -> Array:
+	var ids: Array = []
+	for row in _rows:
+		ids.append(str(row.get_meta("happiness_factor_id", "")))
+	return ids
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _after_sort_change(announce_change: bool) -> void:
+	_apply_display_order()
+	_refresh_sort_label()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+
+
+func _ordered_factor_ids() -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return FACTOR_IDS.duplicate()
+	var ids: Array = FACTOR_IDS.duplicate()
+	ids.sort_custom(_sort_factor_less)
+	return ids
+
+
+## Deterministic non-Default ordering; the factor id is always the final
+## tie-breaker so equal keys never depend on payload or dictionary order:
+##   Contribution - absolute contribution descending (the top driver leads);
+##                  rows without a finite contribution last.
+##   Weight       - formula weight descending; rows without a weight last.
+##   Name         - localized factor name ascending, case-insensitive and
+##                  numeric-aware ("Zone 2" before "Zone 10"), id tie.
+##   Status       - attention-first bad -> warn -> neutral -> good ->
+##                  unavailable (unknown codes last), id tie.
+func _sort_factor_less(left, right) -> bool:
+	var left_id := str(left)
+	var right_id := str(right)
+	var left_factor: Dictionary = _factors.get(left_id, {})
+	var right_factor: Dictionary = _factors.get(right_id, {})
+	if _sort_mode == SORT_CONTRIBUTION:
+		var left_contribution = _finite_or_null(left_factor.get("contribution", null))
+		var right_contribution = _finite_or_null(right_factor.get("contribution", null))
+		if left_contribution != null and right_contribution != null:
+			var left_abs := absf(float(left_contribution))
+			var right_abs := absf(float(right_contribution))
+			if not is_equal_approx(left_abs, right_abs):
+				return left_abs > right_abs
+		elif left_contribution != null or right_contribution != null:
+			return left_contribution != null
+	elif _sort_mode == SORT_WEIGHT:
+		var left_weight = _finite_or_null(left_factor.get("weight", null)) \
+			if bool(left_factor.get("weight_present", false)) else null
+		var right_weight = _finite_or_null(right_factor.get("weight", null)) \
+			if bool(right_factor.get("weight_present", false)) else null
+		if left_weight != null and right_weight != null:
+			if not is_equal_approx(float(left_weight), float(right_weight)):
+				return float(left_weight) > float(right_weight)
+		elif left_weight != null or right_weight != null:
+			return left_weight != null
+	elif _sort_mode == SORT_NAME:
+		var left_name := _factor_name(
+			left_id, str(left_factor.get("label", ""))
+		).strip_edges().to_lower()
+		var right_name := _factor_name(
+			right_id, str(right_factor.get("label", ""))
+		).strip_edges().to_lower()
+		if left_name != right_name:
+			return _natural_less(left_name, right_name)
+	elif _sort_mode == SORT_STATUS:
+		var left_rank := _status_sort_rank(str(left_factor.get("status", "unavailable")))
+		var right_rank := _status_sort_rank(str(right_factor.get("status", "unavailable")))
+		if left_rank != right_rank:
+			return left_rank < right_rank
+	return left_id < right_id
+
+
+func _status_sort_rank(status: String) -> int:
+	return int(STATUS_SORT_RANK.get(status, STATUS_SORT_RANK.size()))
+
+
+## Compare two lowercase strings chunk by chunk so digit runs compare as
+## numbers (leading zeros ignored, no integer overflow) and text compares
+## lexicographically. Falls back to the raw string when chunks tie.
+func _natural_less(left: String, right: String) -> bool:
+	var i := 0
+	var j := 0
+	while i < left.length() and j < right.length():
+		var left_digit := _is_digit(left.substr(i, 1))
+		var right_digit := _is_digit(right.substr(j, 1))
+		if left_digit and right_digit:
+			var left_start := i
+			while i < left.length() and _is_digit(left.substr(i, 1)):
+				i += 1
+			var right_start := j
+			while j < right.length() and _is_digit(right.substr(j, 1)):
+				j += 1
+			var left_run := left.substr(left_start, i - left_start).lstrip("0")
+			var right_run := right.substr(right_start, j - right_start).lstrip("0")
+			if left_run.length() != right_run.length():
+				return left_run.length() < right_run.length()
+			if left_run != right_run:
+				return left_run < right_run
+		else:
+			var left_char := left.substr(i, 1)
+			var right_char := right.substr(j, 1)
+			if left_char != right_char:
+				return left_char < right_char
+			i += 1
+			j += 1
+	if i >= left.length() and j >= right.length():
+		return left < right
+	return i >= left.length()
+
+
+func _is_digit(text: String) -> bool:
+	return text.length() == 1 and text >= "0" and text <= "9"
+
+
+func _sort_mode_text(mode: String) -> String:
+	var spec: Array = SORT_KEYS.get(mode, [])
+	if spec.size() == 2:
+		return _t(str(spec[0]), str(spec[1]))
+	return _t("base.ui.happiness.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(
+		_t("base.ui.happiness.sort.label", "Sort: {mode}", {"mode": mode_text}),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_name = _clip(
+		_t(
+			"base.ui.happiness.sort.a11y_name",
+			"Sort happiness factors: {mode}",
+			{"mode": mode_text}
+		),
+		A11Y_NAME_LIMIT
+	)
+	_sort_button.accessibility_description = _clip(
+		_t(
+			"base.ui.happiness.sort.desc",
+			"Press Enter, Space, A, Left, or Right to change the row sort order."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	if _rows.is_empty():
+		return _t(
+			"base.ui.happiness.sort.announce_empty",
+			"Sorted by {mode}. No factors.",
+			{"mode": mode_text}
+		)
+	return _t(
+		"base.ui.happiness.sort.announce",
+		"Sorted by {mode}. {count} factors.",
+		{"mode": mode_text, "count": _fmt_int(_rows.size())}
+	)
+
+
+## Reorder the existing row blocks and the focus-ring list to the active sort.
+## No nodes are allocated and a focused/expanded row keeps its factor id.
+func _apply_display_order() -> void:
+	if _rows_box == null:
+		return
+	var focused_key := _focused_row_key()
+	var ordered := _ordered_factor_ids()
+	for index in ordered.size():
+		_rows_box.move_child(_row_blocks[ordered[index]]["block"], index)
+	_rows.clear()
+	for key in ordered:
+		_rows.append(_row_blocks[key]["button"] as Button)
+	if is_inside_tree():
+		_wire_focus_ring()
+	if not focused_key.is_empty() and _row_blocks.has(focused_key):
+		(_row_blocks[focused_key]["button"] as Button).grab_focus()
+
+
+func _focused_row_key() -> String:
+	for row in _rows:
+		if row.has_focus():
+			return str(row.get_meta("happiness_factor_id", ""))
+	return ""
+
+
+func _finite_or_null(value) -> Variant:
+	if value == null:
+		return null
+	if value is int:
+		return float(value)
+	if value is float and is_finite(value):
+		return value
+	return null
 
 
 # --- copy / export ---------------------------------------------------------
@@ -608,9 +974,9 @@ func focused_action() -> String:
 	return ""
 
 
-## Any happiness control owns focus (a factor row or Copy/Export).
+## Any happiness control owns focus (a factor row or Sort/Copy/Export).
 func has_control_focus() -> bool:
-	return has_row_focus() or has_action_focus()
+	return has_row_focus() or has_sort_focus() or has_action_focus()
 
 
 func focus_copy() -> bool:
@@ -671,6 +1037,10 @@ func accessibility_snapshot() -> Dictionary:
 		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
 		"export": _export_button.accessibility_name if _export_button != null else "",
 		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"sort": _sort_button.accessibility_name if _sort_button != null else "",
+		"sort_desc": _sort_button.accessibility_description if _sort_button != null else "",
+		"sort_text": sort_text(),
+		"sort_mode": _sort_mode,
 		"status": _status.accessibility_name if _status != null else "",
 		"live": {
 			"name": _live.accessibility_name,
@@ -798,14 +1168,16 @@ func _missing_label(key: String, fallback: String) -> String:
 	return _t("base.ui.happiness.missing.%s" % key, fallback)
 
 
-## Every modeled city happiness factor (all 18 fixed rows) in deterministic
-## model order, independent of accordion expansion, row focus, and payload
-## order. Absent/non-finite fields stay `—` with a localized reason in Missing.
+## Every modeled city happiness factor (all 18 fixed rows) in the active
+## display sort order, independent of accordion expansion, row focus, and
+## payload order. Default is the deterministic model order (unchanged bytes);
+## the other modes follow the same order as the displayed rows. Absent/
+## non-finite fields stay `—` with a localized reason in Missing.
 func export_rows() -> Array:
 	var rows: Array = []
 	if not _has_model():
 		return rows
-	for key in FACTOR_IDS:
+	for key in _ordered_factor_ids():
 		var factor: Dictionary = _factors.get(key, {})
 		rows.append(_build_export_row(key, factor))
 	return rows
@@ -1206,10 +1578,12 @@ func _release_action_focus() -> void:
 		_copy_button.release_focus()
 	if _export_button != null and _export_button.has_focus():
 		_export_button.release_focus()
+	if _sort_button != null and _sort_button.has_focus():
+		_sort_button.release_focus()
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_copy_button, _export_button, _sort_button]
 	var index := 0
 	for i in actions.size():
 		if (actions[i] as Button).has_focus():
@@ -1234,6 +1608,8 @@ func _apply_action_availability(previous_action: String = "") -> void:
 		_copy_button.disabled = not shown
 	if _export_button != null:
 		_export_button.disabled = not shown
+	if _sort_button != null:
+		_sort_button.disabled = not shown
 	if not shown:
 		_release_action_focus()
 	elif previous_action != "" and focused_action().is_empty():
@@ -1288,6 +1664,7 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 
 func _refresh_titles() -> void:
 	_title.text = _t("base.ui.happiness.title", "Happiness breakdown")
+	_refresh_sort_label()
 	var a11y_title := _t("base.ui.happiness.a11y.title", "Happiness breakdown")
 	_title.accessibility_name = _clip(a11y_title, A11Y_NAME_LIMIT)
 	_title.accessibility_description = _clip(a11y_title, A11Y_DESCRIPTION_LIMIT)
@@ -1401,7 +1778,8 @@ func _render_state(previous_action: String = "") -> void:
 	else:
 		_empty.text = ""
 
-	for key in FACTOR_IDS:
+	_apply_display_order()
+	for key in _ordered_factor_ids():
 		_refresh_row(key)
 	_refresh_hint()
 	_apply_action_availability(previous_action)
@@ -1784,6 +2162,11 @@ func _wire_focus_ring() -> void:
 		_export_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
 		_copy_button.focus_neighbor_bottom = _rows[0].get_path()
 		_export_button.focus_neighbor_bottom = _rows[0].get_path()
+	if _sort_button != null and _copy_button != null and not _rows.is_empty():
+		_sort_button.focus_neighbor_top = _rows[_rows.size() - 1].get_path()
+		_sort_button.focus_neighbor_bottom = _copy_button.get_path()
+		_sort_button.focus_neighbor_left = _sort_button.get_path()
+		_sort_button.focus_neighbor_right = _sort_button.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
