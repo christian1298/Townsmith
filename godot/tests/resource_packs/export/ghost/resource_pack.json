@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "ghost:ui",
+  "version": "0.1.0",
+  "namespace": "ghost",
+  "name": "Ghost UI",
+  "overrides": {
+    "icon/ghost": "textures/ghost.tres"
+  }
+}

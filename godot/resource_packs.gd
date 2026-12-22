@@ -227,6 +227,14 @@ func pack_ids() -> Array:
 func status() -> Dictionary:
 	return _status.duplicate(true)
 
+## Read-only copy of the loaded pack models in ID order. Used by the preview
+## list and the TSV export; mutating the copy never changes loader state.
+func pack_models() -> Array:
+	var out: Array = []
+	for pack in _packs:
+		out.append((pack as Dictionary).duplicate(true))
+	return out
+
 ## Display shorthand used by the preview: `icon/build` -> `icon:build`.
 static func display_key(key: String) -> String:
 	return key.replace("/", ":")
@@ -590,3 +598,553 @@ static func _is_ascii_digit(code: int) -> bool:
 
 static func _is_ascii_alnum(code: int) -> bool:
 	return _is_ascii_lower(code) or _is_ascii_upper(code) or _is_ascii_digit(code)
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# Read-only presentation over every modeled resource-pack row: one row per
+# loaded pack in ID order. Selection, scroll, and the order the caller passed
+# roots in never filter or reorder the table. Nothing here writes a pack or
+# changes the loaded stack - the only write is the explicit atomic TSV export.
+#
+# Missing values render `NOT_AVAILABLE` plus a localized Missing reason instead
+# of a fabricated value.
+
+const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "resource_packs.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1048576
+## Bounded a11y names/descriptions, including after pseudo expansion.
+const A11Y_MAX := 120
+
+static var _export_dir := ""
+static var _export_max_rows := MAX_EXPORT_ROWS
+static var _export_max_bytes := MAX_EXPORT_BYTES
+static var _last_copied_text := ""
+static var _last_exported_text := ""
+static var _last_export_path := ""
+static var _last_copy_result: Dictionary = {}
+static var _last_export_result: Dictionary = {}
+
+
+static func _t(i18n, key: String, fallback: String, values: Dictionary = {}) -> String:
+	if i18n != null and i18n.has_method("t"):
+		return str(i18n.t(key, values))
+	return fallback
+
+
+static func _number_text(i18n, value: int) -> String:
+	if i18n != null and i18n.has_method("format_int"):
+		return str(i18n.format_int(value))
+	return str(value)
+
+
+## Escape one TSV cell so the column shape always survives: a backslash becomes
+## `\\`, a tab `\t`, carriage return `\r`, and newline `\n`. Plain text stays
+## byte-identical.
+static func escape_tsv(value: String) -> String:
+	return value.replace("\\", "\\\\").replace("\t", "\\t").replace(
+		"\r", "\\r"
+	).replace("\n", "\\n")
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## One `{mark} [Missing: {reason}]` cell.
+static func missing_cell(i18n, reason_key: String, reason_fallback: String) -> String:
+	return _t(
+		i18n,
+		"base.ui.resource_packs.export.missing_cell",
+		"{mark} [Missing: {reason}]",
+		{
+			"mark": NOT_AVAILABLE,
+			"reason": _t(i18n, reason_key, reason_fallback),
+		}
+	)
+
+
+## Fold control characters so a summary stays one comment line.
+static func export_header_safe(value: String) -> String:
+	return value.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip_edges()
+
+
+## Localized header row. The column set is fixed and independent of the stack.
+static func export_columns(i18n) -> Array:
+	return [
+		_t(i18n, "base.ui.resource_packs.export.column.id", "ID"),
+		_t(i18n, "base.ui.resource_packs.export.column.name", "Name"),
+		_t(i18n, "base.ui.resource_packs.export.column.version", "Version"),
+		_t(i18n, "base.ui.resource_packs.export.column.namespace", "Namespace"),
+		_t(i18n, "base.ui.resource_packs.export.column.source", "Source"),
+		_t(i18n, "base.ui.resource_packs.export.column.root", "Root"),
+		_t(i18n, "base.ui.resource_packs.export.column.overrides", "Overrides"),
+		_t(i18n, "base.ui.resource_packs.export.column.wins", "Wins"),
+		_t(i18n, "base.ui.resource_packs.export.column.missing", "Missing"),
+		_t(i18n, "base.ui.resource_packs.export.column.bytes", "Bytes"),
+		_t(i18n, "base.ui.resource_packs.export.column.state", "State"),
+		_t(i18n, "base.ui.resource_packs.export.column.reason", "Reason"),
+	]
+
+
+func _enabled_set(enabled_ids) -> Dictionary:
+	var provided: Array = []
+	if enabled_ids is Array:
+		provided = enabled_ids
+	elif enabled_ids is PackedStringArray:
+		for raw in enabled_ids:
+			provided.append(raw)
+	var out := {}
+	if provided.is_empty():
+		# No selection was passed: the whole loaded stack is applied, so every
+		# loaded pack is enabled. This is the only state the preview can be in.
+		for pack in _packs:
+			out[String(pack["id"])] = true
+		return out
+	for raw in provided:
+		out[str(raw)] = true
+	return out
+
+
+func _scalar_cell(i18n, value: String, reason_key: String, reason_fallback: String) -> String:
+	var trimmed := value.strip_edges()
+	if trimmed.is_empty():
+		return missing_cell(i18n, reason_key, reason_fallback)
+	return trimmed
+
+
+func _pack_export_row(i18n, pack: Dictionary, enabled: Dictionary) -> Array:
+	var id := String(pack.get("id", "")).strip_edges()
+	var root := String(pack.get("root", "")).strip_edges()
+	var overrides: Dictionary = pack.get("overrides", {})
+	var wins := 0
+	var missing := 0
+	var effective_keys: Array = _effective.keys()
+	effective_keys.sort()
+	for key in effective_keys:
+		var entry: Dictionary = _effective[key]
+		if String(entry.get("pack_id", "")) != id:
+			continue
+		wins += 1
+		if bool(entry.get("missing", false)):
+			missing += 1
+
+	var readable := 0
+	var unreadable := 0
+	var bytes := 0
+	var override_keys: Array = overrides.keys()
+	override_keys.sort()
+	for key in override_keys:
+		var path := root.path_join(String(overrides[key]))
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null:
+			unreadable += 1
+			continue
+		bytes += int(file.get_length())
+		file.close()
+		readable += 1
+
+	var reasons: Array = []
+	var absent := maxi(missing, unreadable)
+	if absent > 0:
+		reasons.append(_t(
+			i18n,
+			"base.ui.resource_packs.export.reason.missing_assets",
+			"{count} missing assets",
+			{"count": _number_text(i18n, absent)}
+		))
+	if overrides.has(TILES_KEY) and not _tile_error.is_empty():
+		reasons.append(_t(
+			i18n,
+			"base.ui.resource_packs.export.reason.tiles",
+			"Tile document rejected: {code}",
+			{"code": _tile_error}
+		))
+
+	var bytes_cell := _number_text(i18n, bytes)
+	if readable == 0 and not override_keys.is_empty():
+		bytes_cell = missing_cell(
+			i18n,
+			"base.ui.resource_packs.export.reason.no_files",
+			"No readable files"
+		)
+
+	return [
+		id,
+		_scalar_cell(
+			i18n, String(pack.get("name", "")),
+			"base.ui.resource_packs.export.reason.no_name", "No name"
+		),
+		_scalar_cell(
+			i18n, String(pack.get("version", "")),
+			"base.ui.resource_packs.export.reason.no_version", "No version"
+		),
+		_scalar_cell(
+			i18n, String(pack.get("namespace", "")),
+			"base.ui.resource_packs.export.reason.no_namespace", "No namespace"
+		),
+		_t(i18n, "base.ui.resource_packs.export.source.pack", "Resource pack"),
+		_scalar_cell(
+			i18n, root,
+			"base.ui.resource_packs.export.reason.no_root", "No root"
+		),
+		_number_text(i18n, override_keys.size()),
+		_number_text(i18n, wins),
+		_number_text(i18n, missing),
+		bytes_cell,
+		_t(
+			i18n,
+			"base.ui.resource_packs.export.state.enabled" if enabled.has(id)
+			else "base.ui.resource_packs.export.state.disabled",
+			"Enabled" if enabled.has(id) else "Disabled"
+		),
+		" · ".join(PackedStringArray(reasons)),
+	]
+
+
+## Every modeled row in fixed ID order. `enabled_ids` marks the local
+## selection; an empty list means the whole loaded stack is enabled. Payload
+## order, selection, and scroll never reach this table.
+func export_rows(i18n, enabled_ids := []) -> Array:
+	var packs: Array = _packs.duplicate()
+	packs.sort_custom(func(left: Dictionary, right: Dictionary) -> bool:
+		return String(left["id"]) < String(right["id"])
+	)
+	var enabled := _enabled_set(enabled_ids)
+	var rows: Array = []
+	for pack in packs:
+		rows.append(_pack_export_row(i18n, pack, enabled))
+	return rows
+
+
+func export_summary(i18n) -> String:
+	return _t(
+		i18n,
+		"base.ui.resource_packs.export.summary",
+		"Resource packs — {packs} packs · {effective} effective · {missing} missing",
+		{
+			"packs": _number_text(i18n, _packs.size()),
+			"effective": _number_text(i18n, int(_status.get("effective", 0))),
+			"missing": _number_text(i18n, int(_status.get("missing", 0))),
+		}
+	)
+
+
+## Summary comment plus localized header and every modeled row, LF endings,
+## trailing newline. Empty when the stack has no modeled packs.
+func build_export_text(i18n, enabled_ids := []) -> String:
+	var columns := export_columns(i18n)
+	var rows := export_rows(i18n, enabled_ids)
+	if columns.is_empty() or rows.is_empty():
+		return ""
+	var summary := export_header_safe(export_summary(i18n))
+	return "# " + summary + "\n" + format_tsv(columns, rows) + "\n"
+
+
+func export_text(i18n, enabled_ids := []) -> String:
+	return build_export_text(i18n, enabled_ids)
+
+
+## Test hook: override the export directory; empty restores `user://exports`.
+static func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the shipped
+## constants.
+static func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+static func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+static func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+static func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+static func last_copied_text() -> String:
+	return _last_copied_text
+
+
+static func last_exported_text() -> String:
+	return _last_exported_text
+
+
+static func last_export_path() -> String:
+	return _last_export_path
+
+
+static func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+static func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+static func reset_export_state() -> void:
+	_export_dir = ""
+	_export_max_rows = MAX_EXPORT_ROWS
+	_export_max_bytes = MAX_EXPORT_BYTES
+	_last_copied_text = ""
+	_last_exported_text = ""
+	_last_export_path = ""
+	_last_copy_result = {}
+	_last_export_result = {}
+
+
+## Copy every modeled row as TSV. The exact text is always recorded locally;
+## the injectable `clipboard_seam(text) -> bool` is the headless test hook, and
+## the real DisplayServer clipboard is used only when available. A headless or
+## refused clipboard reports an honest unavailable status.
+func copy_export(
+	i18n,
+	clipboard_seam := Callable(),
+	enabled_ids := []
+) -> Dictionary:
+	var rows := export_rows(i18n, enabled_ids)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+	}
+	if rows.is_empty():
+		result["reason"] = "no_rows"
+		_last_copy_result = result.duplicate(true)
+		return result
+	var text := build_export_text(i18n, enabled_ids)
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	var headless := DisplayServer.get_name() == "headless"
+	if clipboard_seam.is_valid():
+		var accepted = clipboard_seam.call(text)
+		if accepted == null or bool(accepted):
+			result["clipboard"] = true
+			result["written"] = true
+			result["status"] = "copied"
+		else:
+			result["status"] = "unavailable"
+			result["reason"] = "seam_refused"
+	elif not headless and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(text)
+		result["clipboard"] = true
+		result["written"] = true
+		result["status"] = "copied"
+	else:
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	_last_copy_result = result.duplicate(true)
+	return result
+
+
+## Export every modeled row through a sibling `.tmp` plus rename so a partial
+## file never appears under the final name. `path` overrides the configured
+## target (a directory or trailing slash joins the filename). Refusal statuses
+## are `empty` (no modeled rows), `too_large` (`rows_cap` / `bytes_cap`), and
+## `failed` (`mkdir_failed` / `open_failed` / `write_failed` / `rename_failed`).
+func export_tsv(
+	i18n,
+	path := "",
+	enabled_ids := []
+) -> Dictionary:
+	var rows := export_rows(i18n, enabled_ids)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+	}
+	if rows.is_empty():
+		result["reason"] = "no_rows"
+		_last_export_result = result.duplicate(true)
+		return result
+	var content := build_export_text(i18n, enabled_ids)
+	if rows.size() > _export_max_rows:
+		result["status"] = "too_large"
+		result["reason"] = "rows_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	if content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "bytes_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	# A file where the directory belongs is a directory failure even though
+	# Godot may report the path as existing.
+	if FileAccess.file_exists(abs_dir):
+		fail_reason = "mkdir_failed"
+	elif make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["written"] = true
+	result["text"] = content
+	_last_exported_text = content
+	_last_export_path = abs_path
+	_last_export_result = result.duplicate(true)
+	return result
+
+
+## Localized, bounded status copy for a Copy result.
+static func copy_status_text(i18n, result: Dictionary) -> String:
+	var rows := _number_text(i18n, int(result.get("rows", 0)))
+	match str(result.get("status", "")):
+		"copied":
+			return _t(
+				i18n,
+				"base.ui.resource_packs.export.copied",
+				"Copied {rows} resource-pack rows.",
+				{"rows": rows}
+			)
+		"unavailable":
+			return _t(
+				i18n,
+				"base.ui.resource_packs.export.copy_unavailable",
+				"Clipboard unavailable; {rows} resource-pack rows recorded.",
+				{"rows": rows}
+			)
+	return _t(
+		i18n,
+		"base.ui.resource_packs.export.copy_empty",
+		"No resource packs to copy."
+	)
+
+
+## Localized, bounded status copy for an Export result.
+static func export_status_text(i18n, result: Dictionary) -> String:
+	var rows := _number_text(i18n, int(result.get("rows", 0)))
+	match str(result.get("status", "")):
+		"exported":
+			return _t(
+				i18n,
+				"base.ui.resource_packs.export.exported",
+				"Exported {rows} resource-pack rows to {file}.",
+				{
+					"rows": rows,
+					"file": str(result.get("path", "")).get_file(),
+				}
+			)
+		"too_large":
+			return _t(
+				i18n,
+				"base.ui.resource_packs.export.export_too_large",
+				"Resource packs too large to export."
+			)
+		"failed":
+			return _t(
+				i18n,
+				"base.ui.resource_packs.export.export_failed",
+				"Export failed: {reason}.",
+				{"reason": str(result.get("reason", ""))}
+			)
+	return _t(
+		i18n,
+		"base.ui.resource_packs.export.export_empty",
+		"No resource packs to export."
+	)
+
+
+static func _bounded_a11y(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= A11Y_MAX:
+		return trimmed
+	return trimmed.substr(0, A11Y_MAX - 1) + "…"
+
+
+## Bounded a11y name/description for the Copy and Export actions.
+static func action_a11y(i18n) -> Dictionary:
+	return {
+		"copy": {
+			"name": _bounded_a11y(_t(
+				i18n,
+				"base.ui.resource_packs.export.a11y.copy",
+				"Copy resource packs as TSV."
+			)),
+			"description": _bounded_a11y(_t(
+				i18n,
+				"base.ui.resource_packs.export.a11y.copy_desc",
+				"Copies every resource-pack row as TSV text."
+			)),
+		},
+		"export": {
+			"name": _bounded_a11y(_t(
+				i18n,
+				"base.ui.resource_packs.export.a11y.export",
+				"Export resource packs as TSV."
+			)),
+			"description": _bounded_a11y(_t(
+				i18n,
+				"base.ui.resource_packs.export.a11y.export_desc",
+				"Writes every resource-pack row to a TSV file."
+			)),
+		},
+	}

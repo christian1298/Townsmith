@@ -1,0 +1,10 @@
+[gd_resource type="GradientTexture2D" format=3]
+
+[sub_resource type="Gradient" id="Gradient_escape"]
+offsets = PackedFloat32Array(0, 1)
+colors = PackedColorArray(0.55, 0.30, 0.10, 1, 0.22, 0.10, 0.04, 1)
+
+[resource]
+gradient = SubResource("Gradient_escape")
+width = 16
+height = 16

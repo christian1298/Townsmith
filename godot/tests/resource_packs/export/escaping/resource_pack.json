@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "escape:ui",
+  "version": "2.0.0",
+  "namespace": "escape",
+  "name": "Tab\tName\\Line\nTwo",
+  "overrides": {
+    "icon/escape": "textures/escape.tres"
+  }
+}
