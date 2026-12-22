@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - playtest
@@ -211,6 +211,28 @@ Each `snapshots[]` entry has `t_s`, `mode`, `selected_id`, `placements`, `constr
 > The JSON contains keystrokes (the world scene has no text fields today), timestamps, and coarse game state. It does **not** contain names, tester identity, clipboard contents, window titles, network data, or OS user data. It is written to `user://` and the chosen output directory only; nothing is uploaded.
 >
 > Keep `playtest_session.json`, `playtest_session.md`, `godot.log`, and the `playtest_sessions/` directory out of git. Share a recording with the tester's consent, and prefer the derived notes over raw keystrokes when sharing outside the team.
+
+### JSON summary for the session wrappers
+
+Both wrappers accept `--json` for machine-readable runs; the default text output is unchanged.
+
+```bash
+GODOT=/home/chris/.local/bin/godot ./scripts/playtest_session.sh --json --smoke ./playtest_sessions/tester-01
+GODOT=/home/chris/.local/bin/godot ./scripts/full_playtest_session.sh --json --smoke ./full_playtest_sessions/tester-01
+```
+
+`playtest_session.sh --json` prints exactly one compact JSON object on stdout when the session ends; the Godot/probe output goes to stderr and `godot.log` instead. The object has `schema`, `tool`, `status`, `dir`, `duration_s`, `events`, `snapshots`, and `probes[]` (one entry per probe with `name`, `status`, `marker`, `duration_s`, `events`, and `snapshots`). Missing probe metrics are `null`, not omitted.
+
+`full_playtest_session.sh --json` aggregates both halves into one object with `dir`, `schema`, `tool`, `status` (`ok`, `world_failed`, or `editor_failed`, matching the text marker), `duration_s` (the sum of recorded session durations), and `sessions[]`: the world entry carries the probe counts, and the editor entry carries `actions` plus its recorded `duration_s`. A session that did not run has `status: "skipped"`.
+
+Failures keep the wrapper's exit code and print a bounded object with `status: "error"`, `step` (`arguments`, `launch`, `probe`, `collect`, `report`, `world`, or `editor`), a stable `code` (for example `duplicate_json`, `godot_missing`, `probe_failed`, or `editor_failed`), and a one-line `message` (at most 200 characters). With `--json` or `--self-test`, argument parsing is strict: a duplicate flag, `--json=VALUE`, an unknown flag, or an extra positional exits 2 with a bounded message.
+
+The self-tests are deterministic, use a fake Godot in a temp directory, and never write the workspace:
+
+```bash
+bash scripts/playtest_session.sh --self-test       # PLAYTEST_SESSION_JSON_SELFTEST cases=10 status=ok
+bash scripts/full_playtest_session.sh --self-test   # FULL_PLAYTEST_SESSION_JSON_SELFTEST cases=9 status=ok
+```
 
 ### Probe smoke
 
