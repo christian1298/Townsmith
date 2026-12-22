@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - modding
@@ -118,6 +118,10 @@ The bridge mirrors the same opt-in; without it the bridge registry stays base-on
 ## 9. Non-goals
 
 Multi-pack live merge, in-place pack switching, Workshop download, script sandboxing, and client-authoritative content are out of scope for this contract.
+
+## Proposed next step (Q-130)
+
+D-056 (proposed) answers Q-130 without changing this contract's load matrix. Adoption, switching, and dropping happen offline through `townsmith-content save rebind`: preview first, a new output file (the input is untouched), the target identity resolved through the same `RuntimeContent` path, and an explicit accept before any saved pack ID can be dropped. The server never rebinds a loaded world; a switch is stop, rebind, restart with the target pack. The read-only D-035 mode stays an inspection surface, not a migration surface. See [[10 - Decisions]] D-056.
 
 ## Startup slice (2026-12-04)
 

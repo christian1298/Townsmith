@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-31
+updated: 2026-12-22
 tags:
   - townsmith
   - adr
@@ -73,6 +73,7 @@ tags:
 | D-053 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
 | D-054 | Per-IP failed handshake/auth attempt budget rejects with `auth.rate_limited` | Accepted | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[104 - Dedicated Server Runbook]] |
 | D-055 | TLS channel binding: enforce the exporter and re-authenticate cross-connection resume | Proposed | 2026-12-31 | [[83 - Remote Transport and Authentication]], [[09 - Open Questions]], [[95 - Code Audit Findings]], [[05 - Multiplayer]] |
+| D-056 | Pack adoption, switching, and dropping are explicit offline rebinds | Proposed | 2026-12-22 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[84 - Content Registry Modes]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 
 ---
 
@@ -3120,10 +3121,150 @@ Adopt **Option A** from Q-131 for TLS terminated inside the server, with the pla
 
 Accept before the first non-loopback listener with in-process TLS. Revisit if seamless TLS reconnect becomes a product requirement (then Option B with a protocol-version ADR), if a trusted proxy is deployed, if client certificates or a Steam identity change the credential model, or if resume becomes restart-persistent.
 
+## D-056 — Pack adoption, switching, and dropping are explicit offline rebinds
+
+**Status:** Proposed · **Date:** 2026-12-22 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]] Q-130, [[84 - Content Registry Modes]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]]
+
+### Context
+
+D-045 fixed one opt-in live pack per server world and wrote its identity into outer save v3 (`content { pack_id, pack_version, documents_checksum }`). Its load matrix is exact-match and fail-closed: a live server refuses a base-only save (`save.content_identity_missing`), a base server refuses a v3 save (`save.unsupported_version`), and any identity difference is `save.content_mismatch` / `save.content_missing`. D-035 adds a read-only inspection mode (`--accept-missing-content`, bridge `world_load_content_checked(..., true)`) that keeps the recorded identity for diagnostics, installs no runtime content, and refuses every save with `content_read_only`. That protects the world but leaves Q-130: a base world can never adopt a pack, a world can never switch packs, and a world can never be freed from one.
+
+The current code already constrains the answer:
+
+- Startup resolves the pack once (`plan_live_pack` in `crates/server/src/main.rs`), and the listener installs the resulting `Arc<RuntimeContent>` into the world after the save loads. `runtime_content` is process-only, never saved, and excluded from `ServerWorld::checksum`; the save identity is a separate field.
+- Nothing rebinds a loaded world. `content_read_only` is process state that clears only on a later exact load (server and bridge) or `world_clear_placements` (bridge), and journal rollback refuses across content identities (`SaveError::RollbackContentMismatch`).
+- A save records the pack identity, not a usage manifest. `ActivationSave` records activated package and definition IDs, but ordinary material, building, recipe, or tech use is not enumerated, so no tool can prove from the file alone that a dropped pack was never used.
+- Offline tooling exists and sets the pattern: `townsmith-content save inspect --content-dir DIR` checks a recorded identity against a pack directory, and `save migrate` re-serializes through the same `ServerWorld` loader/writer pair the server uses while never rewriting its input (new output only, `save.exists` / `save.same_path` otherwise).
+
+### Decision
+
+Rebinding is an **offline, explicit, previewed file operation**, not a server mode. Option D below is the recommendation.
+
+1. **No live rebind.** A loaded world never changes its live pack. No protocol command, console command, or startup flag rebinds it; `runtime_content` is immutable for the process lifetime and the D-045 matrix stays exactly as accepted. A switch or drop is: stop the server, run the offline tool, start a server against the new output with the target pack.
+2. **Startup never adopts.** A base-only save with `--live-pack` keeps failing with `save.content_identity_missing`; a v3 save with another pack keeps failing with `save.content_mismatch`, or opens read-only under D-035. Startup verifies and reports only. Error and runbook text point at the offline tool.
+3. **One tool: `townsmith-content save rebind`.**
+
+   ```text
+   townsmith-content save rebind <input> \
+     (--to-pack DIR [--pack-id ID] | --to-base) \
+     [--output <new path>] [--accept-dropped-ids] [--json]
+   ```
+
+   Without `--output` it prints a preview and writes nothing. With `--output` it writes a new file and refuses an existing path (`save.exists`) or the input path (`save.same_path`), following `save migrate`. The input is never modified. `DIR` accepts the same layouts as `save inspect --content-dir`: one pack directory, or a pack root where `--pack-id` selects (required when the root holds more than one).
+4. **Identity is resolved, never trusted.** The target is discovered, merged, and built with the same `discover_packs` / `merge_content_documents` / `RuntimeContent::build` path as `--live-pack`; the written identity is the resolved `{pack_id, pack_version, documents_checksum}`. An unresolvable target is `save.rebind_target_missing` with the underlying `content.*` / `docs.*` / `runtime.*` detail. `--to-base` writes outer v1 with no `content` object.
+5. **Adopt, switch, drop.**
+   - **Adopt** (v1 base-only → v3 pack): allowed once the target resolves. Existing base IDs stay resolvable: base is implicit and a live pack may not override a base ID (`runtime.base_override`), so the world is not reinterpreted.
+   - **Switch** (v3 pack A → v3 pack B) and **drop** (v3 → v1 base-only): require `--accept-dropped-ids`. The preview lists the saved identity, every recorded activation package/definition ID, whether each definition ID resolves in the target, and any other pack reference it can see, then states that the save cannot prove the full usage set. Without the flag the run is `save.rebind_dropped_ids`.
+   - Rebinding to the identity already recorded is `save.rebind_unchanged`, not a silent no-op.
+6. **World state is not remapped.** The tool changes only the outer version and the `content` object; every store is carried verbatim and the world checksum must be identical before and after. ID renames/removals stay D-037 and compatibility acceptance stays D-036. A switch is not an ID migration.
+7. **Read-only is not a migration surface.** A D-035 read-only world refuses saves and has no rebind command. The offline tool can read a save whose old pack is absent (it does not load the old pack to change the identity), but a switch preview then reports the old pack unavailable and still requires the explicit accept. Rebinding does not clear `content_read_only`; only an exact load of the output does.
+8. **The bridge is separate.** `save rebind` accepts server saves only (outer v1/v3). Outer v2 is the D-034 bridge envelope and is refused. After a server rebind the bridge must be started with the same target pack; its identity includes base content and has its own checksum by design.
+9. **The client mismatch screen stays display-only.** After a rebind, a client holding the old pack sees the mismatch/read-only screen and must install the target pack, or inspect read-only. No download, substitution, or client-side rebind. Heartbeat content status still reports `live`, `base`, or `read_only` from the served world, which changes only after restart.
+10. **The registry is not edited.** `--content-registry` / `--content-ids` are process configuration (D-042, [[84 - Content Registry Modes]]). A rebind does not rewrite them; the operator must add the target pack ID so `.tsbp` dependency resolution keeps matching.
+
+The tool's stable codes are `save.rebind_target_missing`, `save.rebind_dropped_ids`, and `save.rebind_unchanged`, plus the existing `save.exists`, `save.same_path`, and loader `save.*` codes. It prints one marker line:
+
+```text
+SAVE_REBIND status=ok from=<pack@version|base> to=<pack@version|base> checksum_preserved=1 written=0|1 output=<path|->
+```
+
+`--json` emits a deterministic object with the same fields plus the recorded activation IDs and the dropped-ID verdict.
+
+### Mode summary
+
+| Save | Server at startup | Offline rebind |
+|---|---|---|
+| v1 base-only | base: load read-write; live: `save.content_identity_missing` | adopt to a pack; `--to-base` is unchanged |
+| v3 pack A | same A: load and install; B: `save.content_mismatch`; none: `save.content_missing`; with `--accept-missing-content`: read-only, no runtime | switch to B (accept) or drop (accept) |
+| v2 bridge envelope | `save.unsupported_version` | refused |
+| future version | `save.unsupported_version`, no `.bak` downgrade | refused |
+| read-only world (D-035) | no rebind command; saves refuse `content_read_only` | n/a — offline, input untouched |
+
+### Consequences
+
+**Positive**
+
+- D-045 and D-035 stay unchanged: no new runtime state, protocol message, or save field.
+- Adoption, switching, and dropping become one reviewable offline operation with an invariant: the world checksum is preserved.
+- The source save remains the rollback; a bad rebind cannot corrupt the served world.
+- The one unprovable risk (content usage) is shown in the preview and needs an explicit accept instead of being implicit.
+- It reuses `discover_packs`, `merge_content_documents`, `RuntimeContent`, and the `ServerWorld` loader/writer rather than adding a second save implementation.
+
+**Negative**
+
+- The server must stop; there is no in-session switching and no multiplayer continuity.
+- A drop can leave a world that loads as v1 but fails later at content lookup; the accept flag is the only acknowledgement and there is no usage manifest to prove safety.
+- Every client must install the target pack; there is no download.
+- The tool adds a fourth `save` subcommand and its fixture matrix.
+- A pack edited without a version change still changes the documents checksum, so the target identity must be re-resolved, not copied from a manifest.
+
+**Neutral**
+
+- World checksum, protocol, journal, and bridge envelopes are unchanged.
+- The save's outer version changes only when the identity changes (v1 ↔ v3).
+- The registry and resource packs remain outside the save.
+
+### Alternatives considered
+
+- **Option A: keep refusing every rebind (status quo).** Zero code and zero new risk; D-045 already says to start a new world. But a pack decision becomes permanent, every pack change discards the world, and Q-130 stays open. This is the fallback if the tool is not built.
+- **Option B: startup rebind flags on the server (`--adopt-content`, `--rebind-content`).** Fewer commands, but migration becomes a side effect of starting a server: a typo or stale service unit rebinds a world, it conflicts with the fail-closed matrix and the D-035 read-only path, there is no preview, and a crash mid-startup mixes a loaded world with a rewritten file. Rejected.
+- **Option C: live hot swap with snapshot/rollback.** A `content_rebind` command would snapshot, resolve the target, revalidate every store and client, and roll back on failure. Best uptime, but it needs a full reference audit, client registry renegotiation, journal identity handling, and a cross-identity rollback that D-040 currently forbids; none of that code exists and the risk lands in the authoritative server. Rejected for v1.
+- **Option D: offline rebind tool (recommended).** Reuses the existing loader and save writer, keeps the server simple, gives a preview and a new output file, and lets the operator test the output before serving it. It costs a stop/start and manual pack installation. Recommended because the save identity is already editable offline (`save inspect`, `save migrate`), the world checksum is content-independent, and the server has no rebind surface that can be extended safely.
+- **Option E: in-place rewrite using the existing `.bak` rotation.** One path and no second file to manage; but it destroys the "input untouched" guarantee that `save migrate` and `save inspect` established, hides the rollback behind a backup, and makes a failed run indistinguishable from a successful one at the same path. Rejected.
+
+### Test plan
+
+**Unit (`crates/content_cli/src/save.rs`)**
+
+- Classify base→pack, A→B, A→base, same identity, invalid target, v2, future version, and malformed identity.
+- Preview writes nothing and lists recorded activation IDs with a resolve/miss verdict per target.
+- `--accept-dropped-ids` is required exactly when a recorded reference does not resolve or the identity changes away from a saved pack.
+- Marker and JSON formatting are stable.
+
+**Integration (`crates/content_cli/tests/`)**
+
+- Fixture v1 base save + copper pack: adopt writes v3 with the resolved identity, every store byte-identical, world checksum equal, input bytes unchanged.
+- v3 copper + another pack: switch writes B, requires accept, preserves the checksum.
+- v3 copper + `--to-base`: drop writes v1 with no `content`, requires accept.
+- Output exists → `save.exists`; same path → `save.same_path`; no `--output` → no file.
+- v2 bridge save and a future-version save are refused with the existing codes.
+- Two runs produce identical output bytes.
+
+**Server matrix (`crates/server/tests/`)**
+
+- Each output loads on the matching server and prints `SERVER_CONTENT_LIVE` (or the base marker).
+- The pre-rebind identity is `save.content_mismatch` strict and read-only with `--accept-missing-content`.
+- The base output loads base-only and saves byte-identical v1.
+- A read-only world still refuses saves while a rebind exists on disk; only restarting against the output clears it.
+
+**Goldens and docs**
+
+- `SAVE_REBIND` text and JSON, byte-identical input, and no `.tmp` residue.
+- Manual wikilink scan and `git diff --check`.
+
+### Out of scope
+
+- Implementing the tool or any code; this ADR is a proposal.
+- ID renames/removals (D-037), compatibility acceptance of a prior pack identity (D-036), and multi-pack live merge.
+- Bridge v2 rebind, client-side rebind or download, and mod-manager enable/reorder.
+- Hot reload or in-session switching.
+- Changing the text of D-045 or D-035.
+- Recording a content usage manifest in the save (it would need a new outer version).
+
+### Open questions
+
+- **Q-130:** kept open until this ADR is accepted.
+
+### Review trigger
+
+Accept before the first world is rebound or the mod manager offers a pack change. Revisit if D-036/D-037 are accepted, if a second live pack is allowed, if players need in-session switching (then Option C), or if a usage manifest makes drops provable.
+
+---
+
 ## How to add a decision
 
 1. Copy the format above.
-2. Use the next ID (`D-055`, …).
+2. Use the next ID (`D-056`, …).
 3. Set status to `Proposed` until the team accepts it.
 4. Record the context, the decision, the consequences (positive, negative, neutral), alternatives, and a review trigger.
 5. Link the affected docs and questions.

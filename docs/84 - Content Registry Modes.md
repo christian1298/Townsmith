@@ -2,7 +2,7 @@
 title: Content Registry Modes
 project: Townsmith
 status: accepted
-updated: 2026-12-20
+updated: 2026-12-22
 tags:
   - townsmith
   - modding
@@ -285,6 +285,10 @@ Deterministic:
 ## 12. Review trigger
 
 Accept before the first non-loopback server with a non-base registry, before a resource pack is allowed to satisfy a package dependency, or before the registry is distributed outside the operator's machine. Revisit when D-036/D-037 are accepted, when multiple active packs are proposed, or when a registry hot-reload/remote URL is requested.
+
+## Proposed next step (Q-130)
+
+D-056 (proposed) keeps the registry as process configuration: a content-pack rebind edits only the save identity, never `--content-registry` or `--content-ids`. After a rebind the operator must select the target pack ID in the registry so `.tsbp` dependency resolution keeps matching, and the registry checksum remains outside the save. See [[10 - Decisions]] D-056 and [[93 - Live Content and Save Identity]].
 
 
 ## Selected manifest installed (2026-11-30)
