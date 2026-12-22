@@ -61,7 +61,7 @@ These must be answered before or during Phase 0. They change the architecture, t
 
 ### Q-002 — Target multiplayer scale
 
-**Priority:** Blocking · **Affects:** [[05 - Multiplayer]], [[07 - Simulation and AI]]
+**Priority:** Blocking · **Affects:** D-004, [[05 - Multiplayer]], [[07 - Simulation and AI]]
 
 **Question:** Is multiplayer for 2–8 friends on a self-hosted server, or for public servers with dozens of players?
 
@@ -75,7 +75,7 @@ These must be answered before or during Phase 0. They change the architecture, t
 
 **Current assumption:** A-002 (2–8 co-op).
 **Recommendation:** Ship 8-player co-op and dedicated servers. Design the protocol so 16 is possible, but do not promise it.
-**Status:** Open
+**Status:** Open — A-002 (2–8 co-op) remains the working assumption; the authoritative server architecture is accepted (D-004) and protocol v1 is implemented, but the supported player count is not yet decided.
 
 ### Q-003 — City size and population target
 
@@ -372,7 +372,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 **Current assumption:** no channel binding is enforced; tokens are unbound on both plaintext and TLS until the reconnect contract is settled.
 **Recommendation:** prefer the client-held proof if reconnect must stay seamless; otherwise make TLS resume explicitly re-authenticate and document that `resume` is a plaintext/loopback path. Decide before any non-loopback public listener. Do not claim AUTH-03 fixed until the chosen mode has a listener-level replay test.
 **Proposal:** D-055 (proposed) recommends Option A: enforce TLS-exporter binding on every token use, so cross-connection `resume` over in-process TLS is refused with `auth.invalid` and the client re-authenticates through the existing `auth_join`; plaintext loopback and explicit trusted-proxy termination keep the window-bounded resume. It narrows D-041 §4.4 for TLS and does not change D-041. Not accepted yet; this question stays open.
-**Status:** Open (2026-12-05) — AUTH-03 deferred from the audit fix session.
+**Status:** **Proposed answer: D-055 (proposed)** (2026-12-05) — open until accepted; AUTH-03 deferred from the audit fix session.
 
 ### Q-132 — Per-IP handshake-attempt budget
 
