@@ -1,6 +1,6 @@
 ---
 title: Rollback Runbook
-updated: 2026-12-12
+updated: 2026-12-22
 tags: [ops, saves, release]
 ---
 
@@ -124,7 +124,31 @@ Distinct failure exits:
 | 5 | Every candidate exists and none verifies (`code=corrupt_chain`) |
 
 `./scripts/restore_drill.sh --self-test` exercises the happy path and all three
-failure exits with a stub verifier (`RESTORE_DRILL_SELFTEST status=ok cases=4`).
+failure exits with a stub verifier (`RESTORE_DRILL_SELFTEST status=ok cases=4`)
+plus the JSON success/error objects and strict flags
+(`RESTORE_DRILL_JSON_SELFTEST cases=<n> status=ok`).
+
+### JSON output
+
+`--json` replaces the text markers on stdout with exactly one compact JSON
+object (the `RESTORE_DRILL_CMD` echoes stay on stderr):
+
+```json
+{"status":"ok","steps":[{"step":1,"name":"binary","status":"pass"}],"saves":[{"index":0,"path":"world.json","checksum":"…"}],"backups":[{"index":0,"path":"world.json.bak","checksum":"…"}],"restores":[{"attempt":1,"backup":"world.json.bak","checksum":"…","verify":"pass","load":"pass"}],"corrupt_refusals":2,"checksum":"…","verdict":"ok"}
+```
+
+Save and backup paths are base names relative to the drill workspace, the
+checksums are the ones the drill already compares, and nothing is timestamped.
+A failed drill keeps its exit status and prints one bounded object instead:
+
+```json
+{"status":"error","code":"missing_backup","message":"no backup found beside ./world.json"}
+```
+
+The message rewrites the repository, drill, temp, and home roots to `.`, hides
+any remaining absolute path as `<path>`, and is capped at 240 characters.
+Strict arguments reject duplicate flags, `--json=VALUE`, unknown flags, and
+extra positionals with exit 2.
 
 The drill proves the atomic `.tmp` + rename write, rotation order, the server's
 refusal of a corrupt primary, the copy-aside restore, and that an older
