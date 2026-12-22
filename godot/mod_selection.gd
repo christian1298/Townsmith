@@ -639,3 +639,279 @@ static func inspect_world_save(path: String, enabled: Array) -> Dictionary:
 	result["saved_pack_id"] = compared["saved_pack_id"]
 	result["message"] = compared["message"]
 	return result
+
+
+# --- Selection table Copy / Export TSV (docs/91 §8) --------------------------
+#
+# Read-only presentation of every discovered pack and the local single-player
+# selection. Rows keep the payload `order`, never the filtered/visible rows or
+# the selected index, so the table is independent of selection and scroll.
+# Fields the payload does not model render `NOT_AVAILABLE` plus a localized
+# Missing reason instead of a fabricated value. Nothing here reads a pack
+# directory or writes `mods.cfg`; the caller owns the clipboard seam and the
+# one explicit atomic export.
+
+const NOT_AVAILABLE := "—"
+const EXPORT_FILENAME := "mod_selection.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1048576
+
+
+## Localized text with a stable English fallback when no i18n object is passed.
+static func _t(i18n, key: String, fallback: String, values: Dictionary = {}) -> String:
+	if i18n != null and i18n.has_method("t"):
+		return str(i18n.t(key, values))
+	if values.is_empty():
+		return fallback
+	return fallback.format(values)
+
+
+static func _number_text(i18n, value: int) -> String:
+	if i18n != null and i18n.has_method("format_int"):
+		return str(i18n.format_int(value))
+	return str(value)
+
+
+## Escape one TSV cell so the column shape always survives: a backslash becomes
+## `\\`, a tab `\t`, a carriage return `\r`, and a newline `\n`. Plain text
+## stays byte-identical.
+static func escape_tsv(value: String) -> String:
+	return value.replace("\\", "\\\\").replace("\t", "\\t").replace(
+		"\r", "\\r"
+	).replace("\n", "\\n")
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for raw in rows:
+		var cells: Array = raw if raw is Array else []
+		var parts := PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## One `{mark} [Missing: {reason}]` cell with a localized reason.
+static func missing_cell(i18n, reason_key: String, reason_fallback: String) -> String:
+	return _t(
+		i18n,
+		"base.ui.mod_selection.export.missing_cell",
+		"{mark} [Missing: {reason}]",
+		{"mark": NOT_AVAILABLE, "reason": _t(i18n, reason_key, reason_fallback)}
+	)
+
+
+## Localized header row. Thirteen columns cover the modeled pack and selection
+## fields; `Kind` is included even though the bridge payload does not model it,
+## so its cells render an explicit Missing reason.
+static func export_columns(i18n) -> Array:
+	return [
+		_t(i18n, "base.ui.mod_selection.export.column.id", "ID"),
+		_t(i18n, "base.ui.mod_selection.export.column.name", "Name"),
+		_t(i18n, "base.ui.mod_selection.export.column.version", "Version"),
+		_t(i18n, "base.ui.mod_selection.export.column.kind", "Kind"),
+		_t(i18n, "base.ui.mod_selection.export.column.enabled", "Enabled"),
+		_t(i18n, "base.ui.mod_selection.export.column.selected", "Selected"),
+		_t(i18n, "base.ui.mod_selection.export.column.state", "State"),
+		_t(i18n, "base.ui.mod_selection.export.column.requires", "Requires"),
+		_t(i18n, "base.ui.mod_selection.export.column.provides", "Provides"),
+		_t(i18n, "base.ui.mod_selection.export.column.path", "Path"),
+		_t(i18n, "base.ui.mod_selection.export.column.status", "Status"),
+		_t(i18n, "base.ui.mod_selection.export.column.error", "Error"),
+		_t(i18n, "base.ui.mod_selection.export.column.missing_from_packs", "Missing from packs"),
+	]
+
+
+static func _yes_no(i18n, value: bool) -> String:
+	if value:
+		return _t(i18n, "base.ui.mod_selection.export.yes", "Yes")
+	return _t(i18n, "base.ui.mod_selection.export.no", "No")
+
+
+static func _scalar_cell(
+	i18n, pack: Dictionary, key: String, reason_key: String, reason: String
+) -> String:
+	if not pack.has(key) or pack[key] == null:
+		return missing_cell(i18n, reason_key, reason)
+	var raw = pack[key]
+	if raw is String or raw is StringName:
+		var text := str(raw).strip_edges()
+		if text.is_empty():
+			return missing_cell(i18n, reason_key, reason)
+		return text
+	if raw is bool:
+		return _yes_no(i18n, raw)
+	if raw is int or raw is float:
+		return str(raw)
+	return missing_cell(i18n, reason_key, reason)
+
+
+static func _list_cell(
+	i18n, pack: Dictionary, key: String, reason_key: String, reason: String
+) -> String:
+	if not pack.has(key) or pack[key] == null:
+		return missing_cell(i18n, reason_key, reason)
+	var raw = pack[key]
+	if raw is Array or raw is PackedStringArray:
+		var sorted: Array = []
+		for item in raw:
+			var text := str(item).strip_edges()
+			if not text.is_empty() and not sorted.has(text):
+				sorted.append(text)
+		sorted.sort()
+		if sorted.is_empty():
+			return _t(i18n, "base.ui.mod_selection.export.none", "None")
+		var parts := PackedStringArray()
+		for item in sorted:
+			parts.append(str(item))
+		return ", ".join(parts)
+	if raw is String or raw is StringName:
+		var text := str(raw).strip_edges()
+		if text.is_empty():
+			return missing_cell(i18n, reason_key, reason)
+		return text
+	return missing_cell(i18n, reason_key, reason)
+
+
+## One pack row in payload order. `enabled` is the saved selection set and
+## `applied` is the enabled subset of the resolved order; neither depends on the
+## selected index or the visible/filtered rows.
+static func export_row(
+	i18n, pack: Dictionary, enabled: bool, applied: bool, errors: Array
+) -> Array:
+	var pack_id := str(pack.get("id", "")).strip_edges()
+	var missing_from_packs := bool(pack.get("_missing", false))
+	var state := _t(i18n, "base.ui.mod_selection.export.state.disabled", "Disabled")
+	if missing_from_packs:
+		state = _t(i18n, "base.ui.mod_selection.export.state.missing", "Missing from packs")
+	elif enabled:
+		state = _t(i18n, "base.ui.mod_selection.export.state.enabled", "Enabled")
+	var status := ""
+	if missing_from_packs:
+		status = _t(i18n, "base.ui.mod_selection.export.state.missing", "Missing from packs")
+	else:
+		var raw_status := str(pack.get("status", "ok")).strip_edges()
+		if raw_status.is_empty():
+			raw_status = "ok"
+		var message := str(pack.get("message", "")).strip_edges()
+		if raw_status == "ok":
+			status = "ok"
+		elif message.is_empty():
+			status = raw_status
+		else:
+			status = "%s · %s" % [raw_status, message]
+	var related := PackedStringArray()
+	for error in errors:
+		if not pack_id.is_empty() and str(error).contains(pack_id):
+			related.append(str(error))
+	var error_text := _t(i18n, "base.ui.mod_selection.export.none", "None")
+	if not related.is_empty():
+		error_text = " | ".join(related)
+	return [
+		_scalar_cell(
+			i18n, pack, "id", "base.ui.mod_selection.export.reason.id",
+			"Pack id unavailable."
+		),
+		_scalar_cell(
+			i18n, pack, "name", "base.ui.mod_selection.export.reason.name",
+			"Pack name unavailable."
+		),
+		_scalar_cell(
+			i18n, pack, "version", "base.ui.mod_selection.export.reason.version",
+			"Pack version unavailable."
+		),
+		_scalar_cell(
+			i18n, pack, "kind", "base.ui.mod_selection.export.reason.kind",
+			"Pack kind unavailable."
+		),
+		_yes_no(i18n, enabled),
+		_yes_no(i18n, applied),
+		state,
+		_list_cell(
+			i18n, pack, "requires", "base.ui.mod_selection.export.reason.requires",
+			"Requirements unavailable."
+		),
+		_list_cell(
+			i18n, pack, "provides", "base.ui.mod_selection.export.reason.provides",
+			"Provided ids unavailable."
+		),
+		_scalar_cell(
+			i18n, pack, "path", "base.ui.mod_selection.export.reason.path",
+			"Pack path unavailable."
+		),
+		status,
+		error_text,
+		_yes_no(i18n, missing_from_packs),
+	]
+
+
+## Every pack in payload order. Non-dictionary entries are skipped rather than
+## invented as rows.
+static func export_rows(
+	i18n, packs: Array, enabled_ids: Array, applied_ids: Array, errors: Array
+) -> Array:
+	var rows: Array = []
+	for value in packs:
+		if not (value is Dictionary):
+			continue
+		var pack: Dictionary = value
+		var id := str(pack.get("id", "")).strip_edges()
+		rows.append(export_row(i18n, pack, enabled_ids.has(id), applied_ids.has(id), errors))
+	return rows
+
+
+static func export_summary(
+	i18n, pack_count: int, enabled_count: int, applied_count: int, error_count: int
+) -> String:
+	return _t(
+		i18n,
+		"base.ui.mod_selection.export.summary",
+		"Mod selection — {packs} packs · {enabled} enabled · {applied} applied · {errors} errors",
+		{
+			"packs": _number_text(i18n, pack_count),
+			"enabled": _number_text(i18n, enabled_count),
+			"applied": _number_text(i18n, applied_count),
+			"errors": _number_text(i18n, error_count),
+		}
+	)
+
+
+## Localized summary plus the localized header and one row per pack. Ends with
+## exactly one LF; empty when there is nothing to export.
+static func build_export_text(
+	i18n, packs: Array, enabled_ids: Array, applied_ids: Array, errors: Array
+) -> String:
+	var rows := export_rows(i18n, packs, enabled_ids, applied_ids, errors)
+	if rows.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	lines.append(
+		"# "
+		+ export_summary(
+			i18n, rows.size(), enabled_ids.size(), applied_ids.size(), errors.size()
+		)
+	)
+	lines.append(format_tsv(export_columns(i18n), rows))
+	return "\n".join(lines) + "\n"
+
+
+## Row and UTF-8 byte caps for one export. An empty table is never within bounds.
+static func within_bounds(
+	text: String,
+	row_count: int,
+	max_rows: int = MAX_EXPORT_ROWS,
+	max_bytes: int = MAX_EXPORT_BYTES
+) -> bool:
+	if text.is_empty() or row_count <= 0:
+		return false
+	if row_count > max_rows:
+		return false
+	return text.to_utf8_buffer().size() <= max_bytes

@@ -106,7 +106,8 @@ const NOT_AVAILABLE := "—"
 ## the payload's `order` sequence with wrap, Left/Right walk the focus ring,
 ## Enter toggles the focused pack (or presses the focused control), and Escape
 ## returns to the pack list. S saves the selection and R resets it to all; the
-## pad uses Y/X for the same two actions.
+## pad uses Y/X for the same two actions. The ring also reaches the
+## manifest-detail and full-selection Copy/Export TSV actions.
 const GAMEPAD_ACTIONS := [
 	"ui_up",
 	"ui_down",
@@ -120,11 +121,16 @@ const EXTRA_ACTIONS := [
 	"reset_selection",
 	"copy_detail",
 	"export_detail",
+	"copy_selection",
+	"export_selection",
 	"focus_next",
 	"focus_prev",
 ]
 const STICK_DEADZONE := 0.5
-const GAMEPAD_FOCUS_RING := ["search", "clear", "list", "copy", "export", "errors", "reload"]
+const GAMEPAD_FOCUS_RING := [
+	"search", "clear", "list", "copy", "export", "errors",
+	"copy_selection", "export_selection", "reload",
+]
 
 var smoke_mode := false
 
@@ -218,16 +224,27 @@ var _copy_button: Button
 var _export_button: Button
 var _detail_status_label: Label
 var _detail_status_text := ""
+var _selection_copy_button: Button
+var _selection_export_button: Button
+var _selection_status_label: Label
+var _selection_status_text := ""
 var _last_announcement := ""
 var _last_announcement_kind := ""
 var _announce_count := 0
 var _copy_requests := 0
 var _export_requests := 0
+var _selection_copy_requests := 0
+var _selection_export_requests := 0
 var _last_copied_text := ""
 var _last_exported_text := ""
 var _last_export_path := ""
+var _last_selection_copied_text := ""
+var _last_selection_exported_text := ""
+var _last_selection_export_path := ""
 var _last_copy_result: Dictionary = {}
 var _last_export_result: Dictionary = {}
+var _last_selection_copy_result: Dictionary = {}
+var _last_selection_export_result: Dictionary = {}
 var _export_dir := ""
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
@@ -365,6 +382,18 @@ func _apply_direction() -> void:
 
 func _on_locale_changed(_locale: String) -> void:
 	_apply_direction()
+	_refresh_selection_texts()
+
+
+func _refresh_selection_texts() -> void:
+	if _selection_copy_button != null:
+		_selection_copy_button.text = _i18n.t("base.ui.mod_selection.export.copy")
+	if _selection_export_button != null:
+		_selection_export_button.text = _i18n.t("base.ui.mod_selection.export.export")
+	if _selection_status_label != null and _selection_status_text.is_empty():
+		_selection_status_label.text = _i18n.t(
+			"base.ui.mod_selection.export.a11y.live_idle"
+		)
 
 
 func _apply_value_direction() -> void:
@@ -375,6 +404,7 @@ func _apply_value_direction() -> void:
 		_detail_title, _detail_id, _detail_version, _detail_namespace,
 		_detail_requires, _detail_provides, _detail_path, _detail_status,
 		_copy_button, _export_button, _detail_status_label,
+		_selection_copy_button, _selection_export_button, _selection_status_label,
 		_state_label, _message_label, _errors_title, _focus_label,
 		_search_edit, _filter_status, _no_match_label,
 	]:
@@ -1044,6 +1074,7 @@ func _render() -> void:
 	_refresh_path_label()
 	_refresh_filter_ui()
 	_update_focus_label()
+	_update_selection_actions()
 	_refresh_accessibility()
 
 
@@ -1249,6 +1280,18 @@ func _on_copy_focus_entered() -> void:
 func _on_export_focus_entered() -> void:
 	if _focus != "export":
 		_focus = "export"
+		_update_focus_label()
+
+
+func _on_selection_copy_focus_entered() -> void:
+	if _focus != "copy_selection":
+		_focus = "copy_selection"
+		_update_focus_label()
+
+
+func _on_selection_export_focus_entered() -> void:
+	if _focus != "export_selection":
+		_focus = "export_selection"
 		_update_focus_label()
 
 
@@ -1882,6 +1925,335 @@ func export_manifest_detail(path: String = "") -> Dictionary:
 		target = export_path()
 	elif target.ends_with("/"):
 		target = target.path_join(export_filename())
+	var written := _write_export_file(content, target)
+	if not bool(written["ok"]):
+		var fail_reason := str(written["error"])
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		_last_export_result = result
+		_set_detail_status("Export failed: %s." % fail_reason, "export")
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = str(written["path"])
+	result["file"] = str(written["file"])
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = str(written["path"])
+	_last_exported_text = content
+	_last_export_result = result
+	_set_detail_status(
+		"Exported %d manifest rows to %s."
+		% [rows, str(written["path"]).get_file()],
+		"export"
+	)
+	return result
+
+
+func _on_copy_pressed() -> void:
+	copy_manifest_detail()
+
+
+func _on_export_pressed() -> void:
+	export_manifest_detail()
+
+
+# --- Selection table Copy / Export TSV ---------------------------------------
+
+func selection_copy_button() -> Button:
+	return _selection_copy_button
+
+
+func selection_export_button() -> Button:
+	return _selection_export_button
+
+
+func selection_actions_visible() -> bool:
+	return (
+		_selection_copy_button != null and _selection_copy_button.visible
+		and not _selection_copy_button.disabled
+		and _selection_export_button != null and _selection_export_button.visible
+		and not _selection_export_button.disabled
+	)
+
+
+func selection_status_text() -> String:
+	return _selection_status_text
+
+
+func selection_status_visible() -> bool:
+	return _selection_status_label != null and _selection_status_label.visible
+
+
+func last_selection_copied_text() -> String:
+	return _last_selection_copied_text
+
+
+func last_selection_exported_text() -> String:
+	return _last_selection_exported_text
+
+
+func last_selection_export_path() -> String:
+	return _last_selection_export_path
+
+
+func last_selection_copy_result() -> Dictionary:
+	return _last_selection_copy_result.duplicate(true)
+
+
+func last_selection_export_result() -> Dictionary:
+	return _last_selection_export_result.duplicate(true)
+
+
+func selection_copy_requests() -> int:
+	return _selection_copy_requests
+
+
+func selection_export_requests() -> int:
+	return _selection_export_requests
+
+
+func selection_export_filename() -> String:
+	return ModSelection.EXPORT_FILENAME
+
+
+func selection_export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(selection_export_filename())
+
+
+func selection_export_columns() -> Array:
+	return ModSelection.export_columns(_i18n)
+
+
+## Every pack row in payload order, independent of the selected index, filter,
+## and scroll.
+func selection_export_rows() -> Array:
+	return ModSelection.export_rows(
+		_i18n, _ordered_packs, _enabled_ids, _applied_ids, _errors
+	)
+
+
+func selection_export_text() -> String:
+	if not _selection_refusal().is_empty():
+		return ""
+	return ModSelection.build_export_text(
+		_i18n, _ordered_packs, _enabled_ids, _applied_ids, _errors
+	)
+
+
+func selection_export_within_bounds() -> bool:
+	if not _selection_refusal().is_empty():
+		return false
+	var rows := selection_export_rows()
+	var text := ModSelection.build_export_text(
+		_i18n, _ordered_packs, _enabled_ids, _applied_ids, _errors
+	)
+	return ModSelection.within_bounds(text, rows.size(), _export_max_rows, _export_max_bytes)
+
+
+## Refusal for unavailable/empty selection tables. Never reads pack directories
+## or touches mods.cfg.
+func _selection_refusal() -> Dictionary:
+	if not _load_error.is_empty():
+		return {"status": "unavailable", "reason": _load_error}
+	if _ordered_packs.is_empty():
+		return {"status": "empty", "reason": "empty"}
+	if selection_export_rows().is_empty():
+		return {"status": "empty", "reason": "empty"}
+	return {}
+
+
+func _update_selection_actions() -> void:
+	if _selection_copy_button == null or _selection_export_button == null:
+		return
+	var available := _selection_refusal().is_empty()
+	for button in [_selection_copy_button, _selection_export_button]:
+		button.visible = true
+		button.disabled = not available
+		button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+		if not available and button.has_focus():
+			button.release_focus()
+	if not available and (_focus == "copy_selection" or _focus == "export_selection"):
+		_focus = "list"
+		_focus_selected_row()
+		_update_focus_label()
+
+
+func _selection_refusal_message(status: String, reason: String, kind: String) -> String:
+	var verb := "copy" if kind == "copy" else "export"
+	if status == "empty":
+		return _i18n.t("base.ui.mod_selection.export.status.%s_empty" % verb)
+	if reason == "too_large":
+		return _i18n.t("base.ui.mod_selection.export.status.%s_too_large" % verb)
+	return _i18n.t("base.ui.mod_selection.export.status.%s_unavailable_panel" % verb)
+
+
+func _set_selection_status(text: String, kind: String) -> void:
+	var bounded := _bounded_detail_status(text)
+	_selection_status_text = bounded
+	_last_announcement = bounded
+	_last_announcement_kind = kind
+	_announce_count += 1
+	if _selection_status_label != null:
+		_selection_status_label.text = bounded
+		_selection_status_label.visible = true
+		_selection_status_label.accessibility_name = _i18n.t(
+			"base.ui.mod_selection.export.a11y.status"
+		)
+		_selection_status_label.accessibility_description = _bounded(bounded)
+		_selection_status_label.accessibility_live = A11Y_LIVE_POLITE
+
+
+## Record the full selection table in the clipboard. Headless reports the
+## unavailable clipboard instead of pretending it wrote; empty/unavailable/
+## oversize states refuse with an explicit status and write nothing.
+func copy_selection_table() -> Dictionary:
+	_selection_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"reason": "",
+	}
+	var refusal := _selection_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["reason"] = reason
+		_last_selection_copy_result = result
+		_set_selection_status(_selection_refusal_message(status, reason, "copy"), "copy")
+		return result
+	var rows := selection_export_rows().size()
+	result["rows"] = rows
+	if not selection_export_within_bounds():
+		result["status"] = "too_large"
+		result["reason"] = "too_large"
+		_last_selection_copy_result = result
+		_set_selection_status(
+			_selection_refusal_message("too_large", "too_large", "copy"), "copy"
+		)
+		return result
+	var content := selection_export_text()
+	result["ok"] = true
+	result["text"] = content
+	var clip := _write_clipboard(content)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	result["reason"] = str(clip.get("reason", ""))
+	_last_selection_copied_text = content
+	_last_selection_copy_result = result
+	var message := ""
+	if str(result["status"]) == "copied":
+		message = _i18n.t(
+			"base.ui.mod_selection.export.status.copied",
+			{"rows": _i18n.format_int(rows)}
+		)
+	else:
+		message = _i18n.t(
+			"base.ui.mod_selection.export.status.copy_unavailable",
+			{"rows": _i18n.format_int(rows)}
+		)
+	_set_selection_status(message, "copy")
+	return result
+
+
+## Export the full selection table as deterministic TSV. Writes through a
+## `.tmp` sibling plus rename so a partial file never appears under the final
+## name. Empty/unavailable/oversized states refuse before any filesystem write,
+## and failed writes remove their temp file without touching the final file.
+## `path` overrides `user://exports/mod_selection.tsv`.
+func export_selection_table(path: String = "") -> Dictionary:
+	_selection_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var refusal := _selection_refusal()
+	if not refusal.is_empty():
+		var status := str(refusal.get("status", "unavailable"))
+		var reason := str(refusal.get("reason", "unavailable"))
+		result["status"] = status
+		result["error"] = reason
+		_last_selection_export_result = result
+		_set_selection_status(_selection_refusal_message(status, reason, "export"), "export")
+		return result
+	var rows := selection_export_rows().size()
+	result["rows"] = rows
+	if not selection_export_within_bounds():
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		_last_selection_export_result = result
+		_set_selection_status(
+			_selection_refusal_message("too_large", "too_large", "export"), "export"
+		)
+		return result
+	var content := selection_export_text()
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = selection_export_path()
+	elif target.ends_with("/"):
+		target = target.path_join(selection_export_filename())
+	var written := _write_export_file(content, target)
+	if not bool(written["ok"]):
+		result["status"] = "failed"
+		result["error"] = str(written["error"])
+		_last_selection_export_result = result
+		_set_selection_status(
+			_i18n.t(
+				"base.ui.mod_selection.export.status.export_failed",
+				{"reason": str(written["error"])}
+			),
+			"export"
+		)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = str(written["path"])
+	result["file"] = str(written["file"])
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_selection_export_path = str(written["path"])
+	_last_selection_exported_text = content
+	_last_selection_export_result = result
+	_set_selection_status(
+		_i18n.t(
+			"base.ui.mod_selection.export.status.exported",
+			{"rows": _i18n.format_int(rows), "file": str(written["path"]).get_file()}
+		),
+		"export"
+	)
+	return result
+
+
+func _on_selection_copy_pressed() -> void:
+	copy_selection_table()
+
+
+func _on_selection_export_pressed() -> void:
+	export_selection_table()
+
+
+## Atomic export writer shared by the manifest-detail and selection tables:
+## `.tmp` sibling plus rename, parent directories created, directory targets
+## refused, and a failed write removes its temp file without touching the final
+## file. Returns `{"ok", "error", "path", "file"}`.
+func _write_export_file(content: String, target: String) -> Dictionary:
+	var result := {"ok": false, "error": "", "path": "", "file": target}
 	var abs_path := ProjectSettings.globalize_path(target)
 	var abs_dir := abs_path.get_base_dir()
 	var fail_reason := ""
@@ -1907,34 +2279,12 @@ func export_manifest_detail(path: String = "") -> Dictionary:
 				elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
 					fail_reason = "rename_failed"
 					DirAccess.remove_absolute(tmp_path)
-	if not fail_reason.is_empty():
-		result["status"] = "failed"
-		result["error"] = fail_reason
-		_last_export_result = result
-		_set_detail_status("Export failed: %s." % fail_reason, "export")
-		return result
-	result["ok"] = true
-	result["status"] = "exported"
-	result["written"] = true
-	result["path"] = abs_path
-	result["file"] = target
-	result["bytes"] = content.to_utf8_buffer().size()
-	result["text"] = content
-	_last_export_path = abs_path
-	_last_exported_text = content
-	_last_export_result = result
-	_set_detail_status(
-		"Exported %d manifest rows to %s." % [rows, abs_path.get_file()], "export"
-	)
+	result["ok"] = fail_reason.is_empty()
+	result["error"] = fail_reason
+	if result["ok"]:
+		result["path"] = abs_path
+		result["file"] = target
 	return result
-
-
-func _on_copy_pressed() -> void:
-	copy_manifest_detail()
-
-
-func _on_export_pressed() -> void:
-	export_manifest_detail()
 
 
 func _render_errors() -> void:
@@ -2091,6 +2441,10 @@ func _focus_display(focus: String) -> String:
 			return "Copy manifest detail"
 		"export":
 			return "Export manifest TSV"
+		"copy_selection":
+			return _i18n.t("base.ui.mod_selection.export.focus.copy")
+		"export_selection":
+			return _i18n.t("base.ui.mod_selection.export.focus.export")
 		"errors":
 			return "Load errors"
 		"reload":
@@ -2106,9 +2460,10 @@ func _update_focus_label() -> void:
 	var focus_text := (
 		"Current focus: %s. Type to filter packs; Up/Down steps visible packs; "
 		+ "Left/Right or Tab moves the focus ring; Enter toggles the focused pack, "
-		+ "submits the search, or activates Copy/Export TSV; Ctrl+C copies the "
-		+ "selected pack manifest detail; S saves the selection, R resets to all; "
-		+ "Escape clears a non-empty filter first, then returns to the pack list."
+		+ "submits the search, or activates a Copy/Export TSV action (manifest "
+		+ "detail or the full selection); Ctrl+C copies the selected pack manifest "
+		+ "detail; S saves the selection, R resets to all; Escape clears a "
+		+ "non-empty filter first, then returns to the pack list."
 	) % _focus_display(_focus)
 	_focus_label.accessibility_description = _bounded(focus_text)
 	_focus_label.accessibility_live = A11Y_LIVE_POLITE
@@ -2131,6 +2486,12 @@ func _set_focus(focus: String) -> void:
 		"export":
 			if _export_button != null and not _export_button.disabled:
 				_export_button.grab_focus()
+		"copy_selection":
+			if _selection_copy_button != null and not _selection_copy_button.disabled:
+				_selection_copy_button.grab_focus()
+		"export_selection":
+			if _selection_export_button != null and not _selection_export_button.disabled:
+				_selection_export_button.grab_focus()
 		"errors":
 			if _errors_list != null:
 				_errors_list.grab_focus()
@@ -2236,6 +2597,12 @@ func _dispatch_action(action: String) -> bool:
 		"export_detail":
 			export_manifest_detail()
 			handled = true
+		"copy_selection":
+			copy_selection_table()
+			handled = true
+		"export_selection":
+			export_selection_table()
+			handled = true
 		"focus_next":
 			handled = _move_focus(1)
 		"focus_prev":
@@ -2280,6 +2647,14 @@ func _focus_ring_entries() -> Array:
 			continue
 		if entry == "export" and (_export_button == null or _export_button.disabled):
 			continue
+		if entry == "copy_selection" and (
+			_selection_copy_button == null or _selection_copy_button.disabled
+		):
+			continue
+		if entry == "export_selection" and (
+			_selection_export_button == null or _selection_export_button.disabled
+		):
+			continue
 		ring.append(entry)
 	if ring.is_empty():
 		ring = ["list"]
@@ -2308,6 +2683,12 @@ func _accept_focused() -> bool:
 			return true
 		"export":
 			export_manifest_detail()
+			return true
+		"copy_selection":
+			copy_selection_table()
+			return true
+		"export_selection":
+			export_selection_table()
 			return true
 		"errors":
 			if _errors_list != null:
@@ -2652,6 +3033,45 @@ func _build_list_panel() -> Control:
 	_no_match_label.visible = false
 	box.add_child(_no_match_label)
 
+	var selection_actions := HBoxContainer.new()
+	selection_actions.name = "SelectionActions"
+	selection_actions.add_theme_constant_override("separation", 8)
+	box.add_child(selection_actions)
+
+	_selection_copy_button = Button.new()
+	_selection_copy_button.name = "SelectionCopy"
+	_selection_copy_button.text = _i18n.t("base.ui.mod_selection.export.copy")
+	_selection_copy_button.tooltip_text = (
+		"Copy every pack row and its selection state as deterministic TSV. "
+		+ "Read-only; never changes mods.cfg or reads pack directories."
+	)
+	_selection_copy_button.focus_mode = Control.FOCUS_ALL
+	_selection_copy_button.pressed.connect(_on_selection_copy_pressed)
+	_selection_copy_button.focus_entered.connect(_on_selection_copy_focus_entered)
+	selection_actions.add_child(_selection_copy_button)
+
+	_selection_export_button = Button.new()
+	_selection_export_button.name = "SelectionExport"
+	_selection_export_button.text = _i18n.t("base.ui.mod_selection.export.export")
+	_selection_export_button.tooltip_text = (
+		"Write every pack row and its selection state to "
+		+ "user://exports/mod_selection.tsv. Read-only; only the export file is "
+		+ "written when activated."
+	)
+	_selection_export_button.focus_mode = Control.FOCUS_ALL
+	_selection_export_button.pressed.connect(_on_selection_export_pressed)
+	_selection_export_button.focus_entered.connect(_on_selection_export_focus_entered)
+	selection_actions.add_child(_selection_export_button)
+
+	_selection_status_label = Label.new()
+	_selection_status_label.name = "SelectionStatus"
+	_selection_status_label.text = _i18n.t("base.ui.mod_selection.export.a11y.live_idle")
+	_selection_status_label.add_theme_font_size_override("font_size", 12)
+	_selection_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_selection_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_selection_status_label.accessibility_live = A11Y_LIVE_POLITE
+	box.add_child(_selection_status_label)
+
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -2843,6 +3263,9 @@ func accessibility_snapshot() -> Dictionary:
 		"detail_copy": _a11y_entry(_copy_button, "button"),
 		"detail_export": _a11y_entry(_export_button, "button"),
 		"detail_action_status": _a11y_entry(_detail_status_label, "status"),
+		"selection_copy": _a11y_entry(_selection_copy_button, "button"),
+		"selection_export": _a11y_entry(_selection_export_button, "button"),
+		"selection_action_status": _a11y_entry(_selection_status_label, "status"),
 		"errors_title": _a11y_entry(_errors_title, "heading"),
 		"errors": _a11y_entry(_errors_list, "list"),
 		"save_selection": _a11y_entry(_save_button, "button"),
@@ -3010,6 +3433,30 @@ func _refresh_accessibility() -> void:
 		_export_button.accessibility_description = _bounded(
 			"Writes the selected pack manifest summary to user://exports/mod_detail.tsv. Read-only; only the export file is written."
 		)
+	if _selection_copy_button != null:
+		_selection_copy_button.accessibility_name = _i18n.t(
+			"base.ui.mod_selection.export.a11y.copy"
+		)
+		_selection_copy_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_selection.export.a11y.copy_desc")
+		)
+	if _selection_export_button != null:
+		_selection_export_button.accessibility_name = _i18n.t(
+			"base.ui.mod_selection.export.a11y.export"
+		)
+		_selection_export_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_selection.export.a11y.export_desc")
+		)
+	if _selection_status_label != null:
+		_selection_status_label.accessibility_name = _i18n.t(
+			"base.ui.mod_selection.export.a11y.status"
+		)
+		_selection_status_label.accessibility_description = _bounded(
+			_selection_status_text
+			if not _selection_status_text.is_empty()
+			else _i18n.t("base.ui.mod_selection.export.a11y.live_idle")
+		)
+		_selection_status_label.accessibility_live = A11Y_LIVE_POLITE
 	if _detail_status_label != null:
 		_detail_status_label.accessibility_name = "Manifest action status"
 		_detail_status_label.accessibility_description = _bounded(
