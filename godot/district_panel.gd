@@ -133,10 +133,12 @@ const FIXTURE_ZONES := [
 	{"kind": "park", "cells": [[254, 2], [255, 2]]},
 ]
 
-const OK_COLOR := Color(0.36, 0.86, 0.55)
-const ERROR_COLOR := Color(0.96, 0.42, 0.38)
-const MUTED_COLOR := Color(0.66, 0.71, 0.78)
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+const Design = preload("res://ui_theme.gd")
+
+const OK_COLOR := Design.SUCCESS
+const ERROR_COLOR := Design.DANGER
+const MUTED_COLOR := Design.TEXT_MUTED
+const TEXT_COLOR := Design.TEXT
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). The settlement list and selection are polite so a row
@@ -2154,15 +2156,6 @@ func _announce(text: String, kind: String) -> void:
 	_announce_count += 1
 
 
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
-
-
 func _make_action_button(fallback: String, node_name: String) -> Button:
 	var button := Button.new()
 	button.name = node_name
@@ -2170,24 +2163,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(104.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2885,16 +2867,16 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var background := ColorRect.new()
-	background.color = Color(0.06, 0.07, 0.09)
+	background.color = Design.BG
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(background)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 18)
-	margin.add_theme_constant_override("margin_top", 16)
-	margin.add_theme_constant_override("margin_right", 18)
-	margin.add_theme_constant_override("margin_bottom", 16)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_bottom", Design.SPACE_L)
 	add_child(margin)
 
 	var root := VBoxContainer.new()
@@ -2903,7 +2885,7 @@ func _build_ui() -> void:
 
 	_title_label = Label.new()
 	_title_label.text = "District Overview"
-	_title_label.add_theme_font_size_override("font_size", 24)
+	_title_label.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
 	_title_label.add_theme_color_override("font_color", TEXT_COLOR)
 	root.add_child(_title_label)
 
@@ -2914,7 +2896,7 @@ func _build_ui() -> void:
 		+ "is saved, loaded, or applied to simulation."
 	)
 	subtitle.add_theme_color_override("font_color", MUTED_COLOR)
-	subtitle.add_theme_font_size_override("font_size", 13)
+	subtitle.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(subtitle)
 
@@ -2934,12 +2916,12 @@ func _build_ui() -> void:
 	var hint := Label.new()
 	hint.text = "Empty and unavailable states are displayed, never logged as errors."
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
-	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	footer.add_child(hint)
 
 	_message_label = Label.new()
 	_message_label.text = "Ready."
-	_message_label.add_theme_font_size_override("font_size", 13)
+	_message_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_message_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.add_child(_message_label)
@@ -2949,7 +2931,7 @@ func _build_ui() -> void:
 	_export_status.text = ""
 	_export_status.visible = false
 	_export_status.add_theme_color_override("font_color", TEXT_COLOR)
-	_export_status.add_theme_font_size_override("font_size", 12)
+	_export_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_export_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_export_status)
 
@@ -2966,7 +2948,7 @@ func _build_ui() -> void:
 
 func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -3021,7 +3003,7 @@ func _build_toolbar() -> Control:
 
 	_state_label = Label.new()
 	_state_label.add_theme_color_override("font_color", TEXT_COLOR)
-	_state_label.add_theme_font_size_override("font_size", 13)
+	_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(_state_label)
@@ -3033,7 +3015,7 @@ func _build_list_panel() -> Control:
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.custom_minimum_size = Vector2(560.0, 0.0)
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
@@ -3041,7 +3023,7 @@ func _build_list_panel() -> Control:
 
 	var heading := Label.new()
 	heading.text = "Settlements (ascending id)"
-	heading.add_theme_font_size_override("font_size", 18)
+	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	box.add_child(heading)
 
 	var hint := Label.new()
@@ -3050,20 +3032,27 @@ func _build_list_panel() -> Control:
 		+ "bounds in id order."
 	)
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
-	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 
 	_list = ItemList.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_list.add_theme_stylebox_override("focus", Design.focus_ring(Design.RADIUS_CARD))
+	_list.add_theme_stylebox_override("hovered", Design.row_style(Design.ROW_HOVER))
+	_list.add_theme_stylebox_override("selected", Design.row_style(Design.ROW_SELECTED))
+	_list.add_theme_stylebox_override("selected_focus", Design.row_style(Design.ROW_FOCUS))
+	_list.add_theme_color_override("font_color", Design.TEXT)
+	_list.add_theme_color_override("font_selected_color", Design.TEXT)
+	_list.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_list.item_selected.connect(_on_list_selected)
 	box.add_child(_list)
 
 	_empty_label = Label.new()
 	_empty_label.text = "No settlements in this session."
 	_empty_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_empty_label.add_theme_font_size_override("font_size", 13)
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_empty_label)
 	return panel
@@ -3077,7 +3066,7 @@ func _build_summary_panel() -> Control:
 
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 	scroll.add_child(panel)
 
 	var box := VBoxContainer.new()
@@ -3086,7 +3075,7 @@ func _build_summary_panel() -> Control:
 
 	_summary_title = Label.new()
 	_summary_title.text = "No settlement selected"
-	_summary_title.add_theme_font_size_override("font_size", 18)
+	_summary_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_summary_title.add_theme_color_override("font_color", TEXT_COLOR)
 	box.add_child(_summary_title)
 
@@ -3127,7 +3116,7 @@ func _build_summary_panel() -> Control:
 		+ "No policy value is applied."
 	)
 	note.add_theme_color_override("font_color", MUTED_COLOR)
-	note.add_theme_font_size_override("font_size", 12)
+	note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(note)
 	return scroll
@@ -3135,9 +3124,7 @@ func _build_summary_panel() -> Control:
 
 func _add_summary_heading(box: VBoxContainer, text: String) -> Label:
 	var label := Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", 14)
-	label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.section_label(label, text)
 	box.add_child(label)
 	return label
 
@@ -3145,24 +3132,11 @@ func _add_summary_heading(box: VBoxContainer, text: String) -> Label:
 func _add_summary_label(box: VBoxContainer, text: String, color: Color) -> Label:
 	var label := Label.new()
 	label.text = text
-	label.add_theme_font_size_override("font_size", 14)
+	label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	label.add_theme_color_override("font_color", color)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(label)
 	return label
-
-
-func _panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.09, 0.105, 0.125)
-	style.border_color = Color(0.20, 0.24, 0.30)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.content_margin_left = 14.0
-	style.content_margin_top = 12.0
-	style.content_margin_right = 14.0
-	style.content_margin_bottom = 12.0
-	return style
 
 
 func _on_apply_seed_pressed() -> void:

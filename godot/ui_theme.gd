@@ -22,6 +22,10 @@ extends Node
 ##   UiTheme.card() / UiTheme.card_padded() / UiTheme.modal()
 ##   UiTheme.focus_ring() / UiTheme.input() / UiTheme.input_focus()
 ##   UiTheme.tooltip()
+##   UiTheme.panel_header_style() / UiTheme.panel_body_style()
+##   UiTheme.apply_panel(panel)
+##   UiTheme.row_style("normal" | "hover" | "focus" | "selected")
+##   UiTheme.section_label(label) / UiTheme.close_button_style()
 ##   UiTheme.button_styles("primary" | "secondary" | "ghost" | "danger")
 ##   UiTheme.button_colors("primary" | "secondary" | "ghost" | "danger")
 ## A Button can also opt into a preset with `theme_type_variation` set to
@@ -94,6 +98,12 @@ const BUTTON_PRIMARY := "primary"
 const BUTTON_SECONDARY := "secondary"
 const BUTTON_GHOST := "ghost"
 const BUTTON_DANGER := "danger"
+
+# --- Row states ------------------------------------------------------------
+const ROW_NORMAL := "normal"
+const ROW_HOVER := "hover"
+const ROW_FOCUS := "focus"
+const ROW_SELECTED := "selected"
 
 ## The Theme this autoload applied to the root, exposed for diagnostics and
 ## the headless contract.
@@ -213,6 +223,70 @@ static func input_focus() -> StyleBoxFlat:
 ## Tooltip surface.
 static func tooltip() -> StyleBoxFlat:
 	return box(SURFACE_RAISED, BORDER_STRONG, 1, RADIUS_SMALL, TOOLTIP_MARGINS)
+
+
+# --- Panel chrome ----------------------------------------------------------
+
+## Header strip for a panel or modal: raised fill, a single hairline bottom
+## border, top-rounded corners, and compact horizontal padding.
+static func panel_header_style() -> StyleBoxFlat:
+	var style := box(
+		SURFACE_ALT, BORDER, 1, RADIUS_CARD,
+		Vector4(SPACE_L, SPACE_S, SPACE_L, SPACE_S)
+	)
+	style.border_width_top = 0
+	style.border_width_left = 0
+	style.border_width_right = 0
+	style.corner_radius_bottom_left = 0
+	style.corner_radius_bottom_right = 0
+	return style
+
+
+## Body surface for a panel: card fill, hairline border, and standard padding.
+static func panel_body_style() -> StyleBoxFlat:
+	return box(SURFACE, BORDER, 1, RADIUS_CARD, CARD_MARGINS)
+
+
+## List-row surface for one interaction state. Unknown states fall back to the
+## resting row, and "pressed" maps to the selected row so Button state names can
+## be passed straight through. Rows add horizontal breathing room only, so a
+## migrated panel keeps its existing row heights.
+static func row_style(state: String = ROW_NORMAL) -> StyleBoxFlat:
+	var margins := Vector4(SPACE_XS, 0, SPACE_XS, 0)
+	match state:
+		ROW_HOVER:
+			return box(SURFACE_ALT, BORDER_STRONG, 1, RADIUS_SMALL, margins)
+		ROW_FOCUS:
+			return box(Color(ACCENT, 0.12), FOCUS, 2, RADIUS_SMALL, margins)
+		ROW_SELECTED, "pressed":
+			return box(Color(ACCENT, 0.18), ACCENT, 1, RADIUS_SMALL, margins)
+		_:
+			return box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins)
+
+
+## Turn an existing Label into a muted section heading (and set its text when
+## one is given). Returns the same label so callers can keep their own setup.
+static func section_label(label: Label, text: String = "") -> Label:
+	if label == null:
+		return label
+	if not text.is_empty():
+		label.text = text
+	label.add_theme_color_override("font_color", TEXT_MUTED)
+	label.add_theme_font_size_override("font_size", TYPE_SMALL)
+	return label
+
+
+## Resting surface for a compact close button in a panel header. Pair it with
+## `button_styles(BUTTON_GHOST)` for the interactive states.
+static func close_button_style() -> StyleBoxFlat:
+	return box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS))
+
+
+## Apply the shared panel body chrome to a PanelContainer and return it.
+static func apply_panel(panel: PanelContainer) -> PanelContainer:
+	if panel != null:
+		panel.add_theme_stylebox_override("panel", panel_body_style())
+	return panel
 
 
 # --- Button presets --------------------------------------------------------

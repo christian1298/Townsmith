@@ -22,12 +22,12 @@ const EXPORT_FILENAME := "dashboard_index.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const DISABLED_COLOR := Color(0.52, 0.57, 0.64)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
-const STATUS_COLOR := Color(0.62, 0.86, 0.66)
+const Design = preload("res://ui_theme.gd")
+
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const DISABLED_COLOR := Design.TEXT_FAINT
+const STATUS_COLOR := Design.SUCCESS
 
 var _i18n
 var _title: Label
@@ -71,7 +71,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "DashboardIndexTitle"
-	_title.add_theme_font_size_override("font_size", 13)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -80,7 +80,7 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "DashboardIndexHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 10)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
@@ -95,15 +95,15 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 20.0)
 		button.clip_text = true
-		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.55), Color(0.35, 0.42, 0.5, 0.9)))
-		button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.8), FOCUS_BORDER))
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
 		add_child(button)
@@ -126,7 +126,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "DashboardIndexStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", STATUS_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -1294,24 +1294,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -1321,24 +1310,6 @@ func _fmt_int(value: int) -> String:
 	if _i18n != null and _i18n.has_method("format_int"):
 		return str(_i18n.format_int(value))
 	return str(value)
-
-
-func _row_style(bg: Color, border: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(4)
-	return style
-
-
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 func _t(key: String, fallback: String, params: Dictionary = {}) -> String:

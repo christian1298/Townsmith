@@ -243,6 +243,13 @@ migrates.
 - **Cards and panels:** `card()` has zero content margins, so the global Panel
   fallback cannot shift layout. `card_padded()` is for surfaces that own their
   padding; `modal()` is the dialog/popup surface.
+- **Panel chrome:** `panel_header_style()` is the header strip (raised fill,
+  one hairline bottom border, top-rounded corners), `panel_body_style()` is the
+  padded body surface, and `apply_panel(panel)` applies the body to a
+  `PanelContainer`. List rows use
+  `row_style("normal" | "hover" | "focus" | "selected")`; `section_label(label)`
+  configures a muted small heading and `close_button_style()` the compact close
+  affordance.
 - **Text fields:** `surface` fill with a 1 px `border`; focus swaps to a 2 px
   `focus` border. Read-only fields use `surface_alt`.
 - **Accent discipline:** accent is reserved for focus, selection, primary
@@ -267,7 +274,7 @@ Headless evidence:
 
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_ui_theme.sh
-# UI_THEME status=ok checks=<n> tokens=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+# UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
 ```
 
 It pins every token, builds the theme twice and requires identical item
