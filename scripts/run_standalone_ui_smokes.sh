@@ -259,6 +259,7 @@ SMOKES=(
   smoke_keybind_conflicts_sort
   smoke_minimap_legend_export
   smoke_color_mode_export
+  smoke_ui_theme
 )
 
 # --- shared helpers --------------------------------------------------------
