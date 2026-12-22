@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [release, m0, vertical-slice]
 ---
 
@@ -577,3 +577,11 @@ The Wave 98 integration train merged twenty further slices; details, markers, an
 - **Copy/export and sorting** — settlement editor (`SETTLEMENT_EDITOR_EXPORT checks=55`), notification history (`TOAST_EXPORT checks=91`), bus lines overview (`BUS_LINES_EXPORT checks=135`), and advisor history (`ADVISOR_HISTORY_EXPORT checks=51`) Copy/Export TSV; age roadmap (`AGE_ROADMAP_SORT checks=98`) and happiness breakdown (`HAPPINESS_SORT checks=119`) sort modes.
 - **Tooling JSON output** — `frame_gate.sh` (14), `frame_probe.sh` (14), `package_build.sh` (11), `playtest_session.sh` (10) / `full_playtest_session.sh` (9), `restore_drill.sh` (4), and `check_metropolis_gate.sh` pass-through (4); `scripts/check.sh` now runs all Wave 97-98 self-tests.
 - **Docs, decisions, and the render gate** — D-056 proposes offline content rebinds and the D-036/D-037 migration matrix is planned; docs/105 and docs/101 are reconciled; and D-057 accepts the RTX 4080 extrapolation as the M5 render-gate planning estimate (586 FPS average on the box fixture; even a 10x slowdown clears the 30/22/15 thresholds), while the formal gate remains open on 3060-class hardware.
+
+### Wave 99 integration wave (2026-12-22)
+
+The Wave 99 integration train merged twenty further slices; details, markers, and follow-ups stay in [[101 - Phase 8 Release Readiness]] and manual routes B-294–B-305 / E-46–E-51 in [[100 - Manual Test Checklist]].
+
+- **Copy/export and sorting** — deterministic TSV Copy/Export for the bus lines sort (`BUS_LINES_SORT checks=68`), district policy editor (`DISTRICT_POLICY_EXPORT checks=143`), minimap legend key (`MINIMAP_LEGEND_EXPORT checks=69`), placement stats (`PLACEMENT_STATS_EXPORT checks=64`), camera view presets (`CAMERA_PRESETS_EXPORT checks=102`), chat panel (`CHAT_EXPORT checks=66`), overlay palette (`OVERLAY_PALETTE_EXPORT checks=763`), keybind profiles (`KEYBIND_PROFILES_EXPORT checks=43`), and language packs (`LANGUAGE_PACKS_EXPORT checks=32`); sort modes for advisor history (`ADVISOR_HISTORY_SORT checks=76`), events summary (`EVENTS_SUMMARY_SORT checks=47`), and demand (`DEMAND_SORT checks=73`).
+- **Tooling JSON output** — `crash_report.sh --json` (self-test 15), `privacy_consent.sh --json`, `soak_session.sh --json`, `soak_24h.sh --json`, `metropolis_gate_summary.py --json` (self-test 15), and `assemble_gate_result.sh --json` (self-test 23), each with strict flags, deterministic objects, bounded errors, and unchanged text output.
+- **Docs** — open-question statuses reconciled (Q-002 clarified, Q-131 records proposed D-055) and the ADR index restored to match D-031's recorded Proposed status.

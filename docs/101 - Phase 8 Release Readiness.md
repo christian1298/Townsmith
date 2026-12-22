@@ -451,6 +451,26 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Render-gate RTX 4080 estimate (#1207) | **Estimate accepted** | D-057 records the RTX 4080 box-fixture measurement (`METROPOLIS_GATE ... avg_fps=586.29 low_1pct=289.60 low_0_1pct=249.81 p99_ms=3.45 hitches_50ms=0 stalls_250ms=0 reference_rig=false`) and the 2.5x/4x/10x extrapolation (even 10x clears 30/22/15); docs/68 §8.6. | Formal M5 render gate still requires `late_metropolis_v1` on 3060-class hardware plus VRAM/draw-call/triangle/memory/save-load/C1/C2 evidence |
 | Wave 98 integration | **Ready** | Six new standalone UI smokes registered in `scripts/run_standalone_ui_smokes.sh` (193 unique); locale floors raised to `editor=365`, `world=6762`, `content=34`; docs/16/97/100/101 updated; new smokes and local `./scripts/check.sh` verified on the combined branch. | — |
 
+### Wave 99 integration additions (2026-12-22)
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Bus lines overview sort modes (#1216) | **Ready** | `BUS_LINES_SORT status=ok checks=68 default=1 name=1 stops=1 length=1 tie=1 display=1 export=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_bus_lines_sort.sh`; docs/56. | — |
+| District policy editor Copy/Export (#1218) | **Ready** | `DISTRICT_POLICY_EXPORT status=ok checks=143 copy=1 export=1 full=1 escape=1 absent=1 refuse=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_district_policy_export.sh`; docs/57. | — |
+| Minimap legend key Copy/Export (#1221) | **Ready** | `MINIMAP_LEGEND_EXPORT status=ok checks=69 copy=1 export=1 full=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_minimap_legend_export.sh`; docs/57/102. | — |
+| Placement stats Copy/Export (#1220) | **Ready** | `PLACEMENT_STATS_EXPORT status=ok checks=64 copy=1 export=1 full=1 order=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_placement_stats_export.sh`; docs/100 B-115. | — |
+| Camera view presets Copy/Export (#1222) | **Ready** | `CAMERA_PRESETS_EXPORT status=ok checks=102 copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_camera_presets_export.sh`; docs/102. | — |
+| Chat panel Export TSV (#1223) | **Ready** | `CHAT_EXPORT status=ok checks=66 copy=1 export=1 full=1 order=1 escape=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_chat_panel_export.sh`; docs/05. | — |
+| Overlay palette Copy/Export (#1227) | **Ready** | `OVERLAY_PALETTE_EXPORT status=ok checks=763 copy=1 export=1 full=1 order=1 escape=1 missing=1 bounds=1 i18n=1 readonly=1`; `scripts/smoke_overlay_palette_export.sh`; docs/102. | — |
+| Advisor history sort modes (#1224) | **Ready** | `ADVISOR_HISTORY_SORT status=ok checks=76 default=1 newest=1 oldest=1 severity=1 advisor=1 name=1 tie=1 display=1 export=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_advisor_history_sort.sh`; docs/57/102. | — |
+| Events summary sort modes (#1225) | **Ready** | `EVENTS_SUMMARY_SORT status=ok checks=47 default=1 time=1 kind=1 status=1 tie=1 export=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_events_summary_sort.sh`; docs/57. | — |
+| Demand panel sort modes (#1234) | **Ready** | `DEMAND_SORT status=ok checks=73 default=1 name=1 status=1 value=1 tie=1 export=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_demand_sort.sh`; docs/57. | — |
+| Keybind profiles Copy/Export (#1230) | **Ready** | `KEYBIND_PROFILES_EXPORT status=ok checks=43 copy=1 export=1 full=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_keybind_profiles_export.sh`; docs/102. | — |
+| Language packs Copy/Export (#1231) | **Ready** | `LANGUAGE_PACKS_EXPORT status=ok checks=32 copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_language_packs_export.sh`; docs/16. | — |
+| Tooling JSON modes (#1217/#1219/#1226/#1228/#1229/#1232) | **Ready** | `CRASH_REPORT_JSON_SELFTEST cases=15`, `privacy_consent --json`, `soak_session --json`, `soak_24h --json`, `METROPOLIS_GATE_SUMMARY_SELFTEST cases=15`, `GATE_RESULT_ASSEMBLE_SELFTEST cases=23`, all with strict flags, deterministic output, bounded errors and unchanged text markers; docs/15/68/103/104/107. | — |
+| Docs and decision index (#1233) | **Ready** | Q-002 status clarified; Q-131 marked `Proposed answer: D-055 (proposed)`; D-031 index row restored to its recorded Proposed status; 57 index rows vs 57 headings with 0 mismatches. | — |
+| Wave 99 integration | **Ready** | Five missing smokes registered in `scripts/run_standalone_ui_smokes.sh` (205 unique); locale floors raised to `editor=365`, `world=7154`, `content=34`; docs/16/97/100/101 updated; all 12 new UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
+
 ## 3. Exit-criteria gate
 
 The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
