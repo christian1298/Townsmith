@@ -668,6 +668,10 @@ Wave 96 adds EN/DE strings under `base.ui.bus.editor.*`, `base.ui.district_panel
 
 Wave 97 adds EN/DE strings under `base.ui.time_vote.*` (time-vote Copy/Export), `base.ui.settlement_screen.export.*` (settlement-screen Copy/Export), and the sort rows `base.ui.debt.sort.*`, `base.ui.maintenance.sort.*`, and `base.ui.season.sort.*`, with EN/DE parity and pseudo-locale 120/240 bounds. The photo thumbnail cache and blueprint dependency activation reuse existing strings, so no editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **6564** keys; Wave 97 floors are `editor=365`, `world=6564`, `content=34`.
 
+### Wave 98 localization additions (2026-12-22)
+
+Wave 98 adds EN/DE strings under `base.ui.settlement_editor.export.*`, `base.ui.notifications.export.*`, `base.ui.age_roadmap.sort.*`, `base.ui.happiness.sort.*`, `base.ui.bus.lines.*`, `base.ui.advisor.history.*`, and the workshop-recipe labels in the production panel, with EN/DE parity and pseudo-locale 120/240 bounds. The editor texture-atlas pass and the photo cache sweep added no UI strings. No editor keys were added (editor stays **365**) and content stays at 34 keys. The world table holds **6762** keys; Wave 98 floors are `editor=365`, `world=6762`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.

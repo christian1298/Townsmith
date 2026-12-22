@@ -228,6 +228,12 @@ SMOKES=(
   smoke_settlement_screen_export
   smoke_photo_thumb_cache
   smoke_blueprint_deps
+  smoke_settlement_editor_export
+  smoke_age_roadmap_sort
+  smoke_toast_export
+  smoke_happiness_sort
+  smoke_bus_lines_export
+  smoke_advisor_history_export
 )
 
 # --- shared helpers --------------------------------------------------------
