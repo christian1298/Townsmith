@@ -21,6 +21,8 @@ extends VBoxContainer
 ## descending, unavailable last, key tie); Copy/Export stay canonical full-model
 ## TSV.
 
+const Design = preload("res://ui_theme.gd")
+
 const CATEGORY_INCOME := [
 	"resident_tax",
 	"business_tax",
@@ -109,13 +111,11 @@ const EXPORT_ROW_ORDER := [
 	"construction",
 ]
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const HEADER_COLOR := Color(0.7, 0.76, 0.85)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const INCOME_COLOR := Color(0.62, 0.86, 0.66)
-const EXPENSE_COLOR := Color(0.94, 0.72, 0.62)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_COLOR := Design.TEXT
+const HEADER_COLOR := Design.TEXT_MUTED
+const DETAIL_COLOR := Design.TEXT_MUTED
+const INCOME_COLOR := Design.SUCCESS
+const EXPENSE_COLOR := Design.DANGER
 
 var _i18n
 var _title: Label
@@ -168,7 +168,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "BudgetTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -176,7 +176,7 @@ func _init() -> void:
 
 	_period = Label.new()
 	_period.name = "BudgetPeriod"
-	_period.add_theme_font_size_override("font_size", 12)
+	_period.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_period.add_theme_color_override("font_color", DETAIL_COLOR)
 	_period.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_period.focus_mode = Control.FOCUS_NONE
@@ -203,7 +203,7 @@ func _init() -> void:
 
 	_total = Label.new()
 	_total.name = "BudgetTotal"
-	_total.add_theme_font_size_override("font_size", 13)
+	_total.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_total.add_theme_color_override("font_color", TEXT_COLOR)
 	_total.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_total.focus_mode = Control.FOCUS_NONE
@@ -229,7 +229,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "BudgetStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", INCOME_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -239,7 +239,7 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "BudgetHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
@@ -1293,7 +1293,7 @@ func _reason_text(key: String) -> String:
 func _make_header(node_name: String) -> Label:
 	var header := Label.new()
 	header.name = node_name
-	header.add_theme_font_size_override("font_size", 12)
+	header.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	header.add_theme_color_override("font_color", HEADER_COLOR)
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.focus_mode = Control.FOCUS_NONE
@@ -1307,24 +1307,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -1343,14 +1332,11 @@ func _add_rows(keys: Array) -> void:
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
-		button.add_theme_font_size_override("font_size", 13)
+		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		_apply_row_chrome(button)
 		button.set_meta("budget_key", key)
 		button.pressed.connect(_on_row_pressed.bind(key))
 		block.add_child(button)
@@ -1363,7 +1349,7 @@ func _add_rows(keys: Array) -> void:
 		for _index in MAX_CONTRIBUTORS:
 			var line := Label.new()
 			line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			line.add_theme_font_size_override("font_size", 11)
+			line.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 			line.add_theme_color_override("font_color", DETAIL_COLOR)
 			line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			line.focus_mode = Control.FOCUS_NONE
@@ -1405,13 +1391,13 @@ func _wire_focus_ring() -> void:
 		_sort_button.focus_neighbor_right = _sort_button.get_path()
 
 
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+## Shared chrome for the flat category rows: transparent resting row, hover
+## and selected tints, and the 2 px focus ring.
+func _apply_row_chrome(button: Button) -> void:
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 
 
 func _refresh_titles() -> void:
