@@ -48,6 +48,12 @@ const GROUPS := ["camera", "build", "editor", "ui", "system", "world", "photo", 
 const CONTEXTS := ["menu", "world", "editor", "photo"]
 ## Prefix of the single headless startup line.
 const MARKER := "KEYBIND_CONFLICTS"
+## Sort modes for the Settings conflict list, in cycle order. `default` keeps
+## the scan order (slot, catalog order, action id); the rest are presentation-
+## only reorderings of the same set. There is no profile mode: the list always
+## models the active profile.
+const SORT_MODES := ["default", "action", "binding", "kind"]
+const DEFAULT_SORT := "default"
 
 ## Every action that owns a key or pad binding. `source` entries resolve their
 ## single key from `InputBindings` (`movement` = the four camera keys,
@@ -662,6 +668,37 @@ static func conflict_count(bindings = null) -> int:
 	return scan(bindings).size()
 
 
+## i18n key for one sort mode's short label (shared by the Settings indicator).
+static func sort_label_key(mode: String) -> String:
+	return "base.ui.menu.settings.conflicts.sort." + sanitize_sort_mode(mode)
+
+
+## Unknown or non-string modes fall back to `default`.
+static func sanitize_sort_mode(mode) -> String:
+	var value := str(mode)
+	return value if SORT_MODES.has(value) else DEFAULT_SORT
+
+
+## Next mode in the fixed cycle, wrapping back to `default`.
+static func next_sort_mode(mode: String) -> String:
+	var index := SORT_MODES.find(sanitize_sort_mode(mode))
+	return str(SORT_MODES[(index + 1) % SORT_MODES.size()])
+
+
+## Reorder conflicts for display without changing the set. `default` returns
+## the exact `scan()` order. Action sorts by the two action ids, Binding by the
+## semantic slot (kind, modifier, numeric code), and Kind groups keyboard
+## before gamepad then by action. Every mode finishes on action id then slot
+## key, so equal primary keys never depend on input or dictionary order.
+static func sort_conflicts(conflicts: Array, mode: String) -> Array:
+	var result: Array = conflicts.duplicate(true)
+	var active := sanitize_sort_mode(mode)
+	if active == DEFAULT_SORT:
+		return result
+	result.sort_custom(func(a, b): return _sort_conflict_less(a, b, active))
+	return result
+
+
 ## The other action that already owns `key` for `action_id` in a shared
 ## context, or `""`. The UI calls this before `capture_key`, so a refused
 ## capture never mutates the draft map. The candidate replaces the action's
@@ -755,10 +792,11 @@ static func startup_line(bindings = null) -> String:
 
 # --- Copy / Export TSV ------------------------------------------------------
 #
-# Read-only table over every modeled conflict (docs/102 §5). One row per
-# `scan()` entry in its deterministic slot-then-catalog order, so the Settings
-# list's selection, scroll, search, focus, and locale UI state can neither
-# reorder nor filter it. The columns mirror only what the panel models: the
+# Read-only table over every modeled conflict (docs/102 §5). Rows default to
+# the deterministic `scan()` slot-then-catalog order; the Settings list passes
+# its active sort order so display and Copy/Export always agree. Selection,
+# scroll, search, focus, and locale UI state can neither reorder nor filter
+# it. The columns mirror only what the panel models: the
 # active profile, both action ids and labels, the shared binding, the shared
 # contexts, the binding kind, and an explicit Missing reason.
 
@@ -975,9 +1013,10 @@ static func export_tsv(
 	bindings = null,
 	i18n = null,
 	max_rows: int = EXPORT_MAX_ROWS,
-	max_bytes: int = EXPORT_MAX_BYTES
+	max_bytes: int = EXPORT_MAX_BYTES,
+	conflicts = null
 ) -> Dictionary:
-	var stats := export_stats(bindings, i18n)
+	var stats := export_stats(bindings, i18n, conflicts)
 	var result := {
 		"ok": false,
 		"status": "unavailable",
@@ -1000,7 +1039,7 @@ static func export_tsv(
 		result["status"] = "too_large"
 		result["error"] = "too_large"
 		return result
-	var content := export_build_text(bindings, i18n)
+	var content := export_build_text(bindings, i18n, conflicts)
 	result["bytes"] = content.to_utf8_buffer().size()
 	if int(result["bytes"]) > limit_bytes:
 		result["status"] = "too_large"
@@ -1054,9 +1093,10 @@ static func export_tsv(
 ## available. A refused or headless clipboard reports unavailable honestly
 ## while the exact text stays recorded in the result.
 static func copy_tsv(
-	bindings = null, i18n = null, clipboard_seam := Callable()
+	bindings = null, i18n = null, clipboard_seam := Callable(),
+	conflicts = null
 ) -> Dictionary:
-	var stats := export_stats(bindings, i18n)
+	var stats := export_stats(bindings, i18n, conflicts)
 	var result := {
 		"ok": false,
 		"status": "empty",
@@ -1069,7 +1109,7 @@ static func copy_tsv(
 	}
 	if int(stats.get("count", 0)) <= 0:
 		return result
-	var text := export_build_text(bindings, i18n)
+	var text := export_build_text(bindings, i18n, conflicts)
 	result["bytes"] = text.to_utf8_buffer().size()
 	result["text"] = text
 	if clipboard_seam.is_valid():
@@ -1270,6 +1310,83 @@ static func _conflict_less(a, b) -> bool:
 	if left_a != right_a:
 		return left_a < right_a
 	return _order_of(str(a.get("b", ""))) < _order_of(str(b.get("b", "")))
+
+
+## Total order for one non-default sort mode. The mode-specific primary key is
+## followed by action id (`a`, then `b`) and finally the slot key, which is
+## unique per conflict, so `sort_custom` never depends on input order.
+static func _sort_conflict_less(a, b, mode: String) -> bool:
+	var left: Dictionary = a
+	var right: Dictionary = b
+	var primary := 0
+	match mode:
+		"action":
+			primary = _compare_text(str(left.get("a", "")), str(right.get("a", "")))
+			if primary == 0:
+				primary = _compare_text(str(left.get("b", "")), str(right.get("b", "")))
+		"binding":
+			primary = _compare_slots(left, right)
+		"kind":
+			primary = _kind_rank(left) - _kind_rank(right)
+			if primary == 0:
+				primary = _compare_text(str(left.get("a", "")), str(right.get("a", "")))
+				if primary == 0:
+					primary = _compare_text(str(left.get("b", "")), str(right.get("b", "")))
+	if primary != 0:
+		return primary < 0
+	var by_a := _compare_text(str(left.get("a", "")), str(right.get("a", "")))
+	if by_a != 0:
+		return by_a < 0
+	var by_b := _compare_text(str(left.get("b", "")), str(right.get("b", "")))
+	if by_b != 0:
+		return by_b < 0
+	return _compare_text(str(left.get("slot", "")), str(right.get("slot", ""))) < 0
+
+
+static func _compare_text(a: String, b: String) -> int:
+	if a == b:
+		return 0
+	return -1 if a < b else 1
+
+
+## Semantic slot order: keyboard before gamepad, then modifier, then the
+## numeric code (so `1` sorts before an arrow key), then the raw identity.
+static func _compare_slots(a: Dictionary, b: Dictionary) -> int:
+	var kind := _kind_rank(a) - _kind_rank(b)
+	if kind != 0:
+		return kind
+	var mod := _mod_rank(str(a.get("mod", "none"))) - _mod_rank(str(b.get("mod", "none")))
+	if mod != 0:
+		return mod
+	var mod_name := _compare_text(str(a.get("mod", "none")), str(b.get("mod", "none")))
+	if mod_name != 0:
+		return mod_name
+	var code := int(a.get("code", 0)) - int(b.get("code", 0))
+	if code != 0:
+		return code
+	return _compare_text(str(a.get("slot", "")), str(b.get("slot", "")))
+
+
+static func _kind_rank(conflict: Dictionary) -> int:
+	match str(conflict.get("kind", "key")):
+		"key":
+			return 0
+		"pad":
+			return 1
+	return 2
+
+
+static func _mod_rank(mod: String) -> int:
+	match mod:
+		"none":
+			return 0
+		"shift":
+			return 1
+		"ctrl":
+			return 2
+		"alt":
+			return 3
+	return 4
 
 
 ## Catalog position, so conflicts list and refusal naming follow the table
