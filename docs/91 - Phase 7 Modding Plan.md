@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - modding
@@ -146,9 +146,11 @@ MOD_MANAGER_EMPTY status=ok
 
 `scripts/smoke_mod_selection.sh` drives the same panel with an isolated cfg and prints `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1`. The error fixture prints `MOD_MANAGER status=ok packs=1 order=example:copper_age errors=1`. The two-pack runs also diff every `MOD_MANAGER*` line, proving the order, counts, focus model, and screen-reader labels are deterministic. No `!key!` fallback is allowed; the panel is English-only developer text until the shared localization slice covers it.
 
+**Selection Copy / Export TSV.** The pack list has a focusable **Copy selection** / **Export selection TSV** pair in the ring after the load-error list (`search -> clear -> list -> copy -> export -> errors -> copy_selection -> export_selection -> reload`). Both present every discovered pack in payload order, independent of the selected row, filter/search, and scroll: id, name, version, kind, enabled and selected (applied) state, state label, sorted requires/provides, path, status, related error lines, and the missing-from-packs flag. The header row, summary, `[Missing: ...]` reasons, button/status text, and a11y names are EN/DE under `base.ui.mod_selection.export.*`; a payload field the model does not carry (for example `kind`) renders `— [Missing: <reason>]` instead of a fabricated value, and empty lists render the localized `None`. Cells escape backslashes, tabs, CR, and LF (`\\`, `\t`, `\r`, `\n`) so the 13-column shape survives. Copy records the exact text through the headless-safe clipboard seam and reports an unavailable clipboard honestly. Export writes `user://exports/mod_selection.tsv` atomically (`.tmp` sibling plus rename) with injectable directory and 1,024-row / 1 MiB bounds, overwrites only on success, and refuses unavailable/empty/oversized/IO states without touching the final file. Both actions are read-only: they never change the selection, write `mods.cfg`, or read a pack directory. Marker: `MOD_SELECTION_EXPORT status=ok checks=<n> copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` (`scripts/smoke_mod_selection_export.sh`).
+
 **Feed status (2026-12-12).** The bridge `content_packs_json(dir)` read (#657) returns this payload in load order and is covered by `godot_ext` unit tests. The panel consumes the bridge by default and filters the returned `order` locally; `--mods-json` keeps its smoke hermetic.
 
-**Localization deferral.** Mod-manager localization was attempted and reverted: the panel is a developer scene, D-022 applies to player-facing UI, and adding 73 unused EN/DE keys ahead of a player surface would leave dead strings. The panel stays English-only until the selection surface becomes player-facing; see [[16 - Localization]].
+**Localization deferral.** Mod-manager localization was attempted and reverted: the panel is a developer scene, D-022 applies to player-facing UI, and adding 73 unused EN/DE keys ahead of a player surface would leave dead strings. The panel chrome stays English-only until the selection surface becomes player-facing; the selection Copy/Export surface is the exception and carries EN/DE keys under `base.ui.mod_selection.export.*` because the exported TSV is a user-facing artifact. See [[16 - Localization]].
 
 ## 9. Wave 49 reconciliation (2026-12-04)
 
