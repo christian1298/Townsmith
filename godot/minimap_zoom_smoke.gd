@@ -190,14 +190,16 @@ func _control_row_ok(panel, expected_order: Array, label: String) -> bool:
 	var bounds := Rect2(Vector2.ZERO, panel.size)
 	var buttons: Array = panel.control_buttons()
 	var ok := true
-	if buttons.size() != 6:
+	if buttons.size() != 8:
 		return false
 	ok = _check(buttons[0] == panel.layer_button()
 		and buttons[1] == panel.zoom_in_button()
 		and buttons[2] == panel.zoom_out_button()
 		and buttons[3] == panel.reset_button()
 		and buttons[4] == panel.copy_button()
-		and buttons[5] == panel.export_button(),
+		and buttons[5] == panel.export_button()
+		and buttons[6] == panel.legend_copy_button()
+		and buttons[7] == panel.legend_export_button(),
 		label + ".order") and ok
 	var mirrored := str(expected_order[0]) == "mirror"
 	for index in buttons.size():
@@ -222,7 +224,10 @@ func _control_row_ok(panel, expected_order: Array, label: String) -> bool:
 	var action_y: float = _rect_of(buttons[4]).position.y
 	ok = _check(_near(_rect_of(buttons[5]).position.y, action_y),
 		"%s.action_y" % label) and ok
-	for pair in [[0, 1], [1, 2], [2, 3], [4, 5]]:
+	var key_action_y: float = _rect_of(buttons[6]).position.y
+	ok = _check(_near(_rect_of(buttons[7]).position.y, key_action_y)
+		and key_action_y > action_y, "%s.key_action_y" % label) and ok
+	for pair in [[0, 1], [1, 2], [2, 3], [4, 5], [6, 7]]:
 		var left_rect := _rect_of(buttons[pair[0]])
 		var right_rect := _rect_of(buttons[pair[1]])
 		if mirrored:
@@ -473,8 +478,16 @@ func _run() -> void:
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_copy") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "export", "focus.tab_export") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_export") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_copy", "focus.tab_legend_copy") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_legend_copy") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_export", "focus.tab_legend_export") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB)), "focus.tab_legend_export") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "panel", "focus.tab_wrap_panel") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_wrap") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_export", "focus.shift_tab_legend_export") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_legend_export") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_copy", "focus.shift_tab_legend_copy") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_legend_copy") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "export", "focus.shift_tab_export") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_TAB, true)), "focus.shift_tab_export") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "copy", "focus.shift_tab_copy") and focus_ok
@@ -488,6 +501,10 @@ func _run() -> void:
 	focus_ok = _check(panel.focused_control_id() == "copy", "focus.down_copy") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_export") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "export", "focus.down_export_focus") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_legend_copy") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_copy", "focus.down_legend_copy_focus") and focus_ok
+	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_legend_export") and focus_ok
+	focus_ok = _check(panel.focused_control_id() == "legend_export", "focus.down_legend_export_focus") and focus_ok
 	focus_ok = _check(panel.handle_focused_key(_key_event(KEY_DOWN)), "focus.down_wrap_panel") and focus_ok
 	focus_ok = _check(panel.focused_control_id() == "panel", "focus.down_panel") and focus_ok
 	focus_ok = _check(panel.owns_focus(), "focus.owns") and focus_ok
