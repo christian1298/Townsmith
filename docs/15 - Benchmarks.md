@@ -820,7 +820,13 @@ CHUNK_BUDGET status=ok frames=3448 rebuilt=92 p50=0.066 p95=0.106 max=0.506 drop
 
 ## Deterministic long-session soak (2026-12-09)
 
-`cargo run -p townsmith-bench --bin soak -- --smoke` advances one game day with a forced save/load checkpoint; the full run defaults to 30 days with a checkpoint every 5, then reports tick count, RSS start/end, stalled construction, `.tmp` residue, and checksum drift. Floats are rounded to three decimals before hashing so JSON round-trip noise is not reported as drift. `scripts/soak_session.sh --smoke` prints `SOAK days=1 ... drift=0 status=ok`; the full script also writes a JSON report under `benchmarks/results/soak/`. A long run is evidence for docs/101, not a frame-rate gate.
+`cargo run -p townsmith-bench --bin soak -- --smoke` advances one game day with a forced save/load checkpoint; the full run defaults to 30 days with a checkpoint every 5, then reports tick count, RSS start/end, stalled construction, `.tmp` residue, and checksum drift. Floats are rounded to three decimals before hashing so JSON round-trip noise is not reported as drift. `scripts/soak_session.sh --smoke` prints `SOAK days=1 ... drift=0 status=ok` and writes a JSON report under `benchmarks/results/soak/`. `scripts/soak_session.sh --smoke --json` replaces that text with exactly one compact object:
+
+```text
+{"status":"ok","session":"soak","mode":"smoke","runs":1,"days":1,"ticks":288,"checkpoints":1,"drift":0,"save_failures":0,"stalled":0,"deterministic":true}
+```
+
+It carries no timestamp or absolute path, so repeated runs are byte-identical. The CLI is strict (duplicate flags, `--json=VALUE`, unknown flags, and stray positionals are rejected with exit 2); with `--json`, an argument or soak failure prints one bounded error object on stdout and a bounded diagnostic on stderr. A long run is evidence for docs/101, not a frame-rate gate.
 
 ## Peak-memory probe (2026-12-10)
 
