@@ -63,6 +63,9 @@ const MinimapLegendControl = preload("res://minimap_legend.gd")
 
 const REFRESH_SECONDS := 0.5
 const ACTION_H := 16.0
+const ACTION_ROW_GAP := 2.0
+## Two action rows: the layer export pair and the legend key export pair.
+const ACTION_ROWS := 2
 const ACTION_FONT_SIZE := 9
 ## Minimap legend copy/export caps (matching the research/TSV pattern).
 const EXPORT_DIR := "user://exports"
@@ -334,6 +337,8 @@ var _zoom_out_button: Button
 var _reset_button: Button
 var _copy_button: Button
 var _export_button: Button
+var _legend_copy_button: Button
+var _legend_export_button: Button
 var _live_label: Label
 var _zoom_label: Label
 var _counts_label: Label
@@ -395,6 +400,8 @@ var _last_copy_result: Dictionary = {}
 var _last_export_result: Dictionary = {}
 var _copy_requests := 0
 var _export_requests := 0
+var _legend_copy_requests := 0
+var _legend_export_requests := 0
 var _export_dir := ""
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
@@ -623,6 +630,25 @@ func _ensure_ui() -> void:
 	_export_button.pressed.connect(_on_export_pressed)
 	_export_button.gui_input.connect(_on_control_gui_input)
 	add_child(_export_button)
+	# Second action row: the legend key's own Copy / Export TSV pair. Same
+	# focusable styling and local ring; the rich symbol table lives in
+	# minimap_legend.gd so the drawn key and the exported key share one model.
+	_legend_copy_button = Button.new()
+	_legend_copy_button.name = "MinimapLegendCopy"
+	_style_action_button(_legend_copy_button)
+	_legend_copy_button.visible = false
+	_legend_copy_button.disabled = true
+	_legend_copy_button.pressed.connect(_on_legend_copy_pressed)
+	_legend_copy_button.gui_input.connect(_on_control_gui_input)
+	add_child(_legend_copy_button)
+	_legend_export_button = Button.new()
+	_legend_export_button.name = "MinimapLegendExport"
+	_style_action_button(_legend_export_button)
+	_legend_export_button.visible = false
+	_legend_export_button.disabled = true
+	_legend_export_button.pressed.connect(_on_legend_export_pressed)
+	_legend_export_button.gui_input.connect(_on_control_gui_input)
+	add_child(_legend_export_button)
 	_apply_focus_style()
 	_wire_focus_ring()
 	_layout_zoom_controls()
@@ -692,12 +718,15 @@ func _style_action_button(button: Button) -> void:
 func _control_buttons() -> Array:
 	return [
 		_layer_button, _zoom_in_button, _zoom_out_button, _reset_button,
-		_copy_button, _export_button,
+		_copy_button, _export_button, _legend_copy_button, _legend_export_button,
 	]
 
 
 func _ring_order() -> Array[String]:
-	return ["panel", "layer", "zoom_in", "zoom_out", "reset", "copy", "export"]
+	return [
+		"panel", "layer", "zoom_in", "zoom_out", "reset", "copy", "export",
+		"legend_copy", "legend_export",
+	]
 
 
 func _wire_focus_ring() -> void:
@@ -705,7 +734,7 @@ func _wire_focus_ring() -> void:
 		return
 	var controls: Array = [
 		self, _layer_button, _zoom_in_button, _zoom_out_button, _reset_button,
-		_copy_button, _export_button,
+		_copy_button, _export_button, _legend_copy_button, _legend_export_button,
 	]
 	var count := controls.size()
 	for index in count:
@@ -768,6 +797,7 @@ func _layout_action_buttons() -> void:
 	var gap := 4.0
 	var width := maxf(8.0, (inner_w - gap) * 0.5)
 	var top := TITLE_H + LAYER_H + 1.0
+	var second_top := top + ACTION_H + ACTION_ROW_GAP
 	var rtl := is_layout_rtl()
 	var ltr_copy_x := inner_left
 	var ltr_export_x := inner_left + width + gap
@@ -778,6 +808,12 @@ func _layout_action_buttons() -> void:
 	_copy_button.size = Vector2(width, ACTION_H)
 	_export_button.position = Vector2(ltr_export_x, top)
 	_export_button.size = Vector2(width, ACTION_H)
+	if _legend_copy_button == null or _legend_export_button == null:
+		return
+	_legend_copy_button.position = Vector2(ltr_copy_x, second_top)
+	_legend_copy_button.size = Vector2(width, ACTION_H)
+	_legend_export_button.position = Vector2(ltr_export_x, second_top)
+	_legend_export_button.size = Vector2(width, ACTION_H)
 
 
 func configure(
@@ -1370,7 +1406,10 @@ func handle_key(keycode: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _can_interact():
 		return false
 	if ctrl and not shift and keycode == KEY_C:
-		copy_minimap()
+		if _legend_action_focused():
+			copy_minimap_legend()
+		else:
+			copy_minimap()
 		return true
 	var focused := focused_control_id()
 	if focused != "" and focused != "panel":
@@ -1416,8 +1455,11 @@ func _handle_button_key(control_id: String, keycode: int, shift: bool) -> bool:
 		KEY_DOWN:
 			_cycle_focus(1)
 		KEY_LEFT, KEY_RIGHT:
+			var left := keycode == KEY_LEFT
 			if control_id == "copy" or control_id == "export":
-				focus_control("copy" if keycode == KEY_LEFT else "export")
+				focus_control("copy" if left else "export")
+			elif control_id == "legend_copy" or control_id == "legend_export":
+				focus_control("legend_copy" if left else "legend_export")
 			else:
 				_activate_button(control_id)
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A:
@@ -1454,7 +1496,10 @@ func handle_focused_key(event: InputEvent) -> bool:
 		var copy_code := primary if primary != 0 else secondary
 		if copy_code == KEY_C:
 			# Local to the focused minimap; world Ctrl+C shortcuts never fire.
-			copy_minimap()
+			if _legend_action_focused():
+				copy_minimap_legend()
+			else:
+				copy_minimap()
 			return true
 	if focused == "panel":
 		if _handle_panel_key(primary, key.shift_pressed):
@@ -1486,11 +1531,20 @@ func focused_control_id() -> String:
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
 		return "export"
+	if _legend_copy_button != null and _legend_copy_button.has_focus():
+		return "legend_copy"
+	if _legend_export_button != null and _legend_export_button.has_focus():
+		return "legend_export"
 	return ""
 
 
 func owns_focus() -> bool:
 	return focused_control_id() != ""
+
+
+func _legend_action_focused() -> bool:
+	var focused := focused_control_id()
+	return focused == "legend_copy" or focused == "legend_export"
 
 
 func focus_control(control_id: String) -> bool:
@@ -1512,6 +1566,10 @@ func focus_control(control_id: String) -> bool:
 			return _focus_button(_copy_button)
 		"export":
 			return _focus_button(_export_button)
+		"legend_copy":
+			return _focus_button(_legend_copy_button)
+		"legend_export":
+			return _focus_button(_legend_export_button)
 	return false
 
 
@@ -1548,6 +1606,10 @@ func _activate_button(control_id: String) -> void:
 			copy_minimap()
 		"export":
 			export_minimap()
+		"legend_copy":
+			copy_minimap_legend()
+		"legend_export":
+			export_minimap_legend()
 
 
 func _release_minimap_focus() -> void:
@@ -1603,6 +1665,9 @@ func handle_pad(event: InputEvent) -> bool:
 				if focused == "copy" or focused == "export":
 					focus_control("copy")
 					return true
+				if focused == "legend_copy" or focused == "legend_export":
+					focus_control("legend_copy")
+					return true
 				if focused != "":
 					_activate_button(focused)
 					return true
@@ -1612,6 +1677,9 @@ func handle_pad(event: InputEvent) -> bool:
 					return true
 				if focused == "copy" or focused == "export":
 					focus_control("export")
+					return true
+				if focused == "legend_copy" or focused == "legend_export":
+					focus_control("legend_export")
 					return true
 				if focused != "":
 					_activate_button(focused)
@@ -1661,6 +1729,14 @@ func _on_copy_pressed() -> void:
 
 func _on_export_pressed() -> void:
 	export_minimap()
+
+
+func _on_legend_copy_pressed() -> void:
+	copy_minimap_legend()
+
+
+func _on_legend_export_pressed() -> void:
+	export_minimap_legend()
 
 
 func _on_layer_button_gui_input(event: InputEvent) -> void:
@@ -3176,6 +3252,7 @@ func _refresh_legend() -> void:
 	if _legend == null:
 		return
 	_layout_legend()
+	_legend.set_export_context(_i18n, _layer, _layer_name(_layer))
 	var key_entries := _build_legend_entries()
 	var status_mode := "ok"
 	var status_text := ""
@@ -4109,6 +4186,140 @@ func export_minimap(path: String = "") -> Dictionary:
 	return result
 
 
+# --- legend key copy / export ---------------------------------------------
+
+func legend_copy_button() -> Button:
+	return _legend_copy_button
+
+
+func legend_export_button() -> Button:
+	return _legend_export_button
+
+
+func legend_copy_requests() -> int:
+	return _legend_copy_requests
+
+
+func legend_export_requests() -> int:
+	return _legend_export_requests
+
+
+## The legend control's export model (columns, rows, caps, last results).
+func legend_export_model():
+	return _legend
+
+
+func legend_export_columns() -> Array:
+	return _legend.export_columns() if _legend != null else []
+
+
+func legend_export_rows() -> Array:
+	return _legend.export_rows() if _legend != null else []
+
+
+func legend_export_text() -> String:
+	return _legend.export_text() if _legend != null else ""
+
+
+func legend_export_path() -> String:
+	return _legend.export_path() if _legend != null else ""
+
+
+func legend_export_limits() -> Dictionary:
+	return _legend.export_limits() if _legend != null \
+		else {"rows": MAX_EXPORT_ROWS, "bytes": MAX_EXPORT_BYTES}
+
+
+## Override the legend export directory for tests; empty restores
+## `user://exports`.
+func set_legend_export_dir(dir: String) -> void:
+	if _legend != null:
+		_legend.set_export_dir(dir)
+
+
+## Test hook: tighten the legend export bounds; non-positive values restore
+## the shipped 1,024-row / 1 MiB constants.
+func set_legend_export_bounds(max_rows: int, max_bytes: int) -> void:
+	if _legend != null:
+		_legend.set_export_bounds(max_rows, max_bytes)
+
+
+func _legend_export_available() -> bool:
+	return _legend != null and _legend.export_available() and _can_interact()
+
+
+func _legend_action_refusal() -> String:
+	if not _open:
+		return "closed"
+	if not visible or (is_inside_tree() and not is_visible_in_tree()):
+		return "hidden"
+	if _legend_status == "empty":
+		return "empty"
+	if _legend_status != "ok" or _legend == null \
+			or not _legend.export_available():
+		return "unavailable"
+	return ""
+
+
+func _legend_refusal_message(action: String, reason: String) -> String:
+	match reason:
+		"closed":
+			return _tr("base.ui.minimap.legend_export.%s_refused_closed" % action)
+		"hidden":
+			return _tr("base.ui.minimap.legend_export.%s_refused_hidden" % action)
+		"empty":
+			return _tr("base.ui.minimap.legend_export.%s_empty" % action)
+	return _tr("base.ui.minimap.legend_export.%s_unavailable" % action)
+
+
+## Copy the full modeled legend key as TSV through the existing clipboard seam.
+## Independent of the two-row display cap, focus, or selection; read-only.
+func copy_minimap_legend(clipboard_seam := Callable()) -> Dictionary:
+	_legend_copy_requests += 1
+	var reason := _legend_action_refusal()
+	if not reason.is_empty():
+		var refused := {
+			"ok": false,
+			"status": "empty" if reason == "empty" else "unavailable",
+			"reason": reason,
+			"text": "",
+			"rows": 0,
+			"clipboard": false,
+			"written": false,
+		}
+		_set_status(_legend_refusal_message("copy", reason), "copy")
+		return refused
+	var result: Dictionary = _legend.copy_export(clipboard_seam)
+	_set_status(_legend.copy_status_text(result), "copy")
+	return result
+
+
+## Export the full modeled legend key as deterministic TSV atomically via a
+## `.tmp` sibling plus rename. Refuses closed/hidden/empty/unavailable states,
+## oversized output, directory targets, and write failures without touching an
+## existing final file. Read-only: never mutates the legend, view, or a store.
+func export_minimap_legend(path: String = "") -> Dictionary:
+	_legend_export_requests += 1
+	var reason := _legend_action_refusal()
+	if not reason.is_empty():
+		var refused := {
+			"ok": false,
+			"status": "empty" if reason == "empty" else "unavailable",
+			"reason": reason,
+			"path": "",
+			"file": "",
+			"rows": 0,
+			"bytes": 0,
+			"written": false,
+			"text": "",
+		}
+		_set_status(_legend_refusal_message("export", reason), "export")
+		return refused
+	var result: Dictionary = _legend.export_tsv(path)
+	_set_status(_legend.export_status_text(result), "export")
+	return result
+
+
 func _refresh_action_buttons() -> void:
 	if _copy_button == null or _export_button == null:
 		return
@@ -4131,6 +4342,34 @@ func _refresh_action_buttons() -> void:
 	_export_button.visible = has_model
 	_export_button.disabled = not has_model
 	_export_button.set_meta("unavailable", not has_model)
+	if _legend_copy_button != null and _legend_export_button != null:
+		var legend_has_model: bool = _legend != null \
+			and _legend.export_available() and _can_interact()
+		var a11y: Dictionary = _legend.action_a11y() if _legend != null else {}
+		var copy_info: Dictionary = a11y.get("copy", {})
+		var export_info: Dictionary = a11y.get("export", {})
+		_legend_copy_button.text = copy_text
+		_legend_copy_button.accessibility_name = str(copy_info.get("name", ""))
+		_legend_copy_button.tooltip_text = str(copy_info.get("description", ""))
+		_legend_copy_button.accessibility_description = str(
+			copy_info.get("description", "")
+		)
+		_legend_copy_button.visible = legend_has_model
+		_legend_copy_button.disabled = not legend_has_model
+		_legend_copy_button.set_meta("unavailable", not legend_has_model)
+		_legend_export_button.text = export_text_value
+		_legend_export_button.accessibility_name = str(export_info.get("name", ""))
+		_legend_export_button.tooltip_text = str(export_info.get("description", ""))
+		_legend_export_button.accessibility_description = str(
+			export_info.get("description", "")
+		)
+		_legend_export_button.visible = legend_has_model
+		_legend_export_button.disabled = not legend_has_model
+		_legend_export_button.set_meta("unavailable", not legend_has_model)
+		if not legend_has_model:
+			for button in [_legend_copy_button, _legend_export_button]:
+				if button.has_focus():
+					button.release_focus()
 	_layout_action_buttons()
 
 func _refresh_zoom_text() -> void:
@@ -4214,16 +4453,18 @@ func _bounded_live(text: String) -> String:
 
 func _map_rect() -> Rect2:
 	var inner_w := maxf(4.0, size.x - PADDING * 2.0)
+	var actions_h := ACTION_H * float(ACTION_ROWS) \
+		+ ACTION_ROW_GAP * float(ACTION_ROWS - 1)
 	var height := maxf(
 		4.0,
-		size.y - TITLE_H - LAYER_H - ACTION_H - FOOTER_H - HINT_H - LEGEND_H - 12.0
+		size.y - TITLE_H - LAYER_H - actions_h - FOOTER_H - HINT_H - LEGEND_H - 12.0
 	)
-	# Keep the map's historical wide aspect ratio (< 1.9) after the action row
-	# takes vertical space; the square world view fills the centred rect.
+	# Keep the map's historical wide aspect ratio (< 1.9) after the action rows
+	# take vertical space; the square world view fills the centred rect.
 	var width := minf(inner_w, height * 1.9)
 	var x := PADDING + (inner_w - width) * 0.5
 	return Rect2(
-		Vector2(x, TITLE_H + LAYER_H + ACTION_H + 6.0),
+		Vector2(x, TITLE_H + LAYER_H + actions_h + 6.0),
 		Vector2(width, height)
 	)
 

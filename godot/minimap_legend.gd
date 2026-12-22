@@ -5,6 +5,14 @@ extends Control
 ## no mouse capture (clicks pass through to the panel/world as before). Colors
 ## arrive already resolved from the active minimap palette and are drawn as
 ## given, so the key is the rendered symbol palette verbatim.
+##
+## It also owns the legend key's Copy / Export TSV model
+## (`base.ui.minimap.legend_export.*`): every modeled symbol row in model order
+## independent of the two-row display cap, scroll, focus, or selection, with a
+## localized header, `—` plus a Missing reason for absent fields, standard TSV
+## quoting, an injectable clipboard seam, and a bounded atomic
+## `user://exports/minimap_legend.tsv` write. Exporting is read-only: it never
+## mutates the entries, their status, the minimap view, a store, or a save.
 
 const FONT_SIZE := 8
 const MIN_FONT_SIZE := 6
@@ -325,3 +333,528 @@ func _draw() -> void:
 			font_size,
 			TEXT_COLOR
 		)
+
+
+# --- legend key Copy / Export TSV ------------------------------------------
+#
+# The minimap hosts the focusable actions and the clipboard/status surface; this
+# control owns the deterministic export model so the drawn key and the exported
+# key can never disagree. Nothing here reads a source or mutates an entry.
+
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "minimap_legend.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const NOT_AVAILABLE := "—"
+const A11Y_MAX := 120
+
+var _export_i18n = null
+var _export_layer_id := ""
+var _export_layer_label := ""
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+
+
+## Bind the locale and layer identity used by the localized export. Called from
+## the minimap on every legend refresh, so a live locale switch re-renders the
+## next export without reading any source.
+func set_export_context(i18n, layer_id: String, layer_label: String) -> void:
+	_export_i18n = i18n
+	_export_layer_id = layer_id
+	_export_layer_label = layer_label
+
+
+## True when the drawn key has at least one modeled symbol row to export.
+func export_available() -> bool:
+	return _status_mode == "ok" and not _entries.is_empty()
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the defaults.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func export_columns() -> Array:
+	return [
+		_t("base.ui.minimap.legend_export.column.layer", "Layer"),
+		_t("base.ui.minimap.legend_export.column.symbol", "Symbol"),
+		_t("base.ui.minimap.legend_export.column.label", "Label"),
+		_t("base.ui.minimap.legend_export.column.kind", "Kind"),
+		_t("base.ui.minimap.legend_export.column.colors", "Colors"),
+		_t("base.ui.minimap.legend_export.column.outline", "Outline"),
+		_t("base.ui.minimap.legend_export.column.palette", "Palette keys"),
+		_t("base.ui.minimap.legend_export.column.visible", "Visible"),
+		_t("base.ui.minimap.legend_export.column.enabled", "Enabled"),
+		_t("base.ui.minimap.legend_export.column.missing", "Missing"),
+	]
+
+
+func _missing_reason(code: String) -> String:
+	return _t(
+		"base.ui.minimap.legend_export.missing.%s" % code,
+		"%s unavailable." % code.capitalize()
+	)
+
+
+func _yes_no(value: bool) -> String:
+	return _t(
+		"base.ui.minimap.legend_export.yes" if value
+			else "base.ui.minimap.legend_export.no",
+		"Yes" if value else "No"
+	)
+
+
+func _none_text() -> String:
+	return _t("base.ui.minimap.export.none", "None")
+
+
+func _status_label() -> String:
+	match _status_mode:
+		"ok":
+			return _t("base.ui.minimap.export.status.ok", "OK")
+		"empty":
+			return _t("base.ui.minimap.export.status.empty", "Empty")
+	return _t("base.ui.minimap.export.status.unavailable", "Unavailable")
+
+
+func _color_text(color: Color) -> String:
+	return "#" + color.to_html(true)
+
+
+## Valid colors of one entry: the `colors` array when present, else the single
+## `color` field. Invalid items are dropped, never coerced.
+func _entry_colors(entry: Dictionary) -> Array:
+	var out: Array = []
+	var raw = entry.get("colors", null)
+	if raw is Array:
+		for item in raw:
+			if item is Color:
+				out.append(item as Color)
+	if out.is_empty():
+		var single = entry.get("color", null)
+		if single is Color:
+			out.append(single as Color)
+	return out
+
+
+## Ids of entries that the compact two-row key actually lays out at the current
+## width. Used for the Visible column only; it never filters exported rows.
+## The drawing layout requires dictionary entries, so a malformed entry reports
+## nothing displayed instead of crashing the export.
+func _displayed_symbol_ids() -> Dictionary:
+	var ids := {}
+	for entry in _entries:
+		if not (entry is Dictionary):
+			return ids
+	var layout := layout_state()
+	for item in layout.get("entries", []):
+		if item is Dictionary:
+			ids[str((item as Dictionary).get("id", ""))] = true
+	return ids
+
+
+## Every modeled symbol row in model order, independent of the display cap,
+## scroll, focus, or selection. Absent/malformed fields render `—` with a
+## localized Missing reason; nothing is fabricated.
+func export_rows() -> Array:
+	var rows: Array = []
+	var displayed := _displayed_symbol_ids()
+	for index in _entries.size():
+		var raw = _entries[index]
+		var missing: Array[String] = []
+		var symbol := ""
+		var label := ""
+		var kind := ""
+		var colors: Array = []
+		var outline_text := _none_text()
+		var palette_text := _none_text()
+		if not (raw is Dictionary):
+			missing.append(_missing_reason("symbol"))
+			missing.append(_missing_reason("label"))
+			missing.append(_missing_reason("kind"))
+			missing.append(_missing_reason("color"))
+		else:
+			var entry: Dictionary = raw
+			var id_value = entry.get("id", null)
+			if typeof(id_value) == TYPE_STRING and not str(id_value).is_empty():
+				symbol = str(id_value)
+			else:
+				missing.append(_missing_reason("symbol"))
+			var label_value = entry.get("label", null)
+			if typeof(label_value) == TYPE_STRING and not str(label_value).is_empty():
+				label = str(label_value)
+			else:
+				missing.append(_missing_reason("label"))
+			var kind_value = entry.get("kind", null)
+			if typeof(kind_value) == TYPE_STRING and not str(kind_value).is_empty():
+				kind = str(kind_value)
+			else:
+				missing.append(_missing_reason("kind"))
+			colors = _entry_colors(entry)
+			if colors.is_empty():
+				missing.append(_missing_reason("color"))
+			var outline = entry.get("outline", null)
+			if outline is Color:
+				outline_text = _color_text(outline as Color)
+			elif outline != null:
+				outline_text = NOT_AVAILABLE
+				missing.append(_missing_reason("outline"))
+			var palette = entry.get("palette_keys", null)
+			if palette is Array:
+				var keys: Array[String] = []
+				for key in palette:
+					if (typeof(key) == TYPE_STRING or typeof(key) == TYPE_STRING_NAME) \
+							and not str(key).is_empty():
+						keys.append(str(key))
+				if not keys.is_empty():
+					palette_text = ", ".join(keys)
+			elif palette != null:
+				palette_text = NOT_AVAILABLE
+				missing.append(_missing_reason("palette"))
+		var color_texts: Array[String] = []
+		for color in colors:
+			color_texts.append(_color_text(color as Color))
+		rows.append([
+			_export_layer_text(),
+			symbol if not symbol.is_empty() else NOT_AVAILABLE,
+			label if not label.is_empty() else NOT_AVAILABLE,
+			kind if not kind.is_empty() else NOT_AVAILABLE,
+			", ".join(color_texts) if not color_texts.is_empty() else NOT_AVAILABLE,
+			outline_text,
+			palette_text,
+			_yes_no(not symbol.is_empty() and displayed.has(symbol)),
+			_yes_no(_status_mode == "ok" and not colors.is_empty()),
+			" · ".join(missing) if not missing.is_empty() else NOT_AVAILABLE,
+		])
+	return rows
+
+
+func _export_layer_text() -> String:
+	if not _export_layer_label.is_empty():
+		return _export_layer_label
+	return NOT_AVAILABLE
+
+
+func export_summary() -> String:
+	return _t(
+		"base.ui.minimap.legend_export.summary",
+		"{layer} legend key — {status} · {entries} symbols · {visible} visible · {rows} rows",
+		{
+			"layer": _export_layer_text(),
+			"status": _status_label(),
+			"entries": str(_entries.size()),
+			"visible": str(_displayed_symbol_ids().size()),
+			"rows": str(_entries.size()),
+		}
+	)
+
+
+## Quote a TSV cell when it contains a tab, LF, CR, quote, or backslash: quotes
+## double and backslashes become `\\`, so a literal `\t` can never be mistaken
+## for a column break. Plain cells stay byte-identical.
+static func escape_tsv(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n") or value.contains("\r")
+		or value.contains("\"") or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\"\"") + "\""
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+## Summary comment plus header and rows, LF endings, deterministic trailing
+## newline. No modeled entries produce an empty string so callers refuse rather
+## than writing a header-only file.
+func export_text() -> String:
+	var rows := export_rows()
+	if rows.is_empty():
+		return ""
+	var summary := export_summary().replace("\t", " ").replace("\r", " ") \
+		.replace("\n", " ").strip_edges()
+	return "# " + summary + "\n" + format_tsv(export_columns(), rows)
+
+
+func export_within_bounds() -> bool:
+	if not export_available():
+		return false
+	if export_rows().size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+## Copy the full modeled key as TSV. The exact text is always recorded locally;
+## the injectable `clipboard_seam(text) -> bool` is the headless test hook, and
+## the real DisplayServer clipboard is used only when available. A headless or
+## refused clipboard reports an honest unavailable status.
+func copy_export(clipboard_seam := Callable()) -> Dictionary:
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+	}
+	if rows.is_empty():
+		_last_copy_result = result.duplicate(true)
+		return result
+	var text := export_text()
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	var headless := DisplayServer.get_name() == "headless"
+	if clipboard_seam.is_valid():
+		var accepted = clipboard_seam.call(text)
+		if accepted == null or bool(accepted):
+			result["clipboard"] = true
+			result["written"] = true
+			result["status"] = "copied"
+		else:
+			result["status"] = "unavailable"
+			result["reason"] = "seam_refused"
+	elif not headless and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(text)
+		result["clipboard"] = true
+		result["written"] = true
+		result["status"] = "copied"
+	else:
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	_last_copy_result = result.duplicate(true)
+	return result
+
+
+## Export the full modeled key through a sibling `.tmp` plus rename so a partial
+## file never appears under the final name. `path` overrides the configured
+## target (a directory or trailing slash joins the filename). Refusal statuses
+## are `empty`, `too_large` (`rows_cap` / `bytes_cap`), and `failed`
+## (`mkdir_failed` / `open_failed` / `write_failed` / `rename_failed`).
+func export_tsv(path: String = "") -> Dictionary:
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+	}
+	if rows.is_empty():
+		_last_export_result = result.duplicate(true)
+		return result
+	var content := export_text()
+	if rows.size() > _export_max_rows:
+		result["status"] = "too_large"
+		result["reason"] = "rows_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	if content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "bytes_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["written"] = true
+	result["text"] = content
+	_last_exported_text = content
+	_last_export_path = abs_path
+	_last_export_result = result.duplicate(true)
+	return result
+
+
+## Localized, bounded status copy for a Copy result.
+func copy_status_text(result: Dictionary) -> String:
+	match str(result.get("status", "")):
+		"copied":
+			return _t(
+				"base.ui.minimap.legend_export.copied",
+				"Copied minimap legend key ({rows} rows).",
+				{"rows": str(int(result.get("rows", 0)))}
+			)
+		"unavailable":
+			return _t(
+				"base.ui.minimap.legend_export.copy_clipboard_unavailable",
+				"Clipboard unavailable; legend key recorded ({rows} rows).",
+				{"rows": str(int(result.get("rows", 0)))}
+			)
+	return _t(
+		"base.ui.minimap.legend_export.copy_empty",
+		"No modeled legend key to copy."
+	)
+
+
+## Localized, bounded status copy for an Export result.
+func export_status_text(result: Dictionary) -> String:
+	match str(result.get("status", "")):
+		"exported":
+			return _t(
+				"base.ui.minimap.legend_export.exported",
+				"Exported legend key to {file} ({rows} rows).",
+				{
+					"file": str(result.get("path", "")).get_file(),
+					"rows": str(int(result.get("rows", 0))),
+				}
+			)
+		"too_large":
+			return _t(
+				"base.ui.minimap.legend_export.export_too_large",
+				"Legend key too large to export."
+			)
+		"failed":
+			return _t(
+				"base.ui.minimap.legend_export.export_failed",
+				"Legend export failed: {reason}.",
+				{"reason": str(result.get("reason", ""))}
+			)
+	return _t(
+		"base.ui.minimap.legend_export.export_empty",
+		"No modeled legend key to export."
+	)
+
+
+## Bounded a11y name/description for the Copy and Export actions.
+func action_a11y() -> Dictionary:
+	return {
+		"copy": {
+			"name": _bounded_a11y(_t(
+				"base.ui.minimap.legend_export.copy_a11y",
+				"Copy minimap legend key"
+			)),
+			"description": _bounded_a11y(_t(
+				"base.ui.minimap.legend_export.copy_desc",
+				"Copy every modeled legend symbol as TSV. Ctrl+C works while focused."
+			)),
+		},
+		"export": {
+			"name": _bounded_a11y(_t(
+				"base.ui.minimap.legend_export.export_a11y",
+				"Export minimap legend key TSV"
+			)),
+			"description": _bounded_a11y(_t(
+				"base.ui.minimap.legend_export.export_desc",
+				"Export every modeled legend symbol as minimap_legend.tsv in exports."
+			)),
+		},
+	}
+
+
+func _bounded_a11y(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_MAX:
+		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _export_i18n == null:
+		var text := fallback
+		for token in params.keys():
+			text = text.replace("{%s}" % str(token), str(params[token]))
+		return text
+	var value := str(_export_i18n.t(key, params))
+	return fallback if value.is_empty() else value
