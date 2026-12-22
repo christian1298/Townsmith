@@ -18,10 +18,15 @@ extends Node
 ##   - a tightened bound evicts deterministically (pinned oldest mtime goes
 ##     first) and the entry/byte ceilings always hold;
 ##   - clearing the L2 folder is safe and the next open re-decodes;
+##   - the global sweep prunes a shard whose source folder vanished, evicts
+##     oldest-write-first across shards under a tightened global cap with the
+##     same victim on a replay, enforces the global byte cap, removes and
+##     counts a corrupt shard file, and `clear_all_thumbnails()` empties every
+##     shard;
 ##   - nothing is ever written into the photo folder (read-only check).
 ##
 ## Prints:
-##   PHOTO_THUMB_CACHE status=ok checks=<n> hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1
+##   PHOTO_THUMB_CACHE status=ok checks=<n> hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1 sweep=1 global=1
 
 const PhotoGallery = preload("res://photo_gallery.gd")
 const ROOT_DIR := "user://photo_thumb_cache_smoke"
@@ -31,6 +36,7 @@ var _failures: PackedStringArray = []
 var _groups := {
 	"hit": true, "miss": true, "invalidate": true, "corrupt": true,
 	"evict": true, "delete": true, "bounded": true, "readonly": true,
+	"sweep": true, "global": true,
 }
 
 
@@ -58,12 +64,13 @@ func _report() -> void:
 		get_tree().quit(1)
 		return
 	print(
-		"PHOTO_THUMB_CACHE status=ok checks=%d hit=%d miss=%d invalidate=%d corrupt=%d evict=%d delete=%d bounded=%d readonly=%d"
+		"PHOTO_THUMB_CACHE status=ok checks=%d hit=%d miss=%d invalidate=%d corrupt=%d evict=%d delete=%d bounded=%d readonly=%d sweep=%d global=%d"
 		% [
 			_checks, int(_groups["hit"]), int(_groups["miss"]),
 			int(_groups["invalidate"]), int(_groups["corrupt"]),
 			int(_groups["evict"]), int(_groups["delete"]),
 			int(_groups["bounded"]), int(_groups["readonly"]),
+			int(_groups["sweep"]), int(_groups["global"]),
 		]
 	)
 	get_tree().quit(0)
@@ -156,7 +163,7 @@ func _run() -> void:
 
 	# --- corrupt L2 entry: counted, replaced, never crashes -------------
 	var cache_absolute := ProjectSettings.globalize_path(cache_uri)
-	var names := _sorted_files(cache_absolute)
+	var names := _cache_files(cache_absolute)
 	var corrupt_name := str(names[0]) if not names.is_empty() else ""
 	if not corrupt_name.is_empty():
 		_write_text(cache_absolute.path_join(corrupt_name), "not a png")
@@ -216,7 +223,7 @@ func _run() -> void:
 		"bounded.evict")
 	# Pin the two survivors and force one more write: the 2020 entry is the
 	# deterministic victim regardless of wall-clock timing.
-	var survivors := _sorted_files(ProjectSettings.globalize_path(sixth.cache_dir()))
+	var survivors := _cache_files(ProjectSettings.globalize_path(sixth.cache_dir()))
 	var pinned_victim := ""
 	if survivors.size() >= 2:
 		_touch(ProjectSettings.globalize_path(sixth.cache_dir()).path_join(
@@ -251,12 +258,127 @@ func _run() -> void:
 		and int(reopened_snap["disk_entries"]) \
 			<= int(reopened_snap["disk_limit_entries"]), "clear.safe")
 	seventh.dispose()
+
+	# --- global sweep: clear-all empties every shard -------------------
+	var extra_a := "user://photo_sweep_a"
+	_remove_dir(extra_a)
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(extra_a))
+	_write_fixture_at(extra_a, "a-1-100-20260105-000001.png")
+	var gallery_a = _new_gallery_in(extra_a)
+	await get_tree().process_frame
+	gallery_a.open()
+	var shard_root := ProjectSettings.globalize_path("user://photo_thumb_cache")
+	var root_shard := shard_root.path_join(ROOT_DIR.sha256_text())
+	var a_shard := shard_root.path_join(extra_a.sha256_text())
+	var two_shards := not _cache_files(root_shard).is_empty() \
+		and not _cache_files(a_shard).is_empty()
+	var cleared_all: int = gallery_a.clear_all_thumbnails()
+	_check("sweep", two_shards and cleared_all > 0 \
+		and gallery_a.cache_sweep_shards() == 0 \
+		and gallery_a.cache_sweep_bytes() == 0 \
+		and _cache_files(root_shard).is_empty() \
+		and _cache_files(a_shard).is_empty(), "sweep.clear_all")
+	gallery_a.close()
+	gallery_a.dispose()
+
+	# --- global sweep: vanished source folder prunes its shard ---------
+	var stale_dir := "user://photo_sweep_stale"
+	_remove_dir(stale_dir)
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(stale_dir)
+	)
+	_write_fixture_at(stale_dir, "stale-1-100-20260105-000001.png")
+	var stale_gallery = _new_gallery_in(stale_dir)
+	await get_tree().process_frame
+	stale_gallery.open()
+	stale_gallery.close()
+	stale_gallery.dispose()
+	var stale_shard := shard_root.path_join(stale_dir.sha256_text())
+	var stale_seeded := not _cache_files(stale_shard).is_empty()
+	_remove_dir(stale_dir)
+	var sweeper = _new_gallery()
+	sweeper.set_sweep_bounds(8, 32 * 1024 * 1024)
+	var stale_result: Dictionary = sweeper.sweep_disk_cache()
+	_check("sweep", stale_seeded \
+		and not DirAccess.dir_exists_absolute(stale_shard) \
+		and int(stale_result["stale_shards"]) >= 1 \
+		and int(stale_result["shards"]) <= 8, "sweep.stale_prune")
+
+	# --- global sweep: deterministic oldest-first cap across shards ----
+	var group_dirs := [
+		"user://photo_sweep_g1", "user://photo_sweep_g2", "user://photo_sweep_g3",
+	]
+	var group_stamps := ["202001010000", "202501010000", "203001010000"]
+	var group_shards: Array = []
+	for group in group_dirs.size():
+		var group_dir := str(group_dirs[group])
+		_remove_dir(group_dir)
+		DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path(group_dir)
+		)
+		_write_fixture_at(group_dir, "g%d-100-20260105-000001.png" % group)
+		var group_gallery = _new_gallery_in(group_dir)
+		await get_tree().process_frame
+		group_gallery.open()
+		group_gallery.close()
+		group_gallery.dispose()
+		var group_shard := shard_root.path_join(group_dir.sha256_text())
+		group_shards.append(group_shard)
+		for name in _cache_files(group_shard):
+			_touch(group_shard.path_join(str(name)), str(group_stamps[group]))
+	sweeper.set_sweep_bounds(2, 1024 * 1024 * 1024)
+	var global_first: Dictionary = sweeper.sweep_disk_cache()
+	_check("global", int(global_first["shards"]) <= 2 \
+		and int(global_first["evicted"]) >= 1 \
+		and not DirAccess.dir_exists_absolute(str(group_shards[0])) \
+		and DirAccess.dir_exists_absolute(str(group_shards[2])) \
+		and int(global_first["bytes"]) <= 1024 * 1024 * 1024,
+		"global.oldest_first")
+	var victim_first := str(global_first["evicted_names"][0]) \
+		if int(global_first["evicted"]) > 0 else ""
+	# Recreate the same oldest shard and pin the same stamp: same victim.
+	var replay_gallery = _new_gallery_in(str(group_dirs[0]))
+	await get_tree().process_frame
+	replay_gallery.open()
+	replay_gallery.close()
+	replay_gallery.dispose()
+	for name in _cache_files(str(group_shards[0])):
+		_touch(str(group_shards[0]).path_join(str(name)), "202001010000")
+	var global_second: Dictionary = sweeper.sweep_disk_cache()
+	var victim_second := str(global_second["evicted_names"][0]) \
+		if int(global_second["evicted"]) > 0 else ""
+	_check("global", not victim_first.is_empty() \
+		and victim_first == victim_second, "global.deterministic")
+
+	# --- global sweep: byte cap and corrupt shard file -----------------
+	sweeper.set_sweep_bounds(8, 1)
+	var byte_result: Dictionary = sweeper.sweep_disk_cache()
+	_check("global", int(byte_result["bytes"]) == 0 \
+		and int(byte_result["shards"]) == 0, "global.byte_cap")
+	var corrupt_shard := shard_root.path_join("sweep-corrupt")
+	DirAccess.make_dir_recursive_absolute(corrupt_shard)
+	_write_text(corrupt_shard.path_join("thumb-corrupt.png"), "not a png")
+	_write_text(corrupt_shard.path_join("source.txt"), ROOT_DIR)
+	var corrupt_before := int(sweeper.cache_sweep_corrupt())
+	var corrupt_result: Dictionary = sweeper.sweep_disk_cache()
+	_check("sweep", int(corrupt_result["corrupt"]) >= 1 \
+		and int(sweeper.cache_sweep_corrupt()) == corrupt_before + 1 \
+		and not FileAccess.file_exists(
+			corrupt_shard.path_join("thumb-corrupt.png")), "sweep.corrupt")
+	sweeper.set_sweep_bounds(0, 0)
+	for group_dir in group_dirs:
+		_remove_dir(str(group_dir))
+	_remove_dir(extra_a)
 	_remove_dir(ROOT_DIR)
 
 
 func _new_gallery():
+	return _new_gallery_in(ROOT_DIR)
+
+
+func _new_gallery_in(directory: String):
 	var gallery = PhotoGallery.new()
-	gallery.setup(self, null, ROOT_DIR)
+	gallery.setup(self, null, directory)
 	return gallery
 
 
@@ -270,7 +392,13 @@ func _photo_path(index: int) -> String:
 
 func _write_fixture(
 		name: String, width: int = 8, height: int = 8, shade: int = 0) -> String:
-	var path := ROOT_DIR.path_join(name)
+	return _write_fixture_at(ROOT_DIR, name, width, height, shade)
+
+
+func _write_fixture_at(
+		directory: String, name: String, width: int = 8, height: int = 8,
+		shade: int = 0) -> String:
+	var path := directory.path_join(name)
 	var image := Image.create(width, height, false, Image.FORMAT_RGBA8)
 	image.fill(Color(float(shade % 7) / 7.0, 0.3, 0.5, 1.0))
 	if image.save_png(ProjectSettings.globalize_path(path)) != OK:
@@ -303,6 +431,16 @@ func _sorted_files(directory: String) -> Array:
 		for file in dir.get_files():
 			names.append(str(file))
 	names.sort()
+	return names
+
+
+## Thumbnail PNGs only: a shard also carries its `source.txt` folder marker.
+func _cache_files(directory: String) -> Array:
+	var names: Array = []
+	for name in _sorted_files(directory):
+		var text := str(name)
+		if text.begins_with("thumb-") and text.ends_with(".png"):
+			names.append(text)
 	return names
 
 

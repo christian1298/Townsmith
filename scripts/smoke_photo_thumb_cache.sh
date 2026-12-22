@@ -14,10 +14,14 @@
 #   - tightened bounds evict deterministically (pinned oldest first) and
 #     both ceilings always hold;
 #   - clearing the L2 folder is safe and the next open re-decodes;
+#   - the global sweep prunes a vanished-folder shard, evicts oldest-first
+#     across shards under a tightened global cap with the same victim on a
+#     replay, enforces the global byte cap, counts/removes a corrupt shard
+#     file, and clear_all_thumbnails() empties every shard;
 #   - the photo folder itself is never written to.
 #
 # Prints exactly:
-#   PHOTO_THUMB_CACHE status=ok checks=<n> hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1
+#   PHOTO_THUMB_CACHE status=ok checks=<n> hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1 sweep=1 global=1
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -63,7 +67,7 @@ fi
 cat "$OUT1"
 LINE1="$(grep '^PHOTO_THUMB_CACHE ' "$OUT1" | tail -1 || true)"
 LINE2="$(grep '^PHOTO_THUMB_CACHE ' "$OUT2" | tail -1 || true)"
-CONTRACT='^PHOTO_THUMB_CACHE status=ok checks=[0-9]+ hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1$'
+CONTRACT='^PHOTO_THUMB_CACHE status=ok checks=[0-9]+ hit=1 miss=1 invalidate=1 corrupt=1 evict=1 delete=1 bounded=1 readonly=1 sweep=1 global=1$'
 if [[ ! "$LINE1" =~ $CONTRACT ]]; then
 	echo "Photo thumbnail cache contract mismatch: ${LINE1:-no marker}" >&2
 	exit 1
