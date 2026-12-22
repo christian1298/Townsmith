@@ -281,6 +281,62 @@ It pins every token, builds the theme twice and requires identical item
 values, asserts the autoload themed the root, resolves common controls through
 it, and proves per-control overrides still win.
 
+`godot/contrast_audit.gd` carries the WCAG row table for these surfaces;
+`scripts/smoke_contrast_audit.sh` evaluates it in all five colour modes.
+
+### 7.2 Migrated surfaces
+
+The migration is visual only: control structure, focus order, text, and
+behaviour are unchanged. Every surface below now draws its chrome, text, and
+states from the `UiTheme` tokens instead of local literals.
+
+| Surface | Scripts |
+|---|---|
+| Design-system foundation | `ui_theme.gd` |
+| Main menu and Settings | `main_menu.gd` |
+| HUD, build strip, and clock | `world_placement.gd`, `time_controls.gd` |
+| Pause menu (including Save As and quit confirm) | `pause_menu.gd` |
+| Mod manager | `mod_manager.gd` |
+| F1 dashboard shell and sections index | `world_placement.gd`, `dashboard_index.gd` |
+| Advisor | `advisor_panel.gd` |
+| Demand & capacity | `demand_panel.gd` |
+| Budget breakdown | `budget_breakdown.gd` |
+| Happiness breakdown | `happiness_breakdown_panel.gd` |
+| City events | `events_panel.gd` |
+| Events summary | `events_summary_panel.gd` |
+| Construction queue | `construction_queue_panel.gd` |
+| District budgets | `district_budget_panel.gd` |
+| Age roadmap | `age_roadmap_panel.gd` |
+| Achievements | `achievements_panel.gd` |
+| Build catalog | `build_catalog.gd` |
+| Data table | `data_table_panel.gd` |
+| Blueprint browser | `blueprint_browser.gd` |
+| Controls overlay | `controls_overlay.gd` |
+| Minimap and legend | `minimap.gd`, `minimap_legend.gd` |
+| Campaign | `campaign_panel.gd` |
+| District overview | `district_panel.gd` |
+
+Panels inherit the root theme automatically when their root is a `Control`;
+surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
+The per-widget contrast rows for these surfaces live in
+`godot/contrast_audit.gd` and are evaluated by
+`scripts/smoke_contrast_audit.sh`.
+
+### 7.3 Visual capture
+
+Headless smokes prove layout, locale, and contrast, but not the rendered look.
+Live captures are a manual verification step, not a gate:
+
+- Run the real binary on the session display, e.g.
+  `DISPLAY=:0 XAUTHORITY=<session xauth> godot --path godot --script <capture.gd>`.
+- The one-off harness (kept outside the repository) instantiates the real
+  scene, waits for `RenderingServer.frame_post_draw`, and saves
+  `get_viewport().get_texture().get_image()` as PNG at 1600x900.
+- Captures cover the main menu, the Settings overlay, the HUD, the F1
+  dashboard, a standalone panel (District overview), and a modal (Build
+  catalog).
+- PNGs live under `/tmp/opencode/ui-shots/` and are never committed.
+
 ## 8. Audio
 
 | Layer | Examples |
