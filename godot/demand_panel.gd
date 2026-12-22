@@ -34,6 +34,7 @@ extends VBoxContainer
 signal hints_toggle_requested
 
 const WorldI18n = preload("res://world_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const ROW_HOUSING := "housing"
 const ROW_JOBS := "jobs"
@@ -144,10 +145,8 @@ const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
 const EXPORT_COLUMN_COUNT := 7
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
 
 var _i18n
 var _title: Label
@@ -221,7 +220,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "DemandTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -249,21 +248,18 @@ func _init() -> void:
 		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		header.custom_minimum_size = Vector2(0.0, 22.0)
-		header.add_theme_font_size_override("font_size", 13)
+		header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		header.add_theme_color_override("font_color", TEXT_COLOR)
 		header.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		header.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("focus", _make_focus_ring())
+		_apply_row_chrome(header)
 		header.pressed.connect(_on_row_pressed.bind(key))
 		row.add_child(header)
 
 		var detail := Label.new()
 		detail.name = "%sDetail" % key.capitalize()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		detail.add_theme_font_size_override("font_size", 12)
+		detail.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		detail.add_theme_color_override("font_color", DETAIL_COLOR)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
@@ -337,7 +333,7 @@ func _build_actions() -> void:
 	_status = Label.new()
 	_status.name = "DemandStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", DETAIL_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -365,24 +361,13 @@ func _make_action_button(label: String, node_name: String) -> Button:
 	button.visible = false
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = label
 	button.accessibility_description = label
 	return button
@@ -411,21 +396,18 @@ func _build_tourism_section() -> void:
 	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.custom_minimum_size = Vector2(0.0, 22.0)
-	header.add_theme_font_size_override("font_size", 13)
+	header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	header.add_theme_color_override("font_color", TEXT_COLOR)
 	header.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	header.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-	header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-	header.add_theme_stylebox_override("focus", _make_focus_ring())
+	_apply_row_chrome(header)
 	header.pressed.connect(_on_row_pressed.bind(ROW_TOURISM))
 	row.add_child(header)
 
 	var detail := Label.new()
 	detail.name = "TourismDetail"
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	detail.add_theme_font_size_override("font_size", 12)
+	detail.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	detail.add_theme_color_override("font_color", DETAIL_COLOR)
 	detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	detail.focus_mode = Control.FOCUS_NONE
@@ -466,14 +448,11 @@ func _build_hints_section() -> void:
 	_hints_header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_hints_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_header.custom_minimum_size = Vector2(0.0, 22.0)
-	_hints_header.add_theme_font_size_override("font_size", 13)
+	_hints_header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_hints_header.add_theme_color_override("font_color", TEXT_COLOR)
 	_hints_header.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	_hints_header.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	_hints_header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	_hints_header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-	_hints_header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-	_hints_header.add_theme_stylebox_override("focus", _make_focus_ring())
+	_apply_row_chrome(_hints_header)
 	_hints_header.pressed.connect(_press_hints)
 	_hints_group.add_child(_hints_header)
 	_rows.append(_hints_header)
@@ -481,7 +460,7 @@ func _build_hints_section() -> void:
 	_hints_legend = Label.new()
 	_hints_legend.name = "DemandHintsLegend"
 	_hints_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hints_legend.add_theme_font_size_override("font_size", 12)
+	_hints_legend.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_hints_legend.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hints_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_legend.focus_mode = Control.FOCUS_NONE
@@ -490,7 +469,7 @@ func _build_hints_section() -> void:
 	_hints_reason = Label.new()
 	_hints_reason.name = "DemandHintsReason"
 	_hints_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hints_reason.add_theme_font_size_override("font_size", 12)
+	_hints_reason.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_hints_reason.add_theme_color_override("font_color", TEXT_COLOR)
 	_hints_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_reason.focus_mode = Control.FOCUS_NONE
@@ -527,21 +506,18 @@ func _build_waste_section() -> void:
 		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		header.custom_minimum_size = Vector2(0.0, 22.0)
-		header.add_theme_font_size_override("font_size", 13)
+		header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		header.add_theme_color_override("font_color", TEXT_COLOR)
 		header.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		header.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		header.add_theme_stylebox_override("focus", _make_focus_ring())
+		_apply_row_chrome(header)
 		header.pressed.connect(_on_row_pressed.bind(key))
 		row.add_child(header)
 
 		var detail := Label.new()
 		detail.name = "%sDetail" % str(key).to_pascal_case()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		detail.add_theme_font_size_override("font_size", 12)
+		detail.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		detail.add_theme_color_override("font_color", DETAIL_COLOR)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
@@ -1052,13 +1028,14 @@ func _wire_action_neighbors() -> void:
 		last_row.focus_neighbor_right = NodePath()
 
 
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+## Shared chrome for the flat row headers: transparent resting row, hover and
+## selected tints, and the 2 px focus ring. `flat` rows only draw the focus
+## style, which is the state keyboard users see.
+func _apply_row_chrome(button: Button) -> void:
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 
 
 func _refresh_titles() -> void:

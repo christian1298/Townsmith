@@ -83,6 +83,7 @@ signal location_confirm_requested
 signal closed
 
 const WorldI18n = preload("res://world_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const EVENT_KINDS: Array[String] = ["festival", "market", "fair"]
 const STATUS_ORDER: Array[String] = ["upcoming", "active", "completed"]
@@ -260,13 +261,7 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(660.0, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(16)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -276,15 +271,15 @@ func _build_ui() -> void:
 
 	_title = Label.new()
 	_title.name = "Title"
-	_title.add_theme_font_size_override("font_size", 20)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_summary = Label.new()
 	_summary.name = "Summary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_summary.add_theme_font_size_override("font_size", 13)
-	_summary.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
+	_summary.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_summary.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_summary)
 
 	_filter_bar = HBoxContainer.new()
@@ -326,8 +321,8 @@ func _build_ui() -> void:
 	_location_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_location_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_location_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_location_label.add_theme_font_size_override("font_size", 13)
-	_location_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.55))
+	_location_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_location_label.add_theme_color_override("font_color", Design.ACCENT)
 	_location_box.add_child(_location_label)
 
 	_pick_button = _make_button("PickLocation")
@@ -352,8 +347,8 @@ func _build_ui() -> void:
 	_empty_label = Label.new()
 	_empty_label.name = "Empty"
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_empty_label.add_theme_font_size_override("font_size", 13)
-	_empty_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_empty_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_empty_label.visible = false
 	column.add_child(_empty_label)
 
@@ -370,7 +365,7 @@ func _build_ui() -> void:
 	_status_label = Label.new()
 	_status_label.name = "Status"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.add_theme_font_size_override("font_size", 12)
+	_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_status_label.visible = false
 	column.add_child(_status_label)
 
@@ -401,8 +396,8 @@ func _build_ui() -> void:
 	_hint = Label.new()
 	_hint.name = "Hint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
-	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	_pick_banner = PanelContainer.new()
@@ -416,13 +411,16 @@ func _build_ui() -> void:
 	_pick_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pick_banner.focus_mode = Control.FOCUS_NONE
 	_pick_banner.visible = false
-	var banner_style := StyleBoxFlat.new()
-	banner_style.bg_color = Color(0.07, 0.09, 0.12, 0.95)
-	banner_style.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	banner_style.set_border_width_all(1)
-	banner_style.set_corner_radius_all(8)
-	banner_style.set_content_margin_all(10)
-	_pick_banner.add_theme_stylebox_override("panel", banner_style)
+	_pick_banner.add_theme_stylebox_override(
+		"panel",
+		Design.box(
+			Design.SURFACE_ALT,
+			Design.ACCENT,
+			1,
+			Design.RADIUS_CARD,
+			Vector4(Design.SPACE_M, Design.SPACE_S, Design.SPACE_M, Design.SPACE_S)
+		)
+	)
 	add_child(_pick_banner)
 
 	_pick_prompt = Label.new()
@@ -430,8 +428,8 @@ func _build_ui() -> void:
 	_pick_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_pick_prompt.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_pick_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_pick_prompt.add_theme_font_size_override("font_size", 14)
-	_pick_prompt.add_theme_color_override("font_color", Color(0.98, 0.86, 0.55))
+	_pick_prompt.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_pick_prompt.add_theme_color_override("font_color", Design.ACCENT)
 	_pick_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pick_prompt.focus_mode = Control.FOCUS_NONE
 	_pick_banner.add_child(_pick_prompt)
@@ -451,13 +449,13 @@ func _make_button(button_name: String) -> Button:
 	button.name = button_name
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(0.0, 34.0)
-	button.add_theme_font_size_override("font_size", 13)
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.09, 0.12, 0.16, 0.92)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(6)
-	button.add_theme_stylebox_override("focus", ring)
+	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	return button
 
 
@@ -467,33 +465,8 @@ func _make_action_button(label: String, node_name: String) -> Button:
 	button.custom_minimum_size = Vector2(150.0, 32.0)
 	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
-	button.add_theme_color_override("font_focus_color", Color(0.98, 0.86, 0.55))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.55))
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_action_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	return button
-
-
-func _make_action_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 func _apply_labels() -> void:
@@ -1165,10 +1138,10 @@ func _make_row_button(row: Dictionary, row_id: int) -> Button:
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
 	button.focus_mode = Control.FOCUS_ALL
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", Color(0.9, 0.93, 0.97))
-	button.add_theme_color_override("font_focus_color", Color(0.98, 0.86, 0.55))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	button.add_theme_color_override("font_color", Design.TEXT)
+	button.add_theme_color_override("font_focus_color", Design.TEXT)
+	button.add_theme_color_override("font_hover_color", Design.ACCENT_HOVER)
 	button.accessibility_name = _bounded(button.text)
 	button.accessibility_description = _bounded(button.text)
 	return button
@@ -1220,7 +1193,7 @@ func _update_status_label() -> void:
 	_status_label.text = _status_text
 	_status_label.add_theme_color_override(
 		"font_color",
-		Color(1.0, 0.55, 0.42) if _status_is_error else Color(0.75, 1.0, 0.75)
+		Design.DANGER if _status_is_error else Design.SUCCESS
 	)
 	_status_label.accessibility_name = _bounded(_status_text)
 	_status_label.accessibility_description = _bounded(_status_text)
@@ -1773,31 +1746,20 @@ func _sync_filter_buttons() -> void:
 
 
 func _style_filter_chip(chip: Button, selected: bool) -> void:
-	chip.add_theme_font_size_override("font_size", 12)
+	chip.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	chip.add_theme_color_override(
 		"font_color",
-		Color(0.98, 0.86, 0.50) if selected else Color(0.90, 0.93, 0.97)
+		Design.ACCENT if selected else Design.TEXT
 	)
-	chip.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	chip.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
-	chip.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.18, 0.16, 0.11, 0.96) if selected \
-		else Color(0.09, 0.12, 0.16, 0.92)
-	normal.border_color = Color(0.98, 0.78, 0.25, 0.85) if selected \
-		else Color(0.30, 0.36, 0.44, 0.7)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(5)
-	normal.set_content_margin_all(5)
-	chip.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.15, 0.18, 0.22, 0.96)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	chip.add_theme_stylebox_override("hover", hover)
-	var pressed := normal.duplicate() as StyleBoxFlat
-	pressed.bg_color = Color(0.18, 0.16, 0.11, 0.96)
-	pressed.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	chip.add_theme_stylebox_override("pressed", pressed)
+	chip.add_theme_color_override("font_hover_color", Design.TEXT)
+	chip.add_theme_color_override("font_pressed_color", Design.ACCENT)
+	chip.add_theme_color_override("font_focus_color", Design.TEXT)
+	chip.add_theme_stylebox_override(
+		"normal",
+		Design.row_style(Design.ROW_SELECTED if selected else Design.ROW_NORMAL)
+	)
+	chip.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	chip.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
 
 
 # --- location picking ------------------------------------------------------
