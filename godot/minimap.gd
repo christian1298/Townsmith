@@ -234,7 +234,10 @@ const BORDER := Design.BORDER
 const FOCUS_COLOR := Color(0.98, 0.82, 0.36)
 const TEXT_COLOR := Design.TEXT
 ## Compact padding that keeps the 16-18 px control rows on their old heights.
-const CONTROL_MARGINS := Vector4(Design.SPACE_S, 1, Design.SPACE_S, 1)
+## Horizontal padding stays at XS so a single-glyph button's minimum width
+## (glyph + margins) still fits its fixed 24 px slot; otherwise `size` clamps
+## past the slot and RTL mirroring drifts.
+const CONTROL_MARGINS := Vector4(Design.SPACE_XS, 1, Design.SPACE_XS, 1)
 const ROAD_COLOR := Color(0.78, 0.78, 0.72)
 ## Shipped one-way arrow amber, matching the world road overlay's arrow color.
 const ONE_WAY_COLOR := Color(1.0, 0.78, 0.20, 0.90)
