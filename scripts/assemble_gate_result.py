@@ -46,10 +46,21 @@ Usage:
         --render /tmp/late_render.json --hardware-note "8c/16t / 3060 12 GB" \
         --out benchmarks/results/gate/late_metropolis_v1.json
 
+    # One compact summary line instead of the marker (requires --out PATH).
+    ./scripts/assemble_gate_result.py --json --cohort ... --out /tmp/late.json
+    # {"gate_status":"insufficient","inputs":["cohort"],"out":"late.json","status":"ok"}
+
     ./scripts/assemble_gate_result.py --self-test
 
 With no ``--out`` (or ``--out -``) the JSON goes to stdout and the marker goes
 to stderr. ``--out PATH`` writes the file and prints the marker on stdout.
+
+``--json`` requires ``--out PATH`` and replaces the marker with exactly one
+compact, sorted JSON object on stdout: ``status`` (this run), ``out`` (base
+name only), ``inputs`` (the roles that were provided), and ``gate_status``
+(the assembled document's ``complete``/``insufficient``). It carries no
+timestamps or absolute paths. Usage errors exit 2 with one bounded line on
+stderr.
 
 Exit status:
     0  assembled (``status=complete`` or ``status=insufficient``)
@@ -79,6 +90,8 @@ GATE = "G5"
 FORMAT_VERSION = 1
 MARKER = "GATE_RESULT_ASSEMBLE"
 CHECKSUM_PREFIX = "sha256:"
+ERROR_CHARS = 512
+FILE_CHARS = 120
 THRESHOLD_SOURCE = "docs/68 §5, §8.2"
 EVIDENCE_SCOPE = (
     "Copied from recorded harness output only. No renderer, GPU, FPS, frame "
@@ -1829,6 +1842,99 @@ def run_self_test() -> int:
 
         case("evaluator_passes_complete_fixture", evaluator_passes_complete_fixture)
 
+        def json_success() -> None:
+            out = directory / "json" / "late.json"
+            code, stdout, stderr = _run_cli(
+                [
+                    "--json",
+                    "--cohort",
+                    str(cohort_path),
+                    "--save",
+                    str(save_path),
+                    "--streaming",
+                    str(streaming_path),
+                    "--render",
+                    str(render_path),
+                    "--out",
+                    str(out),
+                ]
+            )
+            assert code == 0, (code, stderr)
+            assert not stderr.strip(), stderr
+            assert stdout.count("\n") == 1, stdout
+            payload = json.loads(stdout)
+            assert payload == {
+                "gate_status": "complete",
+                "inputs": ["cohort", "render", "save", "streaming"],
+                "out": "late.json",
+                "status": "ok",
+            }, payload
+            assert stdout == _compact_json(payload) + "\n", stdout
+            assert str(directory) not in stdout, stdout
+            assert out.exists()
+
+        case("json_success", json_success)
+
+        def json_deterministic() -> None:
+            out = directory / "json" / "deterministic.json"
+            argv = ["--json", "--cohort", str(cohort_path), "--out", str(out)]
+            first = _run_cli(argv)
+            second = _run_cli(argv)
+            assert first == second, (first, second)
+            assert first[0] == 0, first
+            payload = json.loads(first[1])
+            assert payload["gate_status"] == "insufficient", payload
+            assert payload["inputs"] == ["cohort"], payload
+            assert payload["out"] == "deterministic.json", payload
+
+        case("json_deterministic", json_deterministic)
+
+        def json_rejected(name: str, argv: list[str]) -> None:
+            code, stdout, stderr = _run_cli(argv)
+            assert code == 2, (name, code, stdout, stderr)
+            assert stdout == "", (name, stdout)
+            lines = stderr.strip().splitlines()
+            assert len(lines) == 1, (name, stderr)
+            prefix = "assemble_gate_result: error: "
+            assert lines[0].startswith(prefix), (name, stderr)
+            assert len(lines[0]) <= len(prefix) + ERROR_CHARS, (
+                name,
+                len(lines[0]),
+            )
+
+        def json_argument_errors() -> None:
+            out = str(directory / "json" / "never.json")
+            json_rejected("duplicate_json", ["--json", "--json", "--out", out])
+            json_rejected("json_value", ["--json=1", "--out", out])
+            json_rejected("unknown_flag", ["--json", "--bogus", "--out", out])
+            json_rejected(
+                "stray_positional", ["--json", "--out", out, "stray"]
+            )
+            json_rejected(
+                "duplicate_out", ["--json", "--out", "a.json", "--out", out]
+            )
+            json_rejected(
+                "missing_out", ["--json", "--cohort", str(cohort_path)]
+            )
+            json_rejected("stdout_out", ["--json", "--out", "-"])
+            json_rejected("self_test_combo", ["--self-test", "--json"])
+
+        case("json_argument_errors", json_argument_errors)
+
+        def json_bad_input() -> None:
+            bad = directory / "json_bad.json"
+            bad.write_text("{", encoding="utf-8")
+            out = directory / "json" / "bad_out.json"
+            code, stdout, stderr = _run_cli(
+                ["--json", "--cohort", str(bad), "--out", str(out)]
+            )
+            assert code == 2, (code, stdout, stderr)
+            assert stdout == "", stdout
+            assert "invalid JSON" in stderr, stderr
+            assert not out.exists()
+
+        case("json_bad_input", json_bad_input)
+
     if failures:
         for failure in failures:
             print(f"{MARKER}_SELFTEST_FAIL {failure}")
@@ -1845,8 +1951,130 @@ def run_self_test() -> int:
 # --- CLI -------------------------------------------------------------------
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class UsageError(Exception):
+    """A CLI usage error captured so --json can bound its stderr diagnostic."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class StrictArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that raises instead of exiting on a usage error."""
+
+    def error(self, message: str) -> None:
+        raise UsageError(message)
+
+
+class UniqueStoreAction(argparse.Action):
+    """Reject a repeated value option while preserving store behavior."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error(f"{option_string} may be given only once")
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, values)
+
+
+class UniqueFlagAction(argparse.Action):
+    """Reject a repeated presence flag (including duplicate --json)."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        **kwargs: object,
+    ) -> None:
+        kwargs.pop("nargs", None)
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        marker = "_seen_" + self.dest
+        if getattr(namespace, marker, False):
+            parser.error(f"{option_string} may be given only once")
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, True)
+
+
+def _wants_json(argv: Sequence[str]) -> bool:
+    """True when --json (or its invalid --json=VALUE form) is requested."""
+
+    for argument in argv:
+        if argument == "--":
+            return False
+        if argument == "--json" or argument.startswith("--json="):
+            return True
+    return False
+
+
+def _bounded_text(value: object, limit: int = ERROR_CHARS) -> str:
+    text = " ".join(str(value).split())
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _display_name(path: Path) -> str:
+    """Base name only: JSON output never carries an absolute path."""
+
+    return _bounded_text(path.name or "result", FILE_CHARS)
+
+
+def _compact_json(payload: dict[str, Any]) -> str:
+    """Canonical one-line JSON: sorted keys, ASCII, no optional spaces."""
+
+    return json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+
+
+def _emit_json(payload: dict[str, Any]) -> None:
+    print(_compact_json(payload))
+
+
+def _json_summary(document: dict[str, Any], out: str) -> dict[str, Any]:
+    """The --json stdout contract: only what this run actually produced."""
+
+    inputs = document.get("provenance", {}).get("inputs", {})
+    return {
+        "gate_status": document["status"],
+        "inputs": sorted(inputs),
+        "out": _display_name(Path(out)),
+        "status": "ok",
+    }
+
+
+def _usage_failure(
+    parser: argparse.ArgumentParser, message: str, json_mode: bool
+) -> int:
+    """One bounded stderr diagnostic; JSON mode never prints usage text."""
+
+    message = _bounded_text(message)
+    if json_mode:
+        print(f"assemble_gate_result: error: {message}", file=sys.stderr)
+        return 2
+    parser.print_usage(sys.stderr)
+    sys.stderr.write(f"{parser.prog}: error: {message}\n")
+    return 2
+
+
+def _build_parser() -> StrictArgumentParser:
+    parser = StrictArgumentParser(
         description=(
             "Assemble recorded 1M harness output into the docs/68 "
             "late_metropolis_v1 result schema. Measurement-free; never "
@@ -1858,24 +2086,29 @@ def _build_parser() -> argparse.ArgumentParser:
             "/tmp/cohort_1m_v1.json --save /tmp/save_1m.json --out "
             "benchmarks/results/gate/late_metropolis_v1.json"
         ),
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--cohort",
+        action=UniqueStoreAction,
         metavar="PATH",
         help="cohort_1m_v1 gate report (cohort/agent/sim/server RSS)",
     )
     parser.add_argument(
         "--save",
+        action=UniqueStoreAction,
         metavar="PATH",
         help="save_1m report (save/load time and save size)",
     )
     parser.add_argument(
         "--streaming",
+        action=UniqueStoreAction,
         metavar="PATH",
         help="streaming_scale report (stall counters when recorded)",
     )
     parser.add_argument(
         "--render",
+        action=UniqueStoreAction,
         metavar="PATH",
         help=(
             "one late render capture/summary; absent fields stay null and "
@@ -1884,39 +2117,70 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--out",
+        action=UniqueStoreAction,
         metavar="PATH",
         help="output JSON path; omit or '-' to write JSON to stdout",
     )
     parser.add_argument(
         "--scene",
+        action=UniqueStoreAction,
         default=SCENE,
         metavar="SCENE",
         help=f"assembly scene (default and only supported value: {SCENE})",
     )
     parser.add_argument(
         "--seed",
+        action=UniqueStoreAction,
         metavar="SEED",
         help="top-level seed; default is the render result's seed when present",
     )
     parser.add_argument(
         "--hardware-note",
+        action=UniqueStoreAction,
         metavar="TEXT",
         help="free-form hardware note recorded in provenance (not a metric)",
     )
     parser.add_argument(
+        "--json",
+        action=UniqueFlagAction,
+        default=False,
+        help=(
+            "print one compact JSON summary on stdout instead of the marker; "
+            "requires --out PATH (not with --self-test)"
+        ),
+    )
+    parser.add_argument(
         "--self-test",
-        action="store_true",
-        help="run temp-fixture tests for present/missing/bad/provenance cases",
+        action=UniqueFlagAction,
+        default=False,
+        help="run temp-fixture tests for present/missing/bad/provenance/JSON cases",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_wanted = _wants_json(raw_argv)
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(raw_argv)
+    except UsageError as error:
+        return _usage_failure(parser, error.message, json_wanted)
 
     if args.self_test:
+        if args.json:
+            return _usage_failure(
+                parser, "--json cannot be combined with --self-test", True
+            )
         return run_self_test()
+
+    if args.json and (args.out is None or args.out == "-"):
+        return _usage_failure(
+            parser,
+            "--json requires --out PATH; the assembled result cannot share "
+            "stdout",
+            True,
+        )
 
     try:
         document, missing, field_count = assemble_from_paths(
@@ -1929,7 +2193,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             hardware_note=args.hardware_note,
         )
     except AssemblyError as error:
-        print(f"assemble_gate_result: {error}", file=sys.stderr)
+        if args.json:
+            print(
+                f"assemble_gate_result: error: {_bounded_text(error)}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"assemble_gate_result: {error}", file=sys.stderr)
         return 2
 
     out = args.out
@@ -1949,7 +2219,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         _write_document(Path(out), document)
     except AssemblyError as error:
-        print(f"assemble_gate_result: {error}", file=sys.stderr)
+        if args.json:
+            print(
+                f"assemble_gate_result: error: {_bounded_text(error)}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"assemble_gate_result: {error}", file=sys.stderr)
         return 2
     if document["status"] != "complete" and _in_gate_results_dir(Path(out)):
         print(
@@ -1960,7 +2236,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "none exists",
             file=sys.stderr,
         )
-    print(_marker(document, missing, field_count, out))
+    if args.json:
+        _emit_json(_json_summary(document, out))
+    else:
+        print(_marker(document, missing, field_count, out))
     return 0
 
 

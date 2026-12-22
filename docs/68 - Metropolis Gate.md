@@ -916,7 +916,20 @@ cargo run --release -p townsmith-bench --bin streaming_scale > /tmp/streaming_sc
 - A multi-route summary is accepted only when it contains the documented gate route id `late_flyover_v1`; the selected route is recorded in `provenance.inputs.render.selected_route`. A wrapper with no gate route, or one whose only `late_*` route is a dev route, keeps its recorded evidence but is `insufficient` with `render.route` in `missing` and a warning. Ambiguous summaries with multiple gate/late routes are rejected.
 - For a multi-route summary, wrapper-level metric, `results`, `route`, and run-shape keys are discarded before the selected route is merged. Only the route's own evidence can satisfy the gate fields.
 - `--out` under `benchmarks/results/gate/` with a non-complete status prints a warning. `check_metropolis_gate.sh` treats a canonical file as authoritative unless it is `status=insufficient` or unreadable (a bench-runner file has no top-level `status`); in that case it prefers a complete timestamped result. The warning is advisory and the wrapper still fails closed when no complete result exists.
-- `--self-test` builds temp fixtures only (19 cases: all present, missing/partial/multi-route render, bad JSON/schema, wrong scene, no inputs, provenance, round-trip, CLI marker, missing shape fields, no gate route, malformed routes, non-gate `late_*` route, and one complete fixture that the evaluator accepts) and prints `GATE_RESULT_ASSEMBLE_SELFTEST cases=N status=ok`.
+- `--self-test` builds temp fixtures only (23 cases: all present, missing/partial/multi-route render, bad JSON/schema, wrong scene, no inputs, provenance, round-trip, CLI marker, missing shape fields, no gate route, malformed routes, non-gate `late_*` route, one complete fixture that the evaluator accepts, and JSON success/determinism/argument-error/bad-input) and prints `GATE_RESULT_ASSEMBLE_SELFTEST cases=N status=ok`.
+
+#### Assembler `--json` (2026-12-22)
+
+`./scripts/assemble_gate_result.sh --json ... --out PATH` replaces the `GATE_RESULT_ASSEMBLE` marker with exactly one compact, sorted JSON object on stdout:
+
+```text
+{"gate_status":"insufficient","inputs":["cohort"],"out":"late.json","status":"ok"}
+```
+
+- `status` is the tool result (`ok`), `out` is the output file's base name only, `inputs` lists the provided input roles in sorted order (`cohort`, `render`, `save`, `streaming`), and `gate_status` is the assembled document's `complete`/`insufficient`. No timestamps, absolute paths, host data, or gate verdict are included; the evaluator still decides pass/fail.
+- `--json` requires `--out PATH` (not `-`): the assembled document and the summary cannot share stdout. It cannot be combined with `--self-test`.
+- Arguments are strict: unknown flags, duplicate flags, `--json=VALUE`, abbreviated flags, and stray positionals exit 2. With `--json`, errors print one bounded `assemble_gate_result: error: ...` line on stderr and nothing on stdout; without it, the existing argparse usage/error text is unchanged.
+- Without `--json`, the text marker and the assembled document are byte-identical to before.
 
 > [!warning] This only assembles evidence; it cannot create a pass
 > The assembler does not render, run C1/C2, verify a hash, or decide pass/fail. It cannot turn a missing render into a pass, and `status=complete` means "the required fields are present for the evaluator to judge", not "M5 is met". A copied RTX 4080 or short phase-0 route is still non-reference/dev evidence; a phase-0 route is not the documented gate route, so the assembler keeps that artifact `insufficient`. The evaluator still reports `insufficient` or fails the thresholds, and the signed report in §10.2 is still required.
