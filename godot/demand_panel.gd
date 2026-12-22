@@ -23,6 +23,13 @@ extends VBoxContainer
 ## accessibility properties, so the dashboard's 0.5 s cadence allocates no
 ## nodes. The four rows plus the hints row are focusable buttons that reuse the
 ## build strip's gold focus ring and are wired into a vertical focus ring.
+##
+## A focusable **Sort** action cycles the session-only presentation order
+## (Default / Name / Status / Value). Default keeps the exact legacy row order
+## and export bytes; every other mode is a deterministic total order with the
+## canonical row key as the final tie-breaker. The displayed rows and the
+## Copy/Export TSV share the active order; sorting never mutates a store, save
+## field, or checksum.
 
 signal hints_toggle_requested
 
@@ -59,6 +66,55 @@ const ROW_WASTE_FILL := "waste_fill"
 const ROW_WASTE_HYGIENE := "waste_hygiene"
 const ROW_WASTE_BLOCKED := "waste_blocked"
 const WASTE_ROW_KEYS := [ROW_WASTE_FILL, ROW_WASTE_HYGIENE, ROW_WASTE_BLOCKED]
+const ROW_HINTS := "hints"
+
+## Canonical row order (the legacy display order and the Default sort).
+const ALL_ROW_KEYS: Array[String] = [
+	ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION, ROW_HEALTH,
+	ROW_SAFETY, ROW_WASTE_FILL, ROW_WASTE_HYGIENE, ROW_WASTE_BLOCKED,
+	ROW_TOURISM, ROW_HINTS,
+]
+
+const SORT_DEFAULT := "default"
+const SORT_NAME := "name"
+const SORT_STATUS := "status"
+const SORT_VALUE := "value"
+const SORT_ORDER: Array[String] = [
+	SORT_DEFAULT, SORT_NAME, SORT_STATUS, SORT_VALUE,
+]
+const SORT_KEYS := {
+	"default": "base.ui.demand.sort.default",
+	"name": "base.ui.demand.sort.name",
+	"status": "base.ui.demand.sort.status",
+	"value": "base.ui.demand.sort.value",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"name": "Name",
+	"status": "Status",
+	"value": "Value",
+}
+
+## Attention-first status order for the Status sort; unknown codes rank last.
+const STATUS_SORT_RANK := {
+	"short": 0,
+	"at_risk": 1,
+	"blocked": 2,
+	"full": 3,
+	"watch": 4,
+	"low": 5,
+	"fair": 6,
+	"stable": 7,
+	"filling": 8,
+	"active": 9,
+	"healthy": 10,
+	"safe": 11,
+	"balanced": 12,
+	"over": 13,
+	"clean": 14,
+	"clear": 15,
+	"unavailable": 16,
+}
 
 const STATE_FULL := "full"
 const STATE_FILLING := "filling"
@@ -140,6 +196,23 @@ var _last_announcement := ""
 var _last_announcement_kind := ""
 var _announce_count := 0
 
+# --- sort state (session-only presentation) ---------------------------------
+var _sort_host: VBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
+var _display_keys: Array[String] = []
+var _row_units: Dictionary = {}
+var _row_headers: Dictionary = {}
+var _row_homes: Dictionary = {}
+var _key_by_header: Dictionary = {}
+var _titles: Dictionary = {}
+var _sort_values: Dictionary = {}
+var _sort_has_value: Dictionary = {}
+var _waste_section: VBoxContainer
+var _tourism_section: VBoxContainer
+var _hints_section: VBoxContainer
+var _hints_group: VBoxContainer
+
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -153,6 +226,15 @@ func _init() -> void:
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
+
+	# Flat sort host sits directly below the title. It stays hidden in Default
+	# (the legacy nested row layout is untouched) and only receives the row
+	# units while a non-Default presentation order is active.
+	_sort_host = VBoxContainer.new()
+	_sort_host.name = "DemandSortHost"
+	_sort_host.add_theme_constant_override("separation", 0)
+	_sort_host.visible = false
+	add_child(_sort_host)
 
 	for key in ROW_KEYS:
 		var row := VBoxContainer.new()
@@ -194,14 +276,43 @@ func _init() -> void:
 		_texts[key] = ""
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
+		_register_row_unit(key, row, header)
 
 	_build_waste_section()
 	_build_tourism_section()
 	_build_hints_section()
 	_build_actions()
+	_display_keys = ALL_ROW_KEYS.duplicate()
+	_capture_row_homes()
+	_refresh_sort_label()
 
 
-## Focusable Copy / Export TSV actions sit after the hints section so the
+## Remember one sortable row unit (the VBox holding its header and details) and
+## the focusable header that represents it in the focus ring.
+func _register_row_unit(key: String, unit: Node, header: Button) -> void:
+	_row_units[key] = unit
+	_row_headers[key] = header
+	_key_by_header[header] = key
+	_titles[key] = ""
+	_sort_values[key] = 0.0
+	_sort_has_value[key] = false
+
+
+## Original parent/index of every row unit, used to restore the exact legacy
+## layout when the sort returns to Default.
+func _capture_row_homes() -> void:
+	_row_homes.clear()
+	for key in ALL_ROW_KEYS:
+		var unit: Node = _row_units.get(key)
+		if unit == null or unit.get_parent() == null:
+			continue
+		_row_homes[key] = {
+			"parent": unit.get_parent(),
+			"index": unit.get_index(),
+		}
+
+
+## Focusable Sort / Copy / Export TSV actions sit after the hints section so the
 ## existing row order and focus indices stay unchanged. They are hidden and
 ## disabled until the section is visible with modeled demand data.
 func _build_actions() -> void:
@@ -210,6 +321,10 @@ func _build_actions() -> void:
 	_action_bar.add_theme_constant_override("separation", 6)
 	_action_bar.visible = false
 	add_child(_action_bar)
+
+	_sort_button = _make_action_button("Sort: Default", "DemandSort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_action_bar.add_child(_sort_button)
 
 	_copy_button = _make_action_button("Copy", "DemandCopy")
 	_copy_button.pressed.connect(_on_copy_pressed)
@@ -282,6 +397,7 @@ func _build_tourism_section() -> void:
 	section.name = "TourismSection"
 	section.add_theme_constant_override("separation", 0)
 	add_child(section)
+	_tourism_section = section
 
 	var row := VBoxContainer.new()
 	row.name = "TourismRow"
@@ -324,6 +440,7 @@ func _build_tourism_section() -> void:
 	_texts[ROW_TOURISM] = ""
 	_a11y_names[ROW_TOURISM] = ""
 	_a11y_descriptions[ROW_TOURISM] = ""
+	_register_row_unit(ROW_TOURISM, row, header)
 
 
 ## The hints section is appended after the three density rows so their indices,
@@ -333,6 +450,14 @@ func _build_hints_section() -> void:
 	section.name = "DemandHintsSection"
 	section.add_theme_constant_override("separation", 0)
 	add_child(section)
+	_hints_section = section
+
+	# One sortable unit keeps the toggle header, legend, and why line together
+	# when a non-Default order flattens the rows.
+	_hints_group = VBoxContainer.new()
+	_hints_group.name = "DemandHintsRow"
+	_hints_group.add_theme_constant_override("separation", 0)
+	section.add_child(_hints_group)
 
 	_hints_header = Button.new()
 	_hints_header.name = "DemandHintsHeader"
@@ -350,7 +475,7 @@ func _build_hints_section() -> void:
 	_hints_header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
 	_hints_header.add_theme_stylebox_override("focus", _make_focus_ring())
 	_hints_header.pressed.connect(_press_hints)
-	section.add_child(_hints_header)
+	_hints_group.add_child(_hints_header)
 	_rows.append(_hints_header)
 
 	_hints_legend = Label.new()
@@ -360,7 +485,7 @@ func _build_hints_section() -> void:
 	_hints_legend.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hints_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_legend.focus_mode = Control.FOCUS_NONE
-	section.add_child(_hints_legend)
+	_hints_group.add_child(_hints_legend)
 
 	_hints_reason = Label.new()
 	_hints_reason.name = "DemandHintsReason"
@@ -369,7 +494,8 @@ func _build_hints_section() -> void:
 	_hints_reason.add_theme_color_override("font_color", TEXT_COLOR)
 	_hints_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_reason.focus_mode = Control.FOCUS_NONE
-	section.add_child(_hints_reason)
+	_hints_group.add_child(_hints_reason)
+	_register_row_unit(ROW_HINTS, _hints_group, _hints_header)
 
 
 func _ready() -> void:
@@ -387,6 +513,7 @@ func _build_waste_section() -> void:
 	section.name = "WasteSection"
 	section.add_theme_constant_override("separation", 0)
 	add_child(section)
+	_waste_section = section
 	for key in WASTE_ROW_KEYS:
 		var row := VBoxContainer.new()
 		row.name = "%sRow" % str(key).to_pascal_case()
@@ -429,6 +556,7 @@ func _build_waste_section() -> void:
 		_texts[key] = ""
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
+		_register_row_unit(key, row, header)
 
 
 ## Feed the live `waste_state()` dictionary. The section only formats it; no
@@ -437,6 +565,7 @@ func set_waste_state(state: Dictionary) -> void:
 	_waste_state = state.duplicate(true)
 	_refresh_waste()
 	_sync_actions()
+	_resort_if_active()
 
 
 ## Feed the live `crime_state()` dictionary. The row only formats it.
@@ -444,6 +573,7 @@ func set_crime_state(state: Dictionary) -> void:
 	_crime_state = state.duplicate(true)
 	_refresh_safety()
 	_sync_actions()
+	_resort_if_active()
 
 
 ## Feed the live `tourism_state()` dictionary. The row only formats it.
@@ -451,6 +581,7 @@ func set_tourism_state(state: Dictionary) -> void:
 	_tourism_state = state.duplicate(true)
 	_refresh_tourism()
 	_sync_actions()
+	_resort_if_active()
 
 
 ## Warning line for the HUD, or `""` when waste is closed or healthy. A full
@@ -493,6 +624,10 @@ func configure(i18n) -> void:
 	_refresh_tourism()
 	_sync_actions()
 	_wire_action_neighbors()
+	if _sort_mode != SORT_DEFAULT:
+		_apply_display_order()
+	else:
+		_refresh_sort_label()
 
 
 ## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
@@ -501,6 +636,7 @@ func set_hints_state(state: Dictionary) -> void:
 	_hints_state = state.duplicate(true)
 	_refresh_hints()
 	_sync_actions()
+	_resort_if_active()
 
 
 ## Rewrite the rows from live bridge dictionaries. Returns the status of each
@@ -511,6 +647,10 @@ func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {},
 	_health_state = health.duplicate(true) if health is Dictionary else {}
 	if tourism is Dictionary:
 		_tourism_state = (tourism as Dictionary).duplicate(true)
+	if not _has_model() and _sort_mode != SORT_DEFAULT:
+		# Session-only sort: a closed/unavailable model returns to Default so a
+		# reopened panel never inherits a stale order.
+		reset_sort(false)
 	_refresh_titles()
 	_refresh_housing(city)
 	_refresh_jobs(city)
@@ -524,6 +664,7 @@ func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {},
 	_refresh_tourism()
 	_sync_actions()
 	_wire_action_neighbors()
+	_resort_if_active()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
@@ -625,10 +766,24 @@ func move_focus(step: int) -> int:
 
 ## Handle the pad actions the section owns. Up/Down keep the existing row wrap
 ## (and the hints row Accept toggle); Left on the first row and Right on the
-## last row enter the Copy/Export pair, where Left/Right switch, Accept
-## activates, Up returns to the hints row, and Down returns to the first row.
+## last row enter the action bar, where Left/Right switch (or cycle the Sort
+## mode while it owns focus), Accept activates, Up returns to the last row, and
+## Down returns to the first row.
 ## The host closes the dashboard on `ui_cancel`, so it stays unhandled here.
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right":
+				return cycle_sort(1)
+			"ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				return focus_last()
+			"ui_down":
+				return focus_first()
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -669,15 +824,24 @@ func handle_pad(action: String) -> bool:
 	return false
 
 
-## Keyboard path for the Copy/Export pair and Ctrl+C while the section owns
-## focus. Enter/Space/A activate the focused action and Left/Right switch the
-## pair; row activation stays on the existing Button/focus path.
+## Keyboard path for the action bar and Ctrl+C while the section owns focus.
+## Enter/Space/A activate the focused action, Left/Right switch the action ring,
+## and Left/Right/Enter/Space/A cycle the Sort mode while it owns focus; row
+## activation stays on the existing Button/focus path.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
 	if ctrl and not shift and code == KEY_C:
 		copy_demand()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code == KEY_LEFT:
+				return cycle_sort(-1)
+			if code == KEY_RIGHT or code in [
+					KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return cycle_sort(1)
+		return false
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -760,6 +924,9 @@ func _refresh_hints() -> void:
 				"unit": _t("base.ui.demand.hints.unit", "Unit: search hints for unmet demand."),
 			}
 		)
+		_titles[ROW_HINTS] = _t("base.ui.demand.hints.title", "Demand hints")
+		_statuses[ROW_HINTS] = STATE_UNAVAILABLE
+		_set_sort_value(ROW_HINTS, 0.0, false)
 		_apply_hints_text()
 		return
 
@@ -827,6 +994,9 @@ func _refresh_hints() -> void:
 		}),
 		A11Y_DESCRIPTION_LIMIT
 	)
+	_titles[ROW_HINTS] = _t("base.ui.demand.hints.title", "Demand hints")
+	_statuses[ROW_HINTS] = STATE_ACTIVE
+	_set_sort_value(ROW_HINTS, float(housing_gap + jobs_gap), true)
 	_apply_hints_text()
 
 
@@ -849,26 +1019,31 @@ func _wire_focus_ring() -> void:
 		_rows[index].focus_neighbor_bottom = next.get_path()
 
 
-## Wire the Copy/Export pair to each other and to the first/last row edges so
-## the pair joins the existing focus ring without changing the row Up/Down
-## wrap order.
+## Wire the Sort / Copy / Export actions into one horizontal ring and connect
+## them to the first/last row edges so the actions join the existing focus ring
+## without changing the row Up/Down wrap order. The legacy Copy/Export adjacency
+## (Copy right reaches Export, Export left reaches Copy) is preserved.
 func _wire_action_neighbors() -> void:
-	if _copy_button == null or _export_button == null or not is_inside_tree() \
+	if _sort_button == null or _copy_button == null or _export_button == null \
+			or not is_inside_tree() \
+			or not _sort_button.is_inside_tree() \
 			or not _copy_button.is_inside_tree() \
 			or not _export_button.is_inside_tree():
 		return
-	_copy_button.focus_neighbor_left = _export_button.get_path()
-	_copy_button.focus_neighbor_right = _export_button.get_path()
-	_export_button.focus_neighbor_left = _copy_button.get_path()
-	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var actions: Array = [_sort_button, _copy_button, _export_button]
+	for index in actions.size():
+		var action: Button = actions[index]
+		action.focus_neighbor_left = (actions[
+			(index - 1 + actions.size()) % actions.size()] as Button).get_path()
+		action.focus_neighbor_right = (actions[
+			(index + 1) % actions.size()] as Button).get_path()
 	if _rows.is_empty():
 		return
 	var first_row: Button = _rows[0]
 	var last_row: Button = _rows[_rows.size() - 1]
-	_copy_button.focus_neighbor_top = last_row.get_path()
-	_export_button.focus_neighbor_top = last_row.get_path()
-	_copy_button.focus_neighbor_bottom = first_row.get_path()
-	_export_button.focus_neighbor_bottom = first_row.get_path()
+	for action in actions:
+		(action as Button).focus_neighbor_top = last_row.get_path()
+		(action as Button).focus_neighbor_bottom = first_row.get_path()
 	if _actions_enabled():
 		first_row.focus_neighbor_left = _export_button.get_path()
 		last_row.focus_neighbor_right = _copy_button.get_path()
@@ -898,6 +1073,7 @@ func _refresh_titles() -> void:
 
 
 func _refresh_action_texts() -> void:
+	_refresh_sort_label()
 	if _copy_button != null:
 		_copy_button.text = _t("base.ui.demand.copy", "Copy")
 		_copy_button.accessibility_name = _clip(
@@ -965,6 +1141,7 @@ func _refresh_housing(city: Dictionary) -> void:
 		detail,
 		_t("base.ui.demand.unit.housing", "Unit: residents needing a home versus completed housing slots.")
 	)
+	_set_sort_value(ROW_HOUSING, float(demand), true)
 
 
 func _refresh_jobs(city: Dictionary) -> void:
@@ -995,6 +1172,7 @@ func _refresh_jobs(city: Dictionary) -> void:
 		detail,
 		_t("base.ui.demand.unit.jobs", "Unit: workers seeking work versus completed job slots.")
 	)
+	_set_sort_value(ROW_JOBS, float(workers), true)
 
 
 func _refresh_utilities(utilities: Dictionary) -> void:
@@ -1009,8 +1187,10 @@ func _refresh_utilities(utilities: Dictionary) -> void:
 		return
 	var states: Array[String] = []
 	var segments: Array[String] = []
+	var total_demand := 0.0
 	for kind in kinds:
 		var demand := _float(utilities, "%s_demand" % kind)
+		total_demand += demand
 		var capacity := _float(utilities, "%s_capacity" % kind)
 		var served := _float(utilities, "%s_served" % kind)
 		var state := _classify_service(demand, capacity, served)
@@ -1054,6 +1234,7 @@ func _refresh_utilities(utilities: Dictionary) -> void:
 			"Unit: demand units versus installed site capacity; headroom is capacity minus demand."
 		)
 	)
+	_set_sort_value(ROW_UTILITIES, total_demand, true)
 
 
 func _refresh_education(city: Dictionary) -> void:
@@ -1084,6 +1265,7 @@ func _refresh_education(city: Dictionary) -> void:
 			"Unit: students taught versus school seats; qualified is the workforce share."
 		)
 	)
+	_set_sort_value(ROW_EDUCATION, students, true)
 
 func _refresh_health(health: Dictionary) -> void:
 	var open := bool(health.get("ok", false)) and bool(health.get("open", false))
@@ -1119,6 +1301,7 @@ func _refresh_health(health: Dictionary) -> void:
 			"Unit: sick residents, illness share, health stat, and absent workers."
 		)
 	)
+	_set_sort_value(ROW_HEALTH, sick, true)
 
 func _refresh_safety() -> void:
 	var open := bool(_crime_state.get("ok", false)) and bool(_crime_state.get("open", false))
@@ -1152,6 +1335,7 @@ func _refresh_safety() -> void:
 			"Unit: crime rate, safety stat, and tax-income multiplier under police coverage."
 		)
 	)
+	_set_sort_value(ROW_SAFETY, rate, true)
 
 func _waste_title(key: String) -> String:
 	if key == ROW_WASTE_HYGIENE:
@@ -1215,6 +1399,7 @@ func _refresh_waste() -> void:
 			"Unit: landfill fill percentage and stored waste versus capacity."
 		)
 	)
+	_set_sort_value(ROW_WASTE_FILL, percent, true)
 
 	var hygiene_state := STATE_CLEAN
 	if hygiene < LOW_HYGIENE:
@@ -1239,6 +1424,7 @@ func _refresh_waste() -> void:
 			"Unit: mean home hygiene; below 50% is low."
 		)
 	)
+	_set_sort_value(ROW_WASTE_HYGIENE, hygiene * 100.0, true)
 
 	var blocked_state := STATE_BLOCKED if blocked > 0 else STATE_CLEAR
 	_set_row(
@@ -1255,6 +1441,7 @@ func _refresh_waste() -> void:
 			"Unit: landfills with no room left."
 		)
 	)
+	_set_sort_value(ROW_WASTE_BLOCKED, float(blocked), true)
 
 	if blocked > 0:
 		_waste_warning = _t(
@@ -1305,6 +1492,7 @@ func _refresh_tourism() -> void:
 			"Unit: visitors, overnight beds used versus capacity, and daily spend."
 		)
 	)
+	_set_sort_value(ROW_TOURISM, visitors, true)
 
 
 func _set_row(key: String, title: String, state: String, detail: String, unit: String) -> void:
@@ -1316,6 +1504,7 @@ func _set_row(key: String, title: String, state: String, detail: String, unit: S
 	(entry["detail"] as Label).text = detail
 	_statuses[key] = state
 	_texts[key] = header_text
+	_titles[key] = title
 	var a11y_label := _a11y_label(key, title)
 	var name := _t(
 		"base.ui.demand.a11y.row_name",
@@ -1342,6 +1531,8 @@ func _set_unavailable(key: String, fallback_title: String, fallback_label: Strin
 	(entry["detail"] as Label).text = dash
 	_statuses[key] = STATE_UNAVAILABLE
 	_texts[key] = header.text
+	_titles[key] = title
+	_set_sort_value(key, 0.0, false)
 	var label := _t("base.ui.demand.a11y.%s" % key, fallback_label)
 	var name := _t(
 		"base.ui.demand.a11y.row_name",
@@ -1529,6 +1720,7 @@ func export_button() -> Button:
 
 func actions_visible() -> bool:
 	return _actions_enabled() and _action_bar != null and _action_bar.visible \
+		and _sort_button != null and _sort_button.visible \
 		and _copy_button != null and _copy_button.visible \
 		and _export_button != null and _export_button.visible
 
@@ -1590,6 +1782,8 @@ func live_text() -> String:
 
 
 func has_action_focus() -> bool:
+	if _sort_button != null and _sort_button.has_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
@@ -1600,11 +1794,22 @@ func has_control_focus() -> bool:
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
 		return "export"
 	return ""
+
+
+func focus_sort() -> bool:
+	if _sort_button == null or not _sort_button.is_visible_in_tree() \
+			or _sort_button.disabled \
+			or _sort_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
 
 
 func focus_copy() -> bool:
@@ -1626,9 +1831,9 @@ func focus_export() -> bool:
 
 
 func action_focus_neighbors_ok() -> bool:
-	if _copy_button == null or _export_button == null:
+	if _sort_button == null or _copy_button == null or _export_button == null:
 		return false
-	for button in [_copy_button, _export_button]:
+	for button in [_sort_button, _copy_button, _export_button]:
 		if not button.has_theme_stylebox_override("focus"):
 			return false
 		if button.focus_mode != Control.FOCUS_ALL:
@@ -1643,6 +1848,11 @@ func action_focus_neighbors_ok() -> bool:
 
 func accessibility_snapshot() -> Dictionary:
 	return {
+		"sort": str(_sort_button.accessibility_name) if _sort_button != null else "",
+		"sort_desc": str(_sort_button.accessibility_description) \
+			if _sort_button != null else "",
+		"sort_text": _sort_button.text if _sort_button != null else "",
+		"sort_mode": _sort_mode,
 		"copy": str(_copy_button.accessibility_name) if _copy_button != null else "",
 		"copy_desc": str(_copy_button.accessibility_description) \
 			if _copy_button != null else "",
@@ -1753,6 +1963,11 @@ func _sync_actions() -> void:
 	var enabled := _actions_enabled()
 	if _action_bar != null:
 		_action_bar.visible = enabled
+	if _sort_button != null:
+		_sort_button.visible = enabled
+		_sort_button.disabled = not enabled
+		_sort_button.focus_mode = (
+			Control.FOCUS_ALL if enabled else Control.FOCUS_NONE)
 	if _copy_button != null:
 		_copy_button.visible = enabled
 		_copy_button.disabled = not enabled
@@ -1771,10 +1986,14 @@ func _sync_actions() -> void:
 func _on_visibility_changed() -> void:
 	if not is_inside_tree():
 		return
+	if not is_visible_in_tree():
+		reset_sort(false)
 	_sync_actions()
 
 
 func _release_action_focus() -> void:
+	if _sort_button != null and _sort_button.has_focus():
+		_sort_button.release_focus()
 	if _copy_button != null and _copy_button.has_focus():
 		_copy_button.release_focus()
 	if _export_button != null and _export_button.has_focus():
@@ -1782,18 +2001,21 @@ func _release_action_focus() -> void:
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_sort_button, _copy_button, _export_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		if actions[i] != null and (actions[i] as Button).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	if actions[next] != null:
+		(actions[next] as Button).grab_focus()
 
 
 func _activate_action() -> void:
-	if _copy_button != null and _copy_button.has_focus():
+	if _sort_button != null and _sort_button.has_focus():
+		cycle_sort(1)
+	elif _copy_button != null and _copy_button.has_focus():
 		copy_demand()
 	elif _export_button != null and _export_button.has_focus():
 		export_demand()
@@ -1809,6 +2031,291 @@ func _on_export_pressed() -> void:
 	if not is_visible_in_tree():
 		return
 	export_demand()
+
+
+# --- sort ------------------------------------------------------------------
+
+## Deterministic presentation-only sort modes; Default is the legacy order.
+func sort_modes() -> Array:
+	return SORT_ORDER.duplicate()
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) \
+		if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and _sort_button.has_focus()
+
+
+## True while sorting can change something: modeled data and a visible panel.
+func sort_available() -> bool:
+	return _sort_button != null and not _sort_button.disabled \
+		and _sort_button.focus_mode == Control.FOCUS_ALL \
+		and _actions_enabled()
+
+
+## Row keys in current display order (Default is the canonical build order).
+func display_order() -> Array[String]:
+	return _display_keys.duplicate()
+
+
+## Canonical row key at one display index, or `""` when out of range.
+func row_key(index: int) -> String:
+	if index < 0 or index >= _display_keys.size():
+		return ""
+	return _display_keys[index]
+
+
+## Cycle the session-only display sort (Default -> Name -> Status -> Value).
+func cycle_sort(step: int = 1, announce_change: bool = true) -> bool:
+	if not sort_available():
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	return select_sort(next, announce_change)
+
+
+## Select a known deterministic sort mode directly. Unknown codes are refused;
+## reselecting the active mode is a no-op that returns false.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	var normalized := mode.strip_edges()
+	if normalized.is_empty():
+		normalized = SORT_DEFAULT
+	if not SORT_ORDER.has(normalized) or not sort_available() \
+			or normalized == _sort_mode:
+		return false
+	_sort_mode = normalized
+	_apply_display_order()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Restore Default (the exact legacy layout and export bytes).
+func reset_sort(announce_change: bool = false) -> void:
+	if _sort_mode == SORT_DEFAULT:
+		_refresh_sort_label()
+		return
+	_sort_mode = SORT_DEFAULT
+	_apply_display_order()
+	if announce_change and _has_model() and is_visible_in_tree():
+		_announce(_sort_announcement(), "sort")
+
+
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus() and is_inside_tree():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+func _sort_mode_text(mode: String) -> String:
+	return _t(
+		str(SORT_KEYS.get(mode, "base.ui.demand.sort.default")),
+		str(SORT_FALLBACKS.get(mode, "Default"))
+	)
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(_t(
+		"base.ui.demand.sort.label", "Sort: {mode}", {"mode": mode_text}
+	), A11Y_NAME_LIMIT)
+	_sort_button.tooltip_text = _sort_button.text
+	_sort_button.accessibility_name = _clip(_t(
+		"base.ui.demand.sort.a11y_name", "Sort demand rows: {mode}",
+		{"mode": mode_text}
+	), A11Y_NAME_LIMIT)
+	_sort_button.accessibility_description = _clip(_t(
+		"base.ui.demand.sort.desc",
+		"Press Enter, Space, A, Left, or Right to change the demand sort order."
+	), A11Y_DESCRIPTION_LIMIT)
+
+
+func _sort_announcement() -> String:
+	return _t(
+		"base.ui.demand.sort.announce", "Sorted by {mode}. {count} rows.",
+		{
+			"mode": _sort_mode_text(_sort_mode),
+			"count": _fmt_int(_display_keys.size()),
+		}
+	)
+
+
+## Apply the active mode: Default restores every row to its original parent and
+## index; other modes flatten the row units into the sort host in the computed
+## order. Focus follows the same row key across the reorder.
+func _apply_display_order() -> void:
+	var focused_key := _focused_row_key()
+	_display_keys = _sorted_keys()
+	if _sort_mode == SORT_DEFAULT:
+		_restore_row_homes()
+		if _sort_host != null:
+			_sort_host.visible = false
+	else:
+		_flatten_rows()
+		for index in _display_keys.size():
+			var unit: Node = _row_units.get(_display_keys[index])
+			if unit != null:
+				_sort_host.move_child(unit, index)
+		_sort_host.visible = true
+	_sync_rows_array()
+	_wire_focus_ring()
+	_wire_action_neighbors()
+	_refresh_sort_label()
+	_restore_row_focus(focused_key)
+
+
+func _sorted_keys() -> Array[String]:
+	var keys: Array[String] = ALL_ROW_KEYS.duplicate()
+	if _sort_mode == SORT_DEFAULT:
+		return keys
+	keys.sort_custom(_sort_key_before)
+	return keys
+
+
+func _sort_key_before(left: String, right: String) -> bool:
+	var compared := _compare_sort_keys(left, right)
+	if compared != 0:
+		return compared < 0
+	return left < right
+
+
+func _compare_sort_keys(left: String, right: String) -> int:
+	if _sort_mode == SORT_NAME:
+		return _title_for(left).naturalnocasecmp_to(_title_for(right))
+	if _sort_mode == SORT_STATUS:
+		return _status_rank(left) - _status_rank(right)
+	if _sort_mode == SORT_VALUE:
+		var left_has: bool = bool(_sort_has_value.get(left, false))
+		var right_has: bool = bool(_sort_has_value.get(right, false))
+		if left_has != right_has:
+			return -1 if left_has else 1
+		if left_has:
+			var left_value := float(_sort_values.get(left, 0.0))
+			var right_value := float(_sort_values.get(right, 0.0))
+			if left_value != right_value:
+				return -1 if left_value > right_value else 1
+	return 0
+
+
+func _title_for(key: String) -> String:
+	var title := str(_titles.get(key, ""))
+	return key if title.is_empty() else title
+
+
+func _status_rank(key: String) -> int:
+	var status := str(_statuses.get(key, STATE_UNAVAILABLE))
+	return int(STATUS_SORT_RANK.get(status, STATUS_SORT_RANK.size()))
+
+
+## Move every row unit into the flat sort host and hide the now-empty legacy
+## section wrappers. Only used for non-Default modes.
+func _flatten_rows() -> void:
+	if _sort_host == null:
+		return
+	for key in ALL_ROW_KEYS:
+		var unit: Node = _row_units.get(key)
+		if unit == null or unit.get_parent() == _sort_host:
+			continue
+		if unit.get_parent() != null:
+			unit.get_parent().remove_child(unit)
+		_sort_host.add_child(unit)
+	for section in [_waste_section, _tourism_section, _hints_section]:
+		if section != null:
+			section.visible = false
+
+
+## Put every row unit back under its original parent at its original index and
+## restore the legacy section wrappers.
+func _restore_row_homes() -> void:
+	for key in ALL_ROW_KEYS:
+		var unit: Node = _row_units.get(key)
+		var home: Dictionary = _row_homes.get(key, {})
+		if unit == null or home.is_empty():
+			continue
+		var parent: Node = home.get("parent", null)
+		if parent == null or not is_instance_valid(parent):
+			continue
+		var target := int(home.get("index", 0))
+		if unit.get_parent() == parent:
+			parent.move_child(unit, target)
+			continue
+		if unit.get_parent() != null:
+			unit.get_parent().remove_child(unit)
+		parent.add_child(unit)
+		parent.move_child(unit, target)
+	for section in [_waste_section, _tourism_section, _hints_section]:
+		if section != null:
+			section.visible = true
+
+
+## Rebuild the focus-order array from the display order and refresh the cached
+## per-key button index.
+func _sync_rows_array() -> void:
+	_rows.clear()
+	for key in _display_keys:
+		var header = _row_headers.get(key)
+		if header is Button:
+			_rows.append(header)
+	for key in _by_key:
+		var entry: Dictionary = _by_key[key]
+		entry["button_index"] = _display_keys.find(key)
+
+
+func _focused_row_key() -> String:
+	for header in _rows:
+		if header.has_focus():
+			return str(_key_by_header.get(header, ""))
+	return ""
+
+
+func _restore_row_focus(key: String) -> void:
+	if key.is_empty() or not is_inside_tree():
+		return
+	var header = _row_headers.get(key)
+	if header is Button and (header as Button).is_inside_tree() \
+			and (header as Button).is_visible_in_tree():
+		(header as Button).grab_focus()
+
+
+func _set_sort_value(key: String, value: float, available: bool) -> void:
+	_sort_values[key] = value if available and is_finite(value) else 0.0
+	_sort_has_value[key] = available and is_finite(value)
+
+
+## Recompute the presentation order after titles/values changed. Default needs
+## no work because it never sorts; an unchanged order skips the focus churn.
+func _resort_if_active() -> void:
+	if _sort_mode == SORT_DEFAULT:
+		return
+	if _sorted_keys() == _display_keys:
+		return
+	_apply_display_order()
 
 
 func _set_status(text: String) -> void:
@@ -2743,23 +3250,66 @@ func export_columns() -> Array:
 	]
 
 
-## Full modeled demand payload in fixed deterministic order: Housing, Jobs,
-## Utilities (water then power), Education, Health, Safety, Waste, Tourism,
-## Demand hints. Independent of UI focus, expansion, display caps, and payload
-## key order. Absent/invalid/negative fields render `—` with localized reasons.
+## Map one display row to its export section block. The three waste rows share
+## the single Waste block, so the block is emitted at the first waste row.
+func _export_block_for(key: String) -> String:
+	match key:
+		ROW_HOUSING:
+			return "housing"
+		ROW_JOBS:
+			return "jobs"
+		ROW_UTILITIES:
+			return "utilities"
+		ROW_EDUCATION:
+			return "education"
+		ROW_HEALTH:
+			return "health"
+		ROW_SAFETY:
+			return "safety"
+		ROW_WASTE_FILL, ROW_WASTE_HYGIENE, ROW_WASTE_BLOCKED:
+			return "waste"
+		ROW_TOURISM:
+			return "tourism"
+		ROW_HINTS:
+			return "hints"
+	return ""
+
+
+## Full modeled demand payload in the active presentation order. Default keeps
+## the fixed section order: Housing, Jobs, Utilities (water then power),
+## Education, Health, Safety, Waste, Tourism, Demand hints. A sorted view emits
+## each section block at its first displayed row. Independent of UI focus,
+## expansion, display caps, and payload key order. Absent/invalid/negative
+## fields render `—` with localized reasons.
 func export_rows() -> Array:
 	var rows: Array = []
 	if not _has_model():
 		return rows
-	_append_housing_rows(rows)
-	_append_jobs_rows(rows)
-	_append_utility_rows(rows)
-	_append_education_rows(rows)
-	_append_health_rows(rows)
-	_append_safety_rows(rows)
-	_append_waste_rows(rows)
-	_append_tourism_rows(rows)
-	_append_hints_rows(rows)
+	var emitted: Dictionary = {}
+	for key in _display_keys:
+		var block := _export_block_for(key)
+		if block.is_empty() or emitted.has(block):
+			continue
+		emitted[block] = true
+		match block:
+			"housing":
+				_append_housing_rows(rows)
+			"jobs":
+				_append_jobs_rows(rows)
+			"utilities":
+				_append_utility_rows(rows)
+			"education":
+				_append_education_rows(rows)
+			"health":
+				_append_health_rows(rows)
+			"safety":
+				_append_safety_rows(rows)
+			"waste":
+				_append_waste_rows(rows)
+			"tourism":
+				_append_tourism_rows(rows)
+			"hints":
+				_append_hints_rows(rows)
 	return rows
 
 
