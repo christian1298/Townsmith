@@ -19,8 +19,9 @@ extends RefCounted
 ## read this text".
 
 const ColorMode = preload("res://color_mode.gd")
-## Design-system tokens for the migrated main-menu rows (docs/13 §7). Shared
-## constants above still serve the pause menu, controls overlay, HUD, and editor.
+## Design-system tokens for the migrated main-menu and pause rows (docs/13
+## §7). Shared constants above still serve the controls overlay, HUD, and
+## editor.
 const Design = preload("res://ui_theme.gd")
 
 ## Normal text threshold.
@@ -85,15 +86,15 @@ const AUDIT_ROWS := [
 	{"name": "main_menu.settings.option", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
 	{"name": "main_menu.settings.value", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false, "fg_mode": "menu_accent"},
 	{"name": "main_menu.settings.status", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false, "fg_mode": "menu_accent"},
-	{"name": "pause.title", "fg": TITLE_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 30, "large": true},
-	{"name": "pause.button", "fg": CONTROL_TEXT_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 19, "large": false},
-	{"name": "pause.settings.note", "fg": MUTED_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 13, "large": false},
-	{"name": "pause.status", "fg": PAUSE_STATUS_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 14, "large": false},
-	{"name": "pause.hint", "fg": MUTED_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 13, "large": false},
-	{"name": "pause.settings.label", "fg": PAUSE_SETTINGS_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 15, "large": false},
-	{"name": "pause.volume.value", "fg": PAUSE_VALUE_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 14, "large": false},
-	{"name": "pause.confirm.title", "fg": PAUSE_CONFIRM_TITLE_COLOR, "bg": PAUSE_CONFIRM_BG, "size_px": 24, "large": true},
-	{"name": "pause.confirm.body", "fg": PAUSE_CONFIRM_BODY_COLOR, "bg": PAUSE_CONFIRM_BG, "size_px": 14, "large": false},
+	{"name": "pause.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_DISPLAY, "large": true},
+	{"name": "pause.button", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "pause.settings.note", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "pause.status", "fg": Design.SUCCESS, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "pause.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "pause.settings.label", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "pause.volume.value", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "pause.confirm.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_HEADING, "large": true},
+	{"name": "pause.confirm.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "hud.treasury", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
 	{"name": "hud.population", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
 	{"name": "hud.time", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
