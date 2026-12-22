@@ -15,7 +15,7 @@ const ContentI18n = preload("res://content_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
-const ContrastAudit = preload("res://contrast_audit.gd")
+const Design = preload("res://ui_theme.gd")
 const OverlayPalette = preload("res://overlay_palette.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
@@ -4449,13 +4449,13 @@ func _setup_road_width_ui(box: VBoxContainer) -> void:
 	road_width_row.name = "RoadWidthRow"
 	road_width_row.visible = false
 	road_width_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	road_width_row.add_theme_constant_override("separation", 6)
+	road_width_row.add_theme_constant_override("separation", Design.SPACE_S)
 	box.add_child(road_width_row)
 	road_width_label = Label.new()
 	road_width_label.name = "RoadWidthLabel"
 	road_width_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	road_width_label.add_theme_font_size_override("font_size", 14)
-	road_width_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
+	road_width_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	road_width_label.add_theme_color_override("font_color", Design.TEXT)
 	road_width_row.add_child(road_width_label)
 	road_width_dec_button = Button.new()
 	road_width_dec_button.name = "RoadWidthDec"
@@ -4519,6 +4519,70 @@ func _refresh_road_width_ui() -> void:
 		)
 
 
+# --- HUD design system (docs/13 §7.1) --------------------------------------
+## The world HUD lives under a CanvasLayer, so the UiTheme autoload's root
+## theme does not reach it. These helpers opt each HUD surface in explicitly:
+## chips share one shape and swap only their semantic tone, and buttons use
+## the shared presets so the 2 px focus ring, disabled colours, and radii stay
+## consistent. Visual-only: no helper changes text, structure, or behavior.
+const HUD_CHIP_MARGINS := Vector4(Design.SPACE_M, Design.SPACE_XS, Design.SPACE_M, Design.SPACE_XS)
+
+## Semantic tone for HUD chips, status text, and button labels. Warning maps
+## to the brand accent because the design system has no separate warning hue.
+func _hud_tone(kind: String) -> Color:
+	match kind:
+		"danger":
+			return Design.DANGER
+		"success":
+			return Design.SUCCESS
+		"info":
+			return Design.INFO
+		_:
+			return Design.ACCENT
+
+
+## Passive chip surface: dark card fill tinted by the semantic tone, a 1 px
+## tone border, and the card radius. Panels keep their own layout.
+func _hud_chip_style(kind: String) -> StyleBoxFlat:
+	var tone := _hud_tone(kind)
+	return Design.box(
+		Design.SURFACE.lerp(tone, 0.12),
+		tone,
+		1,
+		Design.RADIUS_CARD,
+		HUD_CHIP_MARGINS
+	)
+
+
+## Apply a shared button preset. `tone` recolours only the label states that
+## carry meaning; the focus ring and disabled palette stay the design
+## system's.
+func _style_hud_button(
+	button: Button,
+	kind: String = Design.BUTTON_SECONDARY,
+	font_size: int = Design.TYPE_SMALL,
+	tone: Color = Color.TRANSPARENT
+) -> void:
+	var styles: Dictionary = Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors: Dictionary = Design.button_colors(kind)
+	if tone.a > 0.0:
+		colors["font_color"] = tone
+		colors["font_hover_color"] = tone.lightened(0.15)
+		colors["font_pressed_color"] = tone
+		colors["font_hover_pressed_color"] = tone
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", font_size)
+
+
+## Chip caption: body text on the chip surface, sized from the type scale.
+func _style_hud_chip_label(label: Label, font_size: int = Design.TYPE_BODY) -> void:
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", Design.TEXT)
+
+
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
@@ -4534,23 +4598,30 @@ func _setup_ui() -> void:
 	panel.position = Vector2(16.0, 16.0)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = ContrastAudit.HUD_PANEL_BG
-	panel.add_theme_stylebox_override("panel", panel_style)
+	var hud_style := Design.card()
+	hud_style.content_margin_left = Design.SPACE_M
+	hud_style.content_margin_top = Design.SPACE_S
+	hud_style.content_margin_right = Design.SPACE_M
+	hud_style.content_margin_bottom = Design.SPACE_S
+	panel.add_theme_stylebox_override("panel", hud_style)
 	hud_root.add_child(panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", Design.SPACE_S)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
 	hud = Label.new()
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hud.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
+	# Top-bar indicators read as primary text; the long status block below is
+	# secondary detail.
+	hud.add_theme_color_override("font_color", Design.TEXT)
+	hud.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	box.add_child(hud)
 	status_label = Label.new()
 	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
+	status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	status_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	box.add_child(status_label)
 	# Compact read-only preview of the armed blueprint, inside the HUD column
 	# so it never covers the HUD or bottom controls and never takes focus.
@@ -4578,11 +4649,15 @@ func _setup_ui() -> void:
 	_save_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_save_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_save_status_label.visible = false
+	_save_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_save_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	hud_root.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
+	# `_set_modal` swaps between danger (error) and success (hint).
+	modal_label.add_theme_color_override("font_color", Design.ACCENT)
+	modal_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	modal_label.visible = false
 	box.add_child(modal_label)
 	_setup_road_width_ui(box)
@@ -4594,7 +4669,8 @@ func _setup_ui() -> void:
 	bulldoze_label.name = "BulldozeReadout"
 	bulldoze_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bulldoze_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bulldoze_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.5))
+	bulldoze_label.add_theme_color_override("font_color", Design.DANGER)
+	bulldoze_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	bulldoze_label.visible = false
 	box.add_child(bulldoze_label)
 
@@ -4613,14 +4689,7 @@ func _setup_ui() -> void:
 	bulldoze_button.offset_right = 572.0
 	bulldoze_button.offset_top = -54.0
 	bulldoze_button.offset_bottom = -14.0
-	bulldoze_button.add_theme_font_size_override("font_size", 14)
-	bulldoze_button.add_theme_color_override("font_color", Color(0.95, 0.72, 0.66))
-	var bulldoze_ring := StyleBoxFlat.new()
-	bulldoze_ring.bg_color = Color(0.12, 0.06, 0.07, 0.86)
-	bulldoze_ring.border_color = Color(0.98, 0.35, 0.28, 0.85)
-	bulldoze_ring.set_border_width_all(2)
-	bulldoze_ring.set_corner_radius_all(8)
-	bulldoze_button.add_theme_stylebox_override("focus", bulldoze_ring)
+	_style_hud_button(bulldoze_button, Design.BUTTON_DANGER, Design.TYPE_BODY)
 	bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
 	bulldoze_button.accessibility_description = i18n.t("base.ui.world.bulldoze_desc")
 	bulldoze_button.pressed.connect(_toggle_bulldoze_mode)
@@ -4650,9 +4719,20 @@ func _setup_ui() -> void:
 	campaign_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	campaign_toast.focus_mode = Control.FOCUS_NONE
 	campaign_toast.visible = false
-	campaign_toast.add_theme_color_override("font_color", Color(0.98, 0.88, 0.55))
-	campaign_toast.add_theme_constant_override("outline_size", 4)
-	campaign_toast.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.1, 0.9))
+	# Notification line: a raised card pill replaces the old outlined floating
+	# text so it stays readable over bright terrain.
+	campaign_toast.add_theme_color_override("font_color", Design.TEXT)
+	campaign_toast.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	campaign_toast.add_theme_stylebox_override(
+		"normal",
+		Design.box(
+			Color(Design.SURFACE_RAISED, 0.94),
+			Design.BORDER_STRONG,
+			1,
+			Design.RADIUS_CARD,
+			Vector4(Design.SPACE_M, Design.SPACE_XS, Design.SPACE_M, Design.SPACE_XS)
+		)
+	)
 	hud_root.add_child(campaign_toast)
 
 	# Dedicated screen-reader live region for the same toasts (docs/102). It is
@@ -5614,14 +5694,7 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_button.offset_right = 572.0
 	land_value_overlay_button.offset_top = -192.0
 	land_value_overlay_button.offset_bottom = -152.0
-	land_value_overlay_button.add_theme_font_size_override("font_size", 13)
-	land_value_overlay_button.add_theme_color_override("font_color", Color(0.96, 0.86, 0.62))
-	var overlay_ring := StyleBoxFlat.new()
-	overlay_ring.bg_color = Color(0.11, 0.095, 0.05, 0.86)
-	overlay_ring.border_color = Color(0.92, 0.78, 0.38, 0.9)
-	overlay_ring.set_border_width_all(2)
-	overlay_ring.set_corner_radius_all(8)
-	land_value_overlay_button.add_theme_stylebox_override("focus", overlay_ring)
+	_style_hud_button(land_value_overlay_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.ACCENT)
 	land_value_overlay_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.button_a11y"
 	)
@@ -5646,11 +5719,9 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_mode_button.offset_right = 572.0
 	land_value_overlay_mode_button.offset_top = -146.0
 	land_value_overlay_mode_button.offset_bottom = -106.0
-	land_value_overlay_mode_button.add_theme_font_size_override("font_size", 13)
-	land_value_overlay_mode_button.add_theme_color_override(
-		"font_color", Color(0.96, 0.86, 0.62)
+	_style_hud_button(
+		land_value_overlay_mode_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.ACCENT
 	)
-	land_value_overlay_mode_button.add_theme_stylebox_override("focus", overlay_ring)
 	land_value_overlay_mode_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.mode_a11y"
 	)
@@ -6157,14 +6228,7 @@ func _setup_build_catalog(layer: Control) -> void:
 	catalog_button.offset_right = 572.0
 	catalog_button.offset_top = -100.0
 	catalog_button.offset_bottom = -60.0
-	catalog_button.add_theme_font_size_override("font_size", 14)
-	catalog_button.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.11, 0.10, 0.05, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
-	catalog_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(catalog_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.ACCENT)
 	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
 	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
 	catalog_button.pressed.connect(_toggle_build_catalog)
@@ -6303,14 +6367,7 @@ func _setup_locate_building(layer: Control) -> void:
 	locate_button.offset_right = 572.0
 	locate_button.offset_top = -238.0
 	locate_button.offset_bottom = -198.0
-	locate_button.add_theme_font_size_override("font_size", 14)
-	locate_button.add_theme_color_override("font_color", Color(0.78, 0.95, 0.86))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.06, 0.12, 0.10, 0.86)
-	ring.border_color = Color(0.55, 0.90, 0.76, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
-	locate_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(locate_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.SUCCESS)
 	locate_button.accessibility_name = i18n.t("base.ui.world.locate_button_a11y")
 	locate_button.accessibility_description = i18n.t("base.ui.world.locate_button_desc")
 	locate_button.pressed.connect(_toggle_locate_panel)
@@ -6640,14 +6697,7 @@ func _setup_research_ui(layer: Control) -> void:
 	research_button.offset_right = 572.0
 	research_button.offset_top = -146.0
 	research_button.offset_bottom = -106.0
-	research_button.add_theme_font_size_override("font_size", 14)
-	research_button.add_theme_color_override("font_color", Color(0.82, 0.92, 1.0))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.10, 0.14, 0.86)
-	ring.border_color = Color(0.72, 0.86, 1.0, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
-	research_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(research_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
 	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
 	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
 	research_button.pressed.connect(_toggle_research_panel)
@@ -7017,14 +7067,7 @@ func _setup_build_pad(layer: Control) -> void:
 	_build_pad.offset_right = 420.0
 	_build_pad.offset_top = -54.0
 	_build_pad.offset_bottom = -14.0
-	_build_pad.add_theme_font_size_override("font_size", 14)
-	_build_pad.add_theme_color_override("font_color", Color(0.78, 0.84, 0.9))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
-	_build_pad.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(_build_pad, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.TEXT_MUTED)
 	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
 	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
 	_build_pad.pressed.connect(_on_build_pad_pressed)
@@ -7052,18 +7095,12 @@ func _setup_stamp_ui(layer: Control) -> void:
 	stamp_chip.offset_bottom = -62.0
 	stamp_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamp_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.06, 0.09, 0.13, 0.9)
-	chip_style.border_color = Color(0.45, 0.82, 0.95, 0.85)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	stamp_chip.add_theme_stylebox_override("panel", chip_style)
+	stamp_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
 	hud_root.add_child(stamp_chip)
 	stamp_chip_label = Label.new()
 	stamp_chip_label.name = "StampChipLabel"
 	stamp_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	stamp_chip_label.add_theme_font_size_override("font_size", 14)
-	stamp_chip_label.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
+	_style_hud_chip_label(stamp_chip_label)
 	stamp_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamp_chip.add_child(stamp_chip_label)
 
@@ -7080,14 +7117,7 @@ func _setup_stamp_ui(layer: Control) -> void:
 	stamp_button.offset_right = -428.0
 	stamp_button.offset_top = -54.0
 	stamp_button.offset_bottom = -14.0
-	stamp_button.add_theme_font_size_override("font_size", 14)
-	stamp_button.add_theme_color_override("font_color", Color(0.72, 0.9, 0.98))
-	var stamp_ring := StyleBoxFlat.new()
-	stamp_ring.bg_color = Color(0.05, 0.1, 0.13, 0.86)
-	stamp_ring.border_color = Color(0.45, 0.86, 1.0, 0.9)
-	stamp_ring.set_border_width_all(2)
-	stamp_ring.set_corner_radius_all(8)
-	stamp_button.add_theme_stylebox_override("focus", stamp_ring)
+	_style_hud_button(stamp_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
 	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
 	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
@@ -7115,25 +7145,19 @@ func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stalled_chip.focus_mode = Control.FOCUS_NONE
 	stalled_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.13, 0.09, 0.05, 0.9)
-	chip_style.border_color = Color(0.98, 0.72, 0.28, 0.9)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	stalled_chip.add_theme_stylebox_override("panel", chip_style)
+	stalled_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
 	hud_root.add_child(stalled_chip)
 	var chip_row := HBoxContainer.new()
 	chip_row.name = "StalledChipRow"
 	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	chip_row.add_theme_constant_override("separation", 8)
+	chip_row.add_theme_constant_override("separation", Design.SPACE_S)
 	stalled_chip.add_child(chip_row)
 	stalled_chip_label = Label.new()
 	stalled_chip_label.name = "StalledChipLabel"
 	stalled_chip_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stalled_chip_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	stalled_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	stalled_chip_label.add_theme_font_size_override("font_size", 14)
-	stalled_chip_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72))
+	_style_hud_chip_label(stalled_chip_label)
 	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stalled_chip_label.focus_mode = Control.FOCUS_NONE
 	chip_row.add_child(stalled_chip_label)
@@ -7156,29 +7180,15 @@ func _setup_stalled_ui(layer: Control) -> void:
 
 
 ## Shared style for the stalled-chip actions (inspect/copy/export): compact
-## height, warm amber text, and the same gold focus ring as the other HUD
-## actions. Text and accessibility copy are set on each refresh.
+## height, warning-toned label, and the design system's shared states. Text and
+## accessibility copy are set on each refresh.
 func _make_stalled_action_button(node_name: String) -> Button:
 	var button := Button.new()
 	button.name = node_name
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0.0, 32.0)
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.8))
-	var action_style := StyleBoxFlat.new()
-	action_style.bg_color = Color(0.2, 0.12, 0.05, 0.9)
-	action_style.border_color = Color(0.98, 0.72, 0.28, 0.65)
-	action_style.set_border_width_all(1)
-	action_style.set_corner_radius_all(6)
-	button.add_theme_stylebox_override("normal", action_style)
-	var action_ring := StyleBoxFlat.new()
-	action_ring.bg_color = Color(0.22, 0.14, 0.06, 0.92)
-	action_ring.border_color = Color(1.0, 0.86, 0.35, 0.95)
-	action_ring.set_border_width_all(2)
-	action_ring.set_corner_radius_all(6)
-	button.add_theme_stylebox_override("focus", action_ring)
+	_style_hud_button(button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, _hud_tone("warning"))
 	return button
 
 
@@ -7201,18 +7211,12 @@ func _setup_building_move(layer: Control) -> void:
 	move_chip.offset_bottom = -166.0
 	move_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	move_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.05, 0.12, 0.08, 0.9)
-	chip_style.border_color = Color(0.45, 0.9, 0.55, 0.85)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	move_chip.add_theme_stylebox_override("panel", chip_style)
+	move_chip.add_theme_stylebox_override("panel", _hud_chip_style("success"))
 	hud_root.add_child(move_chip)
 	move_chip_label = Label.new()
 	move_chip_label.name = "MoveChipLabel"
 	move_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	move_chip_label.add_theme_font_size_override("font_size", 14)
-	move_chip_label.add_theme_color_override("font_color", Color(0.84, 1.0, 0.88))
+	_style_hud_chip_label(move_chip_label)
 	move_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	move_chip.add_child(move_chip_label)
 
@@ -7336,18 +7340,12 @@ func _setup_terraform(layer: Control) -> void:
 	terraform_chip.offset_bottom = -212.0
 	terraform_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	terraform_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.10, 0.09, 0.05, 0.92)
-	chip_style.border_color = Color(0.88, 0.72, 0.4, 0.88)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	terraform_chip.add_theme_stylebox_override("panel", chip_style)
+	terraform_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
 	hud_root.add_child(terraform_chip)
 	terraform_chip_label = Label.new()
 	terraform_chip_label.name = "TerraformChipLabel"
 	terraform_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	terraform_chip_label.add_theme_font_size_override("font_size", 14)
-	terraform_chip_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
+	_style_hud_chip_label(terraform_chip_label)
 	terraform_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	terraform_chip.add_child(terraform_chip_label)
 
@@ -7559,18 +7557,12 @@ func _setup_pedestrian(layer: Control) -> void:
 	pedestrian_chip.offset_bottom = -292.0
 	pedestrian_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pedestrian_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.08, 0.08, 0.06, 0.92)
-	chip_style.border_color = Color(0.92, 0.78, 0.45, 0.9)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	pedestrian_chip.add_theme_stylebox_override("panel", chip_style)
+	pedestrian_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
 	hud_root.add_child(pedestrian_chip)
 	pedestrian_chip_label = Label.new()
 	pedestrian_chip_label.name = "PedestrianChipLabel"
 	pedestrian_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	pedestrian_chip_label.add_theme_font_size_override("font_size", 14)
-	pedestrian_chip_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.8))
+	_style_hud_chip_label(pedestrian_chip_label)
 	pedestrian_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pedestrian_chip.add_child(pedestrian_chip_label)
 	_refresh_pedestrian()
@@ -9975,11 +9967,6 @@ func _setup_movement_pool() -> void:
 ## LB/RB remain the primary path; these buttons mirror the same read-only view
 ## actions and are hidden/restored by photo mode like every HUD control.
 func _setup_heatmap_buttons(layer: Control) -> void:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.09, 0.12, 0.86)
-	ring.border_color = Color(0.70, 0.78, 0.92, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
 	heatmap_button = Button.new()
 	heatmap_button.name = "HeatmapButton"
 	heatmap_button.focus_mode = Control.FOCUS_ALL
@@ -9992,9 +9979,7 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_button.offset_right = -232.0
 	heatmap_button.offset_top = -192.0
 	heatmap_button.offset_bottom = -152.0
-	heatmap_button.add_theme_font_size_override("font_size", 13)
-	heatmap_button.add_theme_color_override("font_color", Color(0.80, 0.88, 0.98))
-	heatmap_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(heatmap_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
 	heatmap_button.pressed.connect(_on_heatmap_button_pressed)
 	layer.add_child(heatmap_button)
 	heatmap_metric_button = Button.new()
@@ -10009,9 +9994,7 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_metric_button.offset_right = -232.0
 	heatmap_metric_button.offset_top = -238.0
 	heatmap_metric_button.offset_bottom = -198.0
-	heatmap_metric_button.add_theme_font_size_override("font_size", 12)
-	heatmap_metric_button.add_theme_color_override("font_color", Color(0.80, 0.88, 0.98))
-	heatmap_metric_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(heatmap_metric_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
 	heatmap_metric_button.pressed.connect(_on_heatmap_metric_button_pressed)
 	layer.add_child(heatmap_metric_button)
 	_refresh_heatmap_buttons()
@@ -11041,18 +11024,12 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_chip.offset_bottom = -214.0
 	bus_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.05, 0.11, 0.13, 0.9)
-	chip_style.border_color = Color(0.25, 0.82, 0.9, 0.85)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	bus_chip.add_theme_stylebox_override("panel", chip_style)
+	bus_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
 	hud_root.add_child(bus_chip)
 	bus_chip_label = Label.new()
 	bus_chip_label.name = "BusChipLabel"
 	bus_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bus_chip_label.add_theme_font_size_override("font_size", 14)
-	bus_chip_label.add_theme_color_override("font_color", Color(0.78, 0.96, 1.0))
+	_style_hud_chip_label(bus_chip_label)
 	bus_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_chip.add_child(bus_chip_label)
 
@@ -11069,14 +11046,7 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_button.offset_right = -580.0
 	bus_button.offset_top = -54.0
 	bus_button.offset_bottom = -14.0
-	bus_button.add_theme_font_size_override("font_size", 14)
-	bus_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
-	var bus_ring := StyleBoxFlat.new()
-	bus_ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
-	bus_ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
-	bus_ring.set_border_width_all(2)
-	bus_ring.set_corner_radius_all(8)
-	bus_button.add_theme_stylebox_override("focus", bus_ring)
+	_style_hud_button(bus_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
 	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
 	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
@@ -11096,14 +11066,7 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_edit_button.offset_right = -580.0
 	bus_edit_button.offset_top = -96.0
 	bus_edit_button.offset_bottom = -60.0
-	bus_edit_button.add_theme_font_size_override("font_size", 13)
-	bus_edit_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
-	var edit_ring := StyleBoxFlat.new()
-	edit_ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
-	edit_ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
-	edit_ring.set_border_width_all(2)
-	edit_ring.set_corner_radius_all(8)
-	bus_edit_button.add_theme_stylebox_override("focus", edit_ring)
+	_style_hud_button(bus_edit_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
 	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
 	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
 	bus_edit_button.pressed.connect(_open_bus_line_editor)
@@ -11972,18 +11935,12 @@ func _setup_bus_markers(layer: Control) -> void:
 	bus_markers_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_markers_chip.focus_mode = Control.FOCUS_NONE
 	bus_markers_chip.visible = false
-	var chip_style := StyleBoxFlat.new()
-	chip_style.bg_color = Color(0.06, 0.1, 0.12, 0.92)
-	chip_style.border_color = Color(0.4, 0.82, 0.95, 0.9)
-	chip_style.set_border_width_all(2)
-	chip_style.set_corner_radius_all(8)
-	bus_markers_chip.add_theme_stylebox_override("panel", chip_style)
+	bus_markers_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
 	hud_root.add_child(bus_markers_chip)
 	bus_markers_chip_label = Label.new()
 	bus_markers_chip_label.name = "BusMarkersChipLabel"
 	bus_markers_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bus_markers_chip_label.add_theme_font_size_override("font_size", 14)
-	bus_markers_chip_label.add_theme_color_override("font_color", Color(0.84, 0.96, 1.0))
+	_style_hud_chip_label(bus_markers_chip_label)
 	bus_markers_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_markers_chip.add_child(bus_markers_chip_label)
 
@@ -12000,14 +11957,7 @@ func _setup_bus_markers(layer: Control) -> void:
 	bus_markers_button.offset_right = -428.0
 	bus_markers_button.offset_top = -54.0
 	bus_markers_button.offset_bottom = -14.0
-	bus_markers_button.add_theme_font_size_override("font_size", 14)
-	bus_markers_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
-	ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(8)
-	bus_markers_button.add_theme_stylebox_override("focus", ring)
+	_style_hud_button(bus_markers_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
 	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
 	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
 	bus_markers_button.pressed.connect(_toggle_bus_markers)
@@ -25374,18 +25324,18 @@ func _set_save_state(state: String) -> void:
 	match state:
 		"saving":
 			_save_status_label.text = i18n.t("base.ui.save.saving")
-			_save_status_label.add_theme_color_override("font_color", Color(0.8, 0.85, 0.95))
+			_save_status_label.add_theme_color_override("font_color", Design.INFO)
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"saved":
 			_save_status_label.text = i18n.t("base.ui.save.saved", {
 				"time": _save_time_text(),
 				"slot": str(AppState.clamp_slot(selected_slot)),
 			})
-			_save_status_label.add_theme_color_override("font_color", Color(0.6, 0.95, 0.65))
+			_save_status_label.add_theme_color_override("font_color", Design.SUCCESS)
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"failed":
 			_save_status_label.text = i18n.t("base.ui.save.failed")
-			_save_status_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
+			_save_status_label.add_theme_color_override("font_color", Design.DANGER)
 	_save_status_label.visible = true
 
 
@@ -26077,7 +26027,7 @@ func _set_modal(message: String, is_error: bool) -> void:
 	modal_label.text = message
 	modal_label.visible = message != ""
 	modal_label.add_theme_color_override(
-		"font_color", Color(1.0, 0.55, 0.35) if is_error else Color(0.75, 1.0, 0.75)
+		"font_color", Design.DANGER if is_error else Design.SUCCESS
 	)
 	if dashboard_settlement_a11y_status != null:
 		dashboard_settlement_a11y_status.accessibility_name = "Settlement status"
