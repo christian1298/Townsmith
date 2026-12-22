@@ -2444,7 +2444,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	# marking the event handled) keeps orbit/pan/zoom live.
 	if photo_mode != null and photo_mode.is_active():
 		if event is InputEventKey and event.pressed and not event.echo:
-			if event.physical_keycode == KEY_F12:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and not event.alt_pressed \
+					and event.physical_keycode == KEY_C:
+				# Copy the modeled photo-mode settings; the gallery owns
+				# Ctrl+C (selected photo path) while it is open, above.
+				photo_mode.handle_key(KEY_C, true, false)
+			elif event.physical_keycode == KEY_TAB:
+				photo_mode.handle_key(KEY_TAB, false, event.shift_pressed)
+			elif event.physical_keycode == KEY_ENTER \
+					or event.physical_keycode == KEY_KP_ENTER \
+					or event.physical_keycode == KEY_SPACE:
+				photo_mode.handle_key(event.physical_keycode)
+			elif event.physical_keycode == KEY_F12:
 				_capture_photo_screenshot()
 			elif event.physical_keycode == KEY_G:
 				# Colour filter cycle; presentation only, nothing saved.
@@ -8177,6 +8189,11 @@ func _input(event: InputEvent) -> void:
 			var lens_button := event as InputEventJoypadButton
 			if lens_button.pressed:
 				match lens_button.button_index:
+					JOY_BUTTON_A:
+						# Activate the focused Copy / Export action; consumed
+						# so the GUI cannot press the focused Button twice.
+						if photo_mode.handle_pad("accept"):
+							get_viewport().set_input_as_handled()
 					JOY_BUTTON_DPAD_LEFT:
 						photo_mode.adjust_fov(-1)
 					JOY_BUTTON_DPAD_RIGHT:

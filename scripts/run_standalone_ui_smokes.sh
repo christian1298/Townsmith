@@ -217,6 +217,7 @@ SMOKES=(
   smoke_district_panel_export
   smoke_policy_export
   smoke_photo_metadata_export
+  smoke_photo_mode_export
   smoke_save_slots_export
   smoke_settings_export
   smoke_language_packs_export
