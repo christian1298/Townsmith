@@ -73,6 +73,7 @@ pub mod population;
 pub mod pricing;
 pub mod production;
 pub mod progression;
+pub mod recipes;
 pub mod registry;
 pub mod repair;
 pub mod research;
@@ -201,10 +202,10 @@ pub use health::{
     MIN_OUTBREAK_FACTOR, SICKNESS_RESPONSE_PER_DAY, UNASSIGNED_SETTLEMENT, UNCOVERED_SICK_SHARE,
 };
 pub use industry::{
-    IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,
-    FOOD_PER_FARM_WORKER_PER_DAY, FOOD_PER_HUNTER_WORKER_PER_DAY, FOOD_PER_RESIDENT_PER_DAY,
-    HIDES_PER_HUNTER_WORKER_PER_DAY, INDUSTRY_FORMAT_VERSION, MAX_INDUSTRY_SITES,
-    MAX_INDUSTRY_TICK_SECONDS, MAX_STOCK, WOOD_PER_LUMBERJACK_WORKER_PER_DAY,
+    IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile, WorkshopRun,
+    WorkshopStall, FOOD_PER_FARM_WORKER_PER_DAY, FOOD_PER_HUNTER_WORKER_PER_DAY,
+    FOOD_PER_RESIDENT_PER_DAY, HIDES_PER_HUNTER_WORKER_PER_DAY, INDUSTRY_FORMAT_VERSION,
+    MAX_INDUSTRY_SITES, MAX_INDUSTRY_TICK_SECONDS, MAX_STOCK, WOOD_PER_LUMBERJACK_WORKER_PER_DAY,
 };
 pub use journal::{
     Journal, JournalEntry, JournalError, DEFAULT_MAX_JOURNAL_ENTRIES, JOURNAL_FORMAT_VERSION,
@@ -285,10 +286,11 @@ pub use population::{
 };
 pub use production::{
     production_overview, ProductionInput, ProductionOverview, ProductionSiteRow,
-    ProductionSiteStatus, ProductionSupplies, ProductionWaste, StockpileRow, StockpileStatus,
-    MAX_PRODUCTION_SITES,
+    ProductionSiteStatus, ProductionSupplies, ProductionWaste, RecipeFlow, RecipeSiteStatus,
+    RecipeStatusRow, StockpileRow, StockpileStatus, MAX_PRODUCTION_SITES,
 };
 pub use progression::{age_roadmap, Age, AgeRoadmap, AgeRoadmapEntry, AgeRoadmapState, AgeState};
+pub use recipes::{Good, Recipe, RecipeGood, MAX_PROCESSED_GOODS};
 pub use registry::{
     ContentRegistry, MaterialCategory, MaterialDef, PropDef, RegistryError, RoomCategory, RoomDef,
     CONTENT_FORMAT_VERSION,

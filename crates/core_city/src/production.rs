@@ -16,10 +16,11 @@ use std::collections::BTreeMap;
 
 use crate::construction::ConstructionStore;
 use crate::industry::{
-    IndustryKind, IndustryStore, Stockpile, FOOD_PER_RESIDENT_PER_DAY, MAX_STOCK,
+    IndustryKind, IndustryStore, Stockpile, WorkshopStall, FOOD_PER_RESIDENT_PER_DAY, MAX_STOCK,
 };
 use crate::placement::PlacementStore;
 use crate::population::CityRuntime;
+use crate::recipes::Recipe;
 use crate::waste::{WasteConsumer, WasteStore};
 
 /// Maximum per-site rows returned in one overview.
@@ -149,6 +150,8 @@ pub struct ProductionSiteRow {
     pub stock: Option<f64>,
     /// Whether per-site stock is tracked (always false).
     pub stock_tracked: bool,
+    /// Workshop recipe status for workshop sites.
+    pub recipe: Option<RecipeSiteStatus>,
 }
 
 /// Food, water, and power supply shares exposed by the existing stores.
@@ -183,6 +186,67 @@ pub struct ProductionWaste {
     pub recycling_capacity: f64,
     /// Full landfills.
     pub blocked_sites: usize,
+}
+
+/// One good flow in a recipe row, per day or per batch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipeFlow {
+    /// Stable good id (`wood`, `hides`, `planks`, `clothing`).
+    pub good: &'static str,
+    /// English fallback name.
+    pub name: &'static str,
+    /// Units per day (site rows) or per batch (recipe definition rows).
+    pub amount: f64,
+}
+
+/// Per-site workshop recipe status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipeSiteStatus {
+    /// Stable recipe id.
+    pub id: &'static str,
+    /// English fallback recipe name.
+    pub name: &'static str,
+    /// Input goods consumed per day at the current staffing and power.
+    pub inputs_per_day: Vec<RecipeFlow>,
+    /// Output goods produced per day at the current staffing and power.
+    pub outputs_per_day: Vec<RecipeFlow>,
+    /// Sum of output units per day.
+    pub produced_per_day: f64,
+    /// Sum of input units per day.
+    pub consumed_per_day: f64,
+    /// Named stall reason when the site cannot run.
+    pub stalled_reason: Option<&'static str>,
+}
+
+/// Aggregate status for one built-in recipe.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipeStatusRow {
+    /// Stable recipe id.
+    pub id: &'static str,
+    /// English fallback recipe name.
+    pub name: &'static str,
+    /// Whether the recipe needs a workshop.
+    pub workshop: bool,
+    /// Worker-days per batch.
+    pub work_per_unit: f64,
+    /// Inputs per batch.
+    pub inputs: Vec<RecipeFlow>,
+    /// Outputs per batch.
+    pub outputs: Vec<RecipeFlow>,
+    /// Workshop sites using this recipe.
+    pub sites: usize,
+    /// Sites running without a stall.
+    pub working_sites: usize,
+    /// Sites with a named stall reason.
+    pub stalled_sites: usize,
+    /// Output units per day across sites.
+    pub produced_per_day: f64,
+    /// Input units per day across sites.
+    pub consumed_per_day: f64,
+    /// Current stock of each output good.
+    pub stock: Vec<RecipeFlow>,
+    /// First stall reason in site id order, when any site is stalled.
+    pub reason: Option<&'static str>,
 }
 
 /// Bounded input snapshot for one production overview.
@@ -230,6 +294,8 @@ pub struct ProductionOverview {
     pub materials_stock: Option<u64>,
     /// Global stockpile rows.
     pub stockpile: Vec<StockpileRow>,
+    /// Aggregate workshop recipe rows in built-in recipe order.
+    pub recipes: Vec<RecipeStatusRow>,
     /// Bounded per-site rows sorted by `(placement_id, name, kind)`.
     pub sites: Vec<ProductionSiteRow>,
     /// Supply shares from existing stores.
@@ -352,6 +418,73 @@ fn materials_row(stock: Option<u64>) -> StockpileRow {
     }
 }
 
+fn recipe_flows(flows: &[crate::recipes::RecipeGood], batches: f64) -> Vec<RecipeFlow> {
+    let batches = if batches.is_finite() && batches > 0.0 {
+        batches
+    } else {
+        0.0
+    };
+    flows
+        .iter()
+        .map(|flow| RecipeFlow {
+            good: flow.good.id(),
+            name: flow.good.name(),
+            amount: (flow.amount * batches).clamp(0.0, MAX_STOCK),
+        })
+        .collect()
+}
+
+fn recipe_rows(store: &IndustryStore, sites: &[ProductionSiteRow]) -> Vec<RecipeStatusRow> {
+    let mut rows = Vec::new();
+    for recipe in Recipe::ALL {
+        let matching: Vec<&RecipeSiteStatus> = sites
+            .iter()
+            .filter_map(|site| site.recipe.as_ref())
+            .filter(|status| status.id == recipe.id)
+            .collect();
+        let stock: Vec<RecipeFlow> = recipe
+            .outputs
+            .iter()
+            .map(|output| RecipeFlow {
+                good: output.good.id(),
+                name: output.good.name(),
+                amount: store.good(output.good).clamp(0.0, MAX_STOCK),
+            })
+            .collect();
+        if matching.is_empty() && stock.iter().all(|flow| flow.amount <= 0.0) {
+            continue;
+        }
+        let stalled_sites = matching
+            .iter()
+            .filter(|status| status.stalled_reason.is_some())
+            .count();
+        rows.push(RecipeStatusRow {
+            id: recipe.id,
+            name: recipe.name,
+            workshop: recipe.workshop,
+            work_per_unit: recipe.work_per_unit,
+            inputs: recipe_flows(recipe.inputs, 1.0),
+            outputs: recipe_flows(recipe.outputs, 1.0),
+            sites: matching.len(),
+            working_sites: matching.len() - stalled_sites,
+            stalled_sites,
+            produced_per_day: matching
+                .iter()
+                .map(|status| status.produced_per_day)
+                .sum::<f64>()
+                .clamp(0.0, MAX_STOCK),
+            consumed_per_day: matching
+                .iter()
+                .map(|status| status.consumed_per_day)
+                .sum::<f64>()
+                .clamp(0.0, MAX_STOCK),
+            stock,
+            reason: matching.iter().find_map(|status| status.stalled_reason),
+        });
+    }
+    rows
+}
+
 /// Aggregate current store state into a deterministic production overview.
 ///
 /// The function is pure: it only reads the borrowed stores and computes one
@@ -406,6 +539,7 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
                 missing_row("hides", "Hides", "industry_closed"),
                 materials_row(materials_stock),
             ],
+            recipes: Vec::new(),
             sites: Vec::new(),
             supplies,
             waste,
@@ -491,6 +625,40 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
             ProductionSiteStatus::NoWorkers => no_worker_sites += 1,
             ProductionSiteStatus::NoPower | ProductionSiteStatus::Missing => {}
         }
+        let recipe = if site.kind.is_workshop() {
+            site.recipe().map(|recipe| {
+                let effective_workers = if status == ProductionSiteStatus::Working {
+                    workers
+                } else {
+                    0
+                };
+                let run = store.workshop_run(
+                    recipe,
+                    effective_workers,
+                    1.0,
+                    power,
+                    f64::from(condition_factor),
+                );
+                let stalled_reason = match status {
+                    ProductionSiteStatus::Missing => Some("placement_missing"),
+                    ProductionSiteStatus::Stalled => Some("under_construction"),
+                    ProductionSiteStatus::NoWorkers => Some("no_workers"),
+                    ProductionSiteStatus::NoPower => Some("no_power"),
+                    ProductionSiteStatus::Working => run.reason.map(WorkshopStall::reason),
+                };
+                RecipeSiteStatus {
+                    id: recipe.id,
+                    name: recipe.name,
+                    inputs_per_day: recipe_flows(recipe.inputs, run.batches),
+                    outputs_per_day: recipe_flows(recipe.outputs, run.batches),
+                    produced_per_day: run.produced.clamp(0.0, MAX_STOCK),
+                    consumed_per_day: run.consumed.clamp(0.0, MAX_STOCK),
+                    stalled_reason,
+                }
+            })
+        } else {
+            None
+        };
         rows.push(ProductionSiteRow {
             placement_id: id,
             name: placement.map_or_else(|| format!("#{id}"), |placement| placement.name.clone()),
@@ -509,6 +677,7 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
             lifetime_produced: site.produced.clamp(0.0, MAX_STOCK),
             stock: None,
             stock_tracked: false,
+            recipe,
         });
     }
 
@@ -519,6 +688,7 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
             right.kind.as_str(),
         ))
     });
+    let recipes = recipe_rows(store, &rows);
     let site_count = rows.len();
     let overflow_sites = site_count.saturating_sub(MAX_PRODUCTION_SITES);
     rows.truncate(MAX_PRODUCTION_SITES);
@@ -549,6 +719,7 @@ pub fn production_overview(input: &ProductionInput<'_>) -> ProductionOverview {
         total_slots,
         materials_stock,
         stockpile,
+        recipes,
         sites: rows,
         supplies,
         waste,
@@ -883,6 +1054,74 @@ mod tests {
             overview.stockpile[1].produced_per_day,
             Some(((MAX_PRODUCTION_SITES + 3) * 12) as f64)
         );
+    }
+
+    #[test]
+    fn workshop_sites_expose_recipe_status_and_aggregate() {
+        fn overview(
+            industry: &IndustryStore,
+            placements: &PlacementStore,
+            construction: &ConstructionStore,
+            runtime: &CityRuntime,
+        ) -> ProductionOverview {
+            production_overview(&ProductionInput {
+                industry: Some(industry),
+                placements: Some(placements),
+                construction: Some(construction),
+                now_s: 0.0,
+                population: Some(runtime),
+                water_supply: Some(1.0),
+                power_supply: Some(1.0),
+                waste: None,
+            })
+        }
+
+        let (mut industry, placements, construction, mut runtime) =
+            harness(&[IndustryKind::Workshop]);
+        industry.stockpile.wood = 100.0;
+        runtime.staffing.insert(1, 2);
+        let first = overview(&industry, &placements, &construction, &runtime);
+        assert_eq!(first.sites.len(), 1);
+        let site = &first.sites[0];
+        assert_eq!(site.kind, IndustryKind::Workshop);
+        assert_eq!(site.status, ProductionSiteStatus::Working);
+        let recipe = site.recipe.as_ref().expect("recipe");
+        assert_eq!(recipe.id, "planks");
+        assert_eq!(recipe.name, "Planks");
+        // 2 workers / 0.5 work per batch = 4 batches: 8 wood in, 4 planks out.
+        assert!((recipe.consumed_per_day - 8.0).abs() < 1e-9);
+        assert!((recipe.produced_per_day - 4.0).abs() < 1e-9);
+        assert_eq!(recipe.stalled_reason, None);
+        assert_eq!(recipe.inputs_per_day[0].good, "wood");
+        assert_eq!(recipe.outputs_per_day[0].good, "planks");
+        assert_eq!(first.recipes.len(), 1);
+        let row = &first.recipes[0];
+        assert_eq!(row.id, "planks");
+        assert_eq!(row.sites, 1);
+        assert_eq!(row.working_sites, 1);
+        assert_eq!(row.stalled_sites, 0);
+        assert!((row.produced_per_day - 4.0).abs() < 1e-9);
+        assert!((row.consumed_per_day - 8.0).abs() < 1e-9);
+        assert_eq!(row.stock[0].good, "planks");
+        assert_eq!(row.reason, None);
+        let again = overview(&industry, &placements, &construction, &runtime);
+        assert_eq!(first.recipes, again.recipes);
+        assert_eq!(first.sites, again.sites);
+
+        industry.stockpile.wood = 0.0;
+        let stalled = overview(&industry, &placements, &construction, &runtime);
+        assert_eq!(
+            stalled.sites[0]
+                .recipe
+                .as_ref()
+                .expect("recipe")
+                .stalled_reason,
+            Some("missing_inputs")
+        );
+        assert_eq!(stalled.recipes[0].reason, Some("missing_inputs"));
+        assert_eq!(stalled.recipes[0].stalled_sites, 1);
+        assert_eq!(stalled.recipes[0].working_sites, 0);
+        assert_eq!(stalled.recipes[0].produced_per_day, 0.0);
     }
 
     #[test]

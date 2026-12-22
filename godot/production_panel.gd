@@ -3,11 +3,12 @@ extends VBoxContainer
 ## Read-only "Resources & production" section for the F1 city dashboard.
 ##
 ## Consumes one deterministic `production_state(seed)` payload from the bridge:
-## global stockpile rows (wood, food, hides, construction materials) and a
-## bounded per-site list (12 rows sorted by placement id) with a stable
-## overflow count. The bridge aggregates the existing industry, placement,
-## construction, population, utility, and waste stores; this section only
-## formats them and never runs simulation or writes a store or save.
+## global stockpile rows (wood, food, hides, construction materials), a
+## non-focusable workshop recipe line, and a bounded per-site list (12 rows
+## sorted by placement id) with a stable overflow count. The bridge aggregates
+## the existing industry, placement, construction, population, utility, and
+## waste stores; this section only formats them and never runs simulation or
+## writes a store or save.
 ##
 ## Missing or closed data renders `—` with a localized reason, never a
 ## fabricated zero. Stockpile and site rows are focusable buttons reusing the
@@ -84,6 +85,7 @@ var _title: Label
 var _summary: Label
 var _supplies: Label
 var _waste: Label
+var _recipes: Label
 var _filter_bar: HBoxContainer
 var _search_edit: LineEdit
 var _clear_button: Button
@@ -181,6 +183,15 @@ func _init() -> void:
 	_waste.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_waste.focus_mode = Control.FOCUS_NONE
 	add_child(_waste)
+
+	_recipes = Label.new()
+	_recipes.name = "ProductionRecipes"
+	_recipes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_recipes.add_theme_font_size_override("font_size", 12)
+	_recipes.add_theme_color_override("font_color", DETAIL_COLOR)
+	_recipes.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_recipes.focus_mode = Control.FOCUS_NONE
+	add_child(_recipes)
 
 	_filter_bar = HBoxContainer.new()
 	_filter_bar.name = "ProductionFilterBar"
@@ -510,6 +521,10 @@ func supplies_text() -> String:
 
 func waste_text() -> String:
 	return _waste.text
+
+
+func recipes_text() -> String:
+	return _recipes.text
 
 
 func reason_text() -> String:
@@ -2369,6 +2384,11 @@ func _render_context(source: Dictionary, open: bool) -> void:
 	_waste.text = _format_waste(waste, open)
 	_waste.accessibility_name = _clip(_waste.text, A11Y_NAME_LIMIT)
 	_waste.accessibility_description = _clip(_waste.text, A11Y_DESCRIPTION_LIMIT)
+	var recipes_value = source.get("recipes", [])
+	var recipes: Array = recipes_value if recipes_value is Array else []
+	_recipes.text = _format_recipes(recipes, open)
+	_recipes.accessibility_name = _clip(_recipes.text, A11Y_NAME_LIMIT)
+	_recipes.accessibility_description = _clip(_recipes.text, A11Y_DESCRIPTION_LIMIT)
 
 
 func _format_supplies(supplies: Dictionary, open: bool) -> String:
@@ -2417,6 +2437,76 @@ func _format_waste(waste: Dictionary, open: bool) -> String:
 			"uncollected": _fmt_rate(float(uncollected)),
 		}
 	)
+
+
+func _format_recipes(rows: Array, open: bool) -> String:
+	if not open or rows.is_empty():
+		return _t("base.ui.production.recipes_none", "Recipes: —")
+	var parts: PackedStringArray = PackedStringArray()
+	for row in rows:
+		if not (row is Dictionary):
+			continue
+		var entry: Dictionary = row
+		var name := str(entry.get("name", entry.get("id", "")))
+		var produced = _number_or_null(entry.get("produced_per_day", null))
+		var consumed = _number_or_null(entry.get("consumed_per_day", null))
+		if name.is_empty() or produced == null or consumed == null:
+			continue
+		var item := _t(
+			"base.ui.production.recipe_item",
+			"{name} {produced}/d · in {consumed}/d",
+			{
+				"name": name,
+				"produced": _fmt_rate(float(produced)),
+				"consumed": _fmt_rate(float(consumed)),
+			}
+		)
+		var reason := str(entry.get("reason", ""))
+		if not reason.is_empty():
+			item += " (%s)" % _reason_label(reason)
+		parts.append(item)
+	if parts.is_empty():
+		return _t("base.ui.production.recipes_none", "Recipes: —")
+	return _t(
+		"base.ui.production.recipes",
+		"Recipes: {items}",
+		{"items": " · ".join(parts)}
+	)
+
+
+func _format_recipe_flows(value) -> String:
+	if not (value is Array):
+		return DASH
+	var parts: PackedStringArray = PackedStringArray()
+	for flow in value:
+		if not (flow is Dictionary):
+			continue
+		var entry: Dictionary = flow
+		var good := str(entry.get("good", ""))
+		var amount = _number_or_null(entry.get("amount", null))
+		if good.is_empty() or amount == null:
+			continue
+		parts.append("%s %s" % [_resource_name(good), _fmt_rate(float(amount))])
+	if parts.is_empty():
+		return DASH
+	return " · ".join(parts)
+
+
+func _format_site_recipe(recipe: Dictionary) -> String:
+	var name := str(recipe.get("name", recipe.get("id", "")))
+	var text := _t(
+		"base.ui.production.site.recipe",
+		"Recipe {name}: in {inputs} · out {outputs}",
+		{
+			"name": name,
+			"inputs": _format_recipe_flows(recipe.get("inputs_per_day", [])),
+			"outputs": _format_recipe_flows(recipe.get("outputs_per_day", [])),
+		}
+	)
+	var reason := str(recipe.get("stalled_reason", ""))
+	if not reason.is_empty():
+		text += " · %s" % _reason_label(reason)
+	return text
 
 
 func _render_stock_rows(ok: bool, open: bool) -> void:
@@ -2632,6 +2722,9 @@ func _site_view(site: Dictionary) -> Dictionary:
 			"Reason: {reason}",
 			{"reason": _reason_label(reason_code)}
 		)
+	var recipe_value = site.get("recipe", null)
+	if recipe_value is Dictionary:
+		detail_text += "\n" + _format_site_recipe(recipe_value)
 	return {
 		"placement_id": placement_id,
 		"display_name": display_name,
@@ -2673,6 +2766,25 @@ func _format_site_output(site: Dictionary) -> String:
 				"amount": _fmt_rate(float(amount)),
 			}
 		))
+	var recipe_value = site.get("recipe", null)
+	if recipe_value is Dictionary:
+		var outputs_value = (recipe_value as Dictionary).get("outputs_per_day", [])
+		if outputs_value is Array:
+			for flow in outputs_value:
+				if not (flow is Dictionary):
+					continue
+				var good := str((flow as Dictionary).get("good", ""))
+				var amount = _number_or_null((flow as Dictionary).get("amount", null))
+				if good.is_empty() or amount == null or RESOURCE_KEYS.has(good):
+					continue
+				parts.append(_t(
+					"base.ui.production.output_item",
+					"{name} {amount}/day",
+					{
+						"name": _resource_name(good),
+						"amount": _fmt_rate(float(amount)),
+					}
+				))
 	if parts.is_empty():
 		return DASH
 	return " · ".join(parts)
@@ -2856,6 +2968,8 @@ func _reason_label(code: String) -> String:
 		"industry_closed": "Industry store closed",
 		"world_closed": "No world open",
 		"rates_not_modeled": "Daily rates are not tracked",
+		"missing_inputs": "Recipe inputs missing",
+		"output_full": "Output storage full",
 		"unavailable": "Production data unavailable",
 	}.get(code, "Unavailable"))
 	return _t("base.ui.production.reason.%s" % code, str(fallback))

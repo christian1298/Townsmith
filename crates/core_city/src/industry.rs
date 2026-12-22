@@ -1,15 +1,23 @@
-//! Primary industries: lumberjacks, farms, and hunting lodges.
+//! Primary industries: lumberjacks, farms, hunting lodges, and workshops.
 //!
 //! Phase 3.4 turns completed workplaces into resource producers. An industry
 //! site is a placement id plus a kind; staffing comes from the household
 //! runtime, produced goods go into a city stockpile, and residents eat from
 //! the food stock. It is deliberately aggregate: one site per placement, no
 //! individual workers, vehicles, or storage buildings yet.
+//!
+//! Workshop sites consume primary goods through the built-in
+//! [`Recipe`](crate::recipes::Recipe) table and add processed goods to a small
+//! additive stockpile. Their work scales with staffing, power, and structural
+//! condition exactly like primary production, and they stall with a named
+//! reason when inputs are missing or an output is full.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::recipes::{Good, Recipe};
 
 /// Current industry save format.
 pub const INDUSTRY_FORMAT_VERSION: u16 = 1;
@@ -41,7 +49,7 @@ pub const HIDES_PER_HUNTER_WORKER_PER_DAY: f64 = 2.0;
 /// Food eaten by one resident per game day.
 pub const FOOD_PER_RESIDENT_PER_DAY: f64 = 1.0;
 
-/// One primary industry kind.
+/// One primary industry or workshop kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndustryKind {
@@ -51,11 +59,13 @@ pub enum IndustryKind {
     Farm,
     /// Hunts game for food and hides.
     Hunt,
+    /// Processes goods through a built-in recipe.
+    Workshop,
 }
 
 impl IndustryKind {
     /// Every industry kind, in display order.
-    pub const ALL: [Self; 3] = [Self::Lumberjack, Self::Farm, Self::Hunt];
+    pub const ALL: [Self; 4] = [Self::Lumberjack, Self::Farm, Self::Hunt, Self::Workshop];
 
     /// Stable lowercase identifier.
     #[must_use]
@@ -64,6 +74,7 @@ impl IndustryKind {
             Self::Lumberjack => "lumberjack",
             Self::Farm => "farm",
             Self::Hunt => "hunt",
+            Self::Workshop => "workshop",
         }
     }
 
@@ -74,6 +85,7 @@ impl IndustryKind {
             "lumberjack" | "lumberyard" | "woodcutter" => Some(Self::Lumberjack),
             "farm" | "farmer" => Some(Self::Farm),
             "hunt" | "hunter" | "hunting_lodge" => Some(Self::Hunt),
+            "workshop" | "crafter" | "craft" => Some(Self::Workshop),
             _ => None,
         }
     }
@@ -89,7 +101,14 @@ impl IndustryKind {
                 FOOD_PER_HUNTER_WORKER_PER_DAY,
                 HIDES_PER_HUNTER_WORKER_PER_DAY,
             ),
+            Self::Workshop => (0.0, 0.0, 0.0),
         }
+    }
+
+    /// Whether this kind runs a workshop recipe instead of primary output.
+    #[must_use]
+    pub const fn is_workshop(self) -> bool {
+        matches!(self, Self::Workshop)
     }
 }
 
@@ -113,9 +132,23 @@ pub struct IndustrySite {
     /// Industry kind.
     pub kind: IndustryKind,
     /// Lifetime combined output from this site in mixed resource units
-    /// (wood + food + hides). Informational only.
+    /// (wood + food + hides + processed goods). Informational only.
     #[serde(default)]
     pub produced: f64,
+    /// Built-in recipe id for workshop sites.
+    ///
+    /// Absent on old saves and primary sites, so serializing an unchanged
+    /// legacy store stays byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+}
+
+impl IndustrySite {
+    /// The built-in recipe for a workshop site, if any.
+    #[must_use]
+    pub fn recipe(&self) -> Option<Recipe> {
+        self.recipe.as_deref().and_then(Recipe::by_id)
+    }
 }
 
 /// Deterministic primary-industry runtime.
@@ -136,6 +169,11 @@ pub struct IndustryStore {
     /// Food satisfaction supplied to households, 0..=1.
     #[serde(default)]
     pub food_supply: f32,
+    /// Processed goods from workshop recipes, keyed by stable good id.
+    ///
+    /// Additive and skipped when empty, so old saves stay byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub processed: BTreeMap<String, f64>,
 }
 
 impl IndustryStore {
@@ -149,6 +187,7 @@ impl IndustryStore {
             stockpile: Stockpile::default(),
             produced_total: Stockpile::default(),
             food_supply: 0.0,
+            processed: BTreeMap::new(),
         }
     }
 
@@ -165,7 +204,54 @@ impl IndustryStore {
     }
 
     /// Add or replace an industry site. Replacing keeps the stockpile.
+    ///
+    /// A workshop site gets the default recipe; use
+    /// [`Self::add_workshop_site`] to choose another built-in recipe.
     pub fn add_site(&mut self, placement_id: u64, kind: IndustryKind) -> Result<(), IndustryError> {
+        let recipe = kind
+            .is_workshop()
+            .then(|| Recipe::default_for_workshop().id.to_string());
+        self.insert_site(placement_id, kind, recipe)
+    }
+
+    /// Add or replace a workshop site with an explicit built-in recipe.
+    pub fn add_workshop_site(
+        &mut self,
+        placement_id: u64,
+        recipe_id: &str,
+    ) -> Result<(), IndustryError> {
+        let recipe =
+            Recipe::by_id(recipe_id).ok_or(IndustryError::Invalid("unknown workshop recipe"))?;
+        if !recipe.workshop {
+            return Err(IndustryError::Invalid("recipe does not need a workshop"));
+        }
+        self.insert_site(
+            placement_id,
+            IndustryKind::Workshop,
+            Some(recipe.id.to_string()),
+        )
+    }
+
+    /// Switch a workshop site to another built-in recipe.
+    pub fn set_recipe(&mut self, placement_id: u64, recipe_id: &str) -> Result<(), IndustryError> {
+        let recipe =
+            Recipe::by_id(recipe_id).ok_or(IndustryError::Invalid("unknown workshop recipe"))?;
+        let Some(site) = self.sites.get_mut(&placement_id) else {
+            return Err(IndustryError::Invalid("workshop site is missing"));
+        };
+        if !site.kind.is_workshop() {
+            return Err(IndustryError::Invalid("site is not a workshop"));
+        }
+        site.recipe = Some(recipe.id.to_string());
+        Ok(())
+    }
+
+    fn insert_site(
+        &mut self,
+        placement_id: u64,
+        kind: IndustryKind,
+        recipe: Option<String>,
+    ) -> Result<(), IndustryError> {
         if placement_id > i64::MAX as u64 {
             return Err(IndustryError::Invalid("site id is above i64::MAX"));
         }
@@ -177,6 +263,7 @@ impl IndustryStore {
             IndustrySite {
                 kind,
                 produced: 0.0,
+                recipe,
             },
         );
         Ok(())
@@ -187,12 +274,64 @@ impl IndustryStore {
         self.sites.remove(&placement_id).is_some()
     }
 
+    /// Current amount of one good in the city stockpile.
+    #[must_use]
+    pub fn good(&self, good: Good) -> f64 {
+        match good {
+            Good::Wood => self.stockpile.wood,
+            Good::Food => self.stockpile.food,
+            Good::Hides => self.stockpile.hides,
+            Good::Planks | Good::Clothing => self.processed.get(good.id()).copied().unwrap_or(0.0),
+        }
+    }
+
+    /// Add one good, capped at [`MAX_STOCK`].
+    pub fn add_good(&mut self, good: Good, amount: f64) {
+        if !amount.is_finite() || amount <= 0.0 {
+            return;
+        }
+        let next = (self.good(good) + amount).min(MAX_STOCK);
+        self.set_good(good, next);
+    }
+
+    /// Remove up to `amount` of one good and return what was removed.
+    pub fn take_good(&mut self, good: Good, amount: f64) -> f64 {
+        if !amount.is_finite() || amount <= 0.0 {
+            return 0.0;
+        }
+        let available = self.good(good).max(0.0);
+        let taken = amount.min(available);
+        self.set_good(good, (available - taken).max(0.0));
+        taken
+    }
+
+    fn set_good(&mut self, good: Good, value: f64) {
+        let value = if value.is_finite() {
+            value.clamp(0.0, MAX_STOCK)
+        } else {
+            0.0
+        };
+        match good {
+            Good::Wood => self.stockpile.wood = value,
+            Good::Food => self.stockpile.food = value,
+            Good::Hides => self.stockpile.hides = value,
+            Good::Planks | Good::Clothing => {
+                if value > 0.0 {
+                    self.processed.insert(good.id().to_string(), value);
+                } else {
+                    self.processed.remove(good.id());
+                }
+            }
+        }
+    }
+
     /// Remove every site and reset stocks and production.
     pub fn clear(&mut self) {
         self.sites.clear();
         self.stockpile = Stockpile::default();
         self.produced_total = Stockpile::default();
         self.food_supply = 0.0;
+        self.processed.clear();
     }
 
     /// Advance production and food consumption by `dt_s` seconds.
@@ -305,6 +444,49 @@ impl IndustryStore {
         self.produced_total.food = (self.produced_total.food + food).min(MAX_STOCK);
         self.produced_total.hides = (self.produced_total.hides + hides).min(MAX_STOCK);
 
+        // Workshops run after primary production, so a harvest in the same
+        // tick can feed a recipe. Site ids iterate ascending, so shared input
+        // consumption is deterministic.
+        let mut workshop_batches = 0.0;
+        let mut workshop_produced = 0.0;
+        let mut workshop_consumed = 0.0;
+        let workshop_ids: Vec<u64> = self
+            .sites
+            .iter()
+            .filter(|(_, site)| site.kind.is_workshop())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in workshop_ids {
+            let staffed = staffing.get(&id).copied().unwrap_or(0).min(1_000_000);
+            let Some(recipe) = self.sites.get(&id).and_then(IndustrySite::recipe) else {
+                continue;
+            };
+            let efficiency = conditions.get(&id).map_or(1.0, |condition| {
+                let factor = f64::from(crate::repair::condition_factor(*condition));
+                if factor >= 1.0 {
+                    1.0
+                } else {
+                    factor
+                }
+            });
+            let run = self.workshop_run(recipe, staffed, days, f64::from(power), efficiency);
+            if run.batches <= 0.0 {
+                continue;
+            }
+            for input in recipe.inputs {
+                self.take_good(input.good, input.amount * run.batches);
+            }
+            for output in recipe.outputs {
+                self.add_good(output.good, output.amount * run.batches);
+            }
+            if let Some(site) = self.sites.get_mut(&id) {
+                site.produced = (site.produced + run.produced).min(MAX_STOCK);
+            }
+            workshop_batches += run.batches;
+            workshop_produced += run.produced;
+            workshop_consumed += run.consumed;
+        }
+
         let demand = population as f64 * FOOD_PER_RESIDENT_PER_DAY * days;
         let consumed = demand.min(self.stockpile.food).max(0.0);
         self.stockpile.food -= consumed;
@@ -325,6 +507,86 @@ impl IndustryStore {
             power_supply: power,
             workers,
             stockpile: self.stockpile,
+            workshop_batches,
+            workshop_produced,
+            workshop_consumed,
+        }
+    }
+
+    /// Deterministic workshop capacity and stock limits for one site.
+    ///
+    /// `days` is the tick length in game days, `power` and `efficiency` are
+    /// `0..=1` shares. Batches are limited by worker-days, available inputs,
+    /// and remaining output headroom, so a run never underflows an input or
+    /// exceeds [`MAX_STOCK`] on an output.
+    #[must_use]
+    pub fn workshop_run(
+        &self,
+        recipe: Recipe,
+        workers: u32,
+        days: f64,
+        power: f64,
+        efficiency: f64,
+    ) -> WorkshopRun {
+        let workers = workers.min(1_000_000);
+        let power = if power.is_finite() {
+            power.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let efficiency = if efficiency.is_finite() {
+            efficiency.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let days = if days.is_finite() && days > 0.0 {
+            days.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let capacity = if recipe.work_per_unit > 0.0 {
+            f64::from(workers) * days * power * efficiency / recipe.work_per_unit
+        } else {
+            0.0
+        };
+        let mut input_batches = f64::INFINITY;
+        for input in recipe.inputs {
+            if input.amount <= 0.0 {
+                continue;
+            }
+            input_batches = input_batches.min(self.good(input.good).max(0.0) / input.amount);
+        }
+        let mut output_batches = f64::INFINITY;
+        for output in recipe.outputs {
+            if output.amount <= 0.0 {
+                continue;
+            }
+            output_batches =
+                output_batches.min((MAX_STOCK - self.good(output.good)).max(0.0) / output.amount);
+        }
+        let batches = capacity.min(input_batches).min(output_batches).max(0.0);
+        let reason = if workers == 0 {
+            Some(WorkshopStall::NoWorkers)
+        } else if power <= 0.0 {
+            Some(WorkshopStall::NoPower)
+        } else if batches <= 0.0 {
+            if input_batches <= output_batches {
+                Some(WorkshopStall::MissingInputs)
+            } else {
+                Some(WorkshopStall::OutputFull)
+            }
+        } else {
+            None
+        };
+        WorkshopRun {
+            recipe_id: recipe.id,
+            batches,
+            capacity_batches: capacity,
+            input_batches,
+            output_batches,
+            consumed: batches * recipe.input_units(),
+            produced: batches * recipe.output_units(),
+            reason,
         }
     }
 
@@ -369,6 +631,32 @@ impl IndustryStore {
             if !site.produced.is_finite() || !(0.0..=MAX_STOCK).contains(&site.produced) {
                 return Err(IndustryError::Invalid("site production"));
             }
+            match (&site.recipe, site.kind) {
+                (Some(recipe_id), IndustryKind::Workshop) => {
+                    if Recipe::by_id(recipe_id).is_none() {
+                        return Err(IndustryError::Invalid("unknown workshop recipe"));
+                    }
+                }
+                (Some(_), _) => return Err(IndustryError::Invalid("recipe on non-workshop site")),
+                (None, IndustryKind::Workshop) => {
+                    return Err(IndustryError::Invalid("workshop recipe missing"));
+                }
+                (None, _) => {}
+            }
+        }
+        if self.processed.len() > crate::recipes::MAX_PROCESSED_GOODS {
+            return Err(IndustryError::Invalid("too many processed goods"));
+        }
+        for (good, value) in &self.processed {
+            let Some(good) = Good::parse(good) else {
+                return Err(IndustryError::Invalid("unknown processed good"));
+            };
+            if !good.is_processed() {
+                return Err(IndustryError::Invalid("processed good is not processed"));
+            }
+            if !value.is_finite() || !(0.0..=MAX_STOCK).contains(value) {
+                return Err(IndustryError::Invalid("processed stock"));
+            }
         }
         Ok(())
     }
@@ -405,6 +693,70 @@ pub struct IndustryTick {
     pub workers: u64,
     /// Stockpile after the tick.
     pub stockpile: Stockpile,
+    /// Recipe batches completed by all workshops this tick.
+    pub workshop_batches: f64,
+    /// Processed goods produced by workshops this tick.
+    pub workshop_produced: f64,
+    /// Primary goods consumed by workshops this tick.
+    pub workshop_consumed: f64,
+}
+
+/// Why a workshop could not run at full capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkshopStall {
+    /// No workers are assigned to the site.
+    NoWorkers,
+    /// Workers are assigned, but the utility power share is zero.
+    NoPower,
+    /// One or more recipe inputs are missing.
+    MissingInputs,
+    /// One or more recipe outputs are at [`MAX_STOCK`].
+    OutputFull,
+}
+
+impl WorkshopStall {
+    /// Stable lowercase code used by the bridge and tests.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoWorkers => "no_workers",
+            Self::NoPower => "no_power",
+            Self::MissingInputs => "missing_inputs",
+            Self::OutputFull => "output_full",
+        }
+    }
+
+    /// Localization reason code.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NoWorkers => "no_workers",
+            Self::NoPower => "no_power",
+            Self::MissingInputs => "missing_inputs",
+            Self::OutputFull => "output_full",
+        }
+    }
+}
+
+/// Deterministic result of one workshop evaluation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkshopRun {
+    /// Recipe id.
+    pub recipe_id: &'static str,
+    /// Batches that can run now.
+    pub batches: f64,
+    /// Batches allowed by worker-days.
+    pub capacity_batches: f64,
+    /// Batches allowed by available inputs.
+    pub input_batches: f64,
+    /// Batches allowed by remaining output headroom.
+    pub output_batches: f64,
+    /// Input units consumed.
+    pub consumed: f64,
+    /// Output units produced.
+    pub produced: f64,
+    /// Stall reason when nothing can run.
+    pub reason: Option<WorkshopStall>,
 }
 
 /// Errors returned by the industry store.
@@ -664,5 +1016,169 @@ mod tests {
             &BTreeMap::from([(1, 0.0)]),
         );
         assert!((worn_out.food - full.food * 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn workshop_consumes_inputs_and_produces_outputs() {
+        let mut store = IndustryStore::new(2026);
+        store.stockpile.wood = 100.0;
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        let tick = store.tick(DAY_SECONDS, &staffing(&[(1, 1)]), 0);
+        // One worker-day / 0.5 work per unit = 2 batches.
+        assert!((tick.workshop_batches - 2.0).abs() < 1e-9);
+        assert!((tick.workshop_consumed - 4.0).abs() < 1e-9);
+        assert!((tick.workshop_produced - 2.0).abs() < 1e-9);
+        assert!((store.stockpile.wood - 96.0).abs() < 1e-9);
+        assert!((store.good(Good::Planks) - 2.0).abs() < 1e-9);
+        assert!((store.sites[&1].produced - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn workshop_stalls_with_a_named_reason_without_inputs() {
+        let mut store = IndustryStore::new(2026);
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        let run = store.workshop_run(Recipe::PLANKS, 4, 1.0, 1.0, 1.0);
+        assert_eq!(run.batches, 0.0);
+        assert_eq!(run.reason, Some(WorkshopStall::MissingInputs));
+        assert_eq!(
+            run.reason.map(WorkshopStall::reason),
+            Some("missing_inputs")
+        );
+        let tick = store.tick(DAY_SECONDS, &staffing(&[(1, 4)]), 0);
+        assert_eq!(tick.workshop_batches, 0.0);
+        assert!((store.good(Good::Planks)).abs() < 1e-9);
+        assert!((store.stockpile.wood).abs() < 1e-9);
+    }
+
+    #[test]
+    fn workshop_never_overflows_an_output_cap() {
+        let mut store = IndustryStore::new(2026);
+        store.stockpile.wood = MAX_STOCK;
+        store
+            .processed
+            .insert("planks".to_string(), MAX_STOCK - 1.0);
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        let run = store.workshop_run(Recipe::PLANKS, 10, 1.0, 1.0, 1.0);
+        assert!((run.batches - 1.0).abs() < 1e-9);
+        assert_eq!(run.reason, None);
+        store.tick(DAY_SECONDS, &staffing(&[(1, 10)]), 0);
+        assert_eq!(store.good(Good::Planks), MAX_STOCK);
+        assert!(store.good(Good::Planks) <= MAX_STOCK);
+        let full = store.workshop_run(Recipe::PLANKS, 10, 1.0, 1.0, 1.0);
+        assert_eq!(full.batches, 0.0);
+        assert_eq!(full.reason, Some(WorkshopStall::OutputFull));
+    }
+
+    #[test]
+    fn workshop_scales_with_workers_power_and_condition() {
+        let mut store = IndustryStore::new(2026);
+        store.stockpile.wood = 1_000.0;
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        let full = store.workshop_run(Recipe::PLANKS, 4, 1.0, 1.0, 1.0);
+        assert!((full.batches - 8.0).abs() < 1e-9);
+        let half_workers = store.workshop_run(Recipe::PLANKS, 2, 1.0, 1.0, 1.0);
+        assert!((half_workers.batches - 4.0).abs() < 1e-9);
+        let half_power = store.workshop_run(Recipe::PLANKS, 4, 1.0, 0.5, 1.0);
+        assert!((half_power.batches - 4.0).abs() < 1e-9);
+        let half_condition = store.workshop_run(Recipe::PLANKS, 4, 1.0, 1.0, 0.625);
+        assert!((half_condition.batches - 5.0).abs() < 1e-9);
+        let half_day = store.workshop_run(Recipe::PLANKS, 4, 0.5, 1.0, 1.0);
+        assert!((half_day.batches - 4.0).abs() < 1e-9);
+        let no_power = store.workshop_run(Recipe::PLANKS, 4, 1.0, 0.0, 1.0);
+        assert_eq!(no_power.batches, 0.0);
+        assert_eq!(no_power.reason, Some(WorkshopStall::NoPower));
+        let no_workers = store.workshop_run(Recipe::PLANKS, 0, 1.0, 1.0, 1.0);
+        assert_eq!(no_workers.reason, Some(WorkshopStall::NoWorkers));
+    }
+
+    #[test]
+    fn workshop_ticks_are_deterministic() {
+        let run = || {
+            let mut store = IndustryStore::new(2026);
+            store.stockpile.wood = 50.0;
+            store.stockpile.hides = 20.0;
+            store.add_workshop_site(1, "planks").expect("workshop site");
+            store
+                .add_workshop_site(2, "clothing")
+                .expect("workshop site");
+            let staffing = staffing(&[(1, 3), (2, 2)]);
+            store.tick(DAY_SECONDS / 2.0, &staffing, 0);
+            (
+                store.checksum(),
+                store.good(Good::Planks),
+                store.good(Good::Clothing),
+            )
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn old_saves_without_recipe_or_processed_goods_stay_byte_identical() {
+        let legacy = r#"{
+  "format_version": 1,
+  "seed": 2026,
+  "sites": {
+    "1": {
+      "kind": "farm",
+      "produced": 12.5
+    }
+  },
+  "stockpile": {
+    "wood": 1.0,
+    "food": 2.0,
+    "hides": 3.0
+  },
+  "produced_total": {
+    "wood": 1.0,
+    "food": 2.0,
+    "hides": 3.0
+  },
+  "food_supply": 0.5
+}"#;
+        let store = IndustryStore::from_json(legacy).expect("legacy save");
+        assert!(store.processed.is_empty());
+        assert_eq!(store.sites[&1].recipe, None);
+        assert_eq!(store.to_json_pretty().expect("json"), legacy);
+    }
+
+    #[test]
+    fn workshop_state_validates() {
+        let mut store = IndustryStore::new(2026);
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        store.validate().expect("valid");
+
+        let mut unknown = store.clone();
+        unknown.sites.get_mut(&1).expect("site").recipe = Some("unknown".to_string());
+        assert!(unknown.validate().is_err());
+
+        let mut wrong_kind = store.clone();
+        wrong_kind.sites.get_mut(&1).expect("site").kind = IndustryKind::Farm;
+        assert!(wrong_kind.validate().is_err());
+
+        let mut missing = store.clone();
+        missing.sites.get_mut(&1).expect("site").recipe = None;
+        assert!(missing.validate().is_err());
+
+        let mut bad_good = store.clone();
+        bad_good.processed.insert("wood".to_string(), 1.0);
+        assert!(bad_good.validate().is_err());
+
+        let mut bad_stock = store.clone();
+        bad_stock
+            .processed
+            .insert("planks".to_string(), MAX_STOCK + 1.0);
+        assert!(bad_stock.validate().is_err());
+    }
+
+    #[test]
+    fn workshop_recipe_can_switch() {
+        let mut store = IndustryStore::new(2026);
+        store.add_workshop_site(1, "planks").expect("workshop site");
+        store.set_recipe(1, "clothing").expect("switch");
+        assert_eq!(store.sites[&1].recipe(), Some(Recipe::CLOTHING));
+        assert!(store.set_recipe(1, "unknown").is_err());
+        store.add_site(2, IndustryKind::Farm).expect("farm");
+        assert!(store.set_recipe(2, "planks").is_err());
+        assert!(store.add_workshop_site(3, "unknown").is_err());
     }
 }

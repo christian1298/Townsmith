@@ -2,7 +2,7 @@
 title: Primary Industries
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-22
 tags:
   - townsmith
   - phase-3
@@ -20,9 +20,10 @@ tags:
 
 In:
 
-- `IndustryKind`: lumberjack, farm, hunt.
+- `IndustryKind`: lumberjack, farm, hunt, workshop.
 - One industry site per designated placement, with a kind and a mixed lifetime output counter.
 - Wood, food, and hides in a city stockpile.
+- Built-in workshop recipes (wood → planks, hides → clothing) with a small additive processed-goods stockpile.
 - Staffing taken from the household runtime’s per-workplace assignment.
 - Food consumption by residents and a food-supply ratio.
 - Food need replenishment at full supply.
@@ -35,7 +36,7 @@ Out:
 
 - Storage buildings, capacity limits, spoilage, or transport time.
 - Individual workers, vehicles, tools, or shifts.
-- Wood/hide consumers, crafting, or trade.
+- Imports, trade, recipe selection UI, and content-pack recipe definitions (v1 recipes are built-in Rust constants).
 - Water, power, or service coverage (3.5).
 - Industry-specific wages, upkeep, taxes, or ownership.
 - Seasonal yields, terrain suitability, or wildlife populations.
@@ -128,6 +129,29 @@ food = clamp(food - 0.0004 × dt + 0.002 × food_supply × dt, 0, 1)
 
 At full supply, food recovers; at zero supply it decays as before. Water and rest are supplied by [[55 - Utilities]]; power also scales industry production, so a power outage stops output while residents still eat.
 
+### Workshop recipes
+
+Workshops turn primary goods into processed goods through a small built-in recipe table in `core_city::recipes`:
+
+| Recipe | Inputs per batch | Outputs per batch | Work per batch |
+|---|---|---:|---:|
+| `planks` | wood 2 | planks 1 | 0.5 worker-days |
+| `clothing` | hides 2 | clothing 1 | 1.0 worker-days |
+
+A `workshop` site stores an optional recipe id (default `planks`; `add_workshop_site`/`set_recipe` choose another). The same tick that produces primary goods then runs workshops in ascending placement-id order:
+
+```text
+capacity = workers × days × power × condition_factor / work_per_unit
+input_limit = min(available input / input amount)
+output_limit = min((MAX_STOCK - output stock) / output amount)
+batches = max(0, min(capacity, input_limit, output_limit))
+consume inputs × batches; produce outputs × batches (each capped at MAX_STOCK)
+```
+
+Inputs are taken only when available, so a workshop never underflows a stock; outputs are limited by remaining headroom, so they never exceed `MAX_STOCK`. A workshop with no workers reports `no_workers`, no power `no_power`, no inputs `missing_inputs`, and a full output `output_full`. Worker staffing, power, and the existing condition-efficiency factor all scale the result exactly like primary production. Processed goods live in the additive `processed` map (`good id → amount`) on the industry store; primary kinds keep their existing tick semantics.
+
+`Recipe` is data-driven: `RecipeGood { good, amount }` lists, `work_per_unit`, and a `workshop` flag. The content-document schema (D-006/D-045) is unchanged; a later slice can feed pack-defined recipes into the same model.
+
 ## 4. Persistence
 
 The world JSON gains an optional `industry` object:
@@ -152,6 +176,8 @@ The world JSON gains an optional `industry` object:
 - rejects a site whose placement is missing or has no job slots;
 - replaces the store atomically with the other world layers after every check passes;
 - leaves the store closed for old saves without the object.
+
+Workshop state is additive: a site may carry an optional `recipe` id and the store an optional `processed` map (`"planks": 12.0`). Both fields are omitted when empty, so an old save round-trips byte-identically and keeps its checksum. Validation rejects an unknown recipe, a recipe on a non-workshop site, a workshop without a recipe, and non-finite or out-of-range processed stock.
 
 `world_clear_placements` clears sites and stock; `world_remove_placement` removes that site.
 
@@ -219,7 +245,9 @@ Food now reaches the city and stays at 100%; [[55 - Utilities]] keeps water and 
 
 ## 7. Tests
 
-- `core_city::industry`: 13 tests — empty store, per-kind output, time/worker scaling, consumption, full and partial supply, power scaling/outage, remove/clear, JSON/checksum, invalid stock, kind parsing.
+- `core_city::industry`: unit tests for empty store, per-kind output, time/worker scaling, consumption, full and partial supply, power scaling/outage, remove/clear, JSON/checksum, invalid stock, kind parsing, plus workshop consumption/production, missing inputs, output caps, worker/power/condition scaling, determinism, validation, recipe switching, and byte-identical old-save round-trip.
+- `core_city::recipes`: 3 tests — built-in ids/parse, positive known goods, and good classification.
+- `core_city::production`: workshop site/aggregate rows, named stall reason, and determinism.
 - `core_city::population`: 3 new tests — per-workplace staffing, food replenishment, old saves without staffing.
 - `godot_ext`: 4 new tests — industry JSON roundtrip/old save, unknown kind/invalid stock, staffing roundtrip, stale-staffing sanitize.
 - `city_loop`: the five-house test asserts sites, food stock, wood production, full supply, and happiness > 0.6; the 15-house test covers a road commute.
@@ -231,7 +259,9 @@ Food now reaches the city and stays at 100%; [[55 - Utilities]] keeps water and 
 - Production is instant and transport-free; wood appears in the city stock.
 - Staffing is the global nearest-workplace assignment, not industry-specific hiring.
 - `staffing` can be momentarily stale after capacity or placement changes until the next population tick.
-- Wood and hides have no consumers yet.
+- Wood has a workshop consumer (planks) and hides have one (clothing); processed goods have no further consumers or trade yet.
+- Recipe selection is a core API and bridge kind (`workshop` defaults to planks); there is no in-world recipe picker yet.
+- The processed-goods stockpile is one flat map of capped amounts; no per-good warehouses or transport.
 - Food supply is a single city-wide ratio; no district, market, or price effects.
 - Water, power, and rest service are in [[55 - Utilities]]; sewage, garbage, heating, and communications are not modelled.
 - The beacon includes a small orbiting worker marker, but it is not a pathfinding citizen; production stays aggregate.
@@ -242,5 +272,5 @@ Food now reaches the city and stays at 100%; [[55 - Utilities]] keeps water and 
 
 1. 3.8: dashboard and advisor with food/wood/hide context.
 2. Replace the O(H × W) assignment with a spatial index before scaling.
-3. Add a wood consumer for construction materials and a hide consumer (crafting/trade).
+3. Add consumers for planks and clothing (construction, trade) and a recipe picker.
 4. Tune industry rates against the treasury and the headless runner.
