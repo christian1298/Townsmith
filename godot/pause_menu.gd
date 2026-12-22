@@ -89,7 +89,10 @@ const WorldI18n = preload("res://world_i18n.gd")
 const CameraPresets = preload("res://camera_presets.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
-const ContrastAudit = preload("res://contrast_audit.gd")
+## The shared design system (docs/13 §7). The overlay is a CanvasLayer, so the
+## root Window theme does not reach its Controls; this surface applies the
+## tokens and component presets explicitly.
+const Design = preload("res://ui_theme.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
@@ -540,6 +543,127 @@ func set_settings_path(path: String) -> void:
 	_settings_path = path if not path.is_empty() else MenuSettings.active_settings_path()
 
 
+# --- Design-system chrome ----------------------------------------------------
+
+## Modal surface from the shared tokens, keeping this dialog's existing padding
+## (only the fill, border, and radius migrate).
+func _apply_modal_chrome(
+	panel: PanelContainer,
+	padding: int,
+	border: Color = Design.BORDER_STRONG
+) -> void:
+	if panel == null:
+		return
+	var style := Design.modal()
+	style.border_color = border
+	style.set_content_margin_all(padding)
+	panel.add_theme_stylebox_override("panel", style)
+
+
+## One button preset (`primary`, `secondary`, `ghost`, `danger`): surface,
+## border, radius, disabled palette, and the 2 px focus ring.
+func _apply_button_chrome(
+	button: Button,
+	kind: String = Design.BUTTON_GHOST,
+	font_size: int = Design.TYPE_TITLE
+) -> void:
+	if button == null:
+		return
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", font_size)
+
+
+## List-row states for the notification and Save As rows.
+func _apply_row_chrome(button: Button, font_size: int = Design.TYPE_BODY) -> void:
+	if button == null:
+		return
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	button.add_theme_stylebox_override("hover_pressed", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	button.add_theme_font_size_override("font_size", font_size)
+
+
+## Toggle rows (mute, report options) with the shared check colours and ring.
+func _apply_toggle_chrome(toggle: BaseButton, font_size: int = Design.TYPE_BODY) -> void:
+	if toggle == null:
+		return
+	toggle.add_theme_stylebox_override(
+		"normal",
+		Design.box(Color.TRANSPARENT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, Design.CHECK_MARGINS)
+	)
+	toggle.add_theme_stylebox_override(
+		"hover",
+		Design.box(Color(Design.SURFACE_ALT, 0.7), Color.TRANSPARENT, 0, Design.RADIUS_SMALL, Design.CHECK_MARGINS)
+	)
+	toggle.add_theme_stylebox_override(
+		"pressed",
+		Design.box(Design.SURFACE_ALT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, Design.CHECK_MARGINS)
+	)
+	toggle.add_theme_stylebox_override(
+		"hover_pressed",
+		Design.box(Design.SURFACE_RAISED, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, Design.CHECK_MARGINS)
+	)
+	toggle.add_theme_stylebox_override(
+		"disabled",
+		Design.box(Color.TRANSPARENT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, Design.CHECK_MARGINS)
+	)
+	toggle.add_theme_stylebox_override("focus", Design.focus_ring())
+	for item in [
+		"font_color", "font_hover_color", "font_pressed_color",
+		"font_hover_pressed_color", "font_focus_color",
+	]:
+		toggle.add_theme_color_override(item, Design.TEXT)
+	toggle.add_theme_color_override("font_disabled_color", Design.TEXT_FAINT)
+	toggle.add_theme_color_override("checkbox_checked_color", Design.ACCENT)
+	toggle.add_theme_color_override("checkbox_unchecked_color", Design.BORDER_STRONG)
+	toggle.add_theme_color_override("button_checked_color", Design.ACCENT)
+	toggle.add_theme_color_override("button_unchecked_color", Design.BORDER_STRONG)
+	toggle.add_theme_font_size_override("font_size", font_size)
+
+
+## Option buttons use the neutral secondary preset.
+func _apply_option_chrome(option: OptionButton, font_size: int = Design.TYPE_BODY) -> void:
+	if option == null:
+		return
+	_apply_button_chrome(option, Design.BUTTON_SECONDARY, font_size)
+
+
+## Slider track and filled area; the grabber keeps the shipped icon.
+func _apply_slider_chrome(slider: HSlider) -> void:
+	if slider == null:
+		return
+	var margins := Vector4(0, Design.SPACE_XS, 0, Design.SPACE_XS)
+	slider.add_theme_stylebox_override(
+		"slider", Design.box(Design.SURFACE_ALT, Design.BORDER, 1, Design.RADIUS_SMALL, margins)
+	)
+	slider.add_theme_stylebox_override(
+		"grabber_area", Design.box(Design.ACCENT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, margins)
+	)
+	slider.add_theme_stylebox_override(
+		"grabber_area_highlight",
+		Design.box(Design.ACCENT_HOVER, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, margins)
+	)
+
+
+## Text-field resting/focus surfaces and caret/selection tones.
+func _apply_input_chrome(edit: LineEdit) -> void:
+	if edit == null:
+		return
+	edit.add_theme_stylebox_override("normal", Design.input())
+	edit.add_theme_stylebox_override("focus", Design.input_focus())
+	edit.add_theme_color_override("font_color", Design.TEXT)
+	edit.add_theme_color_override("font_placeholder_color", Design.TEXT_FAINT)
+	edit.add_theme_color_override("caret_color", Design.ACCENT)
+	edit.add_theme_color_override("selection_color", Color(Design.ACCENT, 0.35))
+
+
 func _build_ui() -> void:
 	_root = Control.new()
 	_root.name = "PauseRoot"
@@ -549,7 +673,7 @@ func _build_ui() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	dim.color = Color(Design.BG, 0.62)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(dim)
@@ -561,45 +685,43 @@ func _build_ui() -> void:
 
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = ContrastAudit.PAUSE_PANEL_BG
-	panel_style.border_color = ContrastAudit.PAUSE_PANEL_BORDER
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(24)
-	_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_panel, Design.SPACE_XL)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", 30)
-	_title.add_theme_color_override("font_color", ContrastAudit.TITLE_COLOR)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0.0, 8.0)
+	gap.custom_minimum_size = Vector2(0.0, Design.SPACE_S)
 	column.add_child(gap)
 
 	_buttons_box = VBoxContainer.new()
 	_buttons_box.name = "Buttons"
-	_buttons_box.add_theme_constant_override("separation", 8)
+	_buttons_box.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_buttons_box)
 
 	for index in BUTTON_IDS.size():
 		var button := Button.new()
-		button.name = "Item_" + str(BUTTON_IDS[index])
+		var button_id := str(BUTTON_IDS[index])
+		button.name = "Item_" + button_id
 		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 19)
-		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-		button.pressed.connect(_on_button_pressed.bind(str(BUTTON_IDS[index])))
+		# Resume is the lead action; every other entry is a quieter ghost.
+		_apply_button_chrome(
+			button,
+			Design.BUTTON_PRIMARY if button_id == "resume" else Design.BUTTON_GHOST
+		)
+		button.pressed.connect(_on_button_pressed.bind(button_id))
 		button.focus_entered.connect(_on_focus_entered.bind(index))
 		_buttons_box.add_child(button)
 		_buttons.append(button)
@@ -622,13 +744,15 @@ func _build_ui() -> void:
 	_notifications_badge.offset_right = -10.0
 	_notifications_badge.offset_top = -12.0
 	_notifications_badge.offset_bottom = 12.0
-	_notifications_badge.add_theme_font_size_override("font_size", 13)
-	_notifications_badge.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
-	var badge_pill := StyleBoxFlat.new()
-	badge_pill.bg_color = Color(0.20, 0.14, 0.06, 0.92)
-	badge_pill.set_corner_radius_all(6)
-	badge_pill.content_margin_left = 6.0
-	badge_pill.content_margin_right = 6.0
+	_notifications_badge.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_notifications_badge.add_theme_color_override("font_color", Design.ACCENT)
+	var badge_pill := Design.box(
+		Color(Design.ACCENT, 0.16),
+		Design.ACCENT,
+		1,
+		Design.RADIUS_SMALL,
+		Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0)
+	)
 	_notifications_badge.add_theme_stylebox_override("normal", badge_pill)
 	notifications_button.add_child(_notifications_badge)
 
@@ -637,14 +761,14 @@ func _build_ui() -> void:
 	# the destination instead of pretending to open a second copy.
 	var settings_row := HBoxContainer.new()
 	settings_row.name = "SettingsRow"
-	settings_row.add_theme_constant_override("separation", 10)
+	settings_row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(settings_row)
 
 	_settings_button = Button.new()
 	_settings_button.name = "Item_settings"
 	_settings_button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
 	_settings_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_settings_button.add_theme_font_size_override("font_size", 19)
+	_apply_button_chrome(_settings_button, Design.BUTTON_GHOST)
 	_settings_button.disabled = true
 	_settings_button.focus_mode = Control.FOCUS_NONE
 	settings_row.add_child(_settings_button)
@@ -654,8 +778,8 @@ func _build_ui() -> void:
 	_settings_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_note.custom_minimum_size = Vector2(190.0, 0.0)
 	_settings_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_settings_note.add_theme_font_size_override("font_size", 13)
-	_settings_note.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+	_settings_note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_settings_note.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	settings_row.add_child(_settings_note)
 
 	_build_settings_row(column)
@@ -664,7 +788,8 @@ func _build_ui() -> void:
 	_status = Label.new()
 	_status.name = "Status"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_status.add_theme_color_override("font_color", Design.SUCCESS)
 	_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_status)
 
@@ -672,8 +797,8 @@ func _build_ui() -> void:
 	_hint.name = "Hint"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 13)
-	_hint.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	# The focus ring is the nine buttons plus the volume slider, autosave cadence,
@@ -717,15 +842,15 @@ func _build_ui() -> void:
 func _build_reload_panel(column: VBoxContainer) -> void:
 	_reload_panel = VBoxContainer.new()
 	_reload_panel.name = "ReloadReasons"
-	_reload_panel.add_theme_constant_override("separation", 2)
+	_reload_panel.add_theme_constant_override("separation", Design.SPACE_XS)
 	_reload_panel.visible = false
 	column.add_child(_reload_panel)
 	for index in 8:
 		var label := Label.new()
 		label.name = "ReloadReason%d" % index
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.add_theme_font_size_override("font_size", 13)
-		label.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		label.visible = false
 		_reload_panel.add_child(label)
 		_reload_reason_labels.append(label)
@@ -733,30 +858,29 @@ func _build_reload_panel(column: VBoxContainer) -> void:
 
 func _build_settings_row(column: VBoxContainer) -> void:
 	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0.0, 6.0)
+	gap.custom_minimum_size = Vector2(0.0, Design.SPACE_XS)
 	column.add_child(gap)
 
 	_settings_panel = VBoxContainer.new()
 	_settings_panel.name = "Settings"
-	_settings_panel.add_theme_constant_override("separation", 6)
+	_settings_panel.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(_settings_panel)
 
 	_settings_label = Label.new()
 	_settings_label.name = "SettingsLabel"
-	_settings_label.add_theme_font_size_override("font_size", 15)
-	_settings_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	Design.section_label(_settings_label)
 	_settings_panel.add_child(_settings_label)
 
 	var volume_row := HBoxContainer.new()
 	volume_row.name = "VolumeRow"
-	volume_row.add_theme_constant_override("separation", 8)
+	volume_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(volume_row)
 
 	_volume_label = Label.new()
 	_volume_label.name = "VolumeLabel"
 	_volume_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_volume_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_volume_label.add_theme_font_size_override("font_size", 14)
+	_volume_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	volume_row.add_child(_volume_label)
 
 	_volume_slider = HSlider.new()
@@ -768,6 +892,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_volume_slider.custom_minimum_size = Vector2(150.0, 18.0)
 	_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_volume_slider.focus_mode = Control.FOCUS_ALL
+	_apply_slider_chrome(_volume_slider)
 	_volume_slider.value_changed.connect(_on_volume_changed)
 	_volume_slider.drag_ended.connect(_on_volume_drag_ended)
 	_volume_slider.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size()))
@@ -778,27 +903,27 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_volume_value.custom_minimum_size = Vector2(44.0, 0.0)
 	_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_volume_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_volume_value.add_theme_font_size_override("font_size", 14)
-	_volume_value.add_theme_color_override("font_color", ContrastAudit.PAUSE_VALUE_COLOR)
+	_volume_value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_volume_value.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	volume_row.add_child(_volume_value)
 
 	var autosave_row := HBoxContainer.new()
 	autosave_row.name = "AutosaveRow"
-	autosave_row.add_theme_constant_override("separation", 8)
+	autosave_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(autosave_row)
 
 	_autosave_label = Label.new()
 	_autosave_label.name = "AutosaveLabel"
 	_autosave_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_autosave_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_autosave_label.add_theme_font_size_override("font_size", 14)
+	_autosave_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	autosave_row.add_child(_autosave_label)
 
 	_autosave_option = OptionButton.new()
 	_autosave_option.name = "Autosave"
 	_autosave_option.focus_mode = Control.FOCUS_ALL
 	_autosave_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_autosave_option.add_theme_font_size_override("font_size", 14)
+	_apply_option_chrome(_autosave_option)
 	for choice in MenuSettings.AUTOSAVE_CHOICES:
 		_autosave_option.add_item(
 			_t("base.ui.menu.settings.autosave." + str(choice), str(choice))
@@ -810,28 +935,28 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_mute_toggle = CheckButton.new()
 	_mute_toggle.name = "MuteToggle"
 	_mute_toggle.focus_mode = Control.FOCUS_ALL
-	_mute_toggle.add_theme_font_size_override("font_size", 15)
+	_apply_toggle_chrome(_mute_toggle)
 	_mute_toggle.toggled.connect(_on_mute_toggled)
 	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 2))
 	_settings_panel.add_child(_mute_toggle)
 
 	var sound_cues_row := HBoxContainer.new()
 	sound_cues_row.name = "SoundCuesRow"
-	sound_cues_row.add_theme_constant_override("separation", 8)
+	sound_cues_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(sound_cues_row)
 
 	_sound_cues_label = Label.new()
 	_sound_cues_label.name = "SoundCuesLabel"
 	_sound_cues_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_sound_cues_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_sound_cues_label.add_theme_font_size_override("font_size", 14)
+	_sound_cues_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	sound_cues_row.add_child(_sound_cues_label)
 
 	_sound_cues_option = OptionButton.new()
 	_sound_cues_option.name = "SoundCuesOption"
 	_sound_cues_option.focus_mode = Control.FOCUS_ALL
 	_sound_cues_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sound_cues_option.add_theme_font_size_override("font_size", 14)
+	_apply_option_chrome(_sound_cues_option)
 	for enabled in [true, false]:
 		_sound_cues_option.add_item(_t(
 			"base.ui.menu.settings.sound_cues.on"
@@ -846,14 +971,14 @@ func _build_settings_row(column: VBoxContainer) -> void:
 
 	var sound_cue_volume_row := HBoxContainer.new()
 	sound_cue_volume_row.name = "SoundCueVolumeRow"
-	sound_cue_volume_row.add_theme_constant_override("separation", 8)
+	sound_cue_volume_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(sound_cue_volume_row)
 
 	_sound_cue_volume_label = Label.new()
 	_sound_cue_volume_label.name = "SoundCueVolumeLabel"
 	_sound_cue_volume_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_sound_cue_volume_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_sound_cue_volume_label.add_theme_font_size_override("font_size", 14)
+	_sound_cue_volume_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	sound_cue_volume_row.add_child(_sound_cue_volume_label)
 
 	_sound_cue_volume_slider = HSlider.new()
@@ -865,6 +990,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_sound_cue_volume_slider.custom_minimum_size = Vector2(150.0, 18.0)
 	_sound_cue_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sound_cue_volume_slider.focus_mode = Control.FOCUS_ALL
+	_apply_slider_chrome(_sound_cue_volume_slider)
 	_sound_cue_volume_slider.value_changed.connect(_on_sound_cue_volume_changed)
 	_sound_cue_volume_slider.drag_ended.connect(_on_sound_cue_volume_drag_ended)
 	_sound_cue_volume_slider.focus_entered.connect(
@@ -877,27 +1003,27 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_sound_cue_volume_value.custom_minimum_size = Vector2(44.0, 0.0)
 	_sound_cue_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_sound_cue_volume_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_sound_cue_volume_value.add_theme_font_size_override("font_size", 14)
-	_sound_cue_volume_value.add_theme_color_override("font_color", ContrastAudit.PAUSE_VALUE_COLOR)
+	_sound_cue_volume_value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_sound_cue_volume_value.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	sound_cue_volume_row.add_child(_sound_cue_volume_value)
 
 	var edge_row := HBoxContainer.new()
 	edge_row.name = "EdgeScrollRow"
-	edge_row.add_theme_constant_override("separation", 8)
+	edge_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(edge_row)
 
 	_edge_scroll_label = Label.new()
 	_edge_scroll_label.name = "EdgeScrollLabel"
 	_edge_scroll_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_edge_scroll_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_edge_scroll_label.add_theme_font_size_override("font_size", 14)
+	_edge_scroll_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	edge_row.add_child(_edge_scroll_label)
 
 	_edge_scroll_option = OptionButton.new()
 	_edge_scroll_option.name = "EdgeScroll"
 	_edge_scroll_option.focus_mode = Control.FOCUS_ALL
 	_edge_scroll_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_edge_scroll_option.add_theme_font_size_override("font_size", 14)
+	_apply_option_chrome(_edge_scroll_option)
 	for enabled in [true, false]:
 		_edge_scroll_option.add_item(_t(
 			"base.ui.menu.settings.camera_edge_scroll.on"
@@ -912,21 +1038,21 @@ func _build_settings_row(column: VBoxContainer) -> void:
 
 	var zoom_cursor_row := HBoxContainer.new()
 	zoom_cursor_row.name = "ZoomCursorRow"
-	zoom_cursor_row.add_theme_constant_override("separation", 8)
+	zoom_cursor_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(zoom_cursor_row)
 
 	_zoom_cursor_label = Label.new()
 	_zoom_cursor_label.name = "ZoomCursorLabel"
 	_zoom_cursor_label.custom_minimum_size = Vector2(74.0, 0.0)
 	_zoom_cursor_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_zoom_cursor_label.add_theme_font_size_override("font_size", 14)
+	_zoom_cursor_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	zoom_cursor_row.add_child(_zoom_cursor_label)
 
 	_zoom_cursor_option = OptionButton.new()
 	_zoom_cursor_option.name = "ZoomCursor"
 	_zoom_cursor_option.focus_mode = Control.FOCUS_ALL
 	_zoom_cursor_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_zoom_cursor_option.add_theme_font_size_override("font_size", 14)
+	_apply_option_chrome(_zoom_cursor_option)
 	for enabled in [true, false]:
 		_zoom_cursor_option.add_item(_t(
 			"base.ui.menu.settings.camera_zoom_to_cursor.on"
@@ -945,14 +1071,14 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	var views_row := HBoxContainer.new()
 	views_row.name = "CameraViewsRow"
 	views_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	views_row.add_theme_constant_override("separation", 8)
+	views_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_settings_panel.add_child(views_row)
 
 	_camera_views_copy = Button.new()
 	_camera_views_copy.name = "CameraViewsCopy"
 	_camera_views_copy.custom_minimum_size = Vector2(150.0, 32.0)
 	_camera_views_copy.focus_mode = Control.FOCUS_ALL
-	_camera_views_copy.add_theme_font_size_override("font_size", 14)
+	_apply_button_chrome(_camera_views_copy, Design.BUTTON_SECONDARY, Design.TYPE_SMALL)
 	_camera_views_copy.pressed.connect(_copy_camera_views)
 	_camera_views_copy.focus_entered.connect(
 		_on_focus_entered.bind(BUTTON_IDS.size() + 7)
@@ -963,7 +1089,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_camera_views_export.name = "CameraViewsExport"
 	_camera_views_export.custom_minimum_size = Vector2(150.0, 32.0)
 	_camera_views_export.focus_mode = Control.FOCUS_ALL
-	_camera_views_export.add_theme_font_size_override("font_size", 14)
+	_apply_button_chrome(_camera_views_export, Design.BUTTON_SECONDARY, Design.TYPE_SMALL)
 	_camera_views_export.pressed.connect(_export_camera_views)
 	_camera_views_export.focus_entered.connect(
 		_on_focus_entered.bind(BUTTON_IDS.size() + 8)
@@ -974,8 +1100,8 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_camera_views_status.name = "CameraViewsStatus"
 	_camera_views_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_camera_views_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_camera_views_status.add_theme_font_size_override("font_size", 13)
-	_camera_views_status.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+	_camera_views_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_camera_views_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_camera_views_status.accessibility_live = A11Y_LIVE_POLITE
 	_settings_panel.add_child(_camera_views_status)
 
@@ -994,7 +1120,7 @@ func _build_confirm_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_confirm_root.add_child(dim)
@@ -1006,25 +1132,19 @@ func _build_confirm_overlay() -> void:
 
 	_confirm_panel = PanelContainer.new()
 	_confirm_panel.name = "RestartConfirm"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
-	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_confirm_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_confirm_panel, 22)
 	center.add_child(_confirm_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_confirm_panel.add_child(column)
 
 	_confirm_title = Label.new()
 	_confirm_title.name = "Title"
 	_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_confirm_title.add_theme_font_size_override("font_size", 24)
-	_confirm_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
+	_confirm_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_confirm_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_confirm_title)
 
 	_confirm_body = Label.new()
@@ -1032,24 +1152,27 @@ func _build_confirm_overlay() -> void:
 	_confirm_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_body.custom_minimum_size = Vector2(420.0, 0.0)
-	_confirm_body.add_theme_font_size_override("font_size", 14)
-	_confirm_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
+	_confirm_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_confirm_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_confirm_body)
 
 	var row := HBoxContainer.new()
 	row.name = "Buttons"
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(row)
 
 	for index in CONFIRM_IDS.size():
 		var button := Button.new()
-		button.name = "Item_" + str(CONFIRM_IDS[index])
+		var confirm_id := str(CONFIRM_IDS[index])
+		button.name = "Item_" + confirm_id
 		button.custom_minimum_size = Vector2(160.0, 40.0)
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 17)
-		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-		button.pressed.connect(_on_confirm_pressed.bind(str(CONFIRM_IDS[index])))
+		_apply_button_chrome(
+			button,
+			Design.BUTTON_DANGER if confirm_id == "confirm_restart" else Design.BUTTON_GHOST
+		)
+		button.pressed.connect(_on_confirm_pressed.bind(confirm_id))
 		button.focus_entered.connect(_on_confirm_focus_entered.bind(index))
 		row.add_child(button)
 		_confirm_buttons.append(button)
@@ -1078,7 +1201,7 @@ func _build_quit_confirm_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_quit_root.add_child(dim)
@@ -1090,25 +1213,19 @@ func _build_quit_confirm_overlay() -> void:
 
 	_quit_panel = PanelContainer.new()
 	_quit_panel.name = "QuitConfirm"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
-	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_quit_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_quit_panel, 22)
 	center.add_child(_quit_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_quit_panel.add_child(column)
 
 	_quit_title = Label.new()
 	_quit_title.name = "Title"
 	_quit_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_quit_title.add_theme_font_size_override("font_size", 24)
-	_quit_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
+	_quit_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_quit_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_quit_title)
 
 	_quit_body = Label.new()
@@ -1116,24 +1233,27 @@ func _build_quit_confirm_overlay() -> void:
 	_quit_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_quit_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_quit_body.custom_minimum_size = Vector2(420.0, 0.0)
-	_quit_body.add_theme_font_size_override("font_size", 14)
-	_quit_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
+	_quit_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_quit_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_quit_body)
 
 	var row := HBoxContainer.new()
 	row.name = "Buttons"
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(row)
 
 	for index in QUIT_CONFIRM_IDS.size():
 		var button := Button.new()
-		button.name = "Item_" + str(QUIT_CONFIRM_IDS[index])
+		var quit_id := str(QUIT_CONFIRM_IDS[index])
+		button.name = "Item_" + quit_id
 		button.custom_minimum_size = Vector2(160.0, 40.0)
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 17)
-		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-		button.pressed.connect(_on_quit_confirm_pressed.bind(str(QUIT_CONFIRM_IDS[index])))
+		_apply_button_chrome(
+			button,
+			Design.BUTTON_DANGER if quit_id == "quit_confirm" else Design.BUTTON_GHOST
+		)
+		button.pressed.connect(_on_quit_confirm_pressed.bind(quit_id))
 		button.focus_entered.connect(_on_quit_confirm_focus_entered.bind(index))
 		row.add_child(button)
 		_quit_buttons.append(button)
@@ -1155,7 +1275,7 @@ func _build_new_city_confirm_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_new_city_root.add_child(dim)
@@ -1167,25 +1287,19 @@ func _build_new_city_confirm_overlay() -> void:
 
 	_new_city_panel = PanelContainer.new()
 	_new_city_panel.name = "NewCityConfirm"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
-	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_new_city_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_new_city_panel, 22)
 	center.add_child(_new_city_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_new_city_panel.add_child(column)
 
 	_new_city_title = Label.new()
 	_new_city_title.name = "Title"
 	_new_city_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_new_city_title.add_theme_font_size_override("font_size", 24)
-	_new_city_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
+	_new_city_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_new_city_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_new_city_title)
 
 	_new_city_body = Label.new()
@@ -1193,24 +1307,27 @@ func _build_new_city_confirm_overlay() -> void:
 	_new_city_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_new_city_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_new_city_body.custom_minimum_size = Vector2(420.0, 0.0)
-	_new_city_body.add_theme_font_size_override("font_size", 14)
-	_new_city_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
+	_new_city_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_new_city_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_new_city_body)
 
 	var row := HBoxContainer.new()
 	row.name = "Buttons"
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(row)
 
 	for index in NEW_CITY_CONFIRM_IDS.size():
 		var button := Button.new()
-		button.name = "Item_" + str(NEW_CITY_CONFIRM_IDS[index])
+		var new_city_id := str(NEW_CITY_CONFIRM_IDS[index])
+		button.name = "Item_" + new_city_id
 		button.custom_minimum_size = Vector2(160.0, 40.0)
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 17)
-		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-		button.pressed.connect(_on_new_city_confirm_pressed.bind(str(NEW_CITY_CONFIRM_IDS[index])))
+		_apply_button_chrome(
+			button,
+			Design.BUTTON_DANGER if new_city_id == "new_city_confirm" else Design.BUTTON_GHOST
+		)
+		button.pressed.connect(_on_new_city_confirm_pressed.bind(new_city_id))
 		button.focus_entered.connect(_on_new_city_confirm_focus_entered.bind(index))
 		row.add_child(button)
 		_new_city_buttons.append(button)
@@ -1231,7 +1348,7 @@ func _build_save_as_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_save_as_root.add_child(dim)
@@ -1243,25 +1360,19 @@ func _build_save_as_overlay() -> void:
 
 	_save_as_panel = PanelContainer.new()
 	_save_as_panel.name = "SaveAsPanel"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
-	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_save_as_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_save_as_panel, 22, Design.ACCENT)
 	center.add_child(_save_as_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_save_as_panel.add_child(column)
 
 	_save_as_title = Label.new()
 	_save_as_title.name = "Title"
 	_save_as_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_save_as_title.add_theme_font_size_override("font_size", 24)
-	_save_as_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	_save_as_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_save_as_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_save_as_title)
 
 	_save_as_hint = Label.new()
@@ -1269,13 +1380,13 @@ func _build_save_as_overlay() -> void:
 	_save_as_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_save_as_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_save_as_hint.custom_minimum_size = Vector2(440.0, 0.0)
-	_save_as_hint.add_theme_font_size_override("font_size", 14)
-	_save_as_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_save_as_hint.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_save_as_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_save_as_hint)
 
 	var rows := VBoxContainer.new()
 	rows.name = "SlotRows"
-	rows.add_theme_constant_override("separation", 6)
+	rows.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(rows)
 	for slot in SAVE_SLOT_COUNT:
 		var button := Button.new()
@@ -1283,7 +1394,7 @@ func _build_save_as_overlay() -> void:
 		button.custom_minimum_size = Vector2(440.0, 38.0)
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 16)
+		_apply_row_chrome(button)
 		button.focus_entered.connect(_on_save_as_row_focus.bind(slot + 1))
 		button.pressed.connect(_on_save_as_row_pressed.bind(slot + 1))
 		rows.add_child(button)
@@ -1291,14 +1402,14 @@ func _build_save_as_overlay() -> void:
 
 	var name_row := HBoxContainer.new()
 	name_row.name = "NameRow"
-	name_row.add_theme_constant_override("separation", 10)
+	name_row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(name_row)
 
 	_save_as_name_label = Label.new()
 	_save_as_name_label.name = "NameLabel"
 	_save_as_name_label.custom_minimum_size = Vector2(64.0, 0.0)
 	_save_as_name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_save_as_name_label.add_theme_font_size_override("font_size", 15)
+	_save_as_name_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	name_row.add_child(_save_as_name_label)
 
 	_save_as_name = LineEdit.new()
@@ -1307,28 +1418,28 @@ func _build_save_as_overlay() -> void:
 	_save_as_name.custom_minimum_size = Vector2(360.0, 38.0)
 	_save_as_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_save_as_name.focus_mode = Control.FOCUS_ALL
-	_save_as_name.add_theme_font_size_override("font_size", 16)
+	_apply_input_chrome(_save_as_name)
 	_save_as_name.text_submitted.connect(_on_save_as_name_submitted)
 	name_row.add_child(_save_as_name)
 
 	_save_as_status = Label.new()
 	_save_as_status.name = "SaveAsStatus"
 	_save_as_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_save_as_status.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	_save_as_status.add_theme_color_override("font_color", Design.SUCCESS)
 	_save_as_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_save_as_status)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 12)
+	buttons.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(buttons)
 
 	_save_as_save = Button.new()
 	_save_as_save.name = "Save"
 	_save_as_save.custom_minimum_size = Vector2(170.0, 40.0)
 	_save_as_save.focus_mode = Control.FOCUS_ALL
-	_save_as_save.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_save_as_save, Design.BUTTON_PRIMARY)
 	_save_as_save.pressed.connect(_request_save_as)
 	buttons.add_child(_save_as_save)
 
@@ -1336,20 +1447,20 @@ func _build_save_as_overlay() -> void:
 	_save_as_cancel.name = "Cancel"
 	_save_as_cancel.custom_minimum_size = Vector2(170.0, 40.0)
 	_save_as_cancel.focus_mode = Control.FOCUS_ALL
-	_save_as_cancel.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_save_as_cancel, Design.BUTTON_GHOST)
 	_save_as_cancel.pressed.connect(close_save_as)
 	buttons.add_child(_save_as_cancel)
 
 	_save_as_confirm_panel = VBoxContainer.new()
 	_save_as_confirm_panel.name = "OverwriteConfirm"
-	_save_as_confirm_panel.add_theme_constant_override("separation", 8)
+	_save_as_confirm_panel.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_save_as_confirm_panel)
 
 	_save_as_confirm_title = Label.new()
 	_save_as_confirm_title.name = "Title"
 	_save_as_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_save_as_confirm_title.add_theme_font_size_override("font_size", 18)
-	_save_as_confirm_title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.8))
+	_save_as_confirm_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_save_as_confirm_title.add_theme_color_override("font_color", Design.DANGER)
 	_save_as_confirm_panel.add_child(_save_as_confirm_title)
 
 	_save_as_confirm_body = Label.new()
@@ -1357,22 +1468,26 @@ func _build_save_as_overlay() -> void:
 	_save_as_confirm_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_save_as_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_save_as_confirm_body.custom_minimum_size = Vector2(440.0, 0.0)
-	_save_as_confirm_body.add_theme_font_size_override("font_size", 14)
-	_save_as_confirm_body.add_theme_color_override("font_color", Color(0.86, 0.82, 0.78))
+	_save_as_confirm_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_save_as_confirm_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_save_as_confirm_panel.add_child(_save_as_confirm_body)
 
 	var confirm_row := HBoxContainer.new()
 	confirm_row.name = "ConfirmButtons"
 	confirm_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	confirm_row.add_theme_constant_override("separation", 12)
+	confirm_row.add_theme_constant_override("separation", Design.SPACE_M)
 	_save_as_confirm_panel.add_child(confirm_row)
 	for index in SAVE_AS_CONFIRM_IDS.size():
 		var button := Button.new()
-		button.name = "Item_" + str(SAVE_AS_CONFIRM_IDS[index])
+		var save_as_id := str(SAVE_AS_CONFIRM_IDS[index])
+		button.name = "Item_" + save_as_id
 		button.custom_minimum_size = Vector2(160.0, 38.0)
 		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 16)
-		button.pressed.connect(_on_save_as_confirm_pressed.bind(str(SAVE_AS_CONFIRM_IDS[index])))
+		_apply_button_chrome(
+			button,
+			Design.BUTTON_DANGER if save_as_id == "overwrite" else Design.BUTTON_GHOST
+		)
+		button.pressed.connect(_on_save_as_confirm_pressed.bind(save_as_id))
 		button.focus_entered.connect(_on_save_as_confirm_focus.bind(index))
 		confirm_row.add_child(button)
 		_save_as_confirm_buttons.append(button)
@@ -1406,7 +1521,7 @@ func _build_notifications_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_notifications_root.add_child(dim)
@@ -1418,25 +1533,19 @@ func _build_notifications_overlay() -> void:
 
 	_notifications_panel = PanelContainer.new()
 	_notifications_panel.name = "NotificationsPanel"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
-	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_notifications_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_notifications_panel, 22, Design.ACCENT)
 	center.add_child(_notifications_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_notifications_panel.add_child(column)
 
 	_notifications_title = Label.new()
 	_notifications_title.name = "Title"
 	_notifications_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_notifications_title.add_theme_font_size_override("font_size", 24)
-	_notifications_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	_notifications_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_notifications_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_notifications_title)
 
 	_notifications_hint = Label.new()
@@ -1444,8 +1553,8 @@ func _build_notifications_overlay() -> void:
 	_notifications_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_notifications_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notifications_hint.custom_minimum_size = Vector2(440.0, 0.0)
-	_notifications_hint.add_theme_font_size_override("font_size", 14)
-	_notifications_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_notifications_hint.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_notifications_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_notifications_hint)
 
 	_notifications_scroll = ScrollContainer.new()
@@ -1458,12 +1567,12 @@ func _build_notifications_overlay() -> void:
 	_notifications_list = VBoxContainer.new()
 	_notifications_list.name = "List"
 	_notifications_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_notifications_list.add_theme_constant_override("separation", 6)
+	_notifications_list.add_theme_constant_override("separation", Design.SPACE_XS)
 	_notifications_scroll.add_child(_notifications_list)
 
 	var filter_column := VBoxContainer.new()
 	filter_column.name = "Filters"
-	filter_column.add_theme_constant_override("separation", 6)
+	filter_column.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(filter_column)
 
 	_notifications_category_filter_button = Button.new()
@@ -1472,7 +1581,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_category_filter_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_notifications_category_filter_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notifications_category_filter_button.focus_mode = Control.FOCUS_ALL
-	_notifications_category_filter_button.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_notifications_category_filter_button, Design.BUTTON_SECONDARY)
 	_notifications_category_filter_button.pressed.connect(_notification_category_pressed)
 	_notifications_category_filter_button.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_category_filter_button)
@@ -1485,7 +1594,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_severity_filter_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_notifications_severity_filter_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notifications_severity_filter_button.focus_mode = Control.FOCUS_ALL
-	_notifications_severity_filter_button.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_notifications_severity_filter_button, Design.BUTTON_SECONDARY)
 	_notifications_severity_filter_button.pressed.connect(_notification_severity_pressed)
 	_notifications_severity_filter_button.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_severity_filter_button)
@@ -1498,7 +1607,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_sort_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_notifications_sort_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notifications_sort_button.focus_mode = Control.FOCUS_ALL
-	_notifications_sort_button.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_notifications_sort_button, Design.BUTTON_SECONDARY)
 	_notifications_sort_button.pressed.connect(_notification_sort_pressed)
 	_notifications_sort_button.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_sort_button)
@@ -1507,7 +1616,7 @@ func _build_notifications_overlay() -> void:
 
 	var search_row := HBoxContainer.new()
 	search_row.name = "SearchRow"
-	search_row.add_theme_constant_override("separation", 8)
+	search_row.add_theme_constant_override("separation", Design.SPACE_S)
 	filter_column.add_child(search_row)
 
 	_notifications_search_edit = LineEdit.new()
@@ -1516,27 +1625,8 @@ func _build_notifications_overlay() -> void:
 	_notifications_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_notifications_search_edit.max_length = NOTIFICATION_SEARCH_MAX_LENGTH
 	_notifications_search_edit.focus_mode = Control.FOCUS_ALL
-	_notifications_search_edit.add_theme_font_size_override("font_size", 15)
-	_notifications_search_edit.add_theme_color_override(
-		"font_color", ContrastAudit.CONTROL_TEXT_COLOR
-	)
-	_notifications_search_edit.add_theme_color_override(
-		"font_placeholder_color", ContrastAudit.MUTED_COLOR
-	)
-	var search_normal := StyleBoxFlat.new()
-	search_normal.bg_color = ContrastAudit.PANEL_BG
-	search_normal.border_color = ContrastAudit.PANEL_BORDER
-	search_normal.set_border_width_all(1)
-	search_normal.set_corner_radius_all(4)
-	search_normal.set_content_margin_all(5)
-	_notifications_search_edit.add_theme_stylebox_override("normal", search_normal)
-	var search_focus := StyleBoxFlat.new()
-	search_focus.bg_color = ContrastAudit.BUTTON_HOVER_BG
-	search_focus.border_color = ContrastAudit.ACCENT_COLOR
-	search_focus.set_border_width_all(2)
-	search_focus.set_corner_radius_all(4)
-	search_focus.set_content_margin_all(4)
-	_notifications_search_edit.add_theme_stylebox_override("focus", search_focus)
+	_notifications_search_edit.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_apply_input_chrome(_notifications_search_edit)
 	_notifications_search_edit.text_changed.connect(_on_notification_search_changed)
 	_notifications_search_edit.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_search_edit)
@@ -1547,10 +1637,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_search_clear.name = "ClearSearch"
 	_notifications_search_clear.custom_minimum_size = Vector2(120.0, 34.0)
 	_notifications_search_clear.focus_mode = Control.FOCUS_ALL
-	_notifications_search_clear.add_theme_font_size_override("font_size", 13)
-	_notifications_search_clear.add_theme_color_override(
-		"font_color", ContrastAudit.CONTROL_TEXT_COLOR
-	)
+	_apply_button_chrome(_notifications_search_clear, Design.BUTTON_GHOST, Design.TYPE_SMALL)
 	_notifications_search_clear.disabled = true
 	_notifications_search_clear.pressed.connect(_clear_notification_search)
 	_notifications_search_clear.focus_entered.connect(
@@ -1561,14 +1648,14 @@ func _build_notifications_overlay() -> void:
 	var action_row := HBoxContainer.new()
 	action_row.name = "Actions"
 	action_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	action_row.add_theme_constant_override("separation", 8)
+	action_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(action_row)
 
 	_notifications_copy = Button.new()
 	_notifications_copy.name = "Copy"
 	_notifications_copy.custom_minimum_size = Vector2(160.0, 36.0)
 	_notifications_copy.focus_mode = Control.FOCUS_ALL
-	_notifications_copy.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_notifications_copy, Design.BUTTON_SECONDARY, Design.TYPE_BODY)
 	_notifications_copy.pressed.connect(_copy_notifications_pressed)
 	_notifications_copy.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_copy)
@@ -1579,7 +1666,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_export.name = "Export"
 	_notifications_export.custom_minimum_size = Vector2(160.0, 36.0)
 	_notifications_export.focus_mode = Control.FOCUS_ALL
-	_notifications_export.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_notifications_export, Design.BUTTON_SECONDARY, Design.TYPE_BODY)
 	_notifications_export.pressed.connect(_export_notifications_pressed)
 	_notifications_export.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_export)
@@ -1589,21 +1676,22 @@ func _build_notifications_overlay() -> void:
 	_notifications_status = Label.new()
 	_notifications_status.name = "NotificationsStatus"
 	_notifications_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_notifications_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
+	_notifications_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_notifications_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_notifications_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_notifications_status)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 12)
+	buttons.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(buttons)
 
 	_notifications_clear = Button.new()
 	_notifications_clear.name = "ClearAll"
 	_notifications_clear.custom_minimum_size = Vector2(170.0, 40.0)
 	_notifications_clear.focus_mode = Control.FOCUS_ALL
-	_notifications_clear.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_notifications_clear, Design.BUTTON_DANGER)
 	_notifications_clear.pressed.connect(_clear_notifications)
 	_notifications_clear.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_clear)
@@ -1614,7 +1702,7 @@ func _build_notifications_overlay() -> void:
 	_notifications_close.name = "Close"
 	_notifications_close.custom_minimum_size = Vector2(170.0, 40.0)
 	_notifications_close.focus_mode = Control.FOCUS_ALL
-	_notifications_close.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_notifications_close, Design.BUTTON_GHOST)
 	_notifications_close.pressed.connect(close_notifications)
 	_notifications_close.focus_entered.connect(
 		_on_notification_focus_entered.bind(_notifications_close)
@@ -1637,7 +1725,7 @@ func _build_report_overlay() -> void:
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.color = Color(Design.BG, 0.55)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_report_root_panel.add_child(dim)
@@ -1649,25 +1737,19 @@ func _build_report_overlay() -> void:
 
 	_report_panel = PanelContainer.new()
 	_report_panel.name = "ReportPanel"
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
-	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(8)
-	panel_style.set_content_margin_all(22)
-	_report_panel.add_theme_stylebox_override("panel", panel_style)
+	_apply_modal_chrome(_report_panel, 22, Design.ACCENT)
 	center.add_child(_report_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_report_panel.add_child(column)
 
 	_report_title = Label.new()
 	_report_title.name = "Title"
 	_report_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_report_title.add_theme_font_size_override("font_size", 24)
-	_report_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	_report_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_report_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_report_title)
 
 	_report_hint = Label.new()
@@ -1675,8 +1757,8 @@ func _build_report_overlay() -> void:
 	_report_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_report_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_report_hint.custom_minimum_size = Vector2(460.0, 0.0)
-	_report_hint.add_theme_font_size_override("font_size", 14)
-	_report_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_report_hint.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_report_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_report_hint)
 
 	_report_privacy = Label.new()
@@ -1684,21 +1766,21 @@ func _build_report_overlay() -> void:
 	_report_privacy.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_report_privacy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_report_privacy.custom_minimum_size = Vector2(460.0, 0.0)
-	_report_privacy.add_theme_font_size_override("font_size", 13)
-	_report_privacy.add_theme_color_override("font_color", Color(0.86, 0.82, 0.78))
+	_report_privacy.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_report_privacy.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_report_privacy)
 
 	_report_screenshot_toggle = CheckButton.new()
 	_report_screenshot_toggle.name = "Screenshot"
 	_report_screenshot_toggle.focus_mode = Control.FOCUS_ALL
-	_report_screenshot_toggle.add_theme_font_size_override("font_size", 15)
+	_apply_toggle_chrome(_report_screenshot_toggle)
 	_report_screenshot_toggle.toggled.connect(_on_report_option_toggled)
 	column.add_child(_report_screenshot_toggle)
 
 	_report_consent_toggle = CheckButton.new()
 	_report_consent_toggle.name = "Consent"
 	_report_consent_toggle.focus_mode = Control.FOCUS_ALL
-	_report_consent_toggle.add_theme_font_size_override("font_size", 15)
+	_apply_toggle_chrome(_report_consent_toggle)
 	_report_consent_toggle.toggled.connect(_on_report_option_toggled)
 	column.add_child(_report_consent_toggle)
 
@@ -1707,8 +1789,8 @@ func _build_report_overlay() -> void:
 	_report_preview.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_report_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_report_preview.custom_minimum_size = Vector2(460.0, 0.0)
-	_report_preview.add_theme_font_size_override("font_size", 14)
-	_report_preview.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	_report_preview.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_report_preview.add_theme_color_override("font_color", Design.SUCCESS)
 	column.add_child(_report_preview)
 
 	# Copy / Export TSV over the complete bundle file list (docs/103). Both are
@@ -1716,14 +1798,14 @@ func _build_report_overlay() -> void:
 	var export_row := HBoxContainer.new()
 	export_row.name = "ExportRow"
 	export_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	export_row.add_theme_constant_override("separation", 12)
+	export_row.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(export_row)
 
 	_report_copy = Button.new()
 	_report_copy.name = "Copy"
 	_report_copy.custom_minimum_size = Vector2(160.0, 36.0)
 	_report_copy.focus_mode = Control.FOCUS_ALL
-	_report_copy.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_report_copy, Design.BUTTON_SECONDARY, Design.TYPE_BODY)
 	_report_copy.pressed.connect(_copy_report_pressed)
 	export_row.add_child(_report_copy)
 
@@ -1731,21 +1813,21 @@ func _build_report_overlay() -> void:
 	_report_export.name = "Export"
 	_report_export.custom_minimum_size = Vector2(160.0, 36.0)
 	_report_export.focus_mode = Control.FOCUS_ALL
-	_report_export.add_theme_font_size_override("font_size", 15)
+	_apply_button_chrome(_report_export, Design.BUTTON_SECONDARY, Design.TYPE_BODY)
 	_report_export.pressed.connect(_export_report_pressed)
 	export_row.add_child(_report_export)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 12)
+	buttons.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(buttons)
 
 	_report_write = Button.new()
 	_report_write.name = "Write"
 	_report_write.custom_minimum_size = Vector2(190.0, 40.0)
 	_report_write.focus_mode = Control.FOCUS_ALL
-	_report_write.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_report_write, Design.BUTTON_PRIMARY)
 	_report_write.pressed.connect(_write_report)
 	buttons.add_child(_report_write)
 
@@ -1753,7 +1835,7 @@ func _build_report_overlay() -> void:
 	_report_cancel.name = "Cancel"
 	_report_cancel.custom_minimum_size = Vector2(190.0, 40.0)
 	_report_cancel.focus_mode = Control.FOCUS_ALL
-	_report_cancel.add_theme_font_size_override("font_size", 17)
+	_apply_button_chrome(_report_cancel, Design.BUTTON_GHOST)
 	_report_cancel.pressed.connect(close_report)
 	buttons.add_child(_report_cancel)
 
@@ -1762,7 +1844,8 @@ func _build_report_overlay() -> void:
 	_report_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_report_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_report_status.custom_minimum_size = Vector2(460.0, 0.0)
-	_report_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
+	_report_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_report_status.add_theme_color_override("font_color", Design.SUCCESS)
 	_report_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_report_status)
 
@@ -1848,11 +1931,11 @@ func _refresh_notifications() -> void:
 		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.focus_mode = Control.FOCUS_ALL
-		row.add_theme_font_size_override("font_size", 15)
+		_apply_row_chrome(row)
 		row.text = str(formatted.get("text", ""))
 		if actionable:
 			# A row with a world anchor advertises its action.
-			row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+			row.add_theme_color_override("font_color", Design.TEXT)
 			row.text = _t(
 				"base.ui.notifications.row_action",
 				"{row} · Look",
@@ -1868,7 +1951,7 @@ func _refresh_notifications() -> void:
 			# A row without an anchor stays visible and readable but is
 			# honestly non-actionable: muted styling, no Look suffix, and a
 			# localized reason in its description and when activated.
-			row.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+			row.add_theme_color_override("font_color", Design.TEXT_MUTED)
 			row.accessibility_description = _notification_bounded(
 				_t(
 					"base.ui.notifications.no_location",
@@ -1901,8 +1984,8 @@ func _refresh_notifications() -> void:
 		_notifications_empty.accessibility_description = _notification_bounded(
 			_notifications_empty.text
 		)
-		_notifications_empty.add_theme_font_size_override("font_size", 15)
-		_notifications_empty.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+		_notifications_empty.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		_notifications_empty.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		_notifications_list.add_child(_notifications_empty)
 	if _notifications_search_clear != null:
 		_notifications_search_clear.disabled = _notification_search.is_empty()

@@ -75,16 +75,22 @@ const WorldI18n = preload("res://world_i18n.gd")
 const ModSelection = preload("res://mod_selection.gd")
 const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
 const UiDirection = preload("res://ui_direction.gd")
+## The shared design system (docs/13 §7). The panel is Control-rooted, so the
+## UiTheme autoload already reaches it; these aliases let the explicit chrome
+## overrides below use the same tokens instead of a second local palette.
+const Design = preload("res://ui_theme.gd")
 
 const DEFAULT_PAYLOAD := "res://tests/mod_manager/packs.json"
 const DEFAULT_MODS_DIR := "content/mods"
 const BRIDGE_CLASS := "TownsmithCore"
 const SUPPORTED_FORMAT := 1
 
-const OK_COLOR := Color(0.36, 0.86, 0.55)
-const ERROR_COLOR := Color(0.96, 0.42, 0.38)
-const MUTED_COLOR := Color(0.66, 0.71, 0.78)
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+## Semantic tones (docs/13 §7): success for a healthy status, danger for
+## load/selection failures, muted for secondary copy, and the primary text tone.
+const OK_COLOR := Design.SUCCESS
+const ERROR_COLOR := Design.DANGER
+const MUTED_COLOR := Design.TEXT_MUTED
+const TEXT_COLOR := Design.TEXT
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). The pack list and focus line are polite; the error
@@ -1116,6 +1122,7 @@ func _rebuild_rows() -> void:
 		) % id
 		row.accessibility_name = "Enable pack %s" % id
 		row.accessibility_description = _row_a11y_description(pack, index)
+		row.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		row.toggled.connect(_on_row_toggled.bind(index))
 		row.focus_entered.connect(_on_row_focused.bind(index))
 		var matched := _visible_indices.has(index)
@@ -1123,6 +1130,8 @@ func _rebuild_rows() -> void:
 		row.focus_mode = Control.FOCUS_ALL if matched else Control.FOCUS_NONE
 		_rows_box.add_child(row)
 		_rows.append(row)
+		_apply_row_chrome(index)
+		_apply_row_tone(index)
 
 
 # --- Presentation-only pack filter -----------------------------------------
@@ -1397,6 +1406,7 @@ func _update_row_states() -> void:
 			row.set_pressed_no_signal(enabled)
 		row.text = _row_text(pack, index)
 		row.accessibility_description = _row_a11y_description(pack, index)
+		_apply_row_tone(index)
 
 
 func _row_text(pack: Dictionary, index: int) -> String:
@@ -1420,6 +1430,7 @@ func _row_text(pack: Dictionary, index: int) -> String:
 
 
 func _render_selection() -> void:
+	_refresh_row_chrome()
 	if _ordered_packs.is_empty() or _visible_indices.is_empty():
 		var active_no_match := filter_active() and not _ordered_packs.is_empty()
 		_detail_title.text = "No matching packs" if active_no_match else "No pack selected"
@@ -2809,26 +2820,26 @@ func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var background := ColorRect.new()
-	background.color = Color(0.055, 0.065, 0.08)
+	background.color = Design.BG
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(background)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 28)
-	margin.add_theme_constant_override("margin_top", 22)
-	margin.add_theme_constant_override("margin_right", 28)
-	margin.add_theme_constant_override("margin_bottom", 20)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_bottom", Design.SPACE_L)
 	add_child(margin)
 
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 10)
+	root.add_theme_constant_override("separation", Design.SPACE_M)
 	margin.add_child(root)
 
 	_title_label = Label.new()
 	_title_label.text = "Mod manager"
-	_title_label.add_theme_font_size_override("font_size", 30)
+	_title_label.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
 	_title_label.add_theme_color_override("font_color", TEXT_COLOR)
 	root.add_child(_title_label)
 
@@ -2842,7 +2853,7 @@ func _build_ui() -> void:
 		+ "stays authoritative for order and selection in multiplayer."
 	)
 	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_subtitle_label.add_theme_font_size_override("font_size", 14)
+	_subtitle_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_subtitle_label)
 
@@ -2866,24 +2877,25 @@ func _build_ui() -> void:
 		+ "selection; a client never enables, disables, or reorders packs there."
 	)
 	_footer_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_footer_label.add_theme_font_size_override("font_size", 13)
+	_footer_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_footer_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_footer_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.add_child(_footer_label)
 
 	_message_label = Label.new()
 	_message_label.text = "Ready."
-	_message_label.add_theme_font_size_override("font_size", 13)
+	_message_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_message_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_child(_message_label)
 
 
 func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", Design.SPACE_S)
 	panel.add_child(row)
 
 	var payload_label := Label.new()
@@ -2893,7 +2905,7 @@ func _build_toolbar() -> Control:
 	_path_label = Label.new()
 	_path_label.text = "—"
 	_path_label.add_theme_color_override("font_color", MUTED_COLOR)
-	_path_label.add_theme_font_size_override("font_size", 13)
+	_path_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_path_label)
@@ -2904,6 +2916,7 @@ func _build_toolbar() -> Control:
 		"Writes [packs] enabled to the local mods.cfg. Multiplayer selection stays server-owned."
 	)
 	_save_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_save_button, Design.BUTTON_PRIMARY)
 	_save_button.pressed.connect(_on_save_pressed)
 	row.add_child(_save_button)
 
@@ -2911,6 +2924,7 @@ func _build_toolbar() -> Control:
 	_reset_button.text = "Reset to all"
 	_reset_button.tooltip_text = "Re-enables every discovered pack and writes the selection."
 	_reset_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_reset_button)
 	_reset_button.pressed.connect(_on_reset_pressed)
 	row.add_child(_reset_button)
 
@@ -2920,6 +2934,7 @@ func _build_toolbar() -> Control:
 		"Compares a saved world's content identity with the active selection; mismatches open the content-mismatch screen."
 	)
 	_check_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_check_button)
 	_check_button.pressed.connect(_on_check_pressed)
 	row.add_child(_check_button)
 
@@ -2927,18 +2942,19 @@ func _build_toolbar() -> Control:
 	_reload_button.text = "Reload file"
 	_reload_button.tooltip_text = "Re-reads the JSON payload and mods.cfg. No files are written."
 	_reload_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_reload_button)
 	_reload_button.pressed.connect(_on_reload_pressed)
 	row.add_child(_reload_button)
 
 	_focus_label = Label.new()
 	_focus_label.text = "Focus: Packs"
 	_focus_label.add_theme_color_override("font_color", TEXT_COLOR)
-	_focus_label.add_theme_font_size_override("font_size", 13)
+	_focus_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	row.add_child(_focus_label)
 
 	_state_label = Label.new()
-	_state_label.add_theme_color_override("font_color", TEXT_COLOR)
-	_state_label.add_theme_font_size_override("font_size", 13)
+	_state_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(_state_label)
 	return panel
@@ -2949,15 +2965,15 @@ func _build_list_panel() -> Control:
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.custom_minimum_size = Vector2(600.0, 0.0)
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 8)
+	box.add_theme_constant_override("separation", Design.SPACE_S)
 	panel.add_child(box)
 
 	var heading := Label.new()
 	heading.text = "Packs (resolved load order)"
-	heading.add_theme_font_size_override("font_size", 18)
+	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	heading.add_theme_color_override("font_color", TEXT_COLOR)
 	box.add_child(heading)
 
@@ -2968,13 +2984,13 @@ func _build_list_panel() -> Control:
 		+ "discovered. The server remains authoritative in multiplayer."
 	)
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
-	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 
 	var filter_bar := HBoxContainer.new()
 	filter_bar.name = "PackFilterBar"
-	filter_bar.add_theme_constant_override("separation", 8)
+	filter_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	box.add_child(filter_bar)
 
 	_search_edit = LineEdit.new()
@@ -2984,20 +3000,11 @@ func _build_list_panel() -> Control:
 	_search_edit.max_length = 64
 	_search_edit.focus_mode = Control.FOCUS_ALL
 	_search_edit.placeholder_text = "Search packs by id, name, version, or requirement"
-	_search_edit.add_theme_font_size_override("font_size", 13)
+	_search_edit.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_search_edit.add_theme_color_override("font_color", TEXT_COLOR)
-	_search_edit.add_theme_color_override("font_placeholder_color", MUTED_COLOR)
-	var edit_normal := StyleBoxFlat.new()
-	edit_normal.bg_color = Color(0.07, 0.085, 0.105)
-	edit_normal.border_color = Color(0.20, 0.24, 0.30)
-	edit_normal.set_border_width_all(1)
-	edit_normal.set_corner_radius_all(4)
-	edit_normal.set_content_margin_all(5)
-	var edit_focus := edit_normal.duplicate()
-	edit_focus.border_color = Color(0.36, 0.86, 0.55)
-	edit_focus.set_border_width_all(2)
-	_search_edit.add_theme_stylebox_override("normal", edit_normal)
-	_search_edit.add_theme_stylebox_override("focus", edit_focus)
+	_search_edit.add_theme_color_override("font_placeholder_color", Design.TEXT_FAINT)
+	_search_edit.add_theme_stylebox_override("normal", Design.input())
+	_search_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_search_edit.text_changed.connect(_on_search_text_changed)
 	_search_edit.text_submitted.connect(_on_search_submitted)
 	_search_edit.gui_input.connect(_on_search_gui_input)
@@ -3010,6 +3017,7 @@ func _build_list_panel() -> Control:
 	_clear_button.tooltip_text = "Clears the pack filter and shows every row in load order."
 	_clear_button.focus_mode = Control.FOCUS_ALL
 	_clear_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_apply_button_chrome(_clear_button, Design.BUTTON_GHOST)
 	_clear_button.pressed.connect(_on_clear_pressed)
 	_clear_button.focus_entered.connect(_on_clear_focus_entered)
 	filter_bar.add_child(_clear_button)
@@ -3017,8 +3025,8 @@ func _build_list_panel() -> Control:
 	_filter_status = Label.new()
 	_filter_status.name = "PackFilterStatus"
 	_filter_status.text = "Showing 0 of 0 packs"
-	_filter_status.add_theme_color_override("font_color", TEXT_COLOR)
-	_filter_status.add_theme_font_size_override("font_size", 12)
+	_filter_status.add_theme_color_override("font_color", MUTED_COLOR)
+	_filter_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_filter_status.focus_mode = Control.FOCUS_NONE
 	box.add_child(_filter_status)
@@ -3027,7 +3035,7 @@ func _build_list_panel() -> Control:
 	_no_match_label.name = "PackFilterNoMatch"
 	_no_match_label.text = "No packs match this filter."
 	_no_match_label.add_theme_color_override("font_color", ERROR_COLOR)
-	_no_match_label.add_theme_font_size_override("font_size", 13)
+	_no_match_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_no_match_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_no_match_label.focus_mode = Control.FOCUS_NONE
 	_no_match_label.visible = false
@@ -3035,7 +3043,7 @@ func _build_list_panel() -> Control:
 
 	var selection_actions := HBoxContainer.new()
 	selection_actions.name = "SelectionActions"
-	selection_actions.add_theme_constant_override("separation", 8)
+	selection_actions.add_theme_constant_override("separation", Design.SPACE_S)
 	box.add_child(selection_actions)
 
 	_selection_copy_button = Button.new()
@@ -3046,6 +3054,7 @@ func _build_list_panel() -> Control:
 		+ "Read-only; never changes mods.cfg or reads pack directories."
 	)
 	_selection_copy_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_selection_copy_button)
 	_selection_copy_button.pressed.connect(_on_selection_copy_pressed)
 	_selection_copy_button.focus_entered.connect(_on_selection_copy_focus_entered)
 	selection_actions.add_child(_selection_copy_button)
@@ -3059,6 +3068,7 @@ func _build_list_panel() -> Control:
 		+ "written when activated."
 	)
 	_selection_export_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_selection_export_button)
 	_selection_export_button.pressed.connect(_on_selection_export_pressed)
 	_selection_export_button.focus_entered.connect(_on_selection_export_focus_entered)
 	selection_actions.add_child(_selection_export_button)
@@ -3066,7 +3076,7 @@ func _build_list_panel() -> Control:
 	_selection_status_label = Label.new()
 	_selection_status_label.name = "SelectionStatus"
 	_selection_status_label.text = _i18n.t("base.ui.mod_selection.export.a11y.live_idle")
-	_selection_status_label.add_theme_font_size_override("font_size", 12)
+	_selection_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_selection_status_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_selection_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_selection_status_label.accessibility_live = A11Y_LIVE_POLITE
@@ -3080,7 +3090,7 @@ func _build_list_panel() -> Control:
 
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "PackRows"
-	_rows_box.add_theme_constant_override("separation", 4)
+	_rows_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.add_child(_rows_box)
@@ -3095,16 +3105,16 @@ func _build_detail_panel() -> Control:
 
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.apply_panel(panel)
 	scroll.add_child(panel)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
+	box.add_theme_constant_override("separation", Design.SPACE_XS)
 	panel.add_child(box)
 
 	_detail_title = Label.new()
 	_detail_title.text = "No pack selected"
-	_detail_title.add_theme_font_size_override("font_size", 18)
+	_detail_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_detail_title.add_theme_color_override("font_color", TEXT_COLOR)
 	box.add_child(_detail_title)
 
@@ -3118,7 +3128,7 @@ func _build_detail_panel() -> Control:
 
 	_detail_action_row = HBoxContainer.new()
 	_detail_action_row.name = "DetailActions"
-	_detail_action_row.add_theme_constant_override("separation", 8)
+	_detail_action_row.add_theme_constant_override("separation", Design.SPACE_S)
 	box.add_child(_detail_action_row)
 
 	_copy_button = Button.new()
@@ -3129,6 +3139,7 @@ func _build_detail_panel() -> Control:
 		+ "never changes mods.cfg or reads pack directories."
 	)
 	_copy_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_copy_button)
 	_copy_button.pressed.connect(_on_copy_pressed)
 	_copy_button.focus_entered.connect(_on_copy_focus_entered)
 	_detail_action_row.add_child(_copy_button)
@@ -3141,6 +3152,7 @@ func _build_detail_panel() -> Control:
 		+ "Read-only; only the export file is written when activated."
 	)
 	_export_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_chrome(_export_button)
 	_export_button.pressed.connect(_on_export_pressed)
 	_export_button.focus_entered.connect(_on_export_focus_entered)
 	_detail_action_row.add_child(_export_button)
@@ -3148,7 +3160,7 @@ func _build_detail_panel() -> Control:
 	_detail_status_label = Label.new()
 	_detail_status_label.name = "DetailStatus"
 	_detail_status_label.text = "No manifest action yet."
-	_detail_status_label.add_theme_font_size_override("font_size", 12)
+	_detail_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_detail_status_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_detail_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_detail_status_label.accessibility_live = A11Y_LIVE_POLITE
@@ -3156,8 +3168,8 @@ func _build_detail_panel() -> Control:
 
 	_errors_title = Label.new()
 	_errors_title.text = "Load errors (0)"
-	_errors_title.add_theme_font_size_override("font_size", 16)
-	_errors_title.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.section_label(_errors_title)
+	_errors_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	box.add_child(_errors_title)
 
 	_errors_list = ItemList.new()
@@ -3172,7 +3184,7 @@ func _build_detail_panel() -> Control:
 		+ "listed here. They are read-only data from the payload."
 	)
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
-	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 	return scroll
@@ -3181,24 +3193,79 @@ func _build_detail_panel() -> Control:
 func _add_detail_label(box: VBoxContainer, text: String) -> Label:
 	var label := Label.new()
 	label.text = text
-	label.add_theme_font_size_override("font_size", 14)
+	label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	label.add_theme_color_override("font_color", TEXT_COLOR)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(label)
 	return label
 
 
-func _panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.09, 0.105, 0.125)
-	style.border_color = Color(0.20, 0.24, 0.30)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.content_margin_left = 14.0
-	style.content_margin_top = 12.0
-	style.content_margin_right = 14.0
-	style.content_margin_bottom = 12.0
-	return style
+## Apply one design-system button preset (`primary`, `secondary`, `ghost`,
+## `danger`). The preset owns the surface, border, radius, disabled palette, and
+## the 2 px focus ring; per-control overrides set afterwards still win.
+func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+
+
+## Apply the shared list-row states to a pack row. The "selected" tint marks the
+## row whose manifest is in the detail panel; the check icon still carries the
+## enabled/disabled choice, so toggling never repaints the whole list.
+func _apply_row_chrome(index: int) -> void:
+	if index < 0 or index >= _rows.size():
+		return
+	var row: CheckButton = _rows[index]
+	if row == null or not is_instance_valid(row):
+		return
+	var selected := index == _selected_index
+	row.add_theme_stylebox_override("normal", Design.row_style(
+		Design.ROW_SELECTED if selected else Design.ROW_NORMAL
+	))
+	row.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	row.add_theme_stylebox_override("pressed", Design.row_style(
+		Design.ROW_SELECTED if selected else Design.ROW_NORMAL
+	))
+	row.add_theme_stylebox_override("hover_pressed", Design.row_style(Design.ROW_HOVER))
+	row.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	row.add_theme_stylebox_override("disabled", Design.row_style(Design.ROW_NORMAL))
+
+
+## Repaint the selected-row tint without rebuilding the list.
+func _refresh_row_chrome() -> void:
+	for index in range(_rows.size()):
+		_apply_row_chrome(index)
+
+
+## Map a pack row's data state to the palette: errors/missing use danger, an
+## excluded pack is muted, and an included pack keeps the primary text tone.
+func _apply_row_tone(index: int) -> void:
+	if index < 0 or index >= _rows.size() or index >= _ordered_packs.size():
+		return
+	var row: CheckButton = _rows[index]
+	if row == null or not is_instance_valid(row):
+		return
+	var pack: Dictionary = _ordered_packs[index]
+	var id := str(pack.get("id", "")).strip_edges()
+	var tone := TEXT_COLOR
+	if bool(pack.get("_missing", false)) \
+			or str(pack.get("status", "ok")).strip_edges() == "error":
+		tone = ERROR_COLOR
+	elif not _enabled_ids.has(id):
+		tone = MUTED_COLOR
+	for item in [
+		"font_color", "font_hover_color", "font_pressed_color",
+		"font_hover_pressed_color", "font_focus_color",
+	]:
+		row.add_theme_color_override(item, tone)
+	row.add_theme_color_override("font_disabled_color", Design.TEXT_FAINT)
+	row.add_theme_color_override("checkbox_checked_color", Design.ACCENT)
+	row.add_theme_color_override("checkbox_unchecked_color", Design.BORDER_STRONG)
+	row.add_theme_color_override("button_checked_color", Design.ACCENT)
+	row.add_theme_color_override("button_unchecked_color", Design.BORDER_STRONG)
 
 
 # --- Screen-reader semantics -------------------------------------------------
