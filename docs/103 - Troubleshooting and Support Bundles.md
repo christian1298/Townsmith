@@ -241,6 +241,27 @@ Rust target directory and the Godot import cache. After the cache is rebuilt,
 `./run.sh` should launch normally. Include the exact compiler error and the
 `environment.txt` support bundle when reporting a repeat failure.
 
+### GDExtension build output
+
+`./scripts/build_godot_ext.sh [debug|release] [--json]` builds the extension
+and copies it to `godot/bin/libtownsmith_core.so`. The default text output is
+unchanged: `Copied <source> -> <dest>` plus `BUILD_INFO ...` when
+`scripts/version.sh` is available.
+
+`--json` prints exactly one compact object on stdout instead:
+
+```json
+{"status":"ok","profile":"debug","library":"godot/bin/libtownsmith_core.so","reused":false,"bytes":123456,"sha256":"…"}
+```
+
+`profile` is `debug` or `release`, `library` is repo-relative, and `reused` is
+`true` when `TOWNSMITH_REUSE_EXT=1` skipped a fresh build. `bytes` and `sha256`
+identify the copied library. Failures print
+`{"status":"error","code":"…","message":"…"}` on stdout when `--json` was
+requested and keep the non-zero exit code, with a bounded diagnostic on stderr.
+Arguments are strict: duplicate flags or profiles, `--json=VALUE`, unknown
+flags, and extra positionals exit 2.
+
 ## 5. Crash wrapper
 
 `scripts/crash_report.sh` wraps a Godot launch and captures a local report only when the process exits non-zero or by signal:
