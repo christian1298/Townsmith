@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - performance
@@ -67,6 +67,14 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > - **Not a gate.** It does not alter `benchmark.gd`, routes, or any threshold. A real minimum-spec result still requires the actual minimum-spec machine and a display; a developer-machine or headless run is only harness evidence. See [[101 - Phase 8 Release Readiness]] §2.
 > - **Regression compare.** `./scripts/frame_gate.sh --baseline <recorded.json>` runs the probe and compares it with `scripts/frame_compare.py`: average FPS may drop at most `--tolerance` percent (default 5) and p95 frame time may rise at most the same. Route id and display mode must match; headless reports are rejected unless `--allow-headless` is explicit. `--reuse <candidate.json>` compares a recorded run without re-running the probe. `FRAME_COMPARE status=ok baseline=… candidate=… fps_delta_pct=… p95_delta_pct=… tolerance=…`, then `FRAME_GATE status=ok …`; a regression prints `FRAME_COMPARE status=error reason=fps_regression|p95_regression` and exits 1.
 > - **Comparator smoke.** `./scripts/smoke_frame_gate.sh` needs no GPU: it runs the comparator self-test (`FRAME_COMPARE_SELFTEST cases=8`) plus a synthetic pass and regression (`FRAME_GATE_SMOKE status=ok pass=1 fail=1`).
+
+> [!info] Frame-gate JSON output (`frame_gate.sh --json`)
+> `./scripts/frame_gate.sh --baseline <recorded.json> [--reuse <candidate.json>] --json` prints exactly one compact, key-sorted JSON object on stdout instead of the text markers; probe and comparator output moves to stderr, and the default text output is unchanged. The object is `{"checks":[...],"duration":<s>,"metrics":{...},"route":"<route basename>","runs":<n>,"status":"pass|fail|insufficient"}`:
+> - `checks` lists every check the gate evaluated, in order, as `{"id":"headless|route|mode|fps|p95","status":"pass|fail","threshold":...,"value":...}`. The gate stops at the first incomparable check (headless/route/mode) but evaluates both metric checks when the reports are comparable.
+> - `metrics` carries `baseline_fps`, `candidate_fps`, `baseline_p95_ms`, `candidate_p95_ms`, `fps_delta_pct`, `p95_delta_pct`, and `tolerance_pct`, or `{}` when nothing was compared.
+> - `route` is a base name, never a path; `runs`/`duration` come from the candidate report's config when it records them, else from `--runs`/`--seconds`. No timestamps or absolute paths are included.
+> - Exit codes are unchanged: 0 pass, 1 regression/incomparable, 2 missing or unreadable report. Strict CLI parsing rejects duplicate `--json`, `--json=VALUE`, unknown flags, and extra positionals with a bounded stderr line and exit 2 (plus `{"code":"frame_gate.usage","error":"...","status":"error"}` on stdout when `--json` was supplied).
+> - **Self-test.** `./scripts/frame_gate.sh --self-test` runs the comparator self-test plus deterministic JSON cases over frame-probe fixtures and a fake Godot (pass, fail, insufficient data, the probe path, and strict flags) without launching real Godot or writing `benchmarks/results`; it prints `FRAME_GATE_JSON_SELFTEST cases=<n> status=ok`.
 
 > [!info] Phase 3 traffic microbenchmark
 > `cargo run --release -p townsmith-bench --bin traffic` builds a deterministic 64 × 64 road grid (128 roads, 4,096 nodes, 8,064 edges, 129,024 m). On the current developer machine: graph build ~1.9 ms, 1,000 pair queries ~449 ms, 1,000 flow queries ~4.8 ms, and 64 goal fields ~60 ms. This is a microbenchmark, not the 1M/60 FPS gate.

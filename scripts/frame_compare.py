@@ -14,6 +14,20 @@ The comparison is deliberately narrow:
 - a headless report is rejected unless `--allow-headless` is passed.
 
 Exit codes: 0 pass, 1 regression or incomparable, 2 usage/parse error.
+
+`--json` prints one compact, key-sorted object instead of the text marker:
+
+    {"checks":[{"id":"route","status":"pass","threshold":"phase0_city_late",
+     "value":"phase0_city_late"}, ...],
+     "metrics":{"baseline_fps":60.0,"candidate_fps":60.4,...},
+     "reason":"ok","status":"ok"}
+
+`checks` lists the gate checks in evaluation order (``headless`` unless
+``--allow-headless``, then ``route``, ``mode``, ``fps``, ``p95``) with
+pass/fail. The gate stops at the first incomparable check, but evaluates both
+metric checks whenever the reports are comparable. `metrics` holds the
+measured FPS and p95 frame times, the percent deltas, and the tolerance; it is
+empty when nothing was compared. No paths or timestamps are included.
 """
 
 from __future__ import annotations
@@ -22,6 +36,7 @@ import argparse
 import json
 import statistics
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -71,20 +86,67 @@ def pct_change(baseline: float, candidate: float) -> float:
     return (candidate - baseline) / baseline * 100.0
 
 
+@dataclass
+class Evaluation:
+    """One gate verdict plus the checks and metrics it evaluated."""
+
+    passed: bool
+    reason: str
+    fields: dict[str, float | str] = field(default_factory=dict)
+    checks: list[dict[str, Any]] = field(default_factory=list)
+
+
+def check_row(check_id: str, status: str, value: Any, threshold: Any) -> dict[str, Any]:
+    return {"id": check_id, "status": status, "value": value, "threshold": threshold}
+
+
 def compare(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
     tolerance: float,
     allow_headless: bool,
-) -> tuple[bool, str, dict[str, float | str]]:
+) -> Evaluation:
+    checks: list[dict[str, Any]] = []
     if not allow_headless:
-        for label, report in (("baseline", baseline), ("candidate", candidate)):
-            if is_headless(report):
-                return False, f"headless_{label}", {}
-    if route_id(baseline) != route_id(candidate):
-        return False, "route_mismatch", {}
-    if str(baseline.get("mode")) != str(candidate.get("mode")):
-        return False, "mode_mismatch", {}
+        headless = [
+            label
+            for label, report in (("baseline", baseline), ("candidate", candidate))
+            if is_headless(report)
+        ]
+        checks.append(
+            check_row(
+                "headless",
+                "fail" if headless else "pass",
+                ",".join(headless) if headless else False,
+                "false",
+            )
+        )
+        if headless:
+            return Evaluation(False, f"headless_{headless[0]}", {}, checks)
+    base_route = route_id(baseline)
+    cand_route = route_id(candidate)
+    checks.append(
+        check_row(
+            "route",
+            "pass" if base_route == cand_route else "fail",
+            cand_route,
+            base_route,
+        )
+    )
+    if base_route != cand_route:
+        return Evaluation(False, "route_mismatch", {}, checks)
+    base_mode = str(baseline.get("mode"))
+    cand_mode = str(candidate.get("mode"))
+    checks.append(
+        check_row(
+            "mode",
+            "pass" if base_mode == cand_mode else "fail",
+            cand_mode,
+            base_mode,
+        )
+    )
+    if base_mode != cand_mode:
+        return Evaluation(False, "mode_mismatch", {}, checks)
 
     base_fps = metric(baseline, "fps_avg")
     cand_fps = metric(candidate, "fps_avg")
@@ -96,24 +158,56 @@ def compare(
     fields: dict[str, float | str] = {
         "baseline_fps": round(base_fps, 1),
         "candidate_fps": round(cand_fps, 1),
+        "baseline_p95_ms": round(base_p95, 2),
+        "candidate_p95_ms": round(cand_p95, 2),
         "fps_delta_pct": round(fps_delta, 1),
         "p95_delta_pct": round(p95_delta, 1),
         "tolerance_pct": round(tolerance, 1),
     }
-    # A lower FPS is the regression; a higher p95 is the regression.
-    if fps_delta < -tolerance:
-        return False, "fps_regression", fields
-    if p95_delta > tolerance:
-        return False, "p95_regression", fields
-    return True, "ok", fields
+    # A lower FPS is the regression; a higher p95 is the regression. Both are
+    # evaluated so a failing run reports the whole picture.
+    fps_failed = fps_delta < -tolerance
+    p95_failed = p95_delta > tolerance
+    checks.append(
+        check_row(
+            "fps",
+            "fail" if fps_failed else "pass",
+            fields["fps_delta_pct"],
+            f">={-tolerance:g}",
+        )
+    )
+    checks.append(
+        check_row(
+            "p95",
+            "fail" if p95_failed else "pass",
+            fields["p95_delta_pct"],
+            f"<={tolerance:g}",
+        )
+    )
+    if fps_failed:
+        return Evaluation(False, "fps_regression", fields, checks)
+    if p95_failed:
+        return Evaluation(False, "p95_regression", fields, checks)
+    return Evaluation(True, "ok", fields, checks)
 
 
-def emit(passed: bool, reason: str, fields: dict[str, float | str], as_json: bool) -> int:
-    payload: dict[str, Any] = {"status": "ok" if passed else "error", "reason": reason}
-    payload.update(fields)
+def emit(evaluation: Evaluation, as_json: bool) -> int:
     if as_json:
-        print(json.dumps(payload, sort_keys=True))
-    elif passed:
+        print(
+            json.dumps(
+                {
+                    "checks": evaluation.checks,
+                    "metrics": evaluation.fields,
+                    "reason": evaluation.reason,
+                    "status": "ok" if evaluation.passed else "error",
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            )
+        )
+    elif evaluation.passed:
+        fields = evaluation.fields
         print(
             f"{MARKER} status=ok baseline={fields['baseline_fps']} "
             f"candidate={fields['candidate_fps']} "
@@ -122,8 +216,8 @@ def emit(passed: bool, reason: str, fields: dict[str, float | str], as_json: boo
             f"tolerance={fields['tolerance_pct']}"
         )
     else:
-        print(f"{MARKER} status=error reason={reason}")
-    return 0 if passed else 1
+        print(f"{MARKER} status=error reason={evaluation.reason}")
+    return 0 if evaluation.passed else 1
 
 
 def synthetic(fps: float, p95: float, route: str = "phase0_city_late", mode: str = "windowed") -> dict[str, Any]:
@@ -147,14 +241,14 @@ def self_test() -> int:
             raise SystemExit(f"FRAME_COMPARE_SELFTEST status=error case={label}")
 
     base = synthetic(60.0, 16.0)
-    check(compare(base, synthetic(60.5, 15.8), tolerance, False)[0], "faster_passes")
-    check(compare(base, synthetic(57.1, 16.0), tolerance, False)[0], "inside_tolerance")
-    check(not compare(base, synthetic(56.9, 16.0), tolerance, False)[0], "fps_drops")
-    check(not compare(base, synthetic(60.0, 17.0), tolerance, False)[0], "p95_rises")
-    check(not compare(base, synthetic(60.0, 16.0, route="other"), tolerance, False)[0], "route_mismatch")
+    check(compare(base, synthetic(60.5, 15.8), tolerance, False).passed, "faster_passes")
+    check(compare(base, synthetic(57.1, 16.0), tolerance, False).passed, "inside_tolerance")
+    check(not compare(base, synthetic(56.9, 16.0), tolerance, False).passed, "fps_drops")
+    check(not compare(base, synthetic(60.0, 17.0), tolerance, False).passed, "p95_rises")
+    check(not compare(base, synthetic(60.0, 16.0, route="other"), tolerance, False).passed, "route_mismatch")
     headless = synthetic(60.0, 16.0, mode="headless")
-    check(not compare(headless, headless, tolerance, False)[0], "headless_rejected")
-    check(compare(headless, headless, tolerance, True)[0], "headless_allowed")
+    check(not compare(headless, headless, tolerance, False).passed, "headless_rejected")
+    check(compare(headless, headless, tolerance, True).passed, "headless_allowed")
 
     # Median of an odd sample is what a 3-run summary already reports; assert
     # the helper keeps the arithmetic stable for the smoke fixture.
@@ -185,8 +279,8 @@ def main(argv: list[str]) -> int:
 
     baseline = load_report(args.baseline)
     candidate = load_report(args.candidate)
-    passed, reason, fields = compare(baseline, candidate, args.tolerance, args.allow_headless)
-    return emit(passed, reason, fields, args.json)
+    evaluation = compare(baseline, candidate, args.tolerance, args.allow_headless)
+    return emit(evaluation, args.json)
 
 
 if __name__ == "__main__":
