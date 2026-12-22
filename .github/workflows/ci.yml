@@ -485,6 +485,7 @@ jobs:
             smoke_mod_selection_export \
             smoke_menu_settings \
             smoke_keybind_conflicts \
+            smoke_keybind_conflicts_sort \
             smoke_pack_fonts \
             smoke_pack_numbers \
             smoke_mod_requires \

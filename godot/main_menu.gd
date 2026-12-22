@@ -645,8 +645,13 @@ var _import_picker_status_args: Dictionary = {}
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
 ## with another catalog action (docs/102). The row owns one Reset per conflict.
 var _settings_conflicts: Button
+var _conflicts_sort_row: HBoxContainer
+var _conflicts_sort: Button
 var _conflicts_panel: VBoxContainer
 var _conflicts_open := false
+## Session-only conflict list order. `default` is the legacy scan order; the
+## mode is never persisted and every close resets it.
+var _conflicts_sort_mode := "default"
 ## The single headless startup line, kept for the smoke to assert.
 var _startup_conflicts_line := ""
 ## Read-only controls reference (same scene the world opens on `?`/F12).
@@ -4971,6 +4976,20 @@ func _build_settings_overlay() -> void:
 	_pad_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_pad_actions_reset))
 	pad_reset_row.add_child(_pad_actions_reset)
 
+	# Conflict list order: a focusable indicator that cycles the deterministic
+	# sort modes. Shown only while the list below is open; never persisted.
+	_conflicts_sort_row = HBoxContainer.new()
+	_conflicts_sort_row.name = "ConflictsSortRow"
+	_conflicts_sort_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_conflicts_sort_row.visible = false
+	column.add_child(_conflicts_sort_row)
+	_conflicts_sort = _settings_button("ConflictsSort")
+	_conflicts_sort.custom_minimum_size = Vector2(SETTINGS_WIDTH, 32)
+	_conflicts_sort.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_conflicts_sort.add_theme_font_size_override("font_size", 14)
+	_conflicts_sort.pressed.connect(_on_conflicts_sort_pressed)
+	_conflicts_sort_row.add_child(_conflicts_sort)
+
 	_conflicts_panel = VBoxContainer.new()
 	_conflicts_panel.name = "ConflictsPanel"
 	_conflicts_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -5696,6 +5715,12 @@ func _apply_settings_search() -> void:
 		)
 	if _settings_conflicts_export_row != null:
 		_settings_conflicts_export_row.visible = (
+			_conflicts_open
+			and _settings_conflicts_available
+			and (not active or conflicts_matched)
+		)
+	if _conflicts_sort_row != null:
+		_conflicts_sort_row.visible = (
 			_conflicts_open
 			and _settings_conflicts_available
 			and (not active or conflicts_matched)
@@ -6796,6 +6821,12 @@ func _refresh_accessibility() -> void:
 			_settings_conflicts.text,
 			_i18n.t("base.ui.menu.a11y.conflicts_hint")
 		)
+	if _conflicts_sort != null:
+		_a11y_set(
+			_conflicts_sort,
+			_conflicts_sort.text,
+			_i18n.t("base.ui.menu.a11y.conflicts_sort_hint")
+		)
 	if _conflicts_panel != null:
 		for row in _conflicts_panel.get_children():
 			for inner in row.get_children():
@@ -6985,6 +7016,7 @@ func accessibility_snapshot() -> Dictionary:
 			"conflicts_export_tsv": _a11y_entry(
 				_settings_conflicts_export_tsv, "button"
 			),
+			"conflicts_sort": _a11y_entry(_conflicts_sort, "button"),
 			"action_keys": _action_a11y_entries(),
 			"actions_reset": _a11y_entry(_actions_reset, "button"),
 			"pad_action_keys": _pad_action_a11y_entries(),
@@ -9769,12 +9801,22 @@ func _set_conflicts_open(open: bool) -> void:
 		return
 	_conflicts_open = open and not KeybindConflicts.scan().is_empty()
 	_conflicts_panel.visible = _conflicts_open
+	if _conflicts_sort_row != null:
+		_conflicts_sort_row.visible = _conflicts_open
+	if not _conflicts_open:
+		_conflicts_sort_mode = KeybindConflicts.DEFAULT_SORT
+		_refresh_conflict_sort()
+		if _settings_conflicts != null and _settings_reference != null:
+			_settings_conflicts.focus_neighbor_bottom = (
+				_settings_reference.get_path()
+			)
+			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
 	if _settings_search_active:
 		_apply_settings_search()
 	elif _settings_conflicts_export_row != null:
 		_settings_conflicts_export_row.visible = _conflicts_open
 	if _conflicts_open:
-		_rebuild_conflict_rows(KeybindConflicts.scan())
+		_rebuild_conflict_rows(conflict_rows())
 		var first := _first_conflict_reset()
 		if first != null:
 			first.grab_focus()
@@ -9784,24 +9826,53 @@ func _set_conflicts_open(open: bool) -> void:
 	_conflicts_export_neighbors()
 
 
-## Keep the read-only Copy/Export pair between the conflict toggle and the
-## first Reset row (or the controls reference when the list is closed).
+## Keep the conflict ring coherent: toggle -> Copy/Export pair -> Sort ->
+## Reset rows -> controls reference (or the plain toggle/reference chain when
+## the list is closed). One authority so export and sort cannot disagree.
 func _conflicts_export_neighbors() -> void:
-	if _settings_conflicts_copy_tsv == null \
-			or _settings_conflicts_export_tsv == null:
+	_wire_conflict_focus()
+
+
+## The conflict rows in the active display order. The visible list and any
+## Copy/Export action must share this one model so their orders cannot drift.
+func conflict_rows(conflicts = null) -> Array:
+	var model: Array = (
+		KeybindConflicts.scan() if conflicts == null else conflicts
+	)
+	return KeybindConflicts.sort_conflicts(model, _conflicts_sort_mode)
+
+
+## Active conflict list order (`default`, `action`, `binding`, `kind`).
+func conflicts_sort_mode() -> String:
+	return _conflicts_sort_mode
+
+
+func conflicts_sort_button() -> Button:
+	return _conflicts_sort
+
+
+## Cycle the conflict order forward; rows rebuild in place and focus stays on
+## the Sort control.
+func _on_conflicts_sort_pressed() -> void:
+	if not _conflicts_open:
 		return
-	var top := _settings_conflicts.get_path()
-	_settings_conflicts_copy_tsv.focus_neighbor_top = top
-	_settings_conflicts_export_tsv.focus_neighbor_top = top
-	var bottom := _settings_reference.get_path()
-	var first := _first_conflict_reset() if _conflicts_open else null
-	if first != null:
-		bottom = first.get_path()
-	_settings_conflicts_copy_tsv.focus_neighbor_bottom = bottom
-	_settings_conflicts_export_tsv.focus_neighbor_bottom = bottom
-	_settings_conflicts.focus_neighbor_bottom = (
-		_settings_conflicts_copy_tsv.get_path()
-		if _conflicts_open else _settings_reference.get_path()
+	_conflicts_sort_mode = KeybindConflicts.next_sort_mode(_conflicts_sort_mode)
+	_refresh_conflict_sort()
+	_rebuild_conflict_rows(conflict_rows())
+
+
+## Localized indicator of the active order plus its bounded a11y text.
+func _refresh_conflict_sort() -> void:
+	if _conflicts_sort == null:
+		return
+	_conflicts_sort.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.sort",
+		{"mode": _i18n.t(KeybindConflicts.sort_label_key(_conflicts_sort_mode))}
+	)
+	_a11y_set(
+		_conflicts_sort,
+		_conflicts_sort.text,
+		_i18n.t("base.ui.menu.a11y.conflicts_sort_hint")
 	)
 
 
@@ -9818,6 +9889,7 @@ func _refresh_conflicts() -> void:
 		if _settings_conflicts.visible
 		else _i18n.t("base.ui.menu.settings.conflicts")
 	)
+	_refresh_conflict_sort()
 	if _conflicts_panel != null:
 		if _settings_conflicts.visible:
 			_settings_conflicts.focus_neighbor_top = _settings_pad_actions.get_path()
@@ -9851,7 +9923,7 @@ func _refresh_conflicts() -> void:
 		if not _settings_conflicts.visible:
 			_set_conflicts_open(false)
 		elif _conflicts_open:
-			_rebuild_conflict_rows(conflicts)
+			_rebuild_conflict_rows(conflict_rows(conflicts))
 		if _settings_conflicts_export_row != null:
 			_settings_conflicts_export_row.visible = (
 				_conflicts_open
@@ -9906,16 +9978,83 @@ func _rebuild_conflict_rows(conflicts: Array) -> void:
 		reset.pressed.connect(_on_conflict_reset.bind(action))
 		reset.focus_entered.connect(_on_overlay_focus.bind(reset))
 		row.add_child(reset)
+	_wire_conflict_focus()
 
 
-func _first_conflict_reset() -> Button:
+## Every Reset button in display order.
+func _conflict_resets() -> Array:
+	var resets: Array = []
 	if _conflicts_panel == null:
-		return null
+		return resets
 	for child in _conflicts_panel.get_children():
 		for inner in child.get_children():
 			if inner is Button and str(inner.name).begins_with("ConflictReset_"):
-				return inner as Button
-	return null
+				resets.append(inner as Button)
+	return resets
+
+
+func _first_conflict_reset() -> Button:
+	var resets := _conflict_resets()
+	return resets[0] if not resets.is_empty() else null
+
+
+## Keep the focus ring coherent while the list is open: toggle -> Sort ->
+## Reset rows -> Controls reference. Rebuilt rows get fresh neighbors.
+func _wire_conflict_focus() -> void:
+	if _conflicts_sort == null or _settings_reference == null \
+			or _settings_conflicts == null:
+		return
+	var resets := _conflict_resets()
+	var first: Button = resets[0] if not resets.is_empty() else null
+	var last: Button = resets[-1] if not resets.is_empty() else null
+	if _settings_conflicts_copy_tsv != null \
+			and _settings_conflicts_export_tsv != null:
+		_settings_conflicts_copy_tsv.focus_neighbor_top = (
+			_settings_conflicts.get_path()
+		)
+		_settings_conflicts_export_tsv.focus_neighbor_top = (
+			_settings_conflicts.get_path()
+		)
+		_settings_conflicts_copy_tsv.focus_neighbor_bottom = (
+			_conflicts_sort.get_path()
+			if _conflicts_open else _settings_reference.get_path()
+		)
+		_settings_conflicts_export_tsv.focus_neighbor_bottom = (
+			_conflicts_sort.get_path()
+			if _conflicts_open else _settings_reference.get_path()
+		)
+	if not _conflicts_open:
+		_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
+		_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
+		return
+	_conflicts_sort.focus_neighbor_top = (
+		_settings_conflicts_export_tsv.get_path()
+		if _settings_conflicts_export_tsv != null
+		else _settings_conflicts.get_path()
+	)
+	_conflicts_sort.focus_neighbor_bottom = (
+		first.get_path() if first != null else _settings_reference.get_path()
+	)
+	_settings_conflicts.focus_neighbor_bottom = (
+		_settings_conflicts_copy_tsv.get_path()
+		if _settings_conflicts_copy_tsv != null
+		else _conflicts_sort.get_path()
+	)
+	_settings_reference.focus_neighbor_top = (
+		last.get_path() if last != null else _conflicts_sort.get_path()
+	)
+	for index in resets.size():
+		var reset: Button = resets[index]
+		reset.focus_neighbor_top = (
+			_conflicts_sort.get_path()
+			if index == 0
+			else (resets[index - 1] as Button).get_path()
+		)
+		reset.focus_neighbor_bottom = (
+			(resets[index + 1] as Button).get_path()
+			if index + 1 < resets.size()
+			else _settings_reference.get_path()
+		)
 
 
 ## Reset one offending action to its shipped default, then rebuild the list.
@@ -11507,20 +11646,21 @@ func keybind_conflicts_export_columns() -> Array:
 
 
 func keybind_conflicts_export_rows() -> Array:
-	return KeybindConflicts.export_rows(null, _i18n)
+	return KeybindConflicts.export_rows(null, _i18n, conflict_rows())
 
 
 func keybind_conflicts_export_summary() -> String:
-	return KeybindConflicts.export_summary(null, _i18n)
+	return KeybindConflicts.export_summary(null, _i18n, conflict_rows())
 
 
 func keybind_conflicts_export_text() -> String:
-	return KeybindConflicts.export_build_text(null, _i18n)
+	return KeybindConflicts.export_build_text(null, _i18n, conflict_rows())
 
 
 func keybind_conflicts_export_within_bounds() -> bool:
 	return KeybindConflicts.export_within_bounds(
-		null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes
+		null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes,
+		conflict_rows()
 	)
 
 
@@ -11547,7 +11687,9 @@ func copy_keybind_conflicts_export(clipboard_seam := Callable()) -> Dictionary:
 			_conflicts_export_missing_message(missing_status, "copy"), "copy"
 		)
 		return result
-	var copied := KeybindConflicts.copy_tsv(null, _i18n, clipboard_seam)
+	var copied := KeybindConflicts.copy_tsv(
+		null, _i18n, clipboard_seam, conflict_rows()
+	)
 	result.merge(copied, true)
 	_conflicts_export_last_copy_result = copied.duplicate(true)
 	_conflicts_export_last_copied_text = str(copied.get("text", ""))
@@ -11598,7 +11740,8 @@ func export_keybind_conflicts_tsv(path: String = "") -> Dictionary:
 		)
 		return refused
 	var exported := KeybindConflicts.export_tsv(
-		target, null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes
+		target, null, _i18n, _conflicts_export_max_rows, _conflicts_export_max_bytes,
+		conflict_rows()
 	)
 	_conflicts_export_last_export_result = exported.duplicate(true)
 	var message := ""

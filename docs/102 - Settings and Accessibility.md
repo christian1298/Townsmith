@@ -937,20 +937,35 @@ Behavior:
   saved file contains a collision; opening it lists “Forward conflicts with
   Build” rows, and each **Reset Forward** button restores only the offending
   action (the side that differs from its shipped default) and clears the row.
+- **Sort is focusable and shared.** Opening the list shows a **Sort: Default**
+  row above the conflict rows; it joins the ring after Copy/Export and before
+  the Reset rows. Activating it (Enter/Space/A or click) cycles
+  Default → Action → Binding → Kind → Default. Default keeps the exact scan
+  order (slot, catalog order, action id). Action sorts by the two action ids,
+  Binding by the semantic slot (keyboard before gamepad, modifier, numeric
+  code), and Kind groups keyboard before gamepad then by action. Every mode
+  ends on action id and slot key, so ties never depend on dictionary or input
+  order. The displayed Reset rows and the shared `conflict_rows()` model used
+  by any Copy/Export action follow the same order. The mode is session-only:
+  closing resets Default and no profile, binding, save, or checksum is
+  written. Profile is not a mode because the list always models the active
+  profile.
 - **Startup stays non-blocking.** At boot the menu prints one deterministic
   line in headless runs: `KEYBIND_CONFLICTS status=ok conflicts=0`, or
   `status=warn conflicts=N` when a saved file conflicts. It never quits, never
   blocks the menu, and the Settings row is the only additional affordance.
 - **Copy / Export TSV.** Opening the list reveals a read-only **Copy** /
   **Export TSV** pair between the **Keybind conflicts (N)** toggle and the
-  first Reset row. Both export the whole catalog conflict scan, not just the
-  rows on screen: one row per conflict in the catalog's deterministic
-  slot-then-action order, with nine localized columns (`Profile`, `Action`,
+  Sort row. Both export the whole catalog conflict scan, not just the
+  rows on screen: one row per conflict, in the list's active sort order
+  (Default is the catalog's deterministic slot-then-action order), with nine
+  localized columns (`Profile`, `Action`,
   `Label`, `Binding`, `Conflicts with`, `Conflicting action`, `Contexts`,
   `Kind`, `Missing`). Action labels come from the same catalog; the binding is
   the shared key or pad button with its modifier prefix; `Kind` is Key or
   Gamepad; and an absent action, label, binding, kind, or shared context
-  renders `—` with an explicit Missing reason. The table is independent of the
+  renders `—` with an explicit Missing reason. The table follows the active
+  sort (Default keeps catalog order) and is otherwise independent of the
   list's selection, scroll, active search, focus, and locale UI state, and it
   never reads or writes a binding or profile. It starts with localized summary
   lines (`# Keybind conflicts — <profile> · <rows> rows · <missing> missing`
@@ -990,6 +1005,15 @@ escaping, selection/scroll/search independence, headless and injected
 clipboard copy, atomic capped export with overwrite/directory/IO refusals, the
 focus/pad/Ctrl+C pair routing, EN/DE plus pseudo bounds, and unchanged
 bindings, settings file, and profile directory.
+The conflict sort contract is `KEYBIND_CONFLICTS_SORT status=ok checks=<n>
+default=1 action=1 binding=1 kind=1 cycle=1 display=1 export=1 focus=1 i18n=1
+readonly=1` (`scripts/smoke_keybind_conflicts_sort.sh`, isolated
+`--profile keybind_conflicts_sort_smoke`). It drives the real Settings panel
+with a deterministic binding set covering key, world, and pad conflicts and
+proves the exact per-mode orders, reversal determinism, the focusable Sort row
+and its focus-ring neighbors, displayed-row/shared-model agreement, EN/DE
+indicators with bounded pseudo-safe a11y copy, the session reset on close, and
+unchanged live bindings.
 
 ## 6. What is not shipped yet
 
@@ -1121,6 +1145,7 @@ GODOT=/path/to/godot ./scripts/smoke_keybind_import_picker.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts_export.sh
+GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts_sort.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh

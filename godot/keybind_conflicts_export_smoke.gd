@@ -23,8 +23,9 @@ extends Node
 ##   empty  - a zero-row model returns no text, fails the bounds check, and
 ##            refuses copy/export without creating the file
 ##   bounds - 1,024-row / 1 MiB caps plus tightened test hooks refuse safely
-##   focus  - the pair joins the Settings ring below the conflict toggle with
-##            Left/Right switching, and pad accept activates each action
+##   focus  - the pair joins the Settings ring below the conflict toggle and
+##            above Sort with Left/Right switching, and pad accept activates
+##            each action
 ##   pad    - D-pad pair switch/accept routing and Ctrl+C while focused
 ##   i18n   - EN/DE headers and labels differ, every new key exists in both,
 ##            and pseudo expansion stays bounded
@@ -789,6 +790,12 @@ func _run() -> void:
 			and menu._settings_conflicts.focus_neighbor_bottom
 			== menu.keybind_conflicts_copy_button().get_path()
 			and menu.keybind_conflicts_copy_button().focus_neighbor_bottom
+			== menu._conflicts_sort.get_path()
+			and menu.keybind_conflicts_export_button().focus_neighbor_bottom
+			== menu._conflicts_sort.get_path()
+			and menu._conflicts_sort.focus_neighbor_top
+			== menu.keybind_conflicts_export_button().get_path()
+			and menu._conflicts_sort.focus_neighbor_bottom
 			== menu._first_conflict_reset().get_path(),
 		"focus_wiring"
 	) and focus_ok
