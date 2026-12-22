@@ -349,6 +349,8 @@ const LAYOUT_150_ROWS := [
 	"RebindActionsRow",
 	"RebindPadActionsRow",
 	"SettingsExportActionsRow",
+	"KeybindProfilesRow",
+	"KeybindProfilesExportRow",
 	"KeybindConflictsRow",
 	"ControlsReferenceRow",
 	"SettingsProfilesRow",
@@ -563,6 +565,21 @@ var _settings_export_max_bytes := SETTINGS_TSV_EXPORT_MAX_BYTES
 var _settings_export_last_announcement_kind := ""
 var _settings_export_state_override = null
 var _settings_export_force_unavailable := false
+var _settings_keybind_export_row: HBoxContainer
+var _settings_keybind_copy_tsv: Button
+var _settings_keybind_export_tsv: Button
+var _keybind_export_copy_requests := 0
+var _keybind_export_requests := 0
+var _keybind_export_last_copied_text := ""
+var _keybind_export_last_exported_text := ""
+var _keybind_export_last_export_path := ""
+var _keybind_export_last_copy_result: Dictionary = {}
+var _keybind_export_last_export_result: Dictionary = {}
+var _keybind_export_dir := ""
+var _keybind_export_max_rows := KeybindProfiles.EXPORT_MAX_ROWS
+var _keybind_export_max_bytes := KeybindProfiles.EXPORT_MAX_BYTES
+var _keybind_export_last_announcement_kind := ""
+var _keybind_export_force_unavailable := false
 ## Cancel-first confirmation for a validated settings import. Nothing changes
 ## until Confirm; Cancel/Esc/B keeps live settings, controls, and disk intact.
 var _settings_import_confirm_overlay: Control
@@ -4541,6 +4558,72 @@ func _build_settings_overlay() -> void:
 	_settings_import.focus_entered.connect(_on_overlay_focus.bind(_settings_import))
 	profiles_row.add_child(_settings_import)
 
+	# Keybind profiles Copy / Export TSV: read-only deterministic table of the
+	# whole modeled catalog for the active profile, independent of the import
+	# picker's selection and scroll.
+	var keybind_export_row := HBoxContainer.new()
+	keybind_export_row.name = "KeybindProfilesExportRow"
+	keybind_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	keybind_export_row.add_theme_constant_override("separation", 8)
+	column.add_child(keybind_export_row)
+	_settings_keybind_export_row = keybind_export_row
+	_settings_keybind_copy_tsv = Button.new()
+	_settings_keybind_copy_tsv.name = "KeybindProfilesCopyTSV"
+	_settings_keybind_copy_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_keybind_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_keybind_copy_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_keybind_copy_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_keybind_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_keybind_copy_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_keybind_copy_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_settings_keybind_copy_tsv.text = _i18n.t(
+		"base.ui.menu.settings.profiles.export.copy"
+	)
+	_settings_keybind_copy_tsv.accessibility_name = _settings_keybind_copy_tsv.text
+	_settings_keybind_copy_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.profiles.export.a11y.copy"
+	)
+	_settings_keybind_copy_tsv.pressed.connect(
+		_on_keybind_profiles_copy_tsv_pressed
+	)
+	_settings_keybind_copy_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_keybind_copy_tsv)
+	)
+	keybind_export_row.add_child(_settings_keybind_copy_tsv)
+	_settings_keybind_export_tsv = Button.new()
+	_settings_keybind_export_tsv.name = "KeybindProfilesExportTSV"
+	_settings_keybind_export_tsv.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 40
+	)
+	_settings_keybind_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_keybind_export_tsv.focus_mode = Control.FOCUS_ALL
+	_settings_keybind_export_tsv.add_theme_font_size_override("font_size", 15)
+	_settings_keybind_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_keybind_export_tsv.add_theme_color_override(
+		"font_hover_color", TITLE_COLOR
+	)
+	_settings_keybind_export_tsv.add_theme_color_override(
+		"font_focus_color", TITLE_COLOR
+	)
+	_settings_keybind_export_tsv.text = _i18n.t(
+		"base.ui.menu.settings.profiles.export.export"
+	)
+	_settings_keybind_export_tsv.accessibility_name = (
+		_settings_keybind_export_tsv.text
+	)
+	_settings_keybind_export_tsv.accessibility_description = _i18n.t(
+		"base.ui.menu.settings.profiles.export.a11y.export"
+	)
+	_settings_keybind_export_tsv.pressed.connect(
+		_on_keybind_profiles_export_tsv_pressed
+	)
+	_settings_keybind_export_tsv.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_keybind_export_tsv)
+	)
+	keybind_export_row.add_child(_settings_keybind_export_tsv)
+
 	# Keybind conflicts: hidden until the catalog finds a saved binding that
 	# collides with another action in a shared context. Opening it lists every
 	# conflict with one Reset of the offending action.
@@ -4855,13 +4938,31 @@ func _build_settings_overlay() -> void:
 	_settings_export_tsv.focus_neighbor_left = _settings_copy_tsv.get_path()
 	_settings_export_tsv.focus_neighbor_right = _settings_copy_tsv.get_path()
 	_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
-	_settings_export.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_export.focus_neighbor_bottom = _settings_keybind_copy_tsv.get_path()
 	_settings_export.focus_neighbor_left = _settings_import.get_path()
 	_settings_export.focus_neighbor_right = _settings_import.get_path()
 	_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
-	_settings_import.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_import.focus_neighbor_bottom = _settings_keybind_export_tsv.get_path()
 	_settings_import.focus_neighbor_left = _settings_export.get_path()
 	_settings_import.focus_neighbor_right = _settings_export.get_path()
+	_settings_keybind_copy_tsv.focus_neighbor_top = _settings_export.get_path()
+	_settings_keybind_copy_tsv.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_keybind_copy_tsv.focus_neighbor_left = (
+		_settings_keybind_export_tsv.get_path()
+	)
+	_settings_keybind_copy_tsv.focus_neighbor_right = (
+		_settings_keybind_export_tsv.get_path()
+	)
+	_settings_keybind_export_tsv.focus_neighbor_top = _settings_import.get_path()
+	_settings_keybind_export_tsv.focus_neighbor_bottom = (
+		_settings_reference.get_path()
+	)
+	_settings_keybind_export_tsv.focus_neighbor_left = (
+		_settings_keybind_copy_tsv.get_path()
+	)
+	_settings_keybind_export_tsv.focus_neighbor_right = (
+		_settings_keybind_copy_tsv.get_path()
+	)
 	_settings_reference.focus_neighbor_top = _settings_export.get_path()
 	_settings_reference.focus_neighbor_bottom = _settings_transfer_export.get_path()
 	_settings_transfer_export.focus_neighbor_top = _settings_reference.get_path()
@@ -5113,6 +5214,13 @@ func _build_settings_search_entries() -> void:
 			"KeybindExport", "KeybindImport", "profile"],
 		"controls"
 	)
+	_register_settings_search_entry(
+		"keybind_profiles_tsv", ["KeybindProfilesExportRow"],
+		["controls", "keybinds", "profiles", "copy", "export", "tsv", "table",
+			"clipboard", "KeybindProfilesCopyTSV", "KeybindProfilesExportTSV"],
+		"controls"
+	)
+	(_settings_search_entries[-1] as Dictionary)["counted"] = false
 	_register_settings_search_entry(
 		"conflicts", ["KeybindConflictsRow"],
 		["controls", "conflicts", "keybind", "conflict", "reset", "KeybindConflicts"],
@@ -6688,6 +6796,12 @@ func accessibility_snapshot() -> Dictionary:
 			),
 			"export_copy": _a11y_entry(_settings_copy_tsv, "button"),
 			"export_tsv": _a11y_entry(_settings_export_tsv, "button"),
+			"keybind_export_copy": _a11y_entry(
+				_settings_keybind_copy_tsv, "button"
+			),
+			"keybind_export_tsv": _a11y_entry(
+				_settings_keybind_export_tsv, "button"
+			),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -9479,6 +9593,12 @@ func _refresh_conflicts() -> void:
 			_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
 			_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
+			_settings_keybind_copy_tsv.focus_neighbor_bottom = (
+				_settings_conflicts.get_path()
+			)
+			_settings_keybind_export_tsv.focus_neighbor_bottom = (
+				_settings_conflicts.get_path()
+			)
 			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
 		else:
 			_settings_pad_actions.focus_neighbor_bottom = _settings_copy_tsv.get_path()
@@ -9486,6 +9606,12 @@ func _refresh_conflicts() -> void:
 			_settings_export_tsv.focus_neighbor_top = _settings_pad_actions.get_path()
 			_settings_export.focus_neighbor_top = _settings_copy_tsv.get_path()
 			_settings_import.focus_neighbor_top = _settings_export_tsv.get_path()
+			_settings_keybind_copy_tsv.focus_neighbor_bottom = (
+				_settings_reference.get_path()
+			)
+			_settings_keybind_export_tsv.focus_neighbor_bottom = (
+				_settings_reference.get_path()
+			)
 			_settings_reference.focus_neighbor_top = _settings_export.get_path()
 			if _actions_panel == null or not _settings_actions_panel_open:
 				_settings_actions.focus_neighbor_bottom = _settings_pad_actions.get_path()
@@ -10064,6 +10190,35 @@ func _refresh_settings_export_locale() -> void:
 			SETTINGS_EXPORT_LIVE_MAX
 		)
 	_refresh_settings_export_a11y()
+	_refresh_keybind_export_locale()
+
+
+func _refresh_keybind_export_locale() -> void:
+	if _settings_keybind_copy_tsv == null \
+			or _settings_keybind_export_tsv == null:
+		return
+	_settings_keybind_copy_tsv.text = _i18n.t(
+		"base.ui.menu.settings.profiles.export.copy"
+	)
+	_settings_keybind_export_tsv.text = _i18n.t(
+		"base.ui.menu.settings.profiles.export.export"
+	)
+	_refresh_keybind_export_a11y()
+
+
+func _refresh_keybind_export_a11y() -> void:
+	if _settings_keybind_copy_tsv != null:
+		_a11y_set(
+			_settings_keybind_copy_tsv,
+			_settings_keybind_copy_tsv.text,
+			_i18n.t("base.ui.menu.settings.profiles.export.a11y.copy")
+		)
+	if _settings_keybind_export_tsv != null:
+		_a11y_set(
+			_settings_keybind_export_tsv,
+			_settings_keybind_export_tsv.text,
+			_i18n.t("base.ui.menu.settings.profiles.export.a11y.export")
+		)
 
 
 func _refresh_settings_export_a11y() -> void:
@@ -10105,6 +10260,22 @@ func _set_settings_export_status(text: String, kind: String) -> void:
 	if _settings_export_live != null:
 		_settings_export_live.accessibility_name = _settings_export_clamp(
 			_i18n.t("base.ui.menu.settings.export.a11y.live"),
+			SETTINGS_EXPORT_LIVE_MAX
+		)
+		_settings_export_live.accessibility_description = (
+			_settings_export_clamp(bounded, SETTINGS_EXPORT_LIVE_MAX)
+		)
+
+
+func _set_keybind_export_status(text: String, kind: String) -> void:
+	_keybind_export_last_announcement_kind = kind
+	var bounded := _settings_export_clamp(text, SETTINGS_EXPORT_STATUS_MAX)
+	if _settings_status != null:
+		_settings_status.text = bounded
+		_settings_status.accessibility_description = _a11y_clamp(bounded)
+	if _settings_export_live != null:
+		_settings_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.menu.settings.profiles.export.a11y.live"),
 			SETTINGS_EXPORT_LIVE_MAX
 		)
 		_settings_export_live.accessibility_description = (
@@ -10536,6 +10707,331 @@ func settings_handle_pad(action: String) -> bool:
 				_on_settings_copy_tsv_pressed()
 			else:
 				_on_settings_export_tsv_pressed()
+			return true
+		"ui_cancel":
+			_back()
+			return true
+	return false
+
+
+# --- keybind profiles copy / export ----------------------------------------
+
+func keybind_profiles_set_export_dir(dir: String) -> void:
+	_keybind_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore constants.
+func keybind_profiles_set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_keybind_export_max_rows = (
+		max_rows if max_rows > 0 else KeybindProfiles.EXPORT_MAX_ROWS
+	)
+	_keybind_export_max_bytes = (
+		max_bytes if max_bytes > 0 else KeybindProfiles.EXPORT_MAX_BYTES
+	)
+
+
+func keybind_profiles_set_export_unavailable_for_smoke(flag: bool) -> void:
+	_keybind_export_force_unavailable = flag
+
+
+func keybind_profiles_export_limits() -> Dictionary:
+	return {"rows": _keybind_export_max_rows, "bytes": _keybind_export_max_bytes}
+
+
+func keybind_profiles_export_filename() -> String:
+	return KeybindProfiles.EXPORT_FILENAME
+
+
+func keybind_profiles_export_path() -> String:
+	var root := (
+		KeybindProfiles.EXPORT_DIR
+		if _keybind_export_dir.is_empty()
+		else _keybind_export_dir
+	)
+	return root.path_join(keybind_profiles_export_filename())
+
+
+func keybind_profiles_copy_button() -> Button:
+	return _settings_keybind_copy_tsv
+
+
+func keybind_profiles_export_button() -> Button:
+	return _settings_keybind_export_tsv
+
+
+func keybind_profiles_copy_requests() -> int:
+	return _keybind_export_copy_requests
+
+
+func keybind_profiles_export_requests() -> int:
+	return _keybind_export_requests
+
+
+func keybind_profiles_export_last_announcement_kind() -> String:
+	return _keybind_export_last_announcement_kind
+
+
+func keybind_profiles_export_snapshot() -> Dictionary:
+	return {
+		"open": _settings_overlay != null and _settings_overlay.visible,
+		"status": _settings_status.text if _settings_status != null else "",
+		"status_desc": (
+			_settings_status.accessibility_description
+			if _settings_status != null
+			else ""
+		),
+		"live": (
+			_settings_export_live.accessibility_description
+			if _settings_export_live != null
+			else ""
+		),
+		"live_name": (
+			_settings_export_live.accessibility_name
+			if _settings_export_live != null
+			else ""
+		),
+		"live_mode": _a11y_live_name(_settings_export_live),
+		"last_kind": _keybind_export_last_announcement_kind,
+		"copy_requests": _keybind_export_copy_requests,
+		"export_requests": _keybind_export_requests,
+		"last_copied_text": _keybind_export_last_copied_text,
+		"last_exported_text": _keybind_export_last_exported_text,
+		"last_export_path": _keybind_export_last_export_path,
+		"last_copy_result": _keybind_export_last_copy_result.duplicate(true),
+		"last_export_result": _keybind_export_last_export_result.duplicate(true),
+		"limits": keybind_profiles_export_limits(),
+		"path": keybind_profiles_export_path(),
+		"copy_text": (
+			_settings_keybind_copy_tsv.text
+			if _settings_keybind_copy_tsv != null else ""
+		),
+		"export_text": (
+			_settings_keybind_export_tsv.text
+			if _settings_keybind_export_tsv != null else ""
+		),
+	}
+
+
+func _keybind_export_pair_owns_focus() -> bool:
+	if not is_inside_tree():
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	return (
+		owner != null
+		and (
+			owner == _settings_keybind_copy_tsv
+			or owner == _settings_keybind_export_tsv
+		)
+	)
+
+
+func _keybind_export_missing_status() -> String:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return "closed"
+	if not _settings_overlay.is_visible_in_tree():
+		return "hidden"
+	if _keybind_export_force_unavailable:
+		return "unavailable"
+	if keybind_profiles_export_rows().is_empty():
+		return "empty"
+	return ""
+
+
+func _keybind_export_missing_message(status: String, kind: String) -> String:
+	var is_copy := kind == "copy"
+	match status:
+		"empty":
+			return _i18n.t(
+				"base.ui.menu.settings.profiles.export.copy_empty"
+				if is_copy
+				else "base.ui.menu.settings.profiles.export.export_empty"
+			)
+		"closed":
+			return _i18n.t(
+				"base.ui.menu.settings.profiles.export.copy_closed"
+				if is_copy
+				else "base.ui.menu.settings.profiles.export.export_closed"
+			)
+		"hidden":
+			return _i18n.t(
+				"base.ui.menu.settings.profiles.export.copy_hidden"
+				if is_copy
+				else "base.ui.menu.settings.profiles.export.export_hidden"
+			)
+	return _i18n.t(
+		"base.ui.menu.settings.profiles.export.copy_unavailable"
+		if is_copy
+		else "base.ui.menu.settings.profiles.export.export_unavailable"
+	)
+
+
+func keybind_profiles_export_columns() -> Array:
+	return KeybindProfiles.export_columns(_i18n)
+
+
+func keybind_profiles_export_rows() -> Array:
+	return KeybindProfiles.export_rows(null, null, _i18n)
+
+
+func keybind_profiles_export_summary() -> String:
+	return KeybindProfiles.export_summary(null, null, _i18n)
+
+
+func keybind_profiles_export_text() -> String:
+	return KeybindProfiles.export_build_text(null, null, _i18n)
+
+
+func keybind_profiles_export_within_bounds() -> bool:
+	return KeybindProfiles.export_within_bounds(
+		null, null, _i18n, _keybind_export_max_rows, _keybind_export_max_bytes
+	)
+
+
+## Copy the modeled keybind table. The optional seam is the headless test hook;
+## without it the real clipboard is used only when available.
+func copy_keybind_profiles_export(clipboard_seam := Callable()) -> Dictionary:
+	_keybind_export_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"rows": 0,
+		"bytes": 0,
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"reason": "",
+	}
+	var missing_status := _keybind_export_missing_status()
+	if not missing_status.is_empty():
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_keybind_export_last_copy_result = result.duplicate(true)
+		_set_keybind_export_status(
+			_keybind_export_missing_message(missing_status, "copy"), "copy"
+		)
+		return result
+	var copied := KeybindProfiles.copy_tsv(null, _i18n, clipboard_seam)
+	result.merge(copied, true)
+	_keybind_export_last_copy_result = copied.duplicate(true)
+	_keybind_export_last_copied_text = str(copied.get("text", ""))
+	var rows := int(copied.get("rows", 0))
+	var message := ""
+	if rows <= 0:
+		message = _i18n.t(
+			"base.ui.menu.settings.profiles.export.copy_empty"
+		)
+	elif str(copied.get("status", "")) == "copied":
+		message = _i18n.t(
+			"base.ui.menu.settings.profiles.export.copied",
+			{"rows": _i18n.format_int(rows)}
+		)
+	else:
+		message = _i18n.t(
+			"base.ui.menu.settings.profiles.export.copy_clipboard_unavailable",
+			{"rows": _i18n.format_int(rows)}
+		)
+	_set_keybind_export_status(message, "copy")
+	return result
+
+
+## Export the modeled keybind table atomically. `path` overrides the default
+## `user://exports/keybind_profiles.tsv`; the injectable bounds refuse safely.
+func export_keybind_profiles_tsv(path: String = "") -> Dictionary:
+	_keybind_export_requests += 1
+	var target := path
+	if target.strip_edges().is_empty():
+		target = keybind_profiles_export_path()
+	var missing_status := _keybind_export_missing_status()
+	if not missing_status.is_empty():
+		var refused := {
+			"ok": false,
+			"status": missing_status,
+			"path": "",
+			"file": "",
+			"rows": 0,
+			"missing": 0,
+			"bytes": 0,
+			"written": false,
+			"text": "",
+			"error": missing_status,
+		}
+		_keybind_export_last_export_result = refused.duplicate(true)
+		_set_keybind_export_status(
+			_keybind_export_missing_message(missing_status, "export"), "export"
+		)
+		return refused
+	var exported := KeybindProfiles.export_tsv(
+		target, null, _i18n, _keybind_export_max_rows, _keybind_export_max_bytes
+	)
+	_keybind_export_last_export_result = exported.duplicate(true)
+	var message := ""
+	match str(exported.get("status", "")):
+		"exported":
+			_keybind_export_last_export_path = str(exported.get("path", ""))
+			_keybind_export_last_exported_text = str(exported.get("text", ""))
+			message = _i18n.t(
+				"base.ui.menu.settings.profiles.export.exported",
+				{
+					"rows": _i18n.format_int(int(exported.get("rows", 0))),
+					"file": str(exported.get("path", "")).get_file(),
+				}
+			)
+		"too_large":
+			message = _i18n.t(
+				"base.ui.menu.settings.profiles.export.too_large"
+			)
+		"empty":
+			message = _i18n.t(
+				"base.ui.menu.settings.profiles.export.export_empty"
+			)
+		_:
+			message = _i18n.t(
+				"base.ui.menu.settings.profiles.export.export_failed",
+				{"reason": str(exported.get("error", "io"))}
+			)
+	_set_keybind_export_status(message, "export")
+	return exported
+
+
+func _on_keybind_profiles_copy_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	copy_keybind_profiles_export()
+
+
+func _on_keybind_profiles_export_tsv_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	export_keybind_profiles_tsv()
+
+
+## Deterministic pad/keyboard routing while the keybind Copy/Export pair owns
+## focus; mirrors `settings_handle_pad` for the second export pair.
+func keybind_profiles_handle_pad(action: String) -> bool:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	var on_copy := owner == _settings_keybind_copy_tsv
+	var on_export := owner == _settings_keybind_export_tsv
+	if not on_copy and not on_export:
+		return false
+	match action:
+		"ui_left", "ui_right":
+			var target: Button = (
+				_settings_keybind_export_tsv
+				if on_copy else _settings_keybind_copy_tsv
+			)
+			if target == null or not target.is_visible_in_tree():
+				return false
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			return true
+		"ui_accept":
+			if on_copy:
+				_on_keybind_profiles_copy_tsv_pressed()
+			else:
+				_on_keybind_profiles_export_tsv_pressed()
 			return true
 		"ui_cancel":
 			_back()
@@ -11136,7 +11632,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		and not _import_picker_open
 		and not _settings_import_confirm_open
 	):
-		copy_settings_export()
+		if _keybind_export_pair_owns_focus():
+			copy_keybind_profiles_export()
+		else:
+			copy_settings_export()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
