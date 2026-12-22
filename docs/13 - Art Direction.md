@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-11-19
+updated: 2026-12-22
 tags:
   - townsmith
   - art
@@ -192,6 +192,87 @@ A construction site must read as **work in progress**, not a missing building.
 - **Build tool:** ghost preview, green/red validity, cost tooltip, rotation gizmo.
 - **Diegetic elements:** street signs, shop signs, district names; keep them optional.
 - **No UI noise:** hide advanced stats behind a tooltip or an "info" toggle.
+
+### 7.1 Design system foundation
+
+The shared UI foundation is `godot/ui_theme.gd`, applied by the `UiTheme`
+autoload (`get_tree().root.theme = UiTheme.build()`). It is a **fallback**
+theme: existing per-control `add_theme_*_override` calls keep winning, and
+surfaces migrate to the tokens one panel at a time. Migration is visual only:
+it must not change control structure, focus order, text, or behavior.
+
+**Palette (dark dashboard)**
+
+| Token | Hex | Role |
+|---|---|---|
+| `bg` | `#0E1318` | App background behind every surface |
+| `surface` | `#151C23` | Default card / panel fill |
+| `surface_alt` | `#1B242D` | Inputs, list rows, resting buttons |
+| `surface_raised` | `#212C36` | Popups, hovered rows |
+| `border` | `#2C3945` | Hairline borders and separators |
+| `border_strong` | `#3A4A59` | Emphasised borders, scrollbar grabs |
+| `text` | `#E8EDF2` | Primary text |
+| `text_muted` | `#9AA7B4` | Secondary text (still AA) |
+| `text_faint` | `#6C7A88` | Decorative / disabled only |
+| `accent` | `#E8B453` | Focus, selection, primary fills, large text |
+| `accent_hover` | `#F3C56A` | Primary hover |
+| `accent_pressed` | `#D19E3E` | Primary pressed |
+| `on_accent` | `#1A1305` | Text/icons on an accent fill |
+| `danger` | `#E06A5F` | Destructive actions and errors |
+| `success` | `#62C186` | Positive status |
+| `info` | `#6FB3E0` | Informational status |
+| `focus` | `#F3C56A` | Focus indicator (pinned apart from accent) |
+
+**Spacing** (px at 100% scale): `XS 4 · S 8 · M 12 · L 16 · XL 24 · XXL 32`.
+
+**Radii:** `SMALL 6 · CARD 10 · MODAL 14`.
+
+**Type scale** (px): `CAPTION 11 · SMALL 12 · BODY 14 · TITLE 16 · HEADING 20 · DISPLAY 28`.
+`BODY` is the theme default; headings are per-control sizes until a panel
+migrates.
+
+**Component rules**
+
+- **Buttons:** the neutral `secondary` style is the theme default.
+  `primary`, `ghost`, and `danger` are available as `button_styles(kind)` /
+  `button_colors(kind)` or the `PrimaryButton`, `GhostButton`, `DangerButton`
+  type variations. Every kind has a 2 px focus ring; the accent-filled primary
+  switches its ring to `on_accent` so it stays visible.
+- **Focus:** a 2 px `focus` ring on buttons, inputs, check boxes, tabs, trees,
+  lists, scrollbars, and rich text. Never remove focus styling.
+- **Cards and panels:** `card()` has zero content margins, so the global Panel
+  fallback cannot shift layout. `card_padded()` is for surfaces that own their
+  padding; `modal()` is the dialog/popup surface.
+- **Text fields:** `surface` fill with a 1 px `border`; focus swaps to a 2 px
+  `focus` border. Read-only fields use `surface_alt`.
+- **Accent discipline:** accent is reserved for focus, selection, primary
+  fills, and large text. Body copy is `text`; `text_muted` is the secondary
+  tone; `text_faint` is decorative or disabled only.
+- **Contrast:** WCAG 2.1 AA is a headless contract. `text` and `text_muted`
+  clear 4.5:1 on both `surface` and `bg`, `on_accent` clears 4.5:1 on `accent`,
+  and accent/focus clear the 3:1 large-text and non-text floor.
+- **Settings still apply on top:** UI scale multiplies the px tokens through
+  `content_scale_factor`, and the colour-mode remaps (docs/102) keep
+  overriding semantic widget colours.
+- **Resource packs** may replace the theme (docs/06); these tokens are the
+  default pack.
+- A light variant can be added later as a second token set; the colour-mode
+  remaps and UI scale already layer on top of whichever theme is active.
+
+Scenes whose root is a Control inherit the root theme automatically. UI hosted
+under a `CanvasLayer` or a non-Control node keeps its local styling until that
+surface is migrated explicitly.
+
+Headless evidence:
+
+```bash
+GODOT=/path/to/godot ./scripts/smoke_ui_theme.sh
+# UI_THEME status=ok checks=<n> tokens=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+```
+
+It pins every token, builds the theme twice and requires identical item
+values, asserts the autoload themed the root, resolves common controls through
+it, and proves per-control overrides still win.
 
 ## 8. Audio
 

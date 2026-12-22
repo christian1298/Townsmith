@@ -800,6 +800,10 @@ Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text
 
 The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.5, 0.58)` scored 4.12:1. It is now `FOOTER_COLOR` `(0.55, 0.61, 0.69)` at 5.90:1. Every other pair already passed, so `off` otherwise keeps the shipped look. Settings value/status accents now follow the colour mode (`menu_accent`), which is why that row moves; `off` still uses the shipped gold. A visual pass on target hardware remains manual evidence, not a headless contract.
 
+### 4.2 UI theme and design tokens
+
+The shared UI foundation is `godot/ui_theme.gd`, applied by the `UiTheme` autoload as the root Window theme. It defines the dark-dashboard palette, the 4–32 px spacing scale, 6/10/14 px radii, and the 11–28 px type scale (docs/13 §7.1), and it is a fallback: per-control theme overrides, colour-mode remaps, and UI scale continue to win. Contrast is a headless contract: `scripts/smoke_ui_theme.sh` runs `godot/ui_theme_smoke.tscn` twice under isolated XDG directories and requires identical markers `UI_THEME status=ok checks=<n> tokens=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1`. The scene pins every token, rebuilds the theme to prove determinism, asserts `text`/`text_muted` clear 4.5:1 on `surface` and `bg` (accent/focus clear the 3:1 large-text floor), checks the autoload's root theme, and proves a control override still beats the theme.
+
 ### UI motion
 
 All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `duration()` is the single gate: it returns `0.0` when **Reduced motion** is On and otherwise clamps the request to 150 ms. `fade_in`, `fade_out`, and `slide_in` apply the final state in the calling frame with no Tween under reduced motion. `cancel()` kills a live tween and writes its target alpha (and resting position), so a control is never stranded at a partial fade; starting a second transition on the same control cancels the first.
