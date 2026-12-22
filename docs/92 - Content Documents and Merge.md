@@ -2,7 +2,7 @@
 title: Content Documents and Merge
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-22
 tags:
   - townsmith
   - modding
@@ -110,7 +110,142 @@ The merge is data-structure only. Nothing applies the result to the live registr
 
 - Recipes, buildings, and tech trees.
 - Compiling a merged document set into the registry or the world.
-- Save identity, migration, or `D-036`/`D-037` compatibility paths.
+- Save identity, migration, or `D-036`/`D-037` compatibility paths (planned in §6; not implemented).
 - A mod-manager UI or any enable/disable/reorder control.
 
 Those are later Phase 7 slices; see [[91 - Phase 7 Modding Plan]].
+
+## 6. Content-ID migration plan (D-036/D-037, proposed)
+
+> [!warning] Plan only, not implemented
+> [[10 - Decisions]] D-036 (pack compatibility) and D-037 (content-ID migrations) are **Proposed** and deferred to the Phase 7 loader wave. Nothing in this section ships: there is no compatibility list, migration table, source-version field, migration command, or committed fixture in the tree, and this section does not accept either ADR. It turns the two ADRs into an implementation and test plan; Q-116 and Q-118 stay open in [[09 - Open Questions]].
+
+### 6.1 Surfaces and vocabulary
+
+Three consumers read a saved content identity today, and they do not share one envelope:
+
+| Consumer | Save envelope | Recorded identity | Stable refusal family |
+|---|---|---|---|
+| Godot bridge (D-034) | outer v2 | `content { format_version: 1, pack_id, pack_checksum, registry_checksum }` (FNV-1a) | `content_pack_missing`, `content_pack_mismatch`, `content_pack_checksum_mismatch`, `content_registry_checksum_mismatch`, `content_multiple_packs_unsupported` |
+| Authoritative server (D-045) | outer v3 | `content { pack_id, pack_version, documents_checksum }` (BLAKE3) | `save.content_missing`, `save.content_mismatch`, `save.content_identity_missing`, `save.invalid_content_identity` |
+| `townsmith-content save inspect` | any | read-only comparison | `save.content_mismatch`, `save.content_missing`, `save.invalid_content_identity`, `content.duplicate_id`, `content.ambiguous_manifest` |
+
+- A **content ID** is the namespaced key `(kind, id)` stored in a world record or `.tsbp` metadata, for example `example:copper_roof` as a material.
+- A **migration** is an exact per-format `from -> to` map for one `content_version` step (D-037). It is data, never a prefix, glob, regex, version range, or display-name match.
+- A **compatibility acceptance** is a D-036 opt-in that lets a save load when the active pack declares its exact prior pack/registry checksum pair. It never remaps an ID.
+- `content_version` (D-037 integer, starting at 1) is not `pack_version` (the D-045 semver string) and not the manifest `version` (the semver-like pack release string). The relationship between the three is undecided (§6.5).
+
+D-036/D-037 are written against the D-034 FNV-1a identity. The v3 BLAKE3 `documents_checksum` is a later envelope (D-045), and neither ADR says how a migration recomputes it.
+
+### 6.2 Migration matrix
+
+"Today" is shipped behavior. "Under D-036/D-037" is what the proposed ADRs require. *No code defined* means an open question (§6.5), not permission to invent one.
+
+| Scenario | Today | Under D-036/D-037 (proposed) | Preserved / rejected | Stable code |
+|---|---|---|---|---|
+| **Pack rename** (manifest id `old` → `new`) | The identity gate compares `pack_id` first. Bridge: `content_pack_mismatch`; mod selection reports `content_pack_missing` when the recorded pack is disabled. Server v3: `save.content_mismatch`. | D-036 refuses: rule 1 requires the same `pack_id` and forbids renaming or replacing a pack. D-037 cannot express it: maps are per pack and own-namespace only, and cross-pack moves need a game-owned migration. The proposed D-056 offline rebind (Q-130) changes only the saved identity; it does not remap IDs. | Preserved: the old save and packages until an explicit action. Rejected: a load under the old identity; a pack-authored map into the new namespace. | `content_pack_mismatch`, `content_pack_missing`, `save.content_mismatch`; no D-036/D-037 code |
+| **Pack split/merge** | One D-034 pack per save. Bridge: more than one active pack is `content_multiple_packs_unsupported`; an extra required pack is `content_pack_mismatch`; a disabled or replaced recorded pack is `content_pack_missing`. Server v3: `save.content_mismatch`. | Out of scope for both. D-036 is one pack and excludes replacement; D-037 is one pack at a time and excludes multi-pack and cross-pack moves. A split or merge needs a new ADR, and Q-127 if it changes the multi-pack policy. | Preserved: the old save. Rejected: multi-pack identity; split/merge migration. | As today |
+| **Content ID rename** (same pack and namespace) | The rename changes definitions, so the identity gate fails first: `content_pack_checksum_mismatch` (and `content_registry_checksum_mismatch` once the pack checksum matches) in the bridge; `save.content_mismatch` in server v3. In D-035 read-only the old ID stays opaque. With no identity (base-only save) the old ID resolves to nothing; document validation reports `docs.unknown_*`. | D-036 may accept the prior exact pair with an opt-in (`compatible`), but never remaps. D-037: a normal load reports `content_migration_required` when a declared step maps the ID, `content_migration_missing` when no step maps it or the target is absent, and `content_migration_version_unknown` when the source version cannot be established. An explicit rewrite applies the map; re-running is `not_needed`. | Preserved: record fields and meaning when the target has the same kind; the old save, `.bak`, and `.tsbp` packages until commit. Rejected: implicit remap on load; substitution or nearest match; partial write. | Today: `content_pack_checksum_mismatch`, `content_registry_checksum_mismatch`, `save.content_mismatch`. Proposed: `content_migration_required`, `content_migration_missing`, `content_migration_version_unknown` |
+| **Content ID removal** | Same identity gate as a rename. Read-only keeps the ID opaque; a normal load never drops the record, it simply has no definition. | No tombstone and no `null` target. The load fails with `content_migration_missing` naming the kind and ID; the player must repair or remove the affected building or package explicitly. A blueprint using removed content is reported and left untouched. | Preserved: the record, old save/package, and `.bak`. Rejected: silent deletion or a map that drops a record. | Proposed: `content_migration_missing`. Today: the identity codes, then a kind lookup that finds nothing |
+| **Kind change** (the same ID moves from one kind to another) | Documents and merge are keyed by `(kind, id)`, so a material and a prop with the same ID may coexist. Registry-manifest cross-kind rules apply to mod/pack IDs, not content IDs. A reference to the old kind resolves to nothing; no code says "kind changed". | Maps are per format and a target must exist with the same kind. A `materials` map to an ID that is only a prop fails `content_migration_missing`. D-037 cannot move a record between kinds; it is a removal from the old kind plus a new definition in the new one, so the old record needs repair or removal. | Preserved: the new kind's definition; the old record until repaired. Rejected: a cross-kind target; implicit reinterpretation. | Proposed: `content_migration_missing`. Today: no dedicated code |
+| **Namespace change** (ID moves to another pack or `base`) | A pack may define IDs only in its own namespace: `content_namespace` (bridge, from `PackError::Namespace`); `base` is `content_reserved_namespace`. A manifest-ID change is `content_pack_mismatch`. A duplicate claim with another pack is `content.merge_conflict` (documents) or `content.invalid_registry` / `content.kind_mismatch` (registry manifest). | A pack migration may map only its own namespace to its own namespace. Moving to `base` or another pack needs a base or registry migration owned by the game. A pack-authored map with an outside target is refused, but D-037 names no code for that refusal. If a game-owned base migration moves the ID, the rename row applies. | Preserved: the old namespace's content until a game-owned migration. Rejected: pack-authored cross-namespace maps. | Today: `content_namespace`, `content_reserved_namespace`, `content_pack_mismatch`, `content.merge_conflict`, `content.invalid_registry`, `content.kind_mismatch`. Proposed: no code defined |
+| **Duplicate / ambiguous claim** | One document: `docs.duplicate_id`. Same `(kind, id)` with different definitions across packs: `content.merge_conflict` (identical duplicates are accepted). Registry manifest: `content.invalid_registry` (same kind) or `content.kind_mismatch` (cross-kind). Live pack reusing a base ID: `runtime.base_override`; one source twice: `runtime.duplicate_definition`. `save inspect`: reasons `ambiguous_pack` (`content.duplicate_id`) and `ambiguous_manifest` (`content.ambiguous_manifest`). Pack/base collision: `content_duplicate_id`. | D-036 changes nothing here: it accepts an identity, not definitions. D-037 requires a validated map; a target that is absent or ambiguous must refuse the plan before writing. D-037 defines no code for a target collision or for two sources mapping to one target. After a rewrite the existing merge/runtime codes still apply, and the plan must be all-or-nothing. | Preserved: the old save and package on refusal. Rejected: an ambiguous or colliding map; a partial rewrite. | As today; proposed: no new code defined |
+
+A **definition-only change** with no ID move (a cost or texture-path fix) is the Q-116 case: D-036 may accept the prior pair and an explicit D-037 migration reports `not_needed`. It is not a row because no content ID changes.
+
+### 6.3 Save-identity rules
+
+| Recorded vs active | Today | Under D-036/D-037 (proposed) | What is written |
+|---|---|---|---|
+| Exact `pack_id` + `pack_checksum` + `registry_checksum` | Load. A later save writes the same recorded identity (D-034). | Unchanged. An explicit migration reports `not_needed`. | Nothing on load; a save writes the recorded identity. |
+| Same `pack_id`, different `pack_checksum` | `content_pack_checksum_mismatch` (bridge); `save.content_mismatch` (server v3). | Default unchanged. With the exact prior pair declared and the explicit opt-in (`world_load_content_compatible(path, expected_seed, true)` / `--accept-compatible-pack`), the load proceeds with `content_identity_status = compatible` and records the accepted prior checksums and `content_version`. D-036 still remaps no ID. A later save writes the current identity (D-036 refines D-034 for this case only). | Load: nothing. Later save: the current identity. |
+| Same `pack_id` and `pack_checksum`, different `registry_checksum` | `content_registry_checksum_mismatch`. | Accepted only when the exact pair is listed. Otherwise unchanged. | As above. |
+| Different `pack_id` | `content_pack_mismatch`; server v3 `save.content_mismatch`. | Unchanged; D-036 does not rename a pack. | None. The proposed D-056 rebind is the identity-only path. |
+| Pack missing | Strict: `content_pack_missing` (bridge) or `save.content_missing` (server). D-035 read-only (`world_load_content_checked(..., true)` / `--accept-missing-content`) keeps the recorded identity, leaves IDs opaque, and refuses saves with `content_read_only`. | Unchanged. A missing pack is not a D-036 acceptance (rule 4), and read-only mode cannot migrate: a migration needs the target pack and a known source version. | None in read-only; every save returns `content_read_only`. |
+| More than one active pack | Bridge: `content_multiple_packs_unsupported`. Server v3 selects one live pack. | Unchanged; both ADRs are single-pack. | None. |
+
+**What a migrated save writes** (D-037):
+
+- Every mapped ID in each covered format, and nothing else: no substitute for an unmapped ID, no deletion for a removal.
+- The target identity: target `pack_id`, current pack and registry checksums (D-034) or current `pack_version` and recomputed `documents_checksum` (D-045). A pack save does not record `content_version` today: D-037 resolves the source version through D-036's prior entry, and a base-only save needs the schema field that D-037 marks as a prerequisite.
+- In the result summary, not the save body: source and target `content_version`, the accepted prior pack checksum, per-format mapped/unchanged/unmapped counts, the new save checksum, the retained `.bak` path, and a status (`migrated`, `not_needed`, `missing`, `version_unknown`).
+- A `.bak` of the input and no `.tmp` residue. A failed plan leaves the save and library untouched.
+- For a migrated `.tsbp`: new package bytes, a new semantic BLAKE3 hash, and a new library entry. The old package stays content-addressed. Placement records are repointed only in the same explicit save commit.
+- A D-036 `compatible` load writes nothing. Only a later save or a D-037 migration writes.
+
+### 6.4 Deterministic fixture and test plan (not yet implemented)
+
+> [!note] Not committed
+> No fixture, command, or golden below exists. This is the acceptance matrix for the loader wave after both ADRs are accepted; D-037's sequencing names the migration fixtures as its acceptance gate.
+
+Proposed fixture packs (names are placeholders for the plan, not shipped identifiers):
+
+| Fixture | Contents |
+|---|---|
+| `pack-v1` | `content_version: 1`; material `mig:roof`, prop `mig:stack`, room `mig:room` |
+| `pack-v2-rename` | `content_version: 2`; migration 1→2: `materials {"mig:roof": "mig:roofing"}`, `props {"mig:stack": "mig:smokestack"}`; no compatibility list |
+| `pack-v2-remove` | `content_version: 2`; `mig:stack` has no target |
+| `pack-v2-kind` | `content_version: 2`; `mig:roof` is now a prop and the `materials` map targets `mig:roof` |
+| `pack-v2-namespace` | `content_version: 2`; `materials {"mig:roof": "other:roof"}` |
+| `pack-v2-collision` | `content_version: 2`; `mig:roof` and `mig:roof2` both map to `mig:roofing` |
+| `pack-v2-compat` | `content_version: 2` with an empty 1→2 step; same IDs as v1 but one changed cost; declares the exact v1 pack/registry pair in `compatible_pack_checksums` plus a `compatibility_reason` |
+| `pack-v2-compat-map` | The `pack-v2-rename` 1→2 map, and also declares the exact v1 pair |
+| `pack-v2-compat-wrong-registry` | Lists the v1 pack checksum with a different registry checksum |
+
+Golden saves: `save-packv1-rename.json`, `save-packv1-remove.json`, `save-packv1-kind.json`, `save-server-v3-rename.json`, and `save-base-v1.json`, each with a fixed seed and tick and referencing the old IDs; plus one `blueprint-v1-old-id.tsbp`. "A pack-v1 save" below means a save written with `pack-v1` (outer v2 identity), not an outer format v1 save; `save-base-v1` is the base-only outer v1 save. Every case runs twice and compares canonical output.
+
+| # | Case | Setup | Expected | Writes? |
+|---|---|---|---|---|
+| 1 | Exact identity | pack-v1 save + `pack-v1` | loads, `content_identity_status=match` | no |
+| 2 | Unlisted prior | pack-v1 save + `pack-v2-rename` | `content_pack_checksum_mismatch` (bridge) / `save.content_mismatch` (v3) | no |
+| 3 | Listed prior, no opt-in | + `pack-v2-compat` | same as 2 | no |
+| 4 | Listed prior + opt-in | + `pack-v2-compat` + flag | `compatible`; the result records the prior checksums and version; an explicit migration reports `not_needed` | no |
+| 5 | Listed + opt-in + map | + `pack-v2-compat-map` + flag | `content_migration_required` | no |
+| 6 | Explicit apply | case 5 + rewrite command | `migrated`; new IDs; current identity; `.bak` retained | yes (new file or overwrite + `.bak`) |
+| 7 | Re-run | case 6 again | `not_needed` | no |
+| 8 | Removal | pack-v1 save + `pack-v2-remove` | `content_migration_missing` naming the kind and ID | no |
+| 9 | Kind change | pack-v1 save + `pack-v2-kind` | `content_migration_missing` | no |
+| 10 | Namespace map | + `pack-v2-namespace` | manifest refused; code open | no |
+| 11 | Target collision | + `pack-v2-collision` | plan refused; code open | no |
+| 12 | Missing pack, read-only | pack-v1 save, no pack, D-035 flag | load succeeds read-only; identity retained; every save returns `content_read_only` | no |
+| 13 | Pack rename | save records `pack-v1`, active manifest has another id | `content_pack_mismatch` | no |
+| 14 | Pack split | save records one pack, selection resolves two | `content_pack_mismatch` / `content_multiple_packs_unsupported` | no |
+| 15 | Wrong registry pair | `pack-v2-compat-wrong-registry` | `content_registry_checksum_mismatch` | no |
+| 16 | Blueprint | `blueprint-v1-old-id.tsbp` | repacked with a new hash and library entry; old package retained; placement repointed in the same commit | yes |
+| 17 | Base-only | `save-base-v1` + a base rename | `content_migration_required`, then rewrite (needs the base content version field) | no, then yes |
+| 18 | Unknown source version | save identity with no resolvable source version | `content_migration_version_unknown` | no |
+
+Determinism rules:
+
+- Fixed pack bytes, save seed and tick, sorted IDs; no wall clock, network, locale, or filesystem order.
+- Compare canonical JSON and the identity checksum, not absolute paths.
+- Two runs must be byte-identical. A failure leaves the input hash unchanged and rotates no `.bak`.
+- The migrated save checksum is pinned as a golden.
+- Levels: unit for map parsing and source-version lookup, golden for save identity, integration for the rewrite command, server and bridge tests for the refusals.
+
+### 6.5 Remaining open questions
+
+Linked to Q-116/Q-118; none is answered here, and no new Q ID is claimed.
+
+1. **Which version is authoritative?** `content_version` (D-037 integer), manifest `version` (semver-like), and `pack_version` (D-045 v3) are three different values. Which one does source-version lookup use, and must `pack_version` equal the manifest version? (Q-116, Q-118)
+2. **Which envelope does a migration operate on?** D-036/D-037 name the D-034 FNV-1a identity, while the server writes v3 BLAKE3 `documents_checksum`. Does the command handle both, and how is `documents_checksum` recomputed and verified after a rewrite? (Q-118)
+3. **Source version for exact or base-only saves.** D-036's prior `content_version` exists only in a compatibility entry. An exact load, or a base-only save, has no source version until the save schema records one; base content version recording is a prerequisite. (Q-116, Q-118)
+4. **Pack rename/split/merge ownership.** Both ADRs exclude it. Is the proposed D-056 rebind sufficient for a rename, and does a split or merge need a new ADR plus a Q-127 multi-pack decision? (Q-116)
+5. **Out-of-namespace refusal code.** D-037 forbids a pack mapping to `base` or another pack but names no code for refusing the manifest. Which existing code applies, or is a new one needed? (Q-118)
+6. **Migration target collisions and error precedence.** Two old IDs mapping to one target, or a target already used by a record, must refuse the plan. D-037 names no code and does not say whether `content_migration_missing` or `content_migration_version_unknown` wins when both apply. (Q-118)
+7. **`.tsbp` content version.** Recording it changes package metadata and therefore new package hashes; old packages have none. Is the package format version bumped (D-027 v1), and are old packages always `content_migration_version_unknown` unless the pack lists the prior identity? (Q-118)
+8. **Formats beyond three.** D-037 names materials, rooms, and props; this note also defines recipes, buildings, and tech. Do the latter participate in migrations, and who revalidates their cross-references after a rename? (Q-118)
+9. **Removal repair.** Who owns the repair path (remove or replace the affected building or package), and is there a per-record report? Read-only inspection cannot save, and a migration cannot delete. (Q-118)
+
+### 6.6 Planned implementation order (after acceptance)
+
+Not started. Each step is a separate slice with its own worktree and PR.
+
+1. Manifest parse/validate only: `content_version`, `migrations`, `compatible_pack_checksums` (16 entries proposed), and `compatibility_reason` (512 characters proposed). Refuse unknown formats, non-monotonic or duplicate steps, cycles, empty or wildcard targets, and out-of-namespace targets. Nothing consumes the fields yet.
+2. Record the base content version in the save schema (a D-037 prerequisite) and the `.tsbp` content version (a D-027 format review).
+3. In-memory resolver: source-version lookup, per-format map application, and a plan summary with no write. World records and `.tsbp` metadata use the same map.
+4. Explicit rewrite command in the bridge/server/CLI: preview, confirmation, atomic write with `.bak`, no partial commit, and `not_needed` on a re-run.
+5. D-036 opt-in load path: `world_load_content_compatible(path, expected_seed, true)` and `--accept-compatible-pack`, status `compatible`, no rewrite.
+6. The §6.4 fixture matrix and a CI gate. Only then is D-037's acceptance gate met.
+
+The order keeps the map and source version testable without writing, makes the rewrite the only mutating step, and proves with the same fixtures that a D-036 accepted prior pair is never treated as an exact match.
