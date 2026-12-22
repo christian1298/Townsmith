@@ -21,10 +21,17 @@
 #   ./scripts/assemble_gate_result.sh --render /tmp/late_render.json \
 #     --cohort /tmp/cohort_1m_v1.json --out /tmp/late.json
 #
+#   # One compact JSON summary on stdout instead of the marker (needs --out).
+#   ./scripts/assemble_gate_result.sh --json --cohort /tmp/cohort_1m_v1.json \
+#     --out /tmp/late.json
+#   # {"gate_status":"insufficient","inputs":["cohort"],"out":"late.json","status":"ok"}
+#
 #   ./scripts/assemble_gate_result.sh --self-test
 #
 # Arguments are forwarded unchanged. With no --out (or --out -) the JSON goes
-# to stdout and the GATE_RESULT_ASSEMBLE marker goes to stderr.
+# to stdout and the GATE_RESULT_ASSEMBLE marker goes to stderr. Arguments are
+# strict: unknown flags, duplicate flags, --json=VALUE, and stray positionals
+# exit 2 (one bounded stderr line with --json).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
