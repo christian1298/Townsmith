@@ -302,6 +302,7 @@ The wrapper launches one server and four headless clients, samples RSS, and tole
 ```bash
 ./scripts/soak_24h.sh --hours 24 --out /srv/townsmith/soak
 ./scripts/soak_24h.sh --smoke          # ~30 s CI check
+./scripts/soak_24h.sh --smoke --json   # one compact JSON object on stdout
 ./scripts/smoke_soak_24h.sh
 ```
 
@@ -313,6 +314,14 @@ SOAK_24H_SMOKE status=ok clients=4 server=ok report=<path>
 ```
 
 The report (`soak_report.json` / `.md`) contains duration, rounds, client results, peak RSS, final checksum, and restart events. A real 24-hour run is still **external evidence**; the smoke only proves the harness.
+
+`--json` suppresses both text markers and prints exactly one compact object with sorted keys on stdout (no timestamps or paths); the report files are still written:
+
+```json
+{"clients_failed":0,"clients_ok":8,"final_checksum":"ff5d366332d89543","hours":0.0084,"peak_rss_mb":13.8,"rounds":2,"server_restarts":0,"status":"ok"}
+```
+
+The keys mirror `soak_report.json`. `status` is `failed` when any client failed, exactly like the text marker, and the exit status does not change. A runtime failure prints a bounded `{"status":"error","code":"<code>","message":"<bounded text>"}` object plus the bounded stderr diagnostic. Argument errors exit 2; unknown flags, duplicate flags, `--json=VALUE`, and stray positionals are rejected.
 
 ## 5a. Rolling save backups
 
