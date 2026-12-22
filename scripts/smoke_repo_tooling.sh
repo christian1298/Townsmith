@@ -67,6 +67,41 @@ chmod 755 "$td/$mode/libtownsmith_core.so"
 SH
 chmod +x "$BIN/cargo"
 
+# Validate the build_godot_ext.sh --json contract: one trailing-newline line,
+# fixed key order, repo-relative library, and a digest that matches the copy.
+cat > "$TMP/validate_ext_json.py" <<'PY'
+import hashlib
+import json
+import sys
+
+mode, path, dest = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(path, "rb").read()
+if raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+    raise SystemExit("expected exactly one trailing-newline-terminated line")
+doc = json.loads(raw.decode("utf-8"))
+if mode == "ok":
+    profile, reused = sys.argv[4], sys.argv[5] == "1"
+    if list(doc) != ["status", "profile", "library", "reused", "bytes", "sha256"]:
+        raise SystemExit(f"unexpected key order: {list(doc)}")
+    if doc["status"] != "ok" or doc["profile"] != profile or doc["reused"] is not reused:
+        raise SystemExit(f"unexpected identity: {doc}")
+    if doc["library"] != "godot/bin/libtownsmith_core.so":
+        raise SystemExit(f"library is not repo-relative: {doc}")
+    data = open(dest, "rb").read()
+    if doc["bytes"] != len(data) or doc["sha256"] != hashlib.sha256(data).hexdigest():
+        raise SystemExit(f"artifact digest mismatch: {doc}")
+elif mode == "error":
+    code = sys.argv[4]
+    if list(doc) != ["status", "code", "message"]:
+        raise SystemExit(f"unexpected key order: {list(doc)}")
+    if doc["status"] != "error" or doc["code"] != code:
+        raise SystemExit(f"unexpected error object: {doc}")
+    if not doc["message"] or doc["message"].startswith("/") or "\n" in doc["message"]:
+        raise SystemExit(f"unbounded or absolute message: {doc}")
+else:
+    raise SystemExit(f"unknown mode: {mode}")
+PY
+
 REPO2="$TMP/repo-ext"
 mkdir -p "$REPO2/scripts" "$REPO2/godot/bin"
 cp "$ROOT/scripts/build_godot_ext.sh" "$REPO2/scripts/build_godot_ext.sh"
@@ -80,9 +115,16 @@ BUILD_OUT="$(cd "$REPO2" && PATH="$BIN:$PATH" CARGO_TARGET_DIR="$TMP/external-ta
 OLD_TEXT="$(cat <&9)"
 exec 9<&-
 check grep -q "Copied $TMP/external-target/debug/libtownsmith_core.so ->" <<<"$BUILD_OUT"
+check test "$BUILD_OUT" = "Copied $TMP/external-target/debug/libtownsmith_core.so -> $DEST"
 check test "$(cat "$DEST")" = "new-library-debug"
 check test "$(stat -c %i "$DEST")" != "$OLD_INODE"
 check test "$OLD_TEXT" = "old-library"
+
+# --json: one compact object, no text marker, and no absolute checkout path.
+(cd "$REPO2" && PATH="$BIN:$PATH" CARGO_TARGET_DIR="$TMP/external-target" \
+	bash scripts/build_godot_ext.sh debug --json) > "$TMP/build.json"
+check python3 "$TMP/validate_ext_json.py" ok "$TMP/build.json" "$DEST" debug 0
+check bash -c '! grep -q "$1" "$2"' _ "$TMP" "$TMP/build.json"
 
 # Relative CARGO_TARGET_DIR is resolved the same way Cargo resolves it.
 REL_OUT="$(cd "$REPO2" && PATH="$BIN:$PATH" CARGO_TARGET_DIR=relative-target bash scripts/build_godot_ext.sh release)"
@@ -112,6 +154,10 @@ touch "$REUSE_DEST"
 REUSE_OUT="$(cd "$REPO3" && PATH="$ERROR_BIN:$PATH" TOWNSMITH_REUSE_EXT=1 bash scripts/build_godot_ext.sh debug 2>&1)"
 check test "$(cat "$REUSE_DEST")" = "cached-debug"
 check test -z "$REUSE_OUT"
+(cd "$REPO3" && PATH="$ERROR_BIN:$PATH" TOWNSMITH_REUSE_EXT=1 \
+	bash scripts/build_godot_ext.sh --json debug) > "$TMP/reuse.json" 2> "$TMP/reuse.err"
+check test ! -s "$TMP/reuse.err"
+check python3 "$TMP/validate_ext_json.py" ok "$TMP/reuse.json" "$REUSE_DEST" debug 1
 touch -d '2030-01-01 00:00:00 UTC' "$REPO3/crates/demo/src/lib.rs"
 REBUILD_OUT="$(cd "$REPO3" && PATH="$BIN:$PATH" TOWNSMITH_REUSE_EXT=1 CARGO_TARGET_DIR="$TMP/reuse-target" bash scripts/build_godot_ext.sh debug)"
 check test "$(cat "$REUSE_DEST")" = "new-library-debug"
@@ -126,6 +172,37 @@ check test "$MISSING_RC" -ne 0
 check grep -q "Built GDExtension library not found: $TMP/missing-target/debug/libtownsmith_core.so" <<<"$MISSING_OUT"
 check test "$(cat "$DEST")" = "new-library-release"
 check bash -c '! compgen -G "$1/godot/bin/.libtownsmith_core.so.*" >/dev/null' _ "$REPO2"
+
+# A missing artifact in --json mode keeps the exit code, prints one bounded
+# error object, and leaves the existing destination intact.
+set +e
+(cd "$REPO2" && PATH="$BIN:$PATH" FAKE_NO_ARTIFACT=1 CARGO_TARGET_DIR="$TMP/missing-json-target" \
+	bash scripts/build_godot_ext.sh --json debug) > "$TMP/missing.json" 2> "$TMP/missing.err"
+MISSING_JSON_RC=$?
+set -e
+check test "$MISSING_JSON_RC" -eq 1
+check test -s "$TMP/missing.err"
+check test "$(wc -c < "$TMP/missing.err")" -le 1024
+check python3 "$TMP/validate_ext_json.py" error "$TMP/missing.json" "$DEST" build_artifact_missing
+check test "$(cat "$DEST")" = "new-library-release"
+
+# Strict arguments: exit 2, bounded stderr, no build. A requested --json still
+# prints one error object; otherwise stdout stays empty.
+for ARGS in "--json --json" "--json=1" "--bogus" "debug release" "debug debug"; do
+	set +e
+	# shellcheck disable=SC2086
+	(cd "$REPO2" && bash scripts/build_godot_ext.sh $ARGS) > "$TMP/args.json" 2> "$TMP/args.err"
+	ARGS_RC=$?
+	set -e
+	check test "$ARGS_RC" -eq 2
+	check test -s "$TMP/args.err"
+	check test "$(wc -c < "$TMP/args.err")" -le 1024
+	if [[ "$ARGS" == *--json* ]]; then
+		check python3 "$TMP/validate_ext_json.py" error "$TMP/args.json" "$DEST" invalid_arguments
+	else
+		check test ! -s "$TMP/args.json"
+	fi
+done
 
 # TOOL-04: playtest files stay directly under the session directory in the bundle.
 REPO4="$TMP/repo-logs"
