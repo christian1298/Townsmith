@@ -15,9 +15,28 @@
 #     --result benchmarks/results/gate/late_metropolis_v1.json \
 #     --scene late_metropolis_v1
 #
-# `--self-test` runs the result-selection regression fixtures instead of
-# forwarding to the evaluator. Evaluator fixtures remain available as
-# `./scripts/check_metropolis_gate.py --self-test`.
+# `--json` selects the same results as a plain run and forwards the evaluator's
+# `--json` for them: stdout is exactly one compact JSON object and nothing
+# else. With one selected result it is the evaluator's object; with several it
+# is the evaluator's summary whose `results[]` keeps one entry per file in
+# selection order (`late_metropolis_v1` then `cohort_1m_v1`), each with a
+# base-name `file`, `scene`, `status`, and `checks[]`. No absolute paths,
+# timestamps, or host data. Exit codes are unchanged: 0 pass, 1 fail, 2
+# insufficient/bad input (the worst evaluated status wins). With explicit
+# arguments, `--json` is forwarded to the evaluator as before.
+#
+# Strict arguments: `--json` may be given once and takes no value. Duplicate
+# singleton flags (`--json`, `--self-test`, `--scene`, `--report`,
+# `--require-hardware`), `--json=VALUE`, unknown flags, and extra positionals
+# exit 2 with one bounded line on stderr (plus the evaluator's usage object on
+# stdout when `--json` was requested).
+#
+# `--self-test` runs the result-selection regression fixtures plus deterministic
+# `--json` pass-through fixtures (pass, fail, insufficient, and two selected
+# files) instead of forwarding to the evaluator. It prints
+# `GATE_RESULT_SELECTION_SELFTEST cases=N status=ok` and
+# `GATE_RESULT_JSON_SELFTEST cases=N status=ok`. Evaluator fixtures remain
+# available as `./scripts/check_metropolis_gate.py --self-test`.
 #
 # Env:
 #   GATE_DIR          result directory (default benchmarks/results/gate)
@@ -130,6 +149,128 @@ select_scene() {
 	printf '  %s\n' "${rejected[@]}" >&2
 	return 2
 }
+
+# --- strict CLI ------------------------------------------------------------
+
+JSON=0
+SELF_TEST=0
+PASSTHROUGH=()
+SEEN_SCENE=0
+SEEN_REPORT=0
+SEEN_REQUIRE_HARDWARE=0
+
+# Collapse a diagnostic into one line and bound it.
+bounded() {
+	local text="$1" max="${2:-240}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if (( ${#text} > max )); then
+		text="${text:0:max-3}..."
+	fi
+	printf '%s' "$text"
+}
+
+# One bounded usage error. When --json was requested, stdout carries the same
+# object shape as the evaluator's usage error so a JSON consumer never parses
+# text; stderr always gets the bounded line.
+cli_error() {
+	local message
+	message="$(bounded "$1" 240)"
+	echo "check_metropolis_gate: $message" >&2
+	if (( JSON_HINT )); then
+		MESSAGE="$message" python3 - <<'PY'
+import json
+import os
+
+message = " ".join(os.environ["MESSAGE"].split())
+print(
+    json.dumps(
+        {
+            "code": "metropolis_gate.usage",
+            "error": message,
+            "status": "error",
+        },
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+)
+PY
+	fi
+	exit 2
+}
+
+JSON_HINT=0
+for argument in "$@"; do
+	case "$argument" in
+		--json | --json=*) JSON_HINT=1 ;;
+	esac
+done
+
+while [[ ${#} -gt 0 ]]; do
+	case "$1" in
+		--json)
+			(( JSON )) && cli_error "duplicate --json"
+			JSON=1
+			shift
+			;;
+		--json=*) cli_error "--json does not take a value" ;;
+		--self-test)
+			(( SELF_TEST )) && cli_error "duplicate --self-test"
+			SELF_TEST=1
+			shift
+			;;
+		--self-test=*) cli_error "--self-test does not take a value" ;;
+		--result)
+			[[ ${#} -ge 2 ]] || cli_error "--result needs a path"
+			PASSTHROUGH+=(--result "$2")
+			shift 2
+			;;
+		--result=*)
+			PASSTHROUGH+=(--result "${1#--result=}")
+			shift
+			;;
+		--scene)
+			(( SEEN_SCENE )) && cli_error "duplicate --scene"
+			SEEN_SCENE=1
+			[[ ${#} -ge 2 ]] || cli_error "--scene needs a value"
+			PASSTHROUGH+=(--scene "$2")
+			shift 2
+			;;
+		--scene=*)
+			(( SEEN_SCENE )) && cli_error "duplicate --scene"
+			SEEN_SCENE=1
+			PASSTHROUGH+=(--scene "${1#--scene=}")
+			shift
+			;;
+		--report)
+			(( SEEN_REPORT )) && cli_error "duplicate --report"
+			SEEN_REPORT=1
+			[[ ${#} -ge 2 ]] || cli_error "--report needs a path"
+			PASSTHROUGH+=(--report "$2")
+			shift 2
+			;;
+		--report=*)
+			(( SEEN_REPORT )) && cli_error "duplicate --report"
+			SEEN_REPORT=1
+			PASSTHROUGH+=(--report "${1#--report=}")
+			shift
+			;;
+		--require-hardware)
+			(( SEEN_REQUIRE_HARDWARE )) && cli_error "duplicate --require-hardware"
+			SEEN_REQUIRE_HARDWARE=1
+			PASSTHROUGH+=(--require-hardware)
+			shift
+			;;
+		-h | --help)
+			PASSTHROUGH+=("$1")
+			shift
+			;;
+		-*) cli_error "unknown argument: $1" ;;
+		*) cli_error "unexpected positional argument: $1" ;;
+	esac
+done
 
 run_self_test() {
 	local GATE_DIR
@@ -260,24 +401,142 @@ run_self_test() {
 		failures=$((failures + 1))
 	fi
 
+	# --- --json pass-through -----------------------------------------------
+	local json_cases=0
+	local json_failures=0
+
+	# Invoke the wrapper's selection mode with --json over the current
+	# fixture directory and assert one canonical object, the expected exit
+	# code and status, base-name files in selection order, and no stderr.
+	check_json() {
+		local name="$1"
+		local expected_rc="$2"
+		local expected_status="$3"
+		local expected_files="$4"
+		local out="$GATE_DIR/json.out"
+		local err="$GATE_DIR/json.err"
+		local rc=0
+		json_cases=$((json_cases + 1))
+		set +e
+		GATE_DIR="$fixture" "$SELF" --json >"$out" 2>"$err"
+		rc=$?
+		set -e
+		if [[ "$rc" -ne "$expected_rc" ]]; then
+			echo "GATE_RESULT_JSON_SELFTEST_FAIL $name: expected exit $expected_rc, got $rc" >&2
+			json_failures=$((json_failures + 1))
+			return
+		fi
+		if ! OUT="$out" ERR="$err" EXPECT_STATUS="$expected_status" \
+			EXPECT_FILES="$expected_files" FIXTURE="$fixture" python3 - <<'PY'
+import json
+import os
+import sys
+
+with open(os.environ["OUT"], encoding="utf-8") as handle:
+    raw = handle.read()
+with open(os.environ["ERR"], encoding="utf-8") as handle:
+    err = handle.read()
+
+problems = []
+try:
+    document = json.loads(raw)
+except json.JSONDecodeError:
+    document = None
+    problems.append("stdout is not JSON")
+if not isinstance(document, dict):
+    problems.append("stdout is not one JSON object")
+    document = {}
+if document.get("status") != os.environ["EXPECT_STATUS"]:
+    problems.append(
+        f"status {document.get('status')!r} != {os.environ['EXPECT_STATUS']!r}"
+    )
+files = [
+    entry.get("file")
+    for entry in document.get("results", [])
+    if isinstance(entry, dict)
+]
+expected = os.environ["EXPECT_FILES"].split()
+if files != expected:
+    problems.append(f"results files {files!r} != {expected!r}")
+canonical = (
+    json.dumps(document, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    + "\n"
+)
+if raw != canonical:
+    problems.append("stdout is not one canonical compact line")
+if os.environ["FIXTURE"] in raw:
+    problems.append("absolute path leaked")
+if err:
+    problems.append(f"unexpected stderr {err!r}")
+if problems:
+    print("; ".join(problems), file=sys.stderr)
+    sys.exit(1)
+PY
+		then
+			echo "GATE_RESULT_JSON_SELFTEST_FAIL $name: output contract" >&2
+			json_failures=$((json_failures + 1))
+		fi
+	}
+
+	local passing='{"status":"complete","scene":"cohort_1m_v1","settings":"headless_1hz_v1","route":"cohort_3600_ticks_v1","runs":3,"duration_s":3600,"warmup_s":0,"headless":true,"hardware":{"cpu_cores":8,"cpu_threads":16,"ram_gb":32},"results":{"cohort_tick_ms_p99":8.1,"full_tick_ms_p99":40.0,"save_ms":100.0,"save_size_mb":10.0}}'
+	local failing='{"status":"complete","scene":"cohort_1m_v1","settings":"headless_1hz_v1","route":"cohort_3600_ticks_v1","runs":3,"duration_s":3600,"warmup_s":0,"headless":true,"hardware":{"cpu_cores":8,"cpu_threads":16,"ram_gb":32},"results":{"cohort_tick_ms_p99":12.0,"full_tick_ms_p99":40.0,"save_ms":100.0,"save_size_mb":10.0}}'
+
+	# One selected file: the evaluator's own object, exit 0.
+	reset_fixture
+	write_fixture cohort_1m_v1.json "$passing"
+	check_json json_pass 0 pass cohort_1m_v1.json
+
+	# One selected file with a failed check: same object, exit 1.
+	reset_fixture
+	write_fixture cohort_1m_v1.json "$failing"
+	check_json json_fail 1 fail cohort_1m_v1.json
+
+	# A selected file that evaluates as insufficient: one object, exit 2.
+	reset_fixture
+	write_fixture cohort_1m_v1.json '{"status":"complete","scene":"cohort_1m_v1"}'
+	check_json json_insufficient 2 insufficient cohort_1m_v1.json
+
+	# Two selected files: one object with per-file entries in selection order;
+	# the worst status wins (late fails while cohort passes).
+	reset_fixture
+	write_fixture late_metropolis_v1.json '{"status":"complete","scene":"late_metropolis_v1","headless":true,"results":{"fps_avg":31.4}}'
+	write_fixture cohort_1m_v1.json "$passing"
+	check_json json_multiple 1 fail "late_metropolis_v1.json cohort_1m_v1.json"
+
 	if [[ "$failures" -ne 0 ]]; then
 		echo "GATE_RESULT_SELECTION_SELFTEST cases=$cases failures=$failures status=failed"
+	else
+		echo "GATE_RESULT_SELECTION_SELFTEST cases=$cases status=ok"
+	fi
+	if [[ "$json_failures" -ne 0 ]]; then
+		echo "GATE_RESULT_JSON_SELFTEST cases=$json_cases failures=$json_failures status=failed"
+	else
+		echo "GATE_RESULT_JSON_SELFTEST cases=$json_cases status=ok"
+	fi
+	if [[ "$failures" -ne 0 || "$json_failures" -ne 0 ]]; then
 		return 1
 	fi
-	echo "GATE_RESULT_SELECTION_SELFTEST cases=$cases status=ok"
 	return 0
 }
 
-if [[ "${1:-}" == "--self-test" ]]; then
+if (( SELF_TEST )); then
+	if (( JSON )); then
+		cli_error "--json cannot be combined with --self-test"
+	fi
+	if [[ ${#PASSTHROUGH[@]} -gt 0 ]]; then
+		cli_error "--self-test takes no other arguments"
+	fi
 	if run_self_test; then
 		exit 0
-	else
-		exit $?
 	fi
+	exit 1
 fi
 
-if [[ ${#} -gt 0 ]]; then
-	exec python3 "$PY" "$@"
+if [[ ${#PASSTHROUGH[@]} -gt 0 ]]; then
+	if (( JSON )); then
+		exec python3 "$PY" --json "${PASSTHROUGH[@]}"
+	fi
+	exec python3 "$PY" "${PASSTHROUGH[@]}"
 fi
 
 ARGS=()
@@ -311,6 +570,9 @@ if [[ "${REQUIRE_HARDWARE:-0}" == "1" ]]; then
 fi
 if [[ -n "${GATE_REPORT:-}" ]]; then
 	ARGS+=(--report "$GATE_REPORT")
+fi
+if (( JSON )); then
+	ARGS+=(--json)
 fi
 
 exec python3 "$PY" "${ARGS[@]}"
