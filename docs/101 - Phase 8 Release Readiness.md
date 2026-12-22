@@ -471,6 +471,27 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Docs and decision index (#1233) | **Ready** | Q-002 status clarified; Q-131 marked `Proposed answer: D-055 (proposed)`; D-031 index row restored to its recorded Proposed status; 57 index rows vs 57 headings with 0 mismatches. | — |
 | Wave 99 integration | **Ready** | Five missing smokes registered in `scripts/run_standalone_ui_smokes.sh` (205 unique); locale floors raised to `editor=365`, `world=7154`, `content=34`; docs/16/97/100/101 updated; all 12 new UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
 
+### Wave 100 integration additions (2026-12-22)
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Server status panel Copy/Export (#1239) | **Ready** | `SERVER_STATUS_EXPORT status=ok checks=66 copy=1 export=1 full=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_server_status_export.sh`; docs/05. | — |
+| Resource packs Copy/Export (#1240) | **Ready** | `RESOURCE_PACKS_EXPORT status=ok checks=40 copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_resource_packs_export.sh`; docs/06. | — |
+| Mod selection Copy/Export (#1242) | **Ready** | `MOD_SELECTION_EXPORT status=ok checks=79 copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_mod_selection_export.sh`; docs/91. | — |
+| Keybind conflicts Copy/Export (#1241) | **Ready** | `KEYBIND_CONFLICTS_EXPORT status=ok checks=44 copy=1 export=1 full=1 order=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_keybind_conflicts_export.sh`; docs/102. | — |
+| Stalled sites Copy/Export (#1243) | **Ready** | `STALLED_EXPORT status=ok checks=81 copy=1 export=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_stalled_sites_export.sh`; docs/45/102. | — |
+| Controls help Copy/Export (#1244) | **Ready** | `CONTROLS_HELP_EXPORT status=ok checks=105 copy=1 export=1 order=1 escape=1 refuse=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_controls_help_export.sh`; docs/94. | — |
+| Objective card Copy/Export (#1245) | **Ready** | `OBJECTIVE_CARD_EXPORT status=ok checks=49 copy=1 export=1 full=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_objective_card_export.sh`; docs/86. | — |
+| Color mode Copy/Export (#1246) | **Ready** | `COLOR_MODE_EXPORT status=ok checks=266 copy=1 export=1 full=1 order=1 escape=1 missing=1 bounds=1 i18n=1 readonly=1`; `scripts/smoke_color_mode_export.sh`; docs/102. | — |
+| Photo mode settings Copy/Export (#1248) | **Ready** | `PHOTO_MODE_EXPORT status=ok checks=49 copy=1 export=1 full=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`; `scripts/smoke_photo_mode_export.sh`; docs/102. | — |
+| Keybind conflicts sort (#1247) | **Ready** | `KEYBIND_CONFLICTS_SORT status=ok checks=87 default=1 action=1 binding=1 kind=1 cycle=1 display=1 export=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_keybind_conflicts_sort.sh`; docs/102. | — |
+| Resource packs sort (#1249) | **Ready** | `RESOURCE_PACKS_SORT status=ok checks=106 default=1 name=1 source=1 files=1 size=1 cycle=1 tie=1 display=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_resource_packs_sort.sh`; docs/06. | — |
+| Bug bundle Copy/Export (#1253) | **Ready** | `BUG_BUNDLE_EXPORT status=ok checks=143 copy=1 export=1 full=1 order=1 escape=1 missing=1 bounds=1 i18n=1 focus=1 pad=1 readonly=1`; `scripts/smoke_bug_bundle_export.sh`; docs/103. | — |
+| First-hour guide Copy/Export (#1255) | **Ready** | `FIRST_HOUR_GUIDE_EXPORT status=ok checks=65 copy=1 export=1 order=1 escape=1 refuse=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_first_hour_guide_export.sh`; docs/94. | — |
+| Tooling JSON modes (#1236/#1237/#1238/#1250/#1254) | **Ready** | `build_godot_ext.sh --json` (`REPO_TOOLING_SMOKE checks=117`), `gen_pack_test_font.py --json`, `gen_dev_tls.sh --json` (`DEV_TLS_SELF_TEST status=ok`), `check.sh --json` (26-step summary), and `editor_playtest_session.sh --json` (`EDITOR_PLAYTEST_SESSION_SMOKE status=ok`), each with strict flags, deterministic output, bounded errors and unchanged text output. | — |
+| Docs and decision records (#1251/#1252) | **Ready** | Q-116/Q-118 moved out of the Answered table to `Proposed answer: D-036/D-037 (proposed), open until accepted`; D-054/D-055 and Q-132 future-dated entries corrected to their real landing dates (2026-12-19 / 2026-12-21). | — |
+| Wave 100 integration | **Ready** | One missing smoke registered in `scripts/run_standalone_ui_smokes.sh` (218 unique); locale floors raised to `editor=399`, `world=7556`, `content=34`; docs/16/97/100/101 updated; all 13 new UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
+
 ## 3. Exit-criteria gate
 
 The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:

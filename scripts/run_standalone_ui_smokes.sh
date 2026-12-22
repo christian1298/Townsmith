@@ -256,6 +256,7 @@ SMOKES=(
   smoke_district_policy_export
   smoke_keybind_profiles_export
   smoke_keybind_conflicts_export
+  smoke_keybind_conflicts_sort
   smoke_minimap_legend_export
   smoke_color_mode_export
 )
