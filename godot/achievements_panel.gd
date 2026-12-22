@@ -75,6 +75,11 @@ signal closed
 signal claim_requested(id: String)
 signal claim_all_requested
 
+const Design = preload("res://ui_theme.gd")
+## Compact padding for the modal's chips and actions: the shared presets supply
+## the surface, border, radius, and focus ring while these keep the dense rows.
+const COMPACT_MARGINS := Vector4(Design.SPACE_S, Design.SPACE_XS, Design.SPACE_S, Design.SPACE_XS)
+
 const A11Y_LIVE_POLITE := 1
 const A11Y_MAX := 120
 const A11Y_DESC_MAX := 240
@@ -1353,39 +1358,39 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(PANEL_MIN_W, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(20)
-	_panel.add_theme_stylebox_override("panel", style)
+	_panel.add_theme_stylebox_override("panel", Design.box(
+		Design.SURFACE,
+		Design.BORDER,
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_L, Design.SPACE_XL, Design.SPACE_L)
+	))
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 8)
+	column.add_theme_constant_override("separation", Design.SPACE_S)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", 24)
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_subtitle = Label.new()
 	_subtitle.name = "Subtitle"
 	_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_subtitle.add_theme_font_size_override("font_size", 13)
-	_subtitle.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
+	_subtitle.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_subtitle.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_subtitle)
 
 	_filter_bar = HBoxContainer.new()
 	_filter_bar.name = "FilterBar"
 	_filter_bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	_filter_bar.add_theme_constant_override("separation", 6)
+	_filter_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	_filter_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(_filter_bar)
 	_filter_group = ButtonGroup.new()
@@ -1405,19 +1410,19 @@ func _build_ui() -> void:
 
 	_sort_bar = VBoxContainer.new()
 	_sort_bar.name = "SortBar"
-	_sort_bar.add_theme_constant_override("separation", 4)
+	_sort_bar.add_theme_constant_override("separation", Design.SPACE_XS)
 	_sort_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(_sort_bar)
 	_sort_label = Label.new()
 	_sort_label.name = "SortLabel"
 	_sort_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_sort_label.add_theme_font_size_override("font_size", 12)
-	_sort_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_sort_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_sort_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_sort_bar.add_child(_sort_label)
 	_sort_chips_row = HBoxContainer.new()
 	_sort_chips_row.name = "SortChipsRow"
 	_sort_chips_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	_sort_chips_row.add_theme_constant_override("separation", 6)
+	_sort_chips_row.add_theme_constant_override("separation", Design.SPACE_S)
 	_sort_chips_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sort_bar.add_child(_sort_chips_row)
 	_sort_group = ButtonGroup.new()
@@ -1445,7 +1450,7 @@ func _build_ui() -> void:
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "Rows"
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rows_box.add_theme_constant_override("separation", 4)
+	_rows_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	_scroll.add_child(_rows_box)
 
 	_empty_label = Label.new()
@@ -1454,8 +1459,8 @@ func _build_ui() -> void:
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_label.custom_minimum_size = Vector2(0.0, 72.0)
 	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_empty_label.add_theme_font_size_override("font_size", 16)
-	_empty_label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_empty_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_empty_label.visible = false
 	column.add_child(_empty_label)
 
@@ -1463,8 +1468,8 @@ func _build_ui() -> void:
 	_status.name = "Status"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 13)
-	_status.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_status.add_theme_color_override("font_color", Design.ACCENT)
 	_status.custom_minimum_size = Vector2(0.0, 18.0)
 	column.add_child(_status)
 
@@ -1472,14 +1477,14 @@ func _build_ui() -> void:
 	_hint.name = "Hint"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 12)
-	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	var actions := HBoxContainer.new()
 	actions.name = "Actions"
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
-	actions.add_theme_constant_override("separation", 12)
+	actions.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(actions)
 
 	_copy_button = Button.new()
@@ -1534,40 +1539,52 @@ func _build_ui() -> void:
 	add_child(_a11y)
 
 
+## Chip/action button. The shared secondary preset supplies every state,
+## including the 2 px focus ring; `accent` swaps the resting surface for the
+## selected-row treatment used by the active filter/sort chip and Claim.
+## Callers that sync selection afterwards still override `font_color`.
 func _style_button(button: Button, accent: bool) -> void:
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
-	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
-	normal.border_color = Color(0.98, 0.78, 0.25, 0.70) if accent \
-		else Color(0.30, 0.36, 0.44, 0.7)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(5)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	var disabled := normal.duplicate() as StyleBoxFlat
-	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
-	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
-	button.add_theme_stylebox_override("disabled", disabled)
-	button.add_theme_stylebox_override("focus", _focus_style())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	if accent:
+		styles["normal"] = Design.row_style(Design.ROW_SELECTED)
+		styles["hover"] = Design.box(
+			Color(Design.ACCENT, 0.24),
+			Design.ACCENT_HOVER,
+			1,
+			Design.RADIUS_SMALL,
+			COMPACT_MARGINS
+		)
+		styles["pressed"] = Design.row_style(Design.ROW_SELECTED)
+	for state in styles:
+		var style: StyleBoxFlat = styles[state]
+		if state != "focus":
+			style.content_margin_left = COMPACT_MARGINS.x
+			style.content_margin_top = COMPACT_MARGINS.y
+			style.content_margin_right = COMPACT_MARGINS.z
+			style.content_margin_bottom = COMPACT_MARGINS.w
+		button.add_theme_stylebox_override(state, style)
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	if accent:
+		colors["font_color"] = Design.ACCENT
+		colors["font_hover_color"] = Design.ACCENT_HOVER
+		colors["font_pressed_color"] = Design.ACCENT
+		colors["font_focus_color"] = Design.ACCENT
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
-func _focus_style() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.16, 0.20, 0.24, 0.98)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.95)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	ring.set_content_margin_all(4)
-	return ring
+## List row: transparent resting surface, raised hover, selected press, and the
+## design system's focus row (tinted fill + 2 px focus border).
+func _style_row_button(button: Button) -> void:
+	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _rebuild_rows() -> void:
@@ -1772,7 +1789,7 @@ func _sync_filter_buttons() -> void:
 		_style_button(chip, mode == _filter_mode)
 		chip.add_theme_color_override(
 			"font_color",
-			Color(0.98, 0.86, 0.50) if mode == _filter_mode else Color(0.90, 0.93, 0.97)
+			Design.ACCENT if mode == _filter_mode else Design.TEXT
 		)
 
 
@@ -1797,7 +1814,7 @@ func _sync_sort_buttons() -> void:
 		_style_button(chip, code == _sort_mode)
 		chip.add_theme_color_override(
 			"font_color",
-			Color(0.98, 0.86, 0.50) if code == _sort_mode else Color(0.90, 0.93, 0.97)
+			Design.ACCENT if code == _sort_mode else Design.TEXT
 		)
 
 
@@ -1863,8 +1880,11 @@ func _add_group_header(group: String, count: int) -> void:
 	var label := Label.new()
 	label.name = "Group_%s" % group
 	label.text = _group_text(group, count)
-	label.add_theme_font_size_override("font_size", 14)
-	label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	label.add_theme_color_override(
+		"font_color",
+		Design.ACCENT if group == GROUP_EARNED else Design.TEXT_MUTED
+	)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
 	label.accessibility_name = _bounded(label.text)
@@ -1894,7 +1914,7 @@ func _add_row(row: Dictionary) -> void:
 	row_button_node.focus_mode = Control.FOCUS_ALL
 	row_button_node.custom_minimum_size = Vector2(0.0, ROW_MIN_H)
 	row_button_node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_button(row_button_node, false)
+	_style_row_button(row_button_node)
 	row_button_node.pressed.connect(_on_row_button_pressed.bind(id))
 	row_button_node.focus_entered.connect(_on_button_focus_entered.bind("row", id))
 	container.add_child(row_button_node)
@@ -1905,8 +1925,8 @@ func _add_row(row: Dictionary) -> void:
 	progress.custom_minimum_size = Vector2(96.0, 0.0)
 	progress.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	progress.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	progress.add_theme_font_size_override("font_size", 12)
-	progress.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+	progress.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	progress.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	progress.focus_mode = Control.FOCUS_NONE
 	container.add_child(progress)
@@ -1930,11 +1950,11 @@ func _add_row(row: Dictionary) -> void:
 		state_label.custom_minimum_size = Vector2(ACTION_MIN_W, 0.0)
 		state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		state_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		state_label.add_theme_font_size_override("font_size", 12)
+		state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		state_label.add_theme_color_override(
 			"font_color",
-			Color(0.62, 0.86, 0.66) if bool(row.get("claimed", false)) \
-				else Color(0.62, 0.68, 0.76)
+			Design.SUCCESS if bool(row.get("claimed", false)) \
+				else Design.TEXT_MUTED
 		)
 		state_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		state_label.focus_mode = Control.FOCUS_NONE

@@ -47,8 +47,12 @@ signal closed
 
 const InputBindings = preload("res://input_bindings.gd")
 const KeybindConflicts = preload("res://keybind_conflicts.gd")
-const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
+
+## Compact padding for the reference's dense rows and action buttons; the
+## shared presets supply the surface, border, radius, and focus ring.
+const COMPACT_MARGINS := Vector4(Design.SPACE_S, Design.SPACE_XS, Design.SPACE_S, Design.SPACE_XS)
 
 const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_POLITE := 1
@@ -214,25 +218,25 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "ControlsPanel"
 	_panel.custom_minimum_size = Vector2(700.0, 0.0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = ContrastAudit.PAUSE_PANEL_BG
-	style.border_color = ContrastAudit.PAUSE_PANEL_BORDER
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(24)
-	_panel.add_theme_stylebox_override("panel", style)
+	_panel.add_theme_stylebox_override("panel", Design.box(
+		Design.SURFACE,
+		Design.BORDER,
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	))
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", 26)
-	_title.add_theme_color_override("font_color", ContrastAudit.TITLE_COLOR)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_build_filter_bar(column)
@@ -248,12 +252,12 @@ func _build_ui() -> void:
 	_content = VBoxContainer.new()
 	_content.name = "Content"
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_content.add_theme_constant_override("separation", 12)
+	_content.add_theme_constant_override("separation", Design.SPACE_M)
 	_scroll.add_child(_content)
 
 	_header = HBoxContainer.new()
 	_header.name = "Header"
-	_header.add_theme_constant_override("separation", 18)
+	_header.add_theme_constant_override("separation", Design.SPACE_L)
 	_content.add_child(_header)
 
 	_header_action = _column_label("Action", 180.0)
@@ -269,8 +273,8 @@ func _build_ui() -> void:
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_label.custom_minimum_size = Vector2(0.0, 120.0)
 	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_empty_label.add_theme_font_size_override("font_size", 16)
-	_empty_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_empty_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_empty_label.visible = false
 	_content.add_child(_empty_label)
 
@@ -281,8 +285,8 @@ func _build_ui() -> void:
 	_hint.name = "Hint"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 13)
-	_hint.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	# Zero-alpha polite live region at the always-visible root so filter count
@@ -300,13 +304,13 @@ func _build_ui() -> void:
 func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_bar = HBoxContainer.new()
 	_filter_bar.name = "FilterBar"
-	_filter_bar.add_theme_constant_override("separation", 8)
+	_filter_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_filter_bar)
 
 	_filter_label = Label.new()
 	_filter_label.name = "FilterLabel"
-	_filter_label.add_theme_font_size_override("font_size", 14)
-	_filter_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	_filter_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_filter_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_filter_bar.add_child(_filter_label)
 
 	_filter_edit = LineEdit.new()
@@ -315,17 +319,11 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_edit.custom_minimum_size = Vector2(0.0, 32.0)
 	_filter_edit.focus_mode = Control.FOCUS_ALL
 	_filter_edit.max_length = FILTER_MAX_LENGTH
-	_filter_edit.add_theme_font_size_override("font_size", 14)
-	_filter_edit.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-	_filter_edit.add_theme_color_override("font_placeholder_color", ContrastAudit.MUTED_COLOR)
-	var edit_normal := StyleBoxFlat.new()
-	edit_normal.bg_color = ContrastAudit.PANEL_BG
-	edit_normal.border_color = ContrastAudit.PANEL_BORDER
-	edit_normal.set_border_width_all(1)
-	edit_normal.set_corner_radius_all(4)
-	edit_normal.set_content_margin_all(5)
-	_filter_edit.add_theme_stylebox_override("normal", edit_normal)
-	_filter_edit.add_theme_stylebox_override("focus", _focus_style())
+	_filter_edit.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_filter_edit.add_theme_color_override("font_color", Design.TEXT)
+	_filter_edit.add_theme_color_override("font_placeholder_color", Design.TEXT_MUTED)
+	_filter_edit.add_theme_stylebox_override("normal", Design.input())
+	_filter_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	_filter_bar.add_child(_filter_edit)
 
@@ -333,28 +331,7 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_clear_button.name = "ClearFilter"
 	_clear_button.custom_minimum_size = Vector2(120.0, 32.0)
 	_clear_button.focus_mode = Control.FOCUS_ALL
-	_clear_button.add_theme_font_size_override("font_size", 13)
-	_clear_button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-	_clear_button.add_theme_color_override("font_hover_color", ContrastAudit.TITLE_COLOR)
-	_clear_button.add_theme_color_override("font_pressed_color", ContrastAudit.ACCENT_COLOR)
-	_clear_button.add_theme_color_override("font_focus_color", ContrastAudit.TITLE_COLOR)
-	var button_normal := StyleBoxFlat.new()
-	button_normal.bg_color = ContrastAudit.BUTTON_NORMAL_BG
-	button_normal.border_color = ContrastAudit.BUTTON_BORDER
-	button_normal.set_border_width_all(1)
-	button_normal.set_corner_radius_all(4)
-	button_normal.set_content_margin_all(5)
-	_clear_button.add_theme_stylebox_override("normal", button_normal)
-	var button_hover := button_normal.duplicate() as StyleBoxFlat
-	button_hover.bg_color = ContrastAudit.BUTTON_HOVER_BG
-	button_hover.border_color = ContrastAudit.ACCENT_COLOR
-	_clear_button.add_theme_stylebox_override("hover", button_hover)
-	_clear_button.add_theme_stylebox_override("pressed", button_hover)
-	var button_disabled := button_normal.duplicate() as StyleBoxFlat
-	button_disabled.bg_color = ContrastAudit.PAUSE_PANEL_BG
-	button_disabled.border_color = ContrastAudit.PANEL_BORDER
-	_clear_button.add_theme_stylebox_override("disabled", button_disabled)
-	_clear_button.add_theme_stylebox_override("focus", _focus_style())
+	_apply_button_preset(_clear_button)
 	_clear_button.disabled = true
 	_clear_button.pressed.connect(_on_clear_pressed)
 	_filter_bar.add_child(_clear_button)
@@ -363,8 +340,8 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_status.name = "FilterStatus"
 	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_filter_status.add_theme_font_size_override("font_size", 13)
-	_filter_status.add_theme_color_override("font_color", ContrastAudit.ACCENT_COLOR)
+	_filter_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_filter_status.add_theme_color_override("font_color", Design.ACCENT)
 	_filter_status.visible = false
 	column.add_child(_filter_status)
 
@@ -372,7 +349,7 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 func _build_action_bar(column: VBoxContainer) -> void:
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "ActionBar"
-	_action_bar.add_theme_constant_override("separation", 8)
+	_action_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_action_bar)
 
 	_copy_button = _action_button("Copy", 120.0)
@@ -387,8 +364,8 @@ func _build_action_bar(column: VBoxContainer) -> void:
 	_copy_export_status.name = "CopyExportStatus"
 	_copy_export_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_copy_export_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_copy_export_status.add_theme_font_size_override("font_size", 13)
-	_copy_export_status.add_theme_color_override("font_color", ContrastAudit.ACCENT_COLOR)
+	_copy_export_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_copy_export_status.add_theme_color_override("font_color", Design.ACCENT)
 	_copy_export_status.visible = false
 	column.add_child(_copy_export_status)
 
@@ -399,61 +376,53 @@ func _action_button(fallback: String, width: float) -> Button:
 	button.text = fallback
 	button.custom_minimum_size = Vector2(width, 32.0)
 	button.focus_mode = Control.FOCUS_ALL
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", ContrastAudit.TITLE_COLOR)
-	button.add_theme_color_override("font_pressed_color", ContrastAudit.ACCENT_COLOR)
-	button.add_theme_color_override("font_focus_color", ContrastAudit.TITLE_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = ContrastAudit.BUTTON_NORMAL_BG
-	normal.border_color = ContrastAudit.BUTTON_BORDER
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(5)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = ContrastAudit.BUTTON_HOVER_BG
-	hover.border_color = ContrastAudit.ACCENT_COLOR
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _focus_style())
+	_apply_button_preset(button)
 	return button
 
 
-func _focus_style() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = ContrastAudit.BUTTON_HOVER_BG
-	ring.border_color = ContrastAudit.ACCENT_COLOR
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(4)
-	ring.set_content_margin_all(4)
-	return ring
+## Apply the shared secondary button preset. Every state (including the 2 px
+## focus ring and the disabled palette) comes from the design system; compact
+## margins keep the dense reference layout.
+func _apply_button_preset(button: Button, kind := Design.BUTTON_SECONDARY) -> void:
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		var style: StyleBoxFlat = styles[state]
+		if state != "focus":
+			style.content_margin_left = COMPACT_MARGINS.x
+			style.content_margin_top = COMPACT_MARGINS.y
+			style.content_margin_right = COMPACT_MARGINS.z
+			style.content_margin_bottom = COMPACT_MARGINS.w
+		button.add_theme_stylebox_override(state, style)
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _column_label(fallback: String, width: float) -> Label:
 	var label := Label.new()
 	label.text = fallback
 	label.custom_minimum_size = Vector2(width, 0.0)
-	label.add_theme_font_size_override("font_size", 13)
-	label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	return label
 
 
 func _build_group(group: Dictionary) -> void:
 	var box := VBoxContainer.new()
 	box.name = "Group_" + str(group.get("id", ""))
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", Design.SPACE_XS)
 	_content.add_child(box)
 
 	var heading := Label.new()
 	heading.name = "Heading"
-	heading.add_theme_font_size_override("font_size", 17)
-	heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	heading.add_theme_color_override("font_color", Design.ACCENT)
 	box.add_child(heading)
 
 	var rows := VBoxContainer.new()
 	rows.name = "Rows"
-	rows.add_theme_constant_override("separation", 3)
+	rows.add_theme_constant_override("separation", Design.SPACE_XS)
 	box.add_child(rows)
 
 	_group_nodes.append({
@@ -538,15 +507,15 @@ func _total_action_count() -> int:
 func _add_row(parent: VBoxContainer, action: String, group_id: String) -> void:
 	var row := HBoxContainer.new()
 	row.name = "Row_" + action
-	row.add_theme_constant_override("separation", 18)
+	row.add_theme_constant_override("separation", Design.SPACE_L)
 	parent.add_child(row)
 
 	var action_label := Label.new()
 	action_label.name = "Action"
 	action_label.custom_minimum_size = Vector2(180.0, 0.0)
 	action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	action_label.add_theme_font_size_override("font_size", 15)
-	action_label.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+	action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	action_label.add_theme_color_override("font_color", Design.TEXT)
 	row.add_child(action_label)
 
 	var key_label := Label.new()
@@ -555,16 +524,16 @@ func _add_row(parent: VBoxContainer, action: String, group_id: String) -> void:
 		150.0 if _pad_connected else 240.0, 0.0
 	)
 	key_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	key_label.add_theme_font_size_override("font_size", 15)
-	key_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	key_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	key_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	row.add_child(key_label)
 
 	var pad_label := Label.new()
 	pad_label.name = "Gamepad"
 	pad_label.custom_minimum_size = Vector2(170.0, 0.0)
 	pad_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	pad_label.add_theme_font_size_override("font_size", 15)
-	pad_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
+	pad_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	pad_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	pad_label.visible = _pad_connected
 	row.add_child(pad_label)
 
