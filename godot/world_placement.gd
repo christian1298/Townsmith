@@ -1529,9 +1529,14 @@ var stalled_sites = StalledSites.new()
 var stalled_chip: PanelContainer
 var stalled_chip_label: Label
 var stalled_action_button: Button
+var stalled_copy_button: Button
+var stalled_export_button: Button
 var stalled_chip_a11y: Label
 var _last_stalled_notice: Dictionary = {}
 var _last_stalled_action: Dictionary = {}
+var _last_stalled_copy_result: Dictionary = {}
+var _last_stalled_export_result: Dictionary = {}
+var _stalled_export_status := ""
 var _stalled_focus_id := -1
 var _stalled_focus_name := ""
 var _stalled_cursor := -1
@@ -4944,6 +4949,7 @@ func ui_direction() -> String:
 
 
 func _on_locale_changed(_locale: String) -> void:
+	_stalled_export_status = ""
 	if bus_line_editor != null:
 		bus_line_editor.configure(i18n)
 	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
@@ -4970,7 +4976,8 @@ func _apply_ui_direction() -> void:
 		road_width_row, bulldoze_label,
 		dashboard_panel, dashboard_text, settlement_rename_panel,
 		citizen_panel, _build_pad, stamp_chip, stamp_button, stalled_chip,
-		stalled_action_button, move_chip, terraform_chip, pedestrian_chip,
+		stalled_action_button, stalled_copy_button, stalled_export_button,
+		move_chip, terraform_chip, pedestrian_chip,
 		bus_chip, bus_button, bus_markers_chip, bus_markers_button,
 		bus_edit_button, bus_line_editor, time_controls,
 		minimap, first_hour_guide, building_detail, citizen_detail,
@@ -6923,6 +6930,8 @@ func _photo_hud_items() -> Array:
 		stamp_button,
 		stalled_chip,
 		stalled_action_button,
+		stalled_copy_button,
+		stalled_export_button,
 		move_chip,
 		terraform_chip,
 		events_panel,
@@ -7077,16 +7086,18 @@ func _setup_stamp_ui(layer: Control) -> void:
 ## count label stay passive (pointer/focus transparent) so the passive counting
 ## semantics are unchanged; the focusable **Inspect stalled** button attached to
 ## the same panel cycles the currently stalled sites (Ctrl+H or pad MISC2) and
-## focuses the camera through the existing notification anchor path. A polite
-## zero-alpha live region announces each cycle. Hidden while none are stalled,
-## and hidden/disabled while photo mode is active.
+## focuses the camera through the existing notification anchor path. Focusable
+## **Copy** and **Export TSV** buttons write every stalled site in ascending id
+## order (the tracker owns the TSV model). A polite zero-alpha live region
+## announces each cycle and export. Hidden while none are stalled, and
+## hidden/disabled while photo mode is active.
 func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip = PanelContainer.new()
 	stalled_chip.name = "StalledChip"
 	stalled_chip.anchor_top = 1.0
 	stalled_chip.anchor_bottom = 1.0
 	stalled_chip.offset_left = 16.0
-	stalled_chip.offset_right = 520.0
+	stalled_chip.offset_right = 620.0
 	stalled_chip.offset_top = -160.0
 	stalled_chip.offset_bottom = -118.0
 	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -7114,29 +7125,15 @@ func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stalled_chip_label.focus_mode = Control.FOCUS_NONE
 	chip_row.add_child(stalled_chip_label)
-	stalled_action_button = Button.new()
-	stalled_action_button.name = "StalledActionButton"
-	stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
-	stalled_action_button.focus_mode = Control.FOCUS_ALL
-	stalled_action_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	stalled_action_button.custom_minimum_size = Vector2(0.0, 32.0)
-	stalled_action_button.add_theme_font_size_override("font_size", 13)
-	stalled_action_button.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
-	stalled_action_button.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.8))
-	var action_style := StyleBoxFlat.new()
-	action_style.bg_color = Color(0.2, 0.12, 0.05, 0.9)
-	action_style.border_color = Color(0.98, 0.72, 0.28, 0.65)
-	action_style.set_border_width_all(1)
-	action_style.set_corner_radius_all(6)
-	stalled_action_button.add_theme_stylebox_override("normal", action_style)
-	var action_ring := StyleBoxFlat.new()
-	action_ring.bg_color = Color(0.22, 0.14, 0.06, 0.92)
-	action_ring.border_color = Color(1.0, 0.86, 0.35, 0.95)
-	action_ring.set_border_width_all(2)
-	action_ring.set_corner_radius_all(6)
-	stalled_action_button.add_theme_stylebox_override("focus", action_ring)
+	stalled_action_button = _make_stalled_action_button("StalledActionButton")
 	stalled_action_button.pressed.connect(_activate_stalled_site)
 	chip_row.add_child(stalled_action_button)
+	stalled_copy_button = _make_stalled_action_button("StalledCopyButton")
+	stalled_copy_button.pressed.connect(_on_stalled_copy_pressed)
+	chip_row.add_child(stalled_copy_button)
+	stalled_export_button = _make_stalled_action_button("StalledExportButton")
+	stalled_export_button.pressed.connect(_on_stalled_export_pressed)
+	chip_row.add_child(stalled_export_button)
 	stalled_chip_a11y = _make_a11y_proxy("StalledChipA11y")
 	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
 	stalled_chip_a11y.accessibility_name = i18n.t("base.ui.stalled.action.a11y_name")
@@ -7144,6 +7141,33 @@ func _setup_stalled_ui(layer: Control) -> void:
 		"base.ui.stalled.action.desc"
 	)
 	hud_root.add_child(stalled_chip_a11y)
+
+
+## Shared style for the stalled-chip actions (inspect/copy/export): compact
+## height, warm amber text, and the same gold focus ring as the other HUD
+## actions. Text and accessibility copy are set on each refresh.
+func _make_stalled_action_button(node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(0.0, 32.0)
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.8))
+	var action_style := StyleBoxFlat.new()
+	action_style.bg_color = Color(0.2, 0.12, 0.05, 0.9)
+	action_style.border_color = Color(0.98, 0.72, 0.28, 0.65)
+	action_style.set_border_width_all(1)
+	action_style.set_corner_radius_all(6)
+	button.add_theme_stylebox_override("normal", action_style)
+	var action_ring := StyleBoxFlat.new()
+	action_ring.bg_color = Color(0.22, 0.14, 0.06, 0.92)
+	action_ring.border_color = Color(1.0, 0.86, 0.35, 0.95)
+	action_ring.set_border_width_all(2)
+	action_ring.set_corner_radius_all(6)
+	button.add_theme_stylebox_override("focus", action_ring)
+	return button
 
 
 ## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
@@ -8329,13 +8353,13 @@ func _dispatch_gamepad(action: String) -> bool:
 	if placement_stats != null and placement_stats.has_action_focus():
 		if action in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel"]:
 			return placement_stats.handle_pad(action)
-	# The focused stalled-chip button consumes A/B itself so a focus user can
-	# cycle with the pad without also placing a building underneath it.
-	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
-			and get_viewport() != null \
-			and get_viewport().gui_get_focus_owner() == stalled_action_button:
+	# A focused stalled-chip action (inspect/copy/export) consumes A/B itself so
+	# a focus user can act with the pad without also placing a building
+	# underneath it.
+	var stalled_button: Button = _stalled_focused_button()
+	if stalled_button != null:
 		if action == "ui_accept":
-			stalled_action_button.pressed.emit()
+			stalled_button.pressed.emit()
 			return true
 		if action == "ui_cancel":
 			if _build_pad != null and is_instance_valid(_build_pad) \
@@ -24331,6 +24355,7 @@ func _refresh_stalled_chip() -> void:
 		_stalled_focus_id = -1
 		_stalled_focus_name = ""
 		_stalled_cursor = -1
+		_stalled_export_status = ""
 	elif _stalled_focus_id >= 0:
 		var found := ids.find(_stalled_focus_id)
 		if found >= 0:
@@ -24360,6 +24385,30 @@ func _refresh_stalled_chip() -> void:
 		)
 		stalled_action_button.accessibility_description = _stalled_a11y_clip(
 			i18n.t("base.ui.stalled.action.desc")
+		)
+	for button in [stalled_copy_button, stalled_export_button]:
+		if button == null:
+			continue
+		button.visible = visible_now
+		button.disabled = not visible_now
+		button.focus_mode = Control.FOCUS_ALL if visible_now else Control.FOCUS_NONE
+		if not visible_now and button.has_focus():
+			button.release_focus()
+	if stalled_copy_button != null:
+		stalled_copy_button.text = i18n.t("base.ui.stalled.copy")
+		stalled_copy_button.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.copy_a11y")
+		)
+		stalled_copy_button.accessibility_description = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.copy_desc")
+		)
+	if stalled_export_button != null:
+		stalled_export_button.text = i18n.t("base.ui.stalled.export")
+		stalled_export_button.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.export_a11y")
+		)
+		stalled_export_button.accessibility_description = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.export_desc")
 		)
 	if stalled_chip_a11y != null:
 		stalled_chip_a11y.accessibility_name = _stalled_a11y_clip(
@@ -24393,6 +24442,8 @@ func _refresh_stalled_chip() -> void:
 		chip_text = i18n.t("base.ui.stalled.chip", {
 			"count": i18n.format_int(count),
 		})
+	if not _stalled_export_status.is_empty():
+		chip_text += " · " + _stalled_export_status
 	var clipped_chip := _stalled_a11y_clip(chip_text)
 	stalled_chip_label.text = clipped_chip
 	stalled_chip_label.accessibility_name = clipped_chip
@@ -24440,6 +24491,17 @@ func _announce_stalled_chip_action(text: String) -> void:
 	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
 
 
+## The stalled-chip action that currently owns keyboard/pad focus, or null.
+func _stalled_focused_button() -> Button:
+	if get_viewport() == null:
+		return null
+	var owner := get_viewport().gui_get_focus_owner()
+	for button in [stalled_action_button, stalled_copy_button, stalled_export_button]:
+		if button != null and is_instance_valid(button) and owner == button:
+			return button
+	return null
+
+
 ## Focus the next currently stalled site in ascending site id order, wrapping
 ## after the last, through the same camera anchor path as the toast history.
 ## Zero stalled sites is a graceful no-op with a polite status line. Returns
@@ -24449,6 +24511,7 @@ func _activate_stalled_site() -> bool:
 		return false
 	if _editing_blocked():
 		return false
+	_stalled_export_status = ""
 	var ids: Array = stalled_sites.ordered_ids()
 	var total := ids.size()
 	if total <= 0:
@@ -24541,6 +24604,123 @@ func _activate_stalled_site() -> bool:
 	return focused
 
 
+func _on_stalled_copy_pressed() -> void:
+	copy_stalled_sites()
+
+
+func _on_stalled_export_pressed() -> void:
+	export_stalled_sites()
+
+
+## Read-only context for the stalled export: the tracker owns the stalled ids
+## and their last bridge payloads; the world adds the placement rows, the named
+## district for each site centre, and the shared simulated clock. No bridge
+## mutation, save field, or checksum write.
+func _stalled_export_context() -> Dictionary:
+	var ids: Array = stalled_sites.ordered_ids()
+	var placements := _placement_records(ids)
+	var policies := _district_policies()
+	var district_names := {}
+	for raw_id in ids:
+		var id := int(raw_id)
+		district_names[id] = _district_name_for(
+			_placement_record(placements, id), policies
+		)
+	return {
+		"placements": placements,
+		"district_names": district_names,
+		"now": _game_seconds,
+	}
+
+
+## Copy every modeled stalled row as deterministic TSV through the tracker's
+## clipboard seam. Honors photo mode as a refusal and updates the bounded chip
+## status plus the polite live region.
+func copy_stalled_sites() -> Dictionary:
+	if _editing_blocked():
+		return _stalled_export_refused("copy")
+	var result: Dictionary = stalled_sites.copy_export(
+		_stalled_export_context(), i18n
+	)
+	_last_stalled_copy_result = result.duplicate(true)
+	_stalled_export_status = _stalled_a11y_clip(str(result.get("message", "")))
+	_announce_stalled_chip_action(_stalled_export_status)
+	_refresh_stalled_chip()
+	return result
+
+
+## Export every modeled stalled row to `user://exports/stalled_sites.tsv`
+## (or `path`) through the tracker's atomic write. Refuses in photo mode.
+func export_stalled_sites(path: String = "") -> Dictionary:
+	if _editing_blocked():
+		return _stalled_export_refused("export")
+	var result: Dictionary = stalled_sites.write_export(
+		_stalled_export_context(), i18n, path
+	)
+	_last_stalled_export_result = result.duplicate(true)
+	_stalled_export_status = _stalled_a11y_clip(str(result.get("message", "")))
+	_announce_stalled_chip_action(_stalled_export_status)
+	_refresh_stalled_chip()
+	return result
+
+
+## Photo-mode refusal for the copy/export pair: nothing is read or written.
+func _stalled_export_refused(kind: String) -> Dictionary:
+	var message := str(i18n.t(
+		"base.ui.stalled.copy_hidden" if kind == "copy"
+		else "base.ui.stalled.export_hidden"
+	))
+	var result := {
+		"ok": false,
+		"status": "hidden",
+		"reason": "hidden",
+		"message": message,
+	}
+	if kind == "copy":
+		_last_stalled_copy_result = result.duplicate(true)
+	else:
+		_last_stalled_export_result = result.duplicate(true)
+	_stalled_export_status = _stalled_a11y_clip(message)
+	_announce_stalled_chip_action(_stalled_export_status)
+	_refresh_stalled_chip()
+	return result
+
+
+## The last copy/export status shown on the chip (bounded, localized).
+func stalled_export_status() -> String:
+	return _stalled_export_status
+
+
+func last_stalled_copy_result() -> Dictionary:
+	return _last_stalled_copy_result.duplicate(true)
+
+
+func last_stalled_export_result() -> Dictionary:
+	return _last_stalled_export_result.duplicate(true)
+
+
+## Test hooks for the stalled export: injected clipboard writer, isolated
+## export directory, and tightened bounds. Empty/zero values restore defaults.
+func set_stalled_clipboard_writer(writer: Callable) -> void:
+	stalled_sites.set_clipboard_writer(writer)
+
+
+func clear_stalled_clipboard_writer() -> void:
+	stalled_sites.clear_clipboard_writer()
+
+
+func set_stalled_export_dir(dir: String) -> void:
+	stalled_sites.set_export_dir(dir)
+
+
+func set_stalled_export_bounds(max_rows: int, max_bytes: int) -> void:
+	stalled_sites.set_export_bounds(max_rows, max_bytes)
+
+
+func stalled_export_path() -> String:
+	return stalled_sites.export_path()
+
+
 ## The last stall line this session emitted, for the smoke and the HUD.
 func last_stalled_notice() -> Dictionary:
 	return _last_stalled_notice.duplicate(true)
@@ -24558,6 +24738,9 @@ func _reset_stalled_sites() -> void:
 	stalled_sites.reset()
 	_last_stalled_notice = {}
 	_last_stalled_action = {}
+	_last_stalled_copy_result = {}
+	_last_stalled_export_result = {}
+	_stalled_export_status = ""
 	_stalled_focus_id = -1
 	_stalled_focus_name = ""
 	_stalled_cursor = -1

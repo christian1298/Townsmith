@@ -76,6 +76,7 @@ SMOKES=(
   smoke_condition_effects
   smoke_stalled_sites
   smoke_stalled_chip_group
+  smoke_stalled_sites_export
   smoke_building_move
   smoke_one_way_roads
   smoke_weather_sim
