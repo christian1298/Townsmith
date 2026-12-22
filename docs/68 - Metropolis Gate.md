@@ -2,7 +2,7 @@
 title: Metropolis Gate
 project: Townsmith
 status: proposed
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - phase-5
@@ -862,6 +862,12 @@ The shape (wrapped for width; the real output is one line with sorted keys):
 - No absolute paths, timestamps, or host data. An unreadable result reports its base name and a bounded error, and the overall status stays `insufficient`.
 - `--report PATH` is not replaced: it writes the full evaluation document (thresholds, per-result paths, values, sources, details) to a file and leaves stdout alone. Both flags can be combined.
 - Usage errors still exit 2. When `--json` was requested, a usage error prints one bounded error object on stdout, `{"code":"metropolis_gate.usage","error":"...","status":"error"}`. Duplicate flags and `--json=VALUE` are rejected; `--json` cannot be combined with `--self-test`.
+
+#### Wrapper selection with `--json` (2026-12-22)
+
+`./scripts/check_metropolis_gate.sh --json` selects results exactly like a plain wrapper run (canonical unless `status=insufficient`/unreadable, then the newest complete timestamped file) and forwards `--json` to the evaluator for every selected result. stdout is exactly one compact JSON object: the evaluator's object for a single selected file, or its multi-result summary (`status` plus `results[]`, one base-name entry per file in selection order: `late_metropolis_v1` then `cohort_1m_v1`). Exit codes are unchanged: 0 pass, 1 fail, 2 insufficient/bad input, with the worst evaluated status winning. With explicit `--result` arguments the flag is forwarded to the evaluator as before.
+
+Strict arguments: duplicate singleton flags, `--json=VALUE`, unknown flags, and extra positionals exit 2 with one bounded stderr line (and the usage object on stdout when `--json` was requested). `--self-test` prints the existing `GATE_RESULT_SELECTION_SELFTEST cases=N status=ok` marker and `GATE_RESULT_JSON_SELFTEST cases=N status=ok` for the pass/fail/insufficient/multi-file pass-through fixtures.
 
 #### Assembling a result from recorded evidence (2026-11-23)
 
