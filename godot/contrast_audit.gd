@@ -19,6 +19,9 @@ extends RefCounted
 ## read this text".
 
 const ColorMode = preload("res://color_mode.gd")
+## Design-system tokens for the migrated main-menu rows (docs/13 §7). Shared
+## constants above still serve the pause menu, controls overlay, HUD, and editor.
+const Design = preload("res://ui_theme.gd")
 
 ## Normal text threshold.
 const NORMAL_MIN := 4.5
@@ -70,18 +73,18 @@ const EDITOR_ACCENT_COLOR := Color(1.0, 0.88, 0.42)
 ## `{name, fg, bg, size_px, large}`. Rows whose foreground changes by mode also
 ## carry `fg_mode`; `audit_rows` resolves it before evaluation.
 const AUDIT_ROWS := [
-	{"name": "main_menu.title", "fg": TITLE_COLOR, "bg": PANEL_BG, "size_px": 46, "large": true},
-	{"name": "main_menu.subtitle", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 14, "large": false},
-	{"name": "main_menu.button", "fg": TEXT_COLOR, "bg": BUTTON_NORMAL_BG, "size_px": 20, "large": false},
-	{"name": "main_menu.button_hover", "fg": TITLE_COLOR, "bg": BUTTON_HOVER_BG, "size_px": 20, "large": false},
-	{"name": "main_menu.hint", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 13, "large": false},
-	{"name": "main_menu.footer", "fg": FOOTER_COLOR, "bg": PANEL_BG, "size_px": 12, "large": false},
-	{"name": "main_menu.settings.title", "fg": TITLE_COLOR, "bg": PANEL_BG, "size_px": 26, "large": true},
-	{"name": "main_menu.settings.body", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 14, "large": false},
-	{"name": "main_menu.settings.row", "fg": TEXT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false},
-	{"name": "main_menu.settings.option", "fg": CONTROL_TEXT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false},
-	{"name": "main_menu.settings.value", "fg": ACCENT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false, "fg_mode": "menu_accent"},
-	{"name": "main_menu.settings.status", "fg": ACCENT_COLOR, "bg": PANEL_BG, "size_px": 12, "large": false, "fg_mode": "menu_accent"},
+	{"name": "main_menu.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_DISPLAY, "large": true},
+	{"name": "main_menu.subtitle", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "main_menu.button", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.button_hover", "fg": Design.TEXT, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "main_menu.footer", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "main_menu.settings.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_HEADING, "large": true},
+	{"name": "main_menu.settings.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "main_menu.settings.row", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.settings.option", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.settings.value", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false, "fg_mode": "menu_accent"},
+	{"name": "main_menu.settings.status", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false, "fg_mode": "menu_accent"},
 	{"name": "pause.title", "fg": TITLE_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 30, "large": true},
 	{"name": "pause.button", "fg": CONTROL_TEXT_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 19, "large": false},
 	{"name": "pause.settings.note", "fg": MUTED_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 13, "large": false},
