@@ -1,40 +1,246 @@
 #!/usr/bin/env bash
+# Full local gate: locale/content schema, guarded self-tests, fmt, clippy, tests.
+#
+# Usage:
+#   scripts/check.sh          # text mode: each step's own output, fail fast
+#   scripts/check.sh --json   # one compact JSON summary on stdout at the end
+#
+# The steps run in the fixed order below and stop at the first failure, exactly
+# like the text gate. The text mode is unchanged: every step writes directly to
+# the terminal and the script exits with the failing step's status.
+#
+# --json captures each step's output instead and prints exactly one compact
+# deterministic object on stdout:
+#
+#   {"status":"ok","exit":0,"steps":[{"name":"locale","status":"ok","exit":0},
+#     ...],"counts":{"steps":26,"passed":26,"failed":0,"skipped":0}}
+#
+# On failure the summary is still printed, the failing step keeps its non-zero
+# exit code, the remaining steps are "skipped" with a null exit, and the script
+# exits with the failing step's status:
+#
+#   {"status":"failed","exit":1,"steps":[...],"counts":{"steps":26,"passed":3,
+#     "failed":1,"skipped":22}}
+#
+# Step names and order are stable. The object has no timestamps, durations, or
+# absolute paths. Step output never reaches stdout in JSON mode; a bounded tail
+# of the failing step's log goes to stderr.
+#
+# Arguments are strict: only --json is accepted. Unknown flags, duplicates,
+# --json=VALUE, and stray positionals print a bounded stderr diagnostic and
+# exit 2; when --json was requested, an invalid_arguments object is also
+# printed on stdout.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-"$ROOT/scripts/check_locale.sh"
-"$ROOT/scripts/check_content_schema.py"
+# --- shared helpers --------------------------------------------------------
 
-# Tool self-tests: keep these in step with the ci.yml self-test steps.
-bash "$ROOT/scripts/smoke_repo_tooling.sh"
-python3 "$ROOT/scripts/compare_bench.py" --self-test
-python3 "$ROOT/scripts/check_metropolis_gate.py" --self-test
-bash "$ROOT/scripts/assemble_gate_result.sh" --self-test
-python3 "$ROOT/scripts/summarize_playtest.py" --self-test
-python3 "$ROOT/scripts/bench_city_loop_compare.py" --self-test
+# Collapse a diagnostic into one line and bound it.
+bounded() {
+	local text="$1" limit="${2:-240}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if (( ${#text} > limit )); then
+		text="${text:0:limit-3}..."
+	fi
+	printf '%s' "$text"
+}
 
-# Gate tooling self-tests: stdlib only, no Godot/display, no recorded result.
-bash "$ROOT/scripts/check_metropolis_gate.sh" --self-test
-python3 "$ROOT/scripts/metropolis_gate_summary.py" --self-test
+# Escape a value for a JSON string.
+json_escape() {
+	local text="$1"
+	text="${text//\\/\\\\}"
+	text="${text//\"/\\\"}"
+	text="${text//$'\n'/\\n}"
+	text="${text//$'\r'/\\r}"
+	text="${text//$'\t'/\\t}"
+	printf '%s' "$text"
+}
 
-# Workflow/tooling self-tests: deterministic fixtures, fake Godot/cargo, no display.
-bash "$ROOT/scripts/check_locale.sh" --self-test
-bash "$ROOT/scripts/smoke_m0.sh" --self-test
-bash "$ROOT/scripts/run_m0_smokes.sh" --self-test
-bash "$ROOT/scripts/run_standalone_ui_smokes.sh" --self-test
-bash "$ROOT/scripts/bench_core.sh" --self-test
-bash "$ROOT/scripts/bench_godot.sh" --self-test
-bash "$ROOT/scripts/frame_gate.sh" --self-test
-bash "$ROOT/scripts/frame_probe.sh" --self-test
-bash "$ROOT/scripts/package_build.sh" --self-test
-bash "$ROOT/scripts/playtest_session.sh" --self-test
-bash "$ROOT/scripts/full_playtest_session.sh" --self-test
-bash "$ROOT/scripts/restore_drill.sh" --self-test
+# --- arguments -------------------------------------------------------------
 
-# Slowest of the group: compiles and runs the server save-migration test.
-bash "$ROOT/scripts/check_save_migration.sh" --self-test
+JSON=0
+JSON_HINT=0
+for arg in "$@"; do
+	case "$arg" in
+		--json | --json=*) JSON_HINT=1 ;;
+	esac
+done
 
-cargo fmt --manifest-path "$ROOT/Cargo.toml" --all --check
-cargo clippy --manifest-path "$ROOT/Cargo.toml" --workspace --all-targets -- -D warnings
-cargo test --manifest-path "$ROOT/Cargo.toml" --workspace
+# Strict CLI failure: bounded stderr, plus one error object when --json was
+# requested. Always exits 2.
+usage_error() {
+	local message="$1"
+	printf 'check.sh: %s\n' "$(bounded "$message")" >&2
+	if (( JSON_HINT )); then
+		printf '{"status":"error","code":"invalid_arguments","message":"%s"}\n' \
+			"$(json_escape "$(bounded "$message" 512)")"
+	fi
+	exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--json)
+			(( JSON == 0 )) || usage_error "duplicate argument: --json"
+			JSON=1
+			shift
+			;;
+		--json=*)
+			usage_error "invalid argument: $1"
+			;;
+		-*)
+			usage_error "unknown argument: $1"
+			;;
+		*)
+			usage_error "unexpected positional argument: $1"
+			;;
+	esac
+done
+
+# --- gate steps ------------------------------------------------------------
+
+# One case arm per step. Commands are exactly the historical gate lines.
+run_step() {
+	case "$1" in
+		locale) "$ROOT/scripts/check_locale.sh" ;;
+		content_schema) "$ROOT/scripts/check_content_schema.py" ;;
+		repo_tooling) bash "$ROOT/scripts/smoke_repo_tooling.sh" ;;
+		compare_bench_selftest) python3 "$ROOT/scripts/compare_bench.py" --self-test ;;
+		metropolis_gate_selftest) python3 "$ROOT/scripts/check_metropolis_gate.py" --self-test ;;
+		assemble_gate_result_selftest) bash "$ROOT/scripts/assemble_gate_result.sh" --self-test ;;
+		summarize_playtest_selftest) python3 "$ROOT/scripts/summarize_playtest.py" --self-test ;;
+		bench_city_loop_compare_selftest) python3 "$ROOT/scripts/bench_city_loop_compare.py" --self-test ;;
+		metropolis_gate_sh_selftest) bash "$ROOT/scripts/check_metropolis_gate.sh" --self-test ;;
+		metropolis_gate_summary_selftest) python3 "$ROOT/scripts/metropolis_gate_summary.py" --self-test ;;
+		locale_selftest) bash "$ROOT/scripts/check_locale.sh" --self-test ;;
+		m0_selftest) bash "$ROOT/scripts/smoke_m0.sh" --self-test ;;
+		m0_shards_selftest) bash "$ROOT/scripts/run_m0_smokes.sh" --self-test ;;
+		ui_registry_selftest) bash "$ROOT/scripts/run_standalone_ui_smokes.sh" --self-test ;;
+		bench_core_selftest) bash "$ROOT/scripts/bench_core.sh" --self-test ;;
+		bench_godot_selftest) bash "$ROOT/scripts/bench_godot.sh" --self-test ;;
+		frame_gate_selftest) bash "$ROOT/scripts/frame_gate.sh" --self-test ;;
+		frame_probe_selftest) bash "$ROOT/scripts/frame_probe.sh" --self-test ;;
+		package_build_selftest) bash "$ROOT/scripts/package_build.sh" --self-test ;;
+		playtest_session_selftest) bash "$ROOT/scripts/playtest_session.sh" --self-test ;;
+		full_playtest_session_selftest) bash "$ROOT/scripts/full_playtest_session.sh" --self-test ;;
+		restore_drill_selftest) bash "$ROOT/scripts/restore_drill.sh" --self-test ;;
+		save_migration_selftest) bash "$ROOT/scripts/check_save_migration.sh" --self-test ;;
+		fmt) cargo fmt --manifest-path "$ROOT/Cargo.toml" --all --check ;;
+		clippy) cargo clippy --manifest-path "$ROOT/Cargo.toml" --workspace --all-targets -- -D warnings ;;
+		test) cargo test --manifest-path "$ROOT/Cargo.toml" --workspace ;;
+		*)
+			printf 'check.sh: unknown step: %s\n' "$1" >&2
+			exit 2
+			;;
+	esac
+}
+
+# Fixed order. Keep the slowest cargo steps last so failures surface cheaply.
+STEP_NAMES=(
+	locale
+	content_schema
+	repo_tooling
+	compare_bench_selftest
+	metropolis_gate_selftest
+	assemble_gate_result_selftest
+	summarize_playtest_selftest
+	bench_city_loop_compare_selftest
+	metropolis_gate_sh_selftest
+	metropolis_gate_summary_selftest
+	locale_selftest
+	m0_selftest
+	m0_shards_selftest
+	ui_registry_selftest
+	bench_core_selftest
+	bench_godot_selftest
+	frame_gate_selftest
+	frame_probe_selftest
+	package_build_selftest
+	playtest_session_selftest
+	full_playtest_session_selftest
+	restore_drill_selftest
+	save_migration_selftest
+	fmt
+	clippy
+	test
+)
+
+# --- text mode (unchanged) -------------------------------------------------
+
+if (( JSON == 0 )); then
+	for name in "${STEP_NAMES[@]}"; do
+		run_step "$name"
+	done
+	exit 0
+fi
+
+# --- JSON mode -------------------------------------------------------------
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/townsmith-check-json.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+RESULTS=()
+FAILED_NAME=""
+FAILED_CODE=0
+FAILED=0
+PASSED=0
+SKIPPED=0
+TOTAL=${#STEP_NAMES[@]}
+
+for name in "${STEP_NAMES[@]}"; do
+	if (( FAILED )); then
+		RESULTS+=("$name skipped 0")
+		SKIPPED=$((SKIPPED + 1))
+		continue
+	fi
+	log="$TMP/$name.log"
+	rc=0
+	run_step "$name" >"$log" 2>&1 || rc=$?
+	if (( rc != 0 )); then
+		RESULTS+=("$name failed $rc")
+		FAILED_NAME="$name"
+		FAILED_CODE="$rc"
+		FAILED=1
+		printf 'check: step %s failed (exit %d)\n' "$name" "$rc" >&2
+		if [[ -s "$log" ]]; then
+			while IFS= read -r line; do
+				printf '  %s\n' "$(bounded "$line" 240)"
+			done < <(tail -n 20 "$log") >&2
+		fi
+	else
+		RESULTS+=("$name ok 0")
+		PASSED=$((PASSED + 1))
+	fi
+done
+
+# One deterministic object. Field and step order are the documented contract.
+STATUS=ok
+EXIT_CODE=0
+if (( FAILED )); then
+	STATUS=failed
+	EXIT_CODE="$FAILED_CODE"
+fi
+printf '{"status":"%s","exit":%d,"steps":[' "$STATUS" "$EXIT_CODE"
+first=1
+for entry in "${RESULTS[@]}"; do
+	read -r name step_status step_exit <<<"$entry"
+	if (( first )); then
+		first=0
+	else
+		printf ','
+	fi
+	printf '{"name":"%s","status":"%s","exit":' "$name" "$step_status"
+	if [[ "$step_status" == skipped ]]; then
+		printf 'null'
+	else
+		printf '%d' "$step_exit"
+	fi
+	printf '}'
+done
+printf '],"counts":{"steps":%d,"passed":%d,"failed":%d,"skipped":%d}}\n' \
+	"$TOTAL" "$PASSED" "$FAILED" "$SKIPPED"
+
+exit "$EXIT_CODE"
