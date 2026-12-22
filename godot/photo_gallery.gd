@@ -74,7 +74,11 @@ extends RefCounted
 ##   photo folder. A corrupt or unreadable L2 entry is deleted, counted, and
 ##   replaced by a fresh decode; a failed L2 read/write degrades to a normal
 ##   decode and never crashes. `clear_disk_cache()` removes every L2 file
-##   safely.
+##   safely. The sharded store is also globally bounded (8 shards / 32 MiB
+##   default): cache initialization sweeps shards whose source folder vanished,
+##   drops corrupt shard files, and evicts oldest-write-first across shards
+##   with a stable shard/filename tie-break; `clear_all_thumbnails()` removes
+##   every shard.
 
 const UiDirection = preload("res://ui_direction.gd")
 const MAX_ENTRIES := 24
@@ -120,6 +124,17 @@ const CACHE_DISK_PREFIX := "thumb-"
 const CACHE_DISK_EXT := ".png"
 const CACHE_DISK_MAX_ENTRIES := 96
 const CACHE_DISK_MAX_BYTES := 16 * 1024 * 1024
+## The store is sharded per photo folder, so the shard count grows with
+## distinct folders. A sweep on cache initialization prunes shards whose
+## source folder vanished and enforces this global budget: eight shards and
+## 32 MiB (two full per-shard stores) by default. Eviction is oldest-write-
+## first across every shard, with a shard name then filename tie-break, so the
+## same file set always yields the same victims. `source.txt` in a shard maps
+## its sha256 name back to the folder; shards written by an older build have no
+## marker, are never existence-pruned, but still count toward the budget.
+const CACHE_DISK_GLOBAL_MAX_SHARDS := 8
+const CACHE_DISK_GLOBAL_MAX_BYTES := 32 * 1024 * 1024
+const CACHE_DISK_SOURCE_FILE := "source.txt"
 
 var _host: Node
 var _i18n
@@ -201,6 +216,19 @@ var _disk_evictions := 0
 var _disk_deletes := 0
 var _disk_corrupt := 0
 var _disk_write_failures := 0
+## Global sweep state: the explicit budget (test-tightenable), the once-per-
+## instance automatic sweep guard, cumulative counters, and the last post-sweep
+## totals across every shard.
+var _sweep_max_shards := CACHE_DISK_GLOBAL_MAX_SHARDS
+var _sweep_max_bytes := CACHE_DISK_GLOBAL_MAX_BYTES
+var _sweep_done := false
+var _sweep_runs := 0
+var _sweep_stale_shards := 0
+var _sweep_evicted := 0
+var _sweep_corrupt := 0
+var _sweep_shards := 0
+var _sweep_bytes := 0
+var _sweep_last: Dictionary = {}
 
 
 ## Build the overlay on the host scene. `directory` is a Godot path
@@ -644,6 +672,54 @@ func cache_disk_names() -> Array:
 	return _disk_names.duplicate()
 
 
+## Global sweep diagnostics: runs, pruned stale shards, evicted files, corrupt
+## files removed, and the post-sweep shard/byte totals across every shard.
+func cache_sweep_runs() -> int:
+	return _sweep_runs
+
+
+func cache_sweep_stale_shards() -> int:
+	return _sweep_stale_shards
+
+
+func cache_sweep_evicted() -> int:
+	return _sweep_evicted
+
+
+func cache_sweep_corrupt() -> int:
+	return _sweep_corrupt
+
+
+func cache_sweep_shards() -> int:
+	return _sweep_shards
+
+
+func cache_sweep_bytes() -> int:
+	return _sweep_bytes
+
+
+func cache_sweep_limit_shards() -> int:
+	return _sweep_max_shards
+
+
+func cache_sweep_limit_bytes() -> int:
+	return _sweep_max_bytes
+
+
+## Last sweep's full result (counts, limits, totals, and removed names).
+func cache_sweep_last() -> Dictionary:
+	return _sweep_last.duplicate(true)
+
+
+## Test hook: tighten/restore the global L2 budget; non-positive values restore
+## the shipped defaults. The next automatic or explicit sweep enforces it.
+func set_sweep_bounds(max_shards: int, max_bytes: int) -> void:
+	_sweep_max_shards = max_shards if max_shards > 0 \
+		else CACHE_DISK_GLOBAL_MAX_SHARDS
+	_sweep_max_bytes = max_bytes if max_bytes > 0 \
+		else CACHE_DISK_GLOBAL_MAX_BYTES
+
+
 ## Test hook: disable L2 (a normal decode still succeeds) or re-enable it.
 func set_disk_cache_enabled(enabled: bool) -> void:
 	_disk_enabled = enabled
@@ -676,7 +752,37 @@ func clear_disk_cache() -> int:
 			_disk_deletes += 1
 	var absolute_dir := ProjectSettings.globalize_path(_disk_dir())
 	if DirAccess.dir_exists_absolute(absolute_dir):
+		var source := absolute_dir.path_join(CACHE_DISK_SOURCE_FILE)
+		if FileAccess.file_exists(source):
+			DirAccess.remove_absolute(source)
 		DirAccess.remove_absolute(absolute_dir)
+	return removed
+
+
+## Remove every L2 shard under `user://photo_thumb_cache` (all photo folders),
+## not just this gallery's. Returns the number of thumbnail files removed.
+## Photos, saves, the L1 memory cache, and the shard root itself are kept; the
+## next open re-decodes. Works even while L2 is disabled.
+func clear_all_thumbnails() -> int:
+	var removed := 0
+	for shard in _shard_dirs():
+		var absolute_dir := ProjectSettings.globalize_path(
+			CACHE_DISK_DIR.path_join(shard)
+		)
+		var dir := DirAccess.open(absolute_dir)
+		if dir != null:
+			for file in dir.get_files():
+				var name := str(file)
+				if DirAccess.remove_absolute(
+						absolute_dir.path_join(name)) != OK:
+					continue
+				if _is_disk_cache_name(name):
+					removed += 1
+		DirAccess.remove_absolute(absolute_dir)
+	_disk_names.clear()
+	_disk_bytes = 0
+	_sweep_shards = 0
+	_sweep_bytes = 0
 	return removed
 
 
@@ -708,6 +814,14 @@ func cache_snapshot() -> Dictionary:
 		"disk_corrupt": _disk_corrupt,
 		"disk_write_failures": _disk_write_failures,
 		"disk_names": _disk_names.duplicate(),
+		"sweep_runs": _sweep_runs,
+		"sweep_stale_shards": _sweep_stale_shards,
+		"sweep_evicted": _sweep_evicted,
+		"sweep_corrupt": _sweep_corrupt,
+		"sweep_shards": _sweep_shards,
+		"sweep_bytes": _sweep_bytes,
+		"sweep_limit_shards": _sweep_max_shards,
+		"sweep_limit_bytes": _sweep_max_bytes,
 	}
 
 
@@ -3295,6 +3409,7 @@ func _disk_store(key: String, image: Image) -> void:
 		_disk_write_failures += 1
 		return
 	_disk_writes += 1
+	_write_shard_source(_directory.sha256_text())
 	if not _disk_names.has(name):
 		_disk_names.append(name)
 		_disk_names.sort()
@@ -3327,7 +3442,11 @@ func _refresh_disk_index() -> void:
 
 
 func _disk_file_size(name: String) -> int:
-	var file := FileAccess.open(_disk_absolute(name), FileAccess.READ)
+	return _file_length_abs(_disk_absolute(name))
+
+
+func _file_length_abs(absolute: String) -> int:
+	var file := FileAccess.open(absolute, FileAccess.READ)
 	if file == null:
 		return -1
 	return file.get_length()
@@ -3362,6 +3481,7 @@ func _disk_drop_name(name: String, bytes: int) -> void:
 func _prune_disk_cache(files: Array) -> void:
 	if not _disk_enabled:
 		return
+	_ensure_disk_sweep()
 	var current: Dictionary = {}
 	for item in files:
 		var key := _cache_key(
@@ -3376,6 +3496,215 @@ func _prune_disk_cache(files: Array) -> void:
 		if _disk_remove_file(_disk_absolute(str(name))):
 			_disk_drop_name(str(name), size)
 			_disk_deletes += 1
+
+
+# --- global shard sweep ---------------------------------------------------
+
+## Run the automatic sweep once per gallery instance, on cache initialization
+## (the first refresh that touches L2). An explicit `sweep_disk_cache()` call
+## always runs, so tests can re-enforce tightened bounds deterministically.
+func _ensure_disk_sweep() -> void:
+	if _sweep_done or not _disk_enabled:
+		return
+	sweep_disk_cache()
+
+
+## Sorted shard directory names under `user://photo_thumb_cache`.
+func _shard_dirs() -> Array:
+	var shards: Array = []
+	var dir := DirAccess.open(ProjectSettings.globalize_path(CACHE_DISK_DIR))
+	if dir == null:
+		return shards
+	for sub in dir.get_directories():
+		shards.append(str(sub))
+	shards.sort()
+	return shards
+
+
+static func _is_disk_cache_name(name: String) -> bool:
+	return name.begins_with(CACHE_DISK_PREFIX) and name.ends_with(CACHE_DISK_EXT)
+
+
+## `source.txt` maps a sha256 shard name back to its photo folder. It is
+## written before a shard's first entry and never counted as a thumbnail.
+func _write_shard_source(shard: String) -> void:
+	var path := CACHE_DISK_DIR.path_join(shard).path_join(CACHE_DISK_SOURCE_FILE)
+	if FileAccess.file_exists(path):
+		return
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(CACHE_DISK_DIR.path_join(shard))
+	)
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(_directory)
+	file.close()
+
+
+func _read_shard_source(shard: String) -> String:
+	var path := CACHE_DISK_DIR.path_join(shard).path_join(CACHE_DISK_SOURCE_FILE)
+	if not FileAccess.file_exists(path):
+		return ""
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return ""
+	var text := file.get_as_text().strip_edges()
+	file.close()
+	return text
+
+
+func _png_magic_ok(absolute: String) -> bool:
+	var file := FileAccess.open(absolute, FileAccess.READ)
+	if file == null:
+		return false
+	var magic := file.get_buffer(8)
+	file.close()
+	return magic == PackedByteArray(
+		[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+	)
+
+
+func _remove_shard_dir(shard: String) -> bool:
+	var absolute_dir := ProjectSettings.globalize_path(
+		CACHE_DISK_DIR.path_join(shard)
+	)
+	var source := absolute_dir.path_join(CACHE_DISK_SOURCE_FILE)
+	if FileAccess.file_exists(source):
+		DirAccess.remove_absolute(source)
+	DirAccess.remove_absolute(absolute_dir)
+	return not DirAccess.dir_exists_absolute(absolute_dir)
+
+
+## Bound the whole sharded store: prune shards whose recorded source folder no
+## longer exists (never the active shard), remove corrupt/unreadable cache
+## files, then evict oldest-write-first (mtime, shard, filename) until the
+## global shard/byte ceilings hold. Under the ceilings nothing needed by an
+## existing photo is touched; over them the deterministic victims are the
+## oldest writes. Corrupt files and unreadable shards are counted and skipped,
+## never fatal. No-op (and no scan) while L2 is disabled.
+func sweep_disk_cache() -> Dictionary:
+	if not _disk_enabled:
+		var disabled := {
+			"enabled": false,
+			"shards": 0,
+			"bytes": 0,
+			"limit_shards": _sweep_max_shards,
+			"limit_bytes": _sweep_max_bytes,
+			"stale_shards": 0,
+			"evicted": 0,
+			"corrupt": 0,
+			"evicted_names": [],
+			"stale_names": [],
+			"corrupt_names": [],
+		}
+		_sweep_last = disabled
+		return disabled
+	_sweep_done = true
+	_sweep_runs += 1
+	var active := _directory.sha256_text()
+	var kept: Array = []
+	var shard_remaining: Dictionary = {}
+	var stale_names: Array = []
+	var corrupt_names: Array = []
+	for shard in _shard_dirs():
+		var absolute_dir := ProjectSettings.globalize_path(
+			CACHE_DISK_DIR.path_join(shard)
+		)
+		var dir := DirAccess.open(absolute_dir)
+		if dir == null:
+			# Unreadable shard: counted, left in place, never fatal.
+			corrupt_names.append(shard + "/*")
+			continue
+		var files: Array = []
+		for file in dir.get_files():
+			var name := str(file)
+			if not _is_disk_cache_name(name):
+				continue
+			var absolute_file := absolute_dir.path_join(name)
+			var size := _file_length_abs(absolute_file)
+			# The active shard is validated lazily by `_disk_load`, which owns
+			# its `_disk_corrupt`/`_disk_deletes` counters; the sweep only
+			# inspects shards nothing else visits this session.
+			if shard != active and (size <= 0 or not _png_magic_ok(absolute_file)):
+				if DirAccess.remove_absolute(absolute_file) == OK:
+					corrupt_names.append(shard + "/" + name)
+				continue
+			files.append({
+				"shard": shard,
+				"name": name,
+				"bytes": maxi(size, 0),
+				"modified": int(FileAccess.get_modified_time(absolute_file)),
+			})
+		var source := _read_shard_source(shard)
+		var stale: bool = shard != active and not source.is_empty() \
+			and not DirAccess.dir_exists_absolute(
+				ProjectSettings.globalize_path(source)
+			)
+		if stale:
+			for file in dir.get_files():
+				DirAccess.remove_absolute(absolute_dir.path_join(str(file)))
+			DirAccess.remove_absolute(absolute_dir)
+			stale_names.append(shard)
+			continue
+		if files.is_empty():
+			# Nothing left to keep: drop a manifest-only shard quietly.
+			_remove_shard_dir(shard)
+			continue
+		shard_remaining[shard] = files.size()
+		kept.append_array(files)
+	kept.sort_custom(_sweep_eviction_before)
+	var total := 0
+	for item in kept:
+		total += int(item["bytes"])
+	var shard_count := shard_remaining.size()
+	var evicted_names: Array = []
+	var cursor := 0
+	while (shard_count > _sweep_max_shards or total > _sweep_max_bytes) \
+			and cursor < kept.size():
+		var victim: Dictionary = kept[cursor]
+		cursor += 1
+		var shard := str(victim["shard"])
+		var absolute_file := ProjectSettings.globalize_path(
+			CACHE_DISK_DIR.path_join(shard).path_join(str(victim["name"]))
+		)
+		if DirAccess.remove_absolute(absolute_file) != OK:
+			continue
+		evicted_names.append(shard + "/" + str(victim["name"]))
+		total -= int(victim["bytes"])
+		shard_remaining[shard] = int(shard_remaining[shard]) - 1
+		if int(shard_remaining[shard]) <= 0:
+			shard_remaining.erase(shard)
+			shard_count -= 1
+			_remove_shard_dir(shard)
+	_sweep_stale_shards += stale_names.size()
+	_sweep_evicted += evicted_names.size()
+	_sweep_corrupt += corrupt_names.size()
+	_sweep_shards = shard_count
+	_sweep_bytes = total
+	var result := {
+		"enabled": true,
+		"shards": shard_count,
+		"bytes": total,
+		"limit_shards": _sweep_max_shards,
+		"limit_bytes": _sweep_max_bytes,
+		"stale_shards": stale_names.size(),
+		"evicted": evicted_names.size(),
+		"corrupt": corrupt_names.size(),
+		"evicted_names": evicted_names,
+		"stale_names": stale_names,
+		"corrupt_names": corrupt_names,
+	}
+	_sweep_last = result
+	_refresh_disk_index()
+	return result
+
+
+func _sweep_eviction_before(a: Dictionary, b: Dictionary) -> bool:
+	if int(a["modified"]) != int(b["modified"]):
+		return int(a["modified"]) < int(b["modified"])
+	if str(a["shard"]) != str(b["shard"]):
+		return str(a["shard"]) < str(b["shard"])
+	return str(a["name"]) < str(b["name"])
 
 
 ## Evict oldest-written entries first (mtime, then filename) until both the
