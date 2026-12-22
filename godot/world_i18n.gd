@@ -4427,6 +4427,16 @@ const TABLES := {
 		"base.ui.demand.hints.a11y.name": "Demand hints: {state}",
 		"base.ui.demand.hints.a11y.row": "{legend}. {reason}. {unit}",
 
+		# F1 Demand & capacity row sort (docs/57).
+		"base.ui.demand.sort.label": "Sort: {mode}",
+		"base.ui.demand.sort.a11y_name": "Sort demand rows: {mode}",
+		"base.ui.demand.sort.desc": "Press Enter, Space, A, Left, or Right to change the demand sort order.",
+		"base.ui.demand.sort.default": "Default",
+		"base.ui.demand.sort.name": "Name",
+		"base.ui.demand.sort.status": "Status",
+		"base.ui.demand.sort.value": "Value",
+		"base.ui.demand.sort.announce": "Sorted by {mode}. {count} rows.",
+
 		# F1 Demand & capacity Copy / Export TSV (docs/57).
 		"base.ui.demand.copy": "Copy",
 		"base.ui.demand.copy_desc": "Copy the full demand and capacity data as TSV.",
@@ -11668,6 +11678,16 @@ const TABLES := {
 		"base.ui.demand.hints.unit": "Einheit: Suchhinweise für ungedeckten Bedarf, keine Bauzahl.",
 		"base.ui.demand.hints.a11y.name": "Nachfragehinweise: {state}",
 		"base.ui.demand.hints.a11y.row": "{legend}. {reason}. {unit}",
+
+		# Sortierung der Nachfragezeilen im F1-Dashboard (docs/57).
+		"base.ui.demand.sort.label": "Sortierung: {mode}",
+		"base.ui.demand.sort.a11y_name": "Nachfragezeilen sortieren: {mode}",
+		"base.ui.demand.sort.desc": "Enter, Leertaste, A, Links oder Rechts drücken, um die Sortierung der Nachfrage zu ändern.",
+		"base.ui.demand.sort.default": "Standard",
+		"base.ui.demand.sort.name": "Name",
+		"base.ui.demand.sort.status": "Status",
+		"base.ui.demand.sort.value": "Wert",
+		"base.ui.demand.sort.announce": "Sortiert nach {mode}. {count} Zeilen.",
 
 		# F1 Nachfrage & Kapazität Kopieren / TSV-Export (docs/57).
 		"base.ui.demand.copy": "Kopieren",

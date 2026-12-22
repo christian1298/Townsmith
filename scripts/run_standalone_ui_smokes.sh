@@ -199,6 +199,7 @@ SMOKES=(
   smoke_achievements_export
   smoke_loans_export
   smoke_demand_export
+  smoke_demand_sort
   smoke_advisor_export
   smoke_build_catalog_export
   smoke_citizen_detail_export

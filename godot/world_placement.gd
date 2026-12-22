@@ -18399,10 +18399,12 @@ func _toggle_dashboard() -> bool:
 	if district_policy_panel != null and district_policy_panel.is_open():
 		district_policy_panel.cancel()
 	dashboard_visible = not dashboard_visible
-	# Budget sort is session-only presentation state; opening or closing the
-	# dashboard always returns to the canonical Default category order.
+	# Budget and Demand sorts are session-only presentation state; opening or
+	# closing the dashboard always returns to the canonical Default row order.
 	if budget_panel != null:
 		budget_panel.reset_sort(false)
+	if demand_panel != null:
+		demand_panel.reset_sort(false)
 	settlement_release_armed_id = -1
 	settlement_remove_armed_id = -1
 	_advisor_return_row = -1
