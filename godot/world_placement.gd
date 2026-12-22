@@ -3034,7 +3034,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.ctrl_pressed and not event.shift_pressed \
 					and not event.alt_pressed \
 					and event.physical_keycode == KEY_C:
-				advisor_panel.copy_advisor()
+				if advisor_panel.has_history_control_focus():
+					advisor_panel.copy_advisor_history()
+				else:
+					advisor_panel.copy_advisor()
 				return
 			if advisor_panel.has_action_focus() \
 					and not event.shift_pressed and not event.ctrl_pressed \
@@ -3385,6 +3388,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				if advisor_panel.handle_accept():
 					return
 				return
+			# A activates a focused history Copy/Export action (the row A
+			# binding above stays acknowledge-only).
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_history_action_focus() \
+					and event.physical_keycode == KEY_A \
+					and not event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed:
+				if advisor_panel.handle_accept():
+					return
 			# The F1 advisor rows own Enter/Space while one has focus (the pad
 			# path mirrors this in `_dispatch_gamepad`); activation is view-only.
 			if dashboard_visible and advisor_panel != null \
@@ -8784,7 +8796,7 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 		elif action == "ui_down" \
 				and advisor_panel.history_control_position() \
-					== advisor_panel.history_visible_count():
+					== advisor_panel.history_ring_size() - 1:
 			if advisor_panel.muted_count() > 0 and advisor_panel.focus_muted_first():
 				handled = true
 			elif advisor_panel.actions_visible() and advisor_panel.focus_copy():
@@ -19447,6 +19459,7 @@ func _advisor_action_context(
 	var industry_sites = industry.get("sites", [])
 	return {
 		"focus": _district_center_xz(),
+		"now_seconds": maxf(0.0, _game_seconds) if is_finite(_game_seconds) else 0.0,
 		"placements": placements,
 		"construction_sites": construction_sites,
 		"utility_sites": utility_sites if utility_sites is Array else [],
