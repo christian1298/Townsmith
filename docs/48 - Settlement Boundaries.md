@@ -2,7 +2,7 @@
 title: Settlement Boundaries
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - phase-2
@@ -106,11 +106,13 @@ The page lists records in id order, eight per page, and shows the selected recor
 
 ```text
 SETTLEMENT_EDITOR status=ok actions=<n> checksum=<16 hex>
-SETTLEMENT_EDITOR_A11Y status=ok checks=69
+SETTLEMENT_EDITOR_A11Y status=ok checks=73
 SETTLEMENT_EDITOR_PAD status=ok checks=38
 ```
 
-Every editor block has an `accessibility_name`/bounded description and `accessibility_snapshot()`; list and detail are polite live regions, while the message line and modal error are assertive. Gamepad navigation covers the toolbar, row list, paging, action buttons, and the release modal, with Up/Down group-adjacent movement, Left/Right paging/actions, Accept, and Cancel; the walk is read-only and the pinned `SETTLEMENT_EDITOR` actions/checksum stay unchanged.
+Every editor block has an `accessibility_name`/bounded description and `accessibility_snapshot()`; list and detail are polite live regions, while the message line and modal error are assertive. Gamepad navigation covers the toolbar, row list, paging, action buttons, the read-only export pair, and the release modal, with Up/Down group-adjacent movement, Left/Right paging/actions/export switching, Accept, and Cancel; the walk is read-only and the pinned `SETTLEMENT_EDITOR` actions/checksum stay unchanged.
+
+Copy / Export TSV (`--smoke-export`): focusable **Copy** and **Export TSV** actions join the existing focus ring as its own `export` group after the mutation actions (arrows/pad reach it, Left/Right switches the pair, Enter/Space/A or click activates, pad A accepts) with a visible polite status line. Both read the FULL modeled list in ascending id order, independent of the visible page or selection, and never touch a settlement, store, save, page, or selection. The TSV has a localized summary header plus 15 localized columns (`ID`, `Name`, `Owner`, `Owner ID`, `Owner label`, `Owned`, `Members`, `Members/roles`, `Tax rate`, `Revision`, `Radius (m)`, `Centre X`, `Centre Z`, `Membership checksum`, `Missing`); absent or malformed fields render `—` with explicit localized Missing reasons, and tabs, newlines, carriage returns, quotes, and backslashes are quoted with doubled quotes. Copy uses an injectable clipboard seam; headless runs record the exact text and report the unavailable clipboard honestly. Export writes atomically (`.tmp` sibling + rename) to `user://exports/settlement_editor.tsv` (injectable directory and row/byte bounds for tests), caps at 1,024 rows / 1 MiB, overwrites deterministically, handles directory targets, and refuses empty/unavailable/oversized/IO failures before touching the final file. Status is polite and bounded (160 visible, 120 a11y), action names/descriptions stay within 120 characters after pseudo expansion, Reduced motion makes the status transition instant, and EN/DE keys live under `base.ui.settlement_editor.export.*`. Headless contract: `scripts/smoke_settlement_editor_export.sh` runs `settlement_editor.tscn --smoke-export` twice under isolated user dirs and requires identical pinned markers `SETTLEMENT_EDITOR_EXPORT status=ok checks=<n> copy=1 export=1 full=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`.
 
 `scripts/smoke_settlement_editor.sh --smoke` runs the scene headless twice and requires identical marker lines and checksums.
 
