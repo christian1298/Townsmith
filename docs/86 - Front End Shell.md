@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - ui
@@ -254,10 +254,23 @@ Minimise/Expand choice. **Help → Reset objectives** clears that state and
 re-arms the card, asking for confirmation only when a step was completed. The
 card is a passive overlay: it never pauses the tree, edits the volume, or adds
 undo history, and its fade goes through `UiMotion` so Reduced motion makes it
-instant. Keyboard/gamepad: Tab/Left/Right reach Minimise and Dismiss,
-Enter/Space or `ui_accept` activates the focused button, Esc and `ui_cancel`
-dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1
-persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
+instant. Keyboard/gamepad: Tab/Left/Right reach Minimise, Copy, Export TSV,
+and Dismiss, Enter/Space or `ui_accept` activates the focused button, Esc and
+`ui_cancel` dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1
+reopen=1 persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
+
+The card also carries focusable **Copy** and **Export TSV** actions (ring:
+Minimise → Copy → Export TSV → Dismiss). The TSV covers all three modeled rows
+in fixed order regardless of expand/minimise, focus, or locale: Order, ID,
+Title, Description, State, Completed, Revealed, Current, Target, Hint, Missing,
+Reason. The header is localized; a field the model cannot render becomes `—`
+plus a localized Missing reason; tabs/newlines/quotes/backslashes are escaped.
+Export writes `user://exports/objective_card.tsv` atomically (`.tmp` + rename)
+under 1,024-row / 1 MiB caps with refusal; Copy goes through the headless
+clipboard seam. Both actions are read-only and never touch campaign progress.
+`OBJECTIVE_CARD_EXPORT status=ok checks=49 copy=1 export=1 full=1 escape=1
+absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`
+(`scripts/smoke_objective_card_export.sh`).
 
 ## Main-menu profile picker (2026-12-18)
 
