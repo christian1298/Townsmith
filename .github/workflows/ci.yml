@@ -476,6 +476,7 @@ jobs:
             smoke_gamepad_rebind \
             smoke_color_mode \
             smoke_contrast_audit \
+            smoke_ui_theme \
             smoke_autosave \
             smoke_autosave_hotswap \
             smoke_reduced_motion \
