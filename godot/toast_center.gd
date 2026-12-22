@@ -36,6 +36,14 @@ extends RefCounted
 ## recorded point. The payload is normalized to six finite numeric fields, so a
 ## restored history focuses the same cell and its size cannot grow without
 ## bound. Entries without an anchor stay read-only.
+##
+## The centre also owns the full-history Copy / Export TSV contract: every
+## modeled entry in a deterministic newest-first order (independent of the
+## pause panel's filters, sort, scroll, and selection), localized headers,
+## `NOT_AVAILABLE` plus a Missing reason for absent fields, standard TSV
+## quoting with backslash escaping, an injectable clipboard seam, and an atomic
+## bounded write under an injectable directory. The export is read-only: it
+## never mutates the history, the save, or the profile acknowledgement file.
 
 const AckStore = preload("res://notification_ack_store.gd")
 
@@ -62,6 +70,18 @@ const MAX_ABS_COORD := 10000000.0
 const MAX_RADIUS_M := 5000.0
 const FOCUS_SNAP := 0.001
 
+## Full-history Copy / Export TSV (docs/102). The export is read-only
+## presentation over every modeled entry, independent of the pause panel's
+## filters, sort, scroll, and selection. `NOT_AVAILABLE` marks an absent field;
+## the matching cell also carries the localized Missing reason.
+const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "notifications.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1048576
+## Bounded a11y names/descriptions, including after pseudo expansion.
+const A11Y_MAX := 120
+
 var _entries: Array[Dictionary] = []
 var _i18n = null
 var _next_seq := 1
@@ -69,6 +89,14 @@ var _ack_store = null
 ## In-memory fallback used only by standalone model instances without a
 ## configured profile store (the world always injects a persisted store).
 var _local_acks := {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
 
 
 ## The pause overlay and the world share one `WorldI18n`; storing the object
@@ -581,3 +609,475 @@ func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n == null:
 		return fallback.format(values)
 	return str(_i18n.t(key, values))
+
+
+# --- full-history Copy / Export TSV -----------------------------------------
+
+## Deterministic display order for the full-history export: newest simulated
+## day first, then the later simulated second, then the higher additive `seq`,
+## then original arrival index. `_entries` is already newest-first for live
+## toasts, but a restored/captured payload may not be, so the export sorts a
+## copy and never mutates the model. Independent of the pause panel's filters,
+## sort mode, scroll position, and selection.
+func ordered_entries() -> Array:
+	var indexed: Array = []
+	for index in _entries.size():
+		indexed.append({"entry": _entries[index], "index": index})
+	indexed.sort_custom(_ordered_before)
+	var ordered: Array = []
+	for item in indexed:
+		var entry: Dictionary = (item as Dictionary).get("entry", {})
+		ordered.append(entry.duplicate(true))
+	return ordered
+
+
+func _ordered_before(a: Dictionary, b: Dictionary) -> bool:
+	var first: Dictionary = a.get("entry", {})
+	var second: Dictionary = b.get("entry", {})
+	var first_at := maxf(0.0, float(first.get("at_seconds", 0.0)))
+	var second_at := maxf(0.0, float(second.get("at_seconds", 0.0)))
+	var first_day := int(first.get("day", clock_at(first_at).get("day", 1)))
+	var second_day := int(second.get("day", clock_at(second_at).get("day", 1)))
+	if first_day != second_day:
+		return first_day > second_day
+	if not is_equal_approx(first_at, second_at):
+		return first_at > second_at
+	var first_seq := int(first.get("seq", 0))
+	var second_seq := int(second.get("seq", 0))
+	if first_seq != second_seq:
+		return first_seq > second_seq
+	return int(a.get("index", 0)) < int(b.get("index", 0))
+
+
+## Localized column headers. The schema mirrors the pause panel's export: one
+## row per history entry with its stamp, category, severity, anchor, message,
+## duplicate count, additive sequence, and stable acknowledgement key.
+func export_columns() -> Array:
+	return [
+		_t("base.ui.notifications.export.column.day", "Day"),
+		_t("base.ui.notifications.export.column.time", "Time"),
+		_t("base.ui.notifications.export.column.category", "Category"),
+		_t("base.ui.notifications.export.column.severity", "Severity"),
+		_t("base.ui.notifications.export.column.anchor", "Anchor"),
+		_t("base.ui.notifications.export.column.message", "Message"),
+		_t("base.ui.notifications.export.column.count", "Count"),
+		_t("base.ui.notifications.export.column.seq", "Seq"),
+		_t("base.ui.notifications.export.column.ack", "Ack key"),
+	]
+
+
+## Localized category bucket name (`system` for unknown values).
+func category_text(category: String) -> String:
+	var safe := sanitize_category(category)
+	return _t(
+		"base.ui.notifications.filter.category.value." + safe,
+		safe.capitalize()
+	)
+
+
+## One exported row for a stored entry. Absent or malformed fields render
+## `NOT_AVAILABLE` plus the localized Missing reason in the same cell; nothing
+## is invented. Day/time derive from the simulated `at_seconds` stamp, so a
+## hand-edited day/time can never disagree with the row.
+func export_row(entry: Dictionary) -> Array:
+	var at_raw = entry.get("at_seconds", null)
+	var at := 0.0
+	var has_at := (at_raw is int or at_raw is float) and is_finite(float(at_raw)) \
+		and float(at_raw) >= 0.0
+	if has_at:
+		at = float(at_raw)
+	var clock := clock_at(at)
+	var day_text := str(clock.get("day", 1)) if has_at else _missing_cell(
+		_t("base.ui.notifications.export.missing.time", "No simulated time")
+	)
+	var time_text := str(clock.get("time", "00:00")) if has_at else _missing_cell(
+		_t("base.ui.notifications.export.missing.time", "No simulated time")
+	)
+	var raw_category = entry.get("category", null)
+	var category_ok := raw_category is String \
+		and CATEGORIES.has(str(raw_category).strip_edges().to_lower())
+	var category_text_value := _missing_cell(_t(
+		"base.ui.notifications.export.missing.category", "Unknown category"
+	))
+	if category_ok:
+		category_text_value = category_text(str(raw_category))
+	var raw_severity = entry.get("severity", null)
+	var severity_ok := raw_severity is String and SEVERITIES.has(str(raw_severity))
+	var severity_value := _missing_cell(_t(
+		"base.ui.notifications.export.missing.severity", "Unknown severity"
+	))
+	if severity_ok:
+		severity_value = severity_text(str(raw_severity))
+	var focus := sanitize_focus(entry.get("focus", {}))
+	var anchor_text := _missing_cell(_t(
+		"base.ui.notifications.export.missing.anchor", "No camera location"
+	))
+	if not focus.is_empty():
+		anchor_text = "%.3f,%.3f,%.3f,%.3f" % [
+			float(focus["x"]),
+			float(focus["y"]),
+			float(focus["z"]),
+			float(focus["radius"]),
+		]
+	var message := _bounded_text(str(entry.get("text", "")))
+	var message_text := message
+	if message.is_empty():
+		message_text = _missing_cell(_t(
+			"base.ui.notifications.export.missing.message", "No message"
+		))
+	var raw_count = entry.get("count", null)
+	var count := 0
+	if (raw_count is int or raw_count is float) and is_finite(float(raw_count)):
+		count = int(raw_count)
+	var count_text := str(count) if count >= 1 else _missing_cell(_t(
+		"base.ui.notifications.export.missing.count", "No duplicate count"
+	))
+	var raw_seq = entry.get("seq", null)
+	var seq := 0
+	if (raw_seq is int or raw_seq is float) and is_finite(float(raw_seq)):
+		seq = int(raw_seq)
+	var seq_text := str(seq) if seq >= 1 else _missing_cell(_t(
+		"base.ui.notifications.export.missing.seq", "No sequence"
+	))
+	var ack := entry_ack_key(entry)
+	var ack_text := ack if not ack.is_empty() else _missing_cell(_t(
+		"base.ui.notifications.export.missing.ack", "No acknowledgement key"
+	))
+	return [
+		day_text,
+		time_text,
+		category_text_value,
+		severity_value,
+		anchor_text,
+		message_text,
+		count_text,
+		seq_text,
+		ack_text,
+	]
+
+
+## Every modeled history row in `ordered_entries()` order. This is the FULL
+## set: filters, search, sort mode, the visible scroll window, and the selected
+## row have no effect on it.
+func export_rows() -> Array:
+	var rows: Array = []
+	for entry in ordered_entries():
+		rows.append(export_row(entry))
+	return rows
+
+
+func _missing_cell(reason: String) -> String:
+	return _t(
+		"base.ui.notifications.export.missing_cell",
+		"{mark} [Missing: {reason}]",
+		{"mark": NOT_AVAILABLE, "reason": reason}
+	)
+
+
+## Localized summary comment line above the column header.
+func export_summary() -> String:
+	return _t(
+		"base.ui.notifications.export.full_summary",
+		"{title} — {rows} rows",
+		{
+			"title": _t("base.ui.notifications.title", "Notifications"),
+			"rows": str(_entries.size()),
+		}
+	)
+
+
+## Quote a TSV cell when it contains a tab, LF, CR, quote, or backslash:
+## quotes double and backslashes become `\\`, so a literal `\t` can never be
+## mistaken for a column break. Plain cells stay byte-identical.
+static func escape_tsv(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n") or value.contains("\r")
+		or value.contains("\"") or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\"\"") + "\""
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## Summary comment plus header and rows, LF endings, trailing newline. Empty
+## columns or rows produce an empty string so callers refuse instead of
+## writing a header-only file.
+func build_export_text(columns: Array, rows: Array, summary: String = "") -> String:
+	if columns.is_empty() or rows.is_empty():
+		return ""
+	var summary_line := export_header_safe(summary)
+	if summary_line.is_empty():
+		summary_line = export_header_safe(export_summary())
+	return "# " + summary_line + "\n" + format_tsv(columns, rows) + "\n"
+
+
+func export_text() -> String:
+	return build_export_text(export_columns(), export_rows())
+
+
+## Fold control characters so a summary stays one comment line.
+func export_header_safe(value: String) -> String:
+	return value.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip_edges()
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the shipped
+## constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+## Copy the full history as TSV. The exact text is always recorded locally; the
+## injectable `clipboard_seam(text) -> bool` is the headless test hook, and the
+## real DisplayServer clipboard is used only when available. A headless or
+## refused clipboard reports an honest unavailable status instead of pretending
+## the write happened.
+func copy_export(clipboard_seam := Callable()) -> Dictionary:
+	var columns := export_columns()
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+	}
+	if rows.is_empty():
+		_last_copy_result = result.duplicate(true)
+		return result
+	var text := build_export_text(columns, rows)
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	var headless := DisplayServer.get_name() == "headless"
+	if clipboard_seam.is_valid():
+		var accepted = clipboard_seam.call(text)
+		if accepted == null or bool(accepted):
+			result["clipboard"] = true
+			result["written"] = true
+			result["status"] = "copied"
+		else:
+			result["status"] = "unavailable"
+			result["reason"] = "seam_refused"
+	elif not headless and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(text)
+		result["clipboard"] = true
+		result["written"] = true
+		result["status"] = "copied"
+	else:
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	_last_copy_result = result.duplicate(true)
+	return result
+
+
+## Export the full history through a sibling `.tmp` plus rename so a partial
+## file never appears under the final name. `path` overrides the configured
+## target (a directory or trailing slash joins the filename). Refusal statuses
+## are `empty` (no modeled rows), `too_large` (`rows_cap` / `bytes_cap`), and
+## `failed` (`mkdir_failed` / `open_failed` / `write_failed` / `rename_failed`).
+func export_tsv(path: String = "") -> Dictionary:
+	var columns := export_columns()
+	var rows := export_rows()
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+	}
+	if rows.is_empty():
+		_last_export_result = result.duplicate(true)
+		return result
+	var content := build_export_text(columns, rows)
+	if rows.size() > _export_max_rows:
+		result["status"] = "too_large"
+		result["reason"] = "rows_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	if content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "bytes_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["written"] = true
+	result["text"] = content
+	_last_exported_text = content
+	_last_export_path = abs_path
+	_last_export_result = result.duplicate(true)
+	return result
+
+
+## Localized, bounded status copy for a Copy result.
+func copy_status_text(result: Dictionary) -> String:
+	match str(result.get("status", "")):
+		"copied":
+			return _t(
+				"base.ui.notifications.copied",
+				"Copied {rows} notifications.",
+				{"rows": str(int(result.get("rows", 0)))}
+			)
+		"unavailable":
+			return _t(
+				"base.ui.notifications.copy_unavailable",
+				"Clipboard unavailable; {rows} notifications recorded.",
+				{"rows": str(int(result.get("rows", 0)))}
+			)
+	return _t("base.ui.notifications.copy_empty", "No notifications to copy.")
+
+
+## Localized, bounded status copy for an Export result.
+func export_status_text(result: Dictionary) -> String:
+	match str(result.get("status", "")):
+		"exported":
+			return _t(
+				"base.ui.notifications.exported",
+				"Exported {rows} notifications to {file}.",
+				{
+					"rows": str(int(result.get("rows", 0))),
+					"file": str(result.get("path", "")).get_file(),
+				}
+			)
+		"too_large":
+			return _t(
+				"base.ui.notifications.export_too_large",
+				"Notifications list too large to export."
+			)
+		"failed":
+			return _t(
+				"base.ui.notifications.export_failed",
+				"Export failed: {reason}.",
+				{"reason": str(result.get("reason", ""))}
+			)
+	return _t("base.ui.notifications.export_empty", "No notifications to export.")
+
+
+## Bounded a11y name/description for the Copy and Export actions.
+func action_a11y() -> Dictionary:
+	return {
+		"copy": {
+			"name": _bounded_a11y(_t(
+				"base.ui.notifications.export.a11y.copy", "Copy notification history"
+			)),
+			"description": _bounded_a11y(_t(
+				"base.ui.notifications.export.a11y.copy_desc",
+				"Copies every notification as TSV text."
+			)),
+		},
+		"export": {
+			"name": _bounded_a11y(_t(
+				"base.ui.notifications.export.a11y.export", "Export notification history"
+			)),
+			"description": _bounded_a11y(_t(
+				"base.ui.notifications.export.a11y.export_desc",
+				"Writes every notification to a TSV file."
+			)),
+		},
+	}
+
+
+func _bounded_a11y(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_MAX:
+		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path

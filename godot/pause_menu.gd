@@ -4866,36 +4866,16 @@ func _notification_filters_active() -> bool:
 		or _notification_search_active()
 
 
-## Quote TSV fields containing tabs, newlines, carriage returns, or quotes
-## using standard double-quote escaping so row/column shape survives round
-## trips (same rule as the controls reference and overlay data tables).
+## Quote TSV fields containing tabs, newlines, carriage returns, quotes, or
+## backslashes using standard double-quote escaping so row/column shape
+## survives round trips (same rule as the controls reference and overlay data
+## tables; the toast centre owns the shared implementation).
 func notification_tsv_escape(value: String) -> String:
-	if not (
-		value.contains("\t") or value.contains("\n")
-		or value.contains("\r") or value.contains("\"")
-	):
-		return value
-	return "\"" + value.replace("\"", "\"\"") + "\""
+	return ToastCenter.escape_tsv(value)
 
 
 func notification_format_tsv(columns: Array, rows: Array) -> String:
-	if columns.is_empty():
-		return ""
-	var lines: PackedStringArray = PackedStringArray()
-	var header: PackedStringArray = PackedStringArray()
-	for column in columns:
-		header.append(notification_tsv_escape(str(column)))
-	lines.append("\t".join(header))
-	for row in rows:
-		var cells: Array = []
-		if row is Array:
-			cells = row
-		var parts: PackedStringArray = PackedStringArray()
-		for column in columns.size():
-			var cell := str(cells[column]) if column < cells.size() else ""
-			parts.append(notification_tsv_escape(cell))
-		lines.append("\t".join(parts))
-	return "\n".join(lines)
+	return ToastCenter.format_tsv(columns, rows)
 
 
 func _notification_header_safe(value: String) -> String:
@@ -4939,6 +4919,8 @@ func notification_export_path() -> String:
 
 
 func notification_export_columns() -> Array:
+	if _toast_center != null:
+		return _toast_center.export_columns()
 	return [
 		_t("base.ui.notifications.export.column.day", "Day"),
 		_t("base.ui.notifications.export.column.time", "Time"),
@@ -5007,10 +4989,11 @@ func notification_filter_context() -> String:
 	)
 
 
-## Visible rows in displayed (newest-first) order as export cells: simulated
-## day/time stamp, localized category and severity, normalized anchor, raw
-## message, dedupe count, additive sequence, and stable acknowledgement key.
-## Only fields already stored/displayed on a history row are exposed.
+## Visible rows in displayed order as export cells. The toast centre owns the
+## shared row schema (simulated day/time stamp, localized category and severity,
+## normalized anchor with a Missing reason, message, dedupe count, additive
+## sequence, and stable acknowledgement key); this panel only chooses which
+## rows are visible through its filters/search/sort.
 func notification_visible_export_rows() -> Array:
 	var rows: Array = []
 	if _toast_center == null or _notifications_row_entries.is_empty():
@@ -5023,6 +5006,9 @@ func notification_visible_export_rows() -> Array:
 		if history_index < 0 or history_index >= history.size():
 			continue
 		var entry: Dictionary = history[history_index]
+		if _toast_center.has_method("export_row"):
+			rows.append(_toast_center.export_row(entry))
+			continue
 		var focus: Dictionary = (
 			(row_entry as Dictionary).get("focus", {}) as Dictionary
 		)

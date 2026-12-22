@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - settings
@@ -678,6 +678,31 @@ counts to match the visible rows; the focus ring includes Copy/Export, keyboard
 Enter/Space, pad A, Ctrl+C, typed-key search isolation, Esc/B close, Reduced
 motion, RTL geometry, EN/DE/pseudo bounded copy, and unchanged history, world
 checksums, saves, profile acknowledgements, and legacy profile file are proven.
+
+`TOAST_EXPORT status=ok checks=<n> copy=1 export=1 full=1 escape=1 absent=1
+empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`
+(`scripts/smoke_toast_export.sh`, two identical isolated runs) pins the toast
+centre's own full-history export in `godot/toast_center.gd`. Unlike the panel's
+filtered Copy/Export above, it always covers every modeled entry in
+deterministic newest-first order (simulated day, later simulated second, higher
+`seq`, then arrival index), independent of the panel's category/severity/search
+filters, sort mode, scroll position, and selected row. One row per entry
+carries Day, Time, Category, Severity, Anchor, Message, Count, Seq, and Ack key
+with localized headers; absent or malformed fields render `—` plus a localized
+`Missing` reason instead of an invented value. TSV cells quote tabs, LF, CR,
+and quotes, and double backslashes so a literal `\t` never reads as a column
+break. Copy records the exact text locally and uses an injectable clipboard
+seam (headless and refused seams report an honest unavailable status); Export
+writes atomically (`<path>.tmp` + rename) to `user://exports/notifications.tsv`
+with an injectable directory and 1,024-row / 1 MiB caps that refuse with
+`rows_cap` / `bytes_cap` (plus `mkdir_failed` / `open_failed` / `write_failed` /
+`rename_failed`) without clobbering an existing file. Copy/Export stay
+focusable in the existing history ring (Enter/Space/A/click, D-pad), the status
+line is a bounded polite live region, Reduced motion is instant,
+EN/DE/pseudo a11y copy stays within 120 characters, and neither the bounded
+history, the world or save, nor the profile acknowledgement file changes. The
+new `base.ui.notifications.export.*` EN/DE keys keep `scripts/check_locale.sh`
+read-only and green without raising its floor.
 
 `NOTIFICATION_UNREAD status=ok checks=<n> unread=1 badge=1 ack=1 clear=1 pad=1
 i18n=1` and `NOTIFICATION_ACK status=ok checks=<n> persist=1 reload=1
