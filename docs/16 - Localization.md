@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - localization
@@ -649,6 +649,41 @@ invalid/wrong-type/unknown-token/unclosed/malformed/control/long patterns
 with warnings and fallback, HUD day/clock integration, RTL/pseudo numeric-run
 preservation, startup discovery, locale switches, reload/removal, and no
 pack/save/settings writes.
+
+## 11h. Language-pack details Copy / Export TSV (2026-12-22)
+
+The Settings **Language** row has a focusable **Copy** / **Export TSV** pair.
+Both read the modeled pack table and never write a pack, change the active
+locale, or save settings; only the explicit export writes one file.
+
+- Rows are fixed and deterministic, independent of the selected language,
+  scroll, focus, or payload order: `builtin:en`, `builtin:de`, then each
+  discovered pack (`pack:<code>`, sorted by code), then each skipped file
+  (`skipped:<file>`, sorted by file name). The active locale marks its row
+  `Enabled`; every other row is `Disabled`.
+- Twelve localized columns: ID, Name, Code, Source (Built-in / User pack /
+  Skipped), Path (`res://world_i18n.gd` or `user://languages/<file>.json`),
+  Version, Direction, Keys, Complete (percent of English keys present),
+  Missing (English keys the row lacks), State, and Reason (invalid
+  font/number/date declarations, or the skip reason).
+- Absent values are `—` plus a localized `[Missing: <reason>]`; a skipped file
+  reports `Pack did not load` and its reason instead of inventing a key count.
+- Cells escape backslashes, tabs, carriage returns, and newlines (`\\`, `\t`,
+  `\r`, `\n`) so the 12-column shape survives; lines end in LF and the text
+  ends with one trailing newline.
+- Copy records the exact text and goes through the injectable clipboard seam;
+  a headless run reports the unavailable clipboard instead of pretending to
+  write. Export writes `user://exports/language_packs.tsv` atomically (`.tmp`
+  sibling plus rename), overwrites only on success, and refuses more than
+  1,024 rows or 1 MiB with a bounded status.
+- EN/DE header, summary, Missing reasons, status, and a11y names are bounded
+  (120/240 characters).
+
+`LANGUAGE_PACKS_EXPORT status=ok checks=32 copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`
+(`scripts/smoke_language_packs_export.sh`) covers the full row order and
+independence from selection/scroll/payload order, escaping, Missing reasons,
+empty refusal, row/byte caps and IO refusal, the focus ring and D-pad routing,
+EN/DE text, and unchanged pack files, settings, and locale.
 
 ### Wave 94 localization additions (2026-12-20)
 

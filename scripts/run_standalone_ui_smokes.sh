@@ -219,6 +219,7 @@ SMOKES=(
   smoke_photo_metadata_export
   smoke_save_slots_export
   smoke_settings_export
+  smoke_language_packs_export
   smoke_campaign_objectives_export
   smoke_notification_sort
   smoke_research_sort

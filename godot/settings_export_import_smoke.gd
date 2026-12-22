@@ -362,6 +362,8 @@ func _run() -> void:
 		menu._settings_search,
 		menu._settings_search_clear,
 		menu._settings_language,
+		menu._language_copy_button,
+		menu._language_export_button,
 		menu._settings_slider,
 	]
 	var chain_ok := true
