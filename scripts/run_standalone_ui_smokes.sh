@@ -221,6 +221,13 @@ SMOKES=(
   smoke_data_table_sort
   smoke_events_sort
   smoke_mod_detail_export
+  smoke_time_vote_export
+  smoke_loans_sort
+  smoke_maintenance_sort
+  smoke_season_sort
+  smoke_settlement_screen_export
+  smoke_photo_thumb_cache
+  smoke_blueprint_deps
 )
 
 # --- shared helpers --------------------------------------------------------

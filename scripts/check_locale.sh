@@ -37,7 +37,7 @@
 #   LOCALE_CHECK file=godot/editor_i18n.gd keys=345 min=345 missing_de=0 missing_en=0 status=ok
 #   LOCALE_CHECK file=godot/world_i18n.gd keys=4579 min=4579 missing_de=0 missing_en=0 status=ok
 #   LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 missing_de=0 missing_en=0 status=ok
-#   LOCALE_CHECK editor=365 world=6428 content=34 missing_de=0 status=ok
+#   LOCALE_CHECK editor=365 world=6564 content=34 missing_de=0 status=ok
 #
 # Single-file success keeps the original contract:
 #   LOCALE_CHECK keys=111 status=ok
@@ -56,7 +56,7 @@ EDITOR_FILE=""
 WORLD_FILE=""
 CONTENT_FILE=""
 EDITOR_MIN_KEYS=365
-WORLD_MIN_KEYS=6428
+WORLD_MIN_KEYS=6564
 CONTENT_MIN_KEYS=34
 LOCALES=(en de)
 
