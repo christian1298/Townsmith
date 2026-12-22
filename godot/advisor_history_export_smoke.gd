@@ -473,9 +473,9 @@ func _run() -> void:
 
 	# --- focus / pad / click ------------------------------------------------
 	focus_ok = _check(
-		_panel.history_ring_size() == 7
-			and _panel.focus_history_position(5)
-			and _panel.history_control_position() == 5
+		_panel.history_ring_size() == 8
+			and _panel.focus_history_position(6)
+			and _panel.history_control_position() == 6
 			and _panel.history_action_focus() == "copy"
 			and _panel.has_history_action_focus(),
 		"focus.copy_joins_ring"
@@ -508,7 +508,7 @@ func _run() -> void:
 	pad_ok = _check(
 		_panel.history_export_requests() == pad_export_before + 1, "pad.a_export"
 	) and pad_ok
-	_panel.focus_history_position(5)
+	_panel.focus_history_position(6)
 	var accept_before: int = _panel.history_copy_requests()
 	_panel.handle_accept()
 	pad_ok = _check(
@@ -538,7 +538,7 @@ func _run() -> void:
 
 	# --- a11y / EN-DE / reduced motion --------------------------------------
 	var snapshot: Dictionary = _panel.accessibility_snapshot()
-	for key in ["history_copy", "history_export", "history_status"]:
+	for key in ["history_sort", "history_copy", "history_export", "history_status"]:
 		var entry: Dictionary = snapshot.get("entries", {}).get(key, {})
 		var name_text := str(entry.get("name", ""))
 		var desc_text := str(entry.get("description", ""))
@@ -586,7 +586,7 @@ func _run() -> void:
 
 	var tweens_before := _tween_count()
 	MenuSettings.apply_reduced_motion(false)
-	_panel.focus_history_position(5)
+	_panel.focus_history_position(6)
 	_panel.handle_pad("ui_accept")
 	var status_normal: String = _panel.history_status_text()
 	MenuSettings.apply_reduced_motion(true)
