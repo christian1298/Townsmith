@@ -165,6 +165,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_construction_a11y.sh` | `CONSTRUCTION_A11Y status=ok checks=93 single=1 batch=1 pref=1 dup=0 i18n=1`, `CONSTRUCTION_A11Y_GROUP status=ok checks=45 split=1 mixed=1 order=1 bounded=1 i18n=1`, and `CONSTRUCTION_A11Y_SMOKE status=ok` |
 | `GODOT=/path/to/godot ./scripts/smoke_completion_groups.sh` | `COMPLETION_GROUPS status=ok checks=<n> single=1 group=1 outside=1 order=1 cap=1 pref=1 baseline=1 readonly=1 i18n=1` and `COMPLETION_GROUPS_SMOKE OK` |
 | `GODOT=/path/to/godot ./scripts/smoke_stalled_chip_group.sh` | `STALLED_CHIP_GROUP status=ok checks=<n> small=1 large=1 cycle=1 clamp=1 bounded=1 pref=1 photo=1 pad=1 readonly=1 i18n=1` and `STALLED_CHIP_GROUP_SMOKE OK` |
+| `GODOT=/path/to/godot ./scripts/smoke_stalled_sites_export.sh` | `STALLED_EXPORT status=ok checks=<n> copy=1 export=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` and `STALLED_EXPORT_SMOKE OK` |
 | `GODOT=/path/to/godot ./scripts/smoke_quit_confirm.sh` | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_thumb_repair.sh` | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` |

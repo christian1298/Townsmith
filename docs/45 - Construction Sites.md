@@ -2,7 +2,7 @@
 title: Construction Sites
 project: Townsmith
 status: active
-updated: 2026-12-20
+updated: 2026-12-22
 tags:
   - townsmith
   - phase-2
@@ -30,6 +30,8 @@ The slice proves the **state machine and the visual feedback**:
 It does **not** implement individual workers, pathfinding, vehicles, trade skills, delivery trips, a construction budget, contractor premiums, weather, or failed inspections. The crew and material pools are deliberately global placeholders until the settlement/simulation layer exists.
 
 The read-only F1 **Construction queue** (`godot/construction_queue_panel.gd`) presents these sites on the dashboard and adds focusable **Copy** / **Export TSV** actions writing every modeled queue entry in deterministic Default order (stalled first, then placement id ascending) as localized 10-column TSV (`ID`, `Name`, `Status`, `Phase`, `Crew`, `Materials`, `ETA`, `Progress`, `Stall reason`, `Missing`) independent of the presentation filter/sort and 32-row cap, with TSV escaping, `—` plus localized reasons for absent/non-finite fields, atomic `.tmp`+rename export to `user://exports/construction_queue.tsv` (1,024-row / 1 MiB caps), closed/empty/unavailable refusals, Ctrl+C and pad focus handling; see docs/57 §5.14 and `scripts/smoke_construction_queue_export.sh`.
+
+The bottom-left stalled-sites chip carries its own focusable **Copy** and **Export TSV** actions beside **Inspect stalled**. The tracker (`godot/stalled_sites.gd`) owns the model: every currently stalled site in ascending site id order (independent of the cycle cursor, focus, selection, or locale UI state) as a localized 9-column TSV (`ID`, `Building`, `Blueprint`, `District`, `Phase`, `Progress`, `Stalled`, `Stall reason`, `Missing`), with backslash/tab/CR/LF escaping, `—` plus localized reasons for absent or non-finite fields, and shortfall detail for funds, workers, and materials. Copy records the exact text through the injectable clipboard seam (headless runs report the unavailable clipboard honestly); Export writes atomically (`.tmp` sibling plus rename) to `user://exports/stalled_sites.tsv` with 1,024-row / 1 MiB caps and empty/oversize/IO refusals. Both actions are bounded to 120-character chip/live copy, hide and refuse in photo mode, join the chip's pad/focus ring, and never mutate construction state or a checksum. Headless contract: `STALLED_EXPORT status=ok checks=<n> copy=1 export=1 order=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1` via `scripts/smoke_stalled_sites_export.sh`.
 
 ## 2. Data model
 
