@@ -148,6 +148,13 @@ const A11Y_STATUS_LIMIT := 160
 const A11Y_LIVE_LIMIT := 120
 const DASH := "—"
 
+## Copy/Export TSV bounds (docs/05 §Server status panel, docs/102 §Copy/Export
+## TSV contract). The export is a read-only presentation action.
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "server_status.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+
 const WorldI18n = preload("res://world_i18n.gd")
 
 ## Deterministic snapshot rows: field id, localized label key, English fallback.
@@ -266,13 +273,26 @@ var _has_lease := false
 var _has_retain := false
 var _has_checksum := false
 var _copy_button: Button
+var _copy_tsv_button: Button
+var _export_button: Button
 var _copy_status_label: Label
 var _copy_live: Label
 var _copy_requests := 0
+var _copy_tsv_requests := 0
+var _export_requests := 0
 var _last_copied_text := ""
+var _last_copied_tsv_text := ""
 var _last_copy_result: Dictionary = {}
+var _last_copy_tsv_result: Dictionary = {}
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_export_result: Dictionary = {}
 var _copy_status_kind := ""
+var _copy_status_params: Dictionary = {}
 var _clipboard_writer: Callable
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -895,6 +915,28 @@ func _build_copy_ui(root: VBoxContainer) -> void:
 	_copy_button.pressed.connect(_on_copy_pressed)
 	actions.add_child(_copy_button)
 
+	_copy_tsv_button = Button.new()
+	_copy_tsv_button.name = "CopyTSV"
+	_copy_tsv_button.focus_mode = Control.FOCUS_NONE
+	_copy_tsv_button.disabled = true
+	_copy_tsv_button.visible = false
+	_copy_tsv_button.custom_minimum_size = Vector2(140.0, 32.0)
+	_copy_tsv_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_action_button(_copy_tsv_button)
+	_copy_tsv_button.pressed.connect(_on_copy_tsv_pressed)
+	actions.add_child(_copy_tsv_button)
+
+	_export_button = Button.new()
+	_export_button.name = "ExportTSV"
+	_export_button.focus_mode = Control.FOCUS_NONE
+	_export_button.disabled = true
+	_export_button.visible = false
+	_export_button.custom_minimum_size = Vector2(140.0, 32.0)
+	_export_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_action_button(_export_button)
+	_export_button.pressed.connect(_on_export_pressed)
+	actions.add_child(_export_button)
+
 	_copy_status_label = Label.new()
 	_copy_status_label.name = "CopyStatus"
 	_copy_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1178,11 +1220,14 @@ func _sync_copy_action() -> void:
 	if _copy_button == null:
 		return
 	var available := _snapshot_available()
-	_copy_button.visible = available
-	_copy_button.disabled = not available
-	_copy_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
-	if not available and _copy_button.has_focus():
-		_copy_button.release_focus()
+	for button in [_copy_button, _copy_tsv_button, _export_button]:
+		if button == null:
+			continue
+		button.visible = available
+		button.disabled = not available
+		button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+		if not available and button.has_focus():
+			button.release_focus()
 
 
 func _refresh_copy_texts() -> void:
@@ -1200,6 +1245,46 @@ func _refresh_copy_texts() -> void:
 			_t(
 				"base.ui.server_status.copy_desc",
 				"Copies a read-only localized snapshot of the server status fields."
+			),
+			A11Y_DESC_LIMIT
+		)
+	if _copy_tsv_button != null:
+		var tsv_text := _clip(
+			_t("base.ui.server_status.copy_tsv", "Copy TSV"), A11Y_NAME_LIMIT
+		)
+		_copy_tsv_button.text = tsv_text
+		_copy_tsv_button.tooltip_text = tsv_text
+		_copy_tsv_button.accessibility_name = _clip(
+			_t(
+				"base.ui.server_status.copy_tsv_a11y_name",
+				"Copy server status TSV"
+			),
+			A11Y_NAME_LIMIT
+		)
+		_copy_tsv_button.accessibility_description = _clip(
+			_t(
+				"base.ui.server_status.copy_tsv_desc",
+				"Copies a read-only TSV table of the server status fields."
+			),
+			A11Y_DESC_LIMIT
+		)
+	if _export_button != null:
+		var export_label := _clip(
+			_t("base.ui.server_status.export_tsv", "Export TSV"), A11Y_NAME_LIMIT
+		)
+		_export_button.text = export_label
+		_export_button.tooltip_text = export_label
+		_export_button.accessibility_name = _clip(
+			_t(
+				"base.ui.server_status.export_a11y_name",
+				"Export server status TSV"
+			),
+			A11Y_NAME_LIMIT
+		)
+		_export_button.accessibility_description = _clip(
+			_t(
+				"base.ui.server_status.export_desc",
+				"Writes the read-only server status TSV to user://exports/server_status.tsv."
 			),
 			A11Y_DESC_LIMIT
 		)
@@ -1273,6 +1358,361 @@ func snapshot_text() -> String:
 	return "\n".join(lines) + "\n"
 
 
+# --- copy/export TSV (read-only presentation actions) ----------------------
+
+## TSV header for the modeled server status rows, localized at call time so a
+## locale switch re-renders the same fixed column order.
+func export_columns() -> Array:
+	return [
+		_t("base.ui.server_status.export.column.field", "Field"),
+		_t("base.ui.server_status.export.column.value", "Value"),
+		_t("base.ui.server_status.export.column.missing", "Missing"),
+	]
+
+
+## One row per modeled server status field in the fixed `SNAPSHOT_ROWS` order,
+## independent of payload dictionary order, selection, or scroll. Absent values
+## render `—` plus a localized Missing reason in the trailing column.
+func export_rows() -> Array:
+	var rows: Array = []
+	for row in SNAPSHOT_ROWS:
+		var field := str(row[0])
+		var label := _t(str(row[1]), str(row[2]))
+		var value := _snapshot_value(field)
+		var missing := ""
+		if value == DASH:
+			missing = _t(
+				"base.ui.server_status.export.missing",
+				"{field} unavailable",
+				{"field": label}
+			)
+		else:
+			missing = _t("base.ui.server_status.export.none", "None")
+		rows.append([label, value, missing])
+	return rows
+
+
+## Escape one TSV cell: backslash, tab, carriage return, and newline become
+## literal escape sequences so a cell can never break the row/column shape.
+func tsv_escape(value: String) -> String:
+	return value.replace("\\", "\\\\").replace("\t", "\\t") \
+		.replace("\r", "\\r").replace("\n", "\\n")
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+## Deterministic localized TSV over every modeled row: one header line plus
+## `SNAPSHOT_ROWS` data rows, LF endings and a trailing newline. An empty model
+## returns "".
+func export_text() -> String:
+	if not _snapshot_available():
+		return ""
+	return format_tsv(export_columns(), export_rows())
+
+
+func export_within_bounds() -> bool:
+	if not _snapshot_available():
+		return false
+	var rows := export_rows()
+	if rows.is_empty() or rows.size() > _export_max_rows:
+		return false
+	return export_text().to_utf8_buffer().size() <= _export_max_bytes
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the shipped
+## 1,024-row / 1 MiB limits.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func copy_tsv_button() -> Button:
+	return _copy_tsv_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func copy_tsv_requests() -> int:
+	return _copy_tsv_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_copied_tsv_text() -> String:
+	return _last_copied_tsv_text
+
+
+func last_copy_tsv_result() -> Dictionary:
+	return _last_copy_tsv_result.duplicate(true)
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func export_status_text() -> String:
+	return copy_status_text()
+
+
+func copy_tsv_focused() -> bool:
+	return _copy_tsv_button != null and _copy_tsv_button.visible \
+		and not _copy_tsv_button.disabled and _copy_tsv_button.has_focus()
+
+
+func export_focused() -> bool:
+	return _export_button != null and _export_button.visible \
+		and not _export_button.disabled and _export_button.has_focus()
+
+
+func focus_copy_tsv() -> bool:
+	return _focus_action(_copy_tsv_button)
+
+
+func focus_export() -> bool:
+	return _focus_action(_export_button)
+
+
+func _focus_action(button: Button) -> bool:
+	if button == null or not button.is_visible_in_tree() or button.disabled:
+		return false
+	button.grab_focus()
+	return button.has_focus()
+
+
+func _focusable_actions() -> Array:
+	var actions: Array = []
+	for button in [_copy_button, _copy_tsv_button, _export_button]:
+		if button != null and button.visible and not button.disabled \
+				and button.is_visible_in_tree():
+			actions.append(button)
+	return actions
+
+
+func _focused_action_index(actions: Array) -> int:
+	for index in actions.size():
+		if actions[index].has_focus():
+			return index
+	return -1
+
+
+## Move focus inside the Copy/Export ring. A step of 0 focuses the first action
+## when nothing is focused and otherwise keeps the current action; a positive or
+## negative step moves one action and clamps at the ends.
+func _focus_action_step(step: int) -> bool:
+	var actions := _focusable_actions()
+	if actions.is_empty():
+		return false
+	var index := _focused_action_index(actions)
+	if index < 0:
+		index = 0
+	else:
+		index = clampi(index + step, 0, actions.size() - 1)
+	return _focus_action(actions[index])
+
+
+## Copy the deterministic localized TSV table to the clipboard. Read-only: it
+## never touches the socket, the world, or the stored status model. Empty or
+## over-bound models refuse without a clipboard write.
+func copy_tsv() -> Dictionary:
+	_copy_tsv_requests += 1
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "empty",
+		"text": "",
+		"clipboard": false,
+		"written": false,
+		"rows": 0,
+		"message": "",
+	}
+	if not _snapshot_available():
+		_last_copy_tsv_result = result.duplicate(true)
+		_set_copy_status("empty")
+		result["message"] = _copy_status_text_raw()
+		return result
+	var rows := export_rows()
+	var text := export_text()
+	var byte_count := text.to_utf8_buffer().size()
+	if rows.size() > _export_max_rows or byte_count > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "rows" if rows.size() > _export_max_rows else "bytes"
+		result["rows"] = rows.size()
+		result["text"] = text
+		_last_copy_tsv_result = result.duplicate(true)
+		_set_copy_status("oversize")
+		result["message"] = _copy_status_text_raw()
+		return result
+	result["ok"] = true
+	result["rows"] = rows.size()
+	result["text"] = text
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["reason"] = str(clip.get("reason", ""))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	_last_copied_tsv_text = text
+	_last_copy_tsv_result = result.duplicate(true)
+	_set_copy_status(
+		"tsv_copied" if bool(result["written"]) else "tsv_unavailable"
+	)
+	result["message"] = _copy_status_text_raw()
+	return result
+
+
+## Export the modeled rows as deterministic localized TSV, atomically (`.tmp`
+## sibling plus rename). The export file is the only write; it never emits a
+## wire command or mutates the status model, socket counters, or checksum.
+func export_tsv(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "unavailable",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"message": "",
+	}
+	var reason := ""
+	if is_inside_tree() and not is_visible_in_tree():
+		reason = "hidden"
+	elif not _snapshot_available():
+		reason = "empty"
+	if not reason.is_empty():
+		result["status"] = "unavailable" if reason == "hidden" else "empty"
+		result["reason"] = reason
+		result["error"] = reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status("export_hidden" if reason == "hidden" else "empty")
+		result["message"] = _copy_status_text_raw()
+		return result
+	var rows := export_rows()
+	var content := export_text()
+	var byte_count := content.to_utf8_buffer().size()
+	result["rows"] = rows.size()
+	if rows.size() > _export_max_rows or byte_count > _export_max_bytes:
+		reason = "rows" if rows.size() > _export_max_rows else "bytes"
+		result["status"] = "too_large"
+		result["reason"] = reason
+		result["error"] = reason
+		result["bytes"] = byte_count
+		_last_export_result = result.duplicate(true)
+		_set_copy_status("oversize")
+		result["message"] = _copy_status_text_raw()
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		_set_copy_status("export_failed", {"reason": fail_reason})
+		result["message"] = _copy_status_text_raw()
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = byte_count
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	_set_copy_status(
+		"exported", {"count": _fmt_int(rows.size()), "file": abs_path.get_file()}
+	)
+	result["message"] = _copy_status_text_raw()
+	return result
+
+
+func _on_copy_tsv_pressed() -> void:
+	if copy_tsv_focused():
+		copy_tsv()
+
+
+func _on_export_pressed() -> void:
+	if export_focused():
+		export_tsv()
+
+
 func _copy_status_message(kind: String) -> String:
 	match kind:
 		"copied":
@@ -1286,6 +1726,35 @@ func _copy_status_message(kind: String) -> String:
 			return _t(
 				"base.ui.server_status.copy_empty",
 				"No server status to copy."
+			)
+		"tsv_copied":
+			return _t("base.ui.server_status.tsv_copied", "TSV copied.")
+		"tsv_unavailable":
+			return _t(
+				"base.ui.server_status.tsv_clipboard_unavailable",
+				"Clipboard unavailable; TSV recorded."
+			)
+		"exported":
+			return _t(
+				"base.ui.server_status.exported",
+				"Exported {count} rows to {file}.",
+				_copy_status_params
+			)
+		"export_hidden":
+			return _t(
+				"base.ui.server_status.export_hidden",
+				"Export unavailable while the panel is hidden."
+			)
+		"oversize":
+			return _t(
+				"base.ui.server_status.export_oversize",
+				"TSV exceeds the export limit."
+			)
+		"export_failed":
+			return _t(
+				"base.ui.server_status.export_failed",
+				"Export failed: {reason}.",
+				_copy_status_params
 			)
 	return ""
 
@@ -1304,8 +1773,9 @@ func _apply_copy_status(message: String) -> void:
 		_copy_live.accessibility_description = _clip(message, A11Y_DESC_LIMIT)
 
 
-func _set_copy_status(kind: String) -> void:
+func _set_copy_status(kind: String, params := {}) -> void:
 	_copy_status_kind = kind
+	_copy_status_params = params.duplicate(true)
 	_apply_copy_status(_copy_status_message(kind))
 
 
@@ -1360,19 +1830,30 @@ func _on_copy_pressed() -> void:
 
 
 ## Keyboard contract shared by `_input()` and the headless smoke. Ctrl+C copies
-## from anywhere in the panel; Enter/Space/A activates a focused Copy button.
+## the snapshot from anywhere in the panel; Enter/Space/A activates the focused
+## Copy snapshot, Copy TSV, or Export TSV action.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_snapshot()
 		return true
-	if copy_focused() and not shift and not ctrl \
-			and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+	if shift or ctrl:
+		return false
+	if code not in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		return false
+	if copy_focused():
 		copy_snapshot()
+		return true
+	if copy_tsv_focused():
+		copy_tsv()
+		return true
+	if export_focused():
+		export_tsv()
 		return true
 	return false
 
 
-## Gamepad seam: D-pad focuses the Copy action, A accepts it.
+## Gamepad seam: D-pad moves inside the Copy/Export ring, A accepts the focused
+## action. With nothing focused the ring starts at Copy snapshot.
 func handle_pad(action: String) -> bool:
 	if _copy_button == null:
 		return false
@@ -1381,17 +1862,31 @@ func handle_pad(action: String) -> bool:
 			if copy_focused():
 				copy_snapshot()
 				return true
+			if copy_tsv_focused():
+				copy_tsv()
+				return true
+			if export_focused():
+				export_tsv()
+				return true
 			return false
-		"ui_left", "ui_right", "ui_up", "ui_down":
-			return focus_copy()
+		"ui_left":
+			return _focus_action_step(-1)
+		"ui_right":
+			return _focus_action_step(1)
+		"ui_up", "ui_down":
+			return _focus_action_step(0)
 	return false
 
 
 func handle_joy_button(button: int) -> bool:
 	match button:
-		JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN:
+		JOY_BUTTON_DPAD_UP:
+			return handle_pad("ui_up")
+		JOY_BUTTON_DPAD_DOWN:
 			return handle_pad("ui_down")
-		JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT:
+		JOY_BUTTON_DPAD_LEFT:
+			return handle_pad("ui_left")
+		JOY_BUTTON_DPAD_RIGHT:
 			return handle_pad("ui_right")
 		JOY_BUTTON_A:
 			return handle_pad("ui_accept")
@@ -1435,6 +1930,22 @@ func accessibility_snapshot() -> Dictionary:
 		"copy_live_name": _clip(
 			str(_copy_live.accessibility_name), A11Y_NAME_LIMIT
 		) if _copy_live != null else "",
+		"copy_tsv": _clip(
+			str(_copy_tsv_button.accessibility_name), A11Y_NAME_LIMIT
+		) if _copy_tsv_button != null else "",
+		"copy_tsv_desc": _clip(
+			str(_copy_tsv_button.accessibility_description), A11Y_DESC_LIMIT
+		) if _copy_tsv_button != null else "",
+		"copy_tsv_visible": _copy_tsv_button != null and _copy_tsv_button.visible,
+		"copy_tsv_enabled": _copy_tsv_button != null and not _copy_tsv_button.disabled,
+		"export": _clip(
+			str(_export_button.accessibility_name), A11Y_NAME_LIMIT
+		) if _export_button != null else "",
+		"export_desc": _clip(
+			str(_export_button.accessibility_description), A11Y_DESC_LIMIT
+		) if _export_button != null else "",
+		"export_visible": _export_button != null and _export_button.visible,
+		"export_enabled": _export_button != null and not _export_button.disabled,
 	}
 
 

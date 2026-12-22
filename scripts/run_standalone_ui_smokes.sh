@@ -211,6 +211,7 @@ SMOKES=(
   smoke_chat_copy
   smoke_chat_panel_export
   smoke_server_status_copy
+  smoke_server_status_export
   smoke_dashboard_index_export
   smoke_time_vote_copy
   smoke_bus_line_export
