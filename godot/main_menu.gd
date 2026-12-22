@@ -10025,7 +10025,13 @@ func _wire_conflict_focus() -> void:
 		)
 	if not _conflicts_open:
 		_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
-		_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
+		# The conflict toggle is hidden when the catalog is clean: never put a
+		# hidden stop in the ring. The export pair precedes the reference then.
+		_settings_reference.focus_neighbor_top = (
+			_settings_conflicts.get_path()
+			if _settings_conflicts.visible
+			else _settings_export.get_path()
+		)
 		return
 	_conflicts_sort.focus_neighbor_top = (
 		_settings_conflicts_export_tsv.get_path()
