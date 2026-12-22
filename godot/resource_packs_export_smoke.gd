@@ -295,14 +295,17 @@ func _run() -> void:
 	var copy_button: Button = preview.copy_button()
 	var export_button: Button = preview.export_button()
 	var pack_list: ItemList = preview.pack_list()
+	var sort_button: Button = preview.sort_button()
 	full_ok = _check(
 		copy_button != null
 			and export_button != null
 			and pack_list != null
+			and sort_button != null
 			and copy_button.is_visible_in_tree()
 			and export_button.is_visible_in_tree()
 			and copy_button.focus_mode == Control.FOCUS_ALL
 			and export_button.focus_mode == Control.FOCUS_ALL
+			and sort_button.focus_mode == Control.FOCUS_ALL
 			and copy_button.text == "Copy"
 			and export_button.text == "Export TSV"
 			and pack_list.item_count == 5,
@@ -580,7 +583,7 @@ func _run() -> void:
 	focus_ok = _check(
 		pack_list.focus_neighbor_bottom == pack_list.get_path_to(copy_button)
 			and pack_list.focus_neighbor_top
-				== pack_list.get_path_to(export_button)
+				== pack_list.get_path_to(sort_button)
 			and copy_button.focus_neighbor_top
 				== copy_button.get_path_to(pack_list)
 			and copy_button.focus_neighbor_right
@@ -588,7 +591,7 @@ func _run() -> void:
 			and export_button.focus_neighbor_left
 				== export_button.get_path_to(copy_button)
 			and export_button.focus_neighbor_bottom
-				== export_button.get_path_to(pack_list),
+				== export_button.get_path_to(sort_button),
 		"focus_neighbors"
 	) and focus_ok
 	var inside := true
