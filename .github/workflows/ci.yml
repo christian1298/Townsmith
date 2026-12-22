@@ -418,6 +418,7 @@ jobs:
             smoke_controls_overlay \
             smoke_pack_discovery \
             smoke_language_packs_export \
+            smoke_resource_packs_export \
             smoke_demand_panel \
             smoke_production_panel \
             smoke_budget_breakdown \

@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - modding
@@ -582,6 +582,8 @@ Resource packs change **presentation**, not simulation.
 - `resolve(key)` loads the winning texture; a declared key whose asset is absent, unloadable, or unknown gets a deterministic generated checker placeholder and reports `missing=true`. Missing assets never abort the stack.
 - Fixtures use `.tres` textures so a clean checkout needs no import cache.
 - `godot/resource_preview.tscn` prints `RESOURCE_APPLY status=ok packs=2 keys=3 effective=2 missing=1`, `RESOURCE_APPLY_KEYS keys=icon:build,icon:road`, and `RESOURCE_APPLY_A11Y status=ok checks=4`; `scripts/smoke_resource_apply.sh` runs it twice, requires each marker once, and diffs the runs (`RESOURCE_APPLY_SMOKE status=ok runs=2 markers=3`).
+
+**Copy / Export TSV (2026-12-22).** The same preview hosts a read-only pack list with focusable **Copy** and **Export TSV** actions plus a polite bounded status line. The export is one row per loaded pack in ID order and is independent of the order roots were passed, list selection, and scroll. The localized 12-column header and summary cover ID, name, version, namespace, source, root, declared overrides, winning keys, missing winners, readable override bytes, enabled state, and a reason (missing assets or a rejected tile document). Absent or unreadable values render `— [Missing: <reason>]` instead of a fabricated value. Cells escape tabs, carriage returns, newlines, and backslashes; the file uses LF endings and a trailing newline. Copy records the exact text and reports the clipboard honestly (the injectable seam is the headless hook); Export writes atomically through a `.tmp` sibling plus rename to `user://exports/resource_packs.tsv` (injectable directory, 1,024-row / 1 MiB caps, explicit empty/oversize/IO refusals). Nothing here writes a pack, changes the loaded stack, or touches a settings file. `godot/resource_packs_export_smoke.tscn` prints `RESOURCE_PACKS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 escape=1 missing=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1`, and `scripts/smoke_resource_packs_export.sh` runs it twice under isolated data directories and requires identical markers.
 
 This is presentation only: it does not add content IDs, change gameplay, or write saves. Shader, audio, font, and scene overrides remain out of scope.
 
