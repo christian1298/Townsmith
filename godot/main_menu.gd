@@ -176,6 +176,7 @@ extends Control
 ## See docs/86.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const LanguagePacks = preload("res://language_packs.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const Profile = preload("res://profile.gd")
 const SaveSlots = preload("res://save_slots.gd")
@@ -234,6 +235,10 @@ const SETTINGS_TSV_EXPORT_MAX_ROWS := 1024
 const SETTINGS_TSV_EXPORT_MAX_BYTES := 1_048_576
 const SETTINGS_EXPORT_STATUS_MAX := 160
 const SETTINGS_EXPORT_LIVE_MAX := 120
+## Language-pack details Copy / Export TSV (docs/16 §11h). Read-only over the
+## discovered pack list; only the explicit atomic export file is written.
+const LANGUAGE_EXPORT_STATUS_MAX := 160
+const LANGUAGE_EXPORT_LIVE_MAX := 120
 ## Dedicated profile for `--keybind-conflicts-smoke`; the script passes
 ## `--profile keybind_conflicts_smoke` so the global catalog proof reads and
 ## writes only `user://profiles/keybind_conflicts_smoke/`.
@@ -329,6 +334,7 @@ const SETTINGS_WIDTH := 440.0
 const LAYOUT_150_ROWS := [
 	"SettingsSearchRow",
 	"LanguageRow",
+	"LanguageExportActionsRow",
 	"VolumeRow",
 	"SoundCuesRow",
 	"SoundCueVolumeRow",
@@ -580,6 +586,19 @@ var _keybind_export_max_rows := KeybindProfiles.EXPORT_MAX_ROWS
 var _keybind_export_max_bytes := KeybindProfiles.EXPORT_MAX_BYTES
 var _keybind_export_last_announcement_kind := ""
 var _keybind_export_force_unavailable := false
+## Language-pack details Copy / Export TSV actions in the LanguageRow area.
+var _language_copy_button: Button
+var _language_export_button: Button
+var _language_export_live: Label
+var _language_export_copy_requests := 0
+var _language_export_requests := 0
+var _language_export_last_kind := ""
+var _language_export_last_copied_text := ""
+var _language_export_last_copy_result: Dictionary = {}
+var _language_export_last_exported_text := ""
+var _language_export_last_export_path := ""
+var _language_export_last_export_result: Dictionary = {}
+var _language_export_clipboard_seam := Callable()
 ## Cancel-first confirmation for a validated settings import. Nothing changes
 ## until Confirm; Cancel/Esc/B keeps live settings, controls, and disk intact.
 var _settings_import_confirm_overlay: Control
@@ -3840,6 +3859,61 @@ func _build_settings_overlay() -> void:
 	_settings_language.focus_entered.connect(_on_overlay_focus.bind(_settings_language))
 	language_row.add_child(_settings_language)
 
+	# Language-pack details Copy / Export TSV: read-only deterministic export
+	# of every modeled pack row, independent of the selected language.
+	var language_export_row := HBoxContainer.new()
+	language_export_row.name = "LanguageExportActionsRow"
+	language_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	language_export_row.add_theme_constant_override("separation", 8)
+	column.add_child(language_export_row)
+	_language_copy_button = Button.new()
+	_language_copy_button.name = "LanguageCopyTSV"
+	_language_copy_button.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 36
+	)
+	_language_copy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_language_copy_button.focus_mode = Control.FOCUS_ALL
+	_language_copy_button.add_theme_font_size_override("font_size", 14)
+	_language_copy_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_language_copy_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_language_copy_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_language_copy_button.text = _i18n.t(
+		"base.ui.language_packs.export.copy"
+	)
+	_language_copy_button.pressed.connect(_on_language_copy_pressed)
+	_language_copy_button.focus_entered.connect(
+		_on_overlay_focus.bind(_language_copy_button)
+	)
+	language_export_row.add_child(_language_copy_button)
+	_language_export_button = Button.new()
+	_language_export_button.name = "LanguageExportTSV"
+	_language_export_button.custom_minimum_size = Vector2(
+		SETTINGS_WIDTH * 0.5 - 4.0, 36
+	)
+	_language_export_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_language_export_button.focus_mode = Control.FOCUS_ALL
+	_language_export_button.add_theme_font_size_override("font_size", 14)
+	_language_export_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_language_export_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_language_export_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_language_export_button.text = _i18n.t(
+		"base.ui.language_packs.export.export"
+	)
+	_language_export_button.pressed.connect(_on_language_export_pressed)
+	_language_export_button.focus_entered.connect(
+		_on_overlay_focus.bind(_language_export_button)
+	)
+	language_export_row.add_child(_language_export_button)
+
+	_language_export_live = Label.new()
+	_language_export_live.name = "LanguageExportLive"
+	_language_export_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_language_export_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_language_export_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_language_export_live.focus_mode = Control.FOCUS_NONE
+	_language_export_live.accessibility_live = A11Y_LIVE_POLITE
+	_settings_overlay.add_child(_language_export_live)
+
 	var volume_row := HBoxContainer.new()
 	volume_row.name = "VolumeRow"
 	volume_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -4995,8 +5069,16 @@ func _build_settings_overlay() -> void:
 	_settings_search_clear.focus_neighbor_top = _settings_search.get_path()
 	_settings_search_clear.focus_neighbor_bottom = _settings_language.get_path()
 	_settings_language.focus_neighbor_top = _settings_search_clear.get_path()
-	_settings_language.focus_neighbor_bottom = _settings_slider.get_path()
-	_settings_slider.focus_neighbor_top = _settings_language.get_path()
+	_settings_language.focus_neighbor_bottom = _language_copy_button.get_path()
+	_settings_language.focus_neighbor_right = _language_copy_button.get_path()
+	_language_copy_button.focus_neighbor_top = _settings_language.get_path()
+	_language_copy_button.focus_neighbor_left = _settings_language.get_path()
+	_language_copy_button.focus_neighbor_right = _language_export_button.get_path()
+	_language_copy_button.focus_neighbor_bottom = _language_export_button.get_path()
+	_language_export_button.focus_neighbor_top = _language_copy_button.get_path()
+	_language_export_button.focus_neighbor_left = _language_copy_button.get_path()
+	_language_export_button.focus_neighbor_bottom = _settings_slider.get_path()
+	_settings_slider.focus_neighbor_top = _language_export_button.get_path()
 	var previous_action_control: Control = _settings_actions
 	for index in InputBindings.ACTION_SET.size():
 		var action := str(InputBindings.ACTION_SET[index])
@@ -5080,6 +5162,12 @@ func _build_settings_search_entries() -> void:
 		"language", ["LanguageRow"],
 		["language", "locale", "sprache", "language row"], "language"
 	)
+	_register_settings_search_entry(
+		"language_packs_tsv", ["LanguageExportActionsRow"],
+		["language", "pack", "packs", "copy", "export", "tsv", "clipboard"],
+		"language"
+	)
+	(_settings_search_entries[-1] as Dictionary)["counted"] = false
 	_register_settings_search_entry(
 		"volume", ["VolumeRow", "VolumeSlider"],
 		["audio", "sound", "volume", "master", "loudness", "volume slider"],
@@ -6149,6 +6237,7 @@ func _apply_locale(locale: String) -> String:
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	_refresh_settings_transfer_locale()
 	_refresh_settings_export_locale()
+	_refresh_language_export_locale()
 	# A locale refresh must never relabel an unrelated export/import/reset
 	# status as a save failure; clear it instead of fabricating an error.
 	if not _settings_status.text.is_empty():
@@ -6752,6 +6841,9 @@ func accessibility_snapshot() -> Dictionary:
 			"sensitivity": _a11y_entry(_settings_sensitivity, "slider"),
 			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
 			"language": _a11y_entry(_settings_language, "option"),
+			"language_copy": _a11y_entry(_language_copy_button, "button"),
+			"language_export": _a11y_entry(_language_export_button, "button"),
+			"language_export_live": _a11y_entry(_language_export_live, "status"),
 			"invert_y": _a11y_entry(_settings_invert, "option"),
 			"camera_edge_scroll": _a11y_entry(_settings_edge_scroll, "option"),
 			"camera_zoom_to_cursor": _a11y_entry(
@@ -10221,6 +10313,38 @@ func _refresh_keybind_export_a11y() -> void:
 		)
 
 
+func _refresh_language_export_locale() -> void:
+	if _language_copy_button == null or _language_export_button == null:
+		return
+	_language_copy_button.text = _i18n.t("base.ui.language_packs.export.copy")
+	_language_export_button.text = _i18n.t(
+		"base.ui.language_packs.export.export"
+	)
+	var a11y := LanguagePacks.action_a11y(_i18n)
+	_a11y_set(
+		_language_copy_button,
+		str(a11y["copy"]["name"]),
+		str(a11y["copy"]["description"])
+	)
+	_a11y_set(
+		_language_export_button,
+		str(a11y["export"]["name"]),
+		str(a11y["export"]["description"])
+	)
+	if _language_export_live != null:
+		_language_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.language_packs.export.a11y.live"),
+			LANGUAGE_EXPORT_LIVE_MAX
+		)
+		if str(_language_export_live.accessibility_description).is_empty():
+			_language_export_live.accessibility_description = (
+				_settings_export_clamp(
+					_i18n.t("base.ui.language_packs.export.a11y.live_idle"),
+					LANGUAGE_EXPORT_LIVE_MAX
+				)
+			)
+
+
 func _refresh_settings_export_a11y() -> void:
 	if _settings_copy_tsv != null:
 		_a11y_set(
@@ -11039,6 +11163,247 @@ func keybind_profiles_handle_pad(action: String) -> bool:
 	return false
 
 
+# --- language packs copy / export -----------------------------------------
+
+func language_export_copy_button() -> Button:
+	return _language_copy_button
+
+
+func language_export_export_button() -> Button:
+	return _language_export_button
+
+
+func language_export_copy_requests() -> int:
+	return _language_export_copy_requests
+
+
+func language_export_requests() -> int:
+	return _language_export_requests
+
+
+func language_export_last_kind() -> String:
+	return _language_export_last_kind
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func language_export_set_dir(dir: String) -> void:
+	LanguagePacks.set_export_dir(dir)
+
+
+## Test hook: tighten export bounds; non-positive values restore the defaults.
+func language_export_set_bounds(max_rows: int, max_bytes: int) -> void:
+	LanguagePacks.set_export_bounds(max_rows, max_bytes)
+
+
+func language_export_set_clipboard_seam(seam: Callable) -> void:
+	_language_export_clipboard_seam = seam
+
+
+func language_export_limits() -> Dictionary:
+	return LanguagePacks.export_limits()
+
+
+func language_export_filename() -> String:
+	return LanguagePacks.export_filename()
+
+
+func language_export_path() -> String:
+	return LanguagePacks.export_path()
+
+
+func language_export_loaded() -> Dictionary:
+	return LanguagePacks.load_all(WorldI18n.pack_dir())
+
+
+func language_export_reference_keys() -> PackedStringArray:
+	return _i18n.keys("en")
+
+
+func language_export_options() -> Dictionary:
+	return {
+		"include_builtins": true,
+		"builtin_keys": {"en": _i18n.keys("en"), "de": _i18n.keys("de")},
+		"pack_dir": WorldI18n.pack_dir(),
+	}
+
+
+func language_export_enabled_codes() -> Array:
+	return [str(_i18n.locale())]
+
+
+func language_export_columns() -> Array:
+	return LanguagePacks.export_columns(_i18n)
+
+
+func language_export_rows() -> Array:
+	var loaded := language_export_loaded()
+	return LanguagePacks.export_rows(
+		_i18n,
+		loaded.get("packs", []),
+		loaded.get("skipped", []),
+		language_export_reference_keys(),
+		language_export_enabled_codes(),
+		language_export_options()
+	)
+
+
+func language_export_text() -> String:
+	var loaded := language_export_loaded()
+	return LanguagePacks.build_export_text(
+		_i18n,
+		loaded.get("packs", []),
+		loaded.get("skipped", []),
+		language_export_reference_keys(),
+		language_export_enabled_codes(),
+		language_export_options()
+	)
+
+
+func language_export_snapshot() -> Dictionary:
+	return {
+		"open": _settings_overlay != null and _settings_overlay.visible,
+		"status": _settings_status.text if _settings_status != null else "",
+		"status_desc": (
+			_settings_status.accessibility_description
+			if _settings_status != null
+			else ""
+		),
+		"live": (
+			_language_export_live.accessibility_description
+			if _language_export_live != null
+			else ""
+		),
+		"live_name": (
+			_language_export_live.accessibility_name
+			if _language_export_live != null
+			else ""
+		),
+		"last_kind": _language_export_last_kind,
+		"copy_requests": _language_export_copy_requests,
+		"export_requests": _language_export_requests,
+		"last_copied_text": _language_export_last_copied_text,
+		"last_exported_text": _language_export_last_exported_text,
+		"last_export_path": _language_export_last_export_path,
+		"last_copy_result": _language_export_last_copy_result.duplicate(true),
+		"last_export_result": _language_export_last_export_result.duplicate(true),
+		"limits": language_export_limits(),
+		"path": language_export_path(),
+		"copy_text": (
+			_language_copy_button.text if _language_copy_button != null else ""
+		),
+		"export_text": (
+			_language_export_button.text if _language_export_button != null else ""
+		),
+	}
+
+
+func _set_language_export_status(text: String, kind: String) -> void:
+	_language_export_last_kind = kind
+	var bounded := _settings_export_clamp(text, LANGUAGE_EXPORT_STATUS_MAX)
+	if _settings_status != null:
+		_settings_status.text = bounded
+		_settings_status.accessibility_description = _a11y_clamp(bounded)
+	if _language_export_live != null:
+		_language_export_live.accessibility_name = _settings_export_clamp(
+			_i18n.t("base.ui.language_packs.export.a11y.live"),
+			LANGUAGE_EXPORT_LIVE_MAX
+		)
+		_language_export_live.accessibility_description = (
+			_settings_export_clamp(bounded, LANGUAGE_EXPORT_LIVE_MAX)
+		)
+
+
+## Copy every modeled language-pack row as deterministic localized TSV.
+## Headless runs record the exact text and report the unavailable clipboard
+## honestly.
+func copy_language_export() -> Dictionary:
+	_language_export_copy_requests += 1
+	var loaded := language_export_loaded()
+	var result := LanguagePacks.copy_export(
+		_i18n,
+		loaded.get("packs", []),
+		loaded.get("skipped", []),
+		language_export_reference_keys(),
+		language_export_enabled_codes(),
+		language_export_options(),
+		_language_export_clipboard_seam
+	)
+	_language_export_last_copied_text = str(result.get("text", ""))
+	_language_export_last_copy_result = result.duplicate(true)
+	_set_language_export_status(
+		LanguagePacks.copy_status_text(_i18n, result), "copy"
+	)
+	return result
+
+
+## Export every modeled language-pack row through a `.tmp` sibling plus
+## rename. Only this file is written; pack files, settings, and the active
+## locale stay untouched.
+func export_language_tsv(path: String = "") -> Dictionary:
+	_language_export_requests += 1
+	var loaded := language_export_loaded()
+	var target := path
+	if target.strip_edges().is_empty():
+		target = language_export_path()
+	var result := LanguagePacks.export_tsv(
+		_i18n,
+		loaded.get("packs", []),
+		loaded.get("skipped", []),
+		language_export_reference_keys(),
+		language_export_enabled_codes(),
+		language_export_options(),
+		target
+	)
+	_language_export_last_exported_text = str(result.get("text", ""))
+	_language_export_last_export_path = str(result.get("path", ""))
+	_language_export_last_export_result = result.duplicate(true)
+	_set_language_export_status(
+		LanguagePacks.export_status_text(_i18n, result), "export"
+	)
+	return result
+
+
+func _on_language_copy_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	copy_language_export()
+
+
+func _on_language_export_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	export_language_tsv()
+
+
+## Deterministic pad routing while the Language Copy/Export pair owns focus.
+func language_export_handle_pad(action: String) -> bool:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	var on_copy := owner == _language_copy_button
+	var on_export := owner == _language_export_button
+	if not on_copy and not on_export:
+		return false
+	match action:
+		"ui_left", "ui_right":
+			var target: Button = (
+				_language_export_button if on_copy else _language_copy_button
+			)
+			if target == null or not target.is_visible_in_tree():
+				return false
+			_ring_target = target
+			target.grab_focus()
+			_update_focus_ring()
+			return true
+		"ui_accept":
+			if on_copy:
+				_on_language_copy_pressed()
+			else:
+				_on_language_export_pressed()
+			return true
+	return false
+
+
 func _refresh_settings_import_confirm_labels() -> void:
 	if _settings_import_confirm_title == null:
 		return
@@ -11634,6 +11999,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	):
 		if _keybind_export_pair_owns_focus():
 			copy_keybind_profiles_export()
+		elif _language_copy_button != null and (
+			_language_copy_button.has_focus()
+			or _language_export_button.has_focus()
+		):
+			copy_language_export()
 		else:
 			copy_settings_export()
 		get_viewport().set_input_as_handled()

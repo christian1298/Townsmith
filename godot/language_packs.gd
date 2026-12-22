@@ -144,10 +144,41 @@ const DEFAULT_FORMATS := {
 	},
 }
 
+## Copy / Export TSV (docs/16 §11h). Read-only presentation over every
+## modeled pack row; `NOT_AVAILABLE` marks an absent field and the cell also
+## carries a localized Missing reason.
+const NOT_AVAILABLE := "—"
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "language_packs.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1048576
+## Bounded a11y names/descriptions, including after pseudo expansion.
+const A11Y_MAX := 120
+const BUILTIN_CODES := ["en", "de"]
+const BUILTIN_SOURCE_PATH := "res://world_i18n.gd"
+const SKIP_REASON_FALLBACK := {
+	"invalid_json": "Invalid JSON",
+	"invalid_code": "Invalid locale code",
+	"invalid_keys": "Invalid keys",
+	"invalid_value": "Invalid value",
+	"duplicate_code": "Duplicate locale code",
+	"too_many_packs": "Too many packs",
+	"unreadable": "Unreadable file",
+}
+
 ## Test-only override used by `--language-pack-smoke`. Empty means
 ## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
 ## copy, so a smoke never leaks into another scene.
 static var _dir_override := ""
+
+static var _export_dir := ""
+static var _export_max_rows := MAX_EXPORT_ROWS
+static var _export_max_bytes := MAX_EXPORT_BYTES
+static var _last_copied_text := ""
+static var _last_exported_text := ""
+static var _last_export_path := ""
+static var _last_copy_result: Dictionary = {}
+static var _last_export_result: Dictionary = {}
 
 
 static func set_dir_override(dir: String) -> void:
@@ -159,10 +190,10 @@ static func pack_dir() -> String:
 
 
 ## Read every `*.json` in `dir` (default: `pack_dir()`). Returns
-## `{packs: [{code, name, direction, font, fallbacks, font_valid,
-## font_errors, number_format, number_format_valid, number_format_errors,
-## formats, formats_valid, formats_errors, keys}], skipped:
-## [{file, reason}]}`; both arrays are sorted. A missing
+## `{packs: [{code, name, version, direction, file, font, fallbacks,
+## font_valid, font_errors, number_format, number_format_valid,
+## number_format_errors, formats, formats_valid, formats_errors, keys}],
+## skipped: [{file, reason}]}`; both arrays are sorted. A missing
 ## directory is an empty result, not an error: a fresh installation simply
 ## has no packs.
 static func load_all(dir: String = "") -> Dictionary:
@@ -182,6 +213,9 @@ static func load_all(dir: String = "") -> Dictionary:
 		if _has_code(packs, str(pack["code"])):
 			skipped.append({"file": file_name, "reason": "duplicate_code"})
 			continue
+		# Keep the winning file name with the pack so diagnostics and the
+		# read-only TSV export can name its source path without a rescan.
+		pack["file"] = file_name
 		packs.append(pack)
 	packs.sort_custom(func(a, b): return str(a["code"]) < str(b["code"]))
 	skipped.sort_custom(func(a, b): return str(a["file"]) < str(b["file"]))
@@ -746,3 +780,733 @@ static func _has_control(text: String) -> bool:
 			if code != 9 and code != 10:
 				return true
 	return false
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# Read-only presentation over every modeled language-pack row: the two
+# built-in locales, each discovered pack in code order, and each skipped file
+# in file-name order. The active locale only marks a row Enabled; it never
+# filters the table. Nothing here writes a pack, changes the locale, or touches
+# a settings file - the only write is the explicit atomic TSV export.
+#
+# `reference_keys` is the English key set used for completeness. A row without
+# a key table (a skipped file, or a caller that did not pass built-in keys)
+# renders `NOT_AVAILABLE` plus a localized Missing reason instead of a
+# fabricated zero.
+
+static func _t(i18n, key: String, fallback: String, values: Dictionary = {}) -> String:
+	if i18n != null and i18n.has_method("t"):
+		return str(i18n.t(key, values))
+	return fallback
+
+
+static func _language_name(i18n, code: String, fallback: String) -> String:
+	if i18n != null and i18n.has_method("language_name"):
+		var name := str(i18n.language_name(code)).strip_edges()
+		if not name.is_empty():
+			return name
+	return fallback
+
+
+static func _number_text(i18n, value: int) -> String:
+	if i18n != null and i18n.has_method("format_int"):
+		return str(i18n.format_int(value))
+	return str(value)
+
+
+## Escape one TSV cell so the column shape always survives: a backslash becomes
+## `\\`, a tab `\t`, carriage return `\r`, and newline `\n`. Plain text stays
+## byte-identical.
+static func escape_tsv(value: String) -> String:
+	return value.replace("\\", "\\\\").replace("\t", "\\t").replace(
+		"\r", "\\r"
+	).replace("\n", "\\n")
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var header: PackedStringArray = PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts: PackedStringArray = PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+static func export_columns(i18n) -> Array:
+	return [
+		_t(i18n, "base.ui.language_packs.export.column.id", "ID"),
+		_t(i18n, "base.ui.language_packs.export.column.name", "Name"),
+		_t(i18n, "base.ui.language_packs.export.column.code", "Code"),
+		_t(i18n, "base.ui.language_packs.export.column.source", "Source"),
+		_t(i18n, "base.ui.language_packs.export.column.path", "Path"),
+		_t(i18n, "base.ui.language_packs.export.column.version", "Version"),
+		_t(i18n, "base.ui.language_packs.export.column.direction", "Direction"),
+		_t(i18n, "base.ui.language_packs.export.column.keys", "Keys"),
+		_t(i18n, "base.ui.language_packs.export.column.complete", "Complete"),
+		_t(i18n, "base.ui.language_packs.export.column.missing", "Missing"),
+		_t(i18n, "base.ui.language_packs.export.column.state", "State"),
+		_t(i18n, "base.ui.language_packs.export.column.reason", "Reason"),
+	]
+
+
+## One `{mark} [Missing: {reason}]` cell.
+static func missing_cell(i18n, reason_key: String, reason_fallback: String) -> String:
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.missing_cell",
+		"{mark} [Missing: {reason}]",
+		{
+			"mark": NOT_AVAILABLE,
+			"reason": _t(i18n, reason_key, reason_fallback),
+		}
+	)
+
+
+static func _percent_text(i18n, percent: int) -> String:
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.percent",
+		"{percent}%",
+		{"percent": _number_text(i18n, percent)}
+	)
+
+
+static func _state_text(i18n, enabled: bool) -> String:
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.state.enabled" if enabled
+		else "base.ui.language_packs.export.state.disabled",
+		"Enabled" if enabled else "Disabled"
+	)
+
+
+## Normalize a key container (pack dictionary, built-in array, or plain list)
+## to a lookup set. Anything else is "no key table".
+static func _key_set(raw) -> Dictionary:
+	var out := {}
+	if raw is Dictionary:
+		for key in (raw as Dictionary).keys():
+			out[str(key)] = true
+	elif raw is Array or raw is PackedStringArray:
+		for key in raw:
+			out[str(key)] = true
+	return out
+
+
+static func _has_key_table(raw) -> bool:
+	return raw is Dictionary or raw is Array or raw is PackedStringArray
+
+
+## `[completeness, missing]` cells against the English reference set. Missing
+## inputs render `NOT_AVAILABLE` with the matching reason.
+static func _completeness_cells(i18n, reference: Dictionary, raw_keys) -> Array:
+	if not _has_key_table(raw_keys):
+		var no_keys := missing_cell(
+			i18n,
+			"base.ui.language_packs.export.reason.no_keys",
+			"No key table"
+		)
+		return [no_keys, no_keys]
+	if reference.is_empty():
+		var no_reference := missing_cell(
+			i18n,
+			"base.ui.language_packs.export.reason.no_reference",
+			"No reference keys"
+		)
+		return [no_reference, no_reference]
+	var provided := _key_set(raw_keys)
+	var missing := 0
+	for key in reference.keys():
+		if not provided.has(key):
+			missing += 1
+	var total := reference.size()
+	var percent := int(round(100.0 * float(total - missing) / float(total)))
+	return [_percent_text(i18n, percent), _number_text(i18n, missing)]
+
+
+static func _key_count_cell(i18n, raw_keys) -> String:
+	if not _has_key_table(raw_keys):
+		return missing_cell(
+			i18n,
+			"base.ui.language_packs.export.reason.no_keys",
+			"No key table"
+		)
+	return _number_text(i18n, _key_set(raw_keys).size())
+
+
+static func _path_cell(i18n, root: String, file: String) -> String:
+	if file.is_empty():
+		return missing_cell(
+			i18n,
+			"base.ui.language_packs.export.reason.unknown_path",
+			"Unknown path"
+		)
+	var trimmed := root.strip_edges()
+	return file if trimmed.is_empty() else trimmed.path_join(file)
+
+
+static func _enabled_set(codes) -> Dictionary:
+	var out := {}
+	if codes is Array or codes is PackedStringArray:
+		for raw in codes:
+			var code := _normalize_locale(str(raw))
+			if not code.is_empty():
+				out[code] = true
+	return out
+
+
+static func _sorted_packs(packs: Array) -> Array:
+	var out: Array = []
+	for raw in packs:
+		if raw is Dictionary:
+			out.append(raw)
+	out.sort_custom(func(a, b):
+		var a_code := str(a.get("code", ""))
+		var b_code := str(b.get("code", ""))
+		if a_code != b_code:
+			return a_code < b_code
+		return str(a.get("file", "")) < str(b.get("file", ""))
+	)
+	return out
+
+
+static func _sorted_skipped(skipped: Array) -> Array:
+	var out: Array = []
+	for raw in skipped:
+		if raw is Dictionary:
+			out.append(raw)
+	out.sort_custom(func(a, b):
+		var a_file := str(a.get("file", ""))
+		var b_file := str(b.get("file", ""))
+		if a_file != b_file:
+			return a_file < b_file
+		return str(a.get("reason", "")) < str(b.get("reason", ""))
+	)
+	return out
+
+
+## Every modeled row in fixed order: built-in EN, built-in DE, packs by code,
+## skipped files by file name. `enabled_codes` marks the active locale(s);
+## `options` accepts `include_builtins` (default true), `builtin_keys` (code ->
+## key table), and `pack_dir` (default `pack_dir()`).
+static func export_rows(
+	i18n,
+	packs: Array,
+	skipped: Array,
+	reference_keys,
+	enabled_codes := [],
+	options := {}
+) -> Array:
+	var settings: Dictionary = options if options is Dictionary else {}
+	var include_builtins := bool(settings.get("include_builtins", true))
+	var raw_builtin = settings.get("builtin_keys", {})
+	var builtin_keys: Dictionary = raw_builtin if raw_builtin is Dictionary else {}
+	var root := str(settings.get("pack_dir", pack_dir())).strip_edges()
+	var reference := _key_set(reference_keys)
+	var enabled := _enabled_set(enabled_codes)
+	var ordered := _sorted_packs(packs)
+	var rows: Array = []
+	if include_builtins:
+		for code in BUILTIN_CODES:
+			rows.append(_builtin_row(i18n, code, builtin_keys, reference, enabled))
+	for pack in ordered:
+		rows.append(_pack_row(i18n, pack, reference, enabled, root, ordered))
+	for skip in _sorted_skipped(skipped):
+		rows.append(_skipped_row(i18n, skip, root))
+	return rows
+
+
+static func _builtin_row(
+	i18n,
+	code: String,
+	builtin_keys: Dictionary,
+	reference: Dictionary,
+	enabled: Dictionary
+) -> Array:
+	var raw_keys = builtin_keys.get(code, null)
+	var completeness := _completeness_cells(i18n, reference, raw_keys)
+	return [
+		"builtin:" + code,
+		_language_name(i18n, code, "English" if code == "en" else "Deutsch"),
+		code,
+		_t(i18n, "base.ui.language_packs.export.source.builtin", "Built-in"),
+		BUILTIN_SOURCE_PATH,
+		"1",
+		DEFAULT_DIRECTION,
+		_key_count_cell(i18n, raw_keys),
+		completeness[0],
+		completeness[1],
+		_state_text(i18n, enabled.has(_normalize_locale(code))),
+		"",
+	]
+
+
+static func _pack_row(
+	i18n,
+	pack: Dictionary,
+	reference: Dictionary,
+	enabled: Dictionary,
+	root: String,
+	packs: Array
+) -> Array:
+	var code := str(pack.get("code", "")).strip_edges()
+	var file := str(pack.get("file", "")).strip_edges()
+	var name := str(pack.get("name", "")).strip_edges()
+	if name.is_empty():
+		name = _language_name(i18n, code, code)
+	var raw_keys = pack.get("keys", null)
+	var completeness := _completeness_cells(i18n, reference, raw_keys)
+
+	var version_cell := missing_cell(
+		i18n,
+		"base.ui.language_packs.export.reason.no_version",
+		"No version"
+	)
+	var raw_version = pack.get("version", null)
+	if raw_version is int or raw_version is float:
+		version_cell = str(int(raw_version))
+
+	var direction_text := str(pack.get("direction", "")).strip_edges()
+	if direction_text.is_empty():
+		direction_text = direction(code, packs)
+
+	var reasons: Array = []
+	if not bool(pack.get("font_valid", true)):
+		reasons.append(_t(
+			i18n,
+			"base.ui.language_packs.export.reason.font",
+			"Font invalid"
+		))
+	if not bool(pack.get("number_format_valid", true)):
+		reasons.append(_t(
+			i18n,
+			"base.ui.language_packs.export.reason.number_format",
+			"Number format invalid"
+		))
+	if not bool(pack.get("formats_valid", true)):
+		reasons.append(_t(
+			i18n,
+			"base.ui.language_packs.export.reason.formats",
+			"Date formats invalid"
+		))
+
+	return [
+		"pack:" + code,
+		name,
+		code,
+		_t(i18n, "base.ui.language_packs.export.source.user", "User pack"),
+		_path_cell(i18n, root, file),
+		version_cell,
+		direction_text,
+		_key_count_cell(i18n, raw_keys),
+		completeness[0],
+		completeness[1],
+		_state_text(i18n, enabled.has(_normalize_locale(code))),
+		" · ".join(PackedStringArray(reasons)),
+	]
+
+
+static func _skipped_row(i18n, skip: Dictionary, root: String) -> Array:
+	var file := str(skip.get("file", "")).strip_edges()
+	var reason_code := str(skip.get("reason", "")).strip_edges()
+	var no_pack := missing_cell(
+		i18n,
+		"base.ui.language_packs.export.reason.not_loaded",
+		"Pack did not load"
+	)
+	var reason := _t(
+		i18n,
+		"base.ui.language_packs.export.skip." + reason_code,
+		str(SKIP_REASON_FALLBACK.get(reason_code, reason_code))
+	)
+	return [
+		"skipped:" + file,
+		no_pack,
+		no_pack,
+		_t(i18n, "base.ui.language_packs.export.source.skipped", "Skipped"),
+		_path_cell(i18n, root, file),
+		no_pack,
+		no_pack,
+		no_pack,
+		no_pack,
+		no_pack,
+		_state_text(i18n, false),
+		reason,
+	]
+
+
+static func export_summary(
+	i18n, packs: Array, skipped: Array, include_builtins: bool = true
+) -> String:
+	var locales := packs.size() + (BUILTIN_CODES.size() if include_builtins else 0)
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.summary",
+		"Language packs — {locales} locales · {packs} packs · {skipped} skipped",
+		{
+			"locales": _number_text(i18n, locales),
+			"packs": _number_text(i18n, packs.size()),
+			"skipped": _number_text(i18n, skipped.size()),
+		}
+	)
+
+
+## Fold control characters so a summary stays one comment line.
+static func export_header_safe(value: String) -> String:
+	return value.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip_edges()
+
+
+## Summary comment plus localized header and every modeled row, LF endings,
+## trailing newline. Empty when there is nothing modeled to export.
+static func build_export_text(
+	i18n,
+	packs: Array,
+	skipped: Array,
+	reference_keys,
+	enabled_codes := [],
+	options := {}
+) -> String:
+	var columns := export_columns(i18n)
+	var rows := export_rows(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+	if columns.is_empty() or rows.is_empty():
+		return ""
+	var settings: Dictionary = options if options is Dictionary else {}
+	var summary := export_header_safe(export_summary(
+		i18n,
+		packs,
+		skipped,
+		bool(settings.get("include_builtins", true))
+	))
+	return "# " + summary + "\n" + format_tsv(columns, rows) + "\n"
+
+
+static func export_text(
+	i18n,
+	packs: Array,
+	skipped: Array,
+	reference_keys,
+	enabled_codes := [],
+	options := {}
+) -> String:
+	return build_export_text(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+static func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds; non-positive values restore the shipped
+## constants.
+static func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+static func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+static func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+static func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(EXPORT_FILENAME)
+
+
+static func last_copied_text() -> String:
+	return _last_copied_text
+
+
+static func last_exported_text() -> String:
+	return _last_exported_text
+
+
+static func last_export_path() -> String:
+	return _last_export_path
+
+
+static func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+static func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+static func reset_export_state() -> void:
+	_export_dir = ""
+	_export_max_rows = MAX_EXPORT_ROWS
+	_export_max_bytes = MAX_EXPORT_BYTES
+	_last_copied_text = ""
+	_last_exported_text = ""
+	_last_export_path = ""
+	_last_copy_result = {}
+	_last_export_result = {}
+
+
+## Copy every modeled row as TSV. The exact text is always recorded locally;
+## the injectable `clipboard_seam(text) -> bool` is the headless test hook, and
+## the real DisplayServer clipboard is used only when available. A headless or
+## refused clipboard reports an honest unavailable status instead of
+## pretending the write happened.
+static func copy_export(
+	i18n,
+	packs: Array,
+	skipped: Array,
+	reference_keys,
+	enabled_codes := [],
+	options := {},
+	clipboard_seam := Callable()
+) -> Dictionary:
+	var rows := export_rows(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+	}
+	if rows.is_empty():
+		result["reason"] = "no_rows"
+		_last_copy_result = result.duplicate(true)
+		return result
+	var text := build_export_text(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+	result["ok"] = true
+	result["text"] = text
+	_last_copied_text = text
+	var headless := DisplayServer.get_name() == "headless"
+	if clipboard_seam.is_valid():
+		var accepted = clipboard_seam.call(text)
+		if accepted == null or bool(accepted):
+			result["clipboard"] = true
+			result["written"] = true
+			result["status"] = "copied"
+		else:
+			result["status"] = "unavailable"
+			result["reason"] = "seam_refused"
+	elif not headless and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(text)
+		result["clipboard"] = true
+		result["written"] = true
+		result["status"] = "copied"
+	else:
+		result["status"] = "unavailable"
+		result["reason"] = "headless" if headless else "no_clipboard"
+	_last_copy_result = result.duplicate(true)
+	return result
+
+
+## Export every modeled row through a sibling `.tmp` plus rename so a partial
+## file never appears under the final name. `path` overrides the configured
+## target (a directory or trailing slash joins the filename). Refusal statuses
+## are `empty` (no modeled rows), `too_large` (`rows_cap` / `bytes_cap`), and
+## `failed` (`mkdir_failed` / `open_failed` / `write_failed` /
+## `rename_failed`).
+static func export_tsv(
+	i18n,
+	packs: Array,
+	skipped: Array,
+	reference_keys,
+	enabled_codes := [],
+	options := {},
+	path := ""
+) -> Dictionary:
+	var rows := export_rows(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": rows.size(),
+		"bytes": 0,
+		"written": false,
+		"text": "",
+	}
+	if rows.is_empty():
+		result["reason"] = "no_rows"
+		_last_export_result = result.duplicate(true)
+		return result
+	var content := build_export_text(
+		i18n, packs, skipped, reference_keys, enabled_codes, options
+	)
+	if rows.size() > _export_max_rows:
+		result["status"] = "too_large"
+		result["reason"] = "rows_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	if content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "bytes_cap"
+		_last_export_result = result.duplicate(true)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	# A file where the directory belongs is a directory failure even though
+	# Godot may report the path as existing.
+	if FileAccess.file_exists(abs_dir):
+		fail_reason = "mkdir_failed"
+	elif make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["written"] = true
+	result["text"] = content
+	_last_exported_text = content
+	_last_export_path = abs_path
+	_last_export_result = result.duplicate(true)
+	return result
+
+
+## Localized, bounded status copy for a Copy result.
+static func copy_status_text(i18n, result: Dictionary) -> String:
+	var rows := _number_text(i18n, int(result.get("rows", 0)))
+	match str(result.get("status", "")):
+		"copied":
+			return _t(
+				i18n,
+				"base.ui.language_packs.export.copied",
+				"Copied {rows} language-pack rows.",
+				{"rows": rows}
+			)
+		"unavailable":
+			return _t(
+				i18n,
+				"base.ui.language_packs.export.copy_unavailable",
+				"Clipboard unavailable; {rows} language-pack rows recorded.",
+				{"rows": rows}
+			)
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.copy_empty",
+		"No language packs to copy."
+	)
+
+
+## Localized, bounded status copy for an Export result.
+static func export_status_text(i18n, result: Dictionary) -> String:
+	var rows := _number_text(i18n, int(result.get("rows", 0)))
+	match str(result.get("status", "")):
+		"exported":
+			return _t(
+				i18n,
+				"base.ui.language_packs.export.exported",
+				"Exported {rows} language-pack rows to {file}.",
+				{
+					"rows": rows,
+					"file": str(result.get("path", "")).get_file(),
+				}
+			)
+		"too_large":
+			return _t(
+				i18n,
+				"base.ui.language_packs.export.export_too_large",
+				"Language packs too large to export."
+			)
+		"failed":
+			return _t(
+				i18n,
+				"base.ui.language_packs.export.export_failed",
+				"Export failed: {reason}.",
+				{"reason": str(result.get("reason", ""))}
+			)
+	return _t(
+		i18n,
+		"base.ui.language_packs.export.export_empty",
+		"No language packs to export."
+	)
+
+
+## Bounded a11y name/description for the Copy and Export actions.
+static func action_a11y(i18n) -> Dictionary:
+	return {
+		"copy": {
+			"name": _bounded_a11y(_t(
+				i18n,
+				"base.ui.language_packs.export.a11y.copy",
+				"Copy language packs as TSV."
+			)),
+			"description": _bounded_a11y(_t(
+				i18n,
+				"base.ui.language_packs.export.a11y.copy_desc",
+				"Copies every language-pack row as TSV text."
+			)),
+		},
+		"export": {
+			"name": _bounded_a11y(_t(
+				i18n,
+				"base.ui.language_packs.export.a11y.export",
+				"Export language packs as TSV."
+			)),
+			"description": _bounded_a11y(_t(
+				i18n,
+				"base.ui.language_packs.export.a11y.export_desc",
+				"Writes every language-pack row to a TSV file."
+			)),
+		},
+	}
+
+
+static func _bounded_a11y(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= A11Y_MAX:
+		return trimmed
+	return trimmed.substr(0, A11Y_MAX - 1) + "…"
