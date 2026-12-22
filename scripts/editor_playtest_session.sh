@@ -4,52 +4,159 @@
 # Usage:
 #   GODOT=/path/to/godot ./scripts/editor_playtest_session.sh [output-directory]
 #   GODOT=/path/to/godot ./scripts/editor_playtest_session.sh --smoke [output-directory]
+#   GODOT=/path/to/godot ./scripts/editor_playtest_session.sh --json [--smoke] [output-directory]
 #
 # The normal path opens the windowed editor. `--smoke` runs headless for about
 # two seconds and only checks the wrapper itself, so it works on CI and on a
 # machine with no display. Metrics and generated notes stay local.
+#
+# --json prints exactly one compact JSON object on stdout instead of the text
+# markers (Godot output then goes to stderr and godot.log):
+#   {"actions":N,"duration_s":N,"files":["editor_metrics.json",
+#    "editor_session.md","godot.log"],"history_max":N,
+#    "last_save":{"rooms":N|null,"solid_voxels":N|null}|null,
+#    "session":"editor","status":"ok"}
+# `files` lists the captured files that exist, relative to the session
+# directory; the object carries no timestamps or absolute paths. Failures keep
+# the text exit code and print:
+#   {"code":"<stable code>","message":"<bounded>","status":"error","step":"<name>"}
+# Strict arguments: duplicate flags, --json=VALUE, unknown flags, and a second
+# positional are rejected with a bounded stderr message and exit 2.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
 
 usage() {
-	sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
+# Collapse a diagnostic into one line and bound it.
+bound_text() {
+	local text="$1" limit="${2:-512}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	if (( ${#text} > limit )); then
+		text="${text:0:limit-3}..."
+	fi
+	printf '%s' "$text"
+}
+
+# Replace absolute path tokens so a JSON error never leaks a local path.
+path_free() {
+	printf '%s' "$1" | sed -E 's#(^|[^[:alnum:]_.~-])/[^[:space:]]*#\1<path>#g'
+}
+
+# One bounded error object; stdout stays a single JSON line. Messages passed
+# here never contain absolute paths.
+emit_error_json() { # step code message
+	python3 - "$1" "$2" "$3" <<'PY'
+import json
+import sys
+
+step, code, message = sys.argv[1:4]
+
+
+def bound(value, limit):
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+doc = {
+    "code": bound(code, 64),
+    "message": bound(message, 200),
+    "status": "error",
+    "step": bound(step, 32),
+}
+print(json.dumps(doc, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+PY
+}
+
+# Strict CLI failure. Text mode keeps the historical message plus usage; JSON
+# mode gets the error object and a bounded diagnostic instead. Exits 2.
+cli_error() { # legacy code message
+	local legacy="$1" code="$2" message="$3"
+	if (( JSON_HINT )); then
+		emit_error_json arguments "$code" "$(path_free "$message")"
+		printf 'editor_playtest_session: %s\n' "$(bound_text "$message")" >&2
+	else
+		echo "$legacy" >&2
+		usage >&2
+	fi
+	exit 2
+}
+
+# A runtime failure: JSON mode adds one error object, both modes keep the
+# caller's stderr diagnostics and the historical exit code.
+runtime_error() { # step code message exit_code
+	if (( JSON )); then
+		emit_error_json "$1" "$2" "$3"
+	fi
+	exit "$4"
+}
+
+JSON=0
+JSON_SET=0
+JSON_HINT=0
 SMOKE=0
+SMOKE_SET=0
 OUT_DIR=""
+OUT_SET=0
+
+# Hint for argument errors: --json was requested somewhere on the command
+# line, so a strict-CLI failure still emits the machine-readable error object.
 for arg in "$@"; do
 	case "$arg" in
+		--json|--json=*) JSON_HINT=1 ;;
+	esac
+done
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
 		-h|--help|help)
 			usage
 			exit 0
 			;;
 		--smoke)
+			(( SMOKE_SET == 0 )) || cli_error "Duplicate option: --smoke" duplicate_smoke "duplicate argument: --smoke"
 			SMOKE=1
+			SMOKE_SET=1
+			;;
+		--json)
+			(( JSON_SET == 0 )) || cli_error "Duplicate option: --json" duplicate_json "duplicate argument: --json"
+			JSON=1
+			JSON_SET=1
+			;;
+		--json=*)
+			cli_error "Unknown option: $1" invalid_json_value "invalid argument: $1"
 			;;
 		--*)
-			echo "Unknown option: $arg" >&2
-			usage >&2
-			exit 2
+			cli_error "Unknown option: $1" unknown_option "unknown argument: $1"
 			;;
 		*)
-			if [[ -n "$OUT_DIR" ]]; then
+			if (( OUT_SET )); then
 				echo "Only one output directory may be given." >&2
+				if (( JSON_HINT )); then
+					emit_error_json arguments unexpected_positional "unexpected positional argument: $(bound_text "$(path_free "$1")" 64)"
+				fi
 				exit 2
 			fi
-			OUT_DIR="$arg"
+			OUT_DIR="$1"
+			OUT_SET=1
 			;;
 	esac
+	shift
 done
 
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1 && [[ ! -x "$GODOT_BIN" ]]; then
 	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
-	exit 2
+	runtime_error launch godot_missing "Godot binary not found (set GODOT=/path/to/godot)" 2
 fi
 
 OUT_DIR="${OUT_DIR:-$ROOT/editor_playtest_sessions/$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "$OUT_DIR"
+if ! mkdir -p "$OUT_DIR"; then
+	runtime_error prepare output_dir_failed "cannot create the output directory" 1
+fi
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 LOG="$OUT_DIR/godot.log"
 SESSION_JSON="$OUT_DIR/editor_metrics.json"
@@ -63,10 +170,12 @@ RENDER_JSON="${EDITOR_PLAYTEST_RENDER_JSON:-}"
 
 # Render editor_session.md from the collected snapshot. Keeping it in one
 # function lets the smoke exercise the report with a synthetic snapshot (see
-# EDITOR_PLAYTEST_RENDER_JSON) without launching Godot.
-render_session_md() {
+# EDITOR_PLAYTEST_RENDER_JSON) without launching Godot. `quiet` suppresses the
+# text marker so --json can keep stdout to one object.
+render_session_md() { # quiet (1 = no stdout marker)
+	local quiet="${1:-0}"
 	python3 - "$SESSION_JSON" "$SESSION_MD" "$BUILD_COMMIT" "$START_UTC" "$END_UTC" \
-		"$WALL_DURATION_S" "$GODOT_STATUS" "$OUT_DIR" <<'PY'
+		"$WALL_DURATION_S" "$GODOT_STATUS" "$OUT_DIR" "$quiet" <<'PY'
 import json
 import pathlib
 import sys
@@ -79,6 +188,7 @@ ended = sys.argv[5]
 wall_duration = float(sys.argv[6])
 godot_status = sys.argv[7]
 out_dir = pathlib.Path(sys.argv[8])
+quiet = len(sys.argv) > 9 and sys.argv[9] == "1"
 data = json.loads(metrics_path.read_text())
 if not isinstance(data, dict):
     data = {}
@@ -236,7 +346,83 @@ The metrics snapshot records counts and stable tags only. It contains no cell co
 """
 
 out_path.write_text(markdown)
-print(f"EDITOR_PLAYTEST_SESSION status=ok dir={out_dir} actions={total_actions} duration_s={duration:.1f}")
+if not quiet:
+    print(f"EDITOR_PLAYTEST_SESSION status=ok dir={out_dir} actions={total_actions} duration_s={duration:.1f}")
+PY
+}
+
+# Write the report and turn a Python failure into the same error path as a
+# failed session.
+write_report() {
+	local quiet="$1" rc=0
+	set +e
+	render_session_md "$quiet"
+	rc=$?
+	set -e
+	if (( rc != 0 )); then
+		runtime_error report report_failed "failed to write the session report" "$rc"
+	fi
+}
+
+# Emit the one-line success object. Field order is sorted for a stable
+# contract; `files` is relative to the session directory and only lists files
+# that exist, so render-only sessions omit godot.log.
+emit_success_json() {
+	JSON_METRICS="$SESSION_JSON" JSON_OUT_DIR="$OUT_DIR" python3 - <<'PY'
+import json
+import os
+import pathlib
+
+out_dir = pathlib.Path(os.environ["JSON_OUT_DIR"])
+try:
+    data = json.loads(pathlib.Path(os.environ["JSON_METRICS"]).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    data = {}
+if not isinstance(data, dict):
+    data = {}
+
+
+def as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def as_float(value):
+    try:
+        return round(float(value), 3)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+actions = data.get("actions")
+total_actions = 0
+if isinstance(actions, dict):
+    for value in actions.values():
+        total_actions += max(0, as_int(value))
+
+raw_save = data.get("last_save")
+last_save = None
+if isinstance(raw_save, dict) and raw_save:
+    last_save = {
+        "rooms": as_int(raw_save["rooms"]) if "rooms" in raw_save else None,
+        "solid_voxels": as_int(raw_save["solid_voxels"]) if "solid_voxels" in raw_save else None,
+    }
+
+known = ("editor_metrics.json", "editor_session.md", "godot.log")
+files = sorted(name for name in known if (out_dir / name).is_file())
+
+payload = {
+    "actions": total_actions,
+    "duration_s": as_float(data.get("duration_s")),
+    "files": files,
+    "history_max": as_int(data.get("history_max")),
+    "last_save": last_save,
+    "session": "editor",
+    "status": "ok",
+}
+print(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
 PY
 }
 
@@ -245,20 +431,34 @@ PY
 if [[ -n "$RENDER_JSON" ]]; then
 	if [[ ! -f "$RENDER_JSON" ]]; then
 		echo "Editor playtest render source missing: $RENDER_JSON" >&2
-		exit 2
+		runtime_error render render_source_missing "render source file not found" 2
 	fi
 	cp -f "$RENDER_JSON" "$SESSION_JSON"
 	GODOT_STATUS=0
 	END_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	WALL_DURATION_S=0
-	render_session_md
-	echo "Editor playtest session written to $OUT_DIR"
+	if (( JSON )); then
+		write_report 1
+		emit_success_json
+	else
+		write_report 0
+		echo "Editor playtest session written to $OUT_DIR"
+	fi
 	exit 0
 fi
 
 if [[ ! -f "$ROOT/godot/bin/libtownsmith_core.so" ]]; then
-	echo "GDExtension library missing; building debug..."
-	"$ROOT/scripts/build_godot_ext.sh" debug
+	if (( JSON )); then
+		echo "GDExtension library missing; building debug..." >&2
+		set +e
+		"$ROOT/scripts/build_godot_ext.sh" debug >&2
+		BUILD_RC=$?
+		set -e
+		(( BUILD_RC == 0 )) || runtime_error build build_failed "failed to build the GDExtension library" "$BUILD_RC"
+	else
+		echo "GDExtension library missing; building debug..."
+		"$ROOT/scripts/build_godot_ext.sh" debug
+	fi
 fi
 
 # A clean worktree has no .godot cache yet. Import before the run so the
@@ -288,7 +488,12 @@ if [[ ${#RUN_TIMEOUT[@]} -gt 0 ]]; then
 fi
 
 set +e
-"${CMD[@]}" 2>&1 | tee "$LOG"
+if (( JSON )); then
+	# Keep stdout reserved for the single JSON object.
+	"${CMD[@]}" 2>&1 | tee "$LOG" >&2
+else
+	"${CMD[@]}" 2>&1 | tee "$LOG"
+fi
 GODOT_STATUS=${PIPESTATUS[0]}
 set -e
 
@@ -299,11 +504,12 @@ MARKER="$(grep -E '^EDITOR_PLAYTEST ' "$LOG" | tail -1 || true)"
 if [[ -z "$MARKER" ]]; then
 	echo "Editor playtest session failed: no EDITOR_PLAYTEST marker (Godot exit $GODOT_STATUS)." >&2
 	echo "Check $LOG; the editor must exit cleanly so _exit_tree can write metrics." >&2
-	exit 1
+	runtime_error session marker_missing "no EDITOR_PLAYTEST marker (Godot exit $GODOT_STATUS)" 1
 fi
 if [[ "$MARKER" != *"status=ok"* ]]; then
 	echo "Editor playtest session failed: $MARKER" >&2
-	exit 1
+	MARKER_SAFE="$(printf '%s' "$MARKER" | sed -E 's/ path=[^ ]+//')"
+	runtime_error session marker_failed "$MARKER_SAFE" 1
 fi
 
 # Prefer the absolute path the editor printed. Fall back to the newest file in
@@ -325,7 +531,7 @@ fi
 if [[ -z "$METRICS_SRC" || ! -f "$METRICS_SRC" ]]; then
 	echo "Editor playtest session failed: editor_metrics.json not found." >&2
 	echo "Marker: $MARKER" >&2
-	exit 1
+	runtime_error collect metrics_missing "editor_metrics.json not found" 1
 fi
 
 if [[ "$METRICS_SRC" != "$SESSION_JSON" ]]; then
@@ -333,12 +539,16 @@ if [[ "$METRICS_SRC" != "$SESSION_JSON" ]]; then
 fi
 if [[ ! -f "$SESSION_JSON" ]]; then
 	echo "Editor playtest session failed: missing $SESSION_JSON" >&2
-	exit 1
+	runtime_error collect metrics_missing "editor_metrics.json not found" 1
 fi
 
-render_session_md
-
-echo "Editor playtest session written to $OUT_DIR"
+if (( JSON )); then
+	write_report 1
+	emit_success_json
+else
+	write_report 0
+	echo "Editor playtest session written to $OUT_DIR"
+fi
 if [[ $GODOT_STATUS -ne 0 ]]; then
 	echo "Warning: Godot exited with status $GODOT_STATUS after writing the session." >&2
 fi
