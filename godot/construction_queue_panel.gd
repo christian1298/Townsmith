@@ -85,12 +85,12 @@ const TRADES := {
 	"engineer": {"key": "base.ui.building_detail.trade.engineer", "fallback": "Engineer"},
 }
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const REASON_COLOR := Color(0.94, 0.78, 0.58)
-const STATUS_COLOR := Color(0.62, 0.86, 0.66)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const Design = preload("res://ui_theme.gd")
+
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const REASON_COLOR := Design.ACCENT
+const STATUS_COLOR := Design.SUCCESS
 
 var _i18n
 var _title: Label
@@ -141,7 +141,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "ConstructionQueueTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -150,7 +150,7 @@ func _init() -> void:
 	_summary = Label.new()
 	_summary.name = "ConstructionQueueSummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_summary.add_theme_font_size_override("font_size", 13)
+	_summary.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_summary.add_theme_color_override("font_color", TEXT_COLOR)
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
@@ -163,15 +163,15 @@ func _init() -> void:
 	_filter_button.clip_text = true
 	_filter_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_filter_button.custom_minimum_size = Vector2(0.0, 24.0)
-	_filter_button.add_theme_font_size_override("font_size", 12)
+	_filter_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_filter_button.add_theme_color_override("font_color", TEXT_COLOR)
 	_filter_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	_filter_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 	_filter_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	_filter_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
-	_filter_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-	_filter_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-	_filter_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_filter_button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	_filter_button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	_filter_button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	_filter_button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 	_filter_button.pressed.connect(_on_filter_pressed)
 	add_child(_filter_button)
 
@@ -182,22 +182,22 @@ func _init() -> void:
 	_sort_button.clip_text = true
 	_sort_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_sort_button.custom_minimum_size = Vector2(0.0, 24.0)
-	_sort_button.add_theme_font_size_override("font_size", 12)
+	_sort_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_sort_button.add_theme_color_override("font_color", TEXT_COLOR)
 	_sort_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	_sort_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 	_sort_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	_sort_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
-	_sort_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-	_sort_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-	_sort_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_sort_button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	_sort_button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	_sort_button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	_sort_button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 	_sort_button.pressed.connect(_on_sort_pressed)
 	add_child(_sort_button)
 
 	_phases = Label.new()
 	_phases.name = "ConstructionQueuePhases"
 	_phases.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_phases.add_theme_font_size_override("font_size", 12)
+	_phases.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_phases.add_theme_color_override("font_color", DETAIL_COLOR)
 	_phases.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_phases.focus_mode = Control.FOCUS_NONE
@@ -206,7 +206,7 @@ func _init() -> void:
 	_reason = Label.new()
 	_reason.name = "ConstructionQueueReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_reason.add_theme_font_size_override("font_size", 12)
+	_reason.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_reason.add_theme_color_override("font_color", REASON_COLOR)
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
@@ -221,15 +221,15 @@ func _init() -> void:
 		button.clip_text = true
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 24.0)
-		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
-		button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-		button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
 		add_child(button)
@@ -237,7 +237,7 @@ func _init() -> void:
 
 	_overflow = Label.new()
 	_overflow.name = "ConstructionQueueOverflow"
-	_overflow.add_theme_font_size_override("font_size", 11)
+	_overflow.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_overflow.add_theme_color_override("font_color", DETAIL_COLOR)
 	_overflow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overflow.focus_mode = Control.FOCUS_NONE
@@ -261,7 +261,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "ConstructionQueueStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", STATUS_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -271,7 +271,7 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "ConstructionQueueHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
@@ -1077,24 +1077,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2302,19 +2291,6 @@ func _number_or_null(value):
 func _set_a11y(label: Label, name_text: String, description: String) -> void:
 	label.accessibility_name = _clip(name_text, A11Y_NAME_LIMIT)
 	label.accessibility_description = _clip(description, A11Y_DESCRIPTION_LIMIT)
-
-
-func _row_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(width)
-	style.set_corner_radius_all(5)
-	style.content_margin_left = 8.0
-	style.content_margin_right = 8.0
-	style.content_margin_top = 2.0
-	style.content_margin_bottom = 2.0
-	return style
 
 
 func _fmt_int(value: int) -> String:
