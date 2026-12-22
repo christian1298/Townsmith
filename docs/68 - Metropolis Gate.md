@@ -490,7 +490,9 @@ One local developer run (Ryzen 9 7950X, Linux, Godot 4.7.2 headless; timings are
 
 ### 7.6 250k frame-budget route — PR #136
 
-`godot/metropolis_gate.gd` builds a deterministic 250k-box city (500 × 500 at 10 m spacing, 1–15 stories) and runs a fixed 120 s camera route after a 15 s warm-up. `scripts/bench_metropolis_gate.sh` runs headless setup twice, then a display-backed frame capture, and writes `benchmarks/results/metropolis_gate.json`. After a measured route, `scripts/metropolis_gate_summary.py` exits 0 when every docs/68 frame threshold is met and 1 when one is missed; bad run input exits 2. The JSON and `METROPOLIS_GATE` markers are unchanged.
+`godot/metropolis_gate.gd` builds a deterministic 250k-box city (500 × 500 at 10 m spacing, 1–15 stories) and runs a fixed 120 s camera route after a 15 s warm-up. `scripts/bench_metropolis_gate.sh` runs headless setup twice, then a display-backed frame capture, and writes `benchmarks/results/metropolis_gate.json`. After a measured route, `scripts/metropolis_gate_summary.py` exits 0 when every docs/68 frame threshold is met and 1 when one is missed; bad run input exits 2. The default JSON document and `METROPOLIS_GATE` markers are unchanged.
+
+`--json` replaces the marker lines on stdout with one compact deterministic summary object: `status` (`pass`/`fail`), `gate`, `gate_result`, `gate_scope`, `scene`, `runs`, `reference_rig`, `checks_total`, `checks_failed`, the per-check `checks` map, sorted `failed_checks`, the rounded median `results`, and the output file's base name. The exit code is unchanged, and the object carries no timestamp or absolute path. Arguments are strict: unknown flags, duplicate flags, `--json=VALUE`, and stray positionals exit 2 (one bounded error object on stdout when `--json` was requested), as do unreadable run/setup JSON and unwritable output.
 
 ```bash
 DISPLAY=:0 XAUTHORITY=/run/user/1000/xauth_gVAeqM XDG_RUNTIME_DIR=/run/user/1000 \
