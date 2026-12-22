@@ -1,5 +1,7 @@
 extends Control
 
+const Design = preload("res://ui_theme.gd")
+
 ## Compact per-layer key drawn in the dedicated row between the minimap square
 ## and the footer. Purely presentational: no source reads, no focus stop, and
 ## no mouse capture (clicks pass through to the panel/world as before). Colors
@@ -14,6 +16,8 @@ extends Control
 ## `user://exports/minimap_legend.tsv` write. Exporting is read-only: it never
 ## mutates the entries, their status, the minimap view, a store, or a save.
 
+## Micro-key type sizes are a fit-to-width layout budget (a whole layer's key
+## in two short rows), not chrome: the row shrinks instead of overflowing.
 const FONT_SIZE := 8
 const MIN_FONT_SIZE := 6
 const PAD_X := 3.0
@@ -26,10 +30,11 @@ const MULTI_GAP := 1.0
 const SWATCH_LABEL_GAP := 2.0
 const ENTRY_GAP := 3.0
 
-const PANEL_BG := Color(0.08, 0.10, 0.14, 0.88)
-const PANEL_BORDER := Color(0.35, 0.42, 0.50, 0.65)
-const TEXT_COLOR := Color(0.82, 0.87, 0.92)
-const STATUS_COLOR := Color(0.68, 0.75, 0.82)
+## Chrome from the design tokens; entry swatch colours stay palette data.
+const PANEL_BG := Design.SURFACE_ALT
+const PANEL_BORDER := Design.BORDER
+const TEXT_COLOR := Design.TEXT
+const STATUS_COLOR := Design.TEXT_MUTED
 
 var _entries: Array = []
 var _status_mode := "ok"
@@ -245,8 +250,10 @@ func swatch_layout() -> Array:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), PANEL_BG, true)
-	draw_rect(Rect2(Vector2.ZERO, size), PANEL_BORDER, false, 1.0)
+	draw_style_box(
+		Design.box(PANEL_BG, PANEL_BORDER, 1, Design.RADIUS_SMALL, Vector4.ZERO),
+		Rect2(Vector2.ZERO, size)
+	)
 	var layout := layout_state()
 	var font := ThemeDB.fallback_font
 	var font_size := int(layout.get("font_size", FONT_SIZE))

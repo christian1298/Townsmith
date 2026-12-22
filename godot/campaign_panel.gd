@@ -10,6 +10,7 @@ extends PanelContainer
 const ContentI18n = preload("res://content_i18n.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 ## A short reveal when the panel comes back after the tutorial is replayed
 ## (`Shift+K` twice). `UiMotion.duration()` clamps it and makes it instant
@@ -32,9 +33,6 @@ const ACTION_A11Y_DESC_MAX := 240
 const STATUS_MAX := 160
 const LIVE_MAX := 120
 const A11Y_LIVE_POLITE := 1
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
-const TEXT_COLOR := Color(0.86, 0.9, 0.95)
 
 ## English fallbacks for the per-step one-line instructions. These mirror
 ## `core_city::tutorial::TutorialStep::hint()`; the localized table is the
@@ -90,33 +88,27 @@ func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
 	accessibility_live = 1
 
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.88)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(12)
-	add_theme_stylebox_override("panel", style)
+	Design.apply_panel(self)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", Design.SPACE_XS)
 	add_child(box)
 
 	_title = Label.new()
 	_title.text = "First Settlement"
-	_title.add_theme_font_size_override("font_size", 18)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	box.add_child(_title)
 
 	_progress = Label.new()
-	_progress.add_theme_font_size_override("font_size", 13)
-	_progress.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	_progress.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_progress.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_progress.accessibility_name = "Step progress"
 	box.add_child(_progress)
 
 	for step in STEPS:
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 8)
+		row.add_theme_constant_override("separation", Design.SPACE_S)
 		var mark := Label.new()
 		mark.custom_minimum_size = Vector2(18.0, 0.0)
 		mark.text = "•"
@@ -139,15 +131,15 @@ func _init() -> void:
 	_step_hint = Label.new()
 	_step_hint.name = "StepHint"
 	_step_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_step_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
-	_step_hint.add_theme_font_size_override("font_size", 13)
+	_step_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	_step_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_step_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_step_hint.focus_mode = Control.FOCUS_NONE
 	_step_hint.visible = false
 	box.add_child(_step_hint)
 
 	_population = Label.new()
-	_population.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	_population.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	box.add_child(_population)
 
 	# Persistent free-play guidance after the tutorial completes. The world
@@ -156,8 +148,8 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "FreePlayHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_color_override("font_color", Color(0.7, 0.9, 1.0))
-	_hint.add_theme_font_size_override("font_size", 13)
+	_hint.add_theme_color_override("font_color", Design.INFO)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_hint.visible = false
 	box.add_child(_hint)
 
@@ -166,7 +158,7 @@ func _init() -> void:
 	# the panel is visible with a modeled tutorial state.
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "CampaignObjectiveActions"
-	_action_bar.add_theme_constant_override("separation", 6)
+	_action_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	_action_bar.visible = false
 	box.add_child(_action_bar)
 
@@ -181,8 +173,8 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "CampaignObjectiveExportStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -280,20 +272,20 @@ func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 		var title := _step_title(step_id)
 		_rows[index].text = title
 		_row_marks[index].text = "✓" if done else ("→" if is_current else "•")
-		_rows[index].add_theme_color_override(
-			"font_color",
-			Color(0.6, 0.95, 0.65) if done else (Color(1.0, 0.88, 0.45) if is_current else Color(0.75, 0.8, 0.88))
-		)
+		var row_color := Design.SUCCESS if done \
+			else (Design.ACCENT if is_current else Design.TEXT_MUTED)
+		_rows[index].add_theme_color_override("font_color", row_color)
+		_row_marks[index].add_theme_color_override("font_color", row_color)
 		_rows[index].accessibility_name = _row_state_prefix(done, is_current) + title
 
 	var founded := complete and population >= FOUNDED_POPULATION
 	if complete:
 		_footer.text = _t("base.ui.campaign.complete", "Settlement founded")
-		_footer.add_theme_color_override("font_color", Color(0.6, 0.95, 0.65))
+		_footer.add_theme_color_override("font_color", Design.SUCCESS)
 	else:
 		var next_title := _step_title(current_id) if current_id != "" else ""
 		_footer.text = _t("base.ui.campaign.next", "Next: {title}", {"title": next_title})
-		_footer.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
+		_footer.add_theme_color_override("font_color", Design.ACCENT)
 	_update_step_hint(current_id, complete)
 	_population.text = _t("base.ui.campaign.population", "Population {population}", {
 		"population": _i18n.format_int(population) if _i18n != null else str(population),
@@ -701,33 +693,17 @@ func _make_action_button(fallback: String, node_name: String, which: String) -> 
 	button.disabled = true
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	button.add_theme_stylebox_override("normal", _action_style(
-		Color(0.1, 0.13, 0.17, 0.72), Color(0.35, 0.42, 0.5, 0.8), 1))
-	button.add_theme_stylebox_override("hover", _action_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("pressed", _action_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("focus", _action_style(
-		FOCUS_FILL, FOCUS_BORDER, 2))
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	button.focus_entered.connect(_on_action_focus_entered.bind(which))
 	return button
-
-
-func _action_style(fill: Color, border: Color, width: int) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = fill
-	style.border_color = border
-	style.set_border_width_all(width)
-	style.set_corner_radius_all(4)
-	style.set_content_margin_all(6)
-	return style
 
 
 func _refresh_action_labels() -> void:

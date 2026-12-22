@@ -3,6 +3,7 @@ extends Control
 const BusLines = preload("res://bus_lines.gd")
 const OverlayPalette = preload("res://overlay_palette.gd")
 const MinimapLegendControl = preload("res://minimap_legend.gd")
+const Design = preload("res://ui_theme.gd")
 
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
 ## and seven data layers: Base, Services, Traffic, Zones, Districts, Transit,
@@ -66,7 +67,7 @@ const ACTION_H := 16.0
 const ACTION_ROW_GAP := 2.0
 ## Two action rows: the layer export pair and the legend key export pair.
 const ACTION_ROWS := 2
-const ACTION_FONT_SIZE := 9
+const ACTION_FONT_SIZE := Design.TYPE_CAPTION
 ## Minimap legend copy/export caps (matching the research/TSV pattern).
 const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "minimap.tsv"
@@ -224,11 +225,16 @@ const MARKER_RADIUS := 4.0
 const CAMERA_CONE_PX := 30.0
 const CAMERA_CONE_DEG := 34.0
 
-const PANEL_BG := Color(0.06, 0.08, 0.11, 0.86)
-const MAP_BG := Color(0.10, 0.13, 0.17, 0.92)
-const BORDER := Color(0.55, 0.62, 0.70, 0.85)
+## Chrome reads from the design tokens (docs/13 §7.1). The layer palette below
+## stays literal: those colours are map data, not chrome.
+const MAP_BG := Design.SURFACE_ALT
+const BORDER := Design.BORDER
+## Off-mode palette focus, mirroring `OverlayPalette.minimap("off")["focus"]`.
+## The live ring follows the active colour mode through `_palette["focus"]`.
 const FOCUS_COLOR := Color(0.98, 0.82, 0.36)
-const TEXT_COLOR := Color(0.86, 0.90, 0.94)
+const TEXT_COLOR := Design.TEXT
+## Compact padding that keeps the 16-18 px control rows on their old heights.
+const CONTROL_MARGINS := Vector4(Design.SPACE_S, 1, Design.SPACE_S, 1)
 const ROAD_COLOR := Color(0.78, 0.78, 0.72)
 ## Shipped one-way arrow amber, matching the world road overlay's arrow color.
 const ONE_WAY_COLOR := Color(1.0, 0.78, 0.20, 0.90)
@@ -493,6 +499,8 @@ func _recolor_cached() -> void:
 func _apply_focus_style() -> void:
 	if _layer_button == null:
 		return
+	# The focus tone follows the active colour mode's palette (docs/102); the
+	# fill, ring width, radius, and padding come from the design tokens.
 	var focus: Color = _palette["focus"]
 	for button in _control_buttons():
 		if button == null:
@@ -500,10 +508,10 @@ func _apply_focus_style() -> void:
 		button.add_theme_color_override("font_focus_color", focus)
 		button.add_theme_color_override("font_pressed_color", focus)
 		button.add_theme_stylebox_override(
-			"pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), focus)
+			"pressed", _layer_style(Color(focus, 0.18), focus)
 		)
 		button.add_theme_stylebox_override(
-			"focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), focus)
+			"focus", _layer_style(Color.TRANSPARENT, focus, Vector4.ZERO, 2)
 		)
 
 
@@ -524,7 +532,7 @@ func _ensure_ui() -> void:
 	_title.name = "MinimapTitle"
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
-	_title.add_theme_font_size_override("font_size", 13)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.anchor_right = 1.0
 	_title.offset_left = PADDING
@@ -537,7 +545,7 @@ func _ensure_ui() -> void:
 	_zoom_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_zoom_label.focus_mode = Control.FOCUS_NONE
 	_zoom_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_zoom_label.add_theme_font_size_override("font_size", 11)
+	_zoom_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_zoom_label.add_theme_color_override("font_color", TEXT_COLOR)
 	_zoom_label.anchor_left = 1.0
 	_zoom_label.anchor_right = 1.0
@@ -550,7 +558,7 @@ func _ensure_ui() -> void:
 	_counts_label.name = "MinimapCounts"
 	_counts_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_counts_label.focus_mode = Control.FOCUS_NONE
-	_counts_label.add_theme_font_size_override("font_size", 11)
+	_counts_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_counts_label.add_theme_color_override("font_color", TEXT_COLOR)
 	_counts_label.anchor_top = 1.0
 	_counts_label.anchor_bottom = 1.0
@@ -564,8 +572,8 @@ func _ensure_ui() -> void:
 	_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint_label.focus_mode = Control.FOCUS_NONE
 	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint_label.add_theme_font_size_override("font_size", 10)
-	_hint_label.add_theme_color_override("font_color", Color(0.68, 0.75, 0.82))
+	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_hint_label.anchor_top = 1.0
 	_hint_label.anchor_bottom = 1.0
 	_hint_label.offset_left = PADDING
@@ -587,7 +595,7 @@ func _ensure_ui() -> void:
 	_layer_button.name = "MinimapLayer"
 	_layer_button.focus_mode = Control.FOCUS_ALL
 	_layer_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	_style_control_button(_layer_button, 11)
+	_style_control_button(_layer_button, Design.TYPE_CAPTION)
 	_apply_focus_style()
 	_layer_button.pressed.connect(_on_layer_button_pressed)
 	_layer_button.gui_input.connect(_on_layer_button_gui_input)
@@ -597,19 +605,19 @@ func _ensure_ui() -> void:
 	# focus ring; button state/dimming/tooltips follow the clamps and reset.
 	_zoom_in_button = Button.new()
 	_zoom_in_button.name = "MinimapZoomIn"
-	_style_control_button(_zoom_in_button, 10)
+	_style_control_button(_zoom_in_button, Design.TYPE_CAPTION)
 	_zoom_in_button.pressed.connect(_on_zoom_in_pressed)
 	_zoom_in_button.gui_input.connect(_on_control_gui_input)
 	add_child(_zoom_in_button)
 	_zoom_out_button = Button.new()
 	_zoom_out_button.name = "MinimapZoomOut"
-	_style_control_button(_zoom_out_button, 10)
+	_style_control_button(_zoom_out_button, Design.TYPE_CAPTION)
 	_zoom_out_button.pressed.connect(_on_zoom_out_pressed)
 	_zoom_out_button.gui_input.connect(_on_control_gui_input)
 	add_child(_zoom_out_button)
 	_reset_button = Button.new()
 	_reset_button.name = "MinimapReset"
-	_style_control_button(_reset_button, 10)
+	_style_control_button(_reset_button, Design.TYPE_CAPTION)
 	_reset_button.pressed.connect(_on_reset_pressed)
 	_reset_button.gui_input.connect(_on_control_gui_input)
 	add_child(_reset_button)
@@ -668,30 +676,25 @@ func _ensure_ui() -> void:
 	_refresh_action_buttons()
 
 
-func _layer_style(bg: Color, border: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(4)
-	style.content_margin_left = 6.0
-	style.content_margin_right = 6.0
-	style.content_margin_top = 1.0
-	style.content_margin_bottom = 1.0
-	return style
+## Compact control surface from the design tokens. `margins` defaults to the
+## control-row padding; focus states pass zero so the ring hugs the button.
+func _layer_style(
+	bg: Color, border: Color, margins: Vector4 = CONTROL_MARGINS, width: int = 1
+) -> StyleBoxFlat:
+	return Design.box(bg, border, width, Design.RADIUS_SMALL, margins)
 
 
 func _style_control_button(button: Button, font_size: int) -> void:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.add_theme_font_size_override("font_size", font_size)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_color", Design.TEXT)
+	button.add_theme_color_override("font_hover_color", Design.TEXT)
 	button.add_theme_stylebox_override(
-		"normal", _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8))
+		"normal", _layer_style(Design.SURFACE_ALT, Design.BORDER)
 	)
 	button.add_theme_stylebox_override(
-		"hover", _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9))
+		"hover", _layer_style(Design.SURFACE_RAISED, Design.BORDER_STRONG)
 	)
 
 
@@ -699,20 +702,15 @@ func _style_action_button(button: Button) -> void:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.add_theme_font_size_override("font_size", ACTION_FONT_SIZE)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	var normal := _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8))
-	normal.content_margin_left = 2.0
-	normal.content_margin_right = 2.0
-	normal.content_margin_top = 0.0
-	normal.content_margin_bottom = 0.0
-	var hover := _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9))
-	hover.content_margin_left = 2.0
-	hover.content_margin_right = 2.0
-	hover.content_margin_top = 0.0
-	hover.content_margin_bottom = 0.0
-	button.add_theme_stylebox_override("normal", normal)
-	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_color_override("font_color", Design.TEXT)
+	button.add_theme_color_override("font_hover_color", Design.TEXT)
+	var compact := Vector4(2.0, 0.0, 2.0, 0.0)
+	button.add_theme_stylebox_override(
+		"normal", _layer_style(Design.SURFACE_ALT, Design.BORDER, compact)
+	)
+	button.add_theme_stylebox_override(
+		"hover", _layer_style(Design.SURFACE_RAISED, Design.BORDER_STRONG, compact)
+	)
 
 
 func _control_buttons() -> Array:
@@ -4487,7 +4485,12 @@ func _draw() -> void:
 	if not _open:
 		return
 	var outer := Rect2(Vector2.ZERO, size)
-	draw_rect(outer, PANEL_BG, true)
+	# Card chrome: rounded surface, hairline border, and a raised header strip
+	# behind the title row (both are chrome; the map data stays untouched).
+	draw_style_box(Design.card(), outer)
+	draw_style_box(
+		Design.panel_header_style(), Rect2(0.0, 0.0, size.x, TITLE_H)
+	)
 	var map := _map_rect()
 	draw_rect(map, MAP_BG, true)
 
@@ -4516,9 +4519,15 @@ func _draw() -> void:
 			draw_colored_polygon(camera_cone(), _palette["cone"])
 			draw_circle(marker, MARKER_RADIUS, _palette["camera"])
 
-	draw_rect(outer, BORDER, false, 2.0)
+	draw_rect(map, BORDER, false, 1.0)
 	if has_focus():
-		draw_rect(outer, _palette["focus"], false, 1.0)
+		draw_style_box(
+			Design.box(
+				Color.TRANSPARENT, _palette["focus"], 2, Design.RADIUS_CARD,
+				Vector4.ZERO
+			),
+			outer
+		)
 
 
 func _draw_base(map: Rect2, scale: float) -> void:
