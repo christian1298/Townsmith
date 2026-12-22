@@ -1188,3 +1188,526 @@ static func minimap(mode) -> Dictionary:
 		),
 		"transit_lines": _copy_colors(TRANSIT_LINES[key]),
 	}
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# The palette is a pure data helper, so its export surface is static as well:
+# a future UI host and the headless smoke call the same functions. Rows cover
+# the complete modeled palette in a fixed order (modes, then categories, then
+# sorted entry keys / ramp indexes), never a selection, scroll position, or
+# dictionary insertion order. The palette models no per-row shortcut, so the
+# enabled state is the active color mode; changing it only flips the Active
+# column and never filters or reorders rows. Copy/export is read-only: it never
+# writes settings, palette tables, world stores, or save data.
+
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "overlay_palette.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_STATUS_LIMIT := 160
+const NOT_AVAILABLE := "—"
+
+## Fixed category order; the same model the overlay palette smoke checks.
+const EXPORT_CATEGORIES := [
+	"service_networks", "service_homes", "tourism", "zone", "zone_heat",
+	"zone_preview", "zone_lots", "land_value", "road_tiers", "road_access",
+	"utility_lines", "pedestrian", "bus_ghost", "demand_ramp", "heatmap_ramp",
+	"transit_lines", "bus_markers", "traffic_materials", "zone_color_name",
+	"minimap",
+]
+
+
+static func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+static func export_path() -> String:
+	return EXPORT_DIR.path_join(EXPORT_FILENAME)
+
+
+static func _export_t(
+	i18n, key: String, fallback: String, params := {}
+) -> String:
+	if i18n != null and i18n.has_method("t"):
+		return str(i18n.t(key, params))
+	var text := fallback
+	for name in params:
+		text = text.replace("{%s}" % str(name), str(params[name]))
+	return text
+
+
+static func _bounded(text: String, limit: int) -> String:
+	var one_line := text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+	one_line = one_line.strip_edges()
+	if one_line.length() > limit:
+		one_line = one_line.substr(0, limit)
+	return one_line
+
+
+static func _yes_no(i18n, value: bool) -> String:
+	return _export_t(
+		i18n,
+		"base.ui.overlay_palette.export.yes" if value
+			else "base.ui.overlay_palette.export.no",
+		"Yes" if value else "No"
+	)
+
+
+static func _category_label(i18n, category: String) -> String:
+	return _export_t(
+		i18n, "base.ui.overlay_palette.category." + category,
+		category.capitalize()
+	)
+
+
+static func _entry_label(i18n, key: String) -> String:
+	return _export_t(
+		i18n, "base.ui.overlay_palette.entry." + key, key.capitalize()
+	)
+
+
+static func _index_label(i18n, category: String, index: int) -> String:
+	var number := str(index + 1)
+	match category:
+		"demand_ramp", "heatmap_ramp":
+			return _export_t(
+				i18n, "base.ui.overlay_palette.entry.ramp_stop",
+				"Stop {index}", {"index": number}
+			)
+		"transit_lines":
+			return _export_t(
+				i18n, "base.ui.overlay_palette.entry.transit_line",
+				"Line {index}", {"index": number}
+			)
+		"bus_markers":
+			return _export_t(
+				i18n, "base.ui.overlay_palette.entry.bus_marker",
+				"Marker {index}", {"index": number}
+			)
+		"traffic_materials":
+			return _export_t(
+				i18n, "base.ui.overlay_palette.entry.traffic_material",
+				"Material {index}", {"index": number}
+			)
+	return _export_t(
+		i18n, "base.ui.overlay_palette.entry.index", "Entry {index}",
+		{"index": number}
+	)
+
+
+static func _category_value(i18n, mode: String, category: String):
+	match category:
+		"service_networks":
+			return service_networks(mode)
+		"service_homes":
+			return service_homes(mode)
+		"tourism":
+			return tourism_markers(mode)
+		"zone":
+			return zone_colors(mode)
+		"zone_heat":
+			return zone_heat(mode)
+		"zone_preview":
+			return zone_preview(mode)
+		"zone_lots":
+			return zone_lots(mode)
+		"land_value":
+			return land_value_levels(mode)
+		"road_tiers":
+			return road_tiers(mode)
+		"road_access":
+			return road_access(mode)
+		"utility_lines":
+			return utility_lines(mode)
+		"pedestrian":
+			return pedestrian(mode)
+		"bus_ghost":
+			return bus_ghost(mode)
+		"demand_ramp":
+			return demand_ramp(mode)
+		"heatmap_ramp":
+			return heatmap_ramp(mode)
+		"transit_lines":
+			return transit_lines(mode)
+		"bus_markers":
+			return bus_markers(mode)
+		"traffic_materials":
+			return traffic_materials(mode)
+		"zone_color_name":
+			var names := {}
+			var color_mode := sanitize_mode(mode)
+			for kind in ZONE_COLOR_NAME_TABLE[color_mode].keys():
+				var name_key := "base.ui.world.zone_color_%s" % str(kind)
+				if color_mode != "off":
+					name_key += "_" + color_mode
+				names[kind] = _export_t(
+					i18n, name_key,
+					str(ZONE_COLOR_NAME_TABLE[color_mode][kind])
+				)
+			return names
+		"minimap":
+			return minimap(mode)
+	return null
+
+
+## Flatten one modeled value into `{key, value}` leaves with sorted dictionary
+## keys and array indexes in order, so the row order never depends on hash
+## insertion order.
+static func _flatten_export(value, path: String, out: Array) -> void:
+	if value is Dictionary:
+		var keys: Array = (value as Dictionary).keys()
+		keys.sort_custom(func(a, b): return str(a) < str(b))
+		for key in keys:
+			var child := str(key) if path.is_empty() else path + "." + str(key)
+			_flatten_export((value as Dictionary)[key], child, out)
+	elif value is Array:
+		var items: Array = value
+		for index in items.size():
+			_flatten_export(items[index], "%s[%d]" % [path, index], out)
+	else:
+		out.append({"key": path, "value": value})
+
+
+static func _full_key(category: String, path: String) -> String:
+	if path.is_empty():
+		return category
+	if path.begins_with("["):
+		return category + path
+	return category + "." + path
+
+
+static func _leaf_label(i18n, category: String, path: String) -> String:
+	var base := path
+	var index := -1
+	var bracket := path.rfind("[")
+	if bracket >= 0:
+		base = path.substr(0, bracket)
+		index = int(path.substr(
+			bracket + 1, path.length() - bracket - 2
+		))
+	if index >= 0:
+		return _index_label(i18n, category, index)
+	var dot := base.rfind(".")
+	if dot >= 0:
+		base = base.substr(dot + 1)
+	return _entry_label(i18n, base)
+
+
+static func _color_cells(value) -> Dictionary:
+	if not (value is Color):
+		return {
+			"value": NOT_AVAILABLE,
+			"alpha": NOT_AVAILABLE,
+			"missing": "color",
+		}
+	var color: Color = value
+	if not (
+		is_finite(color.r) and is_finite(color.g)
+		and is_finite(color.b) and is_finite(color.a)
+	):
+		return {
+			"value": NOT_AVAILABLE,
+			"alpha": NOT_AVAILABLE,
+			"missing": "invalid_color",
+		}
+	return {
+		"value": "#" + color.to_html(true).to_upper(),
+		"alpha": "%.3f" % color.a,
+		"missing": "",
+	}
+
+
+static func _export_row(
+	i18n, mode: String, category: String, path: String, value,
+	active_mode: String
+) -> Array:
+	var missing := ""
+	var value_text := NOT_AVAILABLE
+	var alpha_text := NOT_AVAILABLE
+	if value is Color:
+		var cells := _color_cells(value)
+		value_text = str(cells["value"])
+		alpha_text = str(cells["alpha"])
+		missing = str(cells["missing"])
+	elif value is bool:
+		value_text = _yes_no(i18n, bool(value))
+	elif value is String or value is StringName:
+		value_text = str(value)
+	else:
+		missing = "color"
+	if not missing.is_empty():
+		missing = _export_t(
+			i18n,
+			"base.ui.overlay_palette.export.missing." + missing,
+			"No color value" if missing == "color" else "Invalid color value"
+		)
+	else:
+		missing = _export_t(
+			i18n, "base.ui.overlay_palette.export.missing.none", "None"
+		)
+	return [
+		mode,
+		_category_label(i18n, category),
+		_full_key(category, path),
+		_leaf_label(i18n, category, path),
+		value_text,
+		alpha_text,
+		_yes_no(i18n, mode == active_mode),
+		missing,
+	]
+
+
+static func export_columns(i18n = null) -> Array:
+	return [
+		_export_t(i18n, "base.ui.overlay_palette.export.column.mode", "Mode"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.category", "Category"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.key", "Key"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.label", "Label"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.value", "Value"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.alpha", "Alpha"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.active", "Active"),
+		_export_t(i18n, "base.ui.overlay_palette.export.column.missing", "Missing"),
+	]
+
+
+## Every modeled palette leaf in deterministic order: color mode (display
+## order), category (fixed `EXPORT_CATEGORIES`), then sorted keys/indexes.
+## `active_mode` only marks the Active column; it never filters rows.
+static func export_rows(
+	i18n = null, active_mode := ColorMode.DEFAULT_MODE
+) -> Array:
+	var active := sanitize_mode(active_mode)
+	var rows: Array = []
+	for mode in ColorMode.MODES:
+		for category in EXPORT_CATEGORIES:
+			var leaves: Array = []
+			_flatten_export(_category_value(i18n, mode, category), "", leaves)
+			for leaf in leaves:
+				rows.append(_export_row(
+					i18n, mode, str(category), str(leaf["key"]),
+					leaf["value"], active
+				))
+	return rows
+
+
+## Quote a TSV cell when it contains a tab, LF, CR, quote, or backslash:
+## quotes double and backslashes become `\\`, so a literal `\t` can never be
+## mistaken for a column break. Plain cells stay byte-identical.
+static func escape_tsv(value: String) -> String:
+	if not (
+		value.contains("\t") or value.contains("\n") or value.contains("\r")
+		or value.contains("\"") or value.contains("\\")
+	):
+		return value
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\"\"") + "\""
+
+
+static func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(escape_tsv(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for column in columns.size():
+			var cell := str(cells[column]) if column < cells.size() else ""
+			parts.append(escape_tsv(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines)
+
+
+## Summary comment plus header and rows, LF endings and a trailing newline.
+static func export_text(
+	i18n = null, active_mode := ColorMode.DEFAULT_MODE
+) -> String:
+	var rows := export_rows(i18n, active_mode)
+	if rows.is_empty():
+		return ""
+	var summary := _export_t(
+		i18n, "base.ui.overlay_palette.export.summary",
+		"Overlay palette · {modes} modes · {rows} rows",
+		{"modes": str(ColorMode.MODES.size()), "rows": str(rows.size())}
+	)
+	summary = summary.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+	summary = summary.strip_edges()
+	return "# " + summary + "\n" + format_tsv(export_columns(i18n), rows) + "\n"
+
+
+static func export_within_bounds(
+	i18n = null,
+	active_mode := ColorMode.DEFAULT_MODE,
+	max_rows := MAX_EXPORT_ROWS,
+	max_bytes := MAX_EXPORT_BYTES
+) -> bool:
+	var row_cap := max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	var byte_cap := max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+	var rows := export_rows(i18n, active_mode)
+	if rows.is_empty() or rows.size() > row_cap:
+		return false
+	return export_text(i18n, active_mode).to_utf8_buffer().size() <= byte_cap
+
+
+## Copy the full palette TSV. The exact text is always recorded in the result;
+## `clipboard_seam(text) -> bool` is the headless test hook, and the real
+## DisplayServer clipboard is used only when it exists. A refused or headless
+## clipboard reports an honest unavailable status instead of pretending.
+static func copy_palette(
+	i18n = null,
+	active_mode := ColorMode.DEFAULT_MODE,
+	clipboard_seam := Callable()
+) -> Dictionary:
+	var rows := export_rows(i18n, active_mode)
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"reason": "",
+		"text": "",
+		"rows": rows.size(),
+		"clipboard": false,
+		"written": false,
+		"message": "",
+	}
+	if rows.is_empty():
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.copy_empty",
+			"No overlay palette rows to copy."
+		), EXPORT_STATUS_LIMIT)
+		return result
+	var text := export_text(i18n, active_mode)
+	result["text"] = text
+	var written := false
+	var reason := ""
+	if clipboard_seam.is_valid():
+		result["clipboard"] = true
+		var accepted = clipboard_seam.call(text)
+		written = bool(accepted) if accepted is bool else true
+		if not written:
+			reason = "refused"
+	else:
+		var headless := DisplayServer.get_name() == "headless"
+		var has_clipboard := DisplayServer.has_feature(
+			DisplayServer.FEATURE_CLIPBOARD
+		)
+		if not headless and has_clipboard:
+			DisplayServer.clipboard_set(text)
+			result["clipboard"] = true
+			written = true
+		else:
+			reason = "headless" if headless else "no_clipboard"
+	result["ok"] = true
+	result["written"] = written
+	result["status"] = "copied" if written else "unavailable"
+	result["reason"] = reason
+	if written:
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.copied",
+			"Copied {rows} overlay palette rows.",
+			{"rows": str(rows.size())}
+		), EXPORT_STATUS_LIMIT)
+	else:
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.copy_clipboard_unavailable",
+			"Clipboard unavailable; {rows} overlay palette rows recorded.",
+			{"rows": str(rows.size())}
+		), EXPORT_STATUS_LIMIT)
+	return result
+
+
+## Export the full palette TSV atomically: write a `.tmp` sibling, then rename,
+## so a partial file never appears under the final name. Oversize models refuse
+## before any filesystem write. `path` overrides
+## `user://exports/overlay_palette.tsv`; a trailing slash or existing directory
+## target gets the filename appended.
+static func export_palette(
+	path := "",
+	i18n = null,
+	active_mode := ColorMode.DEFAULT_MODE,
+	max_rows := MAX_EXPORT_ROWS,
+	max_bytes := MAX_EXPORT_BYTES
+) -> Dictionary:
+	var result := {
+		"ok": false,
+		"status": "empty",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+		"message": "",
+	}
+	var row_cap := max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	var byte_cap := max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+	var rows := export_rows(i18n, active_mode)
+	result["rows"] = rows.size()
+	if rows.is_empty():
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.export_empty",
+			"No overlay palette rows to export."
+		), EXPORT_STATUS_LIMIT)
+		return result
+	var content := export_text(i18n, active_mode)
+	var content_bytes := content.to_utf8_buffer().size()
+	if rows.size() > row_cap or content_bytes > byte_cap:
+		result["status"] = "too_large"
+		result["error"] = "too_large"
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.export_too_large",
+			"Overlay palette too large to export."
+		), EXPORT_STATUS_LIMIT)
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = EXPORT_DIR.path_join(EXPORT_FILENAME)
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+			ProjectSettings.globalize_path(target)):
+		target = target.path_join(EXPORT_FILENAME)
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["error"] = fail_reason
+		result["message"] = _bounded(_export_t(
+			i18n, "base.ui.overlay_palette.export_failed",
+			"Export failed: {reason}.", {"reason": fail_reason}
+		), EXPORT_STATUS_LIMIT)
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content_bytes
+	result["text"] = content
+	result["message"] = _bounded(_export_t(
+		i18n, "base.ui.overlay_palette.exported",
+		"Exported {rows} overlay palette rows to {file}.",
+		{"rows": str(rows.size()), "file": abs_path.get_file()}
+	), EXPORT_STATUS_LIMIT)
+	return result

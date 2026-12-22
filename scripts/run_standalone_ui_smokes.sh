@@ -142,6 +142,7 @@ SMOKES=(
   smoke_local_content_mismatch
   smoke_rtl_benchmark_screens
   smoke_overlay_palette
+  smoke_overlay_palette_export
   smoke_achievements_filter
   smoke_locate_sort
   smoke_notification_search
