@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - questions
@@ -202,7 +202,7 @@ These support D-033, whose core data model and first server/bridge slices are im
 
 | ID | Question | Current assumption / recommendation | Priority |
 |---|---|---|---|
-| **Q-130** | How does a world adopt, switch, or drop a live content pack? | **Open.** D-045 (accepted) fixes one live pack and fails closed when identities differ. Adoption/switch still needs an explicit migration command, a preview of ID remapping, and a rollback path; until then, start a new world per live pack. | High |
+| **Q-130** | How does a world adopt, switch, or drop a live content pack? | **Open.** D-045 (accepted) fixes one live pack and fails closed when identities differ. **Proposal:** D-056 (proposed) keeps the load matrix and startup fail-closed, and moves adopt/switch/drop to an explicit offline `townsmith-content save rebind` with a preview, a new output file (input untouched), an exact resolved target identity, and an explicit accept for any dropped IDs; no live hot swap. Until D-056 is accepted, start a new world per live pack. | High |
 | **Q-033** | Lua, WASM, or both for behavior modding? | **Proposed answer: D-044 (WASM-only sandbox), open until accepted.** wasmtime is the only untrusted runtime: no Lua, no WASI, no host filesystem/network, fuel and memory metering, a narrow capability ABI, server-only execution, and no native mods. | High |
 | **Q-034** | Steam Workshop, mod.io, or both? | Steam Workshop if Steam; mod.io as a later cross-platform option | Normal |
 | **Q-035** | How much simulation can mods write? | Read-mostly API; explicit write capabilities; server-authoritative | High |
@@ -556,7 +556,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-125–Q-126 | Remote transport and authentication (D-041 accepted; answered Option A) |
 | Q-127–Q-128 | Content registry modes and trust (D-042 accepted; answered Option A) |
 | Q-129 | Missing-content server CLI, local mismatch screen, and read-only freeze list recorded; bridge-wide freeze and mismatch repair remain open |
-| Q-130 | Live content pack adoption, switching, and dropping (D-045) |
+| Q-130 | Live content pack adoption, switching, and dropping (D-045; D-056 proposed) |
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred; D-055 proposed) |
 | Q-132 | Per-IP handshake-attempt budget (answered 2026-12-31 by D-054) |
 | Q-133 | M0 smoke aggregate versus CI step-list parity (answered 2026-12-12; one canonical list, process-only) |
