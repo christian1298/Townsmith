@@ -57,9 +57,21 @@ extends Control
 ## separators follow `docs/16 - Localization.md`. The new roster/target labels
 ## stay literal English in this developer-only page because `world_i18n.gd` is
 ## outside this slice; they are not missing-key leaks.
+##
+## Copy / Export TSV (`--smoke-export`) presents the FULL modeled settlement
+## list in ascending id order, independent of the visible page or selection,
+## with localized headers, `—` plus a localized Missing reason for absent
+## fields, and standard TSV quoting for tabs, newlines, quotes, and
+## backslashes. Export writes atomically to
+## `user://exports/settlement_editor.tsv` (injectable path and row/byte bounds
+## for tests) under 1,024-row / 1 MiB caps. The final marker is:
+##   SETTLEMENT_EDITOR_EXPORT status=ok checks=<n> copy=1 export=1 full=1
+##   escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1
 
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiMotion = preload("res://ui_motion.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 
 const SUITE := "settlement_editor"
 const DEFAULT_SEED := 2026
@@ -77,6 +89,20 @@ const PAGING_FIXTURE_COUNT := 23
 # RNG input; normal runs start with an empty registry.
 const SMOKE_PLAYER_NAMES := ["Mayor", "Builder", "Auditor"]
 const PLAYER_REGISTRY_CAP := 256
+
+# Copy / Export TSV. `EXPORT_DIR` is the shipped target; the smoke injects its
+# own directory under the isolated user data dir. Values are read-only.
+const EXPORT_DIR := "user://exports"
+const EXPORT_FILENAME := "settlement_editor.tsv"
+const MAX_EXPORT_ROWS := 1024
+const MAX_EXPORT_BYTES := 1_048_576
+const EXPORT_COLUMN_COUNT := 15
+const NOT_AVAILABLE := "—"
+
+## Bounded a11y text for export controls/announcements; the visible status line
+## keeps the longer cap.
+const A11Y_EXPORT_LIMIT := 120
+const A11Y_STATUS_LIMIT := 160
 
 # Mirrors `core_city::settlement`: radius 16..2,000 m, tax 0..=100 percent.
 const MIN_RADIUS_M := 16
@@ -108,9 +134,9 @@ const A11Y_LIVE_POLITE := 1
 const A11Y_LIVE_ASSERTIVE := 2
 
 ## Deterministic gamepad focus order, top to bottom. The form fields stay
-## keyboard/mouse targets: the pad walks the toolbar, rows, paging, and actions,
-## and the release modal traps focus while it is open.
-const FOCUS_GROUPS := ["toolbar", "rows", "paging", "actions"]
+## keyboard/mouse targets: the pad walks the toolbar, rows, paging, actions, and
+## the read-only export pair, and the release modal traps focus while it is open.
+const FOCUS_GROUPS := ["toolbar", "rows", "paging", "actions", "export"]
 const TOOLBAR_ORDER := ["found", "fixture", "refresh", "new_session"]
 const ACTION_ORDER := [
 	"claim",
@@ -127,6 +153,9 @@ const ACTION_ORDER := [
 const MODAL_FOCUS_ORDER := ["cancel", "confirm"]
 const MODAL_CANCEL := 0
 const MODAL_CONFIRM := 1
+
+## Read-only Copy / Export TSV pair in the `export` focus group.
+const EXPORT_ACTION_ORDER := ["copy", "export"]
 
 const GAMEPAD_ACTIONS := [
 	"ui_up",
@@ -191,6 +220,33 @@ var _pending_release_id := 0
 # Message severity drives the assertive/polite live region.
 var _message_error := false
 
+# Copy / Export TSV state. The pair is read-only presentation over the modeled
+# settlement list; it never mutates a settlement, the store, or a save.
+var _export_smoke_mode := false
+var _export_bar: HBoxContainer
+var _copy_button: Button
+var _export_button: Button
+var _status_label: Label
+var _export_buttons: Dictionary = {}
+var _export_dir := ""
+var _export_max_rows := MAX_EXPORT_ROWS
+var _export_max_bytes := MAX_EXPORT_BYTES
+var _clipboard_writer: Callable
+var _copy_requests := 0
+var _export_requests := 0
+var _last_copied_text := ""
+var _last_exported_text := ""
+var _last_export_path := ""
+var _last_copy_result: Dictionary = {}
+var _last_export_result: Dictionary = {}
+var _status_text := ""
+var _last_announcement := ""
+var _injected_clipboard_text := ""
+var _focus_export := 0
+var _export_checks := 0
+var _export_failures: Array[String] = []
+var _export_flags: Dictionary = {}
+
 # Read-only smoke counters. They never feed `_actions`, so the pinned
 # `SETTLEMENT_EDITOR` marker stays byte-identical.
 var _a11y_checks := 0
@@ -225,6 +281,7 @@ var _modal_confirm: Button
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	smoke_mode = args.has("--smoke") or args.has("--smoke-de")
+	_export_smoke_mode = args.has("--smoke-export")
 	_i18n = WorldI18n.new()
 	if args.has("--smoke-de"):
 		_i18n.set_locale("de")
@@ -235,7 +292,9 @@ func _ready() -> void:
 	_apply_direction()
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
-	if smoke_mode:
+	if _export_smoke_mode:
+		_run_export_smoke()
+	elif smoke_mode:
 		_run_smoke()
 
 
@@ -262,6 +321,7 @@ func _apply_direction() -> void:
 
 func _on_locale_changed(_locale: String) -> void:
 	_apply_direction()
+	_refresh_accessibility()
 
 
 func _apply_numeric_direction() -> void:
@@ -1045,6 +1105,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_dispatch_action("ui_accept", false)
 			get_viewport().set_input_as_handled()
 			return
+		KEY_SPACE, KEY_A:
+			# Space/A only accept inside the read-only export pair; every other
+			# group keeps its existing key behavior.
+			if _focus_group == "export":
+				_dispatch_action("ui_accept", false)
+				get_viewport().set_input_as_handled()
+				return
 		KEY_ESCAPE:
 			_dispatch_action("ui_cancel", false)
 			get_viewport().set_input_as_handled()
@@ -1318,6 +1385,10 @@ func _gamepad_horizontal(direction: int) -> bool:
 			_focus_action = clampi(
 				_focus_action + direction, 0, ACTION_ORDER.size() - 1
 			)
+		"export":
+			_focus_export = clampi(
+				_focus_export + direction, 0, EXPORT_ACTION_ORDER.size() - 1
+			)
 		"rows":
 			return _page_by(direction)
 		_:
@@ -1359,6 +1430,8 @@ func _focus_key() -> String:
 			return "paging:%d" % _focus_paging
 		"actions":
 			return "actions:%d" % _focus_action
+		"export":
+			return "export:%d" % _focus_export
 	return _focus_group
 
 
@@ -1392,6 +1465,8 @@ func _activate_focus() -> bool:
 			return _press_paging(_focus_paging)
 		"actions":
 			return _press_action(str(ACTION_ORDER[_focus_action]))
+		"export":
+			return _press_export(str(EXPORT_ACTION_ORDER[_focus_export]))
 		"rows":
 			var index := _selected_row_index()
 			if index < 0:
@@ -1449,6 +1524,17 @@ func _press_paging(index: int) -> bool:
 	return _page_by(-1 if index == 0 else 1)
 
 
+func _press_export(id: String) -> bool:
+	match id:
+		"copy":
+			_on_export_action_pressed("copy")
+		"export":
+			_on_export_action_pressed("export")
+		_:
+			return false
+	return true
+
+
 ## Escape/B contract: close the modal, drop a pending release arm, then clear
 ## the selection. A cancel never mutates the bridge.
 func _handle_cancel() -> bool:
@@ -1494,6 +1580,10 @@ func _focus_control() -> Control:
 			return _page_prev if _focus_paging == 0 else _page_next
 		"actions":
 			return _action_buttons.get(str(ACTION_ORDER[_focus_action])) as Control
+		"export":
+			return _export_buttons.get(
+				str(EXPORT_ACTION_ORDER[_focus_export])
+			) as Control
 		"rows":
 			return _list
 	return null
@@ -1617,6 +1707,10 @@ func accessibility_snapshot() -> Dictionary:
 		"field_role": _a11y_entry(_role_option, "option"),
 		"field_tax": _a11y_entry(_tax_spin, "spin_box"),
 		"message": _a11y_entry(_message_label, "status"),
+		"export_group": _a11y_entry(_export_bar, "group"),
+		"export_copy": _a11y_entry(_copy_button, "button"),
+		"export_tsv": _a11y_entry(_export_button, "button"),
+		"export_status": _a11y_entry(_status_label, "status"),
 		"help": _a11y_entry(_help_label, "label"),
 		"device": _a11y_entry(_device_label, "label"),
 		"footer": _a11y_entry(_footer_label, "label"),
@@ -1692,6 +1786,7 @@ func _a11y_no_leak(a11y: Dictionary) -> bool:
 func _refresh_accessibility() -> void:
 	if _i18n == null or _title_label == null:
 		return
+	_render_export_bar()
 	_title_label.accessibility_name = _i18n.t("base.ui.settlement_editor.title")
 	_title_label.accessibility_description = _i18n.t(
 		"base.ui.settlement_editor.a11y.title_description"
@@ -1843,6 +1938,16 @@ func _refresh_accessibility() -> void:
 			"base.ui.settlement_editor.a11y.footer"
 		)
 		_footer_label.accessibility_description = _footer_label.text
+	if _status_label != null:
+		_status_label.accessibility_name = _i18n.t(
+			"base.ui.settlement_editor.export.status"
+		)
+		_status_label.accessibility_description = _bounded(
+			_status_label.text
+			if not _status_label.text.is_empty()
+			else _i18n.t("base.ui.settlement_editor.export.idle")
+		)
+		_status_label.accessibility_live = A11Y_LIVE_POLITE
 	if _modal_title != null:
 		_modal_title.accessibility_name = _i18n.t(
 			"base.ui.settlement_editor.a11y.release_title"
@@ -1886,6 +1991,643 @@ func _refresh_accessibility() -> void:
 		_modal_confirm.accessibility_description = _i18n.t(
 			"base.ui.settlement_editor.a11y.release_confirm_hint"
 		)
+
+
+# --- Copy / Export TSV ------------------------------------------------------
+#
+# Read-only presentation over the FULL modeled settlement list. Both actions
+# walk `_settlements` in ascending id order without touching paging, selection,
+# the list, the bridge, or a save. Export writes only its own `.tsv` file. The
+# `--smoke-export` contract pins the behavior.
+
+func copy_button() -> Button:
+	return _copy_button
+
+
+func export_button() -> Button:
+	return _export_button
+
+
+func export_bar_visible() -> bool:
+	return _export_bar != null and _export_bar.visible
+
+
+func copy_requests() -> int:
+	return _copy_requests
+
+
+func export_requests() -> int:
+	return _export_requests
+
+
+func last_copied_text() -> String:
+	return _last_copied_text
+
+
+func last_exported_text() -> String:
+	return _last_exported_text
+
+
+func last_export_path() -> String:
+	return _last_export_path
+
+
+func last_copy_result() -> Dictionary:
+	return _last_copy_result.duplicate(true)
+
+
+func last_export_result() -> Dictionary:
+	return _last_export_result.duplicate(true)
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func export_status_text() -> String:
+	return _status_text
+
+
+## Headless/injectable clipboard seam. A valid writer replaces the platform
+## clipboard for tests; an invalid `Callable()` restores the default.
+func set_clipboard_writer(writer: Callable) -> void:
+	_clipboard_writer = writer
+
+
+## Override the export directory for tests; empty restores `user://exports`.
+func set_export_dir(dir: String) -> void:
+	_export_dir = dir.strip_edges()
+
+
+## Test hook: tighten export bounds so oversize refusal is reachable without
+## more fixtures; non-positive values restore the shipped constants.
+func set_export_bounds(max_rows: int, max_bytes: int) -> void:
+	_export_max_rows = max_rows if max_rows > 0 else MAX_EXPORT_ROWS
+	_export_max_bytes = max_bytes if max_bytes > 0 else MAX_EXPORT_BYTES
+
+
+func export_limits() -> Dictionary:
+	return {"rows": _export_max_rows, "bytes": _export_max_bytes}
+
+
+func export_filename() -> String:
+	return EXPORT_FILENAME
+
+
+func export_path() -> String:
+	var root := EXPORT_DIR if _export_dir.is_empty() else _export_dir
+	return root.path_join(export_filename())
+
+
+func _render_export_bar() -> void:
+	if _copy_button == null:
+		return
+	_copy_button.text = _i18n.t("base.ui.settlement_editor.export.copy")
+	_export_button.text = _i18n.t("base.ui.settlement_editor.export.export")
+	_copy_button.accessibility_name = _bounded(
+		_i18n.t("base.ui.settlement_editor.export.copy_a11y")
+	)
+	_copy_button.accessibility_description = _bounded(
+		_i18n.t("base.ui.settlement_editor.export.copy_desc")
+	)
+	_export_button.accessibility_name = _bounded(
+		_i18n.t("base.ui.settlement_editor.export.export_a11y")
+	)
+	_export_button.accessibility_description = _bounded(
+		_i18n.t("base.ui.settlement_editor.export.export_desc")
+	)
+	_export_bar.accessibility_name = _bounded(
+		_i18n.t("base.ui.settlement_editor.export.group_a11y")
+	)
+	_export_bar.accessibility_description = _export_bar.accessibility_name
+
+
+func _on_export_action_pressed(action: String) -> void:
+	_focus_group = "export"
+	_focus_export = 0 if action == "copy" else 1
+	_sync_focus_ring()
+	if action == "copy":
+		copy_settlements()
+	else:
+		export_settlements()
+
+
+## Localized header row. Column order is fixed; every label resolves from
+## `base.ui.settlement_editor.export.column.*`.
+func export_columns() -> Array:
+	return [
+		_i18n.t("base.ui.settlement_editor.export.column.id"),
+		_i18n.t("base.ui.settlement_editor.export.column.name"),
+		_i18n.t("base.ui.settlement_editor.export.column.owner"),
+		_i18n.t("base.ui.settlement_editor.export.column.owner_id"),
+		_i18n.t("base.ui.settlement_editor.export.column.owner_label"),
+		_i18n.t("base.ui.settlement_editor.export.column.owned"),
+		_i18n.t("base.ui.settlement_editor.export.column.members"),
+		_i18n.t("base.ui.settlement_editor.export.column.roles"),
+		_i18n.t("base.ui.settlement_editor.export.column.tax_rate"),
+		_i18n.t("base.ui.settlement_editor.export.column.revision"),
+		_i18n.t("base.ui.settlement_editor.export.column.radius"),
+		_i18n.t("base.ui.settlement_editor.export.column.center_x"),
+		_i18n.t("base.ui.settlement_editor.export.column.center_z"),
+		_i18n.t("base.ui.settlement_editor.export.column.checksum"),
+		_i18n.t("base.ui.settlement_editor.export.column.missing"),
+	]
+
+
+## Every modeled settlement in ascending id order, independent of the visible
+## page, selection, or list scroll. Reads only the in-memory editor model.
+func _collect_settlement_records() -> Array:
+	var records: Array = []
+	for record in _settlements:
+		if record is Dictionary:
+			records.append(record)
+	records.sort_custom(_settlement_id_before)
+	return records
+
+
+func _settlement_id_before(a: Dictionary, b: Dictionary) -> bool:
+	var a_id := int(a.get("id", 0))
+	var b_id := int(b.get("id", 0))
+	if a_id != b_id:
+		return a_id < b_id
+	return str(a.get("name", "")) < str(b.get("name", ""))
+
+
+func export_rows() -> Array:
+	return _rows_from_records(_collect_settlement_records())
+
+
+func _rows_from_records(records: Array) -> Array:
+	var rows: Array = []
+	for record in records:
+		if record is Dictionary:
+			rows.append(export_row(record))
+	return rows
+
+
+## One settlement row as fixed-order cells. Absent or malformed fields render
+## `—` and join the trailing `Missing` cell with a localized reason; nothing is
+## fabricated (an unowned owner id stays absent while the owner state text says
+## `unowned`).
+func export_row(settlement: Dictionary) -> Array:
+	var missing: Array[String] = []
+	var id_text := _export_int_text(settlement, "id", 1, "id", missing)
+	var name_text := NOT_AVAILABLE
+	var raw_name = settlement.get("name", null)
+	if raw_name is String and not str(raw_name).strip_edges().is_empty():
+		name_text = str(raw_name).strip_edges()
+	else:
+		_add_export_missing(missing, "name")
+
+	var owner_text := NOT_AVAILABLE
+	var owner_id_text := NOT_AVAILABLE
+	var has_owned := settlement.has("owned")
+	var owned := bool(settlement.get("owned", false)) if has_owned else false
+	var owner_id = settlement.get("owner_id", null)
+	var owner_number = _export_number(owner_id)
+	if owner_number != null and int(owner_number) > 0:
+		owner_id_text = _i18n.format_int(int(owner_number))
+		owner_text = owner_id_text
+	else:
+		if has_owned and not owned:
+			owner_text = _i18n.t("base.ui.settlement_editor.owner.unowned")
+		else:
+			var legacy := str(settlement.get("owner", "")).strip_edges()
+			if not legacy.is_empty():
+				owner_text = legacy
+		_add_export_missing(missing, "owner_id")
+
+	var owner_label_text := NOT_AVAILABLE
+	var raw_owner = settlement.get("owner", null)
+	if raw_owner is String and not str(raw_owner).strip_edges().is_empty():
+		owner_label_text = str(raw_owner).strip_edges()
+	else:
+		_add_export_missing(missing, "owner_label")
+
+	var owned_text := NOT_AVAILABLE
+	if has_owned:
+		owned_text = _i18n.t(
+			"base.ui.settlement_editor.export.value.yes" if owned
+			else "base.ui.settlement_editor.export.value.no"
+		)
+	else:
+		_add_export_missing(missing, "owned")
+
+	var member_count_text := NOT_AVAILABLE
+	var roles_text := NOT_AVAILABLE
+	var members_value = settlement.get("members", null)
+	if members_value is Array:
+		var members: Array = members_value
+		member_count_text = _i18n.format_int(members.size())
+		var role_parts: Array[String] = []
+		for member in members:
+			if not (member is Dictionary):
+				continue
+			var member_dict: Dictionary = member
+			var player_number = _export_number(member_dict.get("player", null))
+			if player_number == null or int(player_number) <= 0:
+				continue
+			var role := str(member_dict.get("role", ""))
+			var permission_number = _export_number(
+				member_dict.get("permissions", null)
+			)
+			role_parts.append("#%s %s [%s]" % [
+				_i18n.format_int(int(player_number)),
+				role if not role.is_empty() else NOT_AVAILABLE,
+				_i18n.format_int(int(permission_number))
+					if permission_number != null else NOT_AVAILABLE,
+			])
+		if not role_parts.is_empty():
+			roles_text = "; ".join(role_parts)
+		else:
+			_add_export_missing(missing, "roles")
+	else:
+		_add_export_missing(missing, "members")
+		_add_export_missing(missing, "roles")
+
+	var tax_text := _export_int_text(
+		settlement, "tax_rate", 0, "tax_rate", missing, MAX_TAX_RATE
+	)
+	var revision_text := _export_int_text(
+		settlement, "membership_revision", 0, "revision", missing
+	)
+	var radius_text := _export_int_text(settlement, "radius_m", 0, "radius", missing)
+
+	var center_x := NOT_AVAILABLE
+	var center_z := NOT_AVAILABLE
+	var center = _export_center(settlement)
+	if center != null:
+		center_x = _i18n.format_int(int(center[0]))
+		center_z = _i18n.format_int(int(center[1]))
+	else:
+		_add_export_missing(missing, "center")
+
+	var checksum_text := NOT_AVAILABLE
+	var raw_checksum = settlement.get("membership_checksum", null)
+	if raw_checksum is String and not str(raw_checksum).strip_edges().is_empty():
+		checksum_text = str(raw_checksum).strip_edges()
+	else:
+		_add_export_missing(missing, "checksum")
+
+	return [
+		id_text,
+		name_text,
+		owner_text,
+		owner_id_text,
+		owner_label_text,
+		owned_text,
+		member_count_text,
+		roles_text,
+		tax_text,
+		revision_text,
+		radius_text,
+		center_x,
+		center_z,
+		checksum_text,
+		"; ".join(PackedStringArray(missing)),
+	]
+
+
+func _export_number(value):
+	if value is int:
+		return float(value)
+	if value is float and is_finite(float(value)):
+		return float(value)
+	return null
+
+
+## Integral in-range modeled integer, or `—` plus one missing reason.
+func _export_int_text(
+	item: Dictionary,
+	key: String,
+	min_value: int,
+	reason: String,
+	missing: Array[String],
+	max_value: int = -1
+) -> String:
+	var number = _export_number(item.get(key, null))
+	if number != null:
+		var value := float(number)
+		if value == floorf(value) and value >= float(min_value) \
+				and (max_value < 0 or value <= float(max_value)):
+			return _i18n.format_int(int(value))
+	_add_export_missing(missing, reason)
+	return NOT_AVAILABLE
+
+
+func _export_center(settlement: Dictionary):
+	var value = settlement.get("center", null)
+	if value is PackedInt32Array and (value as PackedInt32Array).size() >= 2:
+		return [int(value[0]), int(value[1])]
+	if value is Array and (value as Array).size() >= 2:
+		var x = _export_number((value as Array)[0])
+		var z = _export_number((value as Array)[1])
+		if x != null and z != null:
+			return [int(x), int(z)]
+	return null
+
+
+func _add_export_missing(missing: Array[String], reason: String) -> void:
+	var text: String = str(
+		_i18n.t("base.ui.settlement_editor.export.reason.%s" % reason)
+	)
+	if not missing.has(text):
+		missing.append(text)
+
+
+func tsv_escape(value: String) -> String:
+	if not (value.contains("\t") or value.contains("\n")
+			or value.contains("\r") or value.contains("\"")
+			or value.contains("\\")):
+		return value
+	return "\"" + value.replace("\"", "\"\"") + "\""
+
+
+func format_tsv(columns: Array, rows: Array) -> String:
+	if columns.is_empty():
+		return ""
+	var lines := PackedStringArray()
+	var header := PackedStringArray()
+	for column in columns:
+		header.append(tsv_escape(str(column)))
+	lines.append("\t".join(header))
+	for row in rows:
+		var cells: Array = row if row is Array else []
+		var parts := PackedStringArray()
+		for index in columns.size():
+			var cell := str(cells[index]) if index < cells.size() else ""
+			parts.append(tsv_escape(cell))
+		lines.append("\t".join(parts))
+	return "\n".join(lines) + "\n"
+
+
+func export_text() -> String:
+	return _export_text_from(export_rows())
+
+
+func _export_text_from(rows: Array) -> String:
+	if rows.is_empty():
+		return ""
+	var table := format_tsv(export_columns(), rows)
+	if table.ends_with("\n"):
+		table = table.substr(0, table.length() - 1)
+	var summary: String = str(_i18n.t(
+		"base.ui.settlement_editor.export.summary",
+		{
+			"title": _i18n.t("base.ui.settlement_editor.title"),
+			"count": _i18n.format_int(rows.size()),
+			"checksum": _checksum if not _checksum.is_empty() else NOT_AVAILABLE,
+		}
+	))
+	return "# " + summary.replace("\n", " ") + "\n" + table + "\n"
+
+
+func _export_missing_status() -> String:
+	if _core == null:
+		return "unavailable"
+	if _settlements.is_empty():
+		return "empty"
+	return ""
+
+
+func _export_missing_message(status: String, kind: String) -> String:
+	if status == "unavailable":
+		return _i18n.t(
+			"base.ui.settlement_editor.export.copy_unavailable" if kind == "copy"
+			else "base.ui.settlement_editor.export.export_unavailable"
+		)
+	return _i18n.t(
+		"base.ui.settlement_editor.export.copy_empty" if kind == "copy"
+		else "base.ui.settlement_editor.export.export_empty"
+	)
+
+
+func _too_large_message() -> String:
+	return _i18n.t(
+		"base.ui.settlement_editor.export.too_large",
+		{"max": _i18n.format_int(_export_max_rows)}
+	)
+
+
+## Polite, bounded status for the visible line and the live announcement.
+## Reduced motion applies the final alpha in the calling frame (no Tween);
+## otherwise a 150 ms cap fade runs through UiMotion.
+func _set_export_status(text: String) -> void:
+	_status_text = _clip_to(text, A11Y_STATUS_LIMIT)
+	_last_announcement = _bounded(text)
+	if _status_label != null:
+		_status_label.text = _status_text
+		_status_label.accessibility_live = A11Y_LIVE_POLITE
+		_status_label.accessibility_name = _i18n.t(
+			"base.ui.settlement_editor.export.status"
+		)
+		_status_label.accessibility_description = _bounded(_status_text)
+		UiMotion.fade_in(_status_label, 0.15)
+
+
+## Headless/injectable clipboard seam: a valid writer wins; otherwise the
+## platform clipboard is used when a display server supports it, and headless
+## runs report the unavailable outcome while the caller records the text.
+func _write_clipboard(text: String) -> Dictionary:
+	if _clipboard_writer.is_valid():
+		var injected = _clipboard_writer.call(text)
+		if injected is Dictionary:
+			var injected_dict: Dictionary = injected
+			var written := bool(injected_dict.get(
+				"written", injected_dict.get("clipboard", false)
+			))
+			return {
+				"clipboard": bool(injected_dict.get("clipboard", written)),
+				"written": written,
+				"reason": str(injected_dict.get(
+					"reason", "" if written else "no_clipboard"
+				)),
+			}
+		var accepted := bool(injected)
+		return {
+			"clipboard": accepted,
+			"written": accepted,
+			"reason": "" if accepted else "no_clipboard",
+		}
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(text)
+		return {"clipboard": true, "written": true, "reason": ""}
+	return {
+		"clipboard": false,
+		"written": false,
+		"reason": "headless" if headless else "no_clipboard",
+	}
+
+
+## Copy the full modeled settlement TSV. Read-only: no settlement, store, save,
+## page, or selection write. Headless/no-clipboard runs record the exact text and
+## report the unavailable clipboard honestly.
+func copy_settlements() -> Dictionary:
+	_copy_requests += 1
+	var result := {
+		"ok": false,
+		"status": "",
+		"reason": "",
+		"rows": 0,
+		"bytes": 0,
+		"text": "",
+		"clipboard": false,
+		"written": false,
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		_last_copy_result = result.duplicate(true)
+		_set_export_status(_export_missing_message(missing_status, "copy"))
+		return result
+	var rows := _rows_from_records(_collect_settlement_records())
+	result["rows"] = rows.size()
+	if rows.is_empty():
+		result["status"] = "empty"
+		result["reason"] = "empty"
+		_last_copy_result = result.duplicate(true)
+		_set_export_status(_export_missing_message("empty", "copy"))
+		return result
+	if rows.size() > _export_max_rows:
+		result["status"] = "too_large"
+		result["reason"] = "too_large"
+		_last_copy_result = result.duplicate(true)
+		_set_export_status(_too_large_message())
+		return result
+	var text := _export_text_from(rows)
+	result["text"] = text
+	result["bytes"] = text.to_utf8_buffer().size()
+	var clip := _write_clipboard(text)
+	result["clipboard"] = bool(clip.get("clipboard", false))
+	result["written"] = bool(clip.get("written", false))
+	result["reason"] = str(clip.get("reason", ""))
+	result["status"] = "copied" if bool(result["written"]) else "unavailable"
+	result["ok"] = true
+	_last_copied_text = text
+	_last_copy_result = result.duplicate(true)
+	_set_export_status(_i18n.t(
+		"base.ui.settlement_editor.export.copied"
+		if result["status"] == "copied"
+		else "base.ui.settlement_editor.export.copy_no_clipboard",
+		{"rows": _i18n.format_int(rows.size())}
+	))
+	return result
+
+
+## Export the full modeled settlement TSV atomically (`.tmp` sibling plus
+## rename) to `path`, an injected directory target, or
+## `user://exports/settlement_editor.tsv`. Read-only: the export file is the
+## only write. Refuses unavailable/empty/oversized stores before touching a file.
+func export_settlements(path: String = "") -> Dictionary:
+	_export_requests += 1
+	var result := {
+		"ok": false,
+		"status": "",
+		"reason": "",
+		"path": "",
+		"file": "",
+		"rows": 0,
+		"bytes": 0,
+		"written": false,
+		"text": "",
+		"error": "",
+	}
+	var missing_status := _export_missing_status()
+	if missing_status != "":
+		result["status"] = missing_status
+		result["reason"] = missing_status
+		result["error"] = missing_status
+		_last_export_result = result.duplicate(true)
+		_set_export_status(_export_missing_message(missing_status, "export"))
+		return result
+	var rows := _rows_from_records(_collect_settlement_records())
+	result["rows"] = rows.size()
+	if rows.is_empty():
+		result["status"] = "empty"
+		result["reason"] = "empty"
+		result["error"] = "empty"
+		_last_export_result = result.duplicate(true)
+		_set_export_status(_export_missing_message("empty", "export"))
+		return result
+	var content := _export_text_from(rows)
+	if rows.size() > _export_max_rows \
+			or content.to_utf8_buffer().size() > _export_max_bytes:
+		result["status"] = "too_large"
+		result["reason"] = "too_large"
+		result["error"] = "too_large"
+		_last_export_result = result.duplicate(true)
+		_set_export_status(_too_large_message())
+		return result
+	var target := path.strip_edges()
+	if target.is_empty():
+		target = export_path()
+	elif target.ends_with("/") or DirAccess.dir_exists_absolute(
+		ProjectSettings.globalize_path(target)
+	):
+		target = target.path_join(export_filename())
+	var abs_path := ProjectSettings.globalize_path(target)
+	var abs_dir := abs_path.get_base_dir()
+	var fail_reason := ""
+	var make_error := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if make_error != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		fail_reason = "mkdir_failed"
+	else:
+		var tmp_path := abs_path + ".tmp"
+		var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if file == null:
+			fail_reason = "open_failed"
+		else:
+			file.store_string(content)
+			file.flush()
+			var write_error := file.get_error()
+			file.close()
+			if write_error != OK:
+				fail_reason = "write_failed"
+				DirAccess.remove_absolute(tmp_path)
+			elif DirAccess.rename_absolute(tmp_path, abs_path) != OK:
+				fail_reason = "rename_failed"
+				DirAccess.remove_absolute(tmp_path)
+	if not fail_reason.is_empty():
+		result["status"] = "failed"
+		result["reason"] = fail_reason
+		result["error"] = fail_reason
+		_last_export_result = result.duplicate(true)
+		_set_export_status(_i18n.t(
+			"base.ui.settlement_editor.export.failed",
+			{"reason": fail_reason}
+		))
+		return result
+	result["ok"] = true
+	result["status"] = "exported"
+	result["written"] = true
+	result["path"] = abs_path
+	result["file"] = target
+	result["bytes"] = content.to_utf8_buffer().size()
+	result["text"] = content
+	_last_export_path = abs_path
+	_last_exported_text = content
+	_last_export_result = result.duplicate(true)
+	_set_export_status(_i18n.t(
+		"base.ui.settlement_editor.export.exported",
+		{"rows": _i18n.format_int(rows.size()), "file": abs_path.get_file()}
+	))
+	return result
+
+
+## Bound a11y text to the 120-character export limit; the status line keeps its
+## own 160-character limit.
+func _bounded(text: String) -> String:
+	return _clip_to(text, A11Y_EXPORT_LIMIT)
+
+
+func _clip_to(text: String, limit: int) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > limit:
+		return trimmed.substr(0, limit).strip_edges()
+	return trimmed
 
 
 # --- Smoke -----------------------------------------------------------------
@@ -2221,6 +2963,10 @@ func _run_a11y_checks() -> void:
 		"field_role",
 		"field_tax",
 		"message",
+		"export_group",
+		"export_copy",
+		"export_tsv",
+		"export_status",
 		"help",
 		"device",
 		"footer",
@@ -2440,6 +3186,556 @@ func _run_gamepad_checks() -> void:
 	print("SETTLEMENT_EDITOR_PAD status=%s checks=%d" % [
 		"ok" if _failures == failures_before else "failed", _gamepad_checks
 	])
+
+
+# --- Export smoke ----------------------------------------------------------
+
+func _export_expect(group: String, condition: bool, label: String) -> void:
+	_export_checks += 1
+	if condition:
+		return
+	_export_flags[group] = false
+	_export_failures.append("%s.%s" % [group, label])
+
+
+## Deterministic Copy / Export TSV contract over a 10-record, two-page fixture:
+## full id-ordered export independent of page/selection, absent reasons, TSV
+## escaping, clipboard seam, atomic bounded file writes, the focus ring
+## (keyboard/pad/click), EN/DE plus pseudo bounds, Reduced motion, and an
+## unchanged settlement store.
+func _run_export_smoke() -> void:
+	_export_checks = 0
+	_export_failures = []
+	_export_flags = {
+		"copy": true,
+		"export": true,
+		"full": true,
+		"escape": true,
+		"absent": true,
+		"empty": true,
+		"bounds": true,
+		"focus": true,
+		"pad": true,
+		"i18n": true,
+		"readonly": true,
+	}
+	var base := OS.get_user_data_dir().path_join("settlement_editor_export_smoke")
+	_remove_tree(base)
+	DirAccess.make_dir_recursive_absolute(base)
+	set_export_dir(base.path_join("default"))
+
+	# --- Fixture: 10 records over two 8-row pages. #1 is owned with two
+	# members and tax 12; #2 is owned by player 2; #4 is released; the rest
+	# stay unowned.
+	_reset_session(true)
+	var first_found := _found("Scale 01", 0, 0, 64)
+	_export_expect("full", bool(first_found.get("ok", false)), "found")
+	for index in range(1, 10):
+		_found("Scale %02d" % (index + 1), index * 512, 0, 64 + index * 16)
+	_claim(1, 1)
+	_invite(1, 2, "manager")
+	_invite(1, 3, "builder")
+	_set_tax(1, 12)
+	_claim(2, 2)
+	_invite(2, 3, "member")
+	_claim(4, 1)
+	_invite(4, 2, "manager")
+	_release(4, true)
+	_export_expect("full", _settlements.size() == 10, "fixture_count")
+
+	# --- Full modeled set: ascending id, page/selection independent --------
+	var rows := export_rows()
+	_export_expect("full", rows.size() == 10, "count")
+	var ids: Array = []
+	for row in rows:
+		ids.append(str((row as Array)[0]))
+	var expected_ids: Array = []
+	for index in range(1, 11):
+		expected_ids.append(str(index))
+	_export_expect("full", ids == expected_ids, "id_order")
+	var full_text := export_text()
+	_export_expect(
+		"full",
+		full_text.begins_with("# ") and full_text.ends_with("\n")
+			and full_text.contains("\tMissing\n"),
+		"text_shape"
+	)
+	var row1: Array = rows[0]
+	_export_expect(
+		"full",
+		str(row1[0]) == "1" and str(row1[1]) == "Scale 01"
+			and str(row1[2]) == "1" and str(row1[3]) == "1"
+			and str(row1[4]) == DEFAULT_OWNER_LABEL
+			and str(row1[5])
+				== _i18n.t("base.ui.settlement_editor.export.value.yes")
+			and str(row1[6]) == "3"
+			and str(row1[7]).contains("#1 owner")
+			and str(row1[7]).contains("#2 manager")
+			and str(row1[7]).contains("#3 builder")
+			and str(row1[8]) == "12" and str(row1[9]) == "3"
+			and str(row1[10]) == "64" and str(row1[11]) == "0"
+			and str(row1[12]) == "0" and str(row1[13]).length() == 16
+			and str(row1[14]).is_empty(),
+		"row1"
+	)
+	var row4: Array = rows[3]
+	_export_expect(
+		"full",
+		str(row4[2]) == _i18n.t("base.ui.settlement_editor.owner.unowned")
+			and str(row4[3]) == NOT_AVAILABLE
+			and str(row4[5])
+				== _i18n.t("base.ui.settlement_editor.export.value.no")
+			and str(row4[6]) == "0" and str(row4[7]) == NOT_AVAILABLE
+			and str(row4[14]).contains(
+				_i18n.t("base.ui.settlement_editor.export.reason.owner_id")
+			)
+			and str(row4[14]).contains(
+				_i18n.t("base.ui.settlement_editor.export.reason.roles")
+			),
+		"row4_unowned"
+	)
+	var row6: Array = rows[5]
+	_export_expect(
+		"full",
+		str(row6[8]) == "0" and str(row6[9]) == "0" and str(row6[6]) == "0",
+		"row6_zero"
+	)
+	_select(9)
+	_page_by(1)
+	_export_expect("full", _page == 1 and _selected_id == 9, "page_moved")
+	_export_expect(
+		"full",
+		JSON.stringify(export_rows()) == JSON.stringify(rows),
+		"page_independent"
+	)
+	_select(0)
+	_export_expect(
+		"full",
+		JSON.stringify(export_rows()) == JSON.stringify(rows),
+		"selection_independent"
+	)
+
+	# --- Absent fields: `—` plus localized reasons --------------------------
+	var blank: Array = export_row({})
+	_export_expect("absent", blank.size() == EXPORT_COLUMN_COUNT, "blank_size")
+	var all_absent := true
+	for index in range(EXPORT_COLUMN_COUNT - 1):
+		if str(blank[index]) != NOT_AVAILABLE:
+			all_absent = false
+	_export_expect("absent", all_absent, "blank_cells")
+	var blank_missing := str(blank[EXPORT_COLUMN_COUNT - 1])
+	var all_reasons := true
+	for reason in [
+		"id", "name", "owner_id", "owner_label", "owned", "members", "roles",
+		"tax_rate", "revision", "radius", "center", "checksum",
+	]:
+		if not blank_missing.contains(
+			_i18n.t("base.ui.settlement_editor.export.reason.%s" % reason)
+		):
+			all_reasons = false
+	_export_expect("absent", all_reasons, "blank_reasons")
+
+	# --- TSV escaping: tabs, newlines, quotes, backslashes ------------------
+	_export_expect("escape", tsv_escape("a\tb") == "\"a\tb\"", "tab")
+	_export_expect("escape", tsv_escape("a\"b") == "\"a\"\"b\"", "quote")
+	_export_expect("escape", tsv_escape("a\nb") == "\"a\nb\"", "newline")
+	_export_expect("escape", tsv_escape("a\rb") == "\"a\rb\"", "carriage")
+	_export_expect("escape", tsv_escape("a\\b") == "\"a\\b\"", "backslash")
+	_export_expect("escape", tsv_escape("plain") == "plain", "plain")
+	var special_row: Array = export_row({
+		"id": 5,
+		"name": "A\tB\"C\\D\nE",
+		"owner": "own\tlabel",
+		"owned": false,
+		"members": [],
+		"center": [1, 2],
+		"tax_rate": 0,
+		"radius_m": 1,
+		"membership_revision": 0,
+		"membership_checksum": "abc",
+	})
+	var special_table := format_tsv(export_columns(), [special_row])
+	_export_expect(
+		"escape",
+		special_table.contains("\"A\tB\"\"C\\D")
+			and special_table.contains("\"own\tlabel\"")
+			and special_table.ends_with("\n"),
+		"formatted_cell"
+	)
+
+	# --- copy: exact text, clipboard seam, honest headless fallback --------
+	var text_before := export_text()
+	set_clipboard_writer(Callable(self, "_inject_clipboard"))
+	var copy_before := copy_requests()
+	var copied := copy_settlements()
+	_export_expect(
+		"copy",
+		bool(copied.get("ok", false))
+			and str(copied.get("status", "")) == "copied"
+			and _injected_clipboard_text == text_before
+			and last_copied_text() == text_before
+			and int(copied.get("rows", 0)) == 10
+			and copy_requests() == copy_before + 1,
+		"seam_exact"
+	)
+	_export_expect(
+		"copy",
+		last_announcement() == _bounded(_status_text)
+			and not _last_announcement.is_empty(),
+		"announcement"
+	)
+	set_clipboard_writer(Callable())
+	var headless_copy := copy_settlements()
+	_export_expect(
+		"copy",
+		str(headless_copy.get("status", "")) == "unavailable"
+			and str(headless_copy.get("reason", "")) == "headless"
+			and last_copied_text() == text_before,
+		"headless_honest"
+	)
+
+	# --- export: atomic, overwrite, directory and injected default ---------
+	var target := base.path_join("out").path_join("settlement_editor.tsv")
+	var export_before := export_requests()
+	var exported := export_settlements(target)
+	_export_expect(
+		"export",
+		bool(exported.get("ok", false))
+			and bool(exported.get("written", false))
+			and int(exported.get("rows", 0)) == 10
+			and int(exported.get("bytes", 0))
+				== text_before.to_utf8_buffer().size()
+			and export_requests() == export_before + 1,
+		"ok"
+	)
+	_export_expect(
+		"export",
+		FileAccess.file_exists(target)
+			and FileAccess.get_file_as_string(target) == text_before
+			and not FileAccess.file_exists(target + ".tmp")
+			and last_exported_text() == text_before
+			and last_export_path() == ProjectSettings.globalize_path(target),
+		"content_atomic"
+	)
+	var overwritten := export_settlements(target)
+	_export_expect(
+		"export",
+		bool(overwritten.get("ok", false))
+			and FileAccess.get_file_as_string(target) == text_before
+			and not FileAccess.file_exists(target + ".tmp"),
+		"overwrite"
+	)
+	var dir_target := base.path_join("dir_target")
+	DirAccess.make_dir_recursive_absolute(dir_target)
+	var dir_result := export_settlements(dir_target)
+	_export_expect(
+		"export",
+		bool(dir_result.get("ok", false))
+			and str(dir_result.get("file", ""))
+				== dir_target.path_join("settlement_editor.tsv")
+			and FileAccess.get_file_as_string(
+				dir_target.path_join("settlement_editor.tsv")
+			) == text_before,
+		"dir_target"
+	)
+	var default_path := base.path_join("default").path_join("settlement_editor.tsv")
+	var default_result := export_settlements()
+	_export_expect(
+		"export",
+		bool(default_result.get("ok", false))
+			and FileAccess.file_exists(default_path)
+			and export_filename() == "settlement_editor.tsv"
+			and export_path()
+				== base.path_join("default").path_join("settlement_editor.tsv"),
+		"default_path"
+	)
+
+	# --- bounds and IO failure never clobber the final file ----------------
+	set_export_bounds(9, 0)
+	var too_many := export_settlements(base.path_join("too_many.tsv"))
+	_export_expect(
+		"bounds",
+		str(too_many.get("status", "")) == "too_large"
+			and not bool(too_many.get("written", true))
+			and not FileAccess.file_exists(base.path_join("too_many.tsv"))
+			and not FileAccess.file_exists(base.path_join("too_many.tsv") + ".tmp")
+			and FileAccess.get_file_as_string(target) == text_before,
+		"rows"
+	)
+	set_export_bounds(0, 20)
+	var too_big := export_settlements(base.path_join("too_big.tsv"))
+	_export_expect(
+		"bounds",
+		str(too_big.get("status", "")) == "too_large"
+			and not FileAccess.file_exists(base.path_join("too_big.tsv")),
+		"bytes"
+	)
+	set_export_bounds(0, 0)
+	_export_expect(
+		"bounds",
+		export_limits().get("rows", -1) == MAX_EXPORT_ROWS
+			and export_limits().get("bytes", -1) == MAX_EXPORT_BYTES,
+		"restore"
+	)
+	var blocked_parent := base.path_join("blocked_parent")
+	var blocker := FileAccess.open(blocked_parent, FileAccess.WRITE)
+	if blocker != null:
+		blocker.store_string("not a directory")
+		blocker.close()
+	var failed := export_settlements(
+		blocked_parent.path_join("settlement_editor.tsv")
+	)
+	_export_expect(
+		"bounds",
+		str(failed.get("status", "")) == "failed"
+			and not str(failed.get("error", "")).is_empty()
+			and not bool(failed.get("written", true)),
+		"io_failure"
+	)
+	_export_expect(
+		"bounds", _status_text.length() <= A11Y_STATUS_LIMIT, "status_bounded"
+	)
+
+	# --- focus ring: pad reach, Enter/Space/A, click ------------------------
+	_focus_group = "actions"
+	_focus_action = 0
+	var pad := gamepad_action("ui_down")
+	_export_expect("pad", str(pad["group"]) == "export", "pad_enters_export")
+	pad = gamepad_action("ui_right")
+	_export_expect(
+		"pad", _focus_export == 1 and bool(pad["active"]), "pad_right"
+	)
+	var pad_export := export_requests()
+	gamepad_action("ui_accept")
+	_export_expect(
+		"pad", export_requests() == pad_export + 1, "pad_accept_export"
+	)
+	gamepad_action("ui_left")
+	_export_expect("pad", _focus_export == 0, "pad_left")
+	var pad_copy := copy_requests()
+	gamepad_action("ui_accept")
+	_export_expect("pad", copy_requests() == pad_copy + 1, "pad_accept_copy")
+
+	_focus_group = "export"
+	_focus_export = 0
+	var enter_copy := copy_requests()
+	_press_editor_key(KEY_ENTER)
+	_export_expect("focus", copy_requests() == enter_copy + 1, "enter_copy")
+	var space_copy := copy_requests()
+	_press_editor_key(KEY_SPACE)
+	_export_expect("focus", copy_requests() == space_copy + 1, "space_copy")
+	var a_copy := copy_requests()
+	_press_editor_key(KEY_A)
+	_export_expect("focus", copy_requests() == a_copy + 1, "a_copy")
+	_press_editor_key(KEY_RIGHT)
+	_export_expect("focus", _focus_export == 1, "right_export")
+	var enter_export := export_requests()
+	_press_editor_key(KEY_ENTER)
+	_export_expect(
+		"focus", export_requests() == enter_export + 1, "enter_export"
+	)
+	var click_copy := copy_requests()
+	_copy_button.pressed.emit()
+	_export_expect("focus", copy_requests() == click_copy + 1, "click_copy")
+	_focus_export = 0
+	_export_expect("focus", _focus_control() == _copy_button, "ring_copy")
+	_focus_export = 1
+	_export_expect("focus", _focus_control() == _export_button, "ring_export")
+
+	# --- i18n: DE labels/columns/reasons and pseudo bounds -----------------
+	var en_copy := _copy_button.text
+	var en_export := _export_button.text
+	var en_columns := export_columns()
+	_i18n.set_locale("de")
+	var de_copy := _copy_button.text
+	var de_export := _export_button.text
+	var de_columns := export_columns()
+	_export_expect(
+		"i18n",
+		de_copy == "Kopieren" and de_export == "TSV exportieren"
+			and de_copy != en_copy and de_export != en_export
+			and str(de_columns[1]) == "Name"
+			and str(de_columns[8]) == "Steuersatz"
+			and str(de_columns[14]) == "Fehlend"
+			and de_columns != en_columns,
+		"de_labels_columns"
+	)
+	var de_blank := export_row({})
+	var de_missing := str(de_blank[EXPORT_COLUMN_COUNT - 1])
+	_export_expect(
+		"i18n",
+		de_missing.contains("Eigentümer-ID nicht verfügbar")
+			and de_missing.contains("Zentrum nicht verfügbar")
+			and not de_missing.contains("unavailable"),
+		"de_reasons"
+	)
+	_i18n.set_locale("en")
+	var pseudo_table := {}
+	var en_table: Dictionary = WorldI18n.TABLES.get("en", {})
+	for key in en_table.keys():
+		if str(key).begins_with("base.ui.settlement_editor.export."):
+			pseudo_table[key] = _pseudo_text(str(en_table[key]))
+	_i18n.set_override_table(pseudo_table)
+	_render_export_bar()
+	_refresh_accessibility()
+	copy_settlements()
+	var pseudo_texts: Array = [
+		_copy_button.accessibility_name,
+		_copy_button.accessibility_description,
+		_export_button.accessibility_name,
+		_export_button.accessibility_description,
+		_export_bar.accessibility_name,
+		_export_bar.accessibility_description,
+		_last_announcement,
+	]
+	var pseudo_bounded := true
+	for text in pseudo_texts:
+		if str(text).length() > A11Y_EXPORT_LIMIT:
+			pseudo_bounded = false
+		if str(text).contains("!base.ui."):
+			pseudo_bounded = false
+	_export_expect("i18n", pseudo_bounded, "pseudo_bounds")
+	_i18n.set_override_table({})
+	_render_export_bar()
+	_refresh_accessibility()
+
+	# --- read-only: no settlement, store, page, or selection write ---------
+	var store_before := str(_core.settlements().get("checksum", ""))
+	var count_before := int(_core.settlement_count())
+	var rows_before := JSON.stringify(_settlements)
+	var page_before := _page
+	var selected_before := _selected_id
+	copy_settlements()
+	export_settlements(target)
+	_export_expect(
+		"readonly",
+		store_before == str(_core.settlements().get("checksum", ""))
+			and not store_before.is_empty()
+			and int(_core.settlement_count()) == count_before
+			and JSON.stringify(_settlements) == rows_before
+			and _page == page_before and _selected_id == selected_before,
+		"unchanged_state"
+	)
+
+	# --- Reduced motion: instant under the setting, capped tween otherwise -
+	var reduced_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	copy_settlements()
+	_export_expect(
+		"focus",
+		not UiMotion.is_active(_status_label)
+			and is_equal_approx(_status_label.modulate.a, 1.0),
+		"reduced_instant"
+	)
+	MenuSettings.apply_reduced_motion(false)
+	copy_settlements()
+	_export_expect("focus", _status_label.modulate.a < 1.0, "motion_tween")
+	UiMotion.fade_in(_status_label, 0.0)
+	MenuSettings.apply_reduced_motion(reduced_before)
+
+	# --- empty / unavailable refusals --------------------------------------
+	var saved_rows := _settlements
+	var saved_checksum := _checksum
+	_settlements = []
+	_checksum = ""
+	var empty_copy := copy_settlements()
+	var empty_export := export_settlements(base.path_join("empty.tsv"))
+	_export_expect(
+		"empty",
+		str(empty_copy.get("status", "")) == "empty"
+			and str(empty_export.get("status", "")) == "empty"
+			and not FileAccess.file_exists(base.path_join("empty.tsv")),
+		"empty_refusal"
+	)
+	_settlements = saved_rows
+	_checksum = saved_checksum
+	var saved_core = _core
+	_core = null
+	var unavailable_copy := copy_settlements()
+	var unavailable_export := export_settlements(
+		base.path_join("unavailable.tsv")
+	)
+	_core = saved_core
+	_export_expect(
+		"empty",
+		str(unavailable_copy.get("status", "")) == "unavailable"
+			and str(unavailable_export.get("status", "")) == "unavailable"
+			and not FileAccess.file_exists(base.path_join("unavailable.tsv")),
+		"unavailable_refusal"
+	)
+
+	_remove_tree(base)
+	_report_export()
+
+
+## Deterministic clipboard seam for the headless smoke.
+func _inject_clipboard(text: String) -> Dictionary:
+	_injected_clipboard_text = text
+	return {"clipboard": true, "written": true, "reason": ""}
+
+
+func _report_export() -> void:
+	var parts: Array[String] = []
+	for key in [
+		"copy", "export", "full", "escape", "absent", "empty", "bounds",
+		"focus", "pad", "i18n", "readonly",
+	]:
+		parts.append("%s=%d" % [key, 1 if bool(_export_flags.get(key, true)) else 0])
+	print("SETTLEMENT_EDITOR_EXPORT status=%s checks=%d %s" % [
+		"ok" if _export_failures.is_empty() else "failed",
+		_export_checks,
+		" ".join(parts),
+	])
+	if _export_failures.is_empty():
+		get_tree().quit(0)
+		return
+	for failure in _export_failures:
+		print("SETTLEMENT_EDITOR_EXPORT_FAIL %s" % failure)
+	get_tree().quit(1)
+
+
+func _pseudo_text(text: String) -> String:
+	var accents := {
+		"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý",
+		"A": "Á", "E": "É", "I": "Í", "O": "Ó", "U": "Ú", "Y": "Ý",
+	}
+	var body := ""
+	var index := 0
+	while index < text.length():
+		var character := text.substr(index, 1)
+		if character == "{":
+			var end := text.find("}", index)
+			if end >= 0:
+				body += text.substr(index, end - index + 1)
+				index = end + 1
+				continue
+		body += str(accents.get(character, character))
+		index += 1
+	var target := maxi(text.length() + 2, int(ceil(float(text.length()) * 1.3)))
+	var pad := target - body.length() - 2
+	if pad > 0:
+		body += "·".repeat(pad)
+	return "«" + body + "»"
+
+
+func _remove_tree(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+		return
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if entry != "." and entry != "..":
+			var child := path.path_join(entry)
+			if dir.current_is_dir():
+				_remove_tree(child)
+			else:
+				DirAccess.remove_absolute(child)
+		entry = dir.get_next()
+	dir.list_dir_end()
+	DirAccess.remove_absolute(path)
 
 
 func _run_smoke() -> void:
@@ -2708,6 +4004,8 @@ func _build_ui() -> void:
 	_columns.add_child(_detail_panel)
 	_columns.add_child(_form_panel)
 
+	_build_export_bar(root)
+
 	_message_label = Label.new()
 	_message_label.text = _i18n.t("base.ui.settlement_editor.ready")
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2810,6 +4108,34 @@ func _build_list_panel() -> Control:
 	_list.item_selected.connect(_on_list_selected)
 	panel.add_child(_list)
 	return panel
+
+
+## Read-only Copy / Export TSV row plus the visible polite status line.
+func _build_export_bar(parent: Control) -> void:
+	_export_bar = HBoxContainer.new()
+	_export_bar.add_theme_constant_override("separation", 8)
+	parent.add_child(_export_bar)
+	_copy_button = _button(
+		_i18n.t("base.ui.settlement_editor.export.copy"),
+		_on_export_action_pressed.bind("copy")
+	)
+	_export_buttons["copy"] = _copy_button
+	_export_bar.add_child(_copy_button)
+	_export_button = _button(
+		_i18n.t("base.ui.settlement_editor.export.export"),
+		_on_export_action_pressed.bind("export")
+	)
+	_export_buttons["export"] = _export_button
+	_export_bar.add_child(_export_button)
+	_status_label = Label.new()
+	_status_label.text = _i18n.t("base.ui.settlement_editor.export.idle")
+	_status_text = _status_label.text
+	_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.accessibility_live = A11Y_LIVE_POLITE
+	_export_bar.add_child(_status_label)
 
 
 func _build_detail_panel() -> Control:
