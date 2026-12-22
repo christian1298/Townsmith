@@ -20,6 +20,22 @@ extends VBoxContainer
 ## cadence allocates no nodes. Rows reuse the build strip's gold focus ring;
 ## `reveal()` goes through `UiMotion` so Reduced motion is instant and announces
 ## the summary through a bounded zero-alpha polite live region.
+##
+## Sort:
+##   - a focusable **Sort** control joins the row/action focus ring and cycles
+##     session-only presentation modes Default, Time, Kind, and Status;
+##   - Default preserves the exact existing active-then-upcoming model order;
+##     Time sorts by start_day / end_day / id, Kind by canonical
+##     festival / market / fair tokens (unknown tokens after, lexical), and
+##     Status by active / upcoming tokens (unknown tokens after, lexical);
+##     every non-default mode ends with start_day / end_day / id and the
+##     original row sequence as stable tie-breakers;
+##   - the ordered set feeds the visible rows, accessibility text, and
+##     Copy/Export TSV, so every consumer agrees; Default keeps the exact
+##     legacy order and bytes;
+##   - sorting never mutates a store, save field, or checksum, keeps the mode
+##     across refresh/configure, and resets to Default when `reveal()` opens
+##     the dashboard.
 
 signal event_requested(event_id: int, kind: String, status: String)
 
@@ -36,6 +52,25 @@ const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "events_summary.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
+const SORT_DEFAULT := "default"
+const SORT_TIME := "time"
+const SORT_KIND := "kind"
+const SORT_STATUS := "status"
+const SORT_ORDER: Array[String] = [SORT_DEFAULT, SORT_TIME, SORT_KIND, SORT_STATUS]
+const SORT_KEYS := {
+	"default": "base.ui.events_summary.sort.default",
+	"time": "base.ui.events_summary.sort.time",
+	"kind": "base.ui.events_summary.sort.kind",
+	"status": "base.ui.events_summary.sort.status",
+}
+const SORT_FALLBACKS := {
+	"default": "Default",
+	"time": "Time",
+	"kind": "Kind",
+	"status": "Status",
+}
+const SORT_KIND_ORDER: Array[String] = ["festival", "market", "fair"]
+const SORT_STATUS_ORDER: Array[String] = ["active", "upcoming"]
 
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
@@ -55,6 +90,8 @@ var _entry_by_button: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
 var _action_bar: HBoxContainer
+var _sort_button: Button
+var _sort_mode := SORT_DEFAULT
 var _copy_button: Button
 var _export_button: Button
 var _status: Label
@@ -163,6 +200,11 @@ func _init() -> void:
 	_action_bar.visible = false
 	add_child(_action_bar)
 
+	_sort_button = _make_action_button("Sort: Default", "EventsSummarySort")
+	_sort_button.clip_text = true
+	_sort_button.pressed.connect(_on_sort_pressed)
+	_action_bar.add_child(_sort_button)
+
 	_copy_button = _make_action_button("Copy", "EventsSummaryCopy")
 	_copy_button.pressed.connect(_on_copy_pressed)
 	_action_bar.add_child(_copy_button)
@@ -222,6 +264,7 @@ func refresh(state: Dictionary) -> Dictionary:
 
 
 func reveal() -> void:
+	reset_sort(false)
 	_reveal_tween = UiMotion.fade_in(self, REVEAL_SECONDS)
 	_last_reveal_instant = UiMotion.duration(REVEAL_SECONDS) <= 0.0
 	if _last_reveal_instant:
@@ -387,6 +430,24 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if has_sort_focus():
+		match action:
+			"ui_left":
+				return cycle_sort(-1)
+			"ui_right", "ui_accept":
+				return cycle_sort(1)
+			"ui_up":
+				if _visible_rows.is_empty():
+					return false
+				_visible_rows[_visible_rows.size() - 1].grab_focus()
+				return true
+			"ui_down":
+				if _copy_button != null and _copy_button.is_visible_in_tree() \
+						and not _copy_button.disabled:
+					_copy_button.grab_focus()
+					return true
+				return false
+		return false
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -468,6 +529,10 @@ func accessibility_snapshot() -> Dictionary:
 		"copy_desc": _copy_button.accessibility_description if _copy_button != null else "",
 		"export": _export_button.accessibility_name if _export_button != null else "",
 		"export_desc": _export_button.accessibility_description if _export_button != null else "",
+		"sort": _sort_button.accessibility_name if _sort_button != null else "",
+		"sort_desc": _sort_button.accessibility_description if _sort_button != null else "",
+		"sort_text": _sort_button.text if _sort_button != null else "",
+		"sort_mode": _sort_mode,
 		"status": _status.accessibility_name if _status != null else "",
 		"title": {
 			"name": _title.accessibility_name,
@@ -539,6 +604,44 @@ func export_requests() -> int:
 	return _export_requests
 
 
+func sort_button() -> Button:
+	return _sort_button
+
+
+func sort_mode() -> String:
+	return _sort_mode
+
+
+func sort_active() -> bool:
+	return _sort_mode != SORT_DEFAULT
+
+
+func sort_text() -> String:
+	return _sort_button.text if _sort_button != null else ""
+
+
+func sort_a11y_name() -> String:
+	return str(_sort_button.accessibility_name) if _sort_button != null else ""
+
+
+func sort_a11y_description() -> String:
+	return str(_sort_button.accessibility_description) \
+		if _sort_button != null else ""
+
+
+func has_sort_focus() -> bool:
+	return _sort_button != null and _sort_button.visible \
+		and _sort_button.has_focus()
+
+
+func focus_sort() -> bool:
+	if _sort_button == null or not _sort_button.is_visible_in_tree() \
+			or _sort_button.disabled:
+		return false
+	_sort_button.grab_focus()
+	return _sort_button.has_focus()
+
+
 func last_announcement() -> String:
 	return _last_announcement
 
@@ -548,6 +651,8 @@ func last_announcement_kind() -> String:
 
 
 func has_action_focus() -> bool:
+	if _sort_button != null and _sort_button.has_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
@@ -558,6 +663,8 @@ func has_control_focus() -> bool:
 
 
 func focused_action() -> String:
+	if _sort_button != null and _sort_button.has_focus():
+		return "sort"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -582,18 +689,21 @@ func focus_export() -> bool:
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = [_sort_button, _copy_button, _export_button]
 	var index := 0
 	for i in actions.size():
-		if (actions[i] as Button).has_focus():
+		if actions[i] != null and (actions[i] as Button).has_focus():
 			index = i
 			break
 	var next := posmod(index + step, actions.size())
-	(actions[next] as Button).grab_focus()
+	if actions[next] != null:
+		(actions[next] as Button).grab_focus()
 
 
 func _activate_action() -> void:
-	if _copy_button != null and _copy_button.has_focus():
+	if _sort_button != null and _sort_button.has_focus():
+		cycle_sort(1)
+	elif _copy_button != null and _copy_button.has_focus():
 		copy_events()
 	elif _export_button != null and _export_button.has_focus():
 		export_events()
@@ -603,6 +713,14 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if ctrl and not shift and code == KEY_C:
 		copy_events()
 		return true
+	if has_sort_focus():
+		if not shift and not ctrl:
+			if code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+				return cycle_sort(1)
+			if code == KEY_LEFT:
+				return cycle_sort(-1)
+			if code == KEY_RIGHT:
+				return cycle_sort(1)
 	if has_action_focus():
 		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
@@ -934,6 +1052,98 @@ func _on_export_pressed() -> void:
 	export_events()
 
 
+func _on_sort_pressed() -> void:
+	if _sort_button != null and not _sort_button.has_focus() and is_inside_tree():
+		_sort_button.grab_focus()
+	cycle_sort(1)
+
+
+## Select a deterministic presentation sort mode (Default / Time / Kind /
+## Status). Session-only: never mutates a store, save, or wire payload; rebuilds
+## the model so visible rows, a11y text, and Copy/Export share the order, keeps
+## focus, and announces the ordered result politely. Returns false when
+## unavailable, empty, unknown, or unchanged.
+func select_sort(mode: String, announce_change: bool = true) -> bool:
+	if not SORT_ORDER.has(mode) or not _populated() or mode == _sort_mode:
+		return false
+	_sort_mode = mode
+	_model = _build_model(_raw_state)
+	_signature = _model_signature(_model)
+	_render()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+	return true
+
+
+func set_sort_mode(mode: String, announce_change: bool = true) -> bool:
+	return select_sort(mode, announce_change)
+
+
+## Cycle the session-only sort mode by `step` (forward by default).
+func cycle_sort(step: int = 1, announce_change: bool = true) -> bool:
+	if not _populated() or _sort_button == null:
+		return false
+	var current := maxi(0, SORT_ORDER.find(_sort_mode))
+	var next := str(SORT_ORDER[posmod(current + step, SORT_ORDER.size())])
+	return select_sort(next, announce_change)
+
+
+## Restore Default (the exact legacy order) without requiring an announcement.
+func reset_sort(announce_change: bool = false) -> void:
+	if _sort_mode == SORT_DEFAULT:
+		_refresh_sort_label()
+		return
+	_sort_mode = SORT_DEFAULT
+	if _populated():
+		_model = _build_model(_raw_state)
+		_signature = _model_signature(_model)
+		_render()
+	else:
+		_refresh_sort_label()
+	if announce_change:
+		_announce(_sort_announcement(), "sort")
+
+
+func _sort_mode_text(mode: String) -> String:
+	if SORT_KEYS.has(mode):
+		return _t(
+			str(SORT_KEYS[mode]),
+			str(SORT_FALLBACKS.get(mode, "Default"))
+		)
+	return _t("base.ui.events_summary.sort.default", "Default")
+
+
+func _refresh_sort_label() -> void:
+	if _sort_button == null:
+		return
+	var mode_text := _sort_mode_text(_sort_mode)
+	_sort_button.text = _clip(_t(
+		"base.ui.events_summary.sort.label",
+		"Sort: {mode}",
+		{"mode": mode_text}
+	), A11Y_NAME_LIMIT)
+	_sort_button.tooltip_text = _sort_button.text
+	_sort_button.accessibility_name = _clip(_t(
+		"base.ui.events_summary.sort.a11y_name",
+		"Sort events summary: {mode}",
+		{"mode": mode_text}
+	), A11Y_NAME_LIMIT)
+	_sort_button.accessibility_description = _clip(_t(
+		"base.ui.events_summary.sort.desc",
+		"Press Enter, Space, A, Left, or Right to change the event summary sort order."
+	), A11Y_DESCRIPTION_LIMIT)
+
+
+func _sort_announcement() -> String:
+	var mode_text := _sort_mode_text(_sort_mode)
+	var count: int = (_model.get("all_rows", []) as Array).size()
+	return _t(
+		"base.ui.events_summary.sort.announce",
+		"Sorted by {mode}. {count} events.",
+		{"mode": mode_text, "count": _fmt_int(count)}
+	)
+
+
 func _set_status(text: String) -> void:
 	_status_text = _clip(text, A11Y_STATUS_LIMIT)
 	if _status != null:
@@ -1011,7 +1221,7 @@ func _build_model(state: Dictionary) -> Dictionary:
 				upcoming_rows.append(upcoming_entry)
 	active_rows.sort_custom(_active_before)
 	upcoming_rows.sort_custom(_upcoming_before)
-	var all_rows: Array = active_rows + upcoming_rows
+	var all_rows: Array = _order_rows(active_rows + upcoming_rows)
 	var visible: Array = all_rows.slice(0, MAX_ROWS)
 	return {
 		"status": "ok",
@@ -1072,6 +1282,79 @@ func _upcoming_before(a: Dictionary, b: Dictionary) -> bool:
 	if a_end != b_end:
 		return a_end < b_end
 	return int(a.get("id", 0)) < int(b.get("id", 0))
+
+
+## Order the modeled rows for the active presentation sort mode. Default keeps
+## the exact legacy active-then-upcoming order; every other mode is a total
+## order with start_day / end_day / id / original-sequence tie-breakers.
+func _order_rows(rows: Array) -> Array:
+	if _sort_mode == SORT_DEFAULT:
+		return rows.duplicate()
+	var indexed: Array = []
+	for index in rows.size():
+		indexed.append({"row": rows[index], "seq": index})
+	indexed.sort_custom(_sort_entry_before)
+	var ordered: Array = []
+	for entry in indexed:
+		ordered.append((entry as Dictionary).get("row"))
+	return ordered
+
+
+func _sort_entry_before(a: Dictionary, b: Dictionary) -> bool:
+	var result := _compare_sort_rows(
+		(a.get("row", {}) as Dictionary), (b.get("row", {}) as Dictionary)
+	)
+	if result != 0:
+		return result < 0
+	return int(a.get("seq", 0)) < int(b.get("seq", 0))
+
+
+func _compare_sort_rows(a: Dictionary, b: Dictionary) -> int:
+	match _sort_mode:
+		SORT_TIME:
+			return _row_time_compare(a, b)
+		SORT_KIND:
+			var a_kind := str(a.get("kind", ""))
+			var b_kind := str(b.get("kind", ""))
+			var a_rank := _token_rank(SORT_KIND_ORDER, a_kind)
+			var b_rank := _token_rank(SORT_KIND_ORDER, b_kind)
+			if a_rank != b_rank:
+				return -1 if a_rank < b_rank else 1
+			if a_kind != b_kind:
+				return -1 if a_kind < b_kind else 1
+			return _row_time_compare(a, b)
+		SORT_STATUS:
+			var a_status := str(a.get("status", ""))
+			var b_status := str(b.get("status", ""))
+			var a_status_rank := _token_rank(SORT_STATUS_ORDER, a_status)
+			var b_status_rank := _token_rank(SORT_STATUS_ORDER, b_status)
+			if a_status_rank != b_status_rank:
+				return -1 if a_status_rank < b_status_rank else 1
+			if a_status != b_status:
+				return -1 if a_status < b_status else 1
+			return _row_time_compare(a, b)
+	return _row_time_compare(a, b)
+
+
+func _row_time_compare(a: Dictionary, b: Dictionary) -> int:
+	var a_start := int(a.get("start_day", 0))
+	var b_start := int(b.get("start_day", 0))
+	if a_start != b_start:
+		return -1 if a_start < b_start else 1
+	var a_end := int(a.get("end_day", 0))
+	var b_end := int(b.get("end_day", 0))
+	if a_end != b_end:
+		return -1 if a_end < b_end else 1
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return -1 if a_id < b_id else 1
+	return 0
+
+
+func _token_rank(order: Array, token: String) -> int:
+	var index := order.find(token)
+	return index if index >= 0 else order.size()
 
 
 func _model_signature(model: Dictionary) -> String:
@@ -1240,11 +1523,15 @@ func _render() -> void:
 	var populated := available and not empty
 	if _action_bar != null:
 		_action_bar.visible = populated
+	if _sort_button != null:
+		_sort_button.disabled = not populated
 	if _copy_button != null:
 		_copy_button.disabled = not populated
 	if _export_button != null:
 		_export_button.disabled = not populated
 	if not populated and has_action_focus():
+		if _sort_button != null:
+			_sort_button.release_focus()
 		if _copy_button != null:
 			_copy_button.release_focus()
 		if _export_button != null:
@@ -1523,6 +1810,7 @@ func _refresh_titles() -> void:
 		_export_button.accessibility_name = _clip(_export_button.text, A11Y_NAME_LIMIT)
 		_export_button.accessibility_description = _clip(_t(
 			"base.ui.events_summary.export_desc", "Save events summary as a TSV file."), A11Y_DESCRIPTION_LIMIT)
+	_refresh_sort_label()
 	if _status != null and not _status_text.is_empty():
 		_status.accessibility_name = _clip(_status_text, A11Y_DESCRIPTION_LIMIT)
 		_status.accessibility_description = _clip(_status_text, A11Y_DESCRIPTION_LIMIT)
@@ -1587,22 +1875,31 @@ func _wire_focus_ring() -> void:
 func _wire_action_neighbors() -> void:
 	if _copy_button == null or _export_button == null or not is_inside_tree():
 		return
-	_copy_button.focus_neighbor_left = _export_button.get_path()
-	_copy_button.focus_neighbor_right = _export_button.get_path()
-	_export_button.focus_neighbor_left = _copy_button.get_path()
-	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var actions: Array = []
+	if _sort_button != null:
+		actions.append(_sort_button)
+	actions.append(_copy_button)
+	actions.append(_export_button)
+	for index in actions.size():
+		var button: Button = actions[index]
+		button.focus_neighbor_left = actions[
+			(index - 1 + actions.size()) % actions.size()
+		].get_path()
+		button.focus_neighbor_right = actions[
+			(index + 1) % actions.size()
+		].get_path()
 	if _visible_rows.is_empty():
-		_copy_button.focus_neighbor_top = _copy_button.get_path()
-		_export_button.focus_neighbor_top = _export_button.get_path()
-		_copy_button.focus_neighbor_bottom = _copy_button.get_path()
-		_export_button.focus_neighbor_bottom = _export_button.get_path()
+		for button in actions:
+			button.focus_neighbor_top = button.get_path()
+			button.focus_neighbor_bottom = button.get_path()
 		return
 	var last_row := _visible_rows[_visible_rows.size() - 1]
 	var first_row := _visible_rows[0]
-	_copy_button.focus_neighbor_top = last_row.get_path()
-	_export_button.focus_neighbor_top = last_row.get_path()
-	_copy_button.focus_neighbor_bottom = first_row.get_path()
-	_export_button.focus_neighbor_bottom = first_row.get_path()
+	for button in actions:
+		button.focus_neighbor_top = last_row.get_path()
+		button.focus_neighbor_bottom = first_row.get_path()
+	if _sort_button != null:
+		_sort_button.focus_neighbor_bottom = _copy_button.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:
