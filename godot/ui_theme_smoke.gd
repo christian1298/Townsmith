@@ -13,7 +13,7 @@ extends Control
 ##   godot --headless --path godot res://ui_theme_smoke.tscn
 ##
 ## Success marker:
-##   UI_THEME status=ok checks=<n> tokens=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+##   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
 
 const Design = preload("res://ui_theme.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
@@ -28,6 +28,7 @@ var _sections := {}
 
 func _ready() -> void:
 	_run("tokens", _check_tokens)
+	_run("chrome", _check_chrome)
 	_run("deterministic", _check_determinism)
 	_run("contrast", _check_contrast)
 	_run("autoload", _check_autoload)
@@ -59,7 +60,7 @@ func _report() -> void:
 	var parts := PackedStringArray()
 	parts.append("UI_THEME status=%s" % ("ok" if _failures.is_empty() else "failed"))
 	parts.append("checks=%d" % _checks)
-	for section in ["tokens", "deterministic", "contrast", "autoload", "controls", "overrides"]:
+	for section in ["tokens", "chrome", "deterministic", "contrast", "autoload", "controls", "overrides"]:
 		parts.append("%s=%d" % [section, 1 if _sections.get(section, false) else 0])
 	print(" ".join(parts))
 	get_tree().quit(0 if _failures.is_empty() else 1)
@@ -124,6 +125,115 @@ func _check_tokens() -> void:
 			type_scale[type_order[index]] > type_scale[type_order[index - 1]],
 			"type.monotonic.%s" % type_order[index]
 		)
+
+
+# --- Panel chrome helpers --------------------------------------------------
+
+func _check_chrome() -> void:
+	var header := Design.panel_header_style()
+	_check(header.bg_color == Design.SURFACE_ALT, "chrome.header.bg")
+	_check(header.border_color == Design.BORDER, "chrome.header.border")
+	_check(header.border_width_bottom == 1, "chrome.header.border_bottom")
+	_check(
+		header.border_width_top == 0 and header.border_width_left == 0
+			and header.border_width_right == 0,
+		"chrome.header.border_other"
+	)
+	_check(header.corner_radius_top_left == Design.RADIUS_CARD, "chrome.header.radius_top")
+	_check(
+		header.corner_radius_bottom_left == 0 and header.corner_radius_bottom_right == 0,
+		"chrome.header.radius_bottom"
+	)
+	_check(
+		header.content_margin_left == Design.SPACE_L
+			and header.content_margin_top == Design.SPACE_S,
+		"chrome.header.margins"
+	)
+	_check(
+		_same_stylebox(Design.panel_header_style(), header),
+		"chrome.header.deterministic"
+	)
+
+	var body := Design.panel_body_style()
+	_check(body.bg_color == Design.SURFACE, "chrome.body.bg")
+	_check(body.border_color == Design.BORDER, "chrome.body.border")
+	_check(
+		body.border_width_left == 1 and body.border_width_top == 1
+			and body.border_width_right == 1 and body.border_width_bottom == 1,
+		"chrome.body.border_width"
+	)
+	_check(body.corner_radius_top_left == Design.RADIUS_CARD, "chrome.body.radius")
+	_check(
+		body.content_margin_left == Design.CARD_MARGINS.x
+			and body.content_margin_bottom == Design.CARD_MARGINS.w,
+		"chrome.body.margins"
+	)
+	_check(
+		_same_stylebox(Design.panel_body_style(), body),
+		"chrome.body.deterministic"
+	)
+
+	var normal := Design.row_style(Design.ROW_NORMAL)
+	var hover := Design.row_style(Design.ROW_HOVER)
+	var focus := Design.row_style(Design.ROW_FOCUS)
+	var selected := Design.row_style(Design.ROW_SELECTED)
+	_check(normal.bg_color.a == 0.0, "chrome.row.normal.transparent")
+	_check(normal.border_width_left == 0, "chrome.row.normal.border")
+	_check(hover.bg_color == Design.SURFACE_ALT, "chrome.row.hover.bg")
+	_check(hover.border_color == Design.BORDER_STRONG, "chrome.row.hover.border")
+	_check(focus.border_color == Design.FOCUS, "chrome.row.focus.border")
+	_check(focus.border_width_left == 2, "chrome.row.focus.width")
+	_check(selected.border_color == Design.ACCENT, "chrome.row.selected.border")
+	_check(selected.bg_color != hover.bg_color, "chrome.row.selected.fill")
+	var signatures := {}
+	for style in [normal, hover, focus, selected]:
+		signatures[_style_signature(style)] = true
+	_check(signatures.size() == 4, "chrome.row.states.distinct=%d" % signatures.size())
+	_check(
+		_same_stylebox(Design.row_style("pressed"), selected),
+		"chrome.row.pressed_is_selected"
+	)
+	_check(
+		_same_stylebox(Design.row_style("unknown"), normal),
+		"chrome.row.unknown_is_normal"
+	)
+	_check(
+		_same_stylebox(Design.row_style(Design.ROW_FOCUS), focus),
+		"chrome.row.deterministic"
+	)
+
+	var label := Design.section_label(Label.new(), "Zones")
+	_check(label.text == "Zones", "chrome.section_label.text")
+	_check(
+		label.get_theme_color("font_color") == Design.TEXT_MUTED,
+		"chrome.section_label.color"
+	)
+	_check(
+		label.get_theme_font_size("font_size") == Design.TYPE_SMALL,
+		"chrome.section_label.size"
+	)
+	Design.section_label(label)
+	_check(label.text == "Zones", "chrome.section_label.keeps_text")
+	label.free()
+
+	var close := Design.close_button_style()
+	_check(close.bg_color == Design.SURFACE_ALT, "chrome.close.bg")
+	_check(close.border_color == Design.BORDER, "chrome.close.border")
+	_check(close.corner_radius_top_left == Design.RADIUS_SMALL, "chrome.close.radius")
+	_check(close.content_margin_left == Design.SPACE_S, "chrome.close.margins")
+	_check(
+		_same_stylebox(Design.close_button_style(), close),
+		"chrome.close.deterministic"
+	)
+
+	var panel := PanelContainer.new()
+	var applied := Design.apply_panel(panel)
+	_check(applied == panel, "chrome.apply_panel.returns")
+	_check(
+		_same_stylebox(panel.get_theme_stylebox("panel"), Design.panel_body_style()),
+		"chrome.apply_panel.style"
+	)
+	panel.free()
 
 
 # --- Determinism -----------------------------------------------------------

@@ -70,13 +70,13 @@ const COL_AVAILABLE := 13
 const COL_TARGET_STATE := 14
 const COL_MISSING := 15
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const CRITICAL_COLOR := Color(1.0, 0.42, 0.42)
-const WARNING_COLOR := Color(1.0, 0.71, 0.33)
-const INFO_COLOR := Color(0.62, 0.90, 0.63)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.95)
-const FOCUS_FILL := Color(0.08, 0.10, 0.14, 0.92)
+const Design = preload("res://ui_theme.gd")
+
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const CRITICAL_COLOR := Design.DANGER
+const WARNING_COLOR := Design.ACCENT
+const INFO_COLOR := Design.INFO
 
 const PLACEMENT_CODES := [
 	"city.unemployment",
@@ -167,7 +167,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "AdvisorActionsTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -176,7 +176,7 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "AdvisorActionsHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
@@ -196,15 +196,12 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 26.0)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
-		button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-		button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		_apply_row_chrome(button)
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
 		var ack := Button.new()
@@ -214,15 +211,12 @@ func _init() -> void:
 		ack.clip_text = true
 		ack.mouse_filter = Control.MOUSE_FILTER_STOP
 		ack.custom_minimum_size = Vector2(92.0, 26.0)
-		ack.add_theme_font_size_override("font_size", 11)
+		ack.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		ack.add_theme_color_override("font_color", TEXT_COLOR)
 		ack.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		ack.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		ack.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		ack.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
-		ack.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-		ack.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		ack.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		_apply_button_chrome(ack)
 		ack.visible = false
 		ack.pressed.connect(_on_ack_pressed.bind(index))
 		var mute_button := Button.new()
@@ -232,15 +226,12 @@ func _init() -> void:
 		mute_button.clip_text = true
 		mute_button.mouse_filter = Control.MOUSE_FILTER_STOP
 		mute_button.custom_minimum_size = Vector2(82.0, 26.0)
-		mute_button.add_theme_font_size_override("font_size", 11)
+		mute_button.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		mute_button.add_theme_color_override("font_color", TEXT_COLOR)
 		mute_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		mute_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		mute_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		mute_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
-		mute_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-		mute_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		mute_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		_apply_button_chrome(mute_button)
 		mute_button.visible = false
 		mute_button.pressed.connect(_on_mute_pressed.bind(index))
 		row_box.add_child(button)
@@ -256,7 +247,7 @@ func _init() -> void:
 	_empty_label = Label.new()
 	_empty_label.name = "AdvisorEmpty"
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_empty_label.add_theme_font_size_override("font_size", 11)
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_empty_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	_empty_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_empty_label.focus_mode = Control.FOCUS_NONE
@@ -264,7 +255,7 @@ func _init() -> void:
 
 	_history_title = Label.new()
 	_history_title.name = "AdvisorHistoryTitle"
-	_history_title.add_theme_font_size_override("font_size", 13)
+	_history_title.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_history_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_history_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_history_title.focus_mode = Control.FOCUS_NONE
@@ -273,7 +264,7 @@ func _init() -> void:
 	_history_summary = Label.new()
 	_history_summary.name = "AdvisorHistorySummary"
 	_history_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_history_summary.add_theme_font_size_override("font_size", 11)
+	_history_summary.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_history_summary.add_theme_color_override("font_color", DETAIL_COLOR)
 	_history_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_history_summary.focus_mode = Control.FOCUS_NONE
@@ -287,15 +278,12 @@ func _init() -> void:
 		entry_button.clip_text = true
 		entry_button.mouse_filter = Control.MOUSE_FILTER_STOP
 		entry_button.custom_minimum_size = Vector2(0.0, 24.0)
-		entry_button.add_theme_font_size_override("font_size", 11)
+		entry_button.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		entry_button.add_theme_color_override("font_color", DETAIL_COLOR)
 		entry_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		entry_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		entry_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		entry_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
-		entry_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.5), Color(0.35, 0.42, 0.5, 0.8), 1))
-		entry_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		entry_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		_apply_row_chrome(entry_button)
 		entry_button.visible = false
 		entry_button.pressed.connect(_on_history_row_pressed.bind(index))
 		add_child(entry_button)
@@ -305,7 +293,7 @@ func _init() -> void:
 	_history_empty = Label.new()
 	_history_empty.name = "AdvisorHistoryEmpty"
 	_history_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_history_empty.add_theme_font_size_override("font_size", 11)
+	_history_empty.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_history_empty.add_theme_color_override("font_color", DETAIL_COLOR)
 	_history_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_history_empty.focus_mode = Control.FOCUS_NONE
@@ -318,15 +306,12 @@ func _init() -> void:
 	_clear_button.clip_text = true
 	_clear_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_clear_button.custom_minimum_size = Vector2(0.0, 26.0)
-	_clear_button.add_theme_font_size_override("font_size", 11)
+	_clear_button.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_clear_button.add_theme_color_override("font_color", TEXT_COLOR)
 	_clear_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	_clear_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 	_clear_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	_clear_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
-	_clear_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-	_clear_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-	_clear_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_apply_button_chrome(_clear_button)
 	_clear_button.pressed.connect(_on_clear_pressed)
 	add_child(_clear_button)
 
@@ -352,7 +337,7 @@ func _init() -> void:
 	_history_status = Label.new()
 	_history_status.name = "AdvisorHistoryExportStatus"
 	_history_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_history_status.add_theme_font_size_override("font_size", 11)
+	_history_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_history_status.add_theme_color_override("font_color", DETAIL_COLOR)
 	_history_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_history_status.focus_mode = Control.FOCUS_NONE
@@ -363,7 +348,7 @@ func _init() -> void:
 
 	_muted_title = Label.new()
 	_muted_title.name = "AdvisorMutedTitle"
-	_muted_title.add_theme_font_size_override("font_size", 13)
+	_muted_title.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_muted_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_muted_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_muted_title.focus_mode = Control.FOCUS_NONE
@@ -372,7 +357,7 @@ func _init() -> void:
 	_muted_summary = Label.new()
 	_muted_summary.name = "AdvisorMutedSummary"
 	_muted_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_muted_summary.add_theme_font_size_override("font_size", 11)
+	_muted_summary.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_muted_summary.add_theme_color_override("font_color", DETAIL_COLOR)
 	_muted_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_muted_summary.focus_mode = Control.FOCUS_NONE
@@ -386,15 +371,12 @@ func _init() -> void:
 		muted_button.clip_text = true
 		muted_button.mouse_filter = Control.MOUSE_FILTER_STOP
 		muted_button.custom_minimum_size = Vector2(0.0, 24.0)
-		muted_button.add_theme_font_size_override("font_size", 11)
+		muted_button.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 		muted_button.add_theme_color_override("font_color", TEXT_COLOR)
 		muted_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 		muted_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 		muted_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		muted_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.55), 1))
-		muted_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.5), Color(0.35, 0.42, 0.5, 0.8), 1))
-		muted_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-		muted_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		_apply_row_chrome(muted_button)
 		muted_button.visible = false
 		muted_button.pressed.connect(_on_muted_row_pressed.bind(index))
 		add_child(muted_button)
@@ -404,7 +386,7 @@ func _init() -> void:
 	_muted_empty = Label.new()
 	_muted_empty.name = "AdvisorMutedEmpty"
 	_muted_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_muted_empty.add_theme_font_size_override("font_size", 11)
+	_muted_empty.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_muted_empty.add_theme_color_override("font_color", DETAIL_COLOR)
 	_muted_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_muted_empty.focus_mode = Control.FOCUS_NONE
@@ -417,15 +399,12 @@ func _init() -> void:
 	_unmute_all_button.clip_text = true
 	_unmute_all_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_unmute_all_button.custom_minimum_size = Vector2(0.0, 26.0)
-	_unmute_all_button.add_theme_font_size_override("font_size", 11)
+	_unmute_all_button.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_unmute_all_button.add_theme_color_override("font_color", TEXT_COLOR)
 	_unmute_all_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
 	_unmute_all_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
 	_unmute_all_button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	_unmute_all_button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.35, 0.42, 0.5, 0.7), 1))
-	_unmute_all_button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
-	_unmute_all_button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
-	_unmute_all_button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+	_apply_button_chrome(_unmute_all_button)
 	_unmute_all_button.pressed.connect(_on_unmute_all_pressed)
 	add_child(_unmute_all_button)
 
@@ -446,7 +425,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "AdvisorExportStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", DETAIL_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -2650,19 +2629,8 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.disabled = true
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	button.add_theme_stylebox_override("normal", _row_style(
-		Color(0.1, 0.13, 0.17, 0.72), Color(0.35, 0.42, 0.5, 0.8), 1))
-	button.add_theme_stylebox_override("hover", _row_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("pressed", _row_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("focus", _row_style(
-		FOCUS_FILL, FOCUS_BORDER, 2))
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_apply_button_chrome(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -3903,17 +3871,20 @@ func _severity_color(severity: String) -> Color:
 	return INFO_COLOR
 
 
-func _row_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(width)
-	style.set_corner_radius_all(5)
-	style.content_margin_left = 8.0
-	style.content_margin_right = 8.0
-	style.content_margin_top = 3.0
-	style.content_margin_bottom = 3.0
-	return style
+func _apply_row_chrome(button: Button) -> void:
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+
+
+func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _wire_focus_ring() -> void:
