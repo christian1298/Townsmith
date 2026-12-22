@@ -951,6 +951,9 @@ const UPGRADE_TIER_ACCENTS := [
 
 var hud: Label
 var hud_panel: PanelContainer
+## Scrollable stats column inside `hud_panel` (docs/13 §7.1). It keeps the
+## panel bounded above the bottom HUD clusters without dropping any line.
+var hud_stats_scroll: ScrollContainer
 var campaign_panel: PanelContainer
 ## Non-modal first-hour guide (docs/94). The world owns its live state and
 ## supplies it through `_refresh_first_hour_guide`; the card owns presentation,
@@ -989,6 +992,8 @@ var modal_label: Label
 ## load/save error; read-only and never alters the save or content.
 var _content_mismatch_screen
 var dashboard_panel: PanelContainer
+## Scrollable dashboard column: bounds the F1 panel to the viewport.
+var dashboard_scroll: ScrollContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
@@ -4583,6 +4588,48 @@ func _style_hud_chip_label(label: Label, font_size: int = Design.TYPE_BODY) -> v
 	label.add_theme_color_override("font_color", Design.TEXT)
 
 
+## Minimum space kept clear under the stats column for the bottom build strip.
+const HUD_STATS_BOTTOM_RESERVE := 72.0
+## Space kept clear under the F1 dashboard for the right-side action stack;
+## its highest button (Locate / heatmap metric) starts 238 px above the bottom.
+const DASHBOARD_BOTTOM_RESERVE := 246.0
+
+
+## Bottom-left/centre HUD clusters that share the screen with the stats column.
+## The stats panel stops above the tallest visible one so it never covers a
+## chip, the minimap, the time cluster, or the build strip.
+func _hud_stats_widgets() -> Array:
+	return [
+		stamp_chip, stalled_chip, move_chip, terraform_chip, pedestrian_chip,
+		bus_chip, bus_markers_chip, minimap, time_controls,
+	]
+
+
+## Distance from the bottom edge that the stats column must leave free.
+func _hud_stats_bottom_reserve() -> float:
+	var reserve := HUD_STATS_BOTTOM_RESERVE
+	for raw in _hud_stats_widgets():
+		if raw is Control and is_instance_valid(raw):
+			var widget := raw as Control
+			if widget.is_visible_in_tree():
+				reserve = maxf(reserve, -widget.offset_top + Design.SPACE_S)
+	return reserve
+
+
+## Keep the stats panel above the visible bottom-left clusters. Cheap and
+## idempotent: it only writes the panel's bottom offset.
+func _sync_hud_stats_bounds() -> void:
+	for raw in _hud_stats_widgets():
+		if raw is Control and is_instance_valid(raw):
+			var widget := raw as Control
+			if not widget.has_meta("hud_stats_bounds"):
+				widget.set_meta("hud_stats_bounds", true)
+				widget.visibility_changed.connect(_sync_hud_stats_bounds)
+	if hud_panel == null or not is_instance_valid(hud_panel):
+		return
+	hud_panel.offset_bottom = -_hud_stats_bottom_reserve()
+
+
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
@@ -4595,7 +4642,18 @@ func _setup_ui() -> void:
 	layer.add_child(hud_root)
 	var panel := PanelContainer.new()
 	hud_panel = panel
-	panel.position = Vector2(16.0, 16.0)
+	# Top-left, but bounded to the bottom edge: the panel never grows over the
+	# bottom build strip or the tool chips. `_sync_hud_stats_bounds()` keeps
+	# `offset_bottom` above whichever bottom-left cluster is visible, and the
+	# scroll container below keeps every stats line reachable inside that box.
+	panel.anchor_left = 0.0
+	panel.anchor_right = 0.0
+	panel.anchor_top = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = 16.0
+	panel.offset_right = 636.0
+	panel.offset_top = 16.0
+	panel.offset_bottom = -HUD_STATS_BOTTOM_RESERVE
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
 	var hud_style := Design.card()
@@ -4605,10 +4663,21 @@ func _setup_ui() -> void:
 	hud_style.content_margin_bottom = Design.SPACE_S
 	panel.add_theme_stylebox_override("panel", hud_style)
 	hud_root.add_child(panel)
+	# The stats column is read-only debug detail: it must never steal wheel or
+	# focus input from the world, but its scrollbar stays draggable so no line
+	# becomes unreachable when the column is taller than the reserved box.
+	hud_stats_scroll = ScrollContainer.new()
+	hud_stats_scroll.name = "HudStatsScroll"
+	hud_stats_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hud_stats_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	hud_stats_scroll.focus_mode = Control.FOCUS_NONE
+	hud_stats_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(hud_stats_scroll)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_S)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(box)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_stats_scroll.add_child(box)
 	hud = Label.new()
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -4776,15 +4845,30 @@ func _setup_ui() -> void:
 	dashboard_panel.anchor_right = 1.0
 	dashboard_panel.anchor_top = 0.0
 	dashboard_panel.anchor_bottom = 1.0
-	dashboard_panel.offset_left = -470.0
+	# 462 px wide: the scroll container's 8 px scrollbar fits inside the
+	# anchored column, so content minimums never push the panel past it and
+	# the RTL mirror stays exact.
+	dashboard_panel.offset_left = -478.0
 	dashboard_panel.offset_right = -16.0
 	dashboard_panel.offset_top = 16.0
-	dashboard_panel.offset_bottom = -16.0
+	# Stop above the right-side action stack (Locate/heatmap metric start at
+	# -238) instead of running underneath it.
+	dashboard_panel.offset_bottom = -DASHBOARD_BOTTOM_RESERVE
 	dashboard_panel.visible = false
 	hud_root.add_child(dashboard_panel)
+	# The dashboard column is taller than any viewport: scroll it instead of
+	# letting it extend past the screen. `follow_focus` keeps a focused row
+	# visible for keyboard/pad users without adding a focus stop of its own.
+	dashboard_scroll = ScrollContainer.new()
+	dashboard_scroll.name = "DashboardScroll"
+	dashboard_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	dashboard_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	dashboard_scroll.follow_focus = true
+	dashboard_panel.add_child(dashboard_scroll)
 	var dashboard_box := VBoxContainer.new()
 	dashboard_box.add_theme_constant_override("separation", 6)
-	dashboard_panel.add_child(dashboard_box)
+	dashboard_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dashboard_scroll.add_child(dashboard_box)
 	dashboard_title = Label.new()
 	dashboard_title.text = i18n.t("base.ui.dashboard.title")
 	dashboard_title.add_theme_font_size_override("font_size", 20)
@@ -5030,6 +5114,7 @@ func _setup_ui() -> void:
 	time_controls.pause_requested.connect(_on_time_pause_requested)
 	time_controls.rate_requested.connect(_on_time_rate_requested)
 	time_controls.vote_requested.connect(_on_time_vote_requested)
+	_sync_hud_stats_bounds()
 	_apply_ui_direction()
 
 
@@ -15692,6 +15777,7 @@ func _update_hud() -> void:
 	_refresh_bus_edit_button()
 	_refresh_road_width_ui()
 	_refresh_heatmap_buttons()
+	_sync_hud_stats_bounds()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
 	var capacity := int(blueprint_info.get("resident_capacity", 0))

@@ -97,7 +97,8 @@ func _mirrored_x(en: Rect2, ar: Rect2, tolerance := 1.5) -> bool:
 
 
 func _sym_x(rect: Rect2, tolerance := 1.5) -> bool:
-	return absf(rect.position.x - (SCREEN_W - rect.end.x)) <= tolerance
+	var width := get_viewport().get_visible_rect().size.x
+	return absf(rect.position.x - (width - rect.end.x)) <= tolerance
 
 
 func _overlaps(a: Rect2, b: Rect2) -> bool:
@@ -106,7 +107,18 @@ func _overlaps(a: Rect2, b: Rect2) -> bool:
 
 
 func _inside_horizontal(rect: Rect2, tolerance := 1.0) -> bool:
-	return rect.position.x >= -tolerance and rect.end.x <= SCREEN_W + tolerance
+	var width := get_viewport().get_visible_rect().size.x
+	return rect.position.x >= -tolerance and rect.end.x <= width + tolerance
+
+
+## Laid-out rect of a visible control; hidden controls keep anchor rects for
+## mirror checks but must not count as visual overlaps.
+func _visible_rect(control) -> Rect2:
+	if control == null or not (control is Control) or not is_instance_valid(control):
+		return Rect2()
+	if not (control as Control).is_visible_in_tree():
+		return Rect2()
+	return _rect(control)
 
 
 func _write_pack(path: String, data: Dictionary) -> void:
@@ -655,7 +667,27 @@ func _run() -> void:
 	if _save_existed_before and save_exists_after:
 		_check(FileAccess.get_file_as_string(_save_path_before) == _save_text_before,
 			"readonly.save_bytes")
+
+	# --- 1600x900: the bounded columns still keep clear ---------------------
+	# The small viewport is where the stats column and the dashboard used to
+	# run under the bottom strip and the right-side action stack.
+	get_window().size = Vector2i(1600, 900)
+	await _wait_for_viewport(Vector2i(1600, 900))
+	await _frames(3)
+	_check(_no_representative_overlaps(_all_controls(), "small"), "small.layout_no_overlap")
+	get_window().size = VIEWPORT
+	await _wait_for_viewport(VIEWPORT)
+	await _frames(3)
 	_report()
+
+
+## The compositor applies a window resize asynchronously; wait for the real
+## viewport before measuring.
+func _wait_for_viewport(expected: Vector2i) -> void:
+	for index in 180:
+		if Vector2i(get_viewport().get_visible_rect().size) == expected:
+			return
+		await get_tree().process_frame
 
 
 func _menu_cleanup() -> void:
@@ -715,9 +747,10 @@ func _no_representative_overlaps(controls: Dictionary, phase: String) -> bool:
 	for side_key in side_keys:
 		var side: Rect2 = _rect(controls[side_key])
 		ok = _check(_inside_horizontal(side), "%s.side_inside_%s" % [phase, side_key]) and ok
-		ok = _check(not _overlaps(side, _rect(controls["build_pad"])),
+		var visible_side := _visible_rect(controls[side_key])
+		ok = _check(not _overlaps(visible_side, _rect(controls["build_pad"])),
 			"%s.side_build_overlap_%s" % [phase, side_key]) and ok
-		ok = _check(not _overlaps(side, _rect(controls["time_controls"])),
+		ok = _check(not _overlaps(visible_side, _rect(controls["time_controls"])),
 			"%s.side_time_overlap_%s" % [phase, side_key]) and ok
 	# Top HUD panel and dashboard sit on opposite horizontal sides.
 	var hud: Rect2 = _rect(controls["hud_panel"])
@@ -725,6 +758,25 @@ func _no_representative_overlaps(controls: Dictionary, phase: String) -> bool:
 	ok = _check(_inside_horizontal(hud) and _inside_horizontal(dash), "%s.top_inside" % phase) and ok
 	ok = _check(not (hud.position.x < dash.end.x - 0.5 and hud.end.x > dash.position.x + 0.5),
 		"%s.hud_dash_separate" % phase) and ok
+	# Both columns are bounded by the viewport and stop above the bottom HUD
+	# clusters / right-side action stack instead of growing over them.
+	var viewport := get_viewport().get_visible_rect().size
+	ok = _check(hud.position.x >= -0.5 and hud.end.x <= viewport.x + 0.5,
+		"%s.hud_inside_view_x" % phase) and ok
+	ok = _check(dash.position.x >= -0.5 and dash.end.x <= viewport.x + 0.5,
+		"%s.dash_inside_view_x" % phase) and ok
+	ok = _check(hud.end.y <= viewport.y + 0.5, "%s.hud_inside_y" % phase) and ok
+	ok = _check(dash.end.y <= viewport.y + 0.5, "%s.dash_inside_y" % phase) and ok
+	for bottom_key in ["build_pad", "time_controls", "stamp_chip", "stalled_chip",
+			"move_chip", "terraform_chip", "pedestrian_chip", "bus_chip",
+			"bus_markers_chip", "minimap"]:
+		ok = _check(not _overlaps(hud, _visible_rect(controls[bottom_key])),
+			"%s.hud_bottom_%s" % [phase, bottom_key]) and ok
+	for action_key in ["bulldoze_button", "stamp_button", "bus_button",
+			"bus_markers_button", "catalog_button", "research_button",
+			"land_value_button", "land_value_mode_button"]:
+		ok = _check(not _overlaps(dash, _visible_rect(controls[action_key])),
+			"%s.dash_action_%s" % [phase, action_key]) and ok
 	return ok
 
 
