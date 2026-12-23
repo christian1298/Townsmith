@@ -656,6 +656,9 @@ var _import_picker_total := 0
 var _import_picker_truncated := false
 var _import_picker_status_key := ""
 var _import_picker_status_args: Dictionary = {}
+## Result code behind the picker status, or -1 for an informational note.
+## The shared model maps it to the accent/danger tone.
+var _import_picker_status_code := -1
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
 ## with another catalog action (docs/102). The row owns one Reset per conflict.
 var _settings_conflicts: Button
@@ -4647,7 +4650,7 @@ func _build_settings_overlay() -> void:
 	var profiles_row := HBoxContainer.new()
 	profiles_row.name = "KeybindProfilesRow"
 	profiles_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
-	profiles_row.add_theme_constant_override("separation", 8)
+	profiles_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(profiles_row)
 	_settings_export = Button.new()
 	_settings_export.name = "KeybindExport"
@@ -4655,8 +4658,7 @@ func _build_settings_overlay() -> void:
 	_settings_export.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_export.focus_mode = Control.FOCUS_ALL
 	_settings_export.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_export.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_export.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_apply_button_kind(_settings_export, Design.BUTTON_SECONDARY)
 	_settings_export.text = _i18n.t("base.ui.menu.settings.profiles.export")
 	_settings_export.accessibility_name = _settings_export.text
 	_settings_export.accessibility_description = _i18n.t("base.ui.menu.settings.profiles.a11y.export")
@@ -4669,8 +4671,7 @@ func _build_settings_overlay() -> void:
 	_settings_import.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_import.focus_mode = Control.FOCUS_ALL
 	_settings_import.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_import.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_import.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_apply_button_kind(_settings_import, Design.BUTTON_SECONDARY)
 	_settings_import.text = _i18n.t("base.ui.menu.settings.profiles.import")
 	_settings_import.accessibility_name = _settings_import.text
 	_settings_import.accessibility_description = _i18n.t("base.ui.menu.settings.profiles.a11y.import")
@@ -4684,7 +4685,7 @@ func _build_settings_overlay() -> void:
 	var keybind_export_row := HBoxContainer.new()
 	keybind_export_row.name = "KeybindProfilesExportRow"
 	keybind_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
-	keybind_export_row.add_theme_constant_override("separation", 8)
+	keybind_export_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(keybind_export_row)
 	_settings_keybind_export_row = keybind_export_row
 	_settings_keybind_copy_tsv = Button.new()
@@ -4695,9 +4696,7 @@ func _build_settings_overlay() -> void:
 	_settings_keybind_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_keybind_copy_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_keybind_copy_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_keybind_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_keybind_copy_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_settings_keybind_copy_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_apply_button_kind(_settings_keybind_copy_tsv, Design.BUTTON_GHOST)
 	_settings_keybind_copy_tsv.text = _i18n.t(
 		"base.ui.menu.settings.profiles.export.copy"
 	)
@@ -4720,13 +4719,7 @@ func _build_settings_overlay() -> void:
 	_settings_keybind_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_keybind_export_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_keybind_export_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_keybind_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_keybind_export_tsv.add_theme_color_override(
-		"font_hover_color", TITLE_COLOR
-	)
-	_settings_keybind_export_tsv.add_theme_color_override(
-		"font_focus_color", TITLE_COLOR
-	)
+	_apply_button_kind(_settings_keybind_export_tsv, Design.BUTTON_GHOST)
 	_settings_keybind_export_tsv.text = _i18n.t(
 		"base.ui.menu.settings.profiles.export.export"
 	)
@@ -4757,12 +4750,11 @@ func _build_settings_overlay() -> void:
 	_settings_conflicts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_conflicts.focus_mode = Control.FOCUS_ALL
 	_settings_conflicts.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_conflicts.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_conflicts.add_theme_color_override("font_hover_color", TITLE_COLOR)
 	_settings_conflicts.pressed.connect(_on_conflicts_pressed)
 	_settings_conflicts.focus_entered.connect(_on_overlay_focus.bind(_settings_conflicts))
 	_settings_conflicts.visible = false
 	conflicts_row.add_child(_settings_conflicts)
+	_apply_conflicts_toggle_style()
 
 	# Keybind conflicts Copy / Export TSV: read-only pair beside the conflict
 	# list. Hidden until the list opens; exports the whole catalog conflict scan,
@@ -4770,7 +4762,7 @@ func _build_settings_overlay() -> void:
 	var conflicts_export_row := HBoxContainer.new()
 	conflicts_export_row.name = "KeybindConflictsExportRow"
 	conflicts_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
-	conflicts_export_row.add_theme_constant_override("separation", 8)
+	conflicts_export_row.add_theme_constant_override("separation", Design.SPACE_S)
 	conflicts_export_row.visible = false
 	column.add_child(conflicts_export_row)
 	_settings_conflicts_export_row = conflicts_export_row
@@ -4782,13 +4774,7 @@ func _build_settings_overlay() -> void:
 	_settings_conflicts_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_conflicts_copy_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_conflicts_copy_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_conflicts_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_conflicts_copy_tsv.add_theme_color_override(
-		"font_hover_color", TITLE_COLOR
-	)
-	_settings_conflicts_copy_tsv.add_theme_color_override(
-		"font_focus_color", TITLE_COLOR
-	)
+	_apply_button_kind(_settings_conflicts_copy_tsv, Design.BUTTON_GHOST)
 	_settings_conflicts_copy_tsv.text = _i18n.t(
 		"base.ui.menu.settings.conflicts.export.copy"
 	)
@@ -4813,13 +4799,7 @@ func _build_settings_overlay() -> void:
 	_settings_conflicts_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_conflicts_export_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_conflicts_export_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_conflicts_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_conflicts_export_tsv.add_theme_color_override(
-		"font_hover_color", TITLE_COLOR
-	)
-	_settings_conflicts_export_tsv.add_theme_color_override(
-		"font_focus_color", TITLE_COLOR
-	)
+	_apply_button_kind(_settings_conflicts_export_tsv, Design.BUTTON_GHOST)
 	_settings_conflicts_export_tsv.text = _i18n.t(
 		"base.ui.menu.settings.conflicts.export.export"
 	)
@@ -5025,6 +5005,17 @@ func _build_settings_overlay() -> void:
 	_settings_capture.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_capture.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_settings_capture.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+	# Live capture reads as a highlighted state row, not plain hint copy.
+	_settings_capture.add_theme_stylebox_override(
+		"normal",
+		Design.box(
+			Color(Design.ACCENT, 0.12),
+			Design.FOCUS,
+			1,
+			Design.RADIUS_SMALL,
+			Vector4(Design.SPACE_S, Design.SPACE_XS, Design.SPACE_S, Design.SPACE_XS),
+		)
+	)
 	_settings_capture.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_capture.visible = false
 	column.add_child(_settings_capture)
@@ -5960,10 +5951,10 @@ func _build_import_picker_overlay() -> void:
 	var center := MarginContainer.new()
 	center.name = "PickerCenter"
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.add_theme_constant_override("margin_left", 24)
-	center.add_theme_constant_override("margin_top", 24)
-	center.add_theme_constant_override("margin_right", 24)
-	center.add_theme_constant_override("margin_bottom", 24)
+	center.add_theme_constant_override("margin_left", Design.SPACE_XL)
+	center.add_theme_constant_override("margin_top", Design.SPACE_XL)
+	center.add_theme_constant_override("margin_right", Design.SPACE_XL)
+	center.add_theme_constant_override("margin_bottom", Design.SPACE_XL)
 	_import_picker_overlay.add_child(center)
 
 	var scroll := ScrollContainer.new()
@@ -5979,12 +5970,12 @@ func _build_import_picker_overlay() -> void:
 	panel.name = "KeybindImportPickerPanel"
 	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	panel.add_theme_stylebox_override("panel", Design.modal())
 	scroll.add_child(panel)
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 28)
-	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_XL)
 	margin.add_theme_constant_override("margin_right", 28)
 	margin.add_theme_constant_override("margin_bottom", 22)
 	panel.add_child(margin)
@@ -5998,14 +5989,14 @@ func _build_import_picker_overlay() -> void:
 	_import_picker_title.add_theme_font_size_override(
 		"font_size", Design.TYPE_HEADING
 	)
-	_import_picker_title.add_theme_color_override("font_color", TITLE_COLOR)
+	_import_picker_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_import_picker_title)
 
 	_import_picker_body = Label.new()
 	_import_picker_body.name = "KeybindImportBody"
 	_import_picker_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_import_picker_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_import_picker_body.add_theme_color_override("font_color", MUTED_COLOR)
+	_import_picker_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_import_picker_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_import_picker_body)
 
@@ -6019,9 +6010,7 @@ func _build_import_picker_overlay() -> void:
 	_import_picker_status.name = "KeybindImportStatus"
 	_import_picker_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
 	_import_picker_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_import_picker_status.add_theme_color_override(
-		"font_color", ContrastAudit.menu_accent(_color_mode)
-	)
+	_import_picker_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_import_picker_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_import_picker_status)
 
@@ -6173,6 +6162,23 @@ func _apply_button_kind(button: Button, kind := Design.BUTTON_SECONDARY) -> void
 	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+
+
+## Conflict toggle tone: a saved collision reads danger while the list is
+## closed, and the open list switches to the accent selected state. The row is
+## only visible when the catalog reports a conflict.
+func _apply_conflicts_toggle_style() -> void:
+	if _settings_conflicts == null:
+		return
+	_apply_button_kind(
+		_settings_conflicts,
+		Design.BUTTON_PRIMARY if _conflicts_open else Design.BUTTON_DANGER
+	)
+	_settings_conflicts.add_theme_color_override(
+		"font_color",
+		Design.ACCENT if _conflicts_open
+			else KeybindProfiles.conflict_tone(KeybindConflicts.conflict_count())
+	)
 
 
 func _apply_locale(locale: String) -> String:
@@ -9217,6 +9223,8 @@ func _apply_menu_colors() -> void:
 		var style := _focus_ring.get_theme_stylebox("panel")
 		if style is StyleBoxFlat:
 			(style as StyleBoxFlat).border_color = accent
+	if _import_picker_status != null:
+		_render_import_picker_status()
 
 
 func _on_reduced_motion_selected(index: int) -> void:
@@ -9399,6 +9407,7 @@ func _open_import_picker() -> void:
 	_import_picker_truncated = bool(listing.get("truncated", false))
 	_import_picker_status_key = ""
 	_import_picker_status_args = {}
+	_import_picker_status_code = -1
 	_import_picker_open = true
 	_import_picker_overlay.visible = true
 	_refresh_import_picker_locale()
@@ -9435,6 +9444,7 @@ func _close_import_picker(restore_focus := true) -> void:
 	_import_picker_overlay.visible = false
 	_import_picker_status_key = ""
 	_import_picker_status_args = {}
+	_import_picker_status_code = -1
 	_import_picker_entries.clear()
 	_import_picker_total = 0
 	_import_picker_truncated = false
@@ -9460,9 +9470,11 @@ func _on_import_picker_row_pressed(index: int) -> void:
 	var entry: Dictionary = _import_picker_entries[index]
 	var applied := KeybindProfiles.import_file(str(entry.get("path", "")))
 	if str(applied.get("status", "error")) != "ok":
+		var code := int(applied.get("code", KeybindProfiles.CODE_SCHEMA))
 		_set_import_picker_status(
-			KeybindProfiles.message_key(int(applied.get("code", 0))),
-			KeybindProfiles.message_args(applied)
+			KeybindProfiles.message_key(code),
+			KeybindProfiles.message_args(applied),
+			code
 		)
 		return
 	_open_bindings = InputBindings.snapshot()
@@ -9482,9 +9494,12 @@ func _on_import_picker_row_pressed(index: int) -> void:
 	_close_import_picker(true)
 
 
-func _set_import_picker_status(key: String, args: Dictionary = {}) -> void:
+func _set_import_picker_status(
+	key: String, args: Dictionary = {}, code: int = -1
+) -> void:
 	_import_picker_status_key = key
 	_import_picker_status_args = args.duplicate()
+	_import_picker_status_code = code
 	_render_import_picker_status()
 
 
@@ -9497,6 +9512,15 @@ func _render_import_picker_status() -> void:
 		_import_picker_status.text = _i18n.t(
 			_import_picker_status_key, _import_picker_status_args
 		)
+	# Idle is muted, an informational listing note keeps the colour-mode
+	# accent, and a refused import takes the shared result-code tone (danger).
+	# Re-rendered on colour-mode changes, so the dynamic accent stays current.
+	var tone := Design.TEXT_MUTED
+	if _import_picker_status_code >= 0:
+		tone = KeybindProfiles.code_tone(_import_picker_status_code)
+	elif not _import_picker_status_key.is_empty():
+		tone = ContrastAudit.menu_accent(_color_mode)
+	_import_picker_status.add_theme_color_override("font_color", tone)
 	_a11y_set(
 		_import_picker_status,
 		_i18n.t("base.ui.menu.a11y.status"),
@@ -9556,6 +9580,7 @@ func _populate_import_picker_rows() -> void:
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		_apply_import_picker_row_style(row, entry)
 		if bool(entry.get("valid", false)):
 			row.text = _i18n.t("base.ui.menu.settings.profiles.picker.row", {
 				"name": str(entry.get("name", "")),
@@ -9570,6 +9595,28 @@ func _populate_import_picker_rows() -> void:
 		_import_picker_list.add_child(row)
 		_import_picker_buttons.append(row)
 	_wire_import_picker_focus()
+
+
+## Row chrome for one import-picker entry. The shared model maps a valid
+## profile to the normal list-row states and an invalid file to a danger tone,
+## so the row and its localized refusal read the same way. The overlay's
+## external ring stays the focus indicator.
+func _apply_import_picker_row_style(button: Button, entry: Dictionary) -> void:
+	var states := {
+		"normal": Design.ROW_NORMAL,
+		"hover": Design.ROW_HOVER,
+		"pressed": Design.ROW_SELECTED,
+	}
+	for item in states:
+		button.add_theme_stylebox_override(
+			item, KeybindProfiles.entry_row_style(entry, states[item])
+		)
+	var tone := KeybindProfiles.entry_tone(entry)
+	for item in [
+		"font_color", "font_hover_color", "font_pressed_color",
+		"font_hover_pressed_color", "font_focus_color",
+	]:
+		button.add_theme_color_override(item, tone)
 
 
 func _wire_import_picker_focus() -> void:
@@ -9904,6 +9951,7 @@ func _set_conflicts_open(open: bool) -> void:
 	if _conflicts_panel == null:
 		return
 	_conflicts_open = open and not KeybindConflicts.scan().is_empty()
+	_apply_conflicts_toggle_style()
 	_conflicts_panel.visible = _conflicts_open
 	if _conflicts_sort_row != null:
 		_conflicts_sort_row.visible = _conflicts_open
@@ -10059,7 +10107,7 @@ func _rebuild_conflict_rows(conflicts: Array) -> void:
 		var label := Label.new()
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		label.add_theme_color_override("font_color", TEXT_COLOR)
+		label.add_theme_color_override("font_color", Design.DANGER)
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		label.text = _i18n.t("base.ui.menu.settings.conflicts.row", {
 			"action": _action_label(str(entry.get("a", ""))),
@@ -10072,8 +10120,7 @@ func _rebuild_conflict_rows(conflicts: Array) -> void:
 		reset.custom_minimum_size = Vector2(180, 32)
 		reset.focus_mode = Control.FOCUS_ALL
 		reset.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		reset.add_theme_color_override("font_color", TEXT_COLOR)
-		reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		_apply_button_kind(reset, Design.BUTTON_DANGER)
 		reset.text = _i18n.t(
 			"base.ui.menu.settings.conflicts.reset",
 			{"action": _action_label(action)},
