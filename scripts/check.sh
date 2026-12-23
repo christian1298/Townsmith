@@ -107,6 +107,7 @@ run_step() {
 	case "$1" in
 		locale) "$ROOT/scripts/check_locale.sh" ;;
 		content_schema) "$ROOT/scripts/check_content_schema.py" ;;
+		docs) python3 "$ROOT/scripts/check_docs.py" ;;
 		repo_tooling) bash "$ROOT/scripts/smoke_repo_tooling.sh" ;;
 		compare_bench_selftest) python3 "$ROOT/scripts/compare_bench.py" --self-test ;;
 		metropolis_gate_selftest) python3 "$ROOT/scripts/check_metropolis_gate.py" --self-test ;;
@@ -142,6 +143,7 @@ run_step() {
 STEP_NAMES=(
 	locale
 	content_schema
+	docs
 	repo_tooling
 	compare_bench_selftest
 	metropolis_gate_selftest
