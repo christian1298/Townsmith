@@ -40,11 +40,47 @@ const LABEL_PIXEL_SIZE := 0.02
 const LABEL_Y_M := 0.9
 const LABEL_EDGE_GAP_M := 1.2
 
-const COLOR_MINOR := Color(0.86, 0.93, 1.0, 0.18)
-const COLOR_MAJOR := Color(0.94, 0.98, 1.0, 0.55)
-const COLOR_TICK := Color(0.94, 0.98, 1.0, 0.42)
-const LABEL_COLOR := Color(0.92, 0.96, 1.0, 0.95)
-const LABEL_OUTLINE := Color(0.02, 0.03, 0.05, 0.9)
+const Design = preload("res://ui_theme.gd")
+
+## The drafting sheet is drawn over the 3D viewport, not a theme surface, so
+## its ink/paper tones follow the active theme mode. Dark keeps the shipped
+## light-on-dark sheet; Light switches to dark ink on a light outline; High
+## contrast uses black ink with a white outline (maximum contrast on the
+## light-blue viewport). `apply_theme()` rebuilds the baked line colours and
+## relabels the ruler after a live Dark/Light/High contrast switch.
+func _ink() -> Color:
+	var mode := Design.mode()
+	if mode == Design.MODE_HIGH_CONTRAST:
+		return Design.bg()
+	return Design.text()
+
+
+func _paper() -> Color:
+	var mode := Design.mode()
+	if mode == Design.MODE_HIGH_CONTRAST:
+		return Design.text()
+	return Design.bg() if mode == Design.MODE_DARK else Design.surface()
+
+
+func _color_minor() -> Color:
+	return Color(_ink(), 0.18)
+
+
+func _color_major() -> Color:
+	return Color(_ink(), 0.55)
+
+
+func _color_tick() -> Color:
+	return Color(_ink(), 0.42)
+
+
+func _label_color() -> Color:
+	return Color(_ink(), 0.95)
+
+
+func _label_outline() -> Color:
+	return Color(_paper(), 0.9)
+
 
 ## World-space minimum corner of the sheet (`-80, 0, -80` for the default
 ## volume). The top-left ruler label (0) sits at this corner's X/Z edges.
@@ -85,6 +121,20 @@ func set_grid_visible(on: bool) -> void:
 
 func is_grid_visible() -> bool:
 	return _visible and _built
+
+
+## Re-colour the sheet after a live theme switch. A no-op before the first
+## show; otherwise the baked line surface is rebuilt and every ruler label
+## re-toned. Visual only: the line/label counts stay identical.
+func apply_theme() -> void:
+	if not _built or _mesh == null:
+		return
+	_mesh.clear_surfaces()
+	_lines = 0
+	_build_lines()
+	for label in _labels:
+		label.modulate = _label_color()
+		label.outline_modulate = _label_outline()
 
 
 ## Number of 2-vertex line segments in the grid mesh (grid lines plus ticks).
@@ -167,7 +217,7 @@ func _build_lines() -> void:
 	_mesh.surface_begin(_primitive)
 	for i in steps + 1:
 		var offset := float(i) * GRID_STEP_M
-		var color := COLOR_MAJOR if _is_major(offset) else COLOR_MINOR
+		var color := _color_major() if _is_major(offset) else _color_minor()
 		# Line at constant Z (runs along X), then at constant X (runs along Z).
 		_add_line(
 			Vector3(_origin.x, y, _origin.z + offset),
@@ -182,11 +232,11 @@ func _build_lines() -> void:
 		_add_line(
 			Vector3(_origin.x + offset, y, _origin.z),
 			Vector3(_origin.x + offset, y, _origin.z + tick),
-			COLOR_TICK)
+			_color_tick())
 		_add_line(
 			Vector3(_origin.x, y, _origin.z + offset),
 			Vector3(_origin.x + tick, y, _origin.z + offset),
-			COLOR_TICK)
+			_color_tick())
 	_mesh.surface_end()
 
 
@@ -212,8 +262,8 @@ func _add_label(node_name: String, where: Vector3, text: String) -> void:
 	label.font_size = LABEL_FONT_SIZE
 	label.pixel_size = LABEL_PIXEL_SIZE
 	label.outline_size = 10
-	label.outline_modulate = LABEL_OUTLINE
-	label.modulate = LABEL_COLOR
+	label.outline_modulate = _label_outline()
+	label.modulate = _label_color()
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.position = where
 	_label_root.add_child(label)

@@ -62,7 +62,16 @@ func _ready() -> void:
 	_build_ui()
 	_apply_labels()
 	_apply_direction()
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_root.visible = false
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## card lives under a CanvasLayer, outside the root theme's reach; visual only
+## and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(p_i18n = null) -> void:
@@ -130,13 +139,7 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(560.0, 0.0)
-	_panel.add_theme_stylebox_override("panel", Design.box(
-		Design.SURFACE,
-		Design.BORDER,
-		1,
-		Design.RADIUS_MODAL,
-		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
-	))
+	Design.set_style_role(_panel, "panel", _panel_style)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -148,7 +151,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_title, "font_color", "text")
 	column.add_child(_title)
 
 	_intro = Label.new()
@@ -156,7 +159,7 @@ func _build_ui() -> void:
 	_intro.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_intro.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_intro.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_intro, "font_color", "text_muted")
 	column.add_child(_intro)
 
 	var grid := GridContainer.new()
@@ -171,14 +174,14 @@ func _build_ui() -> void:
 		keys_label.name = "Keys"
 		keys_label.custom_minimum_size = Vector2(170.0, 0.0)
 		keys_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		keys_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+		Design.set_color_role(keys_label, "font_color", "text_muted")
 		grid.add_child(keys_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		action_label.add_theme_color_override("font_color", Design.TEXT)
+		Design.set_color_role(action_label, "font_color", "text")
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"keys": keys_label,
@@ -209,15 +212,32 @@ func _build_ui() -> void:
 
 
 ## Apply a design-system button preset. The card lives under a CanvasLayer, so
-## it does not inherit the root theme and every state is set explicitly.
+## it does not inherit the root theme and every state is set explicitly. The
+## preset is recorded as a refresh role so a live theme switch re-resolves it.
 func _style_button(button: Button, kind: String) -> void:
 	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	Design.set_refresh_role(button, "editor_onboarding_button", _render_button.bind(button, kind))
+	_render_button(button, kind)
+
+
+func _render_button(button: Button, kind: String) -> void:
 	var styles := Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+
+
+## Modal surface for the onboarding card.
+func _panel_style() -> StyleBox:
+	return Design.box(
+		Design.surface(),
+		Design.border(),
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	)
 
 
 func _apply_labels() -> void:

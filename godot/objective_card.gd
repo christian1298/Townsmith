@@ -53,6 +53,7 @@ const EditorI18n = preload("res://editor_i18n.gd")
 const Profile = preload("res://profile.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 
 const CONFIG_SECTION := "onboarding"
 const OBJECTIVES_SECTION := "objectives"
@@ -123,7 +124,16 @@ func _ready() -> void:
 	_build_ui()
 	_apply_labels()
 	_apply_direction()
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	visible = false
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## card is hosted under a CanvasLayer, outside the root theme's reach; visual
+## only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(p_i18n = null) -> void:
@@ -327,13 +337,7 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(520.0, 0.0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(20)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.set_style_role(_panel, "panel", _panel_style)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -345,7 +349,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", 24)
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	Design.set_color_role(_title, "font_color", "text")
 	column.add_child(_title)
 
 	_intro = Label.new()
@@ -353,14 +357,14 @@ func _build_ui() -> void:
 	_intro.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_intro.add_theme_font_size_override("font_size", 14)
-	_intro.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+	Design.set_color_role(_intro, "font_color", "text_muted")
 	column.add_child(_intro)
 
 	_progress = Label.new()
 	_progress.name = "Progress"
 	_progress.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_progress.add_theme_font_size_override("font_size", 14)
-	_progress.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.set_color_role(_progress, "font_color", "accent")
 	_progress.accessibility_live = 1
 	column.add_child(_progress)
 
@@ -381,7 +385,7 @@ func _build_ui() -> void:
 		mark.name = "Mark"
 		mark.custom_minimum_size = Vector2(34.0, 0.0)
 		mark.add_theme_font_size_override("font_size", 15)
-		mark.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+		Design.set_color_role(mark, "font_color", "text_muted")
 		row.add_child(mark)
 
 		var text := Label.new()
@@ -389,6 +393,7 @@ func _build_ui() -> void:
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		text.add_theme_font_size_override("font_size", 15)
+		Design.set_color_role(text, "font_color", "text")
 		row.add_child(text)
 
 		_row_nodes.append({
@@ -411,31 +416,35 @@ func _build_ui() -> void:
 	_minimize.focus_mode = Control.FOCUS_ALL
 	_minimize.pressed.connect(toggle_minimized)
 	buttons.add_child(_minimize)
+	_style_button(_minimize, Design.BUTTON_SECONDARY)
 
 	_copy = Button.new()
 	_copy.name = "Copy"
 	_copy.focus_mode = Control.FOCUS_ALL
 	_copy.pressed.connect(copy_objectives)
 	buttons.add_child(_copy)
+	_style_button(_copy, Design.BUTTON_SECONDARY)
 
 	_export = Button.new()
 	_export.name = "Export"
 	_export.focus_mode = Control.FOCUS_ALL
 	_export.pressed.connect(export_objectives)
 	buttons.add_child(_export)
+	_style_button(_export, Design.BUTTON_SECONDARY)
 
 	_dismiss = Button.new()
 	_dismiss.name = "Dismiss"
 	_dismiss.focus_mode = Control.FOCUS_ALL
 	_dismiss.pressed.connect(dismiss)
 	buttons.add_child(_dismiss)
+	_style_button(_dismiss, Design.BUTTON_PRIMARY)
 
 	_status = Label.new()
 	_status.name = "Status"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", 12)
-	_status.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.set_color_role(_status, "font_color", "accent")
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.accessibility_live = 1
@@ -451,6 +460,32 @@ func _build_ui() -> void:
 		button.focus_previous = previous.get_path()
 		button.focus_neighbor_right = next.get_path()
 		button.focus_neighbor_left = previous.get_path()
+
+
+## Modal surface for the objectives card.
+func _panel_style() -> StyleBox:
+	return Design.box(
+		Color(Design.bg(), 0.97),
+		Design.accent(),
+		1,
+		8,
+		Vector4(20, 20, 20, 20))
+
+
+## Apply and record a design-system button preset. The card is hosted under a
+## CanvasLayer, so the preset is re-resolved on every theme replay.
+func _style_button(button: Button, kind: String) -> void:
+	Design.set_refresh_role(button, "objective_card_button", _render_button.bind(button, kind))
+	_render_button(button, kind)
+
+
+func _render_button(button: Button, kind: String) -> void:
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _apply_labels() -> void:

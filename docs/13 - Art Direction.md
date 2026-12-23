@@ -399,7 +399,7 @@ scripts once.
 | First-hour guide | `first_hour_guide.gd` |
 | Loans, Locate, Maintenance, and Land value information panels | `loans_panel.gd`, `locate_panel.gd`, `maintenance_panel.gd`, `land_value_panel.gd` |
 | Content mismatch | `content_mismatch_screen.gd` |
-| Editor help and first-run guide | `editor_help.gd`, `editor_onboarding.gd` |
+| Editor shell, toolbar, palette/recent chips, help and first-run guide, objective card, and build grid | `editor.gd`, `editor_help.gd`, `editor_onboarding.gd`, `objective_card.gd`, `editor_grid.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
@@ -427,6 +427,15 @@ recolours the surface in place instead of keeping captured literals.
 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1`
 (`scripts/smoke_light_mode.sh`) pins every surface in all three modes,
 requires each fixed surface to change, checks AA contrast, and restores Dark.
+
+The editor shell migrates the same way: its labels, toolbar buttons, palette
+and recent chips, room/history panels, library popup, help and onboarding
+overlays, objective card, and build-grid ruler record their semantic roles and
+replay them on `theme_changed`.
+`EDITOR_THEME status=ok checks=<n> light=1 hc=1 switch=1 contrast=1 restore=1`
+(`scripts/smoke_editor_theme.sh`, two identical isolated runs) pins the real
+editor scene in Dark, Light, and High contrast, requires every audited pair to
+clear AA, requires Light to have no dark-only surface left, and restores Dark.
 
 ### 7.3 Visual capture
 
