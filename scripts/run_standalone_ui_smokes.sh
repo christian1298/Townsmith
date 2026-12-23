@@ -263,6 +263,11 @@ SMOKES=(
   smoke_editor_theme
   smoke_ui_theme
   smoke_pack_theme
+  smoke_focus_audit
+  smoke_hud_light
+  smoke_layout_200
+  smoke_reduced_motion_audit
+  smoke_theme_matrix
 )
 
 # --- shared helpers --------------------------------------------------------
