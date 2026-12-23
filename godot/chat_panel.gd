@@ -30,6 +30,7 @@ signal command_issued(command: Dictionary)
 
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 
 ## Mirrors `crates/server/src/protocol.rs` (`MAX_CHAT_CHARS`).
 const MAX_CHAT_CHARS := 280
@@ -1719,12 +1720,15 @@ func _parse_args() -> void:
 
 func _build_ui() -> void:
 	custom_minimum_size = Vector2(520, 360)
+	# The inner MarginContainer owns the body padding, so the panel takes the
+	# zero-margin card surface instead of the padded `apply_panel` body.
+	add_theme_stylebox_override("panel", Design.card())
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
-	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_M)
 	margin.add_theme_constant_override("margin_top", 10)
-	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_M)
 	margin.add_theme_constant_override("margin_bottom", 10)
 	add_child(margin)
 
@@ -1735,7 +1739,8 @@ func _build_ui() -> void:
 
 	_title = Label.new()
 	_title.text = ""
-	_title.add_theme_font_size_override("font_size", 16)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	_box.add_child(_title)
 
 	# Display-only ignore indicator ("Ignored: N"). It is not a focus stop and
@@ -1743,8 +1748,9 @@ func _build_ui() -> void:
 	_ignore_label = Label.new()
 	_ignore_label.name = "IgnoreIndicator"
 	_ignore_label.visible = false
-	_ignore_label.add_theme_font_size_override("font_size", 11)
-	_ignore_label.add_theme_color_override("font_color", Color(0.74, 0.64, 0.88))
+	_ignore_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	# Informational state, not a focus or selection accent.
+	_ignore_label.add_theme_color_override("font_color", Design.INFO)
 	_box.add_child(_ignore_label)
 
 	_transcript = RichTextLabel.new()
@@ -1755,13 +1761,16 @@ func _build_ui() -> void:
 	_transcript.scroll_active = true
 	_transcript.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_transcript.custom_minimum_size = Vector2(0, 240)
-	_transcript.add_theme_font_size_override("normal_font_size", 13)
+	_transcript.add_theme_font_size_override("normal_font_size", Design.TYPE_BODY)
+	_transcript.add_theme_color_override("default_color", Design.TEXT)
 	_box.add_child(_transcript)
 
 	_status_label = Label.new()
 	_status_label.name = "Status"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_label.mouse_filter = Control.MOUSE_FILTER_STOP
+	_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_box.add_child(_status_label)
 
 	var action_row := HBoxContainer.new()
@@ -1773,6 +1782,8 @@ func _build_ui() -> void:
 	_copy_button.name = "CopyTranscript"
 	_copy_button.text = ""
 	_copy_button.focus_mode = Control.FOCUS_ALL
+	# Read-only transcript exports are secondary actions, not the send path.
+	_apply_button_kind(_copy_button, Design.BUTTON_GHOST)
 	_copy_button.pressed.connect(_on_copy_pressed)
 	action_row.add_child(_copy_button)
 
@@ -1780,6 +1791,7 @@ func _build_ui() -> void:
 	_export_button.name = "ExportTSV"
 	_export_button.text = ""
 	_export_button.focus_mode = Control.FOCUS_ALL
+	_apply_button_kind(_export_button, Design.BUTTON_GHOST)
 	_export_button.pressed.connect(_on_export_pressed)
 	action_row.add_child(_export_button)
 
@@ -1789,8 +1801,8 @@ func _build_ui() -> void:
 	_copy_status_label.visible = false
 	_copy_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_copy_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_copy_status_label.add_theme_font_size_override("font_size", 11)
-	_copy_status_label.add_theme_color_override("font_color", Color(0.62, 0.67, 0.74))
+	_copy_status_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_copy_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_copy_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_copy_status_label.accessibility_live = A11Y_LIVE_POLITE
 	action_row.add_child(_copy_status_label)
@@ -1814,27 +1826,35 @@ func _build_ui() -> void:
 	_draft_edit.name = "Draft"
 	_draft_edit.placeholder_text = ""
 	_draft_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_draft_edit.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_draft_edit.add_theme_color_override("font_color", Design.TEXT)
+	_draft_edit.add_theme_color_override("font_placeholder_color", Design.TEXT_FAINT)
+	_draft_edit.add_theme_color_override("caret_color", Design.ACCENT)
+	_draft_edit.add_theme_stylebox_override("normal", Design.input())
+	_draft_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_draft_edit.text_submitted.connect(_on_draft_submitted)
 	_draft_edit.text_changed.connect(_on_draft_changed)
 	draft_row.add_child(_draft_edit)
 
 	_counter_label = Label.new()
 	_counter_label.name = "CharCounter"
-	_counter_label.add_theme_font_size_override("font_size", 11)
-	_counter_label.add_theme_color_override("font_color", Color(0.62, 0.67, 0.74))
+	_counter_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_counter_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	draft_row.add_child(_counter_label)
 
 	_send_button = Button.new()
 	_send_button.name = "Send"
 	_send_button.text = ""
+	# Send is the one committing action in the panel.
+	_apply_button_kind(_send_button, Design.BUTTON_PRIMARY)
 	_send_button.pressed.connect(_on_send_pressed)
 	draft_row.add_child(_send_button)
 
 	_help_label = Label.new()
 	_help_label.name = "KeyHelp"
 	_help_label.text = ""
-	_help_label.add_theme_font_size_override("font_size", 11)
-	_help_label.add_theme_color_override("font_color", Color(0.62, 0.67, 0.74))
+	_help_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_help_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_box.add_child(_help_label)
 
 	# Gamepad footer is generated from the live InputMap, so a rebinding is
@@ -1843,8 +1863,8 @@ func _build_ui() -> void:
 	_gamepad_label.name = "GamepadHelp"
 	_gamepad_label.text = ""
 	_gamepad_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_gamepad_label.add_theme_font_size_override("font_size", 11)
-	_gamepad_label.add_theme_color_override("font_color", Color(0.62, 0.67, 0.74))
+	_gamepad_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_gamepad_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_box.add_child(_gamepad_label)
 
 	# Anchored overlay outside the VBox flow so the badge sits at the top-right
@@ -1866,14 +1886,15 @@ func _build_ui() -> void:
 	_badge.offset_top = 10.0
 	_badge.offset_right = -12.0
 	_badge.offset_bottom = 32.0
-	_badge.add_theme_font_size_override("font_size", 13)
-	_badge.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
-	var pill := StyleBoxFlat.new()
-	pill.bg_color = Color(0.20, 0.14, 0.06, 0.92)
-	pill.set_corner_radius_all(6)
-	pill.content_margin_left = 6.0
-	pill.content_margin_right = 6.0
-	_badge.add_theme_stylebox_override("normal", pill)
+	_badge.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_badge.add_theme_color_override("font_color", Design.ACCENT)
+	_badge.add_theme_stylebox_override("normal", Design.box(
+		Color(Design.ACCENT, 0.16),
+		Design.ACCENT,
+		1,
+		Design.RADIUS_SMALL,
+		Vector4(Design.SPACE_S, 0, Design.SPACE_S, 0)
+	))
 	_overlay.add_child(_badge)
 
 	# One ring for every focus stop, including the status line (Labels do not
@@ -1883,12 +1904,7 @@ func _build_ui() -> void:
 	_focus_ring.visible = false
 	_focus_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_focus_ring.z_index = 20
-	var ring_style := StyleBoxFlat.new()
-	ring_style.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	ring_style.border_color = Color(0.40, 0.72, 1.0, 0.95)
-	ring_style.set_border_width_all(2)
-	ring_style.set_corner_radius_all(5)
-	_focus_ring.add_theme_stylebox_override("panel", ring_style)
+	_focus_ring.add_theme_stylebox_override("panel", Design.focus_ring())
 	_overlay.add_child(_focus_ring)
 
 	_wire_focus_targets()
@@ -1896,6 +1912,23 @@ func _build_ui() -> void:
 	_refresh_unread()
 	_refresh_ignore()
 	_update_focus_ring()
+
+
+## Apply one design-system button preset (styleboxes, font colours, type size).
+## The shared presets keep the panel's buttons on the same states as the rest of
+## the dashboard instead of a local stylebox copy.
+func _apply_button_kind(
+	button: Button, kind: String, font_size: int = Design.TYPE_SMALL
+) -> void:
+	if button == null:
+		return
+	button.add_theme_font_size_override("font_size", font_size)
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 ## Give every focus stop an explicit next/previous neighbour (Tab and
@@ -2067,9 +2100,10 @@ func _refresh() -> void:
 		_transcript.scroll_following = true
 	var has_error := _error_code != ""
 	_status_label.text = _status_line()
+	# Dynamic tone stays an override: danger for the error line, muted for the
+	# ordinary connection/identity status.
 	_status_label.add_theme_color_override(
-		"font_color",
-		Color(0.96, 0.42, 0.38) if has_error else Color(0.78, 0.82, 0.88)
+		"font_color", Design.DANGER if has_error else Design.TEXT_MUTED
 	)
 	_refresh_accessibility()
 
