@@ -26,6 +26,7 @@ signal confirm_requested(pending: Dictionary)
 signal closed
 
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const ROW_KEYS: Array[String] = ["residential", "commercial", "industrial", "funding"]
 const MIN_PERCENT := 50
@@ -62,12 +63,12 @@ const EXPORT_REASON_KEYS := {
 	"pending": "pending value unavailable",
 	"projection": "projection unavailable",
 }
-const TEXT_COLOR := Color(0.9, 0.93, 0.97)
-const DETAIL_COLOR := Color(0.72, 0.76, 0.82)
-const GOLD_COLOR := Color(0.98, 0.78, 0.25)
-const OK_COLOR := Color(0.62, 0.86, 0.66)
-const WARN_COLOR := Color(0.98, 0.78, 0.35)
-const ERROR_COLOR := Color(0.96, 0.48, 0.42)
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const GOLD_COLOR := Design.ACCENT
+const OK_COLOR := Design.SUCCESS
+const WARN_COLOR := Design.ACCENT
+const ERROR_COLOR := Design.DANGER
 
 var _i18n
 var _open := false
@@ -1523,43 +1524,43 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(700.0, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(16)
-	_panel.add_theme_stylebox_override("panel", style)
+	_panel.add_theme_stylebox_override("panel", Design.box(
+		Design.SURFACE,
+		Design.BORDER,
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_L, Design.SPACE_L, Design.SPACE_L, Design.SPACE_L)
+	))
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 8)
+	column.add_theme_constant_override("separation", Design.SPACE_S)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
-	_title.add_theme_font_size_override("font_size", 20)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
 	_title.add_theme_color_override("font_color", GOLD_COLOR)
 	column.add_child(_title)
 
 	_subtitle = Label.new()
 	_subtitle.name = "Subtitle"
 	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_subtitle.add_theme_font_size_override("font_size", 13)
+	_subtitle.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_subtitle.add_theme_color_override("font_color", TEXT_COLOR)
 	column.add_child(_subtitle)
 
 	_bounds_label = Label.new()
 	_bounds_label.name = "Bounds"
 	_bounds_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_bounds_label.add_theme_font_size_override("font_size", 12)
+	_bounds_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_bounds_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_bounds_label)
 
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "Rows"
-	_rows_box.add_theme_constant_override("separation", 4)
+	_rows_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(_rows_box)
 	for row in ROW_KEYS:
 		var button := Button.new()
@@ -1567,13 +1568,13 @@ func _build_ui() -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.custom_minimum_size = Vector2(0.0, 34.0)
-		button.add_theme_font_size_override("font_size", 14)
+		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", _row_style(Color(0.09, 0.12, 0.16, 0.94), Color(0.18, 0.22, 0.28)))
-		button.add_theme_stylebox_override("hover", _row_style(Color(0.11, 0.14, 0.19, 0.96), Color(0.32, 0.38, 0.46)))
-		button.add_theme_stylebox_override("pressed", _row_style(Color(0.07, 0.09, 0.12, 0.96), Color(0.98, 0.78, 0.25, 0.7)))
-		button.add_theme_stylebox_override("focus", _focus_ring())
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.pressed.connect(_on_row_pressed.bind(row))
 		_rows_box.add_child(button)
 		_row_buttons[row] = button
@@ -1581,7 +1582,7 @@ func _build_ui() -> void:
 	_empty_label = Label.new()
 	_empty_label.name = "Empty"
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_empty_label.add_theme_font_size_override("font_size", 13)
+	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_empty_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	_empty_label.visible = false
 	column.add_child(_empty_label)
@@ -1589,28 +1590,28 @@ func _build_ui() -> void:
 	_zone_projection_label = Label.new()
 	_zone_projection_label.name = "ZoneProjection"
 	_zone_projection_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_zone_projection_label.add_theme_font_size_override("font_size", 12)
+	_zone_projection_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_zone_projection_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_zone_projection_label)
 
 	_funding_projection_label = Label.new()
 	_funding_projection_label.name = "FundingProjection"
 	_funding_projection_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_funding_projection_label.add_theme_font_size_override("font_size", 12)
+	_funding_projection_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_funding_projection_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_funding_projection_label)
 
 	_status_label = Label.new()
 	_status_label.name = "Status"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.add_theme_font_size_override("font_size", 12)
+	_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_status_label.add_theme_color_override("font_color", OK_COLOR)
 	_status_label.visible = false
 	column.add_child(_status_label)
 
 	var footer := HBoxContainer.new()
 	footer.name = "Footer"
-	footer.add_theme_constant_override("separation", 8)
+	footer.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(footer)
 
 	_confirm_button = _make_action_button("Confirm")
@@ -1623,7 +1624,7 @@ func _build_ui() -> void:
 
 	_action_bar = HBoxContainer.new()
 	_action_bar.name = "ExportActions"
-	_action_bar.add_theme_constant_override("separation", 8)
+	_action_bar.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_action_bar)
 
 	_copy_button = _make_action_button("Copy")
@@ -1637,8 +1638,8 @@ func _build_ui() -> void:
 	_hint_label = Label.new()
 	_hint_label.name = "Hint"
 	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint_label.add_theme_font_size_override("font_size", 11)
-	_hint_label.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint_label)
 
 	_a11y = Label.new()
@@ -1657,37 +1658,14 @@ func _make_action_button(button_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(0.0, 34.0)
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_stylebox_override("normal", _row_style(Color(0.09, 0.12, 0.16, 0.94), Color(0.18, 0.22, 0.28)))
-	button.add_theme_stylebox_override("hover", _row_style(Color(0.11, 0.14, 0.19, 0.96), Color(0.32, 0.38, 0.46)))
-	button.add_theme_stylebox_override("pressed", _row_style(Color(0.07, 0.09, 0.12, 0.96), Color(0.98, 0.78, 0.25, 0.7)))
-	button.add_theme_stylebox_override("disabled", _row_style(Color(0.06, 0.08, 0.1, 0.7), Color(0.16, 0.18, 0.22)))
-	button.add_theme_stylebox_override("focus", _focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	return button
-
-
-func _row_style(bg: Color, border: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(5)
-	style.content_margin_left = 10.0
-	style.content_margin_right = 10.0
-	style.content_margin_top = 4.0
-	style.content_margin_bottom = 4.0
-	return style
-
-
-func _focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 func _apply_labels() -> void:
