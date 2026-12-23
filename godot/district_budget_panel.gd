@@ -31,12 +31,6 @@ const MAX_EXPORT_BYTES := 1_048_576
 
 const Design = preload("res://ui_theme.gd")
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const INCOME_COLOR := Design.SUCCESS
-const EXPENSE_COLOR := Design.DANGER
-const REASON_COLOR := Design.ACCENT
-
 var _i18n
 var _title: Label
 var _scope: Label
@@ -82,7 +76,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "DistrictBudgetTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, "font_color", "text")
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -91,7 +85,7 @@ func _init() -> void:
 	_scope.name = "DistrictBudgetScope"
 	_scope.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_scope.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_scope.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_scope, "font_color", "text_muted")
 	_scope.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scope.focus_mode = Control.FOCUS_NONE
 	add_child(_scope)
@@ -100,7 +94,7 @@ func _init() -> void:
 	_reason.name = "DistrictBudgetReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason, "font_color", "accent")
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
 	_reason.visible = false
@@ -120,7 +114,7 @@ func _init() -> void:
 	_overflow.name = "DistrictBudgetOverflow"
 	_overflow.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_overflow.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_overflow.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_overflow, "font_color", "text_muted")
 	_overflow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overflow.focus_mode = Control.FOCUS_NONE
 	_overflow.visible = false
@@ -130,7 +124,7 @@ func _init() -> void:
 	_empty.name = "DistrictBudgetEmpty"
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_empty.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_empty, "font_color", "text_muted")
 	_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_empty.focus_mode = Control.FOCUS_NONE
 	_empty.visible = false
@@ -140,7 +134,7 @@ func _init() -> void:
 	_hint.name = "DistrictBudgetHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_hint, "font_color", "text_muted")
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
 	add_child(_hint)
@@ -163,7 +157,7 @@ func _init() -> void:
 	_status.name = "DistrictBudgetStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", INCOME_COLOR)
+	Design.set_color_role(_status, "font_color", "success")
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -183,7 +177,16 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -1064,15 +1067,22 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "district_budget_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
+## Re-resolve one action button preset from the active mode. Split so a replay
+## never rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = fallback
-	button.accessibility_description = fallback
-	return button
 
 
 func focus_style_present() -> bool:
@@ -1105,13 +1115,13 @@ func _make_row_block(index: int) -> Dictionary:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0.0, 22.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	Design.set_color_role(button, "font_color", "text")
+	Design.set_color_role(button, "font_focus_color", "text")
+	Design.set_color_role(button, "font_hover_color", "text")
+	Design.set_style_role(button, "normal", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+	Design.set_style_role(button, "hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(button, "pressed", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+	Design.set_style_role(button, "focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
 	button.pressed.connect(_on_row_pressed.bind(index))
 	block.add_child(button)
 
@@ -1124,7 +1134,7 @@ func _make_row_block(index: int) -> Dictionary:
 		var line := Label.new()
 		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		line.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-		line.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(line, "font_color", "text_muted")
 		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		line.focus_mode = Control.FOCUS_NONE
 		line.visible = false
@@ -1292,12 +1302,10 @@ func _refresh_row(index: int) -> void:
 		}
 	)
 	var net_value = _number_or_null(row.get("net_contribution", null))
-	if not open or net_value == null:
-		button.add_theme_color_override("font_color", DETAIL_COLOR)
-	elif float(net_value) >= 0.0:
-		button.add_theme_color_override("font_color", INCOME_COLOR)
-	else:
-		button.add_theme_color_override("font_color", EXPENSE_COLOR)
+	var row_role := "text_muted"
+	if open and net_value != null:
+		row_role = "success" if float(net_value) >= 0.0 else "danger"
+	Design.set_color_role(button, "font_color", row_role)
 
 	var amount_text := _signed_or_dash(row, "resident_tax", false)
 	var business_text := _signed_or_dash(row, "business_tax", false)
