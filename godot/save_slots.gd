@@ -35,6 +35,8 @@ extends RefCounted
 ## same save and facts always produce byte-identical PNGs. Repair only runs for
 ## slots whose save is a readable JSON object; a corrupt save is left alone.
 
+const Design = preload("res://ui_theme.gd")
+
 const SLOT_DIR := "slots"
 const SLOT_FILE_TEMPLATE := "slot-%d.json"
 const SLOT_META_TEMPLATE := "slot-%d.meta.json"
@@ -479,30 +481,17 @@ static func generate_preview(
 	var seed_bytes := _seed_bytes(slot, population, age_days, save_hash)
 	var image := Image.create(PREVIEW_WIDTH, PREVIEW_HEIGHT, false, PREVIEW_FORMAT)
 	var horizon := 40 + int(seed_bytes[0]) % 9
-	var sky_top := Color8(
-		18 + int(seed_bytes[1]) % 26,
-		26 + int(seed_bytes[2]) % 30,
-		42 + int(seed_bytes[3]) % 42,
-		255,
-	)
-	var sky_bottom := Color8(
-		72 + int(seed_bytes[4]) % 50,
-		92 + int(seed_bytes[5]) % 50,
-		118 + int(seed_bytes[6]) % 50,
-		255,
-	)
-	var ground_top := Color8(
-		42 + int(seed_bytes[7]) % 26,
-		54 + int(seed_bytes[8]) % 26,
-		40 + int(seed_bytes[9]) % 22,
-		255,
-	)
-	var ground_bottom := Color8(
-		20 + int(seed_bytes[10]) % 18,
-		28 + int(seed_bytes[11]) % 18,
-		22 + int(seed_bytes[12]) % 14,
-		255,
-	)
+	# Data-encoding palette, not chrome: the skyline still varies with the save
+	# hash, population, and age, but every tone is drawn from the design-system
+	# palette so generated previews sit beside the picker's cards.
+	var sky_top := Design.BG.lerp(
+		Design.SURFACE, float(seed_bytes[1] % 64) / 63.0)
+	var sky_bottom := Design.SURFACE_ALT.lerp(
+		Design.BORDER_STRONG, float(seed_bytes[4] % 96) / 95.0)
+	var ground_top := Design.SURFACE.lerp(
+		Design.SURFACE_ALT, float(seed_bytes[7] % 48) / 47.0)
+	var ground_bottom := Design.BG.lerp(
+		Design.SURFACE_ALT, float(seed_bytes[10] % 32) / 31.0)
 	for y in PREVIEW_HEIGHT:
 		var color: Color
 		if y < horizon:
@@ -529,18 +518,10 @@ static func generate_preview(
 		var height := 8 + int(h0 % 16) + population_boost + int(age_days % 7)
 		height = mini(height, horizon - 2)
 		var top := horizon - height
-		var wall := Color8(
-			30 + h0 % 40,
-			38 + h1 % 42,
-			46 + h2 % 44,
-			255,
-		)
-		var lit := Color8(
-			180 + h2 % 52,
-			150 + h0 % 54,
-			86 + h1 % 48,
-			255,
-		)
+		var wall := Design.SURFACE_RAISED.lerp(
+			Design.TEXT_FAINT, float(h0 % 40) / 79.0)
+		var lit := Design.ACCENT.lerp(
+			Design.ACCENT_HOVER, float(h2 % 52) / 103.0)
 		for y in range(top, horizon):
 			for x in range(maxi(x0, 0), mini(x0 + width, PREVIEW_WIDTH)):
 				image.set_pixel(x, y, wall)
