@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - performance
@@ -124,6 +124,17 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 
 > [!info] Job-assignment index microbenchmark
 > `cargo run --release -p townsmith-bench --bin jobs` assigns 2,000 residents across 1,000 homes and 1,000 workplaces (1,000,000 possible pairs) and checks the indexed result against a brute-force scan. On the current developer machine the indexed tick is **~1.77 ms** versus **~47.1 ms** for the scan (**~26.6×**), with an exact match. This is a microbenchmark, not the 1M-city gate; see [[51 - Jobs and Wages]].
+
+> [!info] UI theme build microbenchmark (`ui_theme`) — guard, not gate
+> `GODOT=/path/to/godot ./scripts/bench_ui_theme.sh` runs `godot/ui_theme_bench.tscn` headless: after 5 warm-up calls it times 50 calls each of `UiTheme.build()` (dark), `build_light()`, and `build_high_contrast()` with `Time.get_ticks_usec()` and prints the integer medians:
+>
+> ```text
+> UI_THEME_BENCH dark_us_median=241 light_us_median=236 hc_us_median=236 status=ok
+> ```
+>
+> On the Ryzen 9 7950X reference desktop a full Theme build is ~0.23–0.24 ms, so building all three modes takes under 1 ms. The scene asserts each median against a soft 5,000 µs ceiling (`BUDGET_US`) and exits non-zero above it; the ceiling is ~20× the measured cost, deliberately generous so CI variance does not flake. It is a **guard against an order-of-magnitude regression, not a gate**, and it is not wired into `scripts/check.sh`.
+>
+> The apply path was audited before adding any cache: `UiTheme._ready()` builds once, `apply_mode()` rebuilds only when the Settings row actually changes the mode (`main_menu.gd::_apply_theme_mode` compares `Design.mode()` first), and `_refresh_pack_theme()` builds only when pack colours changed. No per-frame or per-refresh rebuild exists, so a per-mode Theme cache would add staleness risk (pack fonts capture and restore the root Theme instance) for no measurable gain. Medians vary run to run; only the marker shape and the `status=ok` budget verdict are asserted.
 
 For a full Phase 0 target run on a desktop:
 
