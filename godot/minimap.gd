@@ -229,6 +229,11 @@ const CAMERA_CONE_DEG := 34.0
 ## accessors, so a live Dark/Light switch recolours the frame on the next
 ## refresh. The layer palette below stays literal: those colours are map data,
 ## not chrome.
+## Off-mode focus tone from the design system (docs/13 §7). The live ring
+## follows the active colour mode through `_palette["focus"]`; this member is
+## the pinned token source (`minimap_color_mode_smoke.gd`, #1283) and must keep
+## matching `Design.FOCUS`.
+const FOCUS_COLOR := Design.FOCUS
 ## Compact padding that keeps the 16-18 px control rows on their old heights.
 ## Horizontal padding stays at XS so a single-glyph button's minimum width
 ## (glyph + margins) still fits its fixed 24 px slot; otherwise `size` clamps
