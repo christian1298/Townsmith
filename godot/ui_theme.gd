@@ -458,6 +458,88 @@ static func pack_token_keys() -> Array:
 	return PackTheme.allowed_colors()
 
 
+# --- Semantic role replay for hand-styled surfaces -------------------------
+## Surfaces outside the root theme's reach (CanvasLayer HUD widgets, overlays
+## built before a live switch) capture colours at build time. These helpers let
+## them record the semantic role beside the override; `replay_roles()` resolves
+## every recorded role again from the active palette after a Dark/Light/High
+## contrast switch. Visual only: nothing here touches text, layout, focus, or
+## behavior.
+const COLOR_ROLES_META := &"ui_theme_color_roles"
+const STYLE_ROLES_META := &"ui_theme_style_roles"
+const REFRESH_ROLES_META := &"ui_theme_refresh_roles"
+
+## Apply one palette token to `control` and remember it for replay. Unknown
+## roles fall back to the active text tone through `token()`.
+static func set_color_role(control: Control, item: StringName, role: String) -> void:
+	if control == null:
+		return
+	var roles: Dictionary = control.get_meta(COLOR_ROLES_META, {})
+	roles[item] = role
+	control.set_meta(COLOR_ROLES_META, roles)
+	control.add_theme_color_override(item, token(role))
+
+
+## Apply a stylebox factory to `control` and remember it for replay. The
+## callable runs again on every replay, so parameterised styles (a modal
+## radius, a selected row) stay current without storing stale colours.
+static func set_style_role(control: Control, item: StringName, factory: Callable) -> void:
+	if control == null or not factory.is_valid():
+		return
+	var roles: Dictionary = control.get_meta(STYLE_ROLES_META, {})
+	roles[item] = factory
+	control.set_meta(STYLE_ROLES_META, roles)
+	var style = factory.call()
+	if style != null:
+		control.add_theme_stylebox_override(item, style)
+
+
+## Register a named refresh callback on `control`. Replays call each callback
+## once, for surfaces whose state-dependent styling is more than one override
+## (for example a chip that swaps tone and border together).
+static func set_refresh_role(control: Control, key: String, refresh: Callable) -> void:
+	if control == null or not refresh.is_valid():
+		return
+	var roles: Dictionary = control.get_meta(REFRESH_ROLES_META, {})
+	roles[key] = refresh
+	control.set_meta(REFRESH_ROLES_META, roles)
+
+
+## Replay every recorded role under `root` (and on `root` itself) from the
+## active mode. Returns the number of colour/style overrides re-applied.
+static func replay_roles(root: Node) -> int:
+	if root == null:
+		return 0
+	var replayed := _replay_node_roles(root)
+	for node in root.find_children("*", "", true, false):
+		if node is Control:
+			replayed += _replay_node_roles(node)
+	return replayed
+
+
+static func _replay_node_roles(node: Node) -> int:
+	var replayed := 0
+	var colors: Dictionary = node.get_meta(COLOR_ROLES_META, {})
+	for item in colors:
+		(node as Control).add_theme_color_override(item, token(str(colors[item])))
+		replayed += 1
+	var styles: Dictionary = node.get_meta(STYLE_ROLES_META, {})
+	for item in styles:
+		var factory: Callable = styles[item]
+		if factory.is_valid():
+			var style = factory.call()
+			if style != null:
+				(node as Control).add_theme_stylebox_override(item, style)
+				replayed += 1
+	var refreshes: Dictionary = node.get_meta(REFRESH_ROLES_META, {})
+	for key in refreshes:
+		var refresh: Callable = refreshes[key]
+		if refresh.is_valid():
+			refresh.call()
+			replayed += 1
+	return replayed
+
+
 ## Active pack overrides, keyed by token. Empty means the base theme.
 static func pack_colors() -> Dictionary:
 	return _pack_colors.duplicate()

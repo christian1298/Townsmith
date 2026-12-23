@@ -413,6 +413,18 @@ time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1`
 (`scripts/smoke_hud_light.sh`) pins both modes, the re-colour on switch, the
 unchanged #1269/#1272 layout bounds, and the AA contrast rows.
 
+Other hand-styled surfaces use the same replay contract through
+`UiTheme.set_color_role()` / `set_style_role()` / `replay_roles()`: the main
+menu and its Settings overlay, the Build catalog modal, the District overview,
+the bottom-left Placement preview, and the "First Settlement" campaign header.
+Each records its semantic role at build time and re-resolves it from the active
+palette when the root theme changes, so a Dark/Light preview recolours the
+surface in place instead of keeping captured literals. `LIGHT_MODE status=ok
+checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1
+switch=1 contrast=1 restore=1` (`scripts/smoke_light_mode.sh`) pins every
+surface in both modes, requires each fixed surface to change, checks AA
+contrast, and restores Dark.
+
 ### 7.3 Visual capture
 
 Headless smokes prove layout, locale, and contrast, but not the rendered look.

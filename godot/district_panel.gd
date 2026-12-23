@@ -135,11 +135,6 @@ const FIXTURE_ZONES := [
 
 const Design = preload("res://ui_theme.gd")
 
-const OK_COLOR := Design.SUCCESS
-const ERROR_COLOR := Design.DANGER
-const MUTED_COLOR := Design.TEXT_MUTED
-const TEXT_COLOR := Design.TEXT
-
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). The settlement list and selection are polite so a row
 ## change is announced; the footer status is assertive only for errors.
@@ -249,6 +244,7 @@ var _export_dir := ""
 var _clipboard_writer: Callable = Callable()
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
+var _background: ColorRect
 
 
 func _ready() -> void:
@@ -260,6 +256,8 @@ func _ready() -> void:
 		locale = "en"
 	_i18n = WorldI18n.new(locale)
 	_build_ui()
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_reset_session(false)
 	if smoke_mode:
 		_run_smoke()
@@ -267,6 +265,14 @@ func _ready() -> void:
 		_run_empty()
 	elif fixture_mode:
 		_load_fixture()
+
+
+## Re-resolve the hand-styled chrome from the active theme mode. Connected to
+## the root theme change; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	if _background != null:
+		_background.color = Design.bg()
+	Design.replay_roles(self)
 
 
 func _parse_args() -> void:
@@ -542,7 +548,7 @@ func _int_field(value) -> int:
 func _add_member_line(text: String) -> void:
 	_member_lines.append(text)
 	if _members_box != null:
-		_add_summary_label(_members_box, text, TEXT_COLOR)
+		_add_summary_label(_members_box, text, "text")
 
 
 func _clear_members() -> void:
@@ -840,32 +846,32 @@ func _render_zone_mix(show_unavailable_note: bool = true) -> void:
 				"count": _i18n.format_int(int(counts.get(key, 0))),
 				"percent": _i18n.format_int(int(percentages.get(key, 0))),
 			})
-			label.add_theme_color_override("font_color", TEXT_COLOR)
+			Design.set_color_role(label, "font_color", "text")
 		else:
 			label.text = _i18n.t("base.ui.district.zone_mix.row_unavailable", {
 				"name": row_name,
 				"value": _i18n.NOT_AVAILABLE,
 			})
-			label.add_theme_color_override("font_color", MUTED_COLOR)
+			Design.set_color_role(label, "font_color", "text_muted")
 	if _zone_mix_total != null:
 		if has_rows:
 			_zone_mix_total.text = _i18n.t("base.ui.district.zone_mix.total", {
 				"count": _i18n.format_int(int(state.get("total", 0))),
 			})
-			_zone_mix_total.add_theme_color_override("font_color", TEXT_COLOR)
+			Design.set_color_role(_zone_mix_total, "font_color", "text")
 		else:
 			_zone_mix_total.text = _i18n.t("base.ui.district.zone_mix.total_unavailable", {
 				"value": _i18n.NOT_AVAILABLE,
 			})
-			_zone_mix_total.add_theme_color_override("font_color", MUTED_COLOR)
+			Design.set_color_role(_zone_mix_total, "font_color", "text_muted")
 	if _zone_mix_note != null:
 		if available and empty:
 			_zone_mix_note.text = _i18n.t("base.ui.district.zone_mix.empty")
-			_zone_mix_note.add_theme_color_override("font_color", MUTED_COLOR)
+			Design.set_color_role(_zone_mix_note, "font_color", "text_muted")
 			_zone_mix_note.visible = true
 		elif not available and show_unavailable_note:
 			_zone_mix_note.text = _i18n.t("base.ui.district.zone_mix.unavailable")
-			_zone_mix_note.add_theme_color_override("font_color", ERROR_COLOR)
+			Design.set_color_role(_zone_mix_note, "font_color", "danger")
 			_zone_mix_note.visible = true
 		else:
 			_zone_mix_note.text = ""
@@ -2164,15 +2170,22 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(104.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "district_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
+## Re-resolve one action button preset from the active mode. Split so a replay
+## never rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = fallback
-	button.accessibility_description = fallback
-	return button
 
 
 func _rebuild_list() -> void:
@@ -2238,7 +2251,7 @@ func _set_message(text: String, is_error: bool) -> void:
 		return
 	_message_is_error = is_error
 	_message_label.text = text
-	_message_label.add_theme_color_override("font_color", ERROR_COLOR if is_error else OK_COLOR)
+	Design.set_color_role(_message_label, "font_color", "danger" if is_error else "success")
 	_refresh_accessibility()
 
 
@@ -2866,10 +2879,10 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 
 func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var background := ColorRect.new()
-	background.color = Design.BG
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(background)
+	_background = ColorRect.new()
+	_background.color = Design.bg()
+	_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_background)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2886,7 +2899,7 @@ func _build_ui() -> void:
 	_title_label = Label.new()
 	_title_label.text = "District Overview"
 	_title_label.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_title_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title_label, "font_color", "text")
 	root.add_child(_title_label)
 
 	var subtitle := Label.new()
@@ -2895,7 +2908,7 @@ func _build_ui() -> void:
 		+ "district summary, and the smallest-id containing policy. Nothing here "
 		+ "is saved, loaded, or applied to simulation."
 	)
-	subtitle.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(subtitle, "font_color", "text_muted")
 	subtitle.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(subtitle)
@@ -2915,7 +2928,7 @@ func _build_ui() -> void:
 
 	var hint := Label.new()
 	hint.text = "Empty and unavailable states are displayed, never logged as errors."
-	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(hint, "font_color", "text_muted")
 	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	footer.add_child(hint)
 
@@ -2930,7 +2943,7 @@ func _build_ui() -> void:
 	_export_status.name = "DistrictPanelExportStatus"
 	_export_status.text = ""
 	_export_status.visible = false
-	_export_status.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_export_status, "font_color", "text")
 	_export_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_export_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_export_status)
@@ -2948,7 +2961,7 @@ func _build_ui() -> void:
 
 func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
-	Design.apply_panel(panel)
+	Design.set_style_role(panel, "panel", func() -> StyleBox: return Design.panel_body_style())
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -3002,7 +3015,7 @@ func _build_toolbar() -> Control:
 	_action_bar.add_child(_export_button)
 
 	_state_label = Label.new()
-	_state_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_state_label, "font_color", "text")
 	_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -3015,7 +3028,7 @@ func _build_list_panel() -> Control:
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.custom_minimum_size = Vector2(560.0, 0.0)
-	Design.apply_panel(panel)
+	Design.set_style_role(panel, "panel", func() -> StyleBox: return Design.panel_body_style())
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
@@ -3031,7 +3044,7 @@ func _build_list_panel() -> Control:
 		"Select a row, or focus the list and use Up/Down. Previous/Next step the "
 		+ "bounds in id order."
 	)
-	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(hint, "font_color", "text_muted")
 	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
@@ -3039,19 +3052,19 @@ func _build_list_panel() -> Control:
 	_list = ItemList.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_list.add_theme_stylebox_override("focus", Design.focus_ring(Design.RADIUS_CARD))
-	_list.add_theme_stylebox_override("hovered", Design.row_style(Design.ROW_HOVER))
-	_list.add_theme_stylebox_override("selected", Design.row_style(Design.ROW_SELECTED))
-	_list.add_theme_stylebox_override("selected_focus", Design.row_style(Design.ROW_FOCUS))
-	_list.add_theme_color_override("font_color", Design.TEXT)
-	_list.add_theme_color_override("font_selected_color", Design.TEXT)
+	Design.set_style_role(_list, "focus", func() -> StyleBox: return Design.focus_ring(Design.RADIUS_CARD))
+	Design.set_style_role(_list, "hovered", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(_list, "selected", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+	Design.set_style_role(_list, "selected_focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
+	Design.set_color_role(_list, "font_color", "text")
+	Design.set_color_role(_list, "font_selected_color", "text")
 	_list.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_list.item_selected.connect(_on_list_selected)
 	box.add_child(_list)
 
 	_empty_label = Label.new()
 	_empty_label.text = "No settlements in this session."
-	_empty_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_empty_label, "font_color", "text_muted")
 	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_empty_label)
@@ -3066,7 +3079,7 @@ func _build_summary_panel() -> Control:
 
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	Design.apply_panel(panel)
+	Design.set_style_role(panel, "panel", func() -> StyleBox: return Design.panel_body_style())
 	scroll.add_child(panel)
 
 	var box := VBoxContainer.new()
@@ -3076,38 +3089,38 @@ func _build_summary_panel() -> Control:
 	_summary_title = Label.new()
 	_summary_title.text = "No settlement selected"
 	_summary_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_summary_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_summary_title, "font_color", "text")
 	box.add_child(_summary_title)
 
-	_settlement_line = _add_summary_label(box, "—", TEXT_COLOR)
+	_settlement_line = _add_summary_label(box, "—", "text")
 	_add_summary_heading(box, "Membership (read-only)")
-	_membership_line = _add_summary_label(box, "—", TEXT_COLOR)
+	_membership_line = _add_summary_label(box, "—", "text")
 	_members_box = VBoxContainer.new()
 	_members_box.add_theme_constant_override("separation", 2)
 	_members_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(_members_box)
 	_add_summary_heading(box, "District (256 m around the settlement centre)")
-	_district_line = _add_summary_label(box, "—", TEXT_COLOR)
-	_jobs_line = _add_summary_label(box, "—", TEXT_COLOR)
-	_needs_line = _add_summary_label(box, "—", TEXT_COLOR)
-	_build_line = _add_summary_label(box, "—", TEXT_COLOR)
+	_district_line = _add_summary_label(box, "—", "text")
+	_jobs_line = _add_summary_label(box, "—", "text")
+	_needs_line = _add_summary_label(box, "—", "text")
+	_build_line = _add_summary_label(box, "—", "text")
 	_zone_mix_title = _add_summary_heading(
 		box, _i18n.t("base.ui.district.zone_mix.title")
 	)
 	_zone_mix_title.text = _i18n.t("base.ui.district.zone_mix.title")
 	for key in ZoneMixPanel.ZONE_ORDER:
-		var row_label := _add_summary_label(box, "—", MUTED_COLOR)
+		var row_label := _add_summary_label(box, "—", "text_muted")
 		_zone_mix_rows[key] = row_label
-	_zone_mix_total = _add_summary_label(box, "—", MUTED_COLOR)
-	_zone_mix_note = _add_summary_label(box, "", MUTED_COLOR)
+	_zone_mix_total = _add_summary_label(box, "—", "text_muted")
+	_zone_mix_note = _add_summary_label(box, "", "text_muted")
 	_zone_mix_note.visible = false
 
 	_policy_title = _add_summary_heading(box, "Containing policy")
-	_policy_line = _add_summary_label(box, "—", TEXT_COLOR)
+	_policy_line = _add_summary_label(box, "—", "text")
 	_policy_title.text = "Containing policy"
 
 	_add_summary_heading(box, "Bridge checksums")
-	_checksum_line = _add_summary_label(box, "—", MUTED_COLOR)
+	_checksum_line = _add_summary_label(box, "—", "text_muted")
 
 	var note := Label.new()
 	note.text = (
@@ -3115,7 +3128,7 @@ func _build_summary_panel() -> Control:
 		+ "smallest containing id wins, matching DistrictPolicyStore::policy_at. "
 		+ "No policy value is applied."
 	)
-	note.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(note, "font_color", "text_muted")
 	note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(note)
@@ -3125,15 +3138,16 @@ func _build_summary_panel() -> Control:
 func _add_summary_heading(box: VBoxContainer, text: String) -> Label:
 	var label := Label.new()
 	Design.section_label(label, text)
+	Design.set_color_role(label, "font_color", "text_muted")
 	box.add_child(label)
 	return label
 
 
-func _add_summary_label(box: VBoxContainer, text: String, color: Color) -> Label:
+func _add_summary_label(box: VBoxContainer, text: String, role: String) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	label.add_theme_color_override("font_color", color)
+	Design.set_color_role(label, "font_color", role)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(label)
 	return label

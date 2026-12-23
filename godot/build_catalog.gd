@@ -204,6 +204,8 @@ func _ready() -> void:
 		_i18n = WorldI18n.new()
 	_build_ui()
 	_apply_labels()
+	if is_inside_tree() and not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 
 
 func configure(p_i18n = null) -> void:
@@ -1441,9 +1443,7 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(PANEL_MIN_W, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := Design.modal()
-	style.set_content_margin_all(Design.SPACE_XL)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.set_style_role(_panel, "panel", _modal_style)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -1455,7 +1455,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_title, "font_color", "text")
 	column.add_child(_title)
 
 	_subtitle = Label.new()
@@ -1463,7 +1463,7 @@ func _build_ui() -> void:
 	_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_subtitle.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_subtitle.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_subtitle, "font_color", "text_muted")
 	column.add_child(_subtitle)
 
 	_filter_bar = VBoxContainer.new()
@@ -1480,7 +1480,7 @@ func _build_ui() -> void:
 	_search_label = Label.new()
 	_search_label.name = "SearchLabel"
 	_search_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_search_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_search_label, "font_color", "text_muted")
 	search_row.add_child(_search_label)
 
 	_search_edit = LineEdit.new()
@@ -1490,10 +1490,10 @@ func _build_ui() -> void:
 	_search_edit.focus_mode = Control.FOCUS_ALL
 	_search_edit.max_length = 64
 	_search_edit.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_search_edit.add_theme_color_override("font_color", Design.TEXT)
-	_search_edit.add_theme_color_override("font_placeholder_color", Design.TEXT_FAINT)
-	_search_edit.add_theme_stylebox_override("normal", Design.input())
-	_search_edit.add_theme_stylebox_override("focus", Design.input_focus())
+	Design.set_color_role(_search_edit, "font_color", "text")
+	Design.set_color_role(_search_edit, "font_placeholder_color", "text_faint")
+	Design.set_style_role(_search_edit, "normal", func() -> StyleBox: return Design.input())
+	Design.set_style_role(_search_edit, "focus", func() -> StyleBox: return Design.input_focus())
 	_search_edit.text_changed.connect(_on_search_changed)
 	_search_edit.text_submitted.connect(_on_search_submitted)
 	_search_edit.gui_input.connect(_on_search_gui_input)
@@ -1512,7 +1512,7 @@ func _build_ui() -> void:
 	_sort_label = Label.new()
 	_sort_label.name = "SortLabel"
 	_sort_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_sort_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_sort_label, "font_color", "text_muted")
 	_filter_bar.add_child(_sort_label)
 
 	_sort_chips_row = HBoxContainer.new()
@@ -1541,7 +1541,7 @@ func _build_ui() -> void:
 	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_filter_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_filter_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_filter_status, "font_color", "text_muted")
 	_filter_status.visible = false
 	_filter_bar.add_child(_filter_status)
 
@@ -1565,7 +1565,7 @@ func _build_ui() -> void:
 	_empty_label.custom_minimum_size = Vector2(0.0, 72.0)
 	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_empty_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_empty_label, "font_color", "text_muted")
 	_empty_label.visible = false
 	column.add_child(_empty_label)
 
@@ -1574,7 +1574,7 @@ func _build_ui() -> void:
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_status, "font_color", "text_muted")
 	_status.custom_minimum_size = Vector2(0.0, 18.0)
 	column.add_child(_status)
 
@@ -1583,7 +1583,7 @@ func _build_ui() -> void:
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_hint, "font_color", "text_muted")
 	column.add_child(_hint)
 
 	var actions := HBoxContainer.new()
@@ -1637,6 +1637,13 @@ func _build_ui() -> void:
 
 func _style_action_button(button: Button) -> void:
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "catalog_action", _render_action_button.bind(button))
+	_render_action_button(button)
+
+
+## Re-resolve one action button from the active mode. Split so a replay never
+## rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
@@ -1646,13 +1653,18 @@ func _style_action_button(button: Button) -> void:
 
 
 func _style_filter_chip(button: Button, selected: bool) -> void:
+	button.set_meta(&"catalog_selected", selected)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	button.add_theme_color_override(
-		"font_color", Design.ACCENT if selected else Design.TEXT
-	)
-	button.add_theme_color_override("font_hover_color", Design.TEXT)
-	button.add_theme_color_override("font_pressed_color", Design.ACCENT)
-	button.add_theme_color_override("font_focus_color", Design.TEXT)
+	Design.set_refresh_role(button, "catalog_chip", _render_filter_chip.bind(button))
+	_render_filter_chip(button)
+
+
+func _render_filter_chip(button: Button) -> void:
+	var selected := bool(button.get_meta(&"catalog_selected", false))
+	Design.set_color_role(button, "font_color", "accent" if selected else "text")
+	Design.set_color_role(button, "font_hover_color", "text")
+	Design.set_color_role(button, "font_pressed_color", "accent")
+	Design.set_color_role(button, "font_focus_color", "text")
 	var normal_state := Design.ROW_SELECTED if selected else Design.ROW_NORMAL
 	button.add_theme_stylebox_override("normal", Design.row_style(normal_state))
 	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
@@ -1661,13 +1673,18 @@ func _style_filter_chip(button: Button, selected: bool) -> void:
 
 
 func _style_row_button(button: Button, selected: bool) -> void:
+	button.set_meta(&"catalog_selected", selected)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	button.add_theme_color_override(
-		"font_color", Design.ACCENT if selected else Design.TEXT
-	)
-	button.add_theme_color_override("font_hover_color", Design.TEXT)
-	button.add_theme_color_override("font_pressed_color", Design.ACCENT)
-	button.add_theme_color_override("font_focus_color", Design.TEXT)
+	Design.set_refresh_role(button, "catalog_row", _render_row_button.bind(button))
+	_render_row_button(button)
+
+
+func _render_row_button(button: Button) -> void:
+	var selected := bool(button.get_meta(&"catalog_selected", false))
+	Design.set_color_role(button, "font_color", "accent" if selected else "text")
+	Design.set_color_role(button, "font_hover_color", "text")
+	Design.set_color_role(button, "font_pressed_color", "accent")
+	Design.set_color_role(button, "font_focus_color", "text")
 	var normal_state := Design.ROW_SELECTED if selected else Design.ROW_NORMAL
 	button.add_theme_stylebox_override("normal", Design.row_style(normal_state))
 	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
@@ -1675,14 +1692,38 @@ func _style_row_button(button: Button, selected: bool) -> void:
 	button.add_theme_stylebox_override(
 		"disabled",
 		Design.box(
-			Design.SURFACE,
-			Design.BORDER,
+			Design.surface(),
+			Design.border(),
 			1,
 			Design.RADIUS_SMALL,
 			Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0)
 		)
 	)
 	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+
+
+## Modal surface with the catalog's interior padding, re-resolved on replay.
+func _modal_style() -> StyleBoxFlat:
+	var style := Design.modal()
+	style.set_content_margin_all(Design.SPACE_XL)
+	return style
+
+
+## Re-resolve every hand-styled control from the active theme mode. Called on a
+## live root-theme change and safe to call again at any time; visual only.
+func apply_theme() -> void:
+	if _panel == null:
+		return
+	Design.replay_roles(self)
+	_apply_status_tone()
+
+
+func _apply_status_tone() -> void:
+	if _status == null:
+		return
+	Design.set_color_role(
+		_status, "font_color", "danger" if _status_is_error else "success"
+	)
 
 
 func _rebuild_model() -> void:
@@ -1803,7 +1844,7 @@ func _rebuild_rows() -> void:
 		var heading := Label.new()
 		heading.name = "Group_%s" % category
 		heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-		heading.add_theme_color_override("font_color", Design.ACCENT)
+		Design.set_color_role(heading, "font_color", "accent")
 		_rows_box.add_child(heading)
 		_group_nodes.append({
 			"id": category,
@@ -2285,10 +2326,7 @@ func _apply_labels() -> void:
 
 	_status.text = _status_text
 	_status.visible = _status_text != ""
-	_status.add_theme_color_override(
-		"font_color",
-		Design.DANGER if _status_is_error else Design.SUCCESS
-	)
+	_apply_status_tone()
 	_status.accessibility_name = _bounded(_status_text)
 	_status.accessibility_description = _bounded(_status_text)
 
@@ -3115,10 +3153,7 @@ func _set_status(text: String, is_error: bool = false) -> void:
 	if _status != null:
 		_status.text = _status_text
 		_status.visible = _status_text != ""
-		_status.add_theme_color_override(
-			"font_color",
-			Design.DANGER if is_error else Design.SUCCESS
-		)
+		_apply_status_tone()
 		_status.accessibility_name = _bounded(_status_text)
 		_status.accessibility_description = _bounded_desc(_status_text)
 
