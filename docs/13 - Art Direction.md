@@ -374,6 +374,14 @@ The per-widget contrast rows for these surfaces live in
 `godot/contrast_audit.gd` and are evaluated by
 `scripts/smoke_contrast_audit.sh`.
 
+CanvasLayer chrome follows the active theme at refresh time: the HUD helpers,
+time cluster, minimap frame, and minimap legend resolve the mode-aware
+`UiTheme` accessors and replay their semantic roles on the next HUD refresh
+after a live Dark/Light switch. `HUD_LIGHT status=ok checks=163 hud=1 chips=1
+time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1`
+(`scripts/smoke_hud_light.sh`) pins both modes, the re-colour on switch, the
+unchanged #1269/#1272 layout bounds, and the AA contrast rows.
+
 ### 7.3 Visual capture
 
 Headless smokes prove layout, locale, and contrast, but not the rendered look.

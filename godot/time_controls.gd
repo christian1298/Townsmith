@@ -62,6 +62,9 @@ var _day := 0
 var _time_text := "00:00"
 var _announcement := ""
 var _last_change := ""
+## Last theme mode the cluster chrome was resolved for. `apply_theme()` is a
+## no-op until this changes, so the world HUD refresh can call it every frame.
+var _theme_mode := ""
 
 var _box: VBoxContainer
 var _top_row: HBoxContainer
@@ -78,6 +81,7 @@ var _live_label: Label
 func _ready() -> void:
 	if _box == null:
 		_build_ui()
+	apply_theme(true)
 	_render()
 
 
@@ -260,7 +264,6 @@ func accessibility_snapshot() -> Dictionary:
 
 func _build_ui() -> void:
 	custom_minimum_size = Vector2(360.0, 0.0)
-	add_theme_stylebox_override("panel", Design.card())
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
@@ -281,7 +284,6 @@ func _build_ui() -> void:
 	_box.add_child(_top_row)
 	_clock_label = Label.new()
 	_clock_label.name = "Clock"
-	_clock_label.add_theme_color_override("font_color", Design.TEXT)
 	_clock_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_top_row.add_child(_clock_label)
 	_paused_banner = Label.new()
@@ -289,22 +291,10 @@ func _build_ui() -> void:
 	# Warning state: the design system has no separate warning hue, so the
 	# paused banner uses the brand accent on a tinted chip instead of an
 	# outlined floating label.
-	_paused_banner.add_theme_color_override("font_color", Design.ACCENT)
 	_paused_banner.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_paused_banner.add_theme_stylebox_override(
-		"normal",
-		Design.box(
-			Color(Design.ACCENT, 0.14),
-			Design.ACCENT,
-			1,
-			Design.RADIUS_SMALL,
-			Vector4(Design.SPACE_S, 0, Design.SPACE_S, 0)
-		)
-	)
 	_top_row.add_child(_paused_banner)
 	_authority_label = Label.new()
 	_authority_label.name = "Authority"
-	_authority_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_authority_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_authority_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_box.add_child(_authority_label)
@@ -337,12 +327,57 @@ func _add_button(text: String, callback: Callable) -> Button:
 	button.text = text
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_toggle_button(button)
+	button.pressed.connect(callback)
+	_button_row.add_child(button)
+	return button
+
+
+## Every focusable toggle in the cluster, in build order.
+func _toggle_buttons() -> Array:
+	var buttons: Array = [_pause_button, _vote_button]
+	for value in RATES:
+		buttons.append(_rate_buttons.get(value))
+	return buttons
+
+
+## Re-resolve the cluster's chrome from the active theme mode (docs/13 §7.1).
+## The cluster sits under the HUD CanvasLayer, so the root theme never reaches
+## it. Idempotent: the world HUD refresh calls it and it is a no-op until the
+## mode actually changes. Visual only - no control, text, or focus change.
+func apply_theme(force := false) -> void:
+	var mode := Design.mode()
+	if not force and mode == _theme_mode:
+		return
+	_theme_mode = mode
+	if _box == null:
+		return
+	add_theme_stylebox_override("panel", Design.card())
+	_clock_label.add_theme_color_override("font_color", Design.text())
+	_paused_banner.add_theme_color_override("font_color", Design.accent())
+	_paused_banner.add_theme_stylebox_override(
+		"normal",
+		Design.box(
+			Color(Design.accent(), 0.14),
+			Design.accent(),
+			1,
+			Design.RADIUS_SMALL,
+			Vector4(Design.SPACE_S, 0, Design.SPACE_S, 0)
+		)
+	)
+	_authority_label.add_theme_color_override("font_color", Design.text_muted())
+	for button in _toggle_buttons():
+		if button != null:
+			_style_toggle_button(button)
+
+
+func _style_toggle_button(button: Button) -> void:
 	var styles: Dictionary = Design.button_styles(Design.BUTTON_GHOST)
 	styles["pressed"] = Design.box(
-		Design.ACCENT, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
+		Design.accent(), Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
 	)
 	styles["hover_pressed"] = Design.box(
-		Design.ACCENT_HOVER, Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
+		Design.accent_hover(), Color.TRANSPARENT, 0, Design.RADIUS_SMALL, COMPACT_MARGINS
 	)
 	for state in styles:
 		var style: StyleBoxFlat = styles[state]
@@ -353,14 +388,11 @@ func _add_button(text: String, callback: Callable) -> Button:
 			style.content_margin_bottom = COMPACT_MARGINS.w
 		button.add_theme_stylebox_override(state, style)
 	var colors: Dictionary = Design.button_colors(Design.BUTTON_GHOST)
-	colors["font_pressed_color"] = Design.ON_ACCENT
-	colors["font_hover_pressed_color"] = Design.ON_ACCENT
+	colors["font_pressed_color"] = Design.on_accent()
+	colors["font_hover_pressed_color"] = Design.on_accent()
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	button.pressed.connect(callback)
-	_button_row.add_child(button)
-	return button
 
 
 func _apply_state(paused: bool, rate: int, reason: String) -> void:
@@ -386,6 +418,7 @@ func _apply_state(paused: bool, rate: int, reason: String) -> void:
 func _render() -> void:
 	if _box == null:
 		return
+	apply_theme()
 	_clock_label.text = _clock_text()
 	_paused_banner.text = _banner_text()
 	_paused_banner.visible = _paused

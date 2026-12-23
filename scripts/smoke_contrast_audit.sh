@@ -24,7 +24,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 	exit 1
 fi
 LINE="$(grep "CONTRAST_AUDIT " <<<"$OUTPUT" | tail -1 || true)"
-if [[ ! "$LINE" =~ ^CONTRAST_AUDIT\ status=ok\ modes=5\ rows=[0-9]+\ min=[0-9]+\.[0-9]+\ fails=0\ large=[0-9]+$ ]]; then
+if [[ ! "$LINE" =~ ^CONTRAST_AUDIT\ status=ok\ modes=5\ themes=2\ rows=[0-9]+\ min=[0-9]+\.[0-9]+\ fails=0\ large=[0-9]+$ ]]; then
 	echo "Contrast audit contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi

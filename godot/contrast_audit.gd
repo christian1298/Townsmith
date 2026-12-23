@@ -95,9 +95,30 @@ const AUDIT_ROWS := [
 	{"name": "pause.volume.value", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "pause.confirm.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_HEADING, "large": true},
 	{"name": "pause.confirm.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "hud.treasury", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "hud.population", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "hud.time", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
+	# HUD chrome under the CanvasLayer (docs/13 §7.2). Token-backed rows are
+	# evaluated once per theme mode, so the light accessibility variant is
+	# audited with the dark dashboard instead of inheriting dark literals.
+	{"name": "hud.treasury", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.population", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.time", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.status", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.time.clock", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.time.paused_banner", "fg_token": "accent", "bg_tint": {"token": "accent", "alpha": 0.14}, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.time.button", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.time.button_pressed", "fg_token": "on_accent", "bg_token": "accent", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.chip.info", "fg_token": "text", "bg_chip": "info", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.chip.success", "fg_token": "text", "bg_chip": "success", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.chip.warning", "fg_token": "text", "bg_chip": "accent", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.chip.action", "fg_token": "accent", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.toast", "fg_token": "text", "bg_token": "surface_raised", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.save.info", "fg_token": "info", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.save.success", "fg_token": "success", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.save.danger", "fg_token": "danger", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "hud.modal.success", "fg_token": "success", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.modal.danger", "fg_token": "danger", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.bulldoze", "fg_token": "danger", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.road_width", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.build_pad", "fg_token": "text_muted", "bg_token": "surface_alt", "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "editor.accent", "fg": EDITOR_ACCENT_COLOR, "bg": EDITOR_PANEL_BG, "size_px": 13, "large": false, "fg_mode": "editor_accent"},
 	# Migrated dashboard surfaces (docs/13 §7.2). Each row represents one text
 	# role the owning widget renders, paired with the surface it draws on:
@@ -106,12 +127,13 @@ const AUDIT_ROWS := [
 	# disabled copy is readable content too: it clears AA on every surface it is
 	# used on (surface, surface_alt, bg). The popup hint tone is audited on its
 	# raised panel because the popup panel draws at surface_raised.
-	{"name": "minimap.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "minimap.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_CAPTION, "large": false},
-	{"name": "minimap.control", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_CAPTION, "large": false},
-	{"name": "minimap.control_hover", "fg": Design.TEXT, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_CAPTION, "large": false},
-	{"name": "minimap.legend.entry", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": 8, "large": false},
-	{"name": "minimap.legend.status", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": 8, "large": false},
+	{"name": "minimap.title", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "minimap.hint", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_CAPTION, "large": false},
+	{"name": "minimap.control", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_CAPTION, "large": false},
+	{"name": "minimap.control_hover", "fg_token": "text", "bg_token": "surface_raised", "size_px": Design.TYPE_CAPTION, "large": false},
+	{"name": "minimap.action", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_CAPTION, "large": false},
+	{"name": "minimap.legend.entry", "fg_token": "text", "bg_token": "surface_alt", "size_px": 8, "large": false},
+	{"name": "minimap.legend.status", "fg_token": "text_muted", "bg_token": "surface_alt", "size_px": 8, "large": false},
 	{"name": "campaign.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
 	{"name": "campaign.progress", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "campaign.hint", "fg": Design.INFO, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
@@ -187,10 +209,10 @@ const AUDIT_ROWS := [
 	{"name": "mod_manager.ok", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.error", "fg": Design.DANGER, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.muted", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "text_faint.surface", "fg": Design.TEXT_FAINT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "text_faint.surface_alt", "fg": Design.TEXT_FAINT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "text_faint.bg", "fg": Design.TEXT_FAINT, "bg": Design.BG, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "popup.accelerator", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "text_faint.surface", "fg_token": "text_faint", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "text_faint.surface_alt", "fg_token": "text_faint", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "text_faint.bg", "fg_token": "text_faint", "bg_token": "bg", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "popup.accelerator", "fg_token": "text_muted", "bg_token": "surface_raised", "size_px": Design.TYPE_BODY, "large": false},
 ]
 
 
@@ -242,17 +264,41 @@ static func editor_accent(mode) -> Color:
 	return ColorMode.semantic(mode, "selection")
 
 
-## Resolve `AUDIT_ROWS` for one mode. Entries keep the documented
-## `{name, fg, bg, size_px, large}` shape; `fg_mode` is consumed here.
-static func audit_rows(mode := ColorMode.DEFAULT_MODE) -> Array:
+## Resolve `AUDIT_ROWS` for one colour mode and theme mode. Entries keep the
+## documented `{name, fg, bg, size_px, large}` shape; `fg_mode` and the
+## `*_token` / `bg_chip` / `bg_tint` sources are consumed here. Theme-token rows
+## are evaluated against the selected palette, so the same table audits the
+## dark dashboard and the light accessibility variant.
+static func audit_rows(
+	mode := ColorMode.DEFAULT_MODE, theme_mode := Design.MODE_DARK
+) -> Array:
+	var tokens := Design.palette_for(theme_mode)
 	var rows: Array = []
 	for row in AUDIT_ROWS:
 		var entry: Dictionary = row.duplicate()
+		if entry.has("fg_token"):
+			entry["fg"] = tokens[str(entry["fg_token"])]
+		if entry.has("bg_token"):
+			entry["bg"] = tokens[str(entry["bg_token"])]
+		if entry.has("bg_chip"):
+			entry["bg"] = chip_surface(tokens, str(entry["bg_chip"]))
+		if entry.has("bg_tint"):
+			var tint: Dictionary = entry["bg_tint"]
+			entry["bg"] = tokens[str(tint.get("base", "surface"))].lerp(
+				tokens[str(tint.get("token", "accent"))], float(tint.get("alpha", 0.14))
+			)
 		var source := str(entry.get("fg_mode", ""))
 		if source == "menu_accent":
 			entry["fg"] = menu_accent(mode)
 		elif source == "editor_accent":
 			entry["fg"] = editor_accent(mode)
-		entry.erase("fg_mode")
+		for key in ["fg_mode", "fg_token", "bg_token", "bg_chip", "bg_tint"]:
+			entry.erase(key)
 		rows.append(entry)
 	return rows
+
+
+## Passive HUD chip fill: the card surface tinted by the semantic tone, kept in
+## step with `world_placement.gd`'s `_hud_chip_style`.
+static func chip_surface(tokens: Dictionary, tone: String) -> Color:
+	return tokens["surface"].lerp(tokens.get(tone, tokens["accent"]), 0.12)
