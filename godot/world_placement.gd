@@ -4712,6 +4712,10 @@ func _setup_ui() -> void:
 	hud_stats_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	hud_stats_scroll.focus_mode = Control.FOCUS_NONE
 	hud_stats_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# The HUD sits under a CanvasLayer, so the UiTheme root theme does not
+	# reach this scrollbar; the scroll-only theme keeps its track and grabber
+	# on the same tokens as every themed panel.
+	hud_stats_scroll.theme = Design.scroll_theme()
 	panel.add_child(hud_stats_scroll)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_S)
