@@ -22,6 +22,7 @@ extends SceneTree
 
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
+const Design = preload("res://ui_theme.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const OverlayPalette = preload("res://overlay_palette.gd")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -418,7 +419,7 @@ func _expected_off_palette() -> Dictionary:
 		"settlement_outline": Minimap.SETTLEMENT_OUTLINE,
 		"camera": Minimap.CAMERA_COLOR,
 		"cone": Minimap.CONE_COLOR,
-		"focus": Minimap.FOCUS_COLOR,
+		"focus": Design.FOCUS,
 		"traffic_stops": Minimap.TRAFFIC_STOPS,
 		"traffic_over": Minimap.TRAFFIC_OVER_COLOR,
 		"transit_casing": Minimap.TRANSIT_CASING_COLOR,
@@ -431,6 +432,9 @@ func _expected_off_palette() -> Dictionary:
 func _off_exact_checks() -> bool:
 	var ok := true
 	var expected := _expected_off_palette()
+	ok = _check(
+		_color_exact(Minimap.FOCUS_COLOR, Design.FOCUS), "off.focus_token"
+	) and ok
 	for mode in [null, "off", "OFF", " unknown ", 17, ""]:
 		var palette := OverlayPalette.minimap(mode)
 		ok = _check(bool(palette.get("off", false)), "off.sanitize:%s" % str(mode)) and ok

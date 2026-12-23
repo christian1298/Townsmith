@@ -109,6 +109,8 @@ const AUDIT_ROWS := [
 	{"name": "minimap.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_CAPTION, "large": false},
 	{"name": "minimap.control", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_CAPTION, "large": false},
 	{"name": "minimap.control_hover", "fg": Design.TEXT, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_CAPTION, "large": false},
+	{"name": "minimap.legend.entry", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": 8, "large": false},
+	{"name": "minimap.legend.status", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": 8, "large": false},
 	{"name": "campaign.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
 	{"name": "campaign.progress", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "campaign.hint", "fg": Design.INFO, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},

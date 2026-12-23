@@ -18,6 +18,7 @@ extends RefCounted
 ## 0.66..0.76) and non-decreasing luminance from low to high.
 
 const ColorMode = preload("res://color_mode.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SERVICE_NETWORKS_RGB := {
 	"off": {
@@ -786,9 +787,10 @@ static func zone_lots(mode) -> Dictionary:
 	return out
 
 
-## Read-only minimap palette tables. The `off` rows are the exact shipped
-## minimap literals and alphas so default snapshots, smokes, and checksums do
-## not move. Non-off rows reuse the same mode semantics as the world overlays:
+## Read-only minimap palette tables. The `off` rows keep the shipped minimap
+## literals and alphas; the focus tone resolves from `ui_theme.gd` so it cannot
+## drift from the design system. Non-off rows reuse the same mode semantics as
+## the world overlays:
 ## high contrast uses saturated extremes, protanopia/deuteranopia lean on
 ## blue/yellow/orange/pink plus luminance, and tritanopia avoids blue/yellow
 ## pairs in favour of green/magenta/red/orange/neutral.
@@ -1015,7 +1017,7 @@ const MINIMAP_SETTLEMENT_OUTLINE_ALPHA := 0.95
 const MINIMAP_CAMERA_RGB := {
 	"off": {
 		"camera": Color(0.98, 0.32, 0.26),
-		"focus": Color(0.98, 0.82, 0.36),
+		"focus": Design.FOCUS,
 	},
 	"high_contrast": {
 		"camera": Color(1.0, 0.0, 0.0),
