@@ -724,6 +724,10 @@ Wave 100 adds EN/DE strings for the server status Copy/Export, resource packs Co
 
 Wave 101 adds the Dark/Light theme strings (`base.ui.menu.settings.theme*` and the accessibility hint) in EN and DE, with EN/DE parity and pseudo-locale 120/240 bounds. The design-system migrations added no other user-facing keys, and content stays at 34. The editor table stays at **399** keys. The world table holds **7560** keys; Wave 101 floors are `editor=399`, `world=7560`, `content=34`.
 
+### Wave 102-103 localization additions (2026-12-23)
+
+Wave 102-103 adds the High contrast theme label and its accessibility hint, plus strings for the pack theme, light-mode surface fixes and theme matrix, with EN/DE parity and pseudo-locale 120/240 bounds. Editor keys grew with the objective-card migration (editor stays **399**) and content stays at 34. The world table holds **7562** keys; Wave 102-103 floors are `editor=399`, `world=7562`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.

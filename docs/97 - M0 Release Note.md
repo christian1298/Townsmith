@@ -601,3 +601,11 @@ The Wave 101 integration train merged twenty further slices; details stay in [[1
 - **UI design system completion** — light theme with a persisted Dark/Light setting, validated pack theme overrides, WCAG AA faint text, minimap focus de-duplication, and design-system migrations for building detail, citizen detail, save slots, language packs, district policy, keybind profiles, first-hour guide, chat, and the perf HUD.
 - **Tooling** — docs validator (`DOCS files=111 errors=0`), screenshot regression harness (`VISUAL images=6 changed=0`), `check.sh --filter/--list`, and a full SCRIPT ERROR sweep across the UI and M0 smokes.
 - **Docs** — status refresh in [[00 - Start Here]] and the docs/13 design-system inventory.
+
+### Wave 102-103 integration wave (2026-12-23)
+
+Two further integration trains merged the UI hardening slices; details stay in [[101 - Phase 8 Release Readiness]] and routes B-321–B-324 / E-60–E-63 in [[100 - Manual Test Checklist]].
+
+- **Theme completeness** — High contrast became a third theme, the editor and the pause/controls/mod surfaces now follow every mode, resource packs can supply validated theme overrides, and the 1.05:1 light-start pause case is fixed (14.12:1).
+- **Large-scale layout** — 200% UI scale is fully reachable: HUD instructions wrap, the catalog footer stays on-screen, the district overview stacks, and the main menu scrolls to Quit.
+- **Tooling and tests** — docs validator, visual capture matrix and regression harness, focus-ring audit (0 orphans), theme matrix smoke, theme build benchmark, seeded save property tests, and content-CLI theme validation on one shared schema.
