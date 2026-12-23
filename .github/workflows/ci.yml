@@ -660,3 +660,87 @@ jobs:
             exit 1
           fi
           echo "M0_SMOKES status=ok"
+
+  # Cheap path guard for the advisory visual job below. It runs on every PR
+  # (one checkout and diff) and reports whether the change can move a captured
+  # UI screenshot: the Godot shell, the capture harness or manifest, the shared
+  # Godot setup action, or this workflow. Manual dispatch skips the guard so the
+  # visual job stays opt-in from the Actions tab.
+  changes:
+    name: Changed paths
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      visual: ${{ steps.guard.outputs.visual }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect UI/visual changes
+        id: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "visual=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          # The PR checkout is the merge commit; fetch just the base tip so the
+          # diff is the PR's own change set without a full-history clone.
+          git fetch --no-tags --depth=1 origin "$base"
+          changed="$(git diff --name-only "$base" HEAD)"
+          printf '%s\n' "$changed"
+          if grep -Eq '^(godot/|benchmarks/visual/|scripts/visual_regression\.(sh|py)$|\.github/workflows/ci\.yml$|\.github/actions/setup-godot/)' <<<"$changed"; then
+            echo "visual=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "visual=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Advisory UI screenshot regression (docs/13 §7.3). Renders the six fixed UI
+  # states under Xvfb and compares them with the committed
+  # benchmarks/visual/ui_baseline.json manifest through
+  # scripts/visual_regression.sh --ci.
+  #
+  # Non-blocking by design: the manifest is a reference fingerprint from one
+  # capture environment, and CI's software renderer (llvmpipe), driver, and
+  # font stack may legitimately move pixels, so making this a required check
+  # would be a false red gate. `--ci` downgrades only the image mismatch (the
+  # JSON keeps status=error) and continue-on-error covers environment failures
+  # such as a missing GL context. The uploaded JSON summary is the signal:
+  # treat a mismatch as "inspect", not "block". After an intentional UI change,
+  # refresh the reference locally with `scripts/visual_regression.sh --update`.
+  visual-regression:
+    name: UI visual regression (advisory)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.visual == 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-godot
+      # xvfb-run supplies a display (Godot's headless driver cannot read back a
+      # viewport texture) and mesa's software GL backs the project's
+      # gl_compatibility renderer. setup-godot already built the GDExtension and
+      # exported TOWNSMITH_REUSE_EXT=1 for any helper that rebuilds it.
+      - name: Install Xvfb
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+      - name: Capture and compare UI screenshots (advisory)
+        shell: bash
+        env:
+          # GitHub-hosted runners have no GPU; pin mesa's software path so
+          # llvmpipe is used instead of a failed hardware probe.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set -o pipefail
+          xvfb-run -a bash ./scripts/visual_regression.sh --ci \
+            --summary "$RUNNER_TEMP/visual_summary.json" 2>&1 \
+            | tee "$RUNNER_TEMP/visual-regression.log"
+      - name: Upload visual regression summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-regression-summary
+          path: |
+            ${{ runner.temp }}/visual_summary.json
+            ${{ runner.temp }}/visual-regression.log
+          if-no-files-found: warn

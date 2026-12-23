@@ -14,15 +14,24 @@
 #   ./scripts/visual_regression.sh --capture    # render into the baseline dir only
 #   ./scripts/visual_regression.sh              # render and compare (default)
 #   ./scripts/visual_regression.sh --json       # one compact JSON summary
+#   ./scripts/visual_regression.sh --ci         # advisory CI compare, JSON summary file
 #   ./scripts/visual_regression.sh --self-test  # image-math cases, no Godot/display
 #
 # Display-backed only: Godot's headless driver is the dummy renderer and cannot
 # read back a viewport texture. Set DISPLAY (X11/Xwayland) or WAYLAND_DISPLAY,
 # or run under xvfb-run. `GODOT` selects the binary.
 #
-# Options: --baseline-dir DIR, --manifest FILE, --views a,b,c, --threshold PCT.
+# --ci never turns an image mismatch into a red gate: the committed manifest is
+# a reference fingerprint from one capture environment, so a different
+# GPU/driver/font stack legitimately moves pixels. It prints one compact JSON
+# summary, writes the same JSON to VISUAL_SUMMARY (default
+# <work>/visual_summary.json), and exits 0 on a mismatch while keeping the real
+# status in the JSON. Setup, manifest, and capture errors still fail.
+#
+# Options: --baseline-dir DIR, --manifest FILE, --views a,b,c, --threshold PCT,
+# --summary FILE.
 # Environment: GODOT, VISUAL_BASELINE_DIR, VISUAL_WORK_DIR, VISUAL_MANIFEST,
-# VISUAL_THRESHOLD, VISUAL_CAPTURE_TIMEOUT.
+# VISUAL_THRESHOLD, VISUAL_CAPTURE_TIMEOUT, VISUAL_SUMMARY.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,8 +43,10 @@ MANIFEST="${VISUAL_MANIFEST:-$ROOT/benchmarks/visual/ui_baseline.json}"
 THRESHOLD="${VISUAL_THRESHOLD:-}"
 VIEWS=""
 CAPTURE_TIMEOUT="${VISUAL_CAPTURE_TIMEOUT:-300}"
+SUMMARY="${VISUAL_SUMMARY:-}"
 MODE="compare"
 JSON=0
+CI_MODE=0
 
 usage() {
 	cat <<'USAGE'
@@ -46,6 +57,8 @@ Usage: scripts/visual_regression.sh [options]
   --compare          Render and compare against the baseline (default)
   --self-test        Run deterministic image-math cases (no Godot, no display)
   --json             Print one compact JSON summary
+  --ci               Advisory CI mode: JSON summary file, mismatch exits 0
+  --summary FILE     Write the JSON summary to FILE (implies --json)
   --baseline-dir DIR Baseline PNG directory (default: /tmp/opencode/townsmith-visual/baseline)
   --manifest FILE    Manifest path (default: benchmarks/visual/ui_baseline.json)
   --views a,b,c      Capture only these UI states
@@ -64,6 +77,13 @@ while [ $# -gt 0 ]; do
 		--compare) MODE="compare" ;;
 		--self-test) MODE="self-test" ;;
 		--json) JSON=1 ;;
+		--ci) CI_MODE=1; JSON=1 ;;
+		--summary)
+			shift
+			[ $# -gt 0 ] || { echo "visual_regression: --summary needs a value" >&2; exit 2; }
+			SUMMARY="$1"
+			JSON=1
+			;;
 		--baseline-dir)
 			shift
 			[ $# -gt 0 ] || { echo "visual_regression: --baseline-dir needs a value" >&2; exit 2; }
@@ -98,6 +118,18 @@ json_flag=()
 if [ "$JSON" = 1 ]; then
 	json_flag=(--json)
 fi
+if [ "$CI_MODE" = 1 ] && [ -z "$SUMMARY" ]; then
+	SUMMARY="$WORK_DIR/visual_summary.json"
+fi
+
+# write_summary JSON
+# The JSON summary is the CI artifact. Writing it on both success and early
+# failure keeps the uploaded file explaining the run instead of going missing.
+write_summary() {
+	[ -n "$SUMMARY" ] || return 0
+	mkdir -p "$(dirname "$SUMMARY")"
+	printf '%s\n' "$1" > "$SUMMARY"
+}
 
 if [ "$MODE" = "self-test" ]; then
 	exec "$PYTHON" "$ROOT/scripts/visual_regression.py" self-test "${json_flag[@]}"
@@ -117,6 +149,7 @@ if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
 	else
 		echo "VISUAL status=error code=no_display (set DISPLAY or WAYLAND_DISPLAY, or run under xvfb-run)" >&2
 	fi
+	write_summary '{"code":"no_display","status":"error"}'
 	exit 2
 fi
 
@@ -157,6 +190,7 @@ render_to() {
 			echo "VISUAL status=error code=capture_failed exit=$status log=$log" >&2
 			tail -n 20 "$log" >&2 || true
 		fi
+		write_summary "{\"code\":\"capture_failed\",\"exit\":$status,\"status\":\"error\"}"
 		exit 1
 	fi
 	if ! grep -q '^VISUAL_CAPTURE status=ok ' "$log"; then
@@ -166,6 +200,7 @@ render_to() {
 			echo "VISUAL status=error code=capture_marker log=$log" >&2
 			tail -n 20 "$log" >&2 || true
 		fi
+		write_summary '{"code":"capture_marker","status":"error"}'
 		exit 1
 	fi
 	if grep -q '^VISUAL_CAPTURE_VIEW name=.* status=error' "$log"; then
@@ -175,6 +210,7 @@ render_to() {
 			echo "VISUAL status=error code=capture_view log=$log" >&2
 			grep '^VISUAL_CAPTURE_VIEW name=.* status=error' "$log" >&2 || true
 		fi
+		write_summary '{"code":"capture_view","status":"error"}'
 		exit 1
 	fi
 	if [ "$JSON" != 1 ]; then
@@ -243,7 +279,20 @@ case "$MODE" in
 			compare_args+=(--threshold "$THRESHOLD")
 		fi
 		status=0
-		"$PYTHON" "$ROOT/scripts/visual_regression.py" "${compare_args[@]}" "${json_flag[@]}" || status=$?
+		out="$("$PYTHON" "$ROOT/scripts/visual_regression.py" "${compare_args[@]}" "${json_flag[@]}")" || status=$?
+		if [ -n "$out" ]; then
+			printf '%s\n' "$out"
+		fi
+		write_summary "$out"
+		# In CI the committed manifest is a reference fingerprint from one
+		# capture environment; different GPU/driver/font stacks legitimately
+		# move pixels, so a mismatch is advisory, not a red gate. Only the
+		# compare report (which carries "results") is downgraded; setup,
+		# manifest, and capture errors still fail so a broken harness stays
+		# visible. The JSON keeps the real status.
+		if [ "$CI_MODE" = 1 ] && [ "$status" -eq 1 ] && grep -q '"results":' <<<"$out"; then
+			status=0
+		fi
 		exit "$status"
 		;;
 esac
