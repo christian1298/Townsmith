@@ -3874,8 +3874,10 @@ func _build_settings_overlay() -> void:
 	var language_export_row := HBoxContainer.new()
 	language_export_row.name = "LanguageExportActionsRow"
 	language_export_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
-	language_export_row.add_theme_constant_override("separation", 8)
+	language_export_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(language_export_row)
+	# Read-only exports read as ghost actions (same hierarchy as the save-slot
+	# Copy/Export pair); the overlay's external ring stays the focus indicator.
 	_language_copy_button = Button.new()
 	_language_copy_button.name = "LanguageCopyTSV"
 	_language_copy_button.custom_minimum_size = Vector2(
@@ -3884,9 +3886,8 @@ func _build_settings_overlay() -> void:
 	_language_copy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_language_copy_button.focus_mode = Control.FOCUS_ALL
 	_language_copy_button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_language_copy_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_language_copy_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_language_copy_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_language_copy_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_apply_button_kind(_language_copy_button, Design.BUTTON_GHOST)
 	_language_copy_button.text = _i18n.t(
 		"base.ui.language_packs.export.copy"
 	)
@@ -3903,9 +3904,8 @@ func _build_settings_overlay() -> void:
 	_language_export_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_language_export_button.focus_mode = Control.FOCUS_ALL
 	_language_export_button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_language_export_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_language_export_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_language_export_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_language_export_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_apply_button_kind(_language_export_button, Design.BUTTON_GHOST)
 	_language_export_button.text = _i18n.t(
 		"base.ui.language_packs.export.export"
 	)
@@ -3917,7 +3917,7 @@ func _build_settings_overlay() -> void:
 
 	_language_export_live = Label.new()
 	_language_export_live.name = "LanguageExportLive"
-	_language_export_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_language_export_live.modulate = Color(Design.TEXT, 0.0)
 	_language_export_live.custom_minimum_size = Vector2(1.0, 1.0)
 	_language_export_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_language_export_live.focus_mode = Control.FOCUS_NONE
