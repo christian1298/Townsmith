@@ -7377,32 +7377,31 @@ func _build_slots_overlay() -> void:
 	panel.add_child(margin)
 
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 12)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	margin.add_child(column)
 
 	_slots_title = Label.new()
 	_slots_title.name = "SlotsTitle"
 	_slots_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_slots_title.add_theme_color_override("font_color", TITLE_COLOR)
+	_slots_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_slots_title)
 
 	_slots_hint_label = Label.new()
 	_slots_hint_label.name = "SlotsHint"
 	_slots_hint_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_hint_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_hint_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_slots_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_slots_hint_label)
 
 	var search_row := HBoxContainer.new()
 	search_row.name = "SlotsSearchRow"
-	search_row.add_theme_constant_override("separation", 8)
+	search_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(search_row)
 
 	_slots_search_label = Label.new()
 	_slots_search_label.name = "SlotsSearchLabel"
-	_slots_search_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_search_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.section_label(_slots_search_label)
 	_slots_search_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	search_row.add_child(_slots_search_label)
 
@@ -7420,13 +7419,12 @@ func _build_slots_overlay() -> void:
 
 	var sort_row := HBoxContainer.new()
 	sort_row.name = "SlotsSortRow"
-	sort_row.add_theme_constant_override("separation", 8)
+	sort_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(sort_row)
 
 	_slots_sort_label = Label.new()
 	_slots_sort_label.name = "SlotsSortLabel"
-	_slots_sort_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_sort_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.section_label(_slots_sort_label)
 	_slots_sort_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	sort_row.add_child(_slots_sort_label)
 
@@ -7441,7 +7439,7 @@ func _build_slots_overlay() -> void:
 
 	_slot_rows_box = VBoxContainer.new()
 	_slot_rows_box.name = "SlotRows"
-	_slot_rows_box.add_theme_constant_override("separation", 8)
+	_slot_rows_box.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(_slot_rows_box)
 
 	# Only visible while a search is active and nothing matches, so the list is
@@ -7451,7 +7449,7 @@ func _build_slots_overlay() -> void:
 	_slots_no_match.name = "SlotsNoMatch"
 	_slots_no_match.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_no_match.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_no_match.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_no_match.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_slots_no_match.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_slots_no_match.visible = false
 	column.add_child(_slots_no_match)
@@ -7460,14 +7458,14 @@ func _build_slots_overlay() -> void:
 	_slots_status_label.name = "SlotsStatus"
 	_slots_status_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_status_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_slots_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_slots_status_label.visible = false
 	column.add_child(_slots_status_label)
 
 	var footer := HBoxContainer.new()
 	footer.name = "SlotsFooter"
-	footer.add_theme_constant_override("separation", 8)
+	footer.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(footer)
 
 	_slots_duplicate = Button.new()
@@ -7513,6 +7511,14 @@ func _build_slots_overlay() -> void:
 	_slots_cancel.pressed.connect(_close_slot_picker)
 	_slots_cancel.focus_entered.connect(_on_overlay_focus.bind(_slots_cancel))
 	footer.add_child(_slots_cancel)
+
+	# Footer hierarchy: slot maintenance stays neutral, the read-only exports
+	# read as ghost actions, and Cancel keeps the visible safe exit.
+	_apply_button_kind(_slots_duplicate, Design.BUTTON_SECONDARY)
+	_apply_button_kind(_slots_repair, Design.BUTTON_SECONDARY)
+	_apply_button_kind(_slots_copy, Design.BUTTON_GHOST)
+	_apply_button_kind(_slots_export, Design.BUTTON_GHOST)
+	_apply_button_kind(_slots_cancel, Design.BUTTON_SECONDARY)
 
 
 func _refresh_slots_locale() -> void:
@@ -7645,6 +7651,7 @@ func _refresh_slot_rows() -> void:
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.focus_mode = Control.FOCUS_ALL
 		button.disabled = not readable
+		_apply_slot_row_style(button, entry)
 		button.accessibility_name = card_name
 		button.accessibility_description = card_description
 		button.focus_entered.connect(_on_overlay_focus.bind(button))
@@ -7667,6 +7674,7 @@ func _refresh_slot_rows() -> void:
 				_i18n.t("base.ui.menu.slots.delete"),
 				_i18n.t("base.ui.menu.slots.a11y.delete", {"slot": slot}),
 				_i18n.t("base.ui.menu.slots.a11y.delete_hint"),
+				Design.BUTTON_DANGER,
 			)
 			delete_button.pressed.connect(_begin_delete.bind(slot))
 			row.add_child(delete_button)
@@ -7796,10 +7804,52 @@ func _clear_slot_search() -> void:
 		_update_focus_ring()
 
 
+## Row chrome for one slot card. A readable save gets the shared list-row
+## states; an unreadable one keeps a state tone instead of looking like a
+## generic disabled button: danger for a corrupt save, muted for a present but
+## unreadable file, faint for an empty slot. The overlay's external focus ring
+## stays the focus indicator, so the button's own focus box remains empty.
+func _apply_slot_row_style(button: Button, entry: Dictionary) -> void:
+	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+	var present := bool(entry.get("present", false))
+	var corrupt := bool(entry.get("corrupt", false))
+	var disabled_style := Design.row_style(Design.ROW_NORMAL)
+	var disabled_color := Design.TEXT_FAINT
+	if corrupt:
+		disabled_style = Design.box(
+			Color(Design.DANGER, 0.10),
+			Design.DANGER,
+			1,
+			Design.RADIUS_SMALL,
+			Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0),
+		)
+		disabled_color = Design.DANGER
+	elif present:
+		disabled_style = Design.box(
+			Color(Design.SURFACE_ALT, 0.6),
+			Design.BORDER,
+			1,
+			Design.RADIUS_SMALL,
+			Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0),
+		)
+		disabled_color = Design.TEXT_MUTED
+	button.add_theme_stylebox_override("disabled", disabled_style)
+	button.add_theme_color_override("font_color", Design.TEXT)
+	button.add_theme_color_override("font_hover_color", Design.TEXT)
+	button.add_theme_color_override("font_pressed_color", Design.TEXT)
+	button.add_theme_color_override("font_disabled_color", disabled_color)
+
+
 ## One row action button. Bounded a11y name (what it does to which slot) plus a
 ## short description; the focus ring tracks it like every other control.
 func _slot_action_button(
-	node_name: String, label: String, a11y_name: String, a11y_hint: String
+	node_name: String,
+	label: String,
+	a11y_name: String,
+	a11y_hint: String,
+	kind := Design.BUTTON_SECONDARY,
 ) -> Button:
 	var button := Button.new()
 	button.name = node_name
@@ -7808,7 +7858,7 @@ func _slot_action_button(
 	button.focus_mode = Control.FOCUS_ALL
 	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	_apply_button_kind(button, Design.BUTTON_SECONDARY)
+	_apply_button_kind(button, kind)
 	button.accessibility_name = a11y_name
 	button.accessibility_description = a11y_hint
 	button.focus_entered.connect(_on_overlay_focus.bind(button))
@@ -7839,6 +7889,7 @@ func _build_rename_row(row: HBoxContainer, slot: int, current_name: String) -> v
 		_i18n.t("base.ui.menu.slots.rename_save"),
 		_i18n.t("base.ui.menu.slots.a11y.rename_save", {"slot": slot}),
 		_i18n.t("base.ui.menu.slots.a11y.rename_save_hint"),
+		Design.BUTTON_PRIMARY,
 	)
 	save.pressed.connect(_commit_rename_field.bind(slot))
 	row.add_child(save)
@@ -7848,6 +7899,7 @@ func _build_rename_row(row: HBoxContainer, slot: int, current_name: String) -> v
 		_i18n.t("base.ui.menu.slots.confirm_cancel"),
 		_i18n.t("base.ui.menu.slots.a11y.cancel"),
 		_i18n.t("base.ui.menu.slots.a11y.rename_hint"),
+		Design.BUTTON_GHOST,
 	)
 	cancel.pressed.connect(_cancel_rename.bind(slot))
 	row.add_child(cancel)
@@ -7862,13 +7914,14 @@ func _build_confirm_row(row: HBoxContainer, slot: int) -> void:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	label.add_theme_color_override("font_color", TEXT_COLOR)
+	label.add_theme_color_override("font_color", Design.TEXT)
 	row.add_child(label)
 	var delete_button := _slot_action_button(
 		"Slot%dConfirmDelete" % slot,
 		_i18n.t("base.ui.menu.slots.confirm_delete"),
 		_i18n.t("base.ui.menu.slots.a11y.delete", {"slot": slot}),
 		_i18n.t("base.ui.menu.slots.a11y.confirm_hint"),
+		Design.BUTTON_DANGER,
 	)
 	delete_button.pressed.connect(_confirm_delete.bind(slot))
 	row.add_child(delete_button)
