@@ -407,24 +407,25 @@ The per-widget contrast rows for these surfaces live in
 `scripts/smoke_contrast_audit.sh`.
 
 CanvasLayer chrome follows the active theme at refresh time: the HUD helpers,
-time cluster, minimap frame, and minimap legend resolve the mode-aware
-`UiTheme` accessors and replay their semantic roles on the next HUD refresh
-after a live Dark/Light switch. `HUD_LIGHT status=ok checks=165 hud=1 chips=1
-time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1`
-(`scripts/smoke_hud_light.sh`) pins both modes, the re-colour on switch, the
-unchanged #1269/#1272 layout bounds, and the AA contrast rows.
+time cluster, minimap frame, minimap legend, F1 dashboard shell, and sections
+index resolve the mode-aware `UiTheme` accessors and replay their semantic
+roles on the next HUD refresh after a live Dark/Light/High contrast switch.
+`HUD_LIGHT status=ok checks=272 hud=1 chips=1 time=1 minimap=1 toast=1
+switch=1 hc=1 layout=1 contrast=1 readonly=1` (`scripts/smoke_hud_light.sh`)
+pins all three modes, the re-colour on each switch, the unchanged
+#1269/#1272 layout bounds, and the AA contrast rows.
 
 Other hand-styled surfaces use the same replay contract through
 `UiTheme.set_color_role()` / `set_style_role()` / `replay_roles()`: the main
 menu and its Settings overlay, the Build catalog modal, the District overview,
 the bottom-left Placement preview, and the "First Settlement" campaign header.
 Each records its semantic role at build time and re-resolves it from the active
-palette when the root theme changes, so a Dark/Light preview recolours the
-surface in place instead of keeping captured literals. `LIGHT_MODE status=ok
-checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1
-switch=1 contrast=1 restore=1` (`scripts/smoke_light_mode.sh`) pins every
-surface in both modes, requires each fixed surface to change, checks AA
-contrast, and restores Dark.
+palette when the root theme changes, so a Dark/Light/High contrast preview
+recolours the surface in place instead of keeping captured literals.
+`LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1
+placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1`
+(`scripts/smoke_light_mode.sh`) pins every surface in all three modes,
+requires each fixed surface to change, checks AA contrast, and restores Dark.
 
 ### 7.3 Visual capture
 
@@ -510,10 +511,10 @@ matrix: every theme at every UI scale, 54 PNGs at 1920x1080.
 - Output: `/tmp/opencode/ui-matrix/<theme>/<scale>/<view>.png`
   (`VISUAL_MATRIX_DIR` overrides). PNGs are review artifacts and are never
   committed.
-- `high_contrast` is the shipped high-contrast **color mode** on the dark
-  theme. The design system has only dark and light theme modes, so the matrix
-  reports the color mode as its own column instead of pretending it is a third
-  theme.
+- The three matrix themes are the three Settings **Theme** modes
+  (`dark`, `light`, `high_contrast`, §7.1), each applied through
+  `UiTheme.apply_mode()`. The separate `high_contrast` **color mode**
+  (docs/102) is not part of this axis.
 - UI scale uses the viewport's 2D size override: the UI is laid out in the same
   logical viewport as the app's `content_scale_factor` (960x540 at 200%), then
   stretched back to 1920x1080. Text is therefore upscaled rather than

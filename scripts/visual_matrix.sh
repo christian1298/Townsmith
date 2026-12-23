@@ -10,8 +10,9 @@
 # VISUAL_MATRIX_DIR). The matrix is a review aid, not a gate: it has no
 # baseline or manifest and never writes into the repository.
 #
-# "high_contrast" is the shipped high-contrast *color mode* on the dark theme;
-# the design system has only dark and light theme modes.
+# The three themes are the three Settings Theme modes (dark, light,
+# high_contrast; docs/13 §7.1). The separate high_contrast *color mode* is not
+# part of this axis.
 #
 # Display-backed only, like scripts/visual_regression.sh: Godot's headless
 # driver is the dummy renderer and cannot read back a viewport texture. The

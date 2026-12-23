@@ -5,7 +5,7 @@
 # clean-worktree retry, and runs the headless HUD theme scene at 1920x1080
 # under isolated XDG directories. Both runs must print the same deterministic
 # marker:
-#   HUD_LIGHT status=ok checks=<n> hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1
+#   HUD_LIGHT status=ok checks=<n> hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 hc=1 layout=1 contrast=1 readonly=1
 #
 # The scene boots the real world, pins the dark HUD colours, switches to the
 # light theme live, requires the next HUD refresh to recolour every surface,
@@ -65,7 +65,7 @@ if [[ "$FIRST" != "$SECOND" ]]; then
 	exit 1
 fi
 
-CONTRACT='^HUD_LIGHT status=ok checks=[0-9]+ hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1$'
+CONTRACT='^HUD_LIGHT status=ok checks=[0-9]+ hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 hc=1 layout=1 contrast=1 readonly=1$'
 if [[ ! "$FIRST" =~ $CONTRACT ]]; then
 	echo "HUD light smoke contract mismatch: $FIRST" >&2
 	exit 1
