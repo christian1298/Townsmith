@@ -141,6 +141,27 @@ func _process(delta: float) -> void:
 		advance(delta)
 
 
+## Release playback objects and cached streams with the tree. A cue holds an
+## `AudioStreamPlaybackWAV` (and through it the `AudioStreamWAV`) until the
+## AudioServer mix thread reclaims it, so leaving without stopping leaks both
+## at exit. Cached streams are rebuilt on demand, so clearing them is safe.
+func _exit_tree() -> void:
+	if _player != null and is_instance_valid(_player):
+		var had_playback := _player.playing or _player.stream_paused
+		_player.stop()
+		_player.stream = null
+		if had_playback:
+			# A stopped playback is reclaimed on the AudioServer's next mix
+			# step. At exit no frame follows, so give the mix thread that step
+			# (bounded by one buffer plus margin) before the server is torn
+			# down; otherwise the playback and its stream are reported as
+			# leaked ObjectDB instances.
+			var wait_seconds := maxf(AudioServer.get_time_to_next_mix(), 0.0) + 0.05
+			OS.delay_msec(int(ceil(wait_seconds * 1000.0)))
+	_player = null
+	_streams.clear()
+
+
 ## Advance the frame/simulated-delta clock used by rate limits and dedupe.
 func advance(delta: float) -> void:
 	if delta > 0.0:
