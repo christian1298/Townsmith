@@ -228,19 +228,48 @@ func apply_mode(mode_name: String) -> String:
 	return selected
 
 
-## Apply a validated pack theme layer (from `resource_packs.gd`) and
-## re-apply the root theme live. Returns `set_pack_colors()`'s result; an
-## invalid layer is rejected whole and the base theme is re-applied.
+## Apply a validated pack theme layer (from `resource_packs.gd`) and update
+## the root theme live. Returns `set_pack_colors()`'s result plus `changed`.
+## An invalid layer is rejected whole and the base theme is re-applied.
+## The root Theme instance is never swapped: the design-system items are
+## merged into the instance this autoload already owns, so a font layer that
+## captured it (`pack_fonts.gd`) can still restore it later. Loading or
+## refreshing the same layer is a no-op.
 func apply_pack_theme(colors: Dictionary) -> Dictionary:
+	var before := _pack_colors.duplicate(true)
 	var result := set_pack_colors(colors)
-	apply_theme()
+	var changed := _pack_colors != before
+	if changed:
+		_refresh_pack_theme()
+	result["changed"] = changed
 	return result
 
 
-## Drop the pack layer and re-apply the base theme live.
+## Drop the pack layer and restore the base tokens live. A no-op when no pack
+## layer is active.
 func clear_pack_theme() -> void:
+	if _pack_colors.is_empty():
+		return
 	clear_pack_colors()
-	apply_theme()
+	_refresh_pack_theme()
+
+
+## Merge the current build into the existing root Theme in place. A root theme
+## owned by another layer (for example an active pack font) is left untouched
+## rather than rewritten or replaced.
+func _refresh_pack_theme() -> void:
+	var tree := get_tree()
+	if tree == null or tree.root == null:
+		return
+	var current: Theme = tree.root.theme
+	if current == null:
+		applied_theme = build()
+		tree.root.theme = applied_theme
+		return
+	if current != applied_theme:
+		return
+	current.merge_with(build())
+	applied_theme = current
 
 
 # --- Mode selection --------------------------------------------------------

@@ -727,8 +727,10 @@ dark/light token set stays below all packs. Missing documents are skipped, and
 input order to `load_stack` never changes the result.
 
 **Live application.** `UiTheme.apply_pack_theme(colors)` validates the merged
-layer again (colors only, all-or-nothing), installs it, and re-applies the root
-theme; `UiTheme.clear_pack_theme()` restores the base. `pack_colors()` /
+layer again (colors only, all-or-nothing) and merges it into the existing root
+Theme; `UiTheme.clear_pack_theme()` restores the base. The root Theme instance
+is never swapped (a no-op load/refresh does nothing at all), so layers that
+captured it - such as pack fonts - can restore it later. `pack_colors()` /
 `has_pack_colors()` expose the active layer, and `palette_for()` layers it over
 either base mode. The content hot-reload path treats an invalid `ui/theme`
 document as a failed reload (the active theme, tiles, strings, and clock stay

@@ -133,7 +133,9 @@ func _check_base() -> void:
 	var autoload = _ui_theme()
 	if not _check(autoload != null, "base.autoload"):
 		return
+	var root_theme: Theme = get_tree().root.theme
 	autoload.clear_pack_theme()
+	_check(get_tree().root.theme == root_theme, "base.clear_is_noop")
 	_check(not Design.has_pack_colors(), "base.no_pack_colors")
 	_check(Design.pack_colors().is_empty(), "base.empty_layer")
 	var palette := Design.palette()
@@ -162,7 +164,13 @@ func _check_valid() -> void:
 	_check(bool(status.get("ok", false)), "valid.status")
 	_check(int(status.get("tokens", 0)) == 3, "valid.tokens=%d" % int(status.get("tokens", 0)))
 	_check(packs.theme_sources().get("accent", "") == "theme:alpha", "valid.source")
+	var autoload = _ui_theme()
+	var root_before: Theme = get_tree().root.theme
 	_apply(packs)
+	_check(get_tree().root.theme == root_before, "valid.root_instance_stable")
+	var reapplied: Dictionary = autoload.apply_pack_theme(packs.theme_overrides())
+	_check(not bool(reapplied.get("changed", true)), "valid.reapply_noop")
+	_check(get_tree().root.theme == root_before, "valid.reapply_instance_stable")
 	_check(Design.has_pack_colors(), "valid.layer")
 	var palette := Design.palette()
 	_check(palette["accent"] == ALPHA_ACCENT, "valid.accent=%s" % (palette["accent"] as Color).to_html(false))
@@ -175,7 +183,6 @@ func _check_valid() -> void:
 	_check(light["surface"] == ALPHA_SURFACE, "valid.light_surface")
 	_check(light["text"] == Design.LIGHT_TEXT, "valid.light_untouched")
 	_check(_primary_bg() == ALPHA_ACCENT, "valid.primary")
-	var autoload = _ui_theme()
 	if _check(autoload != null and autoload.applied_theme != null, "valid.applied"):
 		var panel := autoload.applied_theme.get_stylebox("panel", "PanelContainer") as StyleBoxFlat
 		_check(panel != null and panel.bg_color == ALPHA_SURFACE, "valid.panel")
@@ -251,8 +258,10 @@ func _check_unload() -> void:
 	var packs := _stack([ALPHA_ROOT, ZETA_ROOT])
 	_apply(packs)
 	_check(Design.has_pack_colors(), "unload.applied")
+	var root_before: Theme = get_tree().root.theme
 	var empty := _stack([])
 	_apply(empty)
+	_check(get_tree().root.theme == root_before, "unload.root_instance_stable")
 	_check(not Design.has_pack_colors(), "unload.cleared")
 	var palette := Design.palette()
 	_check(palette["accent"] == Design.ACCENT, "unload.accent")
