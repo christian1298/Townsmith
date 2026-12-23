@@ -680,8 +680,19 @@ func _build_ui() -> void:
 
 	var center := CenterContainer.new()
 	center.name = "Center"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_root.add_child(center)
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Scroll the column on short logical viewports (200% UI scale): at 100%
+	# the centre fills the root and the panel stays centred exactly as before.
+	var scroll := ScrollContainer.new()
+	scroll.name = "PauseScroll"
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.focus_mode = Control.FOCUS_NONE
+	_root.add_child(scroll)
+	scroll.add_child(center)
 
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"

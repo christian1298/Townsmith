@@ -167,6 +167,22 @@ generator). It also asserts the longest settings string stays within 120
 characters. Marker `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok
 scale=1.5` (`scripts/smoke_layout_150.sh`).
 
+## 200% layout contract (2026-12-23)
+
+The UI-scale setting ships 100/125/150%, while [[13 - Art Direction]] targets
+scalable text up to 200%. A forward-compat probe sets `content_scale_factor`
+directly to 2.0 (nothing is persisted) and re-runs the long-text contract:
+the main menu at 1280×720 (logical 640×360) covers EN/DE/pseudo labels, the
+Settings scroll extent, and the action buttons, and the real world scene at
+1920×1080 (logical 960×540) audits the HUD, the F1 dashboard, and the pause
+overlay for controls outside the viewport or text squeezed below its minimum
+size. Markers `LAYOUT_200 status=ok checks=14 en=ok de=ok pseudo=ok scale=2.0`
+and `LAYOUT_200_WORLD status=ok checks=10 hud=1 pause=1 dashboard=1 en=1 de=1
+pseudo=1 readonly=1` (`scripts/smoke_layout_200.sh`). The HUD bottom strip
+pins its side stacks to the viewport edges and shrinks the pad strip when the
+logical width is below 1448 px, and the pause column scrolls on short
+viewports; both changes are no-ops at their authored sizes.
+
 ## Movement key schemes (2026-12-10)
 
 Settings offers a **Movement keys** choice of WASD or arrow keys. It lives in

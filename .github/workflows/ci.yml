@@ -470,6 +470,7 @@ jobs:
             smoke_vsync_settings \
             smoke_ui_scale \
             smoke_layout_150 \
+            smoke_layout_200 \
             smoke_rtl_layout \
             smoke_keybinds \
             smoke_action_rebind \

@@ -1168,6 +1168,7 @@ GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts_sort.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
+GODOT=/path/to/godot ./scripts/smoke_layout_200.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_editors.sh

@@ -1656,6 +1656,7 @@ func _ready() -> void:
 	# Overlays built after `_setup_ui` (zone/service/tourism/pedestrian) join
 	# the same direction refresh; calling it once here covers their configure.
 	_apply_ui_direction()
+	_layout_hud_edges()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -4619,6 +4620,120 @@ func _hud_stats_bottom_reserve() -> float:
 ## Gap kept between the wide chip lane and the centred time cluster.
 const CHIP_TIME_GAP := 8.0
 
+## HUD edge layout (docs/13 "scalable text", docs/102). The bottom strip is
+## authored for a 1920 px logical viewport. At 200% UI scale a 1080p window is
+## only 960 px wide, so the outer buttons would leave the screen. Below this
+## threshold the side stacks pin to the edges and the pad strip shrinks between
+## them; above it the authored offsets are restored exactly.
+const HUD_EDGE_MARGIN := 8.0
+const HUD_STRIP_GAP := 8.0
+const HUD_STRIP_MIN_HALF := 724.0
+const HUD_STRIP_BUS_WIDTH := 88.0
+const HUD_STRIP_STAMP_WIDTH := 144.0
+const HUD_STRIP_SIDE_WIDTH := 144.0
+const HUD_STRIP_TIME_CLEARANCE := 4.0
+
+
+## Capture a control's authored horizontal offsets once so the compact layout
+## is idempotent and a later resize restores the original strip exactly.
+func _natural_x_offsets(control: Control) -> Array:
+	if not control.has_meta("hud_strip_natural_x"):
+		control.set_meta("hud_strip_natural_x", [control.offset_left, control.offset_right])
+	return control.get_meta("hud_strip_natural_x")
+
+
+func _place_strip_x(control, left: float, right: float, half: float) -> void:
+	if control == null or not is_instance_valid(control):
+		return
+	(control as Control).offset_left = left - half
+	(control as Control).offset_right = right - half
+
+
+## Keep the centre-anchored HUD strip inside the logical viewport. Called on
+## `hud_root.resized` and once after setup; idempotent.
+func _layout_hud_edges() -> void:
+	if hud_root == null or not is_instance_valid(hud_root):
+		return
+	var width := hud_root.size.x
+	if width <= 0.0:
+		return
+	var half := width * 0.5
+	var strip: Array = [
+		bus_button, bus_edit_button, stamp_button, bus_markers_button,
+		bulldoze_button, catalog_button, research_button,
+		land_value_overlay_button, land_value_overlay_mode_button,
+		locate_button, _build_pad,
+	]
+	for raw in strip:
+		if raw is Control and is_instance_valid(raw):
+			var control := raw as Control
+			var natural: Array = _natural_x_offsets(control)
+			control.offset_left = float(natural[0])
+			control.offset_right = float(natural[1])
+	for raw in _hud_wide_chip_lane():
+		if raw is Control and is_instance_valid(raw):
+			var chip := raw as Control
+			if not chip.has_meta("hud_lane_natural_y"):
+				chip.set_meta("hud_lane_natural_y", [chip.offset_top, chip.offset_bottom])
+			var lane: Array = chip.get_meta("hud_lane_natural_y")
+			chip.offset_top = float(lane[0])
+			chip.offset_bottom = float(lane[1])
+	if time_controls != null and is_instance_valid(time_controls):
+		if not time_controls.has_meta("hud_strip_natural_y"):
+			time_controls.set_meta(
+				"hud_strip_natural_y",
+				[time_controls.offset_top, time_controls.offset_bottom]
+			)
+		var clock: Array = time_controls.get_meta("hud_strip_natural_y")
+		time_controls.offset_top = float(clock[0])
+		time_controls.offset_bottom = float(clock[1])
+	if half >= HUD_STRIP_MIN_HALF:
+		_lift_wide_chip_lane_above_time_cluster()
+		_sync_hud_stats_bounds()
+		return
+	var margin := HUD_EDGE_MARGIN
+	var gap := HUD_STRIP_GAP
+	var bus_right := margin + HUD_STRIP_BUS_WIDTH
+	var stamp_left := bus_right + gap
+	var stamp_right := stamp_left + HUD_STRIP_STAMP_WIDTH
+	_place_strip_x(bus_button, margin, bus_right, half)
+	_place_strip_x(bus_edit_button, margin, margin + HUD_STRIP_SIDE_WIDTH, half)
+	_place_strip_x(stamp_button, stamp_left, stamp_right, half)
+	_place_strip_x(bus_markers_button, stamp_left, stamp_right, half)
+	for raw in [
+		bulldoze_button, catalog_button, research_button,
+		land_value_overlay_button, land_value_overlay_mode_button,
+		locate_button,
+	]:
+		_place_strip_x(raw, width - margin - HUD_STRIP_SIDE_WIDTH, width - margin, half)
+	_place_strip_x(
+		_build_pad, stamp_right + gap, width - margin - HUD_STRIP_SIDE_WIDTH - gap, half
+	)
+	_lift_time_cluster_above_strip()
+	_lift_wide_chip_lane_above_time_cluster()
+	_sync_hud_stats_bounds()
+
+
+## Lift the time cluster just above the pad strip when the strip grows into it
+## on a short logical viewport. Idempotent through `_layout_hud_edges`'s
+## natural-offset restore.
+func _lift_time_cluster_above_strip() -> void:
+	if time_controls == null or not is_instance_valid(time_controls) \
+		or _build_pad == null or not is_instance_valid(_build_pad):
+		return
+	var height := hud_root.size.y
+	var build_top: float = height + _build_pad.offset_top
+	var time_top: float = height + time_controls.offset_top
+	var time_height: float = maxf(
+		time_controls.offset_bottom - time_controls.offset_top,
+		time_controls.get_combined_minimum_size().y
+	)
+	var shift: float = (build_top - HUD_STRIP_TIME_CLEARANCE) - (time_top + time_height)
+	if shift < 0.0:
+		time_controls.offset_top += shift
+		time_controls.offset_bottom += shift
+
+
 
 ## Wide bottom-left chips, lowest first: the stalled group (up to 620 px with
 ## its inspect/copy/export actions) and every chip stacked above it. The
@@ -4679,6 +4794,7 @@ func _setup_ui() -> void:
 	hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_root.focus_mode = Control.FOCUS_NONE
+	hud_root.resized.connect(_layout_hud_edges)
 	layer.add_child(hud_root)
 	var panel := PanelContainer.new()
 	hud_panel = panel

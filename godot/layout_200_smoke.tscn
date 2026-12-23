@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://layout_200_smoke.gd" id="1"]
+
+[node name="Layout200Smoke" type="Node"]
+script = ExtResource("1")

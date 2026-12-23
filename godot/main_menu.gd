@@ -14725,8 +14725,10 @@ func _run_layout_150_smoke() -> void:
 	var window := get_window()
 	var original_size := window.size
 	var original_scale := float(window.content_scale_factor)
+	var layout_scale := _layout_smoke_scale()
+	var layout_percent := roundi(layout_scale * 100.0)
 	window.size = Vector2i(1280, 720)
-	MenuSettings.apply_ui_scale(1.5)
+	_apply_layout_probe_scale(layout_scale)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_open_settings()
@@ -14829,7 +14831,8 @@ func _run_layout_150_smoke() -> void:
 			await get_tree().process_frame
 	checks += 1
 
-	print("LAYOUT_150_DEBUG viewport=%s panel_min=%s rows=%d pseudo_max=%d status=%s" % [
+	print("LAYOUT_%d_DEBUG viewport=%s panel_min=%s rows=%d pseudo_max=%d status=%s" % [
+		layout_percent,
 		viewport,
 		panel.get_combined_minimum_size() if panel != null else Vector2.ZERO,
 		rows.size(),
@@ -14837,18 +14840,41 @@ func _run_layout_150_smoke() -> void:
 		status])
 
 	_close_settings()
-	MenuSettings.apply_ui_scale(original_scale)
+	_apply_layout_probe_scale(original_scale)
 	window.size = original_size
 	await get_tree().process_frame
 	if FileAccess.file_exists(_settings_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
 	if status == "ok":
-		print("LAYOUT_150 status=ok checks=%d en=ok de=ok pseudo=ok scale=1.5" % checks)
+		print("LAYOUT_%d status=ok checks=%d en=ok de=ok pseudo=ok scale=%s" % [
+			layout_percent, checks, str(layout_scale)])
 		get_tree().quit(0)
 	else:
-		push_error("150 percent layout smoke failed: %s" % status)
-		print("LAYOUT_150 status=error checks=%d problem=%s" % [checks, status])
+		push_error("%d percent layout smoke failed: %s" % [layout_percent, status])
+		print("LAYOUT_%d status=error checks=%d problem=%s" % [layout_percent, checks, status])
 		get_tree().quit(1)
+
+
+## Probe scale for the shared 150%/200% layout contract. `--layout-scale=`
+## selects it; the default keeps `scripts/smoke_layout_150.sh` unchanged and
+## `scripts/smoke_layout_200.sh` passes 2.0.
+func _layout_smoke_scale() -> float:
+	for arg in _cli_args:
+		if arg.begins_with("--layout-scale="):
+			var parsed := arg.trim_prefix("--layout-scale=").to_float()
+			if is_finite(parsed):
+				return clampf(parsed, 1.0, 2.0)
+	return 1.5
+
+
+## Apply a layout probe scale. Values the shipped setting accepts go through
+## `MenuSettings.apply_ui_scale`; a forward-compat probe above the current cap
+## sets the root window factor directly so nothing is persisted or sanitized.
+func _apply_layout_probe_scale(scale: float) -> void:
+	if MenuSettings.UI_SCALE_PERCENTS.has(roundi(scale * 100.0)):
+		MenuSettings.apply_ui_scale(scale)
+	else:
+		get_window().content_scale_factor = scale
 
 
 ## Every Settings row at 150% scale: the row and each label/option control must
