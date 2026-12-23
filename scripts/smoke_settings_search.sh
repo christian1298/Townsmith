@@ -6,7 +6,9 @@
 # action matching, trimmed case-insensitive queries, pending values surviving
 # search, distinct no-match + live region, Clear, hidden-focus fallback and
 # closed focus loop, typed-key isolation, Cancel/Reset/Save, EN/DE/pseudo at
-# 150% bounds, and no real settings writes.
+# 150% bounds, and no real settings writes. The generic coverage pass also
+# searches every modeled MenuSettings row by its own EN and DE label, checks
+# every registered row finds itself, and fails on an unindexed Settings row.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -71,6 +73,17 @@ if grep -q '^SETTINGS_SEARCH_FAIL ' <<<"$OUTPUT"; then
 	echo "Settings search smoke failed: a check reported a failure" >&2
 	exit 1
 fi
+COVERAGE_LINE="$(grep '^SETTINGS_SEARCH_COVERAGE status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$COVERAGE_LINE" ]]; then
+	echo "Settings search coverage failed: no SETTINGS_SEARCH_COVERAGE marker" >&2
+	exit 1
+fi
+COVERAGE_CONTRACT='^SETTINGS_SEARCH_COVERAGE status=ok modeled=[0-9]+ findable=[0-9]+ panel=[0-9]+ entries=[0-9]+ en=1 de=1 nomatch=1 clear=1$'
+if [[ ! "$COVERAGE_LINE" =~ $COVERAGE_CONTRACT ]]; then
+	echo "Settings search coverage contract mismatch: $COVERAGE_LINE" >&2
+	exit 1
+fi
 
 echo "$LINE"
+echo "$COVERAGE_LINE"
 echo "SETTINGS_SEARCH_SMOKE status=ok"

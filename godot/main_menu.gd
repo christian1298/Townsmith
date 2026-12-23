@@ -5907,6 +5907,201 @@ func _settings_search_visible_ids() -> Array:
 	return ids
 
 
+## Generic search coverage audit for `--settings-search-smoke` (docs/102).
+## Every modeled MenuSettings row must be reachable through its own displayed
+## label, every registered row must find itself through its own row text, and
+## every row container in the Settings column must be indexed or explicit
+## chrome. A modeled row with no control here must explain where it lives.
+func _settings_search_coverage(phase: String) -> Dictionary:
+	var problems := PackedStringArray()
+	var modeled := 0
+	var findable := 0
+	var panel_owned := 0
+	var no_match := false
+	var cleared := false
+	if _settings_overlay == null or _settings_search == null or _i18n == null:
+		problems.append(phase + ":overlay_missing")
+		return {
+			"problems": problems, "modeled": 0, "findable": 0,
+			"panel_owned": 0, "entries": 0,
+			"no_match": false, "clear": false,
+		}
+	_on_settings_search_clear_pressed()
+	var baseline := _settings_search_visible_ids()
+	var row_controls: Array = []
+	# 1. Modeled MenuSettings rows: a row shown in this overlay must survive
+	#    searching its own localized label and be owned by a matched entry; a
+	#    row owned by another panel must say so through its export reason
+	#    instead of silently disappearing.
+	for descriptor in MenuSettings.SETTINGS_EXPORT_ROWS:
+		modeled += 1
+		var row_key := str(descriptor.get("key", ""))
+		var label := str(_i18n.t(str(descriptor.get("label_key", ""))))
+		var label_control := _settings_search_find_text_control(
+			_settings_overlay, label
+		)
+		if label_control == null:
+			panel_owned += 1
+			if str(descriptor.get("reason_key", "")).is_empty():
+				problems.append(phase + ":unplaced:" + row_key)
+			continue
+		row_controls.append(label_control)
+		_settings_search_set_for_smoke(label)
+		if label_control.is_visible_in_tree() \
+				and _settings_search_control_matched(label_control):
+			findable += 1
+		else:
+			problems.append(phase + ":unreachable:" + row_key)
+	# 2. Every registered row finds itself through each of its own row texts,
+	#    so an entry with no controls or no label cannot pass.
+	for entry in _settings_search_entries:
+		var entry_id := str(entry.get("id", ""))
+		if not _settings_search_entry_available(entry):
+			continue
+		var primary: Control = null
+		for control in entry.get("controls", []):
+			if control is Control and is_instance_valid(control):
+				primary = control as Control
+				break
+		if primary == null:
+			problems.append(phase + ":no_control:" + entry_id)
+			continue
+		var texts := _settings_search_own_texts(primary)
+		if texts.is_empty():
+			problems.append(phase + ":no_label:" + entry_id)
+			continue
+		for text in texts:
+			_settings_search_set_for_smoke(text)
+			if not primary.is_visible_in_tree():
+				problems.append(phase + ":self:" + entry_id + ":" + text)
+	# 3. Every direct row container is indexed or explicit chrome, so adding a
+	#    row without a search entry fails here.
+	var column := _settings_search_column()
+	if column == null:
+		problems.append(phase + ":column_missing")
+	else:
+		var chrome := [
+			"SettingsTitle", "SettingsBody", "SettingsSearchRow",
+			"SettingsSearchStatus", "SettingsSearchNoMatch",
+			"NotificationsSection", "KeybindConflictsExportRow", "ActionsPanel",
+			"PadActionsPanel", "ConflictsSortRow", "ConflictsPanel", "CaptureHint",
+			"SettingsStatus", "SettingsButtons",
+		]
+		for child in column.get_children():
+			if not (child is Control) or chrome.has(str(child.name)):
+				continue
+			if not _settings_search_covers_control(child as Control):
+				problems.append(phase + ":unindexed:" + str(child.name))
+	# 4. No-match hides every modeled row and stays distinct; Clear restores
+	#    them and the complete baseline.
+	_settings_search_set_for_smoke("zzzz-no-match")
+	no_match = (
+		_settings_search_visible_ids().is_empty()
+		and _settings_search_no_match != null
+		and _settings_search_no_match.is_visible_in_tree()
+	)
+	if not no_match:
+		problems.append(phase + ":no_match")
+	for control in row_controls:
+		if (control as Control).is_visible_in_tree():
+			problems.append(phase + ":leaked:" + str((control as Control).name))
+	_on_settings_search_clear_pressed()
+	cleared = (
+		_settings_search.text == ""
+		and _settings_search_query == ""
+		and _settings_search_visible_ids() == baseline
+	)
+	for control in row_controls:
+		if not (control as Control).is_visible_in_tree():
+			cleared = false
+			problems.append(phase + ":lost:" + str((control as Control).name))
+	if not cleared:
+		problems.append(phase + ":clear")
+	return {
+		"problems": problems, "modeled": modeled,
+		"findable": findable, "panel_owned": panel_owned,
+		"entries": _settings_search_entries.size(),
+		"no_match": no_match, "clear": cleared,
+	}
+
+
+## First Label or non-option Button under `node` whose caption is exactly
+## `text`, used to prove a modeled row's own label is visible after searching.
+func _settings_search_find_text_control(node: Node, text: String) -> Control:
+	if node is Label and (node as Label).text == text:
+		return node as Control
+	if node is Button and not (node is OptionButton) \
+			and (node as Button).text == text:
+		return node as Control
+	for child in node.get_children():
+		var found := _settings_search_find_text_control(child, text)
+		if found != null:
+			return found
+	return null
+
+
+## Row text that belongs to the row itself: visible label and button captions,
+## never option item names.
+func _settings_search_own_texts(node: Node) -> PackedStringArray:
+	var texts := PackedStringArray()
+	_collect_settings_search_own_texts(node, texts)
+	return texts
+
+
+func _collect_settings_search_own_texts(
+	node: Node, texts: PackedStringArray
+) -> void:
+	if node == null:
+		return
+	var text := ""
+	if node is Label:
+		text = (node as Label).text
+	elif node is Button and not (node is OptionButton):
+		text = (node as Button).text
+	text = text.strip_edges()
+	if not text.is_empty() and not texts.has(text):
+		texts.append(text)
+	for child in node.get_children():
+		_collect_settings_search_own_texts(child, texts)
+
+
+## True when a currently matched entry owns `control` or one of its ancestors.
+func _settings_search_control_matched(control: Control) -> bool:
+	for entry in _settings_search_entries:
+		var entry_id := str(entry.get("id", ""))
+		if not bool(_settings_search_matched.get(entry_id, false)):
+			continue
+		for registered in entry.get("controls", []):
+			if not (registered is Control):
+				continue
+			if registered == control \
+					or (registered as Control).is_ancestor_of(control):
+				return true
+	return false
+
+
+## True when `control` is a registered row or sits inside one.
+func _settings_search_covers_control(control: Control) -> bool:
+	for entry in _settings_search_entries:
+		for registered in entry.get("controls", []):
+			if not (registered is Control):
+				continue
+			if registered == control \
+					or (registered as Control).is_ancestor_of(control):
+				return true
+	return false
+
+
+## The Settings column that holds every row, found from the search row.
+func _settings_search_column() -> Node:
+	if _settings_overlay == null:
+		return null
+	var search_row := _settings_overlay.find_child(
+		"SettingsSearchRow", true, false
+	)
+	return search_row.get_parent() if search_row != null else null
+
+
 func settings_search_snapshot() -> Dictionary:
 	return {
 		"query": _settings_search_query,
@@ -15199,6 +15394,16 @@ func _run_settings_search_smoke() -> void:
 		failures
 	)
 
+	# --- generic coverage: every modeled row is reachable by its own label ---
+	var coverage_en := _settings_search_coverage("en")
+	checks += _smoke_check(
+		(coverage_en["problems"] as PackedStringArray).is_empty(),
+		"coverage_en",
+		failures
+	)
+	for problem in coverage_en["problems"]:
+		failures.append("coverage_en:" + str(problem))
+
 	# Stage pending values, then prove every search path leaves them intact.
 	var pre_volume := _volume
 	var pre_muted := _muted
@@ -15680,6 +15885,31 @@ func _run_settings_search_smoke() -> void:
 		"i18n_de_ui",
 		failures
 	)
+	var coverage_de := _settings_search_coverage("de")
+	checks += _smoke_check(
+		(coverage_de["problems"] as PackedStringArray).is_empty(),
+		"coverage_de",
+		failures
+	)
+	for problem in coverage_de["problems"]:
+		failures.append("coverage_de:" + str(problem))
+	var coverage_en_ok := (
+		(coverage_en["problems"] as PackedStringArray).is_empty()
+	)
+	var coverage_de_ok := (
+		(coverage_de["problems"] as PackedStringArray).is_empty()
+	)
+	print("SETTINGS_SEARCH_COVERAGE status=%s modeled=%d findable=%d panel=%d entries=%d en=%d de=%d nomatch=%d clear=%d" % [
+		"ok" if coverage_en_ok and coverage_de_ok else "error",
+		int(coverage_de["modeled"]),
+		int(coverage_de["findable"]),
+		int(coverage_de["panel_owned"]),
+		int(coverage_de["entries"]),
+		1 if coverage_en_ok else 0,
+		1 if coverage_de_ok else 0,
+		1 if bool(coverage_en["no_match"]) and bool(coverage_de["no_match"]) else 0,
+		1 if bool(coverage_en["clear"]) and bool(coverage_de["clear"]) else 0,
+	])
 	_settings_search_set_for_smoke("Anzeige")
 	await get_tree().process_frame
 	snap = settings_search_snapshot()
