@@ -184,7 +184,9 @@ A construction site must read as **work in progress**, not a missing building.
 ## 7. UI and UX art
 
 - **City-builder dashboard:** clear hierarchy, readable numbers, trends.
-- **Dark and light themes.** Default to dark for long sessions; light for accessibility.
+- **Dark and light themes.** Dark is the default for long sessions; light is the
+  accessibility variant. Both ship in §7.1, and the five colour modes and UI
+  scale layer on top of the active theme.
 - **Colorblind-safe overlays:** use patterns, icons, and labels, not just red/green.
 - **Scalable text:** 100–200% UI scale; no fixed pixel fonts.
 - **Icons:** simple, consistent, 2 px strokes; material icons match the palette.
@@ -297,8 +299,10 @@ migrates.
   overriding semantic widget colours.
 - **Resource packs** may replace the theme (docs/06); these tokens are the
   default pack.
-- The light variant is the second token set (`build_light()`); the colour-mode
-  remaps and UI scale layer on top of whichever theme is active.
+- **Theme variants:** the dark dashboard is the default and the light
+  accessibility variant is the second token set (`build_light()`), selected by
+  the Settings **Theme** row; the five colour-mode remaps (docs/102) and UI
+  scale layer on top of whichever theme is active.
 
 Scenes whose root is a Control inherit the root theme automatically. UI hosted
 under a `CanvasLayer` or a non-Control node keeps its local styling until that
@@ -323,17 +327,18 @@ per-control overrides still win.
 ### 7.2 Migrated surfaces
 
 The migration is visual only: control structure, focus order, text, and
-behaviour are unchanged. Every surface below now draws its chrome, text, and
-states from the `UiTheme` tokens instead of local literals.
+behaviour are unchanged. Every surface group below draws its chrome, text, and
+states from the `UiTheme` tokens instead of local literals. Each group lists its
+scripts once.
 
-| Surface | Scripts |
+| Surface group | Scripts |
 |---|---|
-| Design-system foundation | `ui_theme.gd` |
-| Main menu and Settings | `main_menu.gd` |
-| HUD, build strip, and clock | `world_placement.gd`, `time_controls.gd` |
+| Main menu, Settings, and language packs | `main_menu.gd` |
+| Save slots | `save_slots.gd` |
+| HUD, build strip, clock, F1 dashboard shell, and sections index | `world_placement.gd`, `time_controls.gd`, `dashboard_index.gd` |
 | Pause menu (including Save As and quit confirm) | `pause_menu.gd` |
 | Mod manager | `mod_manager.gd` |
-| F1 dashboard shell and sections index | `world_placement.gd`, `dashboard_index.gd` |
+| Controls overlay | `controls_overlay.gd` |
 | Advisor | `advisor_panel.gd` |
 | Demand & capacity | `demand_panel.gd` |
 | Budget breakdown | `budget_breakdown.gd` |
@@ -347,12 +352,14 @@ states from the `UiTheme` tokens instead of local literals.
 | Build catalog | `build_catalog.gd` |
 | Data table | `data_table_panel.gd` |
 | Blueprint browser | `blueprint_browser.gd` |
-| Controls overlay | `controls_overlay.gd` |
 | Minimap and legend | `minimap.gd`, `minimap_legend.gd` |
 | Campaign | `campaign_panel.gd` |
 | District overview | `district_panel.gd` |
 | Citizen detail | `citizen_detail.gd` |
 | Chat panel | `chat_panel.gd` |
+| Building detail | `building_detail.gd` |
+| District policy | `district_policy_panel.gd` |
+| Keybind profiles | `keybind_profiles.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
@@ -363,7 +370,9 @@ The per-widget contrast rows for these surfaces live in
 ### 7.3 Visual capture
 
 Headless smokes prove layout, locale, and contrast, but not the rendered look.
-Captures are a local verification step, not a gate.
+Captures are a local verification step, not a gate. Both methods cover the same
+six UI states: main menu, Settings overlay, HUD, F1 dashboard, Build catalog
+modal, and District overview.
 
 #### Manual captures
 
@@ -372,16 +381,13 @@ Captures are a local verification step, not a gate.
 - The one-off harness (kept outside the repository) instantiates the real
   scene, waits for `RenderingServer.frame_post_draw`, and saves
   `get_viewport().get_texture().get_image()` as PNG at 1600x900.
-- Captures cover the main menu, the Settings overlay, the HUD, the F1
-  dashboard, a standalone panel (District overview), and a modal (Build
-  catalog).
 - PNGs live under `/tmp/opencode/ui-shots/` and are never committed.
+- This is ad hoc inspection: it has no baseline or manifest.
 
 #### UI screenshot regression harness
 
 `godot/visual_capture.gd` renders the same six UI states at a fixed 1920x1080 in
-an offscreen `SubViewport`: main menu, Settings overlay, HUD, F1 dashboard,
-Build catalog modal, and District overview. Every view uses the real scene with
+an offscreen `SubViewport`. Every view uses the real scene with
 fixed fixtures:
 
 - Reduced motion, English, and a fresh isolated `user://` (the script points
