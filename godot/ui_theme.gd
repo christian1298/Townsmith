@@ -315,6 +315,88 @@ static func palette() -> Dictionary:
 	return palette_for(_mode)
 
 
+# --- Mode-aware token accessors -------------------------------------------
+## Runtime accessors resolve the active mode (plus any pack layer) at call
+## time. The dark `const` tokens above stay the default values external call
+## sites read; surfaces that re-style at runtime - the CanvasLayer HUD, its
+## chips, time cluster, and minimap - call these so a live Dark/Light switch
+## recolours them on the next refresh without a restart.
+
+## One palette token by the documented name; unknown names fall back to the
+## active text tone.
+static func token(name: String) -> Color:
+	var tokens := palette()
+	return tokens.get(name, tokens["text"])
+
+
+static func bg() -> Color:
+	return token("bg")
+
+
+static func surface() -> Color:
+	return token("surface")
+
+
+static func surface_alt() -> Color:
+	return token("surface_alt")
+
+
+static func surface_raised() -> Color:
+	return token("surface_raised")
+
+
+static func border() -> Color:
+	return token("border")
+
+
+static func border_strong() -> Color:
+	return token("border_strong")
+
+
+static func text() -> Color:
+	return token("text")
+
+
+static func text_muted() -> Color:
+	return token("text_muted")
+
+
+static func text_faint() -> Color:
+	return token("text_faint")
+
+
+static func accent() -> Color:
+	return token("accent")
+
+
+static func accent_hover() -> Color:
+	return token("accent_hover")
+
+
+static func accent_pressed() -> Color:
+	return token("accent_pressed")
+
+
+static func on_accent() -> Color:
+	return token("on_accent")
+
+
+static func danger() -> Color:
+	return token("danger")
+
+
+static func success() -> Color:
+	return token("success")
+
+
+static func info() -> Color:
+	return token("info")
+
+
+static func focus() -> Color:
+	return token("focus")
+
+
 ## Token names a pack may override, in canonical (alphabetical) order.
 static func pack_token_keys() -> Array:
 	var names: Array = PACK_TOKEN_KEYS.duplicate()

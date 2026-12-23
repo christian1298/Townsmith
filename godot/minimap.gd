@@ -225,14 +225,10 @@ const MARKER_RADIUS := 4.0
 const CAMERA_CONE_PX := 30.0
 const CAMERA_CONE_DEG := 34.0
 
-## Chrome reads from the design tokens (docs/13 §7.1). The layer palette below
-## stays literal: those colours are map data, not chrome.
-const MAP_BG := Design.SURFACE_ALT
-const BORDER := Design.BORDER
-## Off-mode focus tone from the design system (docs/13 §7). The live ring
-## follows the active colour mode through `_palette["focus"]`.
-const FOCUS_COLOR := Design.FOCUS
-const TEXT_COLOR := Design.TEXT
+## Chrome reads from the design tokens (docs/13 §7.1) through the mode-aware
+## accessors, so a live Dark/Light switch recolours the frame on the next
+## refresh. The layer palette below stays literal: those colours are map data,
+## not chrome.
 ## Compact padding that keeps the 16-18 px control rows on their old heights.
 ## Horizontal padding stays at XS so a single-glyph button's minimum width
 ## (glyph + margins) still fits its fixed 24 px slot; otherwise `size` clamps
@@ -327,6 +323,9 @@ const KIND_CIVIC := "civic"
 var _i18n
 var _palette_mode := "off"
 var _palette: Dictionary = {}
+## Last theme mode the frame chrome was resolved for. `apply_theme()` is a
+## no-op until this changes, so the 0.5 s refresh can call it every time.
+var _theme_mode := ""
 var _roads_source := Callable()
 var _placements_source := Callable()
 var _camera_source := Callable()
@@ -518,6 +517,28 @@ func _apply_focus_style() -> void:
 		)
 
 
+## Re-resolve the frame chrome from the active theme mode (docs/13 §7.1). The
+## minimap sits under the HUD CanvasLayer, so the root theme never reaches it.
+## Idempotent: the 0.5 s refresh calls it and it is a no-op until the mode
+## actually changes. Map data colours are untouched - only chrome and labels.
+func apply_theme(force := false) -> void:
+	var mode := Design.mode()
+	if not force and mode == _theme_mode:
+		return
+	_theme_mode = mode
+	if _title == null:
+		return
+	for label in [_title, _zoom_label, _counts_label]:
+		label.add_theme_color_override("font_color", Design.text())
+	_hint_label.add_theme_color_override("font_color", Design.text_muted())
+	for button in [_layer_button, _zoom_in_button, _zoom_out_button, _reset_button]:
+		_style_control_button(button, Design.TYPE_CAPTION)
+	for button in [_copy_button, _export_button, _legend_copy_button, _legend_export_button]:
+		_style_action_button(button)
+	_apply_focus_style()
+	queue_redraw()
+
+
 func _ensure_ui() -> void:
 	_ensure_palette()
 	if _title != null:
@@ -536,7 +557,7 @@ func _ensure_ui() -> void:
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	_title.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_title.add_theme_color_override("font_color", Design.text())
 	_title.anchor_right = 1.0
 	_title.offset_left = PADDING
 	_title.offset_top = 3.0
@@ -549,7 +570,7 @@ func _ensure_ui() -> void:
 	_zoom_label.focus_mode = Control.FOCUS_NONE
 	_zoom_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_zoom_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_zoom_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_zoom_label.add_theme_color_override("font_color", Design.text())
 	_zoom_label.anchor_left = 1.0
 	_zoom_label.anchor_right = 1.0
 	_zoom_label.offset_left = -ZOOM_LABEL_W - PADDING
@@ -562,7 +583,7 @@ func _ensure_ui() -> void:
 	_counts_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_counts_label.focus_mode = Control.FOCUS_NONE
 	_counts_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_counts_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_counts_label.add_theme_color_override("font_color", Design.text())
 	_counts_label.anchor_top = 1.0
 	_counts_label.anchor_bottom = 1.0
 	_counts_label.offset_left = PADDING
@@ -576,7 +597,7 @@ func _ensure_ui() -> void:
 	_hint_label.focus_mode = Control.FOCUS_NONE
 	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_hint_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	_hint_label.add_theme_color_override("font_color", Design.text_muted())
 	_hint_label.anchor_top = 1.0
 	_hint_label.anchor_bottom = 1.0
 	_hint_label.offset_left = PADDING
@@ -691,13 +712,13 @@ func _style_control_button(button: Button, font_size: int) -> void:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.add_theme_font_size_override("font_size", font_size)
-	button.add_theme_color_override("font_color", Design.TEXT)
-	button.add_theme_color_override("font_hover_color", Design.TEXT)
+	button.add_theme_color_override("font_color", Design.text())
+	button.add_theme_color_override("font_hover_color", Design.text())
 	button.add_theme_stylebox_override(
-		"normal", _layer_style(Design.SURFACE_ALT, Design.BORDER)
+		"normal", _layer_style(Design.surface_alt(), Design.border())
 	)
 	button.add_theme_stylebox_override(
-		"hover", _layer_style(Design.SURFACE_RAISED, Design.BORDER_STRONG)
+		"hover", _layer_style(Design.surface_raised(), Design.border_strong())
 	)
 
 
@@ -705,14 +726,14 @@ func _style_action_button(button: Button) -> void:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.add_theme_font_size_override("font_size", ACTION_FONT_SIZE)
-	button.add_theme_color_override("font_color", Design.TEXT)
-	button.add_theme_color_override("font_hover_color", Design.TEXT)
+	button.add_theme_color_override("font_color", Design.text())
+	button.add_theme_color_override("font_hover_color", Design.text())
 	var compact := Vector4(2.0, 0.0, 2.0, 0.0)
 	button.add_theme_stylebox_override(
-		"normal", _layer_style(Design.SURFACE_ALT, Design.BORDER, compact)
+		"normal", _layer_style(Design.surface_alt(), Design.border(), compact)
 	)
 	button.add_theme_stylebox_override(
-		"hover", _layer_style(Design.SURFACE_RAISED, Design.BORDER_STRONG, compact)
+		"hover", _layer_style(Design.surface_raised(), Design.border_strong(), compact)
 	)
 
 
@@ -1805,6 +1826,7 @@ func _process(delta: float) -> void:
 ## never written, and no bridge mutator exists.
 func refresh() -> Dictionary:
 	_ensure_ui()
+	apply_theme()
 	_ensure_palette()
 	_roads = []
 	_one_way_arrows = []
@@ -4495,7 +4517,7 @@ func _draw() -> void:
 		Design.panel_header_style(), Rect2(0.0, 0.0, size.x, TITLE_H)
 	)
 	var map := _map_rect()
-	draw_rect(map, MAP_BG, true)
+	draw_rect(map, Design.surface_alt(), true)
 
 	var scale := _px_per_m()
 	match _layer:
@@ -4522,7 +4544,7 @@ func _draw() -> void:
 			draw_colored_polygon(camera_cone(), _palette["cone"])
 			draw_circle(marker, MARKER_RADIUS, _palette["camera"])
 
-	draw_rect(map, BORDER, false, 1.0)
+	draw_rect(map, Design.border(), false, 1.0)
 	if has_focus():
 		draw_style_box(
 			Design.box(

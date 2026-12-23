@@ -148,6 +148,19 @@ func _check_tokens() -> void:
 	_check(Design.set_mode("dark") == Design.MODE_DARK, "mode.set_dark")
 	_check(Design.mode() == Design.MODE_DARK, "mode.set_dark_read")
 
+	# Mode-aware accessors resolve the active palette at call time; the dark
+	# `const` tokens stay the defaults external call sites read.
+	_check(Design.surface() == Design.SURFACE, "accessor.dark.surface")
+	_check(Design.text() == Design.TEXT, "accessor.dark.text")
+	_check(Design.token("accent") == Design.ACCENT, "accessor.dark.token")
+	Design.set_mode(Design.MODE_LIGHT)
+	_check(Design.surface() == Design.LIGHT_SURFACE, "accessor.light.surface")
+	_check(Design.text() == Design.LIGHT_TEXT, "accessor.light.text")
+	_check(Design.text_muted() == Design.LIGHT_TEXT_MUTED, "accessor.light.text_muted")
+	_check(Design.token("accent") == Design.LIGHT_ACCENT, "accessor.light.token")
+	_check(Design.token("unknown") == Design.LIGHT_TEXT, "accessor.fallback")
+	Design.set_mode(Design.MODE_DARK)
+
 	var expected_spacing := {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24, "xxl": 32}
 	var spacing := Design.spacing()
 	_check(spacing.size() == expected_spacing.size(), "spacing.count=%d" % spacing.size())

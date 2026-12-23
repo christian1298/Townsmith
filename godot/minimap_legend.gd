@@ -31,10 +31,8 @@ const SWATCH_LABEL_GAP := 2.0
 const ENTRY_GAP := 3.0
 
 ## Chrome from the design tokens; entry swatch colours stay palette data.
-const PANEL_BG := Design.SURFACE_ALT
-const PANEL_BORDER := Design.BORDER
-const TEXT_COLOR := Design.TEXT
-const STATUS_COLOR := Design.TEXT_MUTED
+## Chrome resolves through the mode-aware accessors at draw time, so the
+## legend follows a live Dark/Light switch with the rest of the minimap.
 
 var _entries: Array = []
 var _status_mode := "ok"
@@ -251,7 +249,7 @@ func swatch_layout() -> Array:
 
 func _draw() -> void:
 	draw_style_box(
-		Design.box(PANEL_BG, PANEL_BORDER, 1, Design.RADIUS_SMALL, Vector4.ZERO),
+		Design.box(Design.surface_alt(), Design.border(), 1, Design.RADIUS_SMALL, Vector4.ZERO),
 		Rect2(Vector2.ZERO, size)
 	)
 	var layout := layout_state()
@@ -273,7 +271,7 @@ func _draw() -> void:
 				HORIZONTAL_ALIGNMENT_RIGHT if rtl else HORIZONTAL_ALIGNMENT_LEFT,
 				status_rect.size.x,
 				font_size,
-				STATUS_COLOR
+				Design.text_muted()
 			)
 		return
 	for swatch in layout.get("swatches", []):
@@ -338,7 +336,7 @@ func _draw() -> void:
 			HORIZONTAL_ALIGNMENT_RIGHT if rtl else HORIZONTAL_ALIGNMENT_LEFT,
 			text_rect.size.x,
 			font_size,
-			TEXT_COLOR
+			Design.text()
 		)
 
 

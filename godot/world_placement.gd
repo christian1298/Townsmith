@@ -4459,8 +4459,7 @@ func _setup_road_width_ui(box: VBoxContainer) -> void:
 	road_width_label = Label.new()
 	road_width_label.name = "RoadWidthLabel"
 	road_width_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	road_width_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	road_width_label.add_theme_color_override("font_color", Design.TEXT)
+	_style_hud_label(road_width_label, "text", Design.TYPE_BODY)
 	road_width_row.add_child(road_width_label)
 	road_width_dec_button = Button.new()
 	road_width_dec_button.name = "RoadWidthDec"
@@ -4468,6 +4467,7 @@ func _setup_road_width_ui(box: VBoxContainer) -> void:
 	road_width_dec_button.focus_mode = Control.FOCUS_ALL
 	road_width_dec_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	road_width_dec_button.custom_minimum_size = Vector2(32.0, 0.0)
+	_style_hud_button(road_width_dec_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL)
 	road_width_dec_button.pressed.connect(_on_road_width_dec_pressed)
 	road_width_row.add_child(road_width_dec_button)
 	road_width_inc_button = Button.new()
@@ -4476,6 +4476,7 @@ func _setup_road_width_ui(box: VBoxContainer) -> void:
 	road_width_inc_button.focus_mode = Control.FOCUS_ALL
 	road_width_inc_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	road_width_inc_button.custom_minimum_size = Vector2(32.0, 0.0)
+	_style_hud_button(road_width_inc_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL)
 	road_width_inc_button.pressed.connect(_on_road_width_inc_pressed)
 	road_width_row.add_child(road_width_inc_button)
 	_refresh_road_width_ui()
@@ -4529,29 +4530,45 @@ func _refresh_road_width_ui() -> void:
 ## theme does not reach it. These helpers opt each HUD surface in explicitly:
 ## chips share one shape and swap only their semantic tone, and buttons use
 ## the shared presets so the 2 px focus ring, disabled colours, and radii stay
-## consistent. Visual-only: no helper changes text, structure, or behavior.
+## consistent. Every helper also records the semantic role it applied in node
+## metadata; `_apply_hud_theme()` replays those roles from the active theme
+## mode, so a live Dark/Light switch recolours the HUD on the next refresh.
+## Visual-only: no helper changes text, structure, or behavior.
 const HUD_CHIP_MARGINS := Vector4(Design.SPACE_M, Design.SPACE_XS, Design.SPACE_M, Design.SPACE_XS)
 
-## Semantic tone for HUD chips, status text, and button labels. Warning maps
-## to the brand accent because the design system has no separate warning hue.
+## Last theme mode the HUD chrome was resolved for. `_apply_hud_theme()` is a
+## no-op until this changes, so the per-refresh call stays cheap.
+var _hud_theme_mode := ""
+## Last semantic tone of the save status and modal lines, replayed when the
+## theme mode changes (those labels carry dynamic state colours).
+var _save_status_tone := "muted"
+var _modal_tone := "accent"
+
+## Semantic tone for HUD chips, status text, and button labels, resolved from
+## the active theme mode. Warning maps to the brand accent because the design
+## system has no separate warning hue.
 func _hud_tone(kind: String) -> Color:
 	match kind:
 		"danger":
-			return Design.DANGER
+			return Design.danger()
 		"success":
-			return Design.SUCCESS
+			return Design.success()
 		"info":
-			return Design.INFO
+			return Design.info()
+		"muted":
+			return Design.text_muted()
+		"text":
+			return Design.text()
 		_:
-			return Design.ACCENT
+			return Design.accent()
 
 
-## Passive chip surface: dark card fill tinted by the semantic tone, a 1 px
-## tone border, and the card radius. Panels keep their own layout.
+## Passive chip surface: card fill tinted by the semantic tone, a 1 px tone
+## border, and the card radius. Panels keep their own layout.
 func _hud_chip_style(kind: String) -> StyleBoxFlat:
 	var tone := _hud_tone(kind)
 	return Design.box(
-		Design.SURFACE.lerp(tone, 0.12),
+		Design.surface().lerp(tone, 0.12),
 		tone,
 		1,
 		Design.RADIUS_CARD,
@@ -4559,24 +4576,39 @@ func _hud_chip_style(kind: String) -> StyleBoxFlat:
 	)
 
 
-## Apply a shared button preset. `tone` recolours only the label states that
-## carry meaning; the focus ring and disabled palette stay the design
-## system's.
+## Chip panel with a semantic tone; replayed by `_apply_hud_theme()`.
+func _style_hud_chip(panel: PanelContainer, kind: String) -> void:
+	panel.set_meta("hud_chip", kind)
+	panel.add_theme_stylebox_override("panel", _hud_chip_style(kind))
+
+
+## Apply a shared button preset. `tone` names a semantic HUD role and
+## recolours only the label states that carry meaning; the focus ring and
+## disabled palette stay the design system's.
 func _style_hud_button(
 	button: Button,
 	kind: String = Design.BUTTON_SECONDARY,
 	font_size: int = Design.TYPE_SMALL,
-	tone: Color = Color.TRANSPARENT
+	tone: String = ""
 ) -> void:
+	button.set_meta("hud_button", {"kind": kind, "font_size": font_size, "tone": tone})
+	_apply_hud_button_style(button, kind, font_size, tone)
+
+
+func _apply_hud_button_style(button: Button, kind: String, font_size: int, tone: String) -> void:
 	var styles: Dictionary = Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors: Dictionary = Design.button_colors(kind)
-	if tone.a > 0.0:
-		colors["font_color"] = tone
-		colors["font_hover_color"] = tone.lightened(0.15)
-		colors["font_pressed_color"] = tone
-		colors["font_hover_pressed_color"] = tone
+	if not tone.is_empty():
+		var tint := _hud_tone(tone)
+		# Hover moves away from the surface: lighter on dark, darker on light.
+		var hover := tint.lightened(0.15) if Design.mode() == Design.MODE_DARK \
+			else tint.darkened(0.15)
+		colors["font_color"] = tint
+		colors["font_hover_color"] = hover
+		colors["font_pressed_color"] = tint
+		colors["font_hover_pressed_color"] = hover
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
 	button.add_theme_font_size_override("font_size", font_size)
@@ -4584,8 +4616,70 @@ func _style_hud_button(
 
 ## Chip caption: body text on the chip surface, sized from the type scale.
 func _style_hud_chip_label(label: Label, font_size: int = Design.TYPE_BODY) -> void:
-	label.add_theme_font_size_override("font_size", font_size)
-	label.add_theme_color_override("font_color", Design.TEXT)
+	_style_hud_label(label, "text", font_size)
+
+
+## HUD label with a semantic tone; replayed by `_apply_hud_theme()`. A zero
+## font size keeps the caller's own size override.
+func _style_hud_label(label: Label, token: String, font_size: int = 0) -> void:
+	label.set_meta("hud_label", token)
+	label.add_theme_color_override("font_color", _hud_tone(token))
+	if font_size > 0:
+		label.add_theme_font_size_override("font_size", font_size)
+
+
+## Notification pill: raised card surface with strong border so it stays
+## readable over bright terrain in either theme; replayed on theme switches.
+func _apply_hud_toast_style(toast: Label) -> void:
+	toast.set_meta("hud_toast", true)
+	toast.add_theme_color_override("font_color", Design.text())
+	toast.add_theme_stylebox_override(
+		"normal",
+		Design.box(
+			Color(Design.surface_raised(), 0.94),
+			Design.border_strong(),
+			1,
+			Design.RADIUS_CARD,
+			Vector4(Design.SPACE_M, Design.SPACE_XS, Design.SPACE_M, Design.SPACE_XS)
+		)
+	)
+
+
+## Re-resolve every themed HUD surface from the active theme mode (docs/13
+## §7.1). Cheap and idempotent: it returns until the mode actually changes and
+## never touches layout, text, focus, or behavior. Called by `_update_hud()`, so
+## a Settings Dark/Light preview reaches the HUD on its next refresh.
+func _apply_hud_theme(force := false) -> void:
+	var mode := Design.mode()
+	if not force and mode == _hud_theme_mode:
+		return
+	_hud_theme_mode = mode
+	if hud_panel != null and is_instance_valid(hud_panel):
+		_apply_hud_panel_style(hud_panel)
+	if hud_stats_scroll != null and is_instance_valid(hud_stats_scroll):
+		hud_stats_scroll.theme = Design.scroll_theme()
+	if hud_root != null and is_instance_valid(hud_root):
+		for node in hud_root.find_children("*", "", true, false):
+			if node.has_meta("hud_chip"):
+				node.add_theme_stylebox_override("panel", _hud_chip_style(str(node.get_meta("hud_chip"))))
+			elif node.has_meta("hud_button"):
+				var role: Dictionary = node.get_meta("hud_button")
+				_apply_hud_button_style(
+					node, str(role.get("kind", Design.BUTTON_SECONDARY)),
+					int(role.get("font_size", Design.TYPE_SMALL)), str(role.get("tone", ""))
+				)
+			elif node.has_meta("hud_label"):
+				node.add_theme_color_override("font_color", _hud_tone(str(node.get_meta("hud_label"))))
+			elif node.has_meta("hud_toast"):
+				_apply_hud_toast_style(node)
+	if _save_status_label != null and is_instance_valid(_save_status_label):
+		_save_status_label.add_theme_color_override("font_color", _hud_tone(_save_status_tone))
+	if modal_label != null and is_instance_valid(modal_label):
+		modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
+	if time_controls != null and is_instance_valid(time_controls):
+		time_controls.apply_theme()
+	if minimap != null and is_instance_valid(minimap):
+		minimap.apply_theme()
 
 
 ## Minimum space kept clear under the stats column for the bottom build strip.
@@ -4670,6 +4764,17 @@ func _sync_hud_stats_bounds() -> void:
 	hud_panel.offset_bottom = -_hud_stats_bottom_reserve()
 
 
+## Stats-column card: the shared card surface plus the HUD's compact interior
+## padding. Replayed on theme switches so the panel follows the active mode.
+func _apply_hud_panel_style(panel: PanelContainer) -> void:
+	var hud_style: StyleBoxFlat = Design.card()
+	hud_style.content_margin_left = Design.SPACE_M
+	hud_style.content_margin_top = Design.SPACE_S
+	hud_style.content_margin_right = Design.SPACE_M
+	hud_style.content_margin_bottom = Design.SPACE_S
+	panel.add_theme_stylebox_override("panel", hud_style)
+
+
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
@@ -4696,12 +4801,7 @@ func _setup_ui() -> void:
 	panel.offset_bottom = -HUD_STATS_BOTTOM_RESERVE
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
-	var hud_style := Design.card()
-	hud_style.content_margin_left = Design.SPACE_M
-	hud_style.content_margin_top = Design.SPACE_S
-	hud_style.content_margin_right = Design.SPACE_M
-	hud_style.content_margin_bottom = Design.SPACE_S
-	panel.add_theme_stylebox_override("panel", hud_style)
+	_apply_hud_panel_style(panel)
 	hud_root.add_child(panel)
 	# The stats column is read-only debug detail: it must never steal wheel or
 	# focus input from the world, but its scrollbar stays draggable so no line
@@ -4727,14 +4827,12 @@ func _setup_ui() -> void:
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# Top-bar indicators read as primary text; the long status block below is
 	# secondary detail.
-	hud.add_theme_color_override("font_color", Design.TEXT)
-	hud.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_style_hud_label(hud, "text", Design.TYPE_BODY)
 	box.add_child(hud)
 	status_label = Label.new()
 	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
-	status_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_style_hud_label(status_label, "muted", Design.TYPE_BODY)
 	box.add_child(status_label)
 	# Compact read-only preview of the armed blueprint, inside the HUD column
 	# so it never covers the HUD or bottom controls and never takes focus.
@@ -4763,13 +4861,13 @@ func _setup_ui() -> void:
 	_save_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_save_status_label.visible = false
 	_save_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_save_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	_save_status_label.add_theme_color_override("font_color", _hud_tone(_save_status_tone))
 	hud_root.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# `_set_modal` swaps between danger (error) and success (hint).
-	modal_label.add_theme_color_override("font_color", Design.ACCENT)
+	modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
 	modal_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	modal_label.visible = false
 	box.add_child(modal_label)
@@ -4782,8 +4880,7 @@ func _setup_ui() -> void:
 	bulldoze_label.name = "BulldozeReadout"
 	bulldoze_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bulldoze_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bulldoze_label.add_theme_color_override("font_color", Design.DANGER)
-	bulldoze_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_style_hud_label(bulldoze_label, "danger", Design.TYPE_BODY)
 	bulldoze_label.visible = false
 	box.add_child(bulldoze_label)
 
@@ -4834,18 +4931,8 @@ func _setup_ui() -> void:
 	campaign_toast.visible = false
 	# Notification line: a raised card pill replaces the old outlined floating
 	# text so it stays readable over bright terrain.
-	campaign_toast.add_theme_color_override("font_color", Design.TEXT)
 	campaign_toast.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	campaign_toast.add_theme_stylebox_override(
-		"normal",
-		Design.box(
-			Color(Design.SURFACE_RAISED, 0.94),
-			Design.BORDER_STRONG,
-			1,
-			Design.RADIUS_CARD,
-			Vector4(Design.SPACE_M, Design.SPACE_XS, Design.SPACE_M, Design.SPACE_XS)
-		)
-	)
+	_apply_hud_toast_style(campaign_toast)
 	hud_root.add_child(campaign_toast)
 
 	# Dedicated screen-reader live region for the same toasts (docs/102). It is
@@ -5003,12 +5090,12 @@ func _setup_ui() -> void:
 	dashboard_box.add_child(construction_queue_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
-	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
+	_style_hud_label(dashboard_hint, "muted")
 	dashboard_box.add_child(dashboard_hint)
 	dashboard_policy_hint = Label.new()
 	dashboard_policy_hint.text = i18n.t("base.ui.dashboard.policy_hint")
 	dashboard_policy_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	dashboard_policy_hint.add_theme_color_override("font_color", Color(0.62, 0.78, 0.66))
+	_style_hud_label(dashboard_policy_hint, "success")
 	dashboard_box.add_child(dashboard_policy_hint)
 	# Accessibility proxies. Copied text only: the visible labels above stay the
 	# single source of truth, and these labels never draw or receive input.
@@ -5050,7 +5137,7 @@ func _setup_ui() -> void:
 	settlement_rename_hint = Label.new()
 	settlement_rename_hint.name = "SettlementRenameHint"
 	settlement_rename_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settlement_rename_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
+	_style_hud_label(settlement_rename_hint, "muted")
 	rename_box.add_child(settlement_rename_hint)
 
 	citizen_panel = PanelContainer.new()
@@ -5288,7 +5375,7 @@ func _setup_dashboard_policy_row(dashboard_box: VBoxContainer) -> void:
 	dashboard_policy_detail.name = "DashboardPolicyRatesDetail"
 	dashboard_policy_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dashboard_policy_detail.add_theme_font_size_override("font_size", 12)
-	dashboard_policy_detail.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	_style_hud_label(dashboard_policy_detail, "muted")
 	dashboard_policy_detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dashboard_policy_detail.focus_mode = Control.FOCUS_NONE
 	dashboard_policy_box.add_child(dashboard_policy_detail)
@@ -5824,7 +5911,7 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_button.offset_right = 572.0
 	land_value_overlay_button.offset_top = -192.0
 	land_value_overlay_button.offset_bottom = -152.0
-	_style_hud_button(land_value_overlay_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.ACCENT)
+	_style_hud_button(land_value_overlay_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "warning")
 	land_value_overlay_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.button_a11y"
 	)
@@ -5850,7 +5937,7 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_mode_button.offset_top = -146.0
 	land_value_overlay_mode_button.offset_bottom = -106.0
 	_style_hud_button(
-		land_value_overlay_mode_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.ACCENT
+		land_value_overlay_mode_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "warning"
 	)
 	land_value_overlay_mode_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.mode_a11y"
@@ -6358,7 +6445,7 @@ func _setup_build_catalog(layer: Control) -> void:
 	catalog_button.offset_right = 572.0
 	catalog_button.offset_top = -100.0
 	catalog_button.offset_bottom = -60.0
-	_style_hud_button(catalog_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.ACCENT)
+	_style_hud_button(catalog_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "warning")
 	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
 	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
 	catalog_button.pressed.connect(_toggle_build_catalog)
@@ -6497,7 +6584,7 @@ func _setup_locate_building(layer: Control) -> void:
 	locate_button.offset_right = 572.0
 	locate_button.offset_top = -238.0
 	locate_button.offset_bottom = -198.0
-	_style_hud_button(locate_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.SUCCESS)
+	_style_hud_button(locate_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "success")
 	locate_button.accessibility_name = i18n.t("base.ui.world.locate_button_a11y")
 	locate_button.accessibility_description = i18n.t("base.ui.world.locate_button_desc")
 	locate_button.pressed.connect(_toggle_locate_panel)
@@ -6827,7 +6914,7 @@ func _setup_research_ui(layer: Control) -> void:
 	research_button.offset_right = 572.0
 	research_button.offset_top = -146.0
 	research_button.offset_bottom = -106.0
-	_style_hud_button(research_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
+	_style_hud_button(research_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
 	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
 	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
 	research_button.pressed.connect(_toggle_research_panel)
@@ -7197,7 +7284,7 @@ func _setup_build_pad(layer: Control) -> void:
 	_build_pad.offset_right = 420.0
 	_build_pad.offset_top = -54.0
 	_build_pad.offset_bottom = -14.0
-	_style_hud_button(_build_pad, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.TEXT_MUTED)
+	_style_hud_button(_build_pad, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "muted")
 	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
 	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
 	_build_pad.pressed.connect(_on_build_pad_pressed)
@@ -7225,7 +7312,7 @@ func _setup_stamp_ui(layer: Control) -> void:
 	stamp_chip.offset_bottom = -62.0
 	stamp_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamp_chip.visible = false
-	stamp_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
+	_style_hud_chip(stamp_chip, "info")
 	hud_root.add_child(stamp_chip)
 	stamp_chip_label = Label.new()
 	stamp_chip_label.name = "StampChipLabel"
@@ -7247,7 +7334,7 @@ func _setup_stamp_ui(layer: Control) -> void:
 	stamp_button.offset_right = -428.0
 	stamp_button.offset_top = -54.0
 	stamp_button.offset_bottom = -14.0
-	_style_hud_button(stamp_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
+	_style_hud_button(stamp_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
 	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
 	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
@@ -7275,7 +7362,7 @@ func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stalled_chip.focus_mode = Control.FOCUS_NONE
 	stalled_chip.visible = false
-	stalled_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
+	_style_hud_chip(stalled_chip, "warning")
 	hud_root.add_child(stalled_chip)
 	var chip_row := HBoxContainer.new()
 	chip_row.name = "StalledChipRow"
@@ -7318,7 +7405,7 @@ func _make_stalled_action_button(node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0.0, 32.0)
-	_style_hud_button(button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, _hud_tone("warning"))
+	_style_hud_button(button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "warning")
 	return button
 
 
@@ -7341,7 +7428,7 @@ func _setup_building_move(layer: Control) -> void:
 	move_chip.offset_bottom = -166.0
 	move_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	move_chip.visible = false
-	move_chip.add_theme_stylebox_override("panel", _hud_chip_style("success"))
+	_style_hud_chip(move_chip, "success")
 	hud_root.add_child(move_chip)
 	move_chip_label = Label.new()
 	move_chip_label.name = "MoveChipLabel"
@@ -7470,7 +7557,7 @@ func _setup_terraform(layer: Control) -> void:
 	terraform_chip.offset_bottom = -212.0
 	terraform_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	terraform_chip.visible = false
-	terraform_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
+	_style_hud_chip(terraform_chip, "warning")
 	hud_root.add_child(terraform_chip)
 	terraform_chip_label = Label.new()
 	terraform_chip_label.name = "TerraformChipLabel"
@@ -7687,7 +7774,7 @@ func _setup_pedestrian(layer: Control) -> void:
 	pedestrian_chip.offset_bottom = -292.0
 	pedestrian_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pedestrian_chip.visible = false
-	pedestrian_chip.add_theme_stylebox_override("panel", _hud_chip_style("warning"))
+	_style_hud_chip(pedestrian_chip, "warning")
 	hud_root.add_child(pedestrian_chip)
 	pedestrian_chip_label = Label.new()
 	pedestrian_chip_label.name = "PedestrianChipLabel"
@@ -10109,7 +10196,7 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_button.offset_right = -232.0
 	heatmap_button.offset_top = -192.0
 	heatmap_button.offset_bottom = -152.0
-	_style_hud_button(heatmap_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
+	_style_hud_button(heatmap_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
 	heatmap_button.pressed.connect(_on_heatmap_button_pressed)
 	layer.add_child(heatmap_button)
 	heatmap_metric_button = Button.new()
@@ -10124,7 +10211,7 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_metric_button.offset_right = -232.0
 	heatmap_metric_button.offset_top = -238.0
 	heatmap_metric_button.offset_bottom = -198.0
-	_style_hud_button(heatmap_metric_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
+	_style_hud_button(heatmap_metric_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
 	heatmap_metric_button.pressed.connect(_on_heatmap_metric_button_pressed)
 	layer.add_child(heatmap_metric_button)
 	_refresh_heatmap_buttons()
@@ -11154,7 +11241,7 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_chip.offset_bottom = -214.0
 	bus_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_chip.visible = false
-	bus_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
+	_style_hud_chip(bus_chip, "info")
 	hud_root.add_child(bus_chip)
 	bus_chip_label = Label.new()
 	bus_chip_label.name = "BusChipLabel"
@@ -11176,7 +11263,7 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_button.offset_right = -580.0
 	bus_button.offset_top = -54.0
 	bus_button.offset_bottom = -14.0
-	_style_hud_button(bus_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
+	_style_hud_button(bus_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
 	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
 	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
@@ -11196,7 +11283,7 @@ func _setup_bus_ui(layer: Control) -> void:
 	bus_edit_button.offset_right = -580.0
 	bus_edit_button.offset_top = -96.0
 	bus_edit_button.offset_bottom = -60.0
-	_style_hud_button(bus_edit_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, Design.INFO)
+	_style_hud_button(bus_edit_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
 	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
 	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
 	bus_edit_button.pressed.connect(_open_bus_line_editor)
@@ -12065,7 +12152,7 @@ func _setup_bus_markers(layer: Control) -> void:
 	bus_markers_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bus_markers_chip.focus_mode = Control.FOCUS_NONE
 	bus_markers_chip.visible = false
-	bus_markers_chip.add_theme_stylebox_override("panel", _hud_chip_style("info"))
+	_style_hud_chip(bus_markers_chip, "info")
 	hud_root.add_child(bus_markers_chip)
 	bus_markers_chip_label = Label.new()
 	bus_markers_chip_label.name = "BusMarkersChipLabel"
@@ -12087,7 +12174,7 @@ func _setup_bus_markers(layer: Control) -> void:
 	bus_markers_button.offset_right = -428.0
 	bus_markers_button.offset_top = -54.0
 	bus_markers_button.offset_bottom = -14.0
-	_style_hud_button(bus_markers_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, Design.INFO)
+	_style_hud_button(bus_markers_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
 	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
 	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
 	bus_markers_button.pressed.connect(_toggle_bus_markers)
@@ -15812,6 +15899,9 @@ func _tutorial_display(step: String, fallback: String) -> String:
 func _update_hud() -> void:
 	if hud == null:
 		return
+	# Re-resolve HUD chrome first: after a live Dark/Light switch this recolours
+	# every themed surface; otherwise it is a cheap mode check.
+	_apply_hud_theme()
 	# Any rebuild satisfies a pending tick-driven refresh, so the dirty flag and
 	# its cadence window restart here regardless of the caller.
 	hud_dirty = false
@@ -25465,18 +25555,19 @@ func _set_save_state(state: String) -> void:
 	match state:
 		"saving":
 			_save_status_label.text = i18n.t("base.ui.save.saving")
-			_save_status_label.add_theme_color_override("font_color", Design.INFO)
+			_save_status_tone = "info"
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"saved":
 			_save_status_label.text = i18n.t("base.ui.save.saved", {
 				"time": _save_time_text(),
 				"slot": str(AppState.clamp_slot(selected_slot)),
 			})
-			_save_status_label.add_theme_color_override("font_color", Design.SUCCESS)
+			_save_status_tone = "success"
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"failed":
 			_save_status_label.text = i18n.t("base.ui.save.failed")
-			_save_status_label.add_theme_color_override("font_color", Design.DANGER)
+			_save_status_tone = "danger"
+	_save_status_label.add_theme_color_override("font_color", _hud_tone(_save_status_tone))
 	_save_status_label.visible = true
 
 
@@ -26167,9 +26258,8 @@ func _set_modal(message: String, is_error: bool) -> void:
 		return
 	modal_label.text = message
 	modal_label.visible = message != ""
-	modal_label.add_theme_color_override(
-		"font_color", Design.DANGER if is_error else Design.SUCCESS
-	)
+	_modal_tone = "danger" if is_error else "success"
+	modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
 	if dashboard_settlement_a11y_status != null:
 		dashboard_settlement_a11y_status.accessibility_name = "Settlement status"
 		dashboard_settlement_a11y_status.accessibility_description = _a11y_clip(message)

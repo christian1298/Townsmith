@@ -13,6 +13,7 @@ extends SceneTree
 
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
+const Design = preload("res://ui_theme.gd")
 
 
 func _initialize() -> void:
@@ -42,27 +43,45 @@ func _initialize() -> void:
 
 	var min_ratio := INF
 	var fails := 0
-	for mode in ColorMode.MODES:
-		var mode_rows := ContrastAudit.audit_rows(mode)
-		if mode_rows.size() != rows.size():
-			problems.append("row_count:%s" % str(mode))
-		for row in mode_rows:
-			var value := ContrastAudit.ratio(row["fg"], row["bg"])
-			min_ratio = minf(min_ratio, value)
-			if not ContrastAudit.passes(value, bool(row["large"])):
-				fails += 1
-				print("CONTRAST_AUDIT_FAIL mode=%s row=%s ratio=%.3f min=%.1f" % [
-					str(mode), str(row["name"]), value,
-					ContrastAudit.LARGE_MIN if bool(row["large"]) else ContrastAudit.NORMAL_MIN,
-				])
+	for theme_mode in Design.MODES:
+		for mode in ColorMode.MODES:
+			var mode_rows := ContrastAudit.audit_rows(mode, theme_mode)
+			if mode_rows.size() != rows.size():
+				problems.append("row_count:%s/%s" % [str(mode), str(theme_mode)])
+			for row in mode_rows:
+				var value := ContrastAudit.ratio(row["fg"], row["bg"])
+				min_ratio = minf(min_ratio, value)
+				if not ContrastAudit.passes(value, bool(row["large"])):
+					fails += 1
+					print("CONTRAST_AUDIT_FAIL theme=%s mode=%s row=%s ratio=%.3f min=%.1f" % [
+						str(theme_mode), str(mode), str(row["name"]), value,
+						ContrastAudit.LARGE_MIN if bool(row["large"]) else ContrastAudit.NORMAL_MIN,
+					])
 	if rows.is_empty():
 		problems.append("no_rows")
+
+	# The HUD rows are token-backed: every one of them must actually change
+	# between the dark and light theme sets, or the light variant is not being
+	# audited at all.
+	var dark_rows := ContrastAudit.audit_rows("off", Design.MODE_DARK)
+	var light_rows := ContrastAudit.audit_rows("off", Design.MODE_LIGHT)
+	var unchanged_hud := 0
+	for index in dark_rows.size():
+		var name := str(dark_rows[index]["name"])
+		if not name.begins_with("hud.") and not name.begins_with("minimap."):
+			continue
+		if dark_rows[index]["fg"] == light_rows[index]["fg"] \
+				and dark_rows[index]["bg"] == light_rows[index]["bg"]:
+			unchanged_hud += 1
+	if unchanged_hud > 0:
+		problems.append("hud_rows_not_theme_resolved=%d" % unchanged_hud)
 
 	for problem in problems:
 		print("CONTRAST_AUDIT_FAIL check=%s" % problem)
 	var ok := problems.is_empty() and fails == 0
 	var status := "ok" if ok else "error"
-	print("CONTRAST_AUDIT status=%s modes=%d rows=%d min=%.2f fails=%d large=%d" % [
-		status, ColorMode.MODES.size(), rows.size(), min_ratio, fails, large_rows,
+	print("CONTRAST_AUDIT status=%s modes=%d themes=%d rows=%d min=%.2f fails=%d large=%d" % [
+		status, ColorMode.MODES.size(), Design.MODES.size(), rows.size(),
+		min_ratio, fails, large_rows,
 	])
 	quit(0 if ok else 1)
