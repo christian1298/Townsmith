@@ -6,12 +6,12 @@ extends Node
 ## Drives the real main-menu Settings overlay over an isolated profile and
 ## XDG data directory, plus the shared MenuSettings export model:
 ##   copy     - focusable Copy action, click/Enter, Ctrl+C, and API copy the
-##              full modeled 29-row settings table as localized TSV; headless
+##              full modeled 30-row settings table as localized TSV; headless
 ##              clipboard records the exact text and reports unavailable
 ##   export   - focusable Export TSV action and API write deterministic atomic
 ##              `user://exports/settings.tsv` (injectable dir); overwrite,
 ##              directory target, write-failure cleanup, default path
-##   full     - fixed 10 columns and all 29 modeled rows in canonical
+##   full     - fixed 10 columns and all 30 modeled rows in canonical
 ##              alphabetical section/key order independent of search, scroll,
 ##              focus, locale UI state, and dictionary insertion order
 ##   search   - active search/scroll/focus never change the exported table
@@ -46,7 +46,7 @@ const A11Y_NAME_LIMIT := 120
 const A11Y_DESC_LIMIT := 160
 const A11Y_STATUS_LIMIT := 160
 const A11Y_LIVE_LIMIT := 120
-const EXPECTED_ROWS := 29
+const EXPECTED_ROWS := 30
 const COL_COUNT := 10
 const COL_SECTION := 0
 const COL_KEY := 1
@@ -60,10 +60,10 @@ const COL_REASON := 8
 const COL_MISSING := 9
 
 const EN_COLUMNS := ["Section", "Key", "Label", "Value", "Default", "Override", "Disabled", "Focusable", "Reason", "Missing"]
-const EN_SUMMARY := "Settings — 29 rows · 1 disabled · 0 missing"
+const EN_SUMMARY := "Settings — 30 rows · 1 disabled · 0 missing"
 const EN_MISSING := "Missing values: 0"
 const DE_COLUMNS := ["Bereich", "Schlüssel", "Bezeichnung", "Wert", "Standard", "Geändert", "Deaktiviert", "Fokussierbar", "Grund", "Fehlend"]
-const DE_SUMMARY := "Einstellungen — 29 Zeilen · 1 deaktiviert · 0 fehlend"
+const DE_SUMMARY := "Einstellungen — 30 Zeilen · 1 deaktiviert · 0 fehlend"
 const DE_MISSING := "Fehlende Werte: 0"
 
 const EXPORT_I18N_KEYS := [
@@ -232,6 +232,7 @@ func _expected_rows_en() -> Array:
 		["Accessibility", "accessibility.reduced_motion", "Reduced motion", "Off", "Off", "No", "No", "Yes", "—", "No"],
 		["Accessibility", "accessibility.toast_announcements", "Screen reader announcements", "Polite", "Polite", "No", "No", "Yes", "—", "No"],
 		["Accessibility", "accessibility.toast_verbosity", "Announcement verbosity", "Normal", "Normal", "No", "No", "Yes", "—", "No"],
+		["Accessibility", "accessibility.ui_theme", "Theme", "Dark", "Dark", "No", "No", "Yes", "—", "No"],
 		["Audio", "audio.master_volume", "Master volume", "100%", "100%", "No", "No", "Yes", "—", "No"],
 		["Audio", "audio.muted", "Mute", "Off", "Off", "No", "No", "Yes", "—", "No"],
 		["Audio", "audio.sound_cues", "Sound cues", "On", "On", "No", "No", "Yes", "—", "No"],
@@ -266,6 +267,7 @@ func _expected_rows_de() -> Array:
 		["Barrierefreiheit", "accessibility.reduced_motion", "Bewegung reduzieren", "Aus", "Aus", "Nein", "Nein", "Ja", "—", "Nein"],
 		["Barrierefreiheit", "accessibility.toast_announcements", "Bildschirmleser-Ansagen", "Höflich", "Höflich", "Nein", "Nein", "Ja", "—", "Nein"],
 		["Barrierefreiheit", "accessibility.toast_verbosity", "Ansage-Ausführlichkeit", "Normal", "Normal", "Nein", "Nein", "Ja", "—", "Nein"],
+		["Barrierefreiheit", "accessibility.ui_theme", "Farbschema", "Dunkel", "Dunkel", "Nein", "Nein", "Ja", "—", "Nein"],
 		["Audio", "audio.master_volume", "Gesamtlautstärke", "100 %", "100 %", "Nein", "Nein", "Ja", "—", "Nein"],
 		["Audio", "audio.muted", "Stumm", "Aus", "Aus", "Nein", "Nein", "Ja", "—", "Nein"],
 		["Audio", "audio.sound_cues", "Klangsignale", "Ein", "Ein", "Nein", "Nein", "Ja", "—", "Nein"],
@@ -314,6 +316,7 @@ func _live_snapshot() -> Dictionary:
 		"sound_cues": MenuSettings.sound_cues,
 		"sound_cue_volume": MenuSettings.sound_cue_volume,
 		"color_mode": MenuSettings.color_mode,
+		"ui_theme": MenuSettings.ui_theme,
 		"reduced_motion": MenuSettings.reduced_motion,
 		"toast_announcements": MenuSettings.toast_announcements,
 		"toast_verbosity": MenuSettings.toast_verbosity,
@@ -767,7 +770,7 @@ func _run() -> void:
 	)
 	absent_ok = _check(
 		partial_text.begins_with(
-			"# Settings — 29 rows · 1 disabled · 10 missing\n# Missing values: 10\n"
+			"# Settings — 30 rows · 1 disabled · 10 missing\n# Missing values: 10\n"
 		)
 			and partial_text.contains("Audio\taudio.master_volume\tMaster volume\t—\t100%\t—\tNo\tYes\tMaster volume unavailable\tYes")
 			and not partial_text.contains("Master volume\t0\t"),
@@ -992,7 +995,7 @@ func _run() -> void:
 			and staged_text.contains("Audio\taudio.muted\tMute\tOn\tOff\tYes\tNo\tYes\t—\tNo")
 			and staged_text.contains("Display\tdisplay.window_mode\tWindow mode\tFullscreen\tWindowed\tYes\tNo\tYes\t—\tNo")
 			and staged_text.contains("Display\tdisplay.fps_cap\tFPS cap\t60 FPS\tUncapped\tYes\tNo\tYes\t—\tNo")
-			and staged_text.begins_with("# Settings — 29 rows · 1 disabled · 0 missing\n"),
+			and staged_text.begins_with("# Settings — 30 rows · 1 disabled · 0 missing\n"),
 		"staged_preview"
 	) and search_ok
 	menu._settings_search_set_for_smoke("language")

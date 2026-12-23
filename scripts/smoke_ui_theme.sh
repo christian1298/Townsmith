@@ -5,11 +5,12 @@
 # `godot/ui_theme_smoke.tscn` twice under isolated XDG directories. Both runs
 # must print the same deterministic marker:
 #
-#   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+#   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1
 #
-# The scene itself pins every token, builds the Theme twice, checks WCAG AA
-# contrast, asserts the UiTheme autoload themed the root, and proves control
-# overrides still win. No display or human input is required.
+# The scene itself pins every dark and light token, builds each Theme twice,
+# checks WCAG AA contrast in both modes, asserts the UiTheme autoload themed
+# the root, proves control overrides still win, and applies the light theme
+# live before restoring dark. No display or human input is required.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +31,7 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
-CONTRACT='^UI_THEME status=ok checks=[0-9]+ tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1$'
+CONTRACT='^UI_THEME status=ok checks=[0-9]+ tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1$'
 
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT

@@ -67,6 +67,7 @@ const SECTION_KEYS := {
 	"ui": ["language"],
 	"accessibility": [
 		"color_mode", "reduced_motion", "toast_announcements", "toast_verbosity",
+		"ui_theme",
 	],
 	"gameplay": [
 		"autosave_seconds", "slot_sort", "day_night", "weather_visuals",
@@ -151,6 +152,7 @@ static func settings_from_state(state: Dictionary) -> Dictionary:
 			"toast_verbosity": str(
 				state.get("toast_verbosity", defaults["toast_verbosity"])
 			),
+			"ui_theme": str(state.get("ui_theme", defaults["ui_theme"])),
 		},
 		"gameplay": {
 			"autosave_seconds": int(
@@ -220,6 +222,7 @@ static func state_to_flat(settings: Dictionary) -> Dictionary:
 		"reduced_motion": bool(accessibility["reduced_motion"]),
 		"toast_announcements": str(accessibility["toast_announcements"]),
 		"toast_verbosity": str(accessibility["toast_verbosity"]),
+		"ui_theme": str(accessibility["ui_theme"]),
 		"autosave_seconds": int(gameplay["autosave_seconds"]),
 		"slot_sort": str(gameplay["slot_sort"]),
 		"day_night": bool(gameplay["day_night"]),
@@ -598,11 +601,18 @@ static func _validate_section(section: String, raw: Dictionary) -> Dictionary:
 				"accessibility.toast_verbosity"
 			)
 			if _is_error(d): return d
+			var e := _check_string_choice(
+				raw["ui_theme"],
+				MenuSettings.UI_THEME_MODES,
+				"accessibility.ui_theme"
+			)
+			if _is_error(e): return e
 			out = {
 				"color_mode": a["value"],
 				"reduced_motion": b["value"],
 				"toast_announcements": c["value"],
 				"toast_verbosity": d["value"],
+				"ui_theme": e["value"],
 			}
 		"gameplay":
 			var a := _check_int_choice(
