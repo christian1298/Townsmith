@@ -680,6 +680,14 @@ func _run() -> void:
 	# --- W-101 regression: the chip group never intersects the time cluster
 	# at either resolution or direction. ------------------------------------
 	await _check_chip_time_clearance()
+	# --- W-103: 150/200% UI scale keeps instructions wrapped and bounded,
+	# clear of the First Settlement card, with Selected/Target visible. -----
+	var scale_before := float(get_window().content_scale_factor)
+	await _check_large_scale_hud()
+	# Safety net: a script error inside the probe must not leak the probe
+	# scale into the remaining checks.
+	MenuSettings.apply_ui_scale(scale_before)
+	await _frames(2)
 	get_window().size = VIEWPORT
 	await _wait_for_viewport(VIEWPORT)
 	await _frames(3)
@@ -839,6 +847,82 @@ func _check_chip_time_clearance() -> bool:
 	_world.stalled_sites = original_tracker
 	_world._refresh_stalled_chip()
 	await _frames(2)
+	return ok
+
+
+## W-103 regression: at 150/200% UI scale the logical viewport is short and
+## narrow. The instruction block must wrap inside its bounded scroll instead of
+## being cut mid-word, the stats column must never intersect the centred First
+## Settlement card, and the Selected/Target lines must stay visible. 100% is
+## the control: the authored 620 px column comes back.
+func _check_large_scale_hud() -> bool:
+	var ok := true
+	var original_scale := float(get_window().content_scale_factor)
+	for percent in [100, 150, 200]:
+		MenuSettings.apply_ui_scale(percent / 100.0)
+		await _frames(3)
+		_world._update_hud()
+		await _frames(3)
+		var phase := "scale%d" % percent
+		var viewport := get_viewport().get_visible_rect()
+		var panel_rect := _rect(_world.hud_panel)
+		ok = _check(_inside_horizontal(panel_rect) and panel_rect.end.y <= viewport.end.y + 0.5,
+			"%s.hud_inside" % phase) and ok
+		ok = _check(not _overlaps(panel_rect, _visible_rect(_world.campaign_panel)),
+			"%s.settlement_clear" % phase) and ok
+		if percent == 100:
+			ok = _check(absf(panel_rect.size.x - 620.0) <= 0.5,
+				"%s.natural_width" % phase) and ok
+		var instruction: Label = _world.hud
+		ok = _check(instruction.autowrap_mode != TextServer.AUTOWRAP_OFF,
+			"%s.instructions_wrap" % phase) and ok
+		ok = _check(instruction.size.x + 0.5 >= instruction.get_combined_minimum_size().x,
+			"%s.instructions_width" % phase) and ok
+		ok = _check(instruction.get_visible_line_count() == instruction.get_line_count(),
+			"%s.instructions_lines_visible" % phase) and ok
+		var block: Rect2 = _rect(_world.hud_instructions_scroll)
+		ok = _check(block.size.y > 0.0, "%s.instructions_bounded" % phase) and ok
+		ok = _check(instruction.size.x >= block.size.x * 0.5,
+			"%s.instructions_fill" % phase) and ok
+		ok = _check(_rect(instruction).position.x >= block.position.x - 0.5 \
+			and _rect(instruction).end.x <= block.end.x + 0.5,
+			"%s.instructions_inside" % phase) and ok
+		ok = _check(instruction.size.y <= block.size.y + 0.5 \
+			or _world.hud_instructions_scroll.vertical_scroll_mode \
+				!= ScrollContainer.SCROLL_MODE_DISABLED,
+			"%s.instructions_reachable" % phase) and ok
+		if instruction.size.y > block.size.y + 0.5:
+			ok = _check(_world.hud_instructions_scroll.get_v_scroll_bar().visible,
+				"%s.instructions_scrollbar" % phase) and ok
+		var status: Label = _world.status_label
+		var scroll_rect: Rect2 = _rect(_world.hud_stats_scroll)
+		var lines_height := 0.0
+		for index in mini(2, status.get_line_count()):
+			lines_height += status.get_line_height(index)
+		var status_top := _rect(status).position.y
+		ok = _check(status_top >= scroll_rect.position.y - 0.5 \
+			and status_top + lines_height <= scroll_rect.end.y + 0.5,
+			"%s.selected_target_visible" % phase) and ok
+		if percent == 200:
+			# The clamp is symmetric, so the RTL-mirrored column must clear the
+			# centred card too (right side instead of left).
+			_world.i18n.set_locale("ar")
+			await _frames(2)
+			_world._update_hud()
+			await _frames(3)
+			var rtl_panel := _rect(_world.hud_panel)
+			ok = _check(_inside_horizontal(rtl_panel), "scale200.rtl_hud_inside") and ok
+			ok = _check(not _overlaps(rtl_panel, _visible_rect(_world.campaign_panel)),
+				"scale200.rtl_settlement_clear") and ok
+			ok = _check(_rect(_world.hud).size.x \
+				>= _rect(_world.hud_instructions_scroll).size.x * 0.5,
+				"scale200.rtl_instructions_fill") and ok
+			_world.i18n.set_locale("en")
+			await _frames(2)
+			_world._update_hud()
+			await _frames(2)
+	MenuSettings.apply_ui_scale(original_scale)
+	await _frames(3)
 	return ok
 
 
