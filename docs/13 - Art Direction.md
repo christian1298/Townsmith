@@ -366,6 +366,7 @@ scripts once.
 | District policy | `district_policy_panel.gd` |
 | Keybind profiles | `keybind_profiles.gd` |
 | First-hour guide | `first_hour_guide.gd` |
+| Loans, Locate, Maintenance, and Land value information panels | `loans_panel.gd`, `locate_panel.gd`, `maintenance_panel.gd`, `land_value_panel.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
