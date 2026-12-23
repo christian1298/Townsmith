@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - art
@@ -315,6 +315,7 @@ states from the `UiTheme` tokens instead of local literals.
 | Minimap and legend | `minimap.gd`, `minimap_legend.gd` |
 | Campaign | `campaign_panel.gd` |
 | District overview | `district_panel.gd` |
+| Citizen detail | `citizen_detail.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.

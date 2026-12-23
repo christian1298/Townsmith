@@ -35,6 +35,7 @@ extends Control
 
 const UiMotion = preload("res://ui_motion.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const PANEL_WIDTH := 392.0
 const SIDE_MARGIN := 16.0
@@ -179,30 +180,25 @@ func _build_ui() -> void:
 	_panel.offset_bottom = -BOTTOM_MARGIN
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.94)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.62)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(12)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 6)
+	column.add_theme_constant_override("separation", Design.SPACE_S)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
-	_title.add_theme_font_size_override("font_size", 18)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_heading = Label.new()
 	_heading.name = "Heading"
 	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_heading.add_theme_font_size_override("font_size", 14)
+	_heading.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_heading.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_heading)
 
 	var scroll := ScrollContainer.new()
@@ -214,7 +210,7 @@ func _build_ui() -> void:
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "Rows"
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rows_box.add_theme_constant_override("separation", 6)
+	_rows_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	scroll.add_child(_rows_box)
 
 	for row_def in ROWS:
@@ -228,28 +224,29 @@ func _build_ui() -> void:
 
 		var line := HBoxContainer.new()
 		line.name = "Line"
-		line.add_theme_constant_override("separation", 8)
+		line.add_theme_constant_override("separation", Design.SPACE_S)
 		row.add_child(line)
 
 		var label := Label.new()
 		label.name = "Label"
 		label.custom_minimum_size = Vector2(118.0, 0.0)
-		label.add_theme_font_size_override("font_size", 12)
-		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		line.add_child(label)
 
 		var value := Label.new()
 		value.name = "Value"
 		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		value.add_theme_font_size_override("font_size", 13)
+		value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		value.add_theme_color_override("font_color", Design.TEXT)
 		line.add_child(value)
 
 		var reason := Label.new()
 		reason.name = "Reason"
 		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		reason.add_theme_font_size_override("font_size", 11)
-		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		reason.visible = false
 		row.add_child(reason)
 
@@ -265,13 +262,12 @@ func _build_ui() -> void:
 	_actions_box = VBoxContainer.new()
 	_actions_box.name = "Actions"
 	_actions_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_actions_box.add_theme_constant_override("separation", 4)
+	_actions_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(_actions_box)
 
 	_actions_title = Label.new()
 	_actions_title.name = "ActionsTitle"
-	_actions_title.add_theme_font_size_override("font_size", 12)
-	_actions_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.section_label(_actions_title)
 	_actions_box.add_child(_actions_title)
 
 	for action_def in ACTIONS:
@@ -288,14 +284,15 @@ func _build_ui() -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.custom_minimum_size = Vector2(0.0, 32.0)
+		_apply_button_style(button)
 		button.pressed.connect(_on_action_pressed.bind(field))
 		action_row.add_child(button)
 
 		var action_reason := Label.new()
 		action_reason.name = "Reason"
 		action_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		action_reason.add_theme_font_size_override("font_size", 11)
-		action_reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		action_reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		action_reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		action_reason.visible = false
 		action_row.add_child(action_reason)
 
@@ -314,14 +311,15 @@ func _build_ui() -> void:
 	_close_button.name = "Close"
 	_close_button.focus_mode = Control.FOCUS_ALL
 	_close_button.custom_minimum_size = Vector2(0.0, 36.0)
+	_apply_button_style(_close_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY)
 	_close_button.pressed.connect(close)
 	column.add_child(_close_button)
 
 	_hint = Label.new()
 	_hint.name = "Hint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
-	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	# Zero-alpha polite live region on the card root: action focus and refusal
@@ -346,17 +344,27 @@ func _make_export_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_NONE
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
-	button.add_theme_font_size_override("font_size", 12)
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.08, 0.10, 0.14, 0.86)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	button.add_theme_stylebox_override("focus", ring)
+	_apply_button_style(button)
 	button.visible = false
 	button.disabled = true
 	button.pressed.connect(_on_copy_pressed if node_name == "Copy" else _on_export_pressed)
 	return button
+
+
+## One design-system button preset: surface, border, disabled palette, and the
+## 2 px focus ring (docs/13 §7). The card lives under a CanvasLayer, so it
+## cannot rely on the root theme and applies the preset explicitly.
+func _apply_button_style(button: Button, kind: String = Design.BUTTON_SECONDARY,
+		font_size: int = Design.TYPE_SMALL) -> void:
+	if button == null:
+		return
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", font_size)
 
 
 func _apply_labels() -> void:
