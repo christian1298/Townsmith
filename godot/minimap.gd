@@ -229,9 +229,9 @@ const CAMERA_CONE_DEG := 34.0
 ## stays literal: those colours are map data, not chrome.
 const MAP_BG := Design.SURFACE_ALT
 const BORDER := Design.BORDER
-## Off-mode palette focus, mirroring `OverlayPalette.minimap("off")["focus"]`.
-## The live ring follows the active colour mode through `_palette["focus"]`.
-const FOCUS_COLOR := Color(0.98, 0.82, 0.36)
+## Off-mode focus tone from the design system (docs/13 §7). The live ring
+## follows the active colour mode through `_palette["focus"]`.
+const FOCUS_COLOR := Design.FOCUS
 const TEXT_COLOR := Design.TEXT
 ## Compact padding that keeps the 16-18 px control rows on their old heights.
 ## Horizontal padding stays at XS so a single-glyph button's minimum width
