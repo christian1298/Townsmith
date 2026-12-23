@@ -3891,6 +3891,14 @@ func _wire_focus_ring() -> void:
 	_wire_action_neighbors()
 
 
+## A control is a focus stop only while it is visible, enabled, and FOCUS_ALL.
+## Ring links must skip anything else or arrows land on dead controls.
+func _focus_stop(control: Control) -> bool:
+	return control != null and is_instance_valid(control) and control.is_inside_tree() \
+		and control.is_visible_in_tree() and control.focus_mode != Control.FOCUS_NONE \
+		and not (control is BaseButton and (control as BaseButton).disabled)
+
+
 func _wire_action_neighbors() -> void:
 	if _copy_button == null or _export_button == null or not is_inside_tree():
 		return
@@ -3914,17 +3922,31 @@ func _wire_action_neighbors() -> void:
 	if _sort_button != null and _sort_button.is_inside_tree():
 		sort_control = _sort_button
 	if sort_control != null:
-		# Copy -> Export -> Sort -> Copy is one closed action ring.
-		_copy_button.focus_neighbor_left = sort_control.get_path()
-		_export_button.focus_neighbor_right = sort_control.get_path()
-		_sort_button.focus_neighbor_left = _export_button.get_path()
-		_sort_button.focus_neighbor_right = _copy_button.get_path()
-		_sort_button.focus_neighbor_top = anchor.get_path()
-		_sort_button.focus_neighbor_bottom = _copy_button.get_path()
-		_copy_button.focus_neighbor_top = sort_control.get_path()
-		_export_button.focus_neighbor_top = sort_control.get_path()
-		_copy_button.focus_neighbor_bottom = sort_control.get_path()
-		_export_button.focus_neighbor_bottom = sort_control.get_path()
+		if not _focus_stop(anchor):
+			anchor = sort_control
+		if _copy_enabled() and _export_enabled():
+			# Copy -> Export -> Sort -> Copy is one closed action ring.
+			_copy_button.focus_neighbor_left = sort_control.get_path()
+			_export_button.focus_neighbor_right = sort_control.get_path()
+			_sort_button.focus_neighbor_left = _export_button.get_path()
+			_sort_button.focus_neighbor_right = _copy_button.get_path()
+			_sort_button.focus_neighbor_top = anchor.get_path()
+			_sort_button.focus_neighbor_bottom = _copy_button.get_path()
+			_copy_button.focus_neighbor_top = sort_control.get_path()
+			_export_button.focus_neighbor_top = sort_control.get_path()
+			_copy_button.focus_neighbor_bottom = sort_control.get_path()
+			_export_button.focus_neighbor_bottom = sort_control.get_path()
+		else:
+			# The read-only actions are disabled: Sort owns its own edges so
+			# arrows never land on a dead Copy/Export.
+			_sort_button.focus_neighbor_left = sort_control.get_path()
+			_sort_button.focus_neighbor_right = sort_control.get_path()
+			_sort_button.focus_neighbor_top = anchor.get_path()
+			_sort_button.focus_neighbor_bottom = sort_control.get_path()
+			_copy_button.focus_neighbor_top = sort_control.get_path()
+			_export_button.focus_neighbor_top = sort_control.get_path()
+			_copy_button.focus_neighbor_bottom = sort_control.get_path()
+			_export_button.focus_neighbor_bottom = sort_control.get_path()
 	else:
 		_copy_button.focus_neighbor_top = anchor.get_path()
 		_export_button.focus_neighbor_top = anchor.get_path()

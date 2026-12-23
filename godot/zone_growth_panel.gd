@@ -2326,6 +2326,14 @@ func _activate_action() -> void:
 		export_zone_growth()
 
 
+## A control is a focus stop only while it is visible, enabled, and FOCUS_ALL.
+## Ring links must skip anything else or arrows land on dead controls.
+func _focus_stop(control: Control) -> bool:
+	return control != null and is_instance_valid(control) and control.is_inside_tree() \
+		and control.is_visible_in_tree() and control.focus_mode != Control.FOCUS_NONE \
+		and not (control is BaseButton and (control as BaseButton).disabled)
+
+
 func _wire_focus_ring() -> void:
 	if not is_inside_tree():
 		return
@@ -2333,15 +2341,14 @@ func _wire_focus_ring() -> void:
 		_grow_button.focus_neighbor_top = _grow_button.get_path()
 		_grow_button.focus_neighbor_bottom = (
 			_auto_grow_button.get_path()
-			if _auto_grow_button != null else _grow_button.get_path())
+			if _focus_stop(_auto_grow_button) else _grow_button.get_path())
 	if _auto_grow_button != null:
 		_auto_grow_button.focus_neighbor_top = (
 			_grow_button.get_path()
-			if _grow_button != null else _auto_grow_button.get_path())
+			if _focus_stop(_grow_button) else _auto_grow_button.get_path())
 		_auto_grow_button.focus_neighbor_bottom = (
 			_copy_button.get_path()
-			if _copy_button != null and _action_bar != null
-				and _action_bar.visible else _auto_grow_button.get_path())
+			if _focus_stop(_copy_button) else _auto_grow_button.get_path())
 	if _confirm_button != null and _cancel_button != null:
 		_confirm_button.focus_neighbor_left = _cancel_button.get_path()
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
