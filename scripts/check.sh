@@ -2,8 +2,11 @@
 # Full local gate: locale/content schema, guarded self-tests, fmt, clippy, tests.
 #
 # Usage:
-#   scripts/check.sh          # text mode: each step's own output, fail fast
-#   scripts/check.sh --json   # one compact JSON summary on stdout at the end
+#   scripts/check.sh                      # text mode: each step's own output, fail fast
+#   scripts/check.sh --json               # one compact JSON summary on stdout at the end
+#   scripts/check.sh --list [--json]      # print the ordered step names and exit 0
+#   scripts/check.sh --filter STEP[,STEP] [--json]
+#                                         # run only the named steps, in fixed order
 #
 # The steps run in the fixed order below and stop at the first failure, exactly
 # like the text gate. The text mode is unchanged: every step writes directly to
@@ -26,10 +29,21 @@
 # absolute paths. Step output never reaches stdout in JSON mode; a bounded tail
 # of the failing step's log goes to stderr.
 #
-# Arguments are strict: only --json is accepted. Unknown flags, duplicates,
-# --json=VALUE, and stray positionals print a bounded stderr diagnostic and
-# exit 2; when --json was requested, an invalid_arguments object is also
-# printed on stdout.
+# --list prints the step names in the fixed order, one per line, and exits 0
+# without running anything; --list --json prints one compact JSON array.
+#
+# --filter runs only the named steps, still in the fixed order. Names are
+# validated against the list: empty names and duplicates are rejected, and an
+# unknown name exits 2 with a bounded diagnostic listing the valid names. In
+# --json summaries every step is still reported, so filtered-out steps are
+# "skipped" with a null exit and counts.steps stays the full step count; text
+# mode omits them. --filter takes its value as the next argument;
+# --filter=VALUE is rejected.
+#
+# Arguments are strict: --json, --list, and --filter VALUE are accepted, each
+# at most once. Unknown flags, duplicates, --json=VALUE, and stray positionals
+# print a bounded stderr diagnostic and exit 2; when --json was requested, an
+# invalid_arguments object is also printed on stdout.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -63,6 +77,9 @@ json_escape() {
 
 JSON=0
 JSON_HINT=0
+LIST=0
+FILTER=""
+FILTER_SET=0
 for arg in "$@"; do
 	case "$arg" in
 		--json | --json=*) JSON_HINT=1 ;;
@@ -70,13 +87,14 @@ for arg in "$@"; do
 done
 
 # Strict CLI failure: bounded stderr, plus one error object when --json was
-# requested. Always exits 2.
+# requested. Always exits 2. The optional limits let a diagnostic that must
+# list every valid step name stay complete while remaining bounded.
 usage_error() {
-	local message="$1"
-	printf 'check.sh: %s\n' "$(bounded "$message")" >&2
+	local message="$1" stderr_limit="${2:-240}" json_limit="${3:-512}"
+	printf 'check.sh: %s\n' "$(bounded "$message" "$stderr_limit")" >&2
 	if (( JSON_HINT )); then
 		printf '{"status":"error","code":"invalid_arguments","message":"%s"}\n' \
-			"$(json_escape "$(bounded "$message" 512)")"
+			"$(json_escape "$(bounded "$message" "$json_limit")")"
 	fi
 	exit 2
 }
@@ -88,7 +106,19 @@ while [[ $# -gt 0 ]]; do
 			JSON=1
 			shift
 			;;
-		--json=*)
+		--list)
+			(( LIST == 0 )) || usage_error "duplicate argument: --list"
+			LIST=1
+			shift
+			;;
+		--filter)
+			(( FILTER_SET == 0 )) || usage_error "duplicate argument: --filter"
+			[[ $# -ge 2 && "$2" != -* ]] || usage_error "--filter requires a value"
+			FILTER="$2"
+			FILTER_SET=1
+			shift 2
+			;;
+		--json=* | --list=* | --filter=*)
 			usage_error "invalid argument: $1"
 			;;
 		-*)
@@ -170,10 +200,81 @@ STEP_NAMES=(
 	test
 )
 
-# --- text mode (unchanged) -------------------------------------------------
+# --- filter selection ------------------------------------------------------
+
+has_step() {
+	local candidate="$1" name
+	for name in "${STEP_NAMES[@]}"; do
+		[[ "$name" == "$candidate" ]] && return 0
+	done
+	return 1
+}
+
+SELECTED=()
+if (( FILTER_SET )); then
+	if [[ -z "$FILTER" || "$FILTER" == ,* || "$FILTER" == *, || "$FILTER" == *,,* ]]; then
+		usage_error "invalid --filter value: empty step name"
+	fi
+	IFS=',' read -r -a FILTER_STEPS <<<"$FILTER"
+	for requested in "${FILTER_STEPS[@]}"; do
+		if ! has_step "$requested"; then
+			usage_error \
+				"unknown step: $requested (valid steps: ${STEP_NAMES[*]})" 1024 1024
+		fi
+		if (( ${#SELECTED[@]} )); then
+			for selected in "${SELECTED[@]}"; do
+				[[ "$selected" == "$requested" ]] &&
+					usage_error "duplicate step in --filter: $requested"
+			done
+		fi
+		SELECTED+=("$requested")
+	done
+fi
+
+is_selected() {
+	local candidate="$1" name
+	for name in "${SELECTED[@]}"; do
+		[[ "$name" == "$candidate" ]] && return 0
+	done
+	return 1
+}
+
+# --- list mode -------------------------------------------------------------
+
+if (( LIST )); then
+	if (( JSON )); then
+		printf '['
+		first=1
+		for name in "${STEP_NAMES[@]}"; do
+			if (( FILTER_SET )) && ! is_selected "$name"; then
+				continue
+			fi
+			if (( first )); then
+				first=0
+			else
+				printf ','
+			fi
+			printf '"%s"' "$name"
+		done
+		printf ']\n'
+	else
+		for name in "${STEP_NAMES[@]}"; do
+			if (( FILTER_SET )) && ! is_selected "$name"; then
+				continue
+			fi
+			printf '%s\n' "$name"
+		done
+	fi
+	exit 0
+fi
+
+# --- text mode -------------------------------------------------------------
 
 if (( JSON == 0 )); then
 	for name in "${STEP_NAMES[@]}"; do
+		if (( FILTER_SET )) && ! is_selected "$name"; then
+			continue
+		fi
 		run_step "$name"
 	done
 	exit 0
@@ -193,6 +294,11 @@ SKIPPED=0
 TOTAL=${#STEP_NAMES[@]}
 
 for name in "${STEP_NAMES[@]}"; do
+	if (( FILTER_SET )) && ! is_selected "$name"; then
+		RESULTS+=("$name skipped 0")
+		SKIPPED=$((SKIPPED + 1))
+		continue
+	fi
 	if (( FAILED )); then
 		RESULTS+=("$name skipped 0")
 		SKIPPED=$((SKIPPED + 1))
