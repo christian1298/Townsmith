@@ -195,7 +195,7 @@ Content data references keys, not display names:
 
 - Fonts must cover German: `ä ö ü ß Ä Ö Ü`, quotes, dashes, and the euro sign.
 - Use a font fallback chain; do not ship a font that silently drops glyphs.
-- Test UI at 100%, 125%, and 150% text scale.
+- Test UI at 100%, 125%, 150%, and 200% text scale.
 - Avoid fixed-width buttons for labels; use wrapping and flexible layouts.
 - Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); the 2026-12-28 follow-up adds world HUD/dashboard, world-modal, pause-overlay, and overlay-legend mirroring with `WorldI18n.locale_changed` refresh and EN restore; the 2026-12-29 follow-up mirrors the blueprint editor 2D shell, library popup, modal overlays, dialog windows, and the standalone chat panel with LTR-readable draft/badge/transcript fields; the 2026-12-18 follow-up mirrors the standalone settlement and district policy editors through `UiDirection` with LTR numeric/value fields; the 2026-12-30 follow-up mirrors the connected-capable settlement screen (`settlement_screen.gd`) with LTR rename/bridge values. Per-pack fonts are supported (§11d), while full RTL translation, reviewed Arabic/Hebrew glyph coverage, in-game chat wiring, and a recorded RTL visual pass remain open.
 

@@ -198,7 +198,7 @@ zone_auto_grow=false
 | Window mode | `windowed`, `fullscreen`, `borderless` | Live preview; Save applies and persists; Cancel restores and re-applies; headless runs do not touch the display. |
 | VSync | On / Off | Applies `DisplayServer.window_set_vsync_mode`; persists with the other display settings. |
 | FPS cap | Off / 30 / 60 / 120 / 144 / 240 | Applies `Engine.max_fps`; unknown values sanitize to Off. |
-| UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
+| UI scale | 100% / 125% / 150% / 200% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. A stored value above 200% clamps to 200% on load. |
 | UI theme | Dark / Light | Chooses the design-system token set applied as the root theme (docs/13 §7). Dark is the default long-session look; Light is the accessibility variant with light surfaces and dark ink, and its amber accent family is darkened to keep WCAG AA. The preview re-applies the theme live through the `UiTheme` autoload, **Cancel** restores the mode snapshot taken on open, **Reset defaults** returns Dark, and only **Save** persists it as `[accessibility] ui_theme` in the active profile's `settings.cfg`. Unknown or hand-edited values fall back to Dark. It changes presentation only: no save, simulation, or checksum is touched. |
 | Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
 | Invert Y | On / Off | Flips vertical look only. |
@@ -1168,6 +1168,7 @@ GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts_sort.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
+GODOT=/path/to/godot ./scripts/smoke_layout_200.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_editors.sh

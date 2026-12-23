@@ -14920,8 +14920,10 @@ func _run_layout_150_smoke() -> void:
 	var window := get_window()
 	var original_size := window.size
 	var original_scale := float(window.content_scale_factor)
+	var layout_scale := _layout_smoke_scale()
+	var layout_percent := roundi(layout_scale * 100.0)
 	window.size = Vector2i(1280, 720)
-	MenuSettings.apply_ui_scale(1.5)
+	_apply_layout_probe_scale(layout_scale)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_open_settings()
@@ -15024,7 +15026,8 @@ func _run_layout_150_smoke() -> void:
 			await get_tree().process_frame
 	checks += 1
 
-	print("LAYOUT_150_DEBUG viewport=%s panel_min=%s rows=%d pseudo_max=%d status=%s" % [
+	print("LAYOUT_%d_DEBUG viewport=%s panel_min=%s rows=%d pseudo_max=%d status=%s" % [
+		layout_percent,
 		viewport,
 		panel.get_combined_minimum_size() if panel != null else Vector2.ZERO,
 		rows.size(),
@@ -15032,18 +15035,41 @@ func _run_layout_150_smoke() -> void:
 		status])
 
 	_close_settings()
-	MenuSettings.apply_ui_scale(original_scale)
+	_apply_layout_probe_scale(original_scale)
 	window.size = original_size
 	await get_tree().process_frame
 	if FileAccess.file_exists(_settings_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
 	if status == "ok":
-		print("LAYOUT_150 status=ok checks=%d en=ok de=ok pseudo=ok scale=1.5" % checks)
+		print("LAYOUT_%d status=ok checks=%d en=ok de=ok pseudo=ok scale=%s" % [
+			layout_percent, checks, str(layout_scale)])
 		get_tree().quit(0)
 	else:
-		push_error("150 percent layout smoke failed: %s" % status)
-		print("LAYOUT_150 status=error checks=%d problem=%s" % [checks, status])
+		push_error("%d percent layout smoke failed: %s" % [layout_percent, status])
+		print("LAYOUT_%d status=error checks=%d problem=%s" % [layout_percent, checks, status])
 		get_tree().quit(1)
+
+
+## Probe scale for the shared 150%/200% layout contract. `--layout-scale=`
+## selects it; the default keeps `scripts/smoke_layout_150.sh` unchanged and
+## `scripts/smoke_layout_200.sh` passes 2.0.
+func _layout_smoke_scale() -> float:
+	for arg in _cli_args:
+		if arg.begins_with("--layout-scale="):
+			var parsed := arg.trim_prefix("--layout-scale=").to_float()
+			if is_finite(parsed):
+				return clampf(parsed, 1.0, 2.0)
+	return 1.5
+
+
+## Apply a layout probe scale. Values the setting lists go through
+## `MenuSettings.apply_ui_scale`; an unlisted original window factor is
+## restored directly so nothing is sanitized away.
+func _apply_layout_probe_scale(scale: float) -> void:
+	if MenuSettings.UI_SCALE_PERCENTS.has(roundi(scale * 100.0)):
+		MenuSettings.apply_ui_scale(scale)
+	else:
+		get_window().content_scale_factor = scale
 
 
 ## Every Settings row at 150% scale: the row and each label/option control must
@@ -15144,6 +15170,8 @@ func _run_ui_scale_smoke() -> void:
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale("1.5"), MenuSettings.DEFAULT_UI_SCALE)
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale(NAN), MenuSettings.DEFAULT_UI_SCALE)
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale(1.5), 1.5)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(2.0), 2.0)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(3.0), 2.0)
 	):
 		status = "sanitize"
 	checks += 1
@@ -15164,6 +15192,12 @@ func _run_ui_scale_smoke() -> void:
 	checks += 1
 	if not is_equal_approx(_ui_scale, 1.5):
 		status = "ui_scale"
+	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(200))
+	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(200))
+	checks += 1
+	if not is_equal_approx(_ui_scale, 2.0) \
+		or not is_equal_approx(get_window().content_scale_factor, 2.0):
+		status = "ui_scale_200"
 	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(125))
 	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(125))
 	checks += 1
@@ -15187,6 +15221,9 @@ func _run_ui_scale_smoke() -> void:
 	checks += 1
 	if _settings_ui_scale.get_item_text(2) != "150%":
 		status = "en_option"
+	checks += 1
+	if _settings_ui_scale.get_item_text(3) != "200%":
+		status = "en_option_200"
 
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(absolute)
@@ -16858,6 +16895,7 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.ui_scale.100",
 		"base.ui.menu.settings.ui_scale.125",
 		"base.ui.menu.settings.ui_scale.150",
+		"base.ui.menu.settings.ui_scale.200",
 		"base.ui.menu.a11y.vsync_hint",
 		"base.ui.menu.a11y.fps_cap_hint",
 		"base.ui.menu.a11y.ui_scale_hint",

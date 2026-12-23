@@ -2,7 +2,7 @@
 title: Screen Reader Pass
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - accessibility
@@ -22,7 +22,7 @@ tags:
 - **Linux:** Orca 46+ with Speech Dispatcher (or a desktop screen reader of choice).
 - **Windows:** NVDA 2025+ (primary) and Narrator as a second opinion.
 - Start with `./run.sh` and the EN locale; repeat key screens in DE.
-- Log the screen reader version, OS, display scaling, and whether UI scale is 100/125/150%.
+- Log the screen reader version, OS, display scaling, and whether UI scale is 100/125/150/200%.
 
 Report a defect when: a control is silent, the name is a raw key (`base.ui...`), the description is stale after a value change, focus jumps outside the intended surface, a live region never announces, or two controls have identical indistinguishable names.
 

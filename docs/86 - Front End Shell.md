@@ -113,7 +113,7 @@ The Settings overlay persists `[display] vsync` and `[display] fps_cap` alongsid
 
 ## UI scale (2026-12-09)
 
-The Settings overlay persists `[display] ui_scale` at 100/125/150%. Applying it
+The Settings overlay persists `[display] ui_scale` at 100/125/150/200%. Applying it
 sets the root window's `content_scale_factor`, so menus, HUD, and the 3D view
 scale together in logical units. The value is live-previewed, saved with the
 other display settings, restored by Cancel, and sanitized to 100% for unknown
@@ -166,6 +166,22 @@ long-text** pass built from `scripts/check_pseudo_locale.py` (no second
 generator). It also asserts the longest settings string stays within 120
 characters. Marker `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok
 scale=1.5` (`scripts/smoke_layout_150.sh`).
+
+## 200% layout contract (2026-12-23)
+
+The UI-scale setting ships 100/125/150/200%, matching [[13 - Art Direction]]'s
+scalable-text target. The 200% probe applies the real 200% option and re-runs
+the long-text contract:
+the main menu at 1280×720 (logical 640×360) covers EN/DE/pseudo labels, the
+Settings scroll extent, and the action buttons, and the real world scene at
+1920×1080 (logical 960×540) audits the HUD, the F1 dashboard, and the pause
+overlay for controls outside the viewport or text squeezed below its minimum
+size. Markers `LAYOUT_200 status=ok checks=14 en=ok de=ok pseudo=ok scale=2.0`
+and `LAYOUT_200_WORLD status=ok checks=10 hud=1 pause=1 dashboard=1 en=1 de=1
+pseudo=1 readonly=1` (`scripts/smoke_layout_200.sh`). The HUD bottom strip
+pins its side stacks to the viewport edges and shrinks the pad strip when the
+logical width is below 1448 px, and the pause column scrolls on short
+viewports; both changes are no-ops at their authored sizes.
 
 ## Movement key schemes (2026-12-10)
 
