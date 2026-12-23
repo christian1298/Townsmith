@@ -27,6 +27,7 @@ extends Control
 const UiMotion = preload("res://ui_motion.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const PANEL_WIDTH := 392.0
 const SIDE_MARGIN := 16.0
@@ -38,8 +39,6 @@ const A11Y_NAME_MAX := 120
 const A11Y_LIVE_MAX := 120
 const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 
 ## D-023 execution order. The last entry is the finished state, not a build
 ## phase; `phase_index` 7 and `phase` "complete" select it.
@@ -240,13 +239,7 @@ func _build_ui() -> void:
 	_panel.offset_bottom = -BOTTOM_MARGIN
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.94)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.62)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(12)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -256,21 +249,22 @@ func _build_ui() -> void:
 
 	_title = Label.new()
 	_title.name = "Title"
-	_title.add_theme_font_size_override("font_size", 18)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_heading = Label.new()
 	_heading.name = "Heading"
 	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_heading.add_theme_font_size_override("font_size", 14)
+	_heading.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_heading.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_heading)
 
 	_phase_strip = Label.new()
 	_phase_strip.name = "PhaseStrip"
 	_phase_strip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_phase_strip.add_theme_font_size_override("font_size", 11)
-	_phase_strip.add_theme_color_override("font_color", Color(0.68, 0.74, 0.84))
+	_phase_strip.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_phase_strip.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_phase_strip)
 
 	var scroll := ScrollContainer.new()
@@ -302,22 +296,23 @@ func _build_ui() -> void:
 		var label := Label.new()
 		label.name = "Label"
 		label.custom_minimum_size = Vector2(118.0, 0.0)
-		label.add_theme_font_size_override("font_size", 12)
-		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		line.add_child(label)
 
 		var value := Label.new()
 		value.name = "Value"
 		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		value.add_theme_font_size_override("font_size", 13)
+		value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		value.add_theme_color_override("font_color", Design.TEXT)
 		line.add_child(value)
 
 		var reason := Label.new()
 		reason.name = "Reason"
 		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		reason.add_theme_font_size_override("font_size", 11)
-		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		reason.visible = false
 		row.add_child(reason)
 
@@ -344,8 +339,8 @@ func _build_ui() -> void:
 	_repair_benefit = Label.new()
 	_repair_benefit.name = "RepairBenefit"
 	_repair_benefit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_repair_benefit.add_theme_font_size_override("font_size", 11)
-	_repair_benefit.add_theme_color_override("font_color", Color(0.72, 0.86, 0.68))
+	_repair_benefit.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_repair_benefit.add_theme_color_override("font_color", Design.SUCCESS)
 	_repair_benefit.visible = false
 	column.add_child(_repair_benefit)
 
@@ -362,15 +357,15 @@ func _build_ui() -> void:
 	_hint = Label.new()
 	_hint.name = "Hint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 11)
-	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 	_status = Label.new()
 	_status.name = "ExportStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", Color(0.78, 0.86, 0.92))
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_status.add_theme_color_override("font_color", Design.TEXT)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -401,8 +396,7 @@ func _build_operations_section() -> void:
 
 	_ops_title = Label.new()
 	_ops_title.name = "OperationsTitle"
-	_ops_title.add_theme_font_size_override("font_size", 13)
-	_ops_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.section_label(_ops_title)
 	_ops_section.add_child(_ops_title)
 
 	for row_def in OPERATION_ROWS:
@@ -423,22 +417,23 @@ func _build_operations_section() -> void:
 		var label := Label.new()
 		label.name = "Label"
 		label.custom_minimum_size = Vector2(118.0, 0.0)
-		label.add_theme_font_size_override("font_size", 12)
-		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		line.add_child(label)
 
 		var value := Label.new()
 		value.name = "Value"
 		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		value.add_theme_font_size_override("font_size", 13)
+		value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		value.add_theme_color_override("font_color", Design.TEXT)
 		line.add_child(value)
 
 		var reason := Label.new()
 		reason.name = "Reason"
 		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		reason.add_theme_font_size_override("font_size", 11)
-		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		reason.visible = false
 		row.add_child(reason)
 
@@ -465,8 +460,7 @@ func _build_context_section() -> void:
 
 	_context_title = Label.new()
 	_context_title.name = "ContextTitle"
-	_context_title.add_theme_font_size_override("font_size", 13)
-	_context_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.section_label(_context_title)
 	_context_section.add_child(_context_title)
 
 	for row_def in CONTEXT_ROWS:
@@ -487,22 +481,22 @@ func _build_context_section() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 24.0)
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		button.add_theme_font_size_override("font_size", 13)
-		button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
-		button.add_theme_color_override("font_focus_color", Color(0.88, 0.91, 0.95))
-		button.add_theme_color_override("font_hover_color", Color(0.88, 0.91, 0.95))
-		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_context_focus_ring())
+		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		button.add_theme_color_override("font_color", Design.TEXT)
+		button.add_theme_color_override("font_focus_color", Design.TEXT)
+		button.add_theme_color_override("font_hover_color", Design.TEXT)
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.pressed.connect(_on_context_row_pressed.bind(field))
 		row.add_child(button)
 
 		var reason := Label.new()
 		reason.name = "Reason"
 		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		reason.add_theme_font_size_override("font_size", 11)
-		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		reason.visible = false
 		row.add_child(reason)
 
@@ -513,15 +507,6 @@ func _build_context_section() -> void:
 		}
 		_context_values[field] = NOT_AVAILABLE
 		_context_missing[field] = false
-
-
-func _make_context_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 ## Material upgrade section (D-024 tiers). It sits outside the read-only
@@ -538,8 +523,7 @@ func _build_upgrade_section(column: VBoxContainer) -> void:
 
 	_upgrade_title = Label.new()
 	_upgrade_title.name = "UpgradeTitle"
-	_upgrade_title.add_theme_font_size_override("font_size", 13)
-	_upgrade_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.section_label(_upgrade_title)
 	_upgrade_section.add_child(_upgrade_title)
 
 	for row_def in UPGRADE_ROWS:
@@ -559,22 +543,23 @@ func _build_upgrade_section(column: VBoxContainer) -> void:
 		var label := Label.new()
 		label.name = "Label"
 		label.custom_minimum_size = Vector2(118.0, 0.0)
-		label.add_theme_font_size_override("font_size", 12)
-		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		line.add_child(label)
 
 		var value := Label.new()
 		value.name = "Value"
 		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		value.add_theme_font_size_override("font_size", 13)
+		value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		value.add_theme_color_override("font_color", Design.TEXT)
 		line.add_child(value)
 
 		var reason := Label.new()
 		reason.name = "Reason"
 		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		reason.add_theme_font_size_override("font_size", 11)
-		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+		reason.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		reason.visible = false
 		row.add_child(reason)
 
@@ -604,7 +589,7 @@ func _build_upgrade_section(column: VBoxContainer) -> void:
 	_upgrade_confirm_label = Label.new()
 	_upgrade_confirm_label.name = "ConfirmLabel"
 	_upgrade_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_upgrade_confirm_label.add_theme_font_size_override("font_size", 12)
+	_upgrade_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_upgrade_confirm_box.add_child(_upgrade_confirm_label)
 
 	var confirm_row := HBoxContainer.new()
@@ -657,28 +642,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.custom_minimum_size = Vector2(0.0, 30.0)
 	button.visible = false
 	button.disabled = true
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
-	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
-	normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	var disabled := normal.duplicate() as StyleBoxFlat
-	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
-	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
-	button.add_theme_stylebox_override("disabled", disabled)
-	button.add_theme_stylebox_override("focus", _make_context_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
