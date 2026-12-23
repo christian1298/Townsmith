@@ -722,7 +722,7 @@ func _layer_signature(panel, layer: String) -> String:
 			parts.append("context=" + _color_sig(panel._palette["road_context_regions"]))
 			for marker in panel._event_markers:
 				parts.append("event.%d=%s/%s/%s" % [
-					int(marker["id"]), str(marker["status"]),
+					int(marker["id"]), str(marker["status"]), str(marker["kind"]),
 					_color_sig(marker["color"] as Color),
 				])
 	return "\n".join(parts)
@@ -899,6 +899,25 @@ func _fixture_panel_checks() -> bool:
 		and _color_exact(panel._kind_color("work"), Minimap.WORK_COLOR)
 		and _color_exact(panel._kind_color("civic"), Minimap.CIVIC_COLOR),
 		"panel.off_kind_literals") and ok
+
+	# The Events signature names status, kind, and color for every marker. A
+	# dropped format argument used to leave the raw `%` template in the
+	# signature while the engine logged "String formatting error".
+	panel.set_layer(Minimap.LAYER_EVENTS)
+	var event_lines := 0
+	for line in _layer_signature(panel, Minimap.LAYER_EVENTS).split("\n"):
+		if not line.begins_with("event."):
+			continue
+		event_lines += 1
+		var parts := line.split("=", true, 1)
+		ok = _check(
+			parts.size() == 2
+				and not line.contains("%")
+				and str(parts[1]).split("/").size() == 3,
+			"events.signature_fields"
+		) and ok
+	ok = _check(event_lines == panel._event_markers.size(), "events.signature_count") and ok
+	panel.set_layer("base")
 
 	# All five modes across all seven layers; non-off changes and preserves state.
 	var layer_mode_sigs := {}

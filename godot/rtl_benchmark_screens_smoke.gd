@@ -27,6 +27,7 @@ extends SceneTree
 const BenchScene = preload("res://bench_screen.tscn")
 const PlaytestScene = preload("res://playtest_capture.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
+const BenchRoute = preload("res://bench_route.gd")
 
 const PACK_DIR_NAME := "rtl_benchmark_screens_packs"
 const VIEWPORT := Vector2i(1920, 1080)
@@ -1063,11 +1064,32 @@ func _run() -> void:
 	root.size = VIEWPORT
 	_width = float(VIEWPORT.x)
 	await _frames(2)
+	_check_bench_route_pose()
 	await _run_bench_screen()
 	await _run_playtest_capture()
 	if not _pack_dir.is_empty():
 		_remove_dir_tree(_pack_dir)
 	_report()
+
+
+## The playback preview poses its camera before the node enters the tree, where
+## `Camera3D.look_at` refuses to rotate. `apply_pose` must still orient the
+## camera (via the position-taking variant) and report success.
+func _check_bench_route_pose() -> void:
+	var camera := Camera3D.new()
+	var pos := Vector3(4.0, 3.0, 2.0)
+	var look := Vector3(9.0, 3.0, 2.0)
+	_check(BenchRoute.apply_pose(camera, pos, look), "bench_route.pose_applied")
+	_check(camera.position == pos, "bench_route.pose_position")
+	var forward := -camera.basis.z
+	_check(forward.dot((look - pos).normalized()) > 0.999, "bench_route.pose_forward")
+	var vertical := Vector3(4.0, 13.0, 2.0)
+	_check(BenchRoute.apply_pose(camera, pos, vertical), "bench_route.pose_vertical")
+	_check(
+		(-camera.basis.z).dot((vertical - pos).normalized()) > 0.999,
+		"bench_route.pose_vertical_forward"
+	)
+	camera.free()
 
 
 func _report() -> void:

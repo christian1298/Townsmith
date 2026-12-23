@@ -43,5 +43,12 @@ static func apply_pose(camera: Camera3D, pos: Vector3, look: Vector3) -> bool:
 	var up := Vector3.UP
 	if absf(forward.normalized().dot(Vector3.UP)) > VERTICAL_DOT:
 		up = Vector3.FORWARD
-	camera.look_at(look, up)
+	# `look_at` requires the node to be inside the tree; the benchmark preview
+	# poses its camera while building the UI, before it is added. The
+	# position-taking variant is the engine's documented substitute there and is
+	# equivalent for an unparented camera (local == global).
+	if camera.is_inside_tree():
+		camera.look_at(look, up)
+	else:
+		camera.look_at_from_position(pos, look, up)
 	return true
