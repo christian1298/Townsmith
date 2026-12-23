@@ -954,6 +954,11 @@ var hud_panel: PanelContainer
 ## Scrollable stats column inside `hud_panel` (docs/13 §7.1). It keeps the
 ## panel bounded above the bottom HUD clusters without dropping any line.
 var hud_stats_scroll: ScrollContainer
+## Bounded scroll around the instruction block inside the stats column. At
+## 150/200% UI scale the logical viewport is short and narrow, so the wrapped
+## instructions would otherwise push the Selected/Target lines out of the
+## panel; this keeps them reachable instead of silently clipping them.
+var hud_instructions_scroll: ScrollContainer
 var campaign_panel: PanelContainer
 ## Non-modal first-hour guide (docs/94). The world owns its live state and
 ## supplies it through `_refresh_first_hour_guide`; the card owns presentation,
@@ -4659,6 +4664,8 @@ func _apply_hud_theme(force := false) -> void:
 		_apply_hud_panel_style(hud_panel)
 	if hud_stats_scroll != null and is_instance_valid(hud_stats_scroll):
 		hud_stats_scroll.theme = Design.scroll_theme()
+	if hud_instructions_scroll != null and is_instance_valid(hud_instructions_scroll):
+		hud_instructions_scroll.theme = Design.scroll_theme()
 	# The F1 dashboard is also hosted under the HUD CanvasLayer, so it needs the
 	# same explicit token styling instead of Godot's default dark panel.
 	if dashboard_panel != null and is_instance_valid(dashboard_panel):
@@ -4695,6 +4702,20 @@ func _apply_hud_theme(force := false) -> void:
 
 ## Minimum space kept clear under the stats column for the bottom build strip.
 const HUD_STATS_BOTTOM_RESERVE := 72.0
+## Authored stats-column width (docs/13 §7.1), left margin, and the floor it
+## may shrink to on a narrow logical viewport. At 200% UI scale a 1080p window
+## is 960 px wide, so the centred First Settlement card starts at x=300; the
+## column clamps left of it instead of running underneath it.
+const HUD_STATS_NATURAL_WIDTH := 620.0
+const HUD_STATS_SCREEN_MARGIN := 16.0
+const HUD_STATS_MIN_WIDTH := 220.0
+## Gap kept between the stats column and the centred campaign card.
+const HUD_STATS_CAMPAIGN_GAP := 8.0
+## Share of the stats-column height the instruction block may occupy. The
+## Selected/Target lines sit directly below it and must stay visible; the
+## block scrolls when its wrapped text does not fit.
+const HUD_INSTRUCTIONS_MAX_SHARE := 0.5
+const HUD_INSTRUCTIONS_MIN_HEIGHT := 96.0
 ## Space kept clear under the F1 dashboard for the right-side action stack;
 ## its highest button (Locate / heatmap metric) starts 238 px above the bottom.
 const DASHBOARD_BOTTOM_RESERVE := 246.0
@@ -4875,8 +4896,9 @@ func _lift_wide_chip_lane_above_time_cluster() -> void:
 			chip.offset_bottom += shift
 
 
-## Keep the stats panel above the visible bottom-left clusters. Cheap and
-## idempotent: it only writes the panel's bottom offset.
+## Keep the stats panel above the visible bottom-left clusters and clear of the
+## centred campaign card. Cheap and idempotent: it only writes the panel's
+## offsets and the instruction block's bound.
 func _sync_hud_stats_bounds() -> void:
 	for raw in _hud_stats_widgets():
 		if raw is Control and is_instance_valid(raw):
@@ -4887,6 +4909,59 @@ func _sync_hud_stats_bounds() -> void:
 	if hud_panel == null or not is_instance_valid(hud_panel):
 		return
 	hud_panel.offset_bottom = -_hud_stats_bottom_reserve()
+	_sync_hud_stats_width()
+	_sync_hud_instructions_height()
+
+
+## Clamp the stats column so it never runs under the centred campaign card
+## (150/200% UI scale). The card is centre-anchored and the column margin is
+## symmetric, so the authored LTR offsets keep the RTL-mirrored column clear
+## too. At 1920 px the authored 620 px is restored exactly.
+func _sync_hud_stats_width() -> void:
+	if hud_root == null or not is_instance_valid(hud_root) or hud_panel == null \
+			or not is_instance_valid(hud_panel):
+		return
+	var viewport_width := hud_root.size.x
+	if viewport_width <= 0.0:
+		return
+	var max_width := viewport_width - HUD_STATS_SCREEN_MARGIN * 2.0
+	if campaign_panel != null and is_instance_valid(campaign_panel) \
+			and campaign_panel.is_visible_in_tree():
+		var campaign_left := viewport_width * 0.5 + campaign_panel.offset_left
+		max_width = minf(
+			max_width, campaign_left - HUD_STATS_CAMPAIGN_GAP - HUD_STATS_SCREEN_MARGIN
+		)
+	var stats_width := clampf(max_width, HUD_STATS_MIN_WIDTH, HUD_STATS_NATURAL_WIDTH)
+	hud_panel.offset_right = hud_panel.offset_left + stats_width
+
+
+## Bound the instruction block so the Selected/Target lines stay visible in a
+## short column. The block keeps its own scroll when the wrapped text does not
+## fit; at 100% the full text fits, so nothing moves.
+func _sync_hud_instructions_height() -> void:
+	if hud_instructions_scroll == null or not is_instance_valid(hud_instructions_scroll) \
+			or hud == null or not is_instance_valid(hud) \
+			or hud_root == null or not is_instance_valid(hud_root):
+		return
+	var available := hud_root.size.y - HUD_STATS_SCREEN_MARGIN - _hud_stats_bottom_reserve()
+	if available <= 0.0:
+		return
+	var content := hud.size.y
+	if content <= 0.0:
+		for index in hud.get_line_count():
+			content += hud.get_line_height(index)
+	var cap := maxf(HUD_INSTRUCTIONS_MIN_HEIGHT, available * HUD_INSTRUCTIONS_MAX_SHARE)
+	var target := minf(content, cap)
+	# Keep whole lines in the bounded block: a half-clipped last line is not
+	# reachable feedback, it just looks truncated. Line k starts at
+	# k * (line height + spacing), so the block must end on one.
+	var line_height := hud.get_line_height(0)
+	if line_height > 0.0 and target < content:
+		var line_step: float = line_height + float(hud.get_theme_constant("line_spacing"))
+		var lines := maxi(1, int(floorf((target - line_height) / line_step)) + 1)
+		target = float(lines - 1) * line_step + line_height
+	if absf(hud_instructions_scroll.custom_minimum_size.y - target) > 0.5:
+		hud_instructions_scroll.custom_minimum_size.y = target
 
 
 ## Stats-column card: the shared card surface plus the HUD's compact interior
@@ -4941,12 +5016,11 @@ func _setup_ui() -> void:
 	panel.anchor_right = 0.0
 	panel.anchor_top = 0.0
 	panel.anchor_bottom = 1.0
-	panel.offset_left = 16.0
-	panel.offset_right = 636.0
-	panel.offset_top = 16.0
+	panel.offset_left = HUD_STATS_SCREEN_MARGIN
+	panel.offset_right = HUD_STATS_SCREEN_MARGIN + HUD_STATS_NATURAL_WIDTH
+	panel.offset_top = HUD_STATS_SCREEN_MARGIN
 	panel.offset_bottom = -HUD_STATS_BOTTOM_RESERVE
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.custom_minimum_size = Vector2(620.0, 0.0)
 	_apply_hud_panel_style(panel)
 	hud_root.add_child(panel)
 	# The stats column is read-only debug detail: it must never steal wheel or
@@ -4968,13 +5042,31 @@ func _setup_ui() -> void:
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hud_stats_scroll.add_child(box)
+	# The instruction block gets its own bounded scroll: at large UI scales the
+	# column is short, and the Selected/Target lines directly below must stay
+	# visible instead of being pushed under the panel edge. The inner scrollbar
+	# stays draggable while the block itself never steals wheel input.
+	hud_instructions_scroll = ScrollContainer.new()
+	hud_instructions_scroll.name = "HudInstructionsScroll"
+	hud_instructions_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hud_instructions_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	hud_instructions_scroll.focus_mode = Control.FOCUS_NONE
+	hud_instructions_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_instructions_scroll.theme = Design.scroll_theme()
+	box.add_child(hud_instructions_scroll)
 	hud = Label.new()
+	hud.name = "Instructions"
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# Inside the scroll the label has no container stretching it, so it must
+	# ask for the full width itself; otherwise the wrap collapses to one
+	# character per line.
+	hud.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# Top-bar indicators read as primary text; the long status block below is
 	# secondary detail.
 	_style_hud_label(hud, "text", Design.TYPE_BODY)
-	box.add_child(hud)
+	hud.resized.connect(_sync_hud_instructions_height)
+	hud_instructions_scroll.add_child(hud)
 	status_label = Label.new()
 	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -16552,6 +16644,9 @@ func _update_hud() -> void:
 			status_label.text += "\n" + waste_warning
 	_refresh_time_controls()
 	_refresh_first_hour_guide()
+	# The instruction/status text just changed: re-bound the instruction block
+	# for the new wrap so Selected/Target stay visible in a short column.
+	_sync_hud_stats_bounds()
 
 
 ## One bounded waste read per second. The panel formats the same dictionary,
