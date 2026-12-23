@@ -260,6 +260,7 @@ SMOKES=(
   smoke_minimap_legend_export
   smoke_color_mode_export
   smoke_ui_theme
+  smoke_pack_theme
 )
 
 # --- shared helpers --------------------------------------------------------

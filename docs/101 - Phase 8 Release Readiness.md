@@ -492,6 +492,19 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Docs and decision records (#1251/#1252) | **Ready** | Q-116/Q-118 moved out of the Answered table to `Proposed answer: D-036/D-037 (proposed), open until accepted`; D-054/D-055 and Q-132 future-dated entries corrected to their real landing dates (2026-12-19 / 2026-12-21). | — |
 | Wave 100 integration | **Ready** | One missing smoke registered in `scripts/run_standalone_ui_smokes.sh` (218 unique); locale floors raised to `editor=399`, `world=7556`, `content=34`; docs/16/97/100/101 updated; all 13 new UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
 
+### Wave 101 integration additions (2026-12-23)
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Design-system migration batch (#1273/#1275/#1277/#1278/#1279/#1280/#1281/#1282/#1289) | **Ready** | `BUILDING_DETAIL checks=32`, `CITIZEN_DETAIL checks=46`, `SAVE_SLOTS_SMOKE status=ok`, `LANGUAGE_PACKS_EXPORT checks=32`, `DISTRICT_POLICY_UI checks=68`, `KEYBIND_PROFILES checks=226`, `FIRST_HOUR_GUIDE_EXPORT checks=65`, `CHAT_EXPORT checks=66`, `PERF_HUD checks=59`; saved panels/modals now use shared tokens, row states, and type scale. | — |
+| Light theme variant and setting (#1274) | **Ready** | `UI_THEME status=ok checks=275 ... light=1`; persisted `[accessibility] ui_theme` with live preview, Cancel/Reset/Save, 30-key settings export; docs/13/102. | — |
+| Pack theme overrides (#1287) | **Ready** | `PACK_THEME status=ok checks=131 valid=1 merge=1 invalid=1 base=1 unload=1 deterministic=1`; validated allowlisted color tokens from resource packs, fail-closed, live apply, root theme instance kept stable; docs/06 §6.5. | — |
+| Faint text WCAG AA (#1286) | **Ready** | `CONTRAST_AUDIT status=ok modes=5 rows=110 min=4.64 fails=0 large=11`; TEXT_FAINT now passes AA on surface/surface_alt/bg in both themes and is audited. | — |
+| Minimap focus de-duplication (#1283) | **Ready** | `MINIMAP_COLOR_MODE checks=576`; `Minimap.FOCUS_COLOR` resolves from `Design.FOCUS` with a pinned token check; two legend audit rows added (106 rows). | — |
+| Tooling: docs validator, visual regression, check filter, error sweep (#1271/#1276/#1285/#1288) | **Ready** | `DOCS files=111 errors=0 warnings=0`; `VISUAL status=ok images=6 changed=0`; `REPO_TOOLING_SMOKE checks=161`; 12 UI shards and 4 M0 shards with zero remaining script errors after fixing the minimap format string and the out-of-tree bench camera. | — |
+| Docs refresh (#1284) | **Ready** | docs/00 status row and reading path, docs/13 §7 inventory reconciled (one row per surface, dark+light), validator clean. | — |
+| Wave 101 integration | **Ready** | `smoke_pack_theme` registered (219 unique); locale floors raised to `editor=399`, `world=7560`, `content=34`; docs/16/97/100/101 updated; UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
+
 ## 3. Exit-criteria gate
 
 The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
