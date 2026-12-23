@@ -848,6 +848,7 @@ func refresh(messages: Array, context: Dictionary = {}) -> Dictionary:
 	_refresh_history_ui()
 	_refresh_live_region()
 	_sync_actions()
+	_wire_focus_ring()
 	return state()
 
 func state() -> Dictionary:
@@ -2347,6 +2348,7 @@ func _refresh_history_ui() -> void:
 	_refresh_history_status()
 	_refresh_muted_ui()
 	_sync_actions()
+	_wire_focus_ring()
 
 
 func _refresh_muted_ui() -> void:
@@ -2420,6 +2422,7 @@ func _refresh_muted_ui() -> void:
 	if _unmute_all_button != null:
 		_unmute_all_button.visible = true
 	_refresh_muted_labels()
+	_wire_focus_ring()
 
 
 func _release_focus() -> void:
@@ -3738,7 +3741,7 @@ func focus_style_present() -> bool:
 func focus_neighbors_ok() -> bool:
 	if _rows.size() < 2:
 		return false
-	for row in _rows:
+	for row in _focus_stops(_rows):
 		if row.focus_neighbor_top.is_empty() or row.focus_neighbor_bottom.is_empty():
 			return false
 	return true
@@ -3887,63 +3890,83 @@ func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY
 		button.add_theme_color_override(item, colors[item])
 
 
+## A control is a focus stop only while it is visible, enabled, and FOCUS_ALL.
+## Ring links must skip anything else or arrows land on dead controls.
+func _focus_stop(control: Control) -> bool:
+	return control != null and is_instance_valid(control) and control.is_inside_tree() \
+		and control.is_visible_in_tree() and control.focus_mode != Control.FOCUS_NONE \
+		and not (control is BaseButton and (control as BaseButton).disabled)
+
+
+func _focus_stops(controls: Array) -> Array[Button]:
+	var stops: Array[Button] = []
+	for control in controls:
+		if control is Button and _focus_stop(control):
+			stops.append(control)
+	return stops
+
+
+## Wire one vertical ring over the controls that can currently take focus.
+func _wire_closed_ring(controls: Array[Button]) -> void:
+	for index in controls.size():
+		var previous := controls[(index - 1 + controls.size()) % controls.size()]
+		var next := controls[(index + 1) % controls.size()]
+		controls[index].focus_neighbor_top = previous.get_path()
+		controls[index].focus_neighbor_bottom = next.get_path()
+
+
 func _wire_focus_ring() -> void:
-	for index in _rows.size():
-		var previous := _rows[(index - 1 + _rows.size()) % _rows.size()]
-		var next := _rows[(index + 1) % _rows.size()]
-		_rows[index].focus_neighbor_top = previous.get_path()
-		_rows[index].focus_neighbor_bottom = next.get_path()
-		_rows[index].focus_neighbor_left = _mute_buttons[index].get_path()
-		_rows[index].focus_neighbor_right = _ack_buttons[index].get_path()
-		var ack_previous := _ack_buttons[(index - 1 + _ack_buttons.size()) % _ack_buttons.size()]
-		var ack_next := _ack_buttons[(index + 1) % _ack_buttons.size()]
-		_ack_buttons[index].focus_neighbor_top = ack_previous.get_path()
-		_ack_buttons[index].focus_neighbor_bottom = ack_next.get_path()
-		_ack_buttons[index].focus_neighbor_left = _rows[index].get_path()
-		_ack_buttons[index].focus_neighbor_right = _mute_buttons[index].get_path()
-		var mute_previous := _mute_buttons[(index - 1 + _mute_buttons.size()) % _mute_buttons.size()]
-		var mute_next := _mute_buttons[(index + 1) % _mute_buttons.size()]
-		_mute_buttons[index].focus_neighbor_top = mute_previous.get_path()
-		_mute_buttons[index].focus_neighbor_bottom = mute_next.get_path()
-		_mute_buttons[index].focus_neighbor_left = _ack_buttons[index].get_path()
-		_mute_buttons[index].focus_neighbor_right = _rows[index].get_path()
-	var history_controls: Array[Button] = []
-	for button in _history_buttons:
-		history_controls.append(button)
-	history_controls.append(_clear_button)
-	history_controls.append(_history_sort_button)
-	history_controls.append(_history_copy_button)
-	history_controls.append(_history_export_button)
-	for index in history_controls.size():
-		var previous := history_controls[(index - 1 + history_controls.size()) % history_controls.size()]
-		var next := history_controls[(index + 1) % history_controls.size()]
-		history_controls[index].focus_neighbor_top = previous.get_path()
-		history_controls[index].focus_neighbor_bottom = next.get_path()
-	if _history_copy_button != null and _history_export_button != null:
+	if not is_inside_tree():
+		return
+	var rows := _focus_stops(_rows)
+	var acks := _focus_stops(_ack_buttons)
+	var mutes := _focus_stops(_mute_buttons)
+	_wire_closed_ring(rows)
+	_wire_closed_ring(acks)
+	_wire_closed_ring(mutes)
+	for index in rows.size():
+		rows[index].focus_neighbor_left = (
+			mutes[index].get_path() if index < mutes.size() else rows[index].get_path())
+		rows[index].focus_neighbor_right = (
+			acks[index].get_path() if index < acks.size() else rows[index].get_path())
+	for index in acks.size():
+		acks[index].focus_neighbor_left = (
+			rows[index].get_path() if index < rows.size() else acks[index].get_path())
+		acks[index].focus_neighbor_right = (
+			mutes[index].get_path() if index < mutes.size() else acks[index].get_path())
+	for index in mutes.size():
+		mutes[index].focus_neighbor_left = (
+			acks[index].get_path() if index < acks.size() else mutes[index].get_path())
+		mutes[index].focus_neighbor_right = (
+			rows[index].get_path() if index < rows.size() else mutes[index].get_path())
+	var history := _focus_stops(_history_buttons)
+	for extra in [
+		_clear_button, _history_sort_button, _history_copy_button,
+		_history_export_button,
+	]:
+		if _focus_stop(extra):
+			history.append(extra)
+	_wire_closed_ring(history)
+	if _focus_stop(_history_sort_button):
+		_history_sort_button.focus_neighbor_left = _history_sort_button.get_path()
+		_history_sort_button.focus_neighbor_right = _history_sort_button.get_path()
+	if _focus_stop(_history_copy_button) and _focus_stop(_history_export_button):
 		_history_copy_button.focus_neighbor_left = _history_export_button.get_path()
 		_history_copy_button.focus_neighbor_right = _history_export_button.get_path()
 		_history_export_button.focus_neighbor_left = _history_copy_button.get_path()
 		_history_export_button.focus_neighbor_right = _history_copy_button.get_path()
-	if _history_sort_button != null:
-		_history_sort_button.focus_neighbor_left = _history_sort_button.get_path()
-		_history_sort_button.focus_neighbor_right = _history_sort_button.get_path()
-	var muted_controls: Array[Button] = []
-	for button in _muted_buttons:
-		muted_controls.append(button)
-	muted_controls.append(_unmute_all_button)
-	for index in muted_controls.size():
-		var previous := muted_controls[(index - 1 + muted_controls.size()) % muted_controls.size()]
-		var next := muted_controls[(index + 1) % muted_controls.size()]
-		muted_controls[index].focus_neighbor_top = previous.get_path()
-		muted_controls[index].focus_neighbor_bottom = next.get_path()
-	if _copy_button != null and _export_button != null:
+	var muted := _focus_stops(_muted_buttons)
+	if _focus_stop(_unmute_all_button):
+		muted.append(_unmute_all_button)
+	_wire_closed_ring(muted)
+	if _focus_stop(_copy_button) and _focus_stop(_export_button):
 		_copy_button.focus_neighbor_left = _export_button.get_path()
 		_copy_button.focus_neighbor_right = _export_button.get_path()
 		_export_button.focus_neighbor_left = _copy_button.get_path()
 		_export_button.focus_neighbor_right = _copy_button.get_path()
-		var top_anchor: Control = _unmute_all_button
-		if top_anchor == null:
-			top_anchor = _copy_button
+		var top_anchor: Control = _copy_button
+		if _focus_stop(_unmute_all_button):
+			top_anchor = _unmute_all_button
 		_copy_button.focus_neighbor_top = top_anchor.get_path()
 		_export_button.focus_neighbor_top = top_anchor.get_path()
 		_copy_button.focus_neighbor_bottom = _copy_button.get_path()

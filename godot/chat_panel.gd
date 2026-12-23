@@ -609,6 +609,7 @@ func _sync_copy_control() -> void:
 		_export_button.disabled = not has_entries
 	if not has_entries and (_focus_id == COPY_TARGET or _focus_id == EXPORT_TARGET):
 		_set_focus("draft", false)
+	_wire_focus_chain()
 
 
 func _export_focusable() -> bool:
@@ -1707,6 +1708,7 @@ func _sync_virtual_keyboard(show_keyboard: bool) -> void:
 
 ## Hiding the panel ends gamepad editing; the focus ring is kept in sync too.
 func _on_visibility_changed() -> void:
+	_wire_focus_chain()
 	_update_focus_ring()
 	if not visible:
 		_sync_virtual_keyboard(false)
@@ -1935,7 +1937,6 @@ func _apply_button_kind(
 ## Shift+Tab), one shared input handler, and a focus listener that keeps the
 ## logical target and the visible ring in sync with the engine focus owner.
 func _wire_focus_targets() -> void:
-	var controls: Array = []
 	for target in FOCUS_TARGETS:
 		var control := _focus_control(target)
 		if control == null:
@@ -1945,6 +1946,26 @@ func _wire_focus_targets() -> void:
 		control.focus_exited.connect(_on_focus_exited.bind(target))
 		control.gui_input.connect(_on_focusable_gui_input.bind(target))
 		control.resized.connect(_update_focus_ring)
+	_wire_focus_chain()
+	resized.connect(_update_focus_ring)
+	visibility_changed.connect(_on_visibility_changed)
+
+
+## Rebuild the explicit Tab chain over the targets that can currently take
+## focus. Disabled read-only actions (empty transcript) stay out so Tab never
+## lands on a dead Copy/Export control.
+func _wire_focus_chain() -> void:
+	if not is_inside_tree():
+		return
+	var controls: Array = []
+	for target in FOCUS_TARGETS:
+		var control := _focus_control(target)
+		if control == null or not is_instance_valid(control):
+			continue
+		if control is BaseButton and (control as BaseButton).disabled:
+			continue
+		if not control.is_visible_in_tree():
+			continue
 		controls.append(control)
 	for index in controls.size():
 		var control: Control = controls[index]
@@ -1952,8 +1973,6 @@ func _wire_focus_targets() -> void:
 		control.focus_previous = control.get_path_to(
 			controls[(index - 1 + controls.size()) % controls.size()]
 		)
-	resized.connect(_update_focus_ring)
-	visibility_changed.connect(_on_visibility_changed)
 
 
 func _refresh_labels() -> void:
