@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - ui
@@ -174,8 +174,8 @@ Settings offers a **Movement keys** choice of WASD or arrow keys. It lives in
 editor and world cameras, previews live, restores on Cancel, and resets to WASD
 with **Reset defaults**. Per-action keyboard rebinding (`Rebind actions`,
 including the four time controls) and gamepad button rebinding (`Rebind
-gamepad buttons`) ship in the same file; see [[102 - Settings and
-Accessibility]]. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
+gamepad buttons`) ship in the same file; see
+[[102 - Settings and Accessibility]]. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
 (`scripts/smoke_keybinds.sh`).
 
 ## Color modes (2026-12-10)

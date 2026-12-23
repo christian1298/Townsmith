@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-23
 tags:
   - townsmith
   - moc
@@ -275,6 +275,7 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 - **Questions:** `Q-xxx`, tracked in [[09 - Open Questions]].
 - **Assumptions:** `A-xxx`, listed in [[09 - Open Questions]]. If an assumption is wrong, the plan changes.
 - **Links:** use Obsidian wikilinks, e.g. `[[03 - Voxel and Scale]]`.
+- **Docs validation:** `python3 scripts/check_docs.py` checks frontmatter, ADR/question IDs, wikilinks, and placeholders; `--json` prints one compact report and `--self-test` runs the fixture cases.
 - **Callouts:** `> [!info]`, `> [!warning]`, `> [!question]`, `> [!decision]`.
 - **Diagrams:** Mermaid code blocks render in Obsidian.
 - **No plugin dependency:** the vault must read correctly without Dataview, Templater, or community plugins.

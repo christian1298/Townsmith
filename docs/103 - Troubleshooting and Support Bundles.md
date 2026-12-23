@@ -2,7 +2,7 @@
 title: Troubleshooting and Support Bundles
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - support
@@ -331,5 +331,5 @@ Failures print one bounded object instead: `{"status":"error","code":"<stable co
 - [[102 - Settings and Accessibility]] — settings file schema and location.
 - [[107 - Privacy and Crash Consent]] — consent modes, local-only evidence, deletion, and store checklist.
 - [[75 - Save Load Stress]] — atomic writes and corruption behavior.
-- [[87 - Dedicated Server Operations]] — server logs and runbook.
+- [[104 - Dedicated Server Runbook]] — server logs and runbook.
 - [[101 - Phase 8 Release Readiness]] — crash-reporting gap and release gates.
