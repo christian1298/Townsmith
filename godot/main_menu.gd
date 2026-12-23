@@ -351,6 +351,7 @@ const LAYOUT_150_ROWS := [
 	"SensitivityRow",
 	"InvertYRow",
 	"ColorModeRow",
+	"ThemeRow",
 	"AutosaveRow",
 	"ReducedMotionRow",
 	"DayNightRow",
@@ -478,6 +479,13 @@ var _color_mode := MenuSettings.DEFAULT_COLOR_MODE
 var _open_color_mode := MenuSettings.DEFAULT_COLOR_MODE
 var _settings_color_mode_label: Label
 var _settings_color_mode: OptionButton
+## UI theme mode (docs/13 §7, docs/102). Dark is the default; Light is the
+## accessibility variant. The preview re-applies the root theme live; only Save
+## persists it, and Cancel restores the opening mode.
+var _theme_mode := MenuSettings.DEFAULT_UI_THEME
+var _open_theme_mode := MenuSettings.DEFAULT_UI_THEME
+var _settings_theme_label: Label
+var _settings_theme: OptionButton
 var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _open_autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _settings_autosave_label: Label
@@ -4231,6 +4239,30 @@ func _build_settings_overlay() -> void:
 	)
 	color_row.add_child(_settings_color_mode)
 
+	var theme_row := HBoxContainer.new()
+	theme_row.name = "ThemeRow"
+	theme_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(theme_row)
+	_settings_theme_label = Label.new()
+	_settings_theme_label.name = "ThemeLabel"
+	_settings_theme_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_theme_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_settings_theme_label.add_theme_color_override("font_color", TEXT_COLOR)
+	theme_row.add_child(_settings_theme_label)
+	_settings_theme = OptionButton.new()
+	_settings_theme.name = "Theme"
+	_settings_theme.focus_mode = Control.FOCUS_ALL
+	_settings_theme.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	for mode in MenuSettings.UI_THEME_MODES:
+		_settings_theme.add_item(
+			_i18n.t("base.ui.menu.settings.theme." + str(mode))
+		)
+	_settings_theme.item_selected.connect(_on_theme_selected)
+	_settings_theme.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_theme)
+	)
+	theme_row.add_child(_settings_theme)
+
 	var autosave_row := HBoxContainer.new()
 	autosave_row.name = "AutosaveRow"
 	autosave_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -5063,9 +5095,11 @@ func _build_settings_overlay() -> void:
 	_settings_zoom_cursor.focus_neighbor_top = _settings_edge_scroll.get_path()
 	_settings_zoom_cursor.focus_neighbor_bottom = _settings_color_mode.get_path()
 	_settings_color_mode.focus_neighbor_top = _settings_zoom_cursor.get_path()
-	_settings_color_mode.focus_neighbor_bottom = _settings_motion.get_path()
+	_settings_color_mode.focus_neighbor_bottom = _settings_theme.get_path()
+	_settings_theme.focus_neighbor_top = _settings_color_mode.get_path()
 	# The disabled Autosave row is not a focus stop, so the ring skips it.
-	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
+	_settings_theme.focus_neighbor_bottom = _settings_motion.get_path()
+	_settings_motion.focus_neighbor_top = _settings_theme.get_path()
 	_settings_motion.focus_neighbor_bottom = _settings_day_night.get_path()
 	_settings_day_night.focus_neighbor_top = _settings_motion.get_path()
 	_settings_day_night.focus_neighbor_bottom = _settings_weather_visuals.get_path()
@@ -5246,7 +5280,7 @@ func _build_settings_overlay() -> void:
 	for option in [
 		_settings_language, _settings_window, _settings_vsync, _settings_fps,
 		_settings_ui_scale, _settings_invert, _settings_color_mode,
-		_settings_sound_cues,
+		_settings_theme, _settings_sound_cues,
 		_settings_edge_scroll, _settings_zoom_cursor,
 		_settings_autosave, _settings_motion, _settings_movement,
 		_settings_announcements,
@@ -5345,6 +5379,11 @@ func _build_settings_search_entries() -> void:
 	_register_settings_search_entry(
 		"color_mode", ["ColorModeRow"],
 		["accessibility", "color", "colour", "contrast", "colorblind", "color mode", "color_mode"],
+		"accessibility"
+	)
+	_register_settings_search_entry(
+		"theme", ["ThemeRow"],
+		["accessibility", "theme", "ui_theme", "dark", "light", "appearance", "color scheme"],
 		"accessibility"
 	)
 	_register_settings_search_entry(
@@ -6233,6 +6272,12 @@ func _apply_locale(locale: String) -> String:
 		for index in ColorMode.MODES.size():
 			_settings_color_mode.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.color_mode." + str(ColorMode.MODES[index])))
+	if _settings_theme_label != null:
+		_settings_theme_label.text = _i18n.t("base.ui.menu.settings.theme")
+	if _settings_theme != null:
+		for index in MenuSettings.UI_THEME_MODES.size():
+			_settings_theme.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.theme." + str(MenuSettings.UI_THEME_MODES[index])))
 	if _settings_motion_label != null:
 		_settings_motion_label.text = _i18n.t("base.ui.menu.settings.reduced_motion")
 	if _settings_motion != null:
@@ -6699,6 +6744,12 @@ func _refresh_accessibility() -> void:
 			_i18n.t("base.ui.menu.a11y.autosave_note"),
 			_i18n.t("base.ui.menu.a11y.autosave_disabled")
 		)
+	if _settings_theme != null:
+		_a11y_set(
+			_settings_theme,
+			_settings_theme_label.text,
+			_i18n.t("base.ui.menu.a11y.theme_hint")
+		)
 	_a11y_set(
 		_settings_privacy,
 		_settings_privacy_label.text,
@@ -6973,6 +7024,7 @@ func accessibility_snapshot() -> Dictionary:
 				_settings_zoom_cursor, "option"
 			),
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
+			"theme": _a11y_entry(_settings_theme, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"day_night": _a11y_entry(_settings_day_night, "option"),
@@ -8884,6 +8936,10 @@ func _load_settings() -> void:
 	_color_mode = MenuSettings.apply_color_mode(
 		state.get("color_mode", MenuSettings.DEFAULT_COLOR_MODE)
 	)
+	_theme_mode = MenuSettings.apply_ui_theme(
+		state.get("ui_theme", MenuSettings.DEFAULT_UI_THEME)
+	)
+	UiTheme.apply_mode(_theme_mode)
 	_language = MenuSettings.sanitize_language(state.get("language", MenuSettings.DEFAULT_LANGUAGE))
 	_i18n.set_locale(_language)
 	_autosave_seconds = MenuSettings.apply_autosave(
@@ -9068,6 +9124,17 @@ func _on_color_mode_selected(index: int) -> void:
 		return
 	_color_mode = MenuSettings.apply_color_mode(ColorMode.MODES[index])
 	_apply_menu_colors()
+	if _applying_settings:
+		return
+
+
+## Dark/Light preview. The autoload rebuilds and reassigns the root theme
+## immediately; persistence still waits for Save (Cancel restores).
+func _on_theme_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.UI_THEME_MODES.size():
+		return
+	_theme_mode = MenuSettings.apply_ui_theme(MenuSettings.UI_THEME_MODES[index])
+	UiTheme.apply_mode(_theme_mode)
 	if _applying_settings:
 		return
 
@@ -10241,6 +10308,7 @@ func _open_settings() -> void:
 	_open_camera_edge_scroll = _camera_edge_scroll
 	_open_camera_zoom_to_cursor = _camera_zoom_to_cursor
 	_open_color_mode = _color_mode
+	_open_theme_mode = _theme_mode
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_day_night = _day_night
@@ -10276,6 +10344,7 @@ func _open_settings() -> void:
 	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
 	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
+	_settings_theme.select(MenuSettings.ui_theme_index(_theme_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_day_night.select(_day_night_index(_day_night))
@@ -10369,6 +10438,8 @@ func _on_settings_reset() -> void:
 	_camera_edge_scroll = bool(defaults["camera_edge_scroll"])
 	_camera_zoom_to_cursor = bool(defaults["camera_zoom_to_cursor"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
+	_theme_mode = MenuSettings.apply_ui_theme(defaults["ui_theme"])
+	UiTheme.apply_mode(_theme_mode)
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(defaults["day_night"])
 	_weather_visuals = MenuSettings.apply_weather_visuals(defaults["weather_visuals"])
@@ -10412,6 +10483,7 @@ func _on_settings_reset() -> void:
 	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
 	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
+	_settings_theme.select(MenuSettings.ui_theme_index(_theme_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_day_night.select(_day_night_index(_day_night))
@@ -10484,6 +10556,7 @@ func _menu_settings_state() -> Dictionary:
 		"invert_y": _invert_y,
 		"language": _language,
 		"color_mode": _color_mode,
+		"ui_theme": _theme_mode,
 		"reduced_motion": _reduced_motion,
 		"toast_announcements": _toast_announcements,
 		"toast_verbosity": _toast_verbosity,
@@ -12191,6 +12264,8 @@ func _apply_menu_settings_state(flat: Dictionary) -> void:
 	_camera_edge_scroll = bool(flat["camera_edge_scroll"])
 	_camera_zoom_to_cursor = bool(flat["camera_zoom_to_cursor"])
 	_color_mode = MenuSettings.apply_color_mode(flat["color_mode"])
+	_theme_mode = MenuSettings.apply_ui_theme(flat["ui_theme"])
+	UiTheme.apply_mode(_theme_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(flat["autosave_seconds"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(flat["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(flat["day_night"])
@@ -12233,6 +12308,7 @@ func _apply_menu_settings_state(flat: Dictionary) -> void:
 	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
 	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
+	_settings_theme.select(MenuSettings.ui_theme_index(_theme_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_day_night.select(_day_night_index(_day_night))
@@ -12270,6 +12346,7 @@ func _menu_state_matches(flat: Dictionary) -> bool:
 			or _invert_y != bool(flat["invert_y"]) \
 			or _language != str(flat["language"]) \
 			or _color_mode != str(flat["color_mode"]) \
+			or _theme_mode != str(flat["ui_theme"]) \
 			or _reduced_motion != bool(flat["reduced_motion"]) \
 			or _toast_announcements != str(flat["toast_announcements"]) \
 			or _toast_verbosity != str(flat["toast_verbosity"]) \
@@ -12288,6 +12365,7 @@ func _menu_state_matches(flat: Dictionary) -> bool:
 			or MenuSettings.sound_cues != bool(flat["sound_cues"]) \
 			or MenuSettings.sound_cue_volume != int(flat["sound_cue_volume"]) \
 			or MenuSettings.color_mode != str(flat["color_mode"]) \
+			or MenuSettings.ui_theme != str(flat["ui_theme"]) \
 			or MenuSettings.reduced_motion != bool(flat["reduced_motion"]) \
 			or MenuSettings.toast_announcements != str(flat["toast_announcements"]) \
 			or MenuSettings.toast_verbosity != str(flat["toast_verbosity"]) \
@@ -12331,7 +12409,8 @@ func _save_menu_settings_state(flat: Dictionary) -> Error:
 		bool(flat["weather_affects_sim"]),
 		bool(flat["zone_auto_grow"]),
 		bool(flat["sound_cues"]),
-		int(flat["sound_cue_volume"])
+		int(flat["sound_cue_volume"]),
+		str(flat["ui_theme"])
 	)
 
 
@@ -12351,6 +12430,7 @@ func _sync_open_baseline_after_import() -> void:
 	_open_camera_edge_scroll = _camera_edge_scroll
 	_open_camera_zoom_to_cursor = _camera_zoom_to_cursor
 	_open_color_mode = _color_mode
+	_open_theme_mode = _theme_mode
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_day_night = _day_night
@@ -12449,9 +12529,10 @@ func _on_settings_save() -> void:
 		_notification_prefs, _day_night, _weather_visuals,
 		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
 		_weather_affects_sim, MenuSettings.zone_auto_grow, _sound_cues,
-		_sound_cue_volume
+		_sound_cue_volume, _theme_mode
 	)
 	if error == OK:
+		UiTheme.apply_mode(_theme_mode)
 		var binding_error := InputBindings.save_bindings()
 		if binding_error != OK:
 			error = binding_error
@@ -12479,6 +12560,8 @@ func _on_settings_cancel() -> void:
 	_camera_edge_scroll = _open_camera_edge_scroll
 	_camera_zoom_to_cursor = _open_camera_zoom_to_cursor
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
+	_theme_mode = MenuSettings.apply_ui_theme(_open_theme_mode)
+	UiTheme.apply_mode(_theme_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_day_night = MenuSettings.apply_day_night(_open_day_night)
@@ -15153,7 +15236,8 @@ func _run_settings_search_smoke() -> void:
 	snap = settings_search_snapshot()
 	checks += _smoke_check(
 		snap["visible_ids"] == [
-			"color_mode", "reduced_motion", "toast_announcements", "toast_verbosity",
+			"color_mode", "theme", "reduced_motion", "toast_announcements",
+			"toast_verbosity",
 		],
 		"query_group_accessibility",
 		failures
@@ -15510,7 +15594,8 @@ func _run_settings_search_smoke() -> void:
 	snap = settings_search_snapshot()
 	checks += _smoke_check(
 		snap["visible_ids"] == [
-			"color_mode", "reduced_motion", "toast_announcements", "toast_verbosity",
+			"color_mode", "theme", "reduced_motion", "toast_announcements",
+			"toast_verbosity",
 		],
 		"i18n_de_accessibility",
 		failures
@@ -15737,8 +15822,9 @@ func _run_menu_settings_smoke() -> void:
 		failures
 	)
 	checks += _smoke_check(
-		_settings_color_mode.focus_neighbor_bottom == _settings_motion.get_path()
-		and _settings_motion.focus_neighbor_top == _settings_color_mode.get_path(),
+		_settings_color_mode.focus_neighbor_bottom == _settings_theme.get_path()
+		and _settings_theme.focus_neighbor_bottom == _settings_motion.get_path()
+		and _settings_motion.focus_neighbor_top == _settings_theme.get_path(),
 		"disabled_focus_skip",
 		failures
 	)
@@ -15823,6 +15909,49 @@ func _run_menu_settings_smoke() -> void:
 		failures
 	)
 	_on_settings_cancel()
+
+	# Theme row: two options, live root-theme preview, Cancel restore, Save
+	# persist. The persisted file is removed by the cleanup below.
+	_open_settings()
+	checks += _smoke_check(
+		_settings_theme.item_count == 2
+		and _settings_theme_label.text == _i18n.t("base.ui.menu.settings.theme"),
+		"theme_options",
+		failures
+	)
+	var theme_before := _theme_mode
+	var theme_preview := "light" if theme_before == "dark" else "dark"
+	var theme_preview_index := MenuSettings.UI_THEME_MODES.find(theme_preview)
+	_settings_theme.select(theme_preview_index)
+	_on_theme_selected(theme_preview_index)
+	checks += _smoke_check(
+		_theme_mode == theme_preview
+		and Design.mode() == theme_preview
+		and get_tree().root.theme == UiTheme.applied_theme,
+		"theme_preview",
+		failures
+	)
+	_on_settings_cancel()
+	checks += _smoke_check(
+		_theme_mode == theme_before and Design.mode() == theme_before,
+		"theme_cancel",
+		failures
+	)
+	_open_settings()
+	_settings_theme.select(theme_preview_index)
+	_on_theme_selected(theme_preview_index)
+	_on_settings_save()
+	var saved_theme := MenuSettings.load_from(_settings_path)
+	checks += _smoke_check(
+		str(saved_theme["ui_theme"]) == theme_preview
+		and _theme_mode == theme_preview
+		and Design.mode() == theme_preview,
+		"theme_persist",
+		failures
+	)
+	MenuSettings.apply_ui_theme("dark")
+	UiTheme.apply_mode("dark")
+	_theme_mode = "dark"
 
 	_remove_menu_settings_fixture()
 	checks += _smoke_check(not FileAccess.file_exists(_settings_path), "cleanup", failures)

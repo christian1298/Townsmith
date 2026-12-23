@@ -2,18 +2,20 @@ extends Control
 
 ## Headless contract for the design system (docs/13 §7, docs/102).
 ##
-## Pins every palette/spacing/radius/type token, builds the Theme twice and
-## requires identical item values, checks WCAG AA contrast for the text tokens
-## (and the large-text 3:1 floor for accent/focus), asserts the `UiTheme`
-## autoload applied a non-null theme to the scene-tree root, and resolves
-## common controls through that theme (Button font size, Panel stylebox,
-## 2 px focus ring). Per-control overrides must still win over the Theme.
+## Pins every dark and light palette/spacing/radius/type token, builds each
+## Theme twice and requires identical item values, checks WCAG AA contrast for
+## the text tokens in both modes (and the large-text 3:1 floor for
+## accent/focus), asserts the `UiTheme` autoload applied a non-null theme to the
+## scene-tree root, resolves common controls through that theme (Button font
+## size, Panel stylebox, 2 px focus ring), and proves the light theme applies
+## live when selected while its styleboxes differ from dark. Per-control
+## overrides must still win over the Theme.
 ##
 ## Run:
 ##   godot --headless --path godot res://ui_theme_smoke.tscn
 ##
 ## Success marker:
-##   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+##   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1
 
 const Design = preload("res://ui_theme.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
@@ -38,6 +40,7 @@ func _ready() -> void:
 	var overrides_before := _failures.size()
 	_check_overrides()
 	_sections["overrides"] = _failures.size() == overrides_before
+	_run("light", _check_light)
 	_report()
 
 
@@ -60,7 +63,7 @@ func _report() -> void:
 	var parts := PackedStringArray()
 	parts.append("UI_THEME status=%s" % ("ok" if _failures.is_empty() else "failed"))
 	parts.append("checks=%d" % _checks)
-	for section in ["tokens", "chrome", "deterministic", "contrast", "autoload", "controls", "overrides"]:
+	for section in ["tokens", "chrome", "deterministic", "contrast", "autoload", "controls", "overrides", "light"]:
 		parts.append("%s=%d" % [section, 1 if _sections.get(section, false) else 0])
 	print(" ".join(parts))
 	get_tree().quit(0 if _failures.is_empty() else 1)
@@ -95,6 +98,55 @@ func _check_tokens() -> void:
 			continue
 		var actual: Color = palette[key]
 		_check(actual == Color(expected_palette[key]), "palette.%s=%s" % [key, actual.to_html(false)])
+
+	var expected_light := {
+		"bg": "f2efe6",
+		"surface": "fffdf8",
+		"surface_alt": "ece6da",
+		"surface_raised": "e0d8c8",
+		"border": "cdc4b1",
+		"border_strong": "a3977f",
+		"text": "1b1915",
+		"text_muted": "5a544a",
+		"text_faint": "857d6f",
+		"accent": "8a5a00",
+		"accent_hover": "a56b00",
+		"accent_pressed": "6d4700",
+		"on_accent": "fff8ec",
+		"danger": "b3261e",
+		"success": "1e6b3a",
+		"info": "1d5b8c",
+		"focus": "6d4700",
+	}
+	var light_palette := Design.palette_for(Design.MODE_LIGHT)
+	_check(
+		light_palette.size() == expected_light.size(),
+		"light.palette.count=%d" % light_palette.size()
+	)
+	for key in expected_light:
+		if not _check(light_palette.has(key), "light.palette.%s.missing" % key):
+			continue
+		var light_actual: Color = light_palette[key]
+		_check(
+			light_actual == Color(expected_light[key]),
+			"light.palette.%s=%s" % [key, light_actual.to_html(false)]
+		)
+	for key in expected_palette:
+		_check(
+			light_palette.has(key) and light_palette[key] != palette[key],
+			"light.palette.%s.differs" % key
+		)
+	_check(Design.MODE_DARK == "dark" and Design.MODE_LIGHT == "light", "mode.names")
+	_check(Design.MODES == ["dark", "light"], "mode.list")
+	_check(Design.mode() == Design.MODE_DARK, "mode.default")
+	_check(Design.sanitize_mode("light") == Design.MODE_LIGHT, "mode.sanitize_light")
+	_check(Design.sanitize_mode("LIGHT") == Design.MODE_LIGHT, "mode.sanitize_case")
+	_check(Design.sanitize_mode("bogus") == Design.MODE_DARK, "mode.sanitize_unknown")
+	_check(Design.sanitize_mode(null) == Design.MODE_DARK, "mode.sanitize_null")
+	_check(Design.set_mode("light") == Design.MODE_LIGHT, "mode.set_light")
+	_check(Design.mode() == Design.MODE_LIGHT, "mode.set_light_read")
+	_check(Design.set_mode("dark") == Design.MODE_DARK, "mode.set_dark")
+	_check(Design.mode() == Design.MODE_DARK, "mode.set_dark_read")
 
 	var expected_spacing := {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24, "xxl": 32}
 	var spacing := Design.spacing()
@@ -266,6 +318,53 @@ func _check_determinism() -> void:
 	_check(first.get_type_variation_base("DangerButton") == "Button", "determinism.variation.danger")
 	_check(first.get_type_variation_base("CardPanel") == "PanelContainer", "determinism.variation.card")
 
+	# The light set is deterministic too, differs from dark, and uses the same
+	# component factory: `build()` follows the mode while the explicit builders
+	# ignore it.
+	var light_first := Design.build_light()
+	var light_second := Design.build_light()
+	var light_signature_a := _theme_signature(light_first)
+	var light_signature_b := _theme_signature(light_second)
+	_check(not light_signature_a.is_empty(), "determinism.light.empty")
+	_check(light_signature_a == light_signature_b, "determinism.light.signature")
+	_check(light_signature_a != signature_a, "determinism.light.differs_from_dark")
+	_check(
+		light_first.get_type_list() == first.get_type_list(),
+		"determinism.light.same_components"
+	)
+	_check(
+		light_first.default_font_size == first.default_font_size,
+		"determinism.light.same_font_size"
+	)
+	var dark_button := first.get_stylebox("normal", "Button") as StyleBoxFlat
+	var light_button := light_first.get_stylebox("normal", "Button") as StyleBoxFlat
+	_check(
+		dark_button != null and light_button != null
+			and dark_button.bg_color != light_button.bg_color,
+		"determinism.mode_styleboxes_differ"
+	)
+	var dark_focus := first.get_stylebox("focus", "Button") as StyleBoxFlat
+	var light_focus := light_first.get_stylebox("focus", "Button") as StyleBoxFlat
+	_check(
+		dark_focus != null and light_focus != null
+			and dark_focus.border_color != light_focus.border_color,
+		"determinism.mode_focus_differs"
+	)
+	Design.set_mode(Design.MODE_LIGHT)
+	_check(
+		_theme_signature(Design.build()) == light_signature_a,
+		"determinism.build_follows_mode"
+	)
+	_check(
+		_theme_signature(Design.build_dark()) == signature_a,
+		"determinism.build_dark_explicit"
+	)
+	Design.set_mode(Design.MODE_DARK)
+	_check(
+		_theme_signature(Design.build()) == signature_a,
+		"determinism.build_dark_active"
+	)
+
 
 ## Stable text signature of every theme item: any drift in colours, font
 ## sizes, constants, stylebox metrics, or variations changes it.
@@ -331,29 +430,46 @@ func _same_stylebox(a: StyleBox, b: StyleBox) -> bool:
 # --- Contrast --------------------------------------------------------------
 
 func _check_contrast() -> void:
-	_check_ratio("text.surface", Design.TEXT, Design.SURFACE, AA_NORMAL)
-	_check_ratio("text.bg", Design.TEXT, Design.BG, AA_NORMAL)
-	_check_ratio("text_muted.surface", Design.TEXT_MUTED, Design.SURFACE, AA_NORMAL)
-	_check_ratio("text_muted.bg", Design.TEXT_MUTED, Design.BG, AA_NORMAL)
-	_check_ratio("on_accent.accent", Design.ON_ACCENT, Design.ACCENT, AA_NORMAL)
-	_check_ratio("accent.surface.large", Design.ACCENT, Design.SURFACE, AA_LARGE)
-	_check_ratio("accent.bg.large", Design.ACCENT, Design.BG, AA_LARGE)
-	_check_ratio("focus.surface.large", Design.FOCUS, Design.SURFACE, AA_LARGE)
-	_check_ratio("focus.bg.large", Design.FOCUS, Design.BG, AA_LARGE)
+	for theme_mode in [Design.MODE_DARK, Design.MODE_LIGHT]:
+		var tokens := Design.palette_for(theme_mode)
+		var prefix := str(theme_mode) + "."
+		_check_ratio(prefix + "text.surface", tokens["text"], tokens["surface"], AA_NORMAL)
+		_check_ratio(prefix + "text.bg", tokens["text"], tokens["bg"], AA_NORMAL)
+		_check_ratio(
+			prefix + "text_muted.surface", tokens["text_muted"], tokens["surface"], AA_NORMAL
+		)
+		_check_ratio(prefix + "text_muted.bg", tokens["text_muted"], tokens["bg"], AA_NORMAL)
+		_check_ratio(
+			prefix + "on_accent.accent", tokens["on_accent"], tokens["accent"], AA_NORMAL
+		)
+		_check_ratio(
+			prefix + "accent.surface.large", tokens["accent"], tokens["surface"], AA_LARGE
+		)
+		_check_ratio(prefix + "accent.bg.large", tokens["accent"], tokens["bg"], AA_LARGE)
+		_check_ratio(
+			prefix + "focus.surface.large", tokens["focus"], tokens["surface"], AA_LARGE
+		)
+		_check_ratio(prefix + "focus.bg.large", tokens["focus"], tokens["bg"], AA_LARGE)
 
-	# Accent is reserved for focus, selection, fills, and large text: no
-	# normal-size font colour may be the accent.
-	var theme := Design.build()
-	for type in theme.get_type_list():
-		for item in theme.get_color_list(type):
-			if theme.get_color(item, type) != Design.ACCENT:
-				continue
-			if item.begins_with("font_") and item != "font_focus_color":
-				_check(false, "accent.font_use:%s/%s" % [type, item])
-	var focus_style := theme.get_stylebox("focus", "Button")
-	_check(focus_style is StyleBoxFlat, "accent.focus.type")
-	if focus_style is StyleBoxFlat:
-		_check((focus_style as StyleBoxFlat).border_color == Design.FOCUS, "accent.focus.color")
+		# Accent is reserved for focus, selection, fills, and large text: no
+		# normal-size font colour may be the accent.
+		var theme := (
+			Design.build_light() if theme_mode == Design.MODE_LIGHT
+			else Design.build_dark()
+		)
+		for type in theme.get_type_list():
+			for item in theme.get_color_list(type):
+				if theme.get_color(item, type) != tokens["accent"]:
+					continue
+				if item.begins_with("font_") and item != "font_focus_color":
+					_check(false, "%saccent.font_use:%s/%s" % [prefix, type, item])
+		var focus_style := theme.get_stylebox("focus", "Button")
+		_check(focus_style is StyleBoxFlat, prefix + "accent.focus.type")
+		if focus_style is StyleBoxFlat:
+			_check(
+				(focus_style as StyleBoxFlat).border_color == tokens["focus"],
+				prefix + "accent.focus.color"
+			)
 
 
 func _check_ratio(label: String, foreground: Color, background: Color, minimum: float) -> void:
@@ -377,6 +493,54 @@ func _check_autoload() -> void:
 		"autoload.button_font_size=%d" % root_theme.get_font_size("font_size", "Button")
 	)
 	_check(root_theme.get_color("font_color", "Label") == Design.TEXT, "autoload.label_color")
+
+
+# --- Light theme applies live ----------------------------------------------
+
+func _check_light() -> void:
+	var autoload = get_node_or_null("/root/UiTheme")
+	if not _check(autoload != null, "light.autoload"):
+		return
+	var dark_theme: Theme = get_tree().root.theme
+	if not _check(dark_theme != null, "light.dark_root"):
+		return
+	var dark_signature := _theme_signature(dark_theme)
+	var dark_button := dark_theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	var applied := str(autoload.apply_mode(Design.MODE_LIGHT))
+	_check(applied == Design.MODE_LIGHT, "light.mode=%s" % applied)
+	_check(Design.mode() == Design.MODE_LIGHT, "light.static_mode")
+	var light_theme: Theme = get_tree().root.theme
+	if not _check(light_theme != null, "light.root"):
+		return
+	_check(light_theme == autoload.applied_theme, "light.same_theme")
+	_check(
+		_theme_signature(light_theme) == _theme_signature(Design.build_light()),
+		"light.signature"
+	)
+	_check(_theme_signature(light_theme) != dark_signature, "light.differs_from_dark")
+	var light_button := light_theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	_check(
+		dark_button != null and light_button != null
+			and dark_button.bg_color != light_button.bg_color,
+		"light.styleboxes_differ"
+	)
+	_check(
+		light_theme.get_color("font_color", "Label") == Design.LIGHT_TEXT,
+		"light.label_color"
+	)
+	_check(
+		light_theme.get_color("font_color", "Label") != Design.TEXT,
+		"light.label_differs"
+	)
+	# The dark default is restored so later checks and the next open start
+	# from the shipped look.
+	autoload.apply_mode(Design.MODE_DARK)
+	_check(Design.mode() == Design.MODE_DARK, "light.restore_mode")
+	_check(get_tree().root.theme == autoload.applied_theme, "light.restore_theme")
+	_check(
+		get_tree().root.theme.get_color("font_color", "Label") == Design.TEXT,
+		"light.restore_label_color"
+	)
 
 
 # --- Controls --------------------------------------------------------------

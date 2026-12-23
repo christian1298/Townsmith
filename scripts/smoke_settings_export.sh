@@ -7,7 +7,7 @@
 # identical markers:
 #   SETTINGS_EXPORT status=ok checks=<n> copy=1 export=1 full=1 search=1 escape=1 absent=1 empty=1 bounds=1 focus=1 pad=1 i18n=1 readonly=1
 #   SETTINGS_EXPORT_SMOKE OK ...
-# Covers exact EN/DE TSV, canonical 29-row/10-column order, missing/invalid
+# Covers exact EN/DE TSV, canonical 30-row/10-column order, missing/invalid
 # `—` reasons, TSV escaping, search/scroll/focus independence, atomic export,
 # refusal/bounds/IO paths, focus/pad/Ctrl+C routing, pseudo bounds, and
 # unchanged settings/bindings/live statics.

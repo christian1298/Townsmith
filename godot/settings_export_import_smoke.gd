@@ -111,7 +111,7 @@ func _run() -> void:
 	)
 	_check(
 		(doc_a["settings"] as Dictionary).size() == 8
-		and SettingsProfiles.count_settings(doc_a["settings"]) == 29,
+		and SettingsProfiles.count_settings(doc_a["settings"]) == 30,
 		"document_sections_keys"
 	)
 	_check(
@@ -154,7 +154,7 @@ func _run() -> void:
 	)
 	_check(
 		str(parsed_round.get("status", "")) == "ok"
-		and int(parsed_round.get("count", 0)) == 29
+		and int(parsed_round.get("count", 0)) == 30
 		and parsed_round["flat"] == all_state
 		and str(parsed_round.get("checksum", "")) == str(extra_doc["checksum"]),
 		"roundtrip_all_keys"
@@ -164,7 +164,7 @@ func _run() -> void:
 	var first_export := SettingsProfiles.export_state(all_state, INJECTED_PATH)
 	_check(
 		str(first_export.get("status", "")) == "ok"
-		and int(first_export.get("count", 0)) == 29
+		and int(first_export.get("count", 0)) == 30
 		and FileAccess.file_exists(INJECTED_PATH)
 		and not FileAccess.file_exists(INJECTED_PATH + ".tmp"),
 		"export_first"
@@ -235,7 +235,7 @@ func _run() -> void:
 	_check(
 		str(imported_default.get("status", "")) == "ok"
 		and imported_default["flat"] == all_state
-		and int(imported_default.get("count", 0)) == 29
+		and int(imported_default.get("count", 0)) == 30
 		and str(imported_default.get("checksum", ""))
 			== str(default_export.get("checksum", ""))
 		and FileAccess.file_exists(export_default),
@@ -467,7 +467,7 @@ func _run() -> void:
 	await get_tree().process_frame
 	var export_result := SettingsProfiles.import_file(export_default)
 	_check(
-		menu._settings_status.text.contains("29")
+		menu._settings_status.text.contains("30")
 		and menu._settings_status.text.contains("settings_profile.json")
 		and str(export_result.get("status", "")) == "ok"
 		and export_result["flat"] == staged_state
@@ -538,7 +538,7 @@ func _run() -> void:
 		and menu._settings_import_confirm_body.text.contains(
 			str(valid_export["checksum"])
 		)
-		and menu._settings_import_confirm_body.text.contains("29")
+		and menu._settings_import_confirm_body.text.contains("30")
 		and menu._settings_import_confirm_cancel.text
 			== menu._i18n.t("base.ui.menu.settings.transfer.confirm.cancel"),
 		"confirm_modal"
@@ -604,7 +604,7 @@ func _run() -> void:
 		and menu._i18n.locale() == "de"
 		and menu._settings_transfer_export.text
 			== menu._i18n.t("base.ui.menu.settings.transfer.export")
-		and menu._settings_status.text.contains("29")
+		and menu._settings_status.text.contains("30")
 		and menu._settings_status.text.contains("settings_profile.json")
 		and FileAccess.file_exists(active_path)
 		and _bytes(active_path) != settings_before_export
@@ -673,7 +673,7 @@ func _run() -> void:
 	bypass_flat["language"] = "fr"
 	menu._settings_import_pending = {
 		"flat": bypass_flat,
-		"count": 29,
+		"count": 30,
 		"file": "settings_profile.json",
 		"path": export_default,
 	}
@@ -845,6 +845,7 @@ func _all_nondefault_state() -> Dictionary:
 		"invert_y": true,
 		"language": "de",
 		"color_mode": "protanopia",
+		"ui_theme": "light",
 		"reduced_motion": true,
 		"toast_announcements": "assertive",
 		"toast_verbosity": "verbose",
@@ -967,6 +968,9 @@ func _bad_documents() -> Array:
 	copy["settings"]["accessibility"]["color_mode"] = "sepia"
 	fixtures.append({"label": "range_color_mode", "doc": SettingsProfiles.seal(copy), "code": SettingsProfiles.CODE_RANGE})
 	copy = good.duplicate(true)
+	copy["settings"]["accessibility"]["ui_theme"] = "sepia"
+	fixtures.append({"label": "range_ui_theme", "doc": SettingsProfiles.seal(copy), "code": SettingsProfiles.CODE_RANGE})
+	copy = good.duplicate(true)
 	copy["settings"]["accessibility"]["toast_announcements"] = "loud"
 	fixtures.append({"label": "range_announcements", "doc": SettingsProfiles.seal(copy), "code": SettingsProfiles.CODE_RANGE})
 	copy = good.duplicate(true)
@@ -1088,6 +1092,7 @@ func _controls_snapshot(menu) -> Dictionary:
 		"edge_scroll": menu._settings_edge_scroll.selected,
 		"zoom_cursor": menu._settings_zoom_cursor.selected,
 		"color_mode": menu._settings_color_mode.selected,
+		"theme": menu._settings_theme.selected,
 		"autosave": menu._settings_autosave.selected,
 		"motion": menu._settings_motion.selected,
 		"day_night": menu._settings_day_night.selected,
@@ -1120,6 +1125,7 @@ func _live_snapshot(menu) -> Dictionary:
 		"sound_cues": MenuSettings.sound_cues,
 		"sound_cue_volume": MenuSettings.sound_cue_volume,
 		"color_mode": MenuSettings.color_mode,
+		"ui_theme": MenuSettings.ui_theme,
 		"reduced_motion": MenuSettings.reduced_motion,
 		"toast_announcements": MenuSettings.toast_announcements,
 		"toast_verbosity": MenuSettings.toast_verbosity,
@@ -1145,6 +1151,7 @@ func _expected_live(flat: Dictionary) -> Dictionary:
 		"sound_cues": bool(flat["sound_cues"]),
 		"sound_cue_volume": int(flat["sound_cue_volume"]),
 		"color_mode": str(flat["color_mode"]),
+		"ui_theme": str(flat["ui_theme"]),
 		"reduced_motion": bool(flat["reduced_motion"]),
 		"toast_announcements": str(flat["toast_announcements"]),
 		"toast_verbosity": str(flat["toast_verbosity"]),
@@ -1209,6 +1216,8 @@ func _controls_match_flat(menu, flat: Dictionary) -> bool:
 			== (0 if bool(flat["camera_zoom_to_cursor"]) else 1)
 		and menu._settings_color_mode.selected
 			== ColorMode.mode_index(str(flat["color_mode"]))
+		and menu._settings_theme.selected
+			== MenuSettings.ui_theme_index(str(flat["ui_theme"]))
 		and menu._settings_autosave.selected
 			== MenuSettings.autosave_index(int(flat["autosave_seconds"]))
 		and menu._settings_motion.selected
@@ -1260,6 +1269,8 @@ func _saved_matches_state(saved: Dictionary, flat: Dictionary) -> bool:
 	if str(saved["language"]) != str(flat["language"]):
 		return false
 	if str(saved["color_mode"]) != str(flat["color_mode"]):
+		return false
+	if str(saved["ui_theme"]) != str(flat["ui_theme"]):
 		return false
 	if bool(saved["reduced_motion"]) != bool(flat["reduced_motion"]):
 		return false

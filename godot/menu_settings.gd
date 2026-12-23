@@ -25,6 +25,7 @@ extends RefCounted
 ##
 ##     [accessibility]
 ##     color_mode = "off"
+##     ui_theme = "dark"
 ##     reduced_motion = false
 ##     toast_announcements = "polite"
 ##     toast_verbosity = "normal"
@@ -157,6 +158,14 @@ extends RefCounted
 ## scene reload. It lives in `[accessibility]` and an audio-only save preserves
 ## it, like every other setting.
 ##
+## `ui_theme` is one of `UI_THEME_MODES` (`dark`, `light`) and defaults to
+## `dark`, the shipped long-session look; `light` is the accessibility variant
+## (docs/13 §7). Unknown strings, wrong types, and null sanitize to `dark`. The
+## live value is `ui_theme`, published through `apply_ui_theme`; the `UiTheme`
+## autoload reads it at startup and re-applies the root theme live when the
+## Settings row changes. It lives in `[accessibility]` beside `color_mode` and
+## never touches saves or simulation state.
+##
 ## `sensitivity` is the mouse-look multiplier shared by the editor and world
 ## cameras (`0.25`..`3.0`, step `0.05`, default `1.0`). Out-of-range numbers
 ## clamp, everything is quantized to the slider step, and the wrong type falls
@@ -249,6 +258,11 @@ const SENSITIVITY_STEP := 0.05
 const DEFAULT_SENSITIVITY := 1.0
 const DEFAULT_INVERT_Y := false
 const DEFAULT_COLOR_MODE := ColorMode.DEFAULT_MODE
+## UI theme mode persisted in `[accessibility] ui_theme`. Dark is the shipped
+## default; light is the accessibility variant (docs/13 §7). Display order is
+## the UI order.
+const UI_THEME_MODES := ["dark", "light"]
+const DEFAULT_UI_THEME := "dark"
 ## Locale code persisted in `[ui] language`; packs are validated at apply time.
 const DEFAULT_LANGUAGE := "en"
 ## Reduced motion is off by default, so a missing file keeps the shipped
@@ -297,6 +311,10 @@ static var _sound_cue_volume_loaded := false
 ## and `load_color_mode`; the file path is the only persistence.
 static var color_mode := DEFAULT_COLOR_MODE
 static var _color_mode_loaded := false
+## Live UI theme mode read by the `UiTheme` autoload. Updated by
+## `apply_ui_theme` and `load_ui_theme`; the file path is the only persistence.
+static var ui_theme := DEFAULT_UI_THEME
+static var _ui_theme_loaded := false
 ## Live reduced-motion flag read by the cameras. Updated by
 ## `apply_reduced_motion` and `load_reduced_motion`; never written elsewhere.
 static var reduced_motion := DEFAULT_REDUCED_MOTION
@@ -621,6 +639,44 @@ static func ensure_color_mode_loaded(path: String = ACTIVE_PATH) -> String:
 	if _color_mode_loaded:
 		return color_mode
 	return load_color_mode(path)
+
+
+## One of `UI_THEME_MODES`; unknown values, wrong types, and null mean dark.
+static func sanitize_ui_theme(raw) -> String:
+	if typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME:
+		var value := str(raw).strip_edges().to_lower()
+		if UI_THEME_MODES.has(value):
+			return value
+	return DEFAULT_UI_THEME
+
+
+## Set the live theme mode and mark it loaded, so a later
+## `ensure_ui_theme_loaded` does not overwrite it from disk. Returns the applied
+## mode, which is what the menu preview and the autoload read.
+static func apply_ui_theme(raw) -> String:
+	ui_theme = sanitize_ui_theme(raw)
+	_ui_theme_loaded = true
+	return ui_theme
+
+
+## Read `[accessibility] ui_theme` from `path` into the live value.
+static func load_ui_theme(path: String = ACTIVE_PATH) -> String:
+	var state := load_from(path)
+	return apply_ui_theme(state.get("ui_theme", DEFAULT_UI_THEME))
+
+
+## Load the theme mode once per process. The `UiTheme` autoload calls this at
+## startup so the persisted choice applies before the first scene builds.
+static func ensure_ui_theme_loaded(path: String = ACTIVE_PATH) -> String:
+	if _ui_theme_loaded:
+		return ui_theme
+	return load_ui_theme(path)
+
+
+## Index of `raw` in `UI_THEME_MODES`, or 0 (dark) for the default.
+static func ui_theme_index(raw) -> int:
+	var index := UI_THEME_MODES.find(sanitize_ui_theme(raw))
+	return index if index >= 0 else 0
 
 
 ## Booleans only; strings such as `"true"` are not coerced. Default false.
@@ -1247,6 +1303,7 @@ static func defaults() -> Dictionary:
 		"sensitivity": DEFAULT_SENSITIVITY,
 		"invert_y": DEFAULT_INVERT_Y,
 		"color_mode": DEFAULT_COLOR_MODE,
+		"ui_theme": DEFAULT_UI_THEME,
 		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"toast_announcements": DEFAULT_TOAST_ANNOUNCEMENTS,
@@ -1319,6 +1376,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	)
 	result["color_mode"] = sanitize_color_mode(
 		config.get_value("accessibility", "color_mode", DEFAULT_COLOR_MODE)
+	)
+	result["ui_theme"] = sanitize_ui_theme(
+		config.get_value("accessibility", "ui_theme", DEFAULT_UI_THEME)
 	)
 	result["language"] = sanitize_language(
 		config.get_value("ui", "language", DEFAULT_LANGUAGE)
@@ -1412,7 +1472,8 @@ static func save_to(
 	weather_affects_sim_value = null,
 	zone_auto_grow_value = null,
 	sound_cues_value = null,
-	sound_cue_volume_value = null
+	sound_cue_volume_value = null,
+	ui_theme_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1432,6 +1493,7 @@ static func save_to(
 	)
 	var invert_value = existing["invert_y"] if invert_y == null else invert_y
 	var color_value = existing["color_mode"] if color_mode == null else color_mode
+	var theme_value = existing["ui_theme"] if ui_theme_value == null else ui_theme_value
 	var language_value = existing["language"] if language == null else language
 	var autosave_value := sanitize_autosave(
 		existing["autosave_seconds"] if autosave_seconds == null else autosave_seconds
@@ -1515,6 +1577,7 @@ static func save_to(
 	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
 	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
 	config.set_value("accessibility", "color_mode", sanitize_color_mode(color_value))
+	config.set_value("accessibility", "ui_theme", sanitize_ui_theme(theme_value))
 	config.set_value("ui", "language", sanitize_language(language_value))
 	config.set_value(
 		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
@@ -1581,6 +1644,7 @@ static func save_to(
 		apply_zone_auto_grow(zone_auto_grow_enabled)
 		apply_sound_cues(sound_cues_enabled)
 		apply_sound_cue_volume(sound_cue_volume_sanitized)
+		apply_ui_theme(theme_value)
 	return error
 
 
@@ -1646,6 +1710,14 @@ const SETTINGS_EXPORT_ROWS := [
 		"source_key": "toast_verbosity", "kind": "verbosity",
 		"label_key": "base.ui.menu.settings.verbosity",
 		"label_fallback": "Announcement verbosity",
+		"focusable": true, "disabled": false, "reason_key": "",
+		"reason_fallback": "",
+	},
+	{
+		"section": "accessibility", "key": "accessibility.ui_theme",
+		"source_key": "ui_theme", "kind": "ui_theme",
+		"label_key": "base.ui.menu.settings.theme",
+		"label_fallback": "Theme",
 		"focusable": true, "disabled": false, "reason_key": "",
 		"reason_fallback": "",
 	},
@@ -2052,6 +2124,11 @@ static func _settings_export_valid(kind: String, raw) -> bool:
 				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
 				and TOAST_VERBOSITY_LEVELS.has(str(raw))
 			)
+		"ui_theme":
+			return (
+				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
+				and UI_THEME_MODES.has(str(raw))
+			)
 		"notification":
 			return (
 				(typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME)
@@ -2144,6 +2221,13 @@ static func _settings_export_format_value(
 				i18n,
 				"base.ui.menu.settings.verbosity." + verbosity,
 				verbosity.capitalize()
+			)
+		"ui_theme":
+			var theme_mode := str(raw)
+			return _settings_export_t(
+				i18n,
+				"base.ui.menu.settings.theme." + theme_mode,
+				theme_mode.capitalize()
 			)
 		"notification":
 			var notification := str(raw)

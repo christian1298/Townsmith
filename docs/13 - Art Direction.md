@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - art
@@ -196,10 +196,18 @@ A construction site must read as **work in progress**, not a missing building.
 ### 7.1 Design system foundation
 
 The shared UI foundation is `godot/ui_theme.gd`, applied by the `UiTheme`
-autoload (`get_tree().root.theme = UiTheme.build()`). It is a **fallback**
-theme: existing per-control `add_theme_*_override` calls keep winning, and
-surfaces migrate to the tokens one panel at a time. Migration is visual only:
-it must not change control structure, focus order, text, or behavior.
+autoload (`get_tree().root.theme = UiTheme.build()`). Two token sets share one
+component factory: the default **dark** dashboard and the **light**
+accessibility variant from §7's "Default to dark for long sessions; light for
+accessibility". `mode()`/`set_mode("dark"|"light")` select the active set,
+`build()` follows it, `build_light()`/`build_dark()` are explicit, and the
+autoload's `apply_mode()` re-applies the root theme live. The choice persists
+as `[accessibility] ui_theme` in the active profile (Settings **Theme** row:
+preview live, Save persists, Cancel restores, Reset defaults returns Dark).
+It is a **fallback** theme: existing per-control `add_theme_*_override` calls
+keep winning, and surfaces migrate to the tokens one panel at a time.
+Migration is visual only: it must not change control structure, focus order,
+text, or behavior.
 
 **Palette (dark dashboard)**
 
@@ -222,6 +230,32 @@ it must not change control structure, focus order, text, or behavior.
 | `success` | `#62C186` | Positive status |
 | `info` | `#6FB3E0` | Informational status |
 | `focus` | `#F3C56A` | Focus indicator (pinned apart from accent) |
+
+**Palette (light accessibility variant)**
+
+| Token | Hex | Role |
+|---|---|---|
+| `bg` | `#F2EFE6` | Warm paper background behind every surface |
+| `surface` | `#FFFDF8` | Default card / panel fill |
+| `surface_alt` | `#ECE6DA` | Inputs, list rows, resting buttons |
+| `surface_raised` | `#E0D8C8` | Popups, hovered rows |
+| `border` | `#CDC4B1` | Hairline borders and separators |
+| `border_strong` | `#A3977F` | Emphasised borders, scrollbar grabs |
+| `text` | `#1B1915` | Primary dark ink |
+| `text_muted` | `#5A544A` | Secondary text (still AA) |
+| `text_faint` | `#857D6F` | Decorative / disabled only |
+| `accent` | `#8A5A00` | Same amber family, darkened for contrast |
+| `accent_hover` | `#A56B00` | Primary hover |
+| `accent_pressed` | `#6D4700` | Primary pressed |
+| `on_accent` | `#FFF8EC` | Text/icons on an accent fill |
+| `danger` | `#B3261E` | Destructive actions and errors |
+| `success` | `#1E6B3A` | Positive status |
+| `info` | `#1D5B8C` | Informational status |
+| `focus` | `#6D4700` | Focus indicator |
+
+Both sets clear WCAG AA: `text` and `text_muted` ≥ 4.5:1 on `surface` and
+`bg`, `on_accent` ≥ 4.5:1 on `accent`, and `accent`/`focus` ≥ 3:1 for large
+text and non-text UI.
 
 **Spacing** (px at 100% scale): `XS 4 · S 8 · M 12 · L 16 · XL 24 · XXL 32`.
 
@@ -263,8 +297,8 @@ migrates.
   overriding semantic widget colours.
 - **Resource packs** may replace the theme (docs/06); these tokens are the
   default pack.
-- A light variant can be added later as a second token set; the colour-mode
-  remaps and UI scale already layer on top of whichever theme is active.
+- The light variant is the second token set (`build_light()`); the colour-mode
+  remaps and UI scale layer on top of whichever theme is active.
 
 Scenes whose root is a Control inherit the root theme automatically. UI hosted
 under a `CanvasLayer` or a non-Control node keeps its local styling until that
@@ -274,12 +308,14 @@ Headless evidence:
 
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_ui_theme.sh
-# UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1
+# UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1
 ```
 
-It pins every token, builds the theme twice and requires identical item
-values, asserts the autoload themed the root, resolves common controls through
-it, and proves per-control overrides still win.
+It pins every dark and light token, builds each theme twice and requires
+identical item values, asserts WCAG AA in both modes, checks the autoload
+themed the root, resolves common controls through it, applies the light theme
+live (styleboxes must differ from dark) and restores dark, and proves
+per-control overrides still win.
 
 `godot/contrast_audit.gd` carries the WCAG row table for these surfaces;
 `scripts/smoke_contrast_audit.sh` evaluates it in all five colour modes.

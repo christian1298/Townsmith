@@ -3,18 +3,27 @@ extends Node
 ## Townsmith design system: palette, spacing, radii, type scale, and the
 ## global Theme factory (docs/13 §7, docs/102).
 ##
-## Registered as the `UiTheme` autoload. `_ready()` assigns `build()` to the
-## scene-tree root. Godot propagates a Window theme to its direct Control
-## children and down Control chains, so Control-rooted scenes inherit the
-## dark dashboard look automatically; UI under a CanvasLayer keeps its local
-## styling until that surface is migrated. A Theme is only a fallback:
-## per-control `add_theme_*_override` calls still win, which keeps the existing
-## hand-styled panels working while surfaces migrate one at a time.
+## Registered as the `UiTheme` autoload. `_ready()` loads the persisted theme
+## mode and assigns `build()` to the scene-tree root. Godot propagates a Window
+## theme to its direct Control children and down Control chains, so
+## Control-rooted scenes inherit the dashboard look automatically; UI under a
+## CanvasLayer keeps its local styling until that surface is migrated. A Theme
+## is only a fallback: per-control `add_theme_*_override` calls still win, which
+## keeps the existing hand-styled panels working while surfaces migrate one at
+## a time.
+##
+## Two token sets share one component factory: the default dark dashboard and
+## a light variant for accessibility (docs/13 §7: "Default to dark for long
+## sessions; light for accessibility"). `build()` follows `mode()`;
+## `build_light()` always builds the light set. `set_mode()` is the pure
+## selector, `apply_mode()` is the autoload method that re-applies the root
+## theme live. The dark `const` tokens below stay the default values external
+## call sites read; runtime helpers resolve the active mode instead.
 ##
 ## Everything here is pure and deterministic: no file, network, clock, or RNG
 ## access, and every stylebox is rebuilt from the same tokens. The headless
-## contract (`ui_theme_smoke.gd`, `scripts/smoke_ui_theme.sh`) pins the tokens,
-## builds twice, and checks WCAG AA contrast.
+## contract (`ui_theme_smoke.gd`, `scripts/smoke_ui_theme.sh`) pins both token
+## sets, builds each theme twice, and checks WCAG AA contrast in both modes.
 ##
 ## Component presets are public so later migrations can reuse them instead of
 ## inventing local colours:
@@ -31,6 +40,13 @@ extends Node
 ## A Button can also opt into a preset with `theme_type_variation` set to
 ## "PrimaryButton", "GhostButton", or "DangerButton"; "CardPanel" is the
 ## padded PanelContainer variation.
+
+const MenuSettings = preload("res://menu_settings.gd")
+
+# --- Theme modes -----------------------------------------------------------
+const MODE_DARK := "dark"
+const MODE_LIGHT := "light"
+const MODES := [MODE_DARK, MODE_LIGHT]
 
 # --- Palette (dark dashboard) ---------------------------------------------
 ## App background behind every surface.
@@ -63,6 +79,73 @@ const INFO := Color("6fb3e0")
 ## Focus indicator (same gold as the accent; pinned separately so a future
 ## palette can diverge them).
 const FOCUS := Color("f3c56a")
+
+# --- Palette (light) -------------------------------------------------------
+## Warm paper background. The same amber family as the dark set, darkened so
+## every text token clears WCAG AA on the light surfaces.
+const LIGHT_BG := Color("f2efe6")
+const LIGHT_SURFACE := Color("fffdf8")
+const LIGHT_SURFACE_ALT := Color("ece6da")
+const LIGHT_SURFACE_RAISED := Color("e0d8c8")
+const LIGHT_BORDER := Color("cdc4b1")
+const LIGHT_BORDER_STRONG := Color("a3977f")
+const LIGHT_TEXT := Color("1b1915")
+const LIGHT_TEXT_MUTED := Color("5a544a")
+const LIGHT_TEXT_FAINT := Color("857d6f")
+const LIGHT_ACCENT := Color("8a5a00")
+const LIGHT_ACCENT_HOVER := Color("a56b00")
+const LIGHT_ACCENT_PRESSED := Color("6d4700")
+const LIGHT_ON_ACCENT := Color("fff8ec")
+const LIGHT_DANGER := Color("b3261e")
+const LIGHT_SUCCESS := Color("1e6b3a")
+const LIGHT_INFO := Color("1d5b8c")
+const LIGHT_FOCUS := Color("6d4700")
+
+## The dark token set, keyed by the names used in the docs table.
+const DARK_PALETTE := {
+	"bg": BG,
+	"surface": SURFACE,
+	"surface_alt": SURFACE_ALT,
+	"surface_raised": SURFACE_RAISED,
+	"border": BORDER,
+	"border_strong": BORDER_STRONG,
+	"text": TEXT,
+	"text_muted": TEXT_MUTED,
+	"text_faint": TEXT_FAINT,
+	"accent": ACCENT,
+	"accent_hover": ACCENT_HOVER,
+	"accent_pressed": ACCENT_PRESSED,
+	"on_accent": ON_ACCENT,
+	"danger": DANGER,
+	"success": SUCCESS,
+	"info": INFO,
+	"focus": FOCUS,
+}
+
+## The light token set, same keys as `DARK_PALETTE`.
+const LIGHT_PALETTE := {
+	"bg": LIGHT_BG,
+	"surface": LIGHT_SURFACE,
+	"surface_alt": LIGHT_SURFACE_ALT,
+	"surface_raised": LIGHT_SURFACE_RAISED,
+	"border": LIGHT_BORDER,
+	"border_strong": LIGHT_BORDER_STRONG,
+	"text": LIGHT_TEXT,
+	"text_muted": LIGHT_TEXT_MUTED,
+	"text_faint": LIGHT_TEXT_FAINT,
+	"accent": LIGHT_ACCENT,
+	"accent_hover": LIGHT_ACCENT_HOVER,
+	"accent_pressed": LIGHT_ACCENT_PRESSED,
+	"on_accent": LIGHT_ON_ACCENT,
+	"danger": LIGHT_DANGER,
+	"success": LIGHT_SUCCESS,
+	"info": LIGHT_INFO,
+	"focus": LIGHT_FOCUS,
+}
+
+## Active theme mode. Sanitized through `set_mode`; read by every runtime
+## helper, so a live switch changes newly built styleboxes too.
+static var _mode := MODE_DARK
 
 # --- Spacing scale (px at 100% UI scale) -----------------------------------
 const SPACE_XS := 4
@@ -111,36 +194,60 @@ var applied_theme: Theme
 
 
 func _ready() -> void:
+	set_mode(MenuSettings.ensure_ui_theme_loaded())
+	apply_theme()
+
+
+## Rebuild and assign the root theme for the active mode. Returns the applied
+## Theme (or null when there is no scene-tree root yet).
+func apply_theme() -> Theme:
 	var tree := get_tree()
 	if tree == null or tree.root == null:
-		return
+		return null
 	applied_theme = build()
 	tree.root.theme = applied_theme
+	return applied_theme
 
 
-# --- Token views -----------------------------------------------------------
+## Select a mode and re-apply it live; returns the sanitized mode.
+func apply_mode(mode_name: String) -> String:
+	var selected := set_mode(mode_name)
+	apply_theme()
+	return selected
+
+
+# --- Mode selection --------------------------------------------------------
+
+## The active theme mode: "dark" (default) or "light".
+static func mode() -> String:
+	return _mode
+
+
+## Unknown, null, or wrong-typed values fall back to dark.
+static func sanitize_mode(raw) -> String:
+	if typeof(raw) == TYPE_STRING and str(raw).to_lower() == MODE_LIGHT:
+		return MODE_LIGHT
+	return MODE_DARK
+
+
+## Pure selector: set the mode without touching the scene tree. Returns the
+## sanitized mode. The autoload's `apply_mode` also re-applies the theme.
+static func set_mode(mode_name: String) -> String:
+	_mode = sanitize_mode(mode_name)
+	return _mode
+
+
+## Palette keyed by the token names used in the docs table, for `mode_name`
+## (null defaults to the active mode).
+static func palette_for(mode_name = null) -> Dictionary:
+	var selected := _mode if mode_name == null else str(mode_name)
+	var source := LIGHT_PALETTE if sanitize_mode(selected) == MODE_LIGHT else DARK_PALETTE
+	return source.duplicate()
+
 
 ## Palette keyed by the token names used in the docs table.
 static func palette() -> Dictionary:
-	return {
-		"bg": BG,
-		"surface": SURFACE,
-		"surface_alt": SURFACE_ALT,
-		"surface_raised": SURFACE_RAISED,
-		"border": BORDER,
-		"border_strong": BORDER_STRONG,
-		"text": TEXT,
-		"text_muted": TEXT_MUTED,
-		"text_faint": TEXT_FAINT,
-		"accent": ACCENT,
-		"accent_hover": ACCENT_HOVER,
-		"accent_pressed": ACCENT_PRESSED,
-		"on_accent": ON_ACCENT,
-		"danger": DANGER,
-		"success": SUCCESS,
-		"info": INFO,
-		"focus": FOCUS,
-	}
+	return palette_for(_mode)
 
 
 ## Spacing scale, smallest to largest.
@@ -191,38 +298,66 @@ static func box(
 ## Unpadded card surface. Zero content margins keep the global Panel fallback
 ## layout-neutral; use `card_padded()` when the surface owns its padding.
 static func card() -> StyleBoxFlat:
-	return box(SURFACE, BORDER, 1, RADIUS_CARD, Vector4.ZERO)
+	return _card_for(palette())
+
+
+static func _card_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, Vector4.ZERO)
 
 
 ## Card surface with the standard interior padding.
 static func card_padded() -> StyleBoxFlat:
-	return box(SURFACE, BORDER, 1, RADIUS_CARD, CARD_MARGINS)
+	return _card_padded_for(palette())
+
+
+static func _card_padded_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, CARD_MARGINS)
 
 
 ## Dialog / popup surface.
 static func modal() -> StyleBoxFlat:
-	return box(SURFACE_ALT, BORDER_STRONG, 1, RADIUS_MODAL, Vector4.ZERO)
+	return _modal_for(palette())
+
+
+static func _modal_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface_alt"], tokens["border_strong"], 1, RADIUS_MODAL, Vector4.ZERO)
 
 
 ## Two-pixel accent focus ring. The fill stays transparent so it draws over the
 ## control's own stylebox.
 static func focus_ring(radius: int = RADIUS_SMALL) -> StyleBoxFlat:
-	return box(Color.TRANSPARENT, FOCUS, 2, radius, Vector4.ZERO)
+	return _focus_ring_for(palette(), radius)
+
+
+static func _focus_ring_for(tokens: Dictionary, radius: int = RADIUS_SMALL) -> StyleBoxFlat:
+	return box(Color.TRANSPARENT, tokens["focus"], 2, radius, Vector4.ZERO)
 
 
 ## Text-field resting style.
 static func input() -> StyleBoxFlat:
-	return box(SURFACE, BORDER, 1, RADIUS_SMALL, INPUT_MARGINS)
+	return _input_for(palette())
+
+
+static func _input_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface"], tokens["border"], 1, RADIUS_SMALL, INPUT_MARGINS)
 
 
 ## Text-field focused style: same fill, stronger 2 px border.
 static func input_focus() -> StyleBoxFlat:
-	return box(SURFACE, FOCUS, 2, RADIUS_SMALL, INPUT_MARGINS)
+	return _input_focus_for(palette())
+
+
+static func _input_focus_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface"], tokens["focus"], 2, RADIUS_SMALL, INPUT_MARGINS)
 
 
 ## Tooltip surface.
 static func tooltip() -> StyleBoxFlat:
-	return box(SURFACE_RAISED, BORDER_STRONG, 1, RADIUS_SMALL, TOOLTIP_MARGINS)
+	return _tooltip_for(palette())
+
+
+static func _tooltip_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface_raised"], tokens["border_strong"], 1, RADIUS_SMALL, TOOLTIP_MARGINS)
 
 
 # --- Panel chrome ----------------------------------------------------------
@@ -230,8 +365,12 @@ static func tooltip() -> StyleBoxFlat:
 ## Header strip for a panel or modal: raised fill, a single hairline bottom
 ## border, top-rounded corners, and compact horizontal padding.
 static func panel_header_style() -> StyleBoxFlat:
+	return _panel_header_style_for(palette())
+
+
+static func _panel_header_style_for(tokens: Dictionary) -> StyleBoxFlat:
 	var style := box(
-		SURFACE_ALT, BORDER, 1, RADIUS_CARD,
+		tokens["surface_alt"], tokens["border"], 1, RADIUS_CARD,
 		Vector4(SPACE_L, SPACE_S, SPACE_L, SPACE_S)
 	)
 	style.border_width_top = 0
@@ -244,7 +383,11 @@ static func panel_header_style() -> StyleBoxFlat:
 
 ## Body surface for a panel: card fill, hairline border, and standard padding.
 static func panel_body_style() -> StyleBoxFlat:
-	return box(SURFACE, BORDER, 1, RADIUS_CARD, CARD_MARGINS)
+	return _panel_body_style_for(palette())
+
+
+static func _panel_body_style_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, CARD_MARGINS)
 
 
 ## List-row surface for one interaction state. Unknown states fall back to the
@@ -252,14 +395,18 @@ static func panel_body_style() -> StyleBoxFlat:
 ## be passed straight through. Rows add horizontal breathing room only, so a
 ## migrated panel keeps its existing row heights.
 static func row_style(state: String = ROW_NORMAL) -> StyleBoxFlat:
+	return _row_style_for(palette(), state)
+
+
+static func _row_style_for(tokens: Dictionary, state: String = ROW_NORMAL) -> StyleBoxFlat:
 	var margins := Vector4(SPACE_XS, 0, SPACE_XS, 0)
 	match state:
 		ROW_HOVER:
-			return box(SURFACE_ALT, BORDER_STRONG, 1, RADIUS_SMALL, margins)
+			return box(tokens["surface_alt"], tokens["border_strong"], 1, RADIUS_SMALL, margins)
 		ROW_FOCUS:
-			return box(Color(ACCENT, 0.12), FOCUS, 2, RADIUS_SMALL, margins)
+			return box(Color(tokens["accent"], 0.12), tokens["focus"], 2, RADIUS_SMALL, margins)
 		ROW_SELECTED, "pressed":
-			return box(Color(ACCENT, 0.18), ACCENT, 1, RADIUS_SMALL, margins)
+			return box(Color(tokens["accent"], 0.18), tokens["accent"], 1, RADIUS_SMALL, margins)
 		_:
 			return box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins)
 
@@ -271,7 +418,7 @@ static func section_label(label: Label, text: String = "") -> Label:
 		return label
 	if not text.is_empty():
 		label.text = text
-	label.add_theme_color_override("font_color", TEXT_MUTED)
+	label.add_theme_color_override("font_color", palette()["text_muted"])
 	label.add_theme_font_size_override("font_size", TYPE_SMALL)
 	return label
 
@@ -279,7 +426,11 @@ static func section_label(label: Label, text: String = "") -> Label:
 ## Resting surface for a compact close button in a panel header. Pair it with
 ## `button_styles(BUTTON_GHOST)` for the interactive states.
 static func close_button_style() -> StyleBoxFlat:
-	return box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS))
+	return _close_button_style_for(palette())
+
+
+static func _close_button_style_for(tokens: Dictionary) -> StyleBoxFlat:
+	return box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS))
 
 
 ## Apply the shared panel body chrome to a PanelContainer and return it.
@@ -293,79 +444,87 @@ static func apply_panel(panel: PanelContainer) -> PanelContainer:
 
 ## Stylebox set for one button kind, keyed by the Button state names.
 static func button_styles(kind: String = BUTTON_SECONDARY) -> Dictionary:
+	return _button_styles_for(palette(), kind)
+
+
+static func _button_styles_for(tokens: Dictionary, kind: String = BUTTON_SECONDARY) -> Dictionary:
 	match kind:
 		BUTTON_PRIMARY:
 			return {
-				"normal": box(ACCENT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"hover": box(ACCENT_HOVER, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"pressed": box(ACCENT_PRESSED, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"disabled": box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"focus": box(Color.TRANSPARENT, ON_ACCENT, 2, RADIUS_SMALL, Vector4.ZERO),
+				"normal": box(tokens["accent"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"hover": box(tokens["accent_hover"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"pressed": box(tokens["accent_pressed"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"disabled": box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"focus": box(Color.TRANSPARENT, tokens["on_accent"], 2, RADIUS_SMALL, Vector4.ZERO),
 			}
 		BUTTON_GHOST:
 			return {
 				"normal": box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"hover": box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"pressed": box(SURFACE_RAISED, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"hover": box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"pressed": box(tokens["surface_raised"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
 				"disabled": box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"focus": focus_ring(),
+				"focus": _focus_ring_for(tokens),
 			}
 		BUTTON_DANGER:
 			return {
-				"normal": box(SURFACE_ALT, DANGER, 1, RADIUS_SMALL, BUTTON_MARGINS),
-				"hover": box(DANGER, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"pressed": box(DANGER.darkened(0.12), Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"disabled": box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
-				"focus": focus_ring(),
+				"normal": box(tokens["surface_alt"], tokens["danger"], 1, RADIUS_SMALL, BUTTON_MARGINS),
+				"hover": box(tokens["danger"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"pressed": box(tokens["danger"].darkened(0.12), Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"disabled": box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, BUTTON_MARGINS),
+				"focus": _focus_ring_for(tokens),
 			}
 		_:
 			return {
-				"normal": box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, BUTTON_MARGINS),
-				"hover": box(SURFACE_RAISED, BORDER_STRONG, 1, RADIUS_SMALL, BUTTON_MARGINS),
-				"pressed": box(SURFACE, BORDER_STRONG, 1, RADIUS_SMALL, BUTTON_MARGINS),
-				"disabled": box(SURFACE, BORDER, 1, RADIUS_SMALL, BUTTON_MARGINS),
-				"focus": focus_ring(),
+				"normal": box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, BUTTON_MARGINS),
+				"hover": box(tokens["surface_raised"], tokens["border_strong"], 1, RADIUS_SMALL, BUTTON_MARGINS),
+				"pressed": box(tokens["surface"], tokens["border_strong"], 1, RADIUS_SMALL, BUTTON_MARGINS),
+				"disabled": box(tokens["surface"], tokens["border"], 1, RADIUS_SMALL, BUTTON_MARGINS),
+				"focus": _focus_ring_for(tokens),
 			}
 
 
 ## Font colours for one button kind, keyed by the Button colour item names.
 static func button_colors(kind: String = BUTTON_SECONDARY) -> Dictionary:
+	return _button_colors_for(palette(), kind)
+
+
+static func _button_colors_for(tokens: Dictionary, kind: String = BUTTON_SECONDARY) -> Dictionary:
 	match kind:
 		BUTTON_PRIMARY:
 			return {
-				"font_color": ON_ACCENT,
-				"font_hover_color": ON_ACCENT,
-				"font_pressed_color": ON_ACCENT,
-				"font_hover_pressed_color": ON_ACCENT,
-				"font_focus_color": ON_ACCENT,
-				"font_disabled_color": TEXT_FAINT,
+				"font_color": tokens["on_accent"],
+				"font_hover_color": tokens["on_accent"],
+				"font_pressed_color": tokens["on_accent"],
+				"font_hover_pressed_color": tokens["on_accent"],
+				"font_focus_color": tokens["on_accent"],
+				"font_disabled_color": tokens["text_faint"],
 			}
 		BUTTON_GHOST:
 			return {
-				"font_color": TEXT_MUTED,
-				"font_hover_color": TEXT,
-				"font_pressed_color": TEXT,
-				"font_hover_pressed_color": TEXT,
-				"font_focus_color": TEXT,
-				"font_disabled_color": TEXT_FAINT,
+				"font_color": tokens["text_muted"],
+				"font_hover_color": tokens["text"],
+				"font_pressed_color": tokens["text"],
+				"font_hover_pressed_color": tokens["text"],
+				"font_focus_color": tokens["text"],
+				"font_disabled_color": tokens["text_faint"],
 			}
 		BUTTON_DANGER:
 			return {
-				"font_color": DANGER,
-				"font_hover_color": ON_ACCENT,
-				"font_pressed_color": ON_ACCENT,
-				"font_hover_pressed_color": ON_ACCENT,
-				"font_focus_color": DANGER,
-				"font_disabled_color": TEXT_FAINT,
+				"font_color": tokens["danger"],
+				"font_hover_color": tokens["on_accent"],
+				"font_pressed_color": tokens["on_accent"],
+				"font_hover_pressed_color": tokens["on_accent"],
+				"font_focus_color": tokens["danger"],
+				"font_disabled_color": tokens["text_faint"],
 			}
 		_:
 			return {
-				"font_color": TEXT,
-				"font_hover_color": TEXT,
-				"font_pressed_color": TEXT,
-				"font_hover_pressed_color": TEXT,
-				"font_focus_color": TEXT,
-				"font_disabled_color": TEXT_FAINT,
+				"font_color": tokens["text"],
+				"font_hover_color": tokens["text"],
+				"font_pressed_color": tokens["text"],
+				"font_hover_pressed_color": tokens["text"],
+				"font_focus_color": tokens["text"],
+				"font_disabled_color": tokens["text_faint"],
 			}
 
 
@@ -384,256 +543,271 @@ static func button_variation(kind: String) -> String:
 
 # --- Theme factory ---------------------------------------------------------
 
-## Build the complete dark dashboard Theme. Pure and deterministic: two calls
-## return themes with identical item values.
+## Build the complete Theme for the active mode. Pure and deterministic: two
+## calls return themes with identical item values.
 static func build() -> Theme:
+	return _build_theme(palette())
+
+
+## Build the light Theme regardless of the active mode.
+static func build_light() -> Theme:
+	return _build_theme(palette_for(MODE_LIGHT))
+
+
+## Build the dark Theme regardless of the active mode.
+static func build_dark() -> Theme:
+	return _build_theme(palette_for(MODE_DARK))
+
+
+## One component factory for every mode: the token set is the only input.
+static func _build_theme(tokens: Dictionary) -> Theme:
 	var theme := Theme.new()
 	theme.default_font_size = TYPE_BODY
-	_apply_buttons(theme)
-	_apply_checks(theme)
-	_apply_option_button(theme)
-	_apply_spin_box(theme)
-	_apply_text_inputs(theme)
-	_apply_panels(theme)
-	_apply_popup_menu(theme)
-	_apply_tooltip(theme)
-	_apply_tab_bar(theme)
-	_apply_tree(theme)
-	_apply_item_list(theme)
-	_apply_progress_bar(theme)
-	_apply_sliders(theme)
-	_apply_scroll(theme)
-	_apply_labels(theme)
-	_apply_rich_text(theme)
-	_apply_variations(theme)
+	_apply_buttons(theme, tokens)
+	_apply_checks(theme, tokens)
+	_apply_option_button(theme, tokens)
+	_apply_spin_box(theme, tokens)
+	_apply_text_inputs(theme, tokens)
+	_apply_panels(theme, tokens)
+	_apply_popup_menu(theme, tokens)
+	_apply_tooltip(theme, tokens)
+	_apply_tab_bar(theme, tokens)
+	_apply_tree(theme, tokens)
+	_apply_item_list(theme, tokens)
+	_apply_progress_bar(theme, tokens)
+	_apply_sliders(theme, tokens)
+	_apply_scroll(theme, tokens)
+	_apply_labels(theme, tokens)
+	_apply_rich_text(theme, tokens)
+	_apply_variations(theme, tokens)
 	return theme
 
 
-static func _apply_buttons(theme: Theme) -> void:
-	var styles := button_styles(BUTTON_SECONDARY)
+static func _apply_buttons(theme: Theme, tokens: Dictionary) -> void:
+	var styles := _button_styles_for(tokens, BUTTON_SECONDARY)
 	for state in styles:
 		theme.set_stylebox(state, "Button", styles[state])
-	var colors := button_colors(BUTTON_SECONDARY)
+	var colors := _button_colors_for(tokens, BUTTON_SECONDARY)
 	for item in colors:
 		theme.set_color(item, "Button", colors[item])
 	theme.set_font_size("font_size", "Button", TYPE_BODY)
 
 
-static func _apply_checks(theme: Theme) -> void:
+static func _apply_checks(theme: Theme, tokens: Dictionary) -> void:
 	for type in ["CheckBox", "CheckButton"]:
 		theme.set_stylebox("normal", type, box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
-		theme.set_stylebox("hover", type, box(Color(SURFACE_ALT, 0.7), Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
-		theme.set_stylebox("pressed", type, box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
-		theme.set_stylebox("hover_pressed", type, box(SURFACE_RAISED, Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
+		theme.set_stylebox("hover", type, box(Color(tokens["surface_alt"], 0.7), Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
+		theme.set_stylebox("pressed", type, box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
+		theme.set_stylebox("hover_pressed", type, box(tokens["surface_raised"], Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
 		theme.set_stylebox("disabled", type, box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, CHECK_MARGINS))
-		theme.set_stylebox("focus", type, focus_ring())
-		theme.set_color("font_color", type, TEXT)
-		theme.set_color("font_hover_color", type, TEXT)
-		theme.set_color("font_pressed_color", type, TEXT)
-		theme.set_color("font_hover_pressed_color", type, TEXT)
-		theme.set_color("font_focus_color", type, TEXT)
-		theme.set_color("font_disabled_color", type, TEXT_FAINT)
+		theme.set_stylebox("focus", type, _focus_ring_for(tokens))
+		theme.set_color("font_color", type, tokens["text"])
+		theme.set_color("font_hover_color", type, tokens["text"])
+		theme.set_color("font_pressed_color", type, tokens["text"])
+		theme.set_color("font_hover_pressed_color", type, tokens["text"])
+		theme.set_color("font_focus_color", type, tokens["text"])
+		theme.set_color("font_disabled_color", type, tokens["text_faint"])
 		theme.set_font_size("font_size", type, TYPE_BODY)
-	theme.set_color("checkbox_checked_color", "CheckBox", ACCENT)
-	theme.set_color("checkbox_unchecked_color", "CheckBox", BORDER_STRONG)
-	theme.set_color("button_checked_color", "CheckButton", ACCENT)
-	theme.set_color("button_unchecked_color", "CheckButton", BORDER_STRONG)
+	theme.set_color("checkbox_checked_color", "CheckBox", tokens["accent"])
+	theme.set_color("checkbox_unchecked_color", "CheckBox", tokens["border_strong"])
+	theme.set_color("button_checked_color", "CheckButton", tokens["accent"])
+	theme.set_color("button_unchecked_color", "CheckButton", tokens["border_strong"])
 
 
-static func _apply_option_button(theme: Theme) -> void:
-	var styles := button_styles(BUTTON_SECONDARY)
+static func _apply_option_button(theme: Theme, tokens: Dictionary) -> void:
+	var styles := _button_styles_for(tokens, BUTTON_SECONDARY)
 	for state in styles:
 		theme.set_stylebox(state, "OptionButton", styles[state])
 		if state != "focus":
 			theme.set_stylebox("%s_mirrored" % state, "OptionButton", styles[state])
-	var colors := button_colors(BUTTON_SECONDARY)
+	var colors := _button_colors_for(tokens, BUTTON_SECONDARY)
 	for item in colors:
 		theme.set_color(item, "OptionButton", colors[item])
 	theme.set_font_size("font_size", "OptionButton", TYPE_BODY)
 
 
-static func _apply_spin_box(theme: Theme) -> void:
-	var normal := box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
-	var hovered := box(SURFACE_RAISED, Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
-	var pressed := box(ACCENT_PRESSED, Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
-	var disabled := box(SURFACE, Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
+static func _apply_spin_box(theme: Theme, tokens: Dictionary) -> void:
+	var normal := box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
+	var hovered := box(tokens["surface_raised"], Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
+	var pressed := box(tokens["accent_pressed"], Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
+	var disabled := box(tokens["surface"], Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4.ZERO)
 	for prefix in ["up", "down"]:
 		theme.set_stylebox("%s_background" % prefix, "SpinBox", normal)
 		theme.set_stylebox("%s_background_hovered" % prefix, "SpinBox", hovered)
 		theme.set_stylebox("%s_background_pressed" % prefix, "SpinBox", pressed)
 		theme.set_stylebox("%s_background_disabled" % prefix, "SpinBox", disabled)
-		theme.set_color("%s_icon_modulate" % prefix, "SpinBox", TEXT_MUTED)
-		theme.set_color("%s_hover_icon_modulate" % prefix, "SpinBox", TEXT)
-		theme.set_color("%s_pressed_icon_modulate" % prefix, "SpinBox", ON_ACCENT)
-		theme.set_color("%s_disabled_icon_modulate" % prefix, "SpinBox", TEXT_FAINT)
+		theme.set_color("%s_icon_modulate" % prefix, "SpinBox", tokens["text_muted"])
+		theme.set_color("%s_hover_icon_modulate" % prefix, "SpinBox", tokens["text"])
+		theme.set_color("%s_pressed_icon_modulate" % prefix, "SpinBox", tokens["on_accent"])
+		theme.set_color("%s_disabled_icon_modulate" % prefix, "SpinBox", tokens["text_faint"])
 	var field_separator := StyleBoxLine.new()
 	field_separator.vertical = true
 	field_separator.thickness = 1
-	field_separator.color = BORDER
+	field_separator.color = tokens["border"]
 	field_separator.content_margin_left = SPACE_XS
 	field_separator.content_margin_right = SPACE_XS
 	theme.set_stylebox("field_and_buttons_separator", "SpinBox", field_separator)
 	var button_separator := StyleBoxLine.new()
 	button_separator.vertical = false
 	button_separator.thickness = 1
-	button_separator.color = BORDER
+	button_separator.color = tokens["border"]
 	theme.set_stylebox("up_down_buttons_separator", "SpinBox", button_separator)
 
 
-static func _apply_text_inputs(theme: Theme) -> void:
-	theme.set_stylebox("normal", "LineEdit", input())
-	theme.set_stylebox("focus", "LineEdit", input_focus())
-	theme.set_stylebox("read_only", "LineEdit", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, INPUT_MARGINS))
-	theme.set_color("font_color", "LineEdit", TEXT)
-	theme.set_color("font_placeholder_color", "LineEdit", TEXT_FAINT)
-	theme.set_color("font_uneditable_color", "LineEdit", TEXT_MUTED)
-	theme.set_color("font_selected_color", "LineEdit", TEXT)
-	theme.set_color("caret_color", "LineEdit", ACCENT)
-	theme.set_color("selection_color", "LineEdit", Color(ACCENT, 0.35))
-	theme.set_color("clear_button_color", "LineEdit", TEXT_MUTED)
-	theme.set_color("clear_button_color_pressed", "LineEdit", ACCENT)
+static func _apply_text_inputs(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("normal", "LineEdit", _input_for(tokens))
+	theme.set_stylebox("focus", "LineEdit", _input_focus_for(tokens))
+	theme.set_stylebox("read_only", "LineEdit", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, INPUT_MARGINS))
+	theme.set_color("font_color", "LineEdit", tokens["text"])
+	theme.set_color("font_placeholder_color", "LineEdit", tokens["text_faint"])
+	theme.set_color("font_uneditable_color", "LineEdit", tokens["text_muted"])
+	theme.set_color("font_selected_color", "LineEdit", tokens["text"])
+	theme.set_color("caret_color", "LineEdit", tokens["accent"])
+	theme.set_color("selection_color", "LineEdit", Color(tokens["accent"], 0.35))
+	theme.set_color("clear_button_color", "LineEdit", tokens["text_muted"])
+	theme.set_color("clear_button_color_pressed", "LineEdit", tokens["accent"])
 	theme.set_font_size("font_size", "LineEdit", TYPE_BODY)
 
-	theme.set_stylebox("normal", "TextEdit", input())
-	theme.set_stylebox("focus", "TextEdit", input_focus())
-	theme.set_stylebox("read_only", "TextEdit", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, INPUT_MARGINS))
-	theme.set_color("font_color", "TextEdit", TEXT)
-	theme.set_color("font_readonly_color", "TextEdit", TEXT_MUTED)
-	theme.set_color("font_placeholder_color", "TextEdit", TEXT_FAINT)
-	theme.set_color("font_selected_color", "TextEdit", TEXT)
-	theme.set_color("selection_color", "TextEdit", Color(ACCENT, 0.35))
-	theme.set_color("current_line_color", "TextEdit", Color(SURFACE_ALT, 0.6))
-	theme.set_color("caret_color", "TextEdit", ACCENT)
+	theme.set_stylebox("normal", "TextEdit", _input_for(tokens))
+	theme.set_stylebox("focus", "TextEdit", _input_focus_for(tokens))
+	theme.set_stylebox("read_only", "TextEdit", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, INPUT_MARGINS))
+	theme.set_color("font_color", "TextEdit", tokens["text"])
+	theme.set_color("font_readonly_color", "TextEdit", tokens["text_muted"])
+	theme.set_color("font_placeholder_color", "TextEdit", tokens["text_faint"])
+	theme.set_color("font_selected_color", "TextEdit", tokens["text"])
+	theme.set_color("selection_color", "TextEdit", Color(tokens["accent"], 0.35))
+	theme.set_color("current_line_color", "TextEdit", Color(tokens["surface_alt"], 0.6))
+	theme.set_color("caret_color", "TextEdit", tokens["accent"])
 	theme.set_color("caret_background_color", "TextEdit", Color.TRANSPARENT)
-	theme.set_color("word_highlighted_color", "TextEdit", Color(INFO, 0.25))
-	theme.set_color("search_result_color", "TextEdit", Color(ACCENT, 0.25))
-	theme.set_color("search_result_border_color", "TextEdit", ACCENT)
+	theme.set_color("word_highlighted_color", "TextEdit", Color(tokens["info"], 0.25))
+	theme.set_color("search_result_color", "TextEdit", Color(tokens["accent"], 0.25))
+	theme.set_color("search_result_border_color", "TextEdit", tokens["accent"])
 	theme.set_font_size("font_size", "TextEdit", TYPE_BODY)
 
 
-static func _apply_panels(theme: Theme) -> void:
-	theme.set_stylebox("panel", "Panel", card())
-	theme.set_stylebox("panel", "PanelContainer", card())
-	theme.set_stylebox("panel", "PopupPanel", modal())
-	theme.set_stylebox("panel", "AcceptDialog", modal())
+static func _apply_panels(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("panel", "Panel", _card_for(tokens))
+	theme.set_stylebox("panel", "PanelContainer", _card_for(tokens))
+	theme.set_stylebox("panel", "PopupPanel", _modal_for(tokens))
+	theme.set_stylebox("panel", "AcceptDialog", _modal_for(tokens))
 
 
-static func _apply_popup_menu(theme: Theme) -> void:
-	theme.set_stylebox("panel", "PopupMenu", box(SURFACE_RAISED, BORDER_STRONG, 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
-	theme.set_stylebox("hover", "PopupMenu", box(Color(ACCENT, 0.16), Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS)))
+static func _apply_popup_menu(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("panel", "PopupMenu", box(tokens["surface_raised"], tokens["border_strong"], 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
+	theme.set_stylebox("hover", "PopupMenu", box(Color(tokens["accent"], 0.16), Color.TRANSPARENT, 0, RADIUS_SMALL, Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS)))
 	var separator := StyleBoxLine.new()
 	separator.thickness = 1
-	separator.color = BORDER
+	separator.color = tokens["border"]
 	separator.content_margin_top = SPACE_XS
 	separator.content_margin_bottom = SPACE_XS
 	theme.set_stylebox("separator", "PopupMenu", separator)
-	theme.set_color("font_color", "PopupMenu", TEXT)
-	theme.set_color("font_hover_color", "PopupMenu", TEXT)
-	theme.set_color("font_accelerator_color", "PopupMenu", TEXT_FAINT)
-	theme.set_color("font_disabled_color", "PopupMenu", TEXT_FAINT)
-	theme.set_color("font_separator_color", "PopupMenu", TEXT_MUTED)
+	theme.set_color("font_color", "PopupMenu", tokens["text"])
+	theme.set_color("font_hover_color", "PopupMenu", tokens["text"])
+	theme.set_color("font_accelerator_color", "PopupMenu", tokens["text_faint"])
+	theme.set_color("font_disabled_color", "PopupMenu", tokens["text_faint"])
+	theme.set_color("font_separator_color", "PopupMenu", tokens["text_muted"])
 	theme.set_font_size("font_size", "PopupMenu", TYPE_BODY)
 	theme.set_font_size("font_separator_size", "PopupMenu", TYPE_SMALL)
 
 
-static func _apply_tooltip(theme: Theme) -> void:
-	theme.set_stylebox("panel", "TooltipPanel", tooltip())
-	theme.set_color("font_color", "TooltipLabel", TEXT)
+static func _apply_tooltip(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("panel", "TooltipPanel", _tooltip_for(tokens))
+	theme.set_color("font_color", "TooltipLabel", tokens["text"])
 	theme.set_font_size("font_size", "TooltipLabel", TYPE_SMALL)
 
 
-static func _apply_tab_bar(theme: Theme) -> void:
+static func _apply_tab_bar(theme: Theme, tokens: Dictionary) -> void:
 	var margins := Vector4(SPACE_M, SPACE_XS, SPACE_M, SPACE_XS)
-	var selected := box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, margins)
+	var selected := box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, margins)
 	selected.corner_radius_bottom_left = 0
 	selected.corner_radius_bottom_right = 0
-	var hovered := box(SURFACE, Color.TRANSPARENT, 0, RADIUS_SMALL, margins)
+	var hovered := box(tokens["surface"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins)
 	hovered.corner_radius_bottom_left = 0
 	hovered.corner_radius_bottom_right = 0
 	theme.set_stylebox("tab_selected", "TabBar", selected)
 	theme.set_stylebox("tab_hovered", "TabBar", hovered)
 	theme.set_stylebox("tab_unselected", "TabBar", box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, margins))
 	theme.set_stylebox("tab_disabled", "TabBar", box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, margins))
-	theme.set_stylebox("tab_focus", "TabBar", focus_ring())
-	theme.set_color("font_selected_color", "TabBar", TEXT)
-	theme.set_color("font_hovered_color", "TabBar", TEXT)
-	theme.set_color("font_unselected_color", "TabBar", TEXT_MUTED)
-	theme.set_color("font_disabled_color", "TabBar", TEXT_FAINT)
+	theme.set_stylebox("tab_focus", "TabBar", _focus_ring_for(tokens))
+	theme.set_color("font_selected_color", "TabBar", tokens["text"])
+	theme.set_color("font_hovered_color", "TabBar", tokens["text"])
+	theme.set_color("font_unselected_color", "TabBar", tokens["text_muted"])
+	theme.set_color("font_disabled_color", "TabBar", tokens["text_faint"])
 	theme.set_font_size("font_size", "TabBar", TYPE_BODY)
 
 
-static func _apply_tree(theme: Theme) -> void:
-	theme.set_stylebox("panel", "Tree", box(SURFACE, BORDER, 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
-	theme.set_stylebox("focus", "Tree", focus_ring())
-	theme.set_stylebox("hovered", "Tree", box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("selected", "Tree", box(Color(ACCENT, 0.14), Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("selected_focus", "Tree", box(Color(ACCENT, 0.22), ACCENT, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("cursor", "Tree", box(Color(ACCENT, 0.1), ACCENT, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("cursor_unfocused", "Tree", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("title_button_normal", "Tree", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("title_button_hover", "Tree", box(SURFACE_RAISED, BORDER_STRONG, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("title_button_pressed", "Tree", box(SURFACE, BORDER_STRONG, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_color("font_color", "Tree", TEXT)
-	theme.set_color("font_selected_color", "Tree", TEXT)
-	theme.set_color("font_disabled_color", "Tree", TEXT_FAINT)
-	theme.set_color("guide_color", "Tree", BORDER)
+static func _apply_tree(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("panel", "Tree", box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
+	theme.set_stylebox("focus", "Tree", _focus_ring_for(tokens))
+	theme.set_stylebox("hovered", "Tree", box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("selected", "Tree", box(Color(tokens["accent"], 0.14), Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("selected_focus", "Tree", box(Color(tokens["accent"], 0.22), tokens["accent"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("cursor", "Tree", box(Color(tokens["accent"], 0.1), tokens["accent"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("cursor_unfocused", "Tree", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("title_button_normal", "Tree", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("title_button_hover", "Tree", box(tokens["surface_raised"], tokens["border_strong"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("title_button_pressed", "Tree", box(tokens["surface"], tokens["border_strong"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_color("font_color", "Tree", tokens["text"])
+	theme.set_color("font_selected_color", "Tree", tokens["text"])
+	theme.set_color("font_disabled_color", "Tree", tokens["text_faint"])
+	theme.set_color("guide_color", "Tree", tokens["border"])
 	theme.set_font_size("font_size", "Tree", TYPE_BODY)
 
 
-static func _apply_item_list(theme: Theme) -> void:
-	theme.set_stylebox("panel", "ItemList", box(SURFACE, BORDER, 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
-	theme.set_stylebox("focus", "ItemList", focus_ring())
-	theme.set_stylebox("hovered", "ItemList", box(SURFACE_ALT, Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("selected", "ItemList", box(Color(ACCENT, 0.14), Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("selected_focus", "ItemList", box(Color(ACCENT, 0.22), ACCENT, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("cursor", "ItemList", box(Color(ACCENT, 0.1), ACCENT, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_stylebox("cursor_unfocused", "ItemList", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, ROW_MARGINS))
-	theme.set_color("font_color", "ItemList", TEXT)
-	theme.set_color("font_selected_color", "ItemList", TEXT)
-	theme.set_color("guide_color", "ItemList", BORDER)
+static func _apply_item_list(theme: Theme, tokens: Dictionary) -> void:
+	theme.set_stylebox("panel", "ItemList", box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)))
+	theme.set_stylebox("focus", "ItemList", _focus_ring_for(tokens))
+	theme.set_stylebox("hovered", "ItemList", box(tokens["surface_alt"], Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("selected", "ItemList", box(Color(tokens["accent"], 0.14), Color.TRANSPARENT, 0, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("selected_focus", "ItemList", box(Color(tokens["accent"], 0.22), tokens["accent"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("cursor", "ItemList", box(Color(tokens["accent"], 0.1), tokens["accent"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_stylebox("cursor_unfocused", "ItemList", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, ROW_MARGINS))
+	theme.set_color("font_color", "ItemList", tokens["text"])
+	theme.set_color("font_selected_color", "ItemList", tokens["text"])
+	theme.set_color("guide_color", "ItemList", tokens["border"])
 	theme.set_font_size("font_size", "ItemList", TYPE_BODY)
 
 
-static func _apply_progress_bar(theme: Theme) -> void:
+static func _apply_progress_bar(theme: Theme, tokens: Dictionary) -> void:
 	var margins := Vector4(0, SPACE_XS, 0, SPACE_XS)
-	theme.set_stylebox("background", "ProgressBar", box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, margins))
-	theme.set_stylebox("fill", "ProgressBar", box(ACCENT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
-	theme.set_color("font_color", "ProgressBar", TEXT)
+	theme.set_stylebox("background", "ProgressBar", box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, margins))
+	theme.set_stylebox("fill", "ProgressBar", box(tokens["accent"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+	theme.set_color("font_color", "ProgressBar", tokens["text"])
 	theme.set_font_size("font_size", "ProgressBar", TYPE_SMALL)
 
 
-static func _apply_sliders(theme: Theme) -> void:
+static func _apply_sliders(theme: Theme, tokens: Dictionary) -> void:
 	var margins := Vector4(0, SPACE_XS, 0, SPACE_XS)
 	for type in ["HSlider", "VSlider"]:
-		theme.set_stylebox("slider", type, box(SURFACE_ALT, BORDER, 1, RADIUS_SMALL, margins))
-		theme.set_stylebox("grabber_area", type, box(ACCENT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
-		theme.set_stylebox("grabber_area_highlight", type, box(ACCENT_HOVER, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("slider", type, box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, margins))
+		theme.set_stylebox("grabber_area", type, box(tokens["accent"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("grabber_area_highlight", type, box(tokens["accent_hover"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
 
 
-static func _apply_scroll(theme: Theme) -> void:
+static func _apply_scroll(theme: Theme, tokens: Dictionary) -> void:
 	var margins := Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)
 	for type in ["VScrollBar", "HScrollBar"]:
 		theme.set_stylebox("scroll", type, box(Color.TRANSPARENT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
-		theme.set_stylebox("scroll_focus", type, focus_ring())
-		theme.set_stylebox("grabber", type, box(BORDER_STRONG, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
-		theme.set_stylebox("grabber_highlight", type, box(TEXT_FAINT, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
-		theme.set_stylebox("grabber_pressed", type, box(TEXT_MUTED, Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("scroll_focus", type, _focus_ring_for(tokens))
+		theme.set_stylebox("grabber", type, box(tokens["border_strong"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("grabber_highlight", type, box(tokens["text_faint"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("grabber_pressed", type, box(tokens["text_muted"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
 	theme.set_stylebox("panel", "ScrollContainer", box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, Vector4.ZERO))
-	theme.set_stylebox("focus", "ScrollContainer", focus_ring())
+	theme.set_stylebox("focus", "ScrollContainer", _focus_ring_for(tokens))
 
 
-static func _apply_labels(theme: Theme) -> void:
+static func _apply_labels(theme: Theme, tokens: Dictionary) -> void:
 	theme.set_stylebox("normal", "Label", StyleBoxEmpty.new())
-	theme.set_color("font_color", "Label", TEXT)
+	theme.set_color("font_color", "Label", tokens["text"])
 	theme.set_font_size("font_size", "Label", TYPE_BODY)
 
 
-static func _apply_rich_text(theme: Theme) -> void:
+static func _apply_rich_text(theme: Theme, tokens: Dictionary) -> void:
 	theme.set_stylebox("normal", "RichTextLabel", StyleBoxEmpty.new())
-	theme.set_stylebox("focus", "RichTextLabel", focus_ring())
-	theme.set_color("default_color", "RichTextLabel", TEXT)
-	theme.set_color("font_selected_color", "RichTextLabel", TEXT)
-	theme.set_color("selection_color", "RichTextLabel", Color(ACCENT, 0.35))
+	theme.set_stylebox("focus", "RichTextLabel", _focus_ring_for(tokens))
+	theme.set_color("default_color", "RichTextLabel", tokens["text"])
+	theme.set_color("font_selected_color", "RichTextLabel", tokens["text"])
+	theme.set_color("selection_color", "RichTextLabel", Color(tokens["accent"], 0.35))
 	theme.set_font_size("normal_font_size", "RichTextLabel", TYPE_BODY)
 	theme.set_font_size("bold_font_size", "RichTextLabel", TYPE_BODY)
 	theme.set_font_size("italics_font_size", "RichTextLabel", TYPE_BODY)
@@ -641,17 +815,17 @@ static func _apply_rich_text(theme: Theme) -> void:
 	theme.set_font_size("mono_font_size", "RichTextLabel", TYPE_BODY)
 
 
-static func _apply_variations(theme: Theme) -> void:
+static func _apply_variations(theme: Theme, tokens: Dictionary) -> void:
 	for kind in [BUTTON_PRIMARY, BUTTON_GHOST, BUTTON_DANGER]:
 		var variation := button_variation(kind)
 		if variation.is_empty():
 			continue
 		theme.set_type_variation(variation, "Button")
-		var styles := button_styles(kind)
+		var styles := _button_styles_for(tokens, kind)
 		for state in styles:
 			theme.set_stylebox(state, variation, styles[state])
-		var colors := button_colors(kind)
+		var colors := _button_colors_for(tokens, kind)
 		for item in colors:
 			theme.set_color(item, variation, colors[item])
 	theme.set_type_variation("CardPanel", "PanelContainer")
-	theme.set_stylebox("panel", "CardPanel", card_padded())
+	theme.set_stylebox("panel", "CardPanel", _card_padded_for(tokens))
