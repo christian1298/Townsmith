@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - modding
@@ -673,6 +673,81 @@ malformed language pack leaving everything unchanged, an identity refusal, and
 an unchanged simulated tick. The dirty-world confirmation states that the
 reload does not save; the action is two presses when the world has unsaved
 changes.
+
+### 6.5 UI theme documents
+
+A resource pack can override a small allowlist of `UiTheme` design tokens
+(docs/13 §7.1) with the logical presentation key `ui/theme`:
+
+```json
+"overrides": { "ui/theme": "ui_theme.json" }
+```
+
+`ui_theme.json` is data only: colors, no code, no fonts, no spacing or
+styleboxes. Fonts stay in language packs (`pack_fonts.gd`).
+
+```json
+{
+  "format_version": 1,
+  "colors": {
+    "accent": "#d0662b",
+    "surface": [0.10, 0.13, 0.17]
+  }
+}
+```
+
+**Allowlist.** Exactly these six tokens, each a `UiTheme` palette key:
+
+| Token | Role |
+|---|---|
+| `accent` | Focus, selection, primary fills, large text |
+| `accent_hover` | Primary hover |
+| `accent_pressed` | Primary pressed |
+| `on_accent` | Text/icons on an accent fill |
+| `surface` | Default card / panel fill |
+| `border` | Hairline borders and separators |
+
+A color is either `#RRGGBB` hex (exactly six hex digits) or an array of 3
+(`[r, g, b]`) or 4 (`[r, g, b, a]`) numbers in `0..1`.
+
+**Validation (`godot/pack_theme.gd`).** The document must be a JSON object of
+at most 16 KiB with only `format_version` and `colors`; `format_version` must
+be the integer `1`; `colors` must be a non-empty object of at most six entries.
+Unknown fields or tokens, wrong types, invalid hex, and out-of-range components
+are rejected. A rejected document reports a stable
+`pack_theme.invalid` / `pack_theme.too_large` / `pack_theme.io` code with a
+one-line diagnostic bounded to 200 characters, and contributes no colors.
+Failure is all-or-nothing: one invalid document rejects the whole theme layer
+rather than applying a partial theme.
+
+**Precedence.** `resource_packs.gd` loads the stack, sorts packs by ID, and
+merges every `ui/theme` document token by token. A later pack overrides an
+earlier one; every pack sits above the base `UiTheme` palette, and the base
+dark/light token set stays below all packs. Missing documents are skipped, and
+input order to `load_stack` never changes the result.
+
+**Live application.** `UiTheme.apply_pack_theme(colors)` validates the merged
+layer again (colors only, all-or-nothing), installs it, and re-applies the root
+theme; `UiTheme.clear_pack_theme()` restores the base. `pack_colors()` /
+`has_pack_colors()` expose the active layer, and `palette_for()` layers it over
+either base mode. The content hot-reload path treats an invalid `ui/theme`
+document as a failed reload (the active theme, tiles, strings, and clock stay
+unchanged) and calls the theme hook after a successful apply. Pack themes are
+presentation-only: no content ID, save, simulation value, or checksum changes.
+
+Headless evidence: `GODOT=/path/to/godot ./scripts/smoke_pack_theme.sh` runs
+`godot/pack_theme_smoke.tscn` twice under isolated XDG directories and requires
+identical markers:
+
+```text
+PACK_THEME status=ok checks=<n> valid=1 merge=1 invalid=1 base=1 unload=1 deterministic=1
+PACK_THEME_LAYER tokens=<n> checksum=<16 hex>
+```
+
+The fixtures under `godot/tests/resource_packs/pack_theme/` cover a valid theme
+(`alpha`), a second pack that wins per token (`zeta`), and rejected unknown-key,
+bad-hex, wrong-type, and out-of-range documents; the scene also pins the base
+theme with no pack, restoration after unload, and repeat determinism.
 
 
 ## 7. Scripting and security

@@ -147,6 +147,18 @@ const LIGHT_PALETTE := {
 ## helper, so a live switch changes newly built styleboxes too.
 static var _mode := MODE_DARK
 
+# --- Resource-pack theme layer --------------------------------------------
+## Design tokens a data-only resource pack may override through the
+## `ui/theme` presentation key (docs/06 §6.5). Colors only: no spacing,
+## fonts, styleboxes, or code.
+const PACK_TOKEN_KEYS := [
+	"accent", "accent_hover", "accent_pressed", "on_accent", "surface", "border",
+]
+
+## Validated pack overrides layered above the active base palette. Empty
+## means the base token set is in use.
+static var _pack_colors: Dictionary = {}
+
 # --- Spacing scale (px at 100% UI scale) -----------------------------------
 const SPACE_XS := 4
 const SPACE_S := 8
@@ -216,6 +228,21 @@ func apply_mode(mode_name: String) -> String:
 	return selected
 
 
+## Apply a validated pack theme layer (from `resource_packs.gd`) and
+## re-apply the root theme live. Returns `set_pack_colors()`'s result; an
+## invalid layer is rejected whole and the base theme is re-applied.
+func apply_pack_theme(colors: Dictionary) -> Dictionary:
+	var result := set_pack_colors(colors)
+	apply_theme()
+	return result
+
+
+## Drop the pack layer and re-apply the base theme live.
+func clear_pack_theme() -> void:
+	clear_pack_colors()
+	apply_theme()
+
+
 # --- Mode selection --------------------------------------------------------
 
 ## The active theme mode: "dark" (default) or "light".
@@ -238,16 +265,64 @@ static func set_mode(mode_name: String) -> String:
 
 
 ## Palette keyed by the token names used in the docs table, for `mode_name`
-## (null defaults to the active mode).
+## (null defaults to the active mode). The validated pack layer, when one is
+## applied, overrides tokens on top of either base set.
 static func palette_for(mode_name = null) -> Dictionary:
 	var selected := _mode if mode_name == null else str(mode_name)
 	var source := LIGHT_PALETTE if sanitize_mode(selected) == MODE_LIGHT else DARK_PALETTE
-	return source.duplicate()
+	var tokens := source.duplicate()
+	for key in _pack_colors:
+		tokens[key] = _pack_colors[key]
+	return tokens
 
 
 ## Palette keyed by the token names used in the docs table.
 static func palette() -> Dictionary:
 	return palette_for(_mode)
+
+
+## Token names a pack may override, in canonical (alphabetical) order.
+static func pack_token_keys() -> Array:
+	var names: Array = PACK_TOKEN_KEYS.duplicate()
+	names.sort()
+	return names
+
+
+## Active pack overrides, keyed by token. Empty means the base theme.
+static func pack_colors() -> Dictionary:
+	return _pack_colors.duplicate()
+
+
+static func has_pack_colors() -> bool:
+	return not _pack_colors.is_empty()
+
+
+## Validate and replace the pack layer. All-or-nothing: one unknown token or
+## non-Color value rejects the whole set and leaves the base theme in place.
+## Returns `{ok, applied, rejected}` with `rejected` sorted token names.
+## `UiTheme.apply_pack_theme()` additionally re-applies the root theme live.
+static func set_pack_colors(colors: Dictionary) -> Dictionary:
+	var accepted: Dictionary = {}
+	var rejected: Array = []
+	var keys: Array = colors.keys()
+	keys.sort()
+	for raw_key in keys:
+		var key := str(raw_key)
+		var value: Variant = colors[raw_key]
+		if not PACK_TOKEN_KEYS.has(key) or typeof(value) != TYPE_COLOR:
+			rejected.append(key)
+			continue
+		accepted[key] = value
+	if not rejected.is_empty():
+		_pack_colors = {}
+		return {"ok": false, "applied": 0, "rejected": rejected}
+	_pack_colors = accepted
+	return {"ok": true, "applied": accepted.size(), "rejected": []}
+
+
+## Drop the pack layer without touching the scene tree.
+static func clear_pack_colors() -> void:
+	_pack_colors = {}
 
 
 ## Spacing scale, smallest to largest.

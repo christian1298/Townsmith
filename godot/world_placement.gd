@@ -25094,6 +25094,7 @@ func _setup_content_hot_reload(user_args: Array) -> void:
 		"language_dir": "",
 		"hooks": {
 			"apply_tiles": Callable(self, "_apply_content_tiles"),
+			"apply_theme": Callable(self, "_apply_content_theme"),
 			"reload_strings": Callable(self, "_reload_content_strings"),
 			"refresh_hud": Callable(self, "_update_hud"),
 			"clock": Callable(self, "_content_clock"),
@@ -25161,6 +25162,15 @@ func _apply_content_tiles(overrides: Dictionary) -> int:
 
 func _content_clock() -> int:
 	return _sim_ticks
+
+
+## Theme side of a content reload. The `UiTheme` autoload owns the live root
+## theme; an empty layer restores the base tokens. Guarded so a headless script
+## context without the autoload keeps working.
+func _apply_content_theme(colors: Dictionary) -> void:
+	var theme_autoload := get_node_or_null("/root/UiTheme")
+	if theme_autoload != null and theme_autoload.has_method("apply_pack_theme"):
+		theme_autoload.apply_pack_theme(colors)
 
 
 ## A language reload resets the pack font to the captured default. Re-apply the

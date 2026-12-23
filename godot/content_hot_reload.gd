@@ -2,13 +2,17 @@ extends RefCounted
 
 ## In-game content-pack hot reload (docs/06 §6.4, docs/16 §11e).
 ##
-## Re-reads the configured resource-pack stack, the `voxel/tiles` presentation
-## document, and `user://languages` without restarting the game. The caller owns
-## four optional hooks so this module never touches a scene directly:
+## Re-reads the configured resource-pack stack, the `voxel/tiles` and
+## `ui/theme` presentation documents, and `user://languages` without
+## restarting the game. The caller owns five optional hooks so this module
+## never touches a scene directly:
 ##
 ##   apply_tiles(overrides: Dictionary) -> int
 ##       Rebuild the voxel atlas and apply it to the visible chunks. The return
 ##       value is the number of remesh passes performed (0 or 1 for a change).
+##   apply_theme(colors: Dictionary) -> void
+##       Install the merged pack theme layer on the `UiTheme` autoload (a
+##       caller-owned hook so a headless script without the autoload is safe).
 ##   reload_strings(language_dir: String, packs: Array) -> void
 ##       Optional extra work after `WorldI18n` reloaded the language packs.
 ##   refresh_hud() -> void
@@ -20,9 +24,9 @@ extends RefCounted
 ## The reload is staged: a new `ResourcePacks` instance and a
 ## `LanguagePacks.load_all` scan are built and validated before anything live
 ## changes. A malformed manifest, a missing/unsafe tile document, a rejected
-## tile entry, a malformed language pack, or an invalid pack font returns a
-## failure with a reasons list and leaves the active stack, atlas, strings, HUD
-## and clock untouched.
+## tile entry, an invalid `ui/theme` document, a malformed language pack, or an
+## invalid pack font returns a failure with a reasons list and leaves the
+## active stack, atlas, theme, strings, HUD and clock untouched.
 ##
 ## Identity (D-034 safety): `bind_identity()` records the pack-id set the
 ## loaded world was opened with. A reload whose set differs - a pack removed,
@@ -53,6 +57,7 @@ var _bound: Dictionary = {"configured": false, "pack_ids": []}
 var _active: Variant = null
 var _pack_ids: Array = []
 var _tiles: Dictionary = {}
+var _theme: Dictionary = {}
 var _strings := 0
 var _fingerprint := ""
 var _status: Dictionary = _empty_status()
@@ -277,6 +282,18 @@ func _run(check_identity: bool, apply_strings: bool) -> Dictionary:
 			clock_before,
 		)
 
+	# 2b. The UI theme layer is all-or-nothing too. One invalid ui/theme
+	#     document refuses the reload so the active theme stays untouched.
+	var theme_status: Dictionary = staged.theme_status()
+	if not bool(theme_status.get("ok", true)):
+		return _fail(
+			status,
+			String(theme_status.get("error_code", "pack_theme.invalid")),
+			[String(theme_status.get("error", "invalid ui/theme document"))],
+			clock_before,
+		)
+	var staged_theme: Dictionary = staged.theme_overrides()
+
 	# 3. Stage the language packs. `load_all` is pure: it reads files and
 	#    returns validated data, leaving the active `WorldI18n` table alone.
 	var language := LanguagePacks.load_all(_effective_language_dir())
@@ -315,6 +332,7 @@ func _run(check_identity: bool, apply_strings: bool) -> Dictionary:
 	_active = staged
 	_pack_ids = staged_ids
 	_tiles = staged_tiles
+	_theme = staged_theme
 	_strings = language.get("packs", []).size()
 	if apply_strings:
 		if not _language_dir.is_empty():
@@ -326,6 +344,8 @@ func _run(check_identity: bool, apply_strings: bool) -> Dictionary:
 	var remesh := 0
 	if _hooks.has("apply_tiles") and _hooks["apply_tiles"].is_valid():
 		remesh = int(_hooks["apply_tiles"].call(_tiles))
+	if _hooks.has("apply_theme") and _hooks["apply_theme"].is_valid():
+		_hooks["apply_theme"].call(_theme)
 	if _hooks.has("refresh_hud") and _hooks["refresh_hud"].is_valid():
 		_hooks["refresh_hud"].call()
 
@@ -343,6 +363,7 @@ func _run(check_identity: bool, apply_strings: bool) -> Dictionary:
 		"missing": int(stack_status.get("missing", 0)),
 		"tiles": 0 if _tiles.is_empty() else 1,
 		"tile_entries": _tiles.size(),
+		"theme": _theme.size(),
 		"strings": _strings,
 		"remesh": remesh,
 		"identity": identity(),
@@ -367,6 +388,7 @@ func _fail(status: Dictionary, code: String, reasons: Array, clock_before: int) 
 	status["reasons"] = shown
 	status["tiles"] = 0 if _tiles.is_empty() else 1
 	status["tile_entries"] = _tiles.size()
+	status["theme"] = _theme.size()
 	status["strings"] = _strings
 	status["remesh"] = 0
 	status["clock_before"] = clock_before

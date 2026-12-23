@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "theme:zeta",
+  "version": "1.0.0",
+  "namespace": "theme",
+  "name": "Theme Zeta",
+  "overrides": {
+    "ui/theme": "ui_theme.json"
+  }
+}
