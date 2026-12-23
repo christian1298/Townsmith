@@ -1020,6 +1020,53 @@ func _run() -> void:
 	readonly_ok = _check(bytes_before == bytes_after, "readonly.save_bytes") and readonly_ok
 	DirAccess.remove_absolute(save_path)
 
+	# --- cramped rows expose clipped text through the tooltip and a11y -----
+	var tip_panel = EventsSummaryPanel.new()
+	tip_panel.name = "EventsSummaryTooltipPanel"
+	add_child(tip_panel)
+	tip_panel.configure(_world.i18n)
+	tip_panel.size = Vector2(470.0, 260.0)
+	var long_kind := "very_long_event_kind_that_keeps_going_for_the_tooltip_probe"
+	tip_panel.refresh({
+		"ok": true,
+		"day": 0,
+		"active": [],
+		"upcoming": [
+			{"id": 1, "kind": "market", "start_day": 1, "end_day": 2},
+			{"id": 2, "kind": long_kind, "start_day": 2, "end_day": 4},
+		],
+	})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		tip_panel.row_count() == 2
+			and tip_panel.row_event_id(0) == 1
+			and tip_panel.row_event_id(1) == 2,
+		"tooltip.row_order"
+	)
+	_check(
+		not tip_panel.row_truncated(0)
+			and tip_panel.row_tooltip(0).is_empty()
+			and tip_panel.row_a11y_description(0).contains("Opens the events calendar."),
+		"tooltip.short_keeps_hint"
+	)
+	_check(
+		tip_panel.row_truncated(1)
+			and tip_panel.row_tooltip(1) == tip_panel.row_text(1)
+			and tip_panel.row_a11y_description(1).length() <= 240
+			and tip_panel.row_text(1).begins_with(tip_panel.row_a11y_description(1)),
+		"tooltip.long_full_text"
+	)
+	_check(
+		tip_panel.focus_first()
+			and tip_panel.focused_index() == 0
+			and tip_panel.move_focus(1) == 1
+			and tip_panel.focused_index() == 1
+			and tip_panel.move_focus(-1) == 0,
+		"tooltip.focus_order"
+	)
+	tip_panel.queue_free()
+
 	_report(
 		active_ok, upcoming_ok, order_ok, empty_ok, countdown_ok, pad_ok,
 		readonly_ok, i18n_ok, attendance_ok, revenue_ok, happiness_ok,

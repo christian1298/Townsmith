@@ -73,6 +73,7 @@ const SORT_KIND_ORDER: Array[String] = ["festival", "market", "fair"]
 const SORT_STATUS_ORDER: Array[String] = ["active", "upcoming"]
 
 const Design = preload("res://ui_theme.gd")
+const UiTruncation = preload("res://ui_truncation.gd")
 
 const TEXT_COLOR := Design.TEXT
 const DETAIL_COLOR := Design.TEXT_MUTED
@@ -89,6 +90,7 @@ var _visible_rows: Array[Button] = []
 var _entry_by_button: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
+var _a11y_base_descriptions: Dictionary = {}
 var _action_bar: HBoxContainer
 var _sort_button: Button
 var _sort_mode := SORT_DEFAULT
@@ -164,8 +166,10 @@ func _init() -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.flat = true
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		button.mouse_filter = Control.MOUSE_FILTER_PASS
 		button.custom_minimum_size = Vector2(0.0, 22.0)
+		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
@@ -176,6 +180,7 @@ func _init() -> void:
 		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.set_meta("events_summary_slot", index)
 		button.pressed.connect(_on_row_pressed.bind(index))
+		button.resized.connect(_update_row_tooltip.bind(index))
 		slot.add_child(button)
 
 		var detail := Label.new()
@@ -324,6 +329,18 @@ func row_a11y_description(index: int) -> String:
 		return ""
 	var slot := int(_visible_rows[index].get_meta("events_summary_slot", -1))
 	return str(_a11y_descriptions.get(slot, ""))
+
+
+func row_tooltip(index: int) -> String:
+	if index < 0 or index >= _visible_rows.size():
+		return ""
+	return _visible_rows[index].tooltip_text
+
+
+func row_truncated(index: int) -> bool:
+	if index < 0 or index >= _visible_rows.size():
+		return false
+	return bool(_visible_rows[index].get_meta("events_summary_truncated", false))
 
 
 func row_event_id(index: int) -> int:
@@ -1489,11 +1506,11 @@ func _render() -> void:
 			_visible_rows.append(button)
 			_entry_by_button[button] = entry
 			_a11y_names[slot] = _clip(button.text, A11Y_NAME_LIMIT)
-			_a11y_descriptions[slot] = _clip(
+			_a11y_base_descriptions[slot] = _clip(
 				str(entry.get("description", "")), A11Y_DESCRIPTION_LIMIT
 			)
 			button.accessibility_name = _a11y_names[slot]
-			button.accessibility_description = _a11y_descriptions[slot]
+			_update_row_tooltip(index)
 		else:
 			if button.has_focus():
 				button.release_focus()
@@ -1507,8 +1524,11 @@ func _render() -> void:
 			detail.accessibility_description = ""
 			_a11y_names[slot] = ""
 			_a11y_descriptions[slot] = ""
+			_a11y_base_descriptions[slot] = ""
 			button.accessibility_name = ""
 			button.accessibility_description = ""
+			button.tooltip_text = ""
+			button.set_meta("events_summary_truncated", false)
 	var populated := available and not empty
 	if _action_bar != null:
 		_action_bar.visible = populated
@@ -1535,6 +1555,29 @@ func _render() -> void:
 					target = visible_index
 					break
 		_visible_rows[target].grab_focus()
+
+
+## Rows sit in the pinned dashboard column, so long event text clips. When the
+## row text does not fit, expose it as the hover tooltip and as the bounded
+## screen-reader description; fitting rows restore their semantic hint.
+func _update_row_tooltip(index: int) -> void:
+	if index < 0 or index >= _rows.size():
+		return
+	var button := _rows[index]
+	var slot := int(button.get_meta("events_summary_slot", index))
+	if not button.visible:
+		button.tooltip_text = ""
+		button.set_meta("events_summary_truncated", false)
+		return
+	var truncated := UiTruncation.is_truncated(button, button.text)
+	button.set_meta("events_summary_truncated", truncated)
+	if truncated:
+		button.tooltip_text = button.text
+		_a11y_descriptions[slot] = UiTruncation.bounded(button.text)
+	else:
+		button.tooltip_text = ""
+		_a11y_descriptions[slot] = str(_a11y_base_descriptions.get(slot, ""))
+	button.accessibility_description = str(_a11y_descriptions[slot])
 
 
 func _format_row(item: Dictionary) -> Dictionary:
