@@ -34,6 +34,7 @@ extends CanvasLayer
 const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const InputBindings = preload("res://input_bindings.gd")
+const Design = preload("res://ui_theme.gd")
 
 const A11Y_DESCRIPTION_MAX := 160
 ## One wheel notch or one line key scrolls this many pixels.
@@ -221,25 +222,25 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(720.0, 0.0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.96)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(24)
-	_panel.add_theme_stylebox_override("panel", style)
+	_panel.add_theme_stylebox_override("panel", Design.box(
+		Design.SURFACE,
+		Design.BORDER,
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	))
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", 28)
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_scroll = ScrollContainer.new()
@@ -247,12 +248,13 @@ func _build_ui() -> void:
 	_scroll.custom_minimum_size = Vector2(660.0, 430.0)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.focus_mode = Control.FOCUS_NONE
+	_scroll.theme = Design.scroll_theme()
 	column.add_child(_scroll)
 
 	_columns = VBoxContainer.new()
 	_columns.name = "Groups"
 	_columns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_columns.add_theme_constant_override("separation", 14)
+	_columns.add_theme_constant_override("separation", Design.SPACE_L)
 	_scroll.add_child(_columns)
 
 	_build_header()
@@ -262,7 +264,7 @@ func _build_ui() -> void:
 	var actions := HBoxContainer.new()
 	actions.name = "Actions"
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
-	actions.add_theme_constant_override("separation", 12)
+	actions.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(actions)
 
 	_copy_button = _action_button("Copy")
@@ -279,8 +281,8 @@ func _build_ui() -> void:
 	_status.name = "Status"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 13)
-	_status.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_status.add_theme_color_override("font_color", Design.ACCENT)
 	_status.visible = false
 	column.add_child(_status)
 
@@ -288,8 +290,8 @@ func _build_ui() -> void:
 	_hint.name = "Hint"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_font_size_override("font_size", 13)
-	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_hint)
 
 
@@ -297,7 +299,7 @@ func _build_header() -> void:
 	var header := GridContainer.new()
 	header.name = "ColumnHeader"
 	header.columns = 3
-	header.add_theme_constant_override("h_separation", 18)
+	header.add_theme_constant_override("h_separation", Design.SPACE_L)
 	_columns.add_child(header)
 	_column_headers["keys"] = _header_label("Keys", "base.ui.controls.column.keys")
 	_column_headers["pad"] = _header_label("Gamepad", "base.ui.controls.column.gamepad")
@@ -313,8 +315,7 @@ func _header_label(fallback: String, key: String) -> Label:
 	label.text = fallback
 	label.custom_minimum_size = Vector2(190.0 if fallback != "Action" else 0.0, 0.0)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL if fallback == "Action" else Control.SIZE_FILL
-	label.add_theme_font_size_override("font_size", 13)
-	label.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	Design.section_label(label)
 	return label
 
 
@@ -324,47 +325,55 @@ func _action_button(fallback: String) -> Button:
 	button.text = fallback
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(120.0, 0.0)
+	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	return button
 
 
 func _build_group(group: Dictionary) -> void:
 	var box := VBoxContainer.new()
 	box.name = "Group_" + str(group.get("id", ""))
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", Design.SPACE_XS)
 	_columns.add_child(box)
 
 	var heading := Label.new()
 	heading.name = "Heading"
-	heading.add_theme_font_size_override("font_size", 17)
-	heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	heading.add_theme_color_override("font_color", Design.ACCENT)
 	box.add_child(heading)
 	_group_nodes.append({"id": str(group.get("id", "")), "node": heading})
 
 	var grid := GridContainer.new()
 	grid.name = "Rows"
 	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 18)
-	grid.add_theme_constant_override("v_separation", 3)
+	grid.add_theme_constant_override("h_separation", Design.SPACE_L)
+	grid.add_theme_constant_override("v_separation", Design.SPACE_XS)
 	box.add_child(grid)
 
 	for row in group.get("rows", []):
 		var keys_label := Label.new()
 		keys_label.name = "Keys"
 		keys_label.custom_minimum_size = Vector2(190.0, 0.0)
-		keys_label.add_theme_font_size_override("font_size", 15)
-		keys_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+		keys_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		keys_label.add_theme_color_override("font_color", Design.TEXT)
 		grid.add_child(keys_label)
 		var pad_label := Label.new()
 		pad_label.name = "Pad"
 		pad_label.custom_minimum_size = Vector2(190.0, 0.0)
-		pad_label.add_theme_font_size_override("font_size", 15)
-		pad_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+		pad_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		pad_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		grid.add_child(pad_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		action_label.add_theme_font_size_override("font_size", 15)
+		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		action_label.add_theme_color_override("font_color", Design.TEXT)
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"group_id": str(group.get("id", "")),
