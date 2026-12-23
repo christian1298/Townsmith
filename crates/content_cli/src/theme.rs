@@ -3,15 +3,19 @@
 //! This is the Rust mirror of [`godot/pack_theme.gd`](../../../godot/pack_theme.gd)
 //! `load_document` / `parse_color`. It keeps the runtime contract exactly:
 //!
-//! - the document is a JSON object of at most 16 KiB with only
-//!   `format_version` and `colors`;
-//! - `format_version` is the integer `1`;
-//! - `colors` is a non-empty object of at most six entries over the
-//!   [`ALLOWED_COLORS`] design-token allowlist;
-//! - a color is `#RRGGBB` hex or a 3/4-element array of finite numbers in
-//!   `0..=1`;
+//! - the document is a JSON object within the schema's size cap with only
+//!   the schema's allowed fields;
+//! - `format_version` is the schema's integer version;
+//! - `colors` is a non-empty object of at most one entry per allowlisted
+//!   design token;
+//! - a color is hex or a numeric array with the schema's shapes and range;
 //! - a failure is one stable `pack_theme.*` code with a one-line diagnostic
-//!   bounded to 200 characters, and contributes no colors (all-or-nothing).
+//!   bounded by the schema, and contributes no colors (all-or-nothing).
+//!
+//! Every number and name above comes from the shared schema
+//! `godot/ui_theme_schema.json`, which the Godot runtime reads as
+//! `res://ui_theme_schema.json` and this module embeds with [`include_str!`].
+//! There is exactly one copy: changing the schema changes both validators.
 //!
 //! ```json
 //! {
@@ -33,41 +37,188 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::LazyLock;
 
-/// Runtime document format version (`pack_theme.gd::FORMAT_VERSION`).
-pub const FORMAT_VERSION: u64 = 1;
+/// Shared validation schema, embedded from the Godot project so the runtime
+/// and the CLI read exactly one file (docs/06 §6.5).
+const SCHEMA_JSON: &str = include_str!("../../../godot/ui_theme_schema.json");
 
-/// Maximum accepted document size in bytes (`pack_theme.gd::MAX_BYTES`).
-pub const MAX_BYTES: u64 = 16_384;
+/// Normalized rules parsed from [`SCHEMA_JSON`].
+#[derive(Debug, Clone)]
+struct ThemeSchema {
+    format_version: u64,
+    max_bytes: u64,
+    max_error: usize,
+    allowed_fields: Vec<String>,
+    required_fields: Vec<String>,
+    allowed_colors: Vec<String>,
+    hex_prefix: String,
+    hex_digits: usize,
+    hex_label: String,
+    array_lengths: Vec<usize>,
+    array_min: f64,
+    array_max: f64,
+}
 
-/// Maximum diagnostic length in characters (`pack_theme.gd::MAX_ERROR`).
-pub const MAX_ERROR: usize = 200;
+impl ThemeSchema {
+    /// Parse and validate one schema document. The shipped schema and the
+    /// cross-check fixture both go through this path.
+    fn parse(text: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| format!("malformed JSON: {error}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "schema root must be a JSON object".to_string())?;
+        let format_version = schema_u64(object, "format_version")?;
+        let max_bytes = schema_u64(object, "max_bytes")?;
+        let max_error = usize::try_from(schema_u64(object, "max_error")?)
+            .map_err(|_| "max_error is too large".to_string())?;
+        let allowed_fields = schema_strings(object, "allowed_fields")?;
+        let required_fields = schema_strings(object, "required_fields")?;
+        let allowed_colors = schema_strings(object, "allowed_colors")?;
+        if format_version == 0 || max_bytes == 0 || max_error == 0 {
+            return Err("format_version, max_bytes, and max_error must be positive".to_string());
+        }
+
+        let hex = object
+            .get("hex")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| "hex must be an object".to_string())?;
+        let hex_prefix = hex
+            .get("prefix")
+            .and_then(serde_json::Value::as_str)
+            .filter(|prefix| !prefix.is_empty())
+            .ok_or_else(|| "hex.prefix must be a non-empty string".to_string())?
+            .to_string();
+        let hex_digits = usize::try_from(schema_u64(hex, "digits")?)
+            .map_err(|_| "hex.digits is too large".to_string())?;
+        if hex_digits == 0 || hex_digits % 2 != 0 {
+            return Err("hex.digits must be a positive even number".to_string());
+        }
+        let hex_label = hex
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "hex.label must be a string".to_string())?
+            .to_string();
+        if !hex_label.starts_with(&hex_prefix)
+            || hex_label.chars().count() != hex_prefix.chars().count() + hex_digits
+        {
+            return Err("hex.label must describe hex.prefix plus hex.digits".to_string());
+        }
+
+        let array = object
+            .get("array")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| "array must be an object".to_string())?;
+        let raw_lengths = array
+            .get("lengths")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "array.lengths must be an array".to_string())?;
+        let mut array_lengths = Vec::new();
+        for raw in raw_lengths {
+            let length = usize::try_from(
+                json_u64(raw)
+                    .filter(|length| *length > 0)
+                    .ok_or_else(|| "array.lengths must hold positive integers".to_string())?,
+            )
+            .map_err(|_| "array length is too large".to_string())?;
+            array_lengths.push(length);
+        }
+        let array_min = schema_f64(array, "min")?;
+        let array_max = schema_f64(array, "max")?;
+        if array_lengths.is_empty() || array_min > array_max {
+            return Err("array.lengths must not be empty and min must not exceed max".to_string());
+        }
+
+        Ok(Self {
+            format_version,
+            max_bytes,
+            max_error,
+            allowed_fields,
+            required_fields,
+            allowed_colors,
+            hex_prefix,
+            hex_digits,
+            hex_label,
+            array_lengths,
+            array_min,
+            array_max,
+        })
+    }
+}
+
+fn schema_u64(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<u64, String> {
+    object
+        .get(key)
+        .and_then(json_u64)
+        .ok_or_else(|| format!("{key} must be a non-negative integer"))
+}
+
+/// Integral JSON numbers, matching the GDScript schema reader (Godot parses
+/// every JSON number as a float).
+fn json_u64(value: &serde_json::Value) -> Option<u64> {
+    let number = value.as_f64()?;
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number > u64::MAX as f64 {
+        return None;
+    }
+    Some(number as u64)
+}
+
+fn schema_f64(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<f64, String> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("{key} must be a finite number"))
+}
+
+fn schema_strings(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let raw = object
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("{key} must be an array of strings"))?;
+    let mut out = Vec::new();
+    for item in raw {
+        let text = item
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| format!("{key} must hold non-empty strings"))?;
+        out.push(text.to_string());
+    }
+    if out.is_empty() {
+        return Err(format!("{key} must not be empty"));
+    }
+    Ok(out)
+}
+
+/// The shipped schema, parsed once. An invalid embedded schema is a build
+/// mistake reported as `pack_theme.invalid`, never a silent partial rule set.
+fn schema() -> Result<&'static ThemeSchema, ThemeError> {
+    static SCHEMA: LazyLock<Result<ThemeSchema, String>> =
+        LazyLock::new(|| ThemeSchema::parse(SCHEMA_JSON));
+    match &*SCHEMA {
+        Ok(schema) => Ok(schema),
+        Err(reason) => Err(invalid(format!("ui theme schema unavailable: {reason}"))),
+    }
+}
 
 /// Logical presentation key that names a theme document.
 pub const THEME_KEY: &str = "ui/theme";
 
-/// Allowlisted top-level fields (`pack_theme.gd::ALLOWED_FIELDS`).
-pub const ALLOWED_FIELDS: [&str; 2] = ["format_version", "colors"];
-
-/// Allowlisted design tokens (`pack_theme.gd::ALLOWED_COLORS`), sorted.
-///
-/// Keep this list in sync with `ALLOWED_COLORS` in `godot/pack_theme.gd` and the
-/// token names `UiTheme.palette_for()` exposes. The repository has no shared
-/// schema file for this document, so the GDScript and Rust lists are the two
-/// copies and both must change together.
-pub const ALLOWED_COLORS: [&str; 6] = [
-    "accent",
-    "accent_hover",
-    "accent_pressed",
-    "border",
-    "on_accent",
-    "surface",
-];
-
 /// Stable code for a document that cannot be read (`pack_theme.io`).
 pub const IO: &str = "pack_theme.io";
 
-/// Stable code for a document over [`MAX_BYTES`] (`pack_theme.too_large`).
+/// Stable code for a document over the schema's size cap
+/// (`pack_theme.too_large`).
 pub const TOO_LARGE: &str = "pack_theme.too_large";
 
 /// Stable code for a malformed or out-of-contract document
@@ -123,7 +274,7 @@ impl ThemeError {
         self.code
     }
 
-    /// One-line diagnostic, at most [`MAX_ERROR`] characters.
+    /// One-line diagnostic, bounded by the schema's `max_error`.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
@@ -141,14 +292,15 @@ impl Error for ThemeError {}
 /// Read and validate one theme document from disk.
 ///
 /// Sizes are checked through a capped read, so an oversized file never occupies
-/// more than [`MAX_BYTES`] + 1 bytes in memory.
+/// more than the schema's `max_bytes` + 1 bytes in memory.
 ///
 /// # Errors
 ///
 /// Returns [`ThemeError`] with [`IO`] when the file cannot be opened or read,
-/// [`TOO_LARGE`] when it exceeds [`MAX_BYTES`], and [`INVALID`] for malformed
-/// JSON or a document that breaks the runtime contract.
+/// [`TOO_LARGE`] when it exceeds the schema's `max_bytes`, and [`INVALID`] for
+/// malformed JSON or a document that breaks the runtime contract.
 pub fn load_document(path: &Path) -> Result<ThemeDocument, ThemeError> {
+    let rules = schema()?;
     let file = File::open(path).map_err(|_| {
         ThemeError::new(
             IO,
@@ -156,7 +308,7 @@ pub fn load_document(path: &Path) -> Result<ThemeDocument, ThemeError> {
         )
     })?;
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
+    file.take(rules.max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| {
             ThemeError::new(
@@ -164,12 +316,13 @@ pub fn load_document(path: &Path) -> Result<ThemeDocument, ThemeError> {
                 format!("cannot read {}", bounded(&path.display().to_string())),
             )
         })?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > rules.max_bytes {
         return Err(ThemeError::new(
             TOO_LARGE,
             format!(
-                "document is {} bytes; the limit is {MAX_BYTES}",
-                bytes.len()
+                "document is {} bytes; the limit is {}",
+                bytes.len(),
+                rules.max_bytes
             ),
         ));
     }
@@ -191,6 +344,15 @@ pub fn validate_document_str(text: &str) -> Result<ThemeDocument, ThemeError> {
 }
 
 fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeError> {
+    validate_document_with(schema()?, value)
+}
+
+/// Validate one document against explicit rules. The fixture schema test uses
+/// this to prove a changed schema changes acceptance in both languages.
+fn validate_document_with(
+    schema: &ThemeSchema,
+    value: &serde_json::Value,
+) -> Result<ThemeDocument, ThemeError> {
     let serde_json::Value::Object(data) = value else {
         return Err(invalid("document root must be a JSON object"));
     };
@@ -198,11 +360,11 @@ fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeEr
     let mut fields: Vec<&String> = data.keys().collect();
     fields.sort();
     for field in fields {
-        if !ALLOWED_FIELDS.contains(&field.as_str()) {
+        if !schema.allowed_fields.iter().any(|name| name == field) {
             return Err(invalid(format!("unknown field {}", bounded(field))));
         }
     }
-    for required in ["format_version", "colors"] {
+    for required in &schema.required_fields {
         if !data.contains_key(required) {
             return Err(invalid(format!("missing field {required}")));
         }
@@ -210,9 +372,10 @@ fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeEr
 
     match &data["format_version"] {
         serde_json::Value::Number(number) => {
-            if number.as_f64() != Some(FORMAT_VERSION as f64) {
+            if number.as_f64() != Some(schema.format_version as f64) {
                 return Err(invalid(format!(
-                    "unsupported format_version {number}; expected {FORMAT_VERSION}"
+                    "unsupported format_version {number}; expected {}",
+                    schema.format_version
                 )));
             }
         }
@@ -225,11 +388,11 @@ fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeEr
     if raw_colors.is_empty() {
         return Err(invalid("colors must not be empty"));
     }
-    if raw_colors.len() > ALLOWED_COLORS.len() {
+    if raw_colors.len() > schema.allowed_colors.len() {
         return Err(invalid(format!(
             "colors has {} entries; the limit is {}",
             raw_colors.len(),
-            ALLOWED_COLORS.len()
+            schema.allowed_colors.len()
         )));
     }
 
@@ -237,10 +400,10 @@ fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeEr
     tokens.sort();
     let mut colors = BTreeMap::new();
     for token in tokens {
-        if !ALLOWED_COLORS.contains(&token.as_str()) {
+        if !schema.allowed_colors.iter().any(|name| name == token) {
             return Err(invalid(format!("unknown token {}", bounded(token))));
         }
-        let color = parse_color(&raw_colors[token])
+        let color = parse_color(schema, &raw_colors[token])
             .map_err(|reason| invalid(format!("{token} {reason}")))?;
         colors.insert(token.clone(), color);
     }
@@ -248,14 +411,16 @@ fn validate_document(value: &serde_json::Value) -> Result<ThemeDocument, ThemeEr
 }
 
 /// Validate one color value, matching `pack_theme.gd::parse_color`.
-fn parse_color(value: &serde_json::Value) -> Result<ThemeColor, String> {
+fn parse_color(schema: &ThemeSchema, value: &serde_json::Value) -> Result<ThemeColor, String> {
     match value {
-        serde_json::Value::String(text) => {
-            parse_hex(text).ok_or_else(|| "must be a #RRGGBB hex color".to_string())
-        }
+        serde_json::Value::String(text) => parse_hex(schema, text)
+            .ok_or_else(|| format!("must be a {} hex color", schema.hex_label)),
         serde_json::Value::Array(parts) => {
-            if parts.len() != 3 && parts.len() != 4 {
-                return Err("color arrays need 3 or 4 components".to_string());
+            if !schema.array_lengths.contains(&parts.len()) {
+                return Err(format!(
+                    "color arrays need {} components",
+                    lengths_text(&schema.array_lengths)
+                ));
             }
             let mut channels = [0.0_f32; 4];
             channels[3] = 1.0;
@@ -263,8 +428,11 @@ fn parse_color(value: &serde_json::Value) -> Result<ThemeColor, String> {
                 let Some(number) = part.as_f64() else {
                     return Err("color components must be numbers".to_string());
                 };
-                if !number.is_finite() || !(0.0..=1.0).contains(&number) {
-                    return Err("color components must be within 0..1".to_string());
+                if !number.is_finite() || number < schema.array_min || number > schema.array_max {
+                    return Err(format!(
+                        "color components must be within {}..{}",
+                        schema.array_min, schema.array_max
+                    ));
                 }
                 channels[index] = number as f32;
             }
@@ -279,15 +447,27 @@ fn parse_color(value: &serde_json::Value) -> Result<ThemeColor, String> {
     }
 }
 
-/// Parse exactly `#RRGGBB`; returns `None` for any other shape.
-fn parse_hex(text: &str) -> Option<ThemeColor> {
+fn lengths_text(lengths: &[usize]) -> String {
+    lengths
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// Parse the schema's hex shape; returns `None` for any other shape.
+fn parse_hex(schema: &ThemeSchema, text: &str) -> Option<ThemeColor> {
+    let prefix = schema.hex_prefix.as_bytes();
     let bytes = text.as_bytes();
-    if bytes.len() != 7 || bytes[0] != b'#' {
+    if bytes.len() != prefix.len() + schema.hex_digits || !bytes.starts_with(prefix) {
         return None;
     }
     let mut channels = [0.0_f32; 4];
     channels[3] = 1.0;
-    for (index, pair) in bytes[1..].chunks(2).enumerate() {
+    for (index, pair) in bytes[prefix.len()..].chunks(2).enumerate() {
+        if index >= channels.len() {
+            return None;
+        }
         let high = (pair[0] as char).to_digit(16)?;
         let low = (pair[1] as char).to_digit(16)?;
         channels[index] = ((high << 4) | low) as f32 / 255.0;
@@ -308,10 +488,16 @@ fn invalid(message: impl Into<String>) -> ThemeError {
 pub(crate) fn bounded(text: &str) -> String {
     let trimmed = text.trim();
     let one_line = trimmed.replace(['\n', '\r'], " ");
-    if one_line.chars().count() <= MAX_ERROR {
+    let Some(limit) = schema().ok().map(|schema| schema.max_error) else {
+        return one_line;
+    };
+    if one_line.chars().count() <= limit {
         return one_line;
     }
-    let mut cut: String = one_line.chars().take(MAX_ERROR - 3).collect();
+    if limit <= 3 {
+        return one_line.chars().take(limit).collect();
+    }
+    let mut cut: String = one_line.chars().take(limit - 3).collect();
     cut.push_str("...");
     cut
 }
@@ -363,12 +549,22 @@ mod tests {
         validate_document_str(json).expect_err("invalid theme document")
     }
 
+    /// The same fixture the GDScript smoke loads, so a schema change is
+    /// exercised by both languages.
+    const FIXTURE_SCHEMA: &str = include_str!(
+        "../../../godot/tests/resource_packs/ui_theme_schema/ui_theme_schema.fixture.json"
+    );
+
     #[test]
-    fn allowlist_matches_the_runtime_token_set() {
-        let mut expected = ALLOWED_COLORS.to_vec();
-        expected.sort_unstable();
+    fn schema_drives_every_rule() {
+        let schema = schema().expect("shipped ui theme schema");
+        assert_eq!(schema.format_version, 1);
+        assert_eq!(schema.max_bytes, 16_384);
+        assert_eq!(schema.max_error, 200);
+        assert_eq!(schema.allowed_fields, ["format_version", "colors"]);
+        assert_eq!(schema.required_fields, ["format_version", "colors"]);
         assert_eq!(
-            expected,
+            schema.allowed_colors,
             [
                 "accent",
                 "accent_hover",
@@ -378,8 +574,43 @@ mod tests {
                 "surface"
             ]
         );
-        assert_eq!(ALLOWED_FIELDS, ["format_version", "colors"]);
+        assert_eq!(schema.hex_prefix, "#");
+        assert_eq!(schema.hex_digits, 6);
+        assert_eq!(schema.hex_label, "#RRGGBB");
+        assert_eq!(schema.array_lengths, [3, 4]);
+        assert_eq!(schema.array_min, 0.0);
+        assert_eq!(schema.array_max, 1.0);
         assert_eq!(THEME_KEY, "ui/theme");
+    }
+
+    #[test]
+    fn fixture_schema_flips_the_accepted_token() {
+        let shipped = schema().expect("shipped schema");
+        let fixture = ThemeSchema::parse(FIXTURE_SCHEMA).expect("fixture schema");
+        assert_eq!(fixture.format_version, shipped.format_version);
+        assert_eq!(fixture.max_bytes, shipped.max_bytes);
+        assert_eq!(fixture.max_error, shipped.max_error);
+        assert_eq!(fixture.hex_label, shipped.hex_label);
+        assert_eq!(fixture.array_lengths, shipped.array_lengths);
+        assert_eq!(fixture.allowed_colors.len(), shipped.allowed_colors.len());
+        assert!(fixture.allowed_colors.iter().any(|token| token == "glow"));
+        assert!(!fixture.allowed_colors.iter().any(|token| token == "accent"));
+
+        let glow: serde_json::Value =
+            serde_json::from_str(r##"{"format_version":1,"colors":{"glow":"#ffffff"}}"##)
+                .expect("glow document");
+        let accent: serde_json::Value =
+            serde_json::from_str(r##"{"format_version":1,"colors":{"accent":"#ffffff"}}"##)
+                .expect("accent document");
+        validate_document_with(&fixture, &glow).expect("fixture accepts the renamed token");
+        assert_eq!(
+            validate_document_with(&fixture, &accent)
+                .expect_err("fixture rejects the shipped token")
+                .message(),
+            "unknown token accent"
+        );
+        validate_document_str(&glow.to_string()).expect_err("shipped schema rejects glow");
+        validate_document_str(&accent.to_string()).expect("shipped schema accepts accent");
     }
 
     #[test]
@@ -538,11 +769,12 @@ mod tests {
 
     #[test]
     fn diagnostics_are_bounded_and_one_line() {
+        let limit = schema().expect("schema").max_error;
         let token = "x".repeat(400);
         let document = format!(r##"{{"format_version":1,"colors":{{"{token}":"#ffffff"}}}}"##);
         let rejected = error(&document);
         assert_eq!(rejected.code(), INVALID);
-        assert!(rejected.message().chars().count() <= MAX_ERROR);
+        assert!(rejected.message().chars().count() <= limit);
         assert!(rejected.message().ends_with("..."));
 
         let document = "{\n\"format_version\": 1,\n\"colors\": {\"accent\": \"nope\"}\n}";
@@ -573,20 +805,18 @@ mod tests {
     #[test]
     fn oversized_file_is_rejected_and_the_limit_is_inclusive() {
         let dir = TestDir::new("size");
-        let oversized = dir.write("big.json", &vec![b' '; MAX_BYTES as usize + 1]);
+        let limit = schema().expect("schema").max_bytes;
+        let oversized = dir.write("big.json", &vec![b' '; limit as usize + 1]);
         let rejected = load_document(&oversized).expect_err("oversized");
         assert_eq!(rejected.code(), TOO_LARGE);
         assert_eq!(
             rejected.message(),
-            format!(
-                "document is {} bytes; the limit is {MAX_BYTES}",
-                MAX_BYTES + 1
-            )
+            format!("document is {} bytes; the limit is {limit}", limit + 1)
         );
 
         let document = br##"{"format_version":1,"colors":{"accent":"#000000"}}"##;
         let mut exact = document.to_vec();
-        exact.resize(MAX_BYTES as usize, b' ');
+        exact.resize(limit as usize, b' ');
         let exact = dir.write("exact.json", &exact);
         load_document(&exact).expect("exactly the limit is accepted");
     }

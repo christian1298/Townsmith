@@ -46,6 +46,7 @@ extends Node
 ## padded PanelContainer variation.
 
 const MenuSettings = preload("res://menu_settings.gd")
+const PackTheme = preload("res://pack_theme.gd")
 
 # --- Theme modes -----------------------------------------------------------
 const MODE_DARK := "dark"
@@ -205,11 +206,8 @@ static var _mode := MODE_DARK
 
 # --- Resource-pack theme layer --------------------------------------------
 ## Design tokens a data-only resource pack may override through the
-## `ui/theme` presentation key (docs/06 §6.5). Colors only: no spacing,
-## fonts, styleboxes, or code.
-const PACK_TOKEN_KEYS := [
-	"accent", "accent_hover", "accent_pressed", "on_accent", "surface", "border",
-]
+## `ui/theme` presentation key (docs/06 §6.5) come from the shared schema via
+## `pack_theme.gd`. Colors only: no spacing, fonts, styleboxes, or code.
 
 ## Validated pack overrides layered above the active base palette. Empty
 ## means the base token set is in use.
@@ -457,9 +455,7 @@ static func focus() -> Color:
 
 ## Token names a pack may override, in canonical (alphabetical) order.
 static func pack_token_keys() -> Array:
-	var names: Array = PACK_TOKEN_KEYS.duplicate()
-	names.sort()
-	return names
+	return PackTheme.allowed_colors()
 
 
 ## Active pack overrides, keyed by token. Empty means the base theme.
@@ -480,10 +476,11 @@ static func set_pack_colors(colors: Dictionary) -> Dictionary:
 	var rejected: Array = []
 	var keys: Array = colors.keys()
 	keys.sort()
+	var allowed: Array = PackTheme.allowed_colors()
 	for raw_key in keys:
 		var key := str(raw_key)
 		var value: Variant = colors[raw_key]
-		if not PACK_TOKEN_KEYS.has(key) or typeof(value) != TYPE_COLOR:
+		if not allowed.has(key) or typeof(value) != TYPE_COLOR:
 			rejected.append(key)
 			continue
 		accepted[key] = value
