@@ -31,6 +31,7 @@ const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const StalledSites = preload("res://stalled_sites.gd")
 
 const PACK_DIR_NAME := "rtl_world_hud_packs"
 const VIEWPORT := Vector2i(1920, 1080)
@@ -675,6 +676,10 @@ func _run() -> void:
 	await _wait_for_viewport(Vector2i(1600, 900))
 	await _frames(3)
 	_check(_no_representative_overlaps(_all_controls(), "small"), "small.layout_no_overlap")
+
+	# --- W-101 regression: the chip group never intersects the time cluster
+	# at either resolution or direction. ------------------------------------
+	await _check_chip_time_clearance()
 	get_window().size = VIEWPORT
 	await _wait_for_viewport(VIEWPORT)
 	await _frames(3)
@@ -777,6 +782,63 @@ func _no_representative_overlaps(controls: Dictionary, phase: String) -> bool:
 			"land_value_button", "land_value_mode_button"]:
 		ok = _check(not _overlaps(dash, _visible_rect(controls[action_key])),
 			"%s.dash_action_%s" % [phase, action_key]) and ok
+	return ok
+
+
+## W-101 regression: the bottom-left chip group and the centred time cluster
+## must never intersect, at 1600x900 and 1920x1080, in LTR and RTL. The stalled
+## chip is driven by a synthetic grouped tracker (presentation only) so the
+## widest chip is measured without placing buildings or touching a save.
+## Every chip panel is checked, visible or not: a hidden chip keeps its laid-out
+## rect and can appear later.
+func _check_chip_time_clearance() -> bool:
+	var ok := true
+	var original_tracker = _world.stalled_sites
+	var probe := StalledSites.new()
+	var sites: Array = []
+	for index in 120:
+		sites.append({"id": 1000 + index, "stall_reason": "crew"})
+	probe.observe(0.0, sites)
+	_world.stalled_sites = probe
+	_world._refresh_stalled_chip()
+	await _frames(2)
+	ok = _check(_world.stalled_chip.visible, "chip_time.stalled_visible") and ok
+	var chips := {
+		"stalled": _world.stalled_chip,
+		"stamp": _world.stamp_chip,
+		"move": _world.move_chip,
+		"terraform": _world.terraform_chip,
+		"pedestrian": _world.pedestrian_chip,
+		"bus": _world.bus_chip,
+		"bus_markers": _world.bus_markers_chip,
+	}
+	for size in [Vector2i(1600, 900), Vector2i(1920, 1080)]:
+		get_window().size = size
+		await _wait_for_viewport(size)
+		for direction in ["ltr", "rtl"]:
+			if direction == "rtl":
+				_world.i18n.set_override_table(_pseudo)
+				_world.i18n.set_locale("ar")
+			else:
+				_world.i18n.set_override_table({})
+				_world.i18n.set_locale("en")
+			_world._refresh_stalled_chip()
+			await _frames(3)
+			var phase := "%dx%d.%s" % [size.x, size.y, direction]
+			var time_rect := _visible_rect(_world.time_controls)
+			ok = _check(time_rect.size.x > 0.0, "%s.time_visible" % phase) and ok
+			for key in chips:
+				var chip_rect := _rect(chips[key])
+				ok = _check(chip_rect.size.x > 0.0, "%s.%s_laid_out" % [phase, key]) and ok
+				ok = _check(not _overlaps(chip_rect, time_rect),
+					"%s.%s_time_clear" % [phase, key]) and ok
+			ok = _check(_inside_horizontal(_rect(_world.stalled_chip)),
+				"%s.stalled_inside" % phase) and ok
+	_world.i18n.set_override_table({})
+	_world.i18n.set_locale("en")
+	_world.stalled_sites = original_tracker
+	_world._refresh_stalled_chip()
+	await _frames(2)
 	return ok
 
 
