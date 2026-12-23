@@ -9,11 +9,16 @@ extends SceneTree
 ##   godot --headless --path godot --script res://contrast_audit_smoke.gd
 ##
 ## Success marker:
-##   CONTRAST_AUDIT status=ok modes=5 themes=3 rows=<n> min=<ratio> fails=0 large=<n>
+##   CONTRAST_AUDIT status=ok modes=5 themes=3 rows=281 min=<ratio> fails=0 large=<n>
+##
+## `EXPECTED_ROWS` pins the table size: a row added or removed without updating
+## the audit (and the docs/100, docs/101, docs/102 markers) fails here.
 
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const Design = preload("res://ui_theme.gd")
+
+const EXPECTED_ROWS := 281
 
 
 func _initialize() -> void:
@@ -59,6 +64,8 @@ func _initialize() -> void:
 					])
 	if rows.is_empty():
 		problems.append("no_rows")
+	elif rows.size() != EXPECTED_ROWS:
+		problems.append("row_count:%d!=%d" % [rows.size(), EXPECTED_ROWS])
 
 	# The HUD rows are token-backed: every one of them must actually change
 	# between the dark, light, and high-contrast theme sets, or a variant is
