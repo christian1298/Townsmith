@@ -5,14 +5,15 @@ extends Node
 ## Boots the real `world_placement.tscn` at 1920x1080 with an isolated data
 ## directory and checks that the CanvasLayer HUD follows the active theme mode:
 ## - in Dark, every HUD surface resolves to the dark tokens;
-## - after a live switch to Light (the same `UiTheme.apply_mode()` the Settings
-##   row previews), the next HUD refresh recolours the stats panel, chips,
-##   buttons, toast/status lines, time cluster, and minimap frame without a
-##   restart, and every surface differs from its dark value;
-## - the layout rects (HUD column, time cluster, minimap, build strip, chips)
-##   are identical in both modes, and the #1269 column bound plus the #1272
-##   chip/time clearance still hold;
-## - the HUD/minimap contrast rows clear WCAG AA in both theme modes;
+## - after a live switch to Light and then High contrast (the same
+##   `UiTheme.apply_mode()` the Settings row previews), the next HUD refresh
+##   recolours the stats panel, chips, buttons, toast/status lines, time
+##   cluster, F1 dashboard, and minimap frame without a restart, and every
+##   surface differs from its dark value;
+## - the layout rects (HUD column, dashboard, time cluster, minimap, build
+##   strip, chips) are identical in every mode, and the #1269 column bound plus
+##   the #1272 chip/time clearance still hold;
+## - the HUD/minimap contrast rows clear WCAG AA in every theme mode;
 ## - switching back to Dark restores the exact opening colours;
 ## - no bridge store, checksum, or save file changes.
 ##
@@ -22,7 +23,7 @@ extends Node
 ## `scripts/smoke_hud_light.sh` runs it twice under isolated XDG directories
 ## and asserts:
 ##   HUD_LIGHT status=ok checks=<n> hud=1 chips=1 time=1 minimap=1 toast=1 \
-##     switch=1 layout=1 contrast=1 readonly=1
+##     switch=1 hc=1 layout=1 contrast=1 readonly=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const Design = preload("res://ui_theme.gd")
@@ -120,6 +121,13 @@ func _surfaces() -> Dictionary:
 		"minimap_title": [_world.minimap._title, "font_color", false],
 		"minimap_hint": [_world.minimap._hint_label, "font_color", false],
 		"minimap_layer": [_world.minimap._layer_button, "normal", true],
+		"dashboard_panel": [_world.dashboard_panel, "panel", true],
+		"dashboard_title": [_world.dashboard_title, "font_color", false],
+		"dashboard_index_title": [_world.dashboard_index._title, "font_color", false],
+		"dashboard_index_row": [_world.dashboard_index._rows[0], "font_color", false],
+		"dashboard_scroll_grabber": [
+			_world.dashboard_scroll.theme.get_stylebox("grabber", "VScrollBar"), "", true
+		],
 	}
 
 
@@ -198,6 +206,11 @@ func _run() -> void:
 		"minimap_hint": Design.TEXT_MUTED,
 		"minimap_layer": Design.SURFACE_ALT,
 		"stat_scroll_grabber": Design.BORDER_STRONG,
+		"dashboard_panel": Design.SURFACE,
+		"dashboard_title": Design.TEXT,
+		"dashboard_index_title": Design.TEXT,
+		"dashboard_index_row": Design.TEXT,
+		"dashboard_scroll_grabber": Design.BORDER_STRONG,
 	}
 	for key in dark_expected:
 		_check(_dark_colors[key] == dark_expected[key], "dark.%s=%s" % [
@@ -235,6 +248,11 @@ func _run() -> void:
 		"minimap_hint": Design.LIGHT_TEXT_MUTED,
 		"minimap_layer": Design.LIGHT_SURFACE_ALT,
 		"stat_scroll_grabber": Design.LIGHT_BORDER_STRONG,
+		"dashboard_panel": Design.LIGHT_SURFACE,
+		"dashboard_title": Design.LIGHT_TEXT,
+		"dashboard_index_title": Design.LIGHT_TEXT,
+		"dashboard_index_row": Design.LIGHT_TEXT,
+		"dashboard_scroll_grabber": Design.LIGHT_BORDER_STRONG,
 	}
 	for key in light_expected:
 		_check(light_colors[key] == light_expected[key], "light.%s=%s" % [
@@ -268,6 +286,57 @@ func _run() -> void:
 				fails += 1
 		_check(fails == 0, "contrast.%s.fails=%d" % [theme_mode, fails])
 		_check(worst >= ContrastAudit.NORMAL_MIN, "contrast.%s.min=%.2f" % [theme_mode, worst])
+
+	# --- Live switch to High contrast: same replay contract ----------------
+	var applied_hc := str(ui_theme.apply_mode(Design.MODE_HIGH_CONTRAST))
+	_check(applied_hc == Design.MODE_HIGH_CONTRAST, "hc.mode=%s" % applied_hc)
+	_check(Design.mode() == Design.MODE_HIGH_CONTRAST, "hc.static_mode")
+	_world._update_hud()
+	await _frames(2)
+	var hc_colors: Dictionary = {}
+	_capture_colors(hc_colors)
+	var hc_expected := {
+		"hud_panel": Design.HC_SURFACE,
+		"hud_text": Design.HC_TEXT,
+		"hud_status": Design.HC_TEXT_MUTED,
+		"hud_modal": Design.HC_SUCCESS,
+		"hud_bulldoze": Design.HC_DANGER,
+		"hud_road_width": Design.HC_TEXT,
+		"stamp_chip": Design.HC_SURFACE.lerp(Design.HC_INFO, 0.12),
+		"stalled_chip": Design.HC_SURFACE.lerp(Design.HC_ACCENT, 0.12),
+		"move_chip": Design.HC_SURFACE.lerp(Design.HC_SUCCESS, 0.12),
+		"stalled_action": Design.HC_ACCENT,
+		"catalog_button": Design.HC_ACCENT,
+		"toast_text": Design.HC_TEXT,
+		"toast_panel": Color(Design.HC_SURFACE_RAISED, 0.94),
+		"time_panel": Design.HC_SURFACE,
+		"time_clock": Design.HC_TEXT,
+		"time_paused": Design.HC_ACCENT,
+		"minimap_title": Design.HC_TEXT,
+		"minimap_hint": Design.HC_TEXT_MUTED,
+		"minimap_layer": Design.HC_SURFACE_ALT,
+		"stat_scroll_grabber": Design.HC_BORDER_STRONG,
+		"dashboard_panel": Design.HC_SURFACE,
+		"dashboard_title": Design.HC_TEXT,
+		"dashboard_index_title": Design.HC_TEXT,
+		"dashboard_index_row": Design.HC_TEXT,
+		"dashboard_scroll_grabber": Design.HC_BORDER_STRONG,
+	}
+	for key in hc_expected:
+		_check(hc_colors[key] == hc_expected[key], "hc.%s=%s" % [
+			key, hc_colors[key].to_html(true)
+		])
+		# A surface that did not move was not re-resolved.
+		_check(hc_colors[key] != _dark_colors[key], "hc.switch.%s_changed" % key)
+	var hc_rects := _layout_rects()
+	for key in _dark_rects:
+		var a: Rect2 = _dark_rects[key]
+		var b: Rect2 = hc_rects[key]
+		_check(absf(a.position.x - b.position.x) <= 0.5 \
+			and absf(a.position.y - b.position.y) <= 0.5 \
+			and absf(a.size.x - b.size.x) <= 0.5 \
+			and absf(a.size.y - b.size.y) <= 0.5, "hc.layout.same_%s" % key)
+	_check_layout("high_contrast")
 
 	# --- Switch back to Dark restores the opening colours ------------------
 	ui_theme.apply_mode(Design.MODE_DARK)
@@ -339,7 +408,7 @@ func _check_layout(phase: String) -> void:
 
 func _report() -> void:
 	if _failures.is_empty():
-		print("HUD_LIGHT status=ok checks=%d hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1" % _checks)
+		print("HUD_LIGHT status=ok checks=%d hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 hc=1 layout=1 contrast=1 readonly=1" % _checks)
 		get_tree().quit(0)
 		return
 	push_error("HUD light smoke failed: " + ", ".join(_failures))

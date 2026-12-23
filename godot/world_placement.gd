@@ -4659,6 +4659,16 @@ func _apply_hud_theme(force := false) -> void:
 		_apply_hud_panel_style(hud_panel)
 	if hud_stats_scroll != null and is_instance_valid(hud_stats_scroll):
 		hud_stats_scroll.theme = Design.scroll_theme()
+	# The F1 dashboard is also hosted under the HUD CanvasLayer, so it needs the
+	# same explicit token styling instead of Godot's default dark panel.
+	if dashboard_panel != null and is_instance_valid(dashboard_panel):
+		_apply_dashboard_panel_style(dashboard_panel)
+	if dashboard_scroll != null and is_instance_valid(dashboard_scroll):
+		dashboard_scroll.theme = Design.scroll_theme()
+	if dashboard_title != null and is_instance_valid(dashboard_title):
+		dashboard_title.add_theme_color_override("font_color", Design.text())
+	if dashboard_text != null and is_instance_valid(dashboard_text):
+		dashboard_text.add_theme_color_override("default_color", Design.text())
 	if hud_root != null and is_instance_valid(hud_root):
 		for node in hud_root.find_children("*", "", true, false):
 			if node.has_meta("hud_chip"):
@@ -4888,6 +4898,26 @@ func _apply_hud_panel_style(panel: PanelContainer) -> void:
 	hud_style.content_margin_right = Design.SPACE_M
 	hud_style.content_margin_bottom = Design.SPACE_S
 	panel.add_theme_stylebox_override("panel", hud_style)
+
+
+## F1 dashboard card: the token surface with the panel's original interior
+## margins, so switching themes recolours it without moving its content. The
+## margins are captured once (the default style is replaced on first apply).
+func _apply_dashboard_panel_style(panel: PanelContainer) -> void:
+	var margins: Vector4 = panel.get_meta("dashboard_panel_margins", Vector4(-1, -1, -1, -1))
+	if margins.x < 0.0:
+		var current: StyleBox = panel.get_theme_stylebox("panel")
+		margins = Vector4(
+			current.content_margin_left, current.content_margin_top,
+			current.content_margin_right, current.content_margin_bottom
+		)
+		panel.set_meta("dashboard_panel_margins", margins)
+	var style: StyleBoxFlat = Design.card()
+	style.content_margin_left = margins.x
+	style.content_margin_top = margins.y
+	style.content_margin_right = margins.z
+	style.content_margin_bottom = margins.w
+	panel.add_theme_stylebox_override("panel", style)
 
 
 func _setup_ui() -> void:

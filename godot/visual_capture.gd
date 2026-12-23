@@ -20,9 +20,9 @@ extends Node
 ## `--scales`, and `--views` narrow it. UI scale is emulated with the viewport's
 ## 2D size override (the same logical layout as the app's content_scale_factor)
 ## and each themed run gets a Control wrapper carrying the built theme, because
-## a SubViewport is its own theme scope. High contrast is the shipped
-## `high_contrast` color mode on the dark theme; the app has no separate
-## high-contrast theme mode.
+## a SubViewport is its own theme scope. The three matrix themes are the three
+## Settings **Theme** modes (`dark`, `light`, `high_contrast`, docs/13 §7.1);
+## the separate `high_contrast` colour mode is not part of this axis.
 ##
 ## `scripts/visual_regression.sh` owns baseline/compare/JSON handling and
 ## `scripts/visual_matrix.sh` owns the review matrix; this scene only renders
@@ -41,7 +41,7 @@ const DistrictPanelScene = preload("res://district_panel.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
 
 const VIEW_SIZE := Vector2i(1920, 1080)
-## Review matrix axes. High contrast is the color mode, not a theme mode.
+## Review matrix axes: the three Settings Theme modes (docs/13 §7.1).
 const MATRIX_THEMES := ["dark", "light", "high_contrast"]
 const MATRIX_SCALES := [100, 150, 200]
 ## Stable capture order. The manifest sorts by name, but rendering one world
@@ -253,8 +253,8 @@ func _frames(count: int) -> void:
 func _apply_combo(theme_name: String, percent: int) -> void:
 	_theme = theme_name
 	_scale = percent
-	var color_mode := "high_contrast" if theme_name == "high_contrast" else "off"
-	var ui_theme := "dark" if theme_name == "high_contrast" else theme_name
+	var color_mode := "off"
+	var ui_theme := theme_name
 	MenuSettings.apply_ui_theme(ui_theme)
 	MenuSettings.apply_color_mode(color_mode)
 	UiTheme.apply_mode(ui_theme)

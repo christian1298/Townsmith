@@ -14,8 +14,10 @@ extends Control
 ## - the bottom-left Placement preview (panel, title, row label, row value);
 ## - the "First Settlement" campaign header (panel, title, progress, current
 ##   step, next footer);
-## - every audited pair to clear WCAG AA in both modes, every fixed surface to
-##   change value, and switching back to Dark to restore the opening colours.
+## - the same for a High contrast preview, and every fixed surface to change
+##   value in both modes;
+## - every audited pair to clear WCAG AA in all three modes, and switching back
+##   to Dark to restore the opening colours.
 ##
 ## Run with:
 ##   godot --headless --fixed-fps 60 --path godot res://light_mode_smoke.tscn
@@ -23,7 +25,7 @@ extends Control
 ## `scripts/smoke_light_mode.sh` runs it twice under isolated XDG directories
 ## and requires identical markers:
 ##   LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 \
-##     placement=1 campaign=1 switch=1 contrast=1 restore=1
+##     placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1
 
 const MainMenuScene = preload("res://main_menu.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
@@ -46,6 +48,7 @@ var _placement
 var _campaign
 var _dark: Dictionary = {}
 var _light: Dictionary = {}
+var _high_contrast: Dictionary = {}
 var _restored: Dictionary = {}
 
 
@@ -174,6 +177,35 @@ func _run() -> void:
 			_check(
 				restored_entry.get(part) == dark_entry[part],
 				"restore.%s.%s" % [key, part]
+			)
+
+	# --- Live preview to High contrast (the same Settings Theme row) ------
+	var applied_hc: String = _menu._apply_theme_mode(Design.MODE_HIGH_CONTRAST)
+	_check(applied_hc == Design.MODE_HIGH_CONTRAST, "hc.mode=%s" % applied_hc)
+	await _frames(2)
+	_high_contrast = _snapshot()
+	_check_expected("high_contrast", _high_contrast, _expected_high_contrast())
+	for key in _dark:
+		var dark_entry: Dictionary = _dark[key]
+		var hc_entry: Dictionary = _high_contrast[key]
+		for part in dark_entry:
+			_check(
+				hc_entry.get(part) != dark_entry[part],
+				"hc.%s.%s" % [key, part]
+			)
+	_check_contrast("high_contrast", _high_contrast)
+
+	# --- Back to Dark again restores the opening colours -------------------
+	_menu._apply_theme_mode(Design.MODE_DARK)
+	await _frames(2)
+	_restored = _snapshot()
+	for key in _dark:
+		var dark_entry: Dictionary = _dark[key]
+		var restored_entry: Dictionary = _restored[key]
+		for part in dark_entry:
+			_check(
+				restored_entry.get(part) == dark_entry[part],
+				"restore_hc.%s.%s" % [key, part]
 			)
 
 	_report()
@@ -354,6 +386,45 @@ func _expected_light() -> Dictionary:
 	}
 
 
+func _expected_high_contrast() -> Dictionary:
+	return {
+		"menu.background": {"color": Design.HC_BG},
+		"menu.panel": {"color": Design.HC_SURFACE},
+		"menu.title": {"fg": Design.HC_TEXT},
+		"menu.subtitle": {"fg": Design.HC_TEXT_MUTED},
+		"menu.hint": {"fg": Design.HC_TEXT_MUTED},
+		"menu.footer": {"fg": Design.HC_TEXT_MUTED},
+		"menu.button": {"fg": Design.HC_ON_ACCENT, "bg": Design.HC_ACCENT},
+		"settings.panel": {"color": Design.HC_SURFACE},
+		"settings.title": {"fg": Design.HC_TEXT},
+		"settings.body": {"fg": Design.HC_TEXT_MUTED},
+		"settings.option": {"fg": Design.HC_TEXT, "bg": Design.HC_SURFACE_ALT},
+		"settings.option_on_panel": {"fg": Design.HC_TEXT},
+		"settings.volume_value": {"fg": ContrastAudit.menu_accent("off", Design.MODE_HIGH_CONTRAST)},
+		"settings.row_label": {"fg": Design.HC_TEXT},
+		"catalog.panel": {"color": Design.HC_SURFACE_ALT},
+		"catalog.title": {"fg": Design.HC_TEXT},
+		"catalog.subtitle": {"fg": Design.HC_TEXT_MUTED},
+		"catalog.search": {"fg": Design.HC_TEXT, "bg": Design.HC_SURFACE},
+		"catalog.hint": {"fg": Design.HC_TEXT_MUTED},
+		"catalog.row_unselected": {"fg": Design.HC_TEXT},
+		"district.background": {"color": Design.HC_BG},
+		"district.panel": {"color": Design.HC_SURFACE},
+		"district.title": {"fg": Design.HC_TEXT},
+		"district.summary_title": {"fg": Design.HC_TEXT},
+		"district.zone_note": {"fg": Design.HC_TEXT_MUTED},
+		"placement.panel": {"color": Color(Design.HC_SURFACE, 0.92)},
+		"placement.title": {"fg": Design.HC_INFO},
+		"placement.label": {"fg": Design.HC_TEXT_MUTED},
+		"placement.value": {"fg": Design.HC_TEXT},
+		"campaign.panel": {"color": Design.HC_SURFACE},
+		"campaign.title": {"fg": Design.HC_TEXT},
+		"campaign.progress": {"fg": Design.HC_TEXT_MUTED},
+		"campaign.current_step": {"fg": Design.HC_ACCENT},
+		"campaign.footer": {"fg": Design.HC_ACCENT},
+	}
+
+
 func _check_expected(phase: String, actual: Dictionary, expected: Dictionary) -> void:
 	for key in expected:
 		var want: Dictionary = expected[key]
@@ -381,7 +452,7 @@ func _report() -> void:
 	if _failures.is_empty():
 		print((
 			"LIGHT_MODE status=ok checks=%d menu=1 settings=1 catalog=1 "
-			+ "district=1 placement=1 campaign=1 switch=1 contrast=1 restore=1"
+			+ "district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1"
 		) % _checks)
 		get_tree().quit(0)
 		return

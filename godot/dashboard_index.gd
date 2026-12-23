@@ -24,11 +24,6 @@ const MAX_EXPORT_BYTES := 1_048_576
 
 const Design = preload("res://ui_theme.gd")
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const DISABLED_COLOR := Design.TEXT_FAINT
-const STATUS_COLOR := Design.SUCCESS
-
 var _i18n
 var _title: Label
 var _hint: Label
@@ -72,7 +67,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "DashboardIndexTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", "text")
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -81,7 +76,7 @@ func _init() -> void:
 	_hint.name = "DashboardIndexHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_hint, &"font_color", "text_muted")
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
 	add_child(_hint)
@@ -97,14 +92,12 @@ func _init() -> void:
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+		for item in [&"font_color", &"font_focus_color", &"font_hover_color", &"font_pressed_color"]:
+			Design.set_color_role(button, item, "text")
+		Design.set_style_role(button, &"normal", _row_style_factory.bind(Design.ROW_NORMAL))
+		Design.set_style_role(button, &"hover", _row_style_factory.bind(Design.ROW_HOVER))
+		Design.set_style_role(button, &"pressed", _row_style_factory.bind(Design.ROW_SELECTED))
+		Design.set_style_role(button, &"focus", _row_style_factory.bind(Design.ROW_FOCUS))
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
 		button.resized.connect(_update_row_tooltip.bind(index))
@@ -129,7 +122,7 @@ func _init() -> void:
 	_status.name = "DashboardIndexStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", STATUS_COLOR)
+	Design.set_color_role(_status, &"font_color", "success")
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -151,6 +144,33 @@ func _init() -> void:
 func _ready() -> void:
 	_wire_focus_ring()
 	_update_action_availability()
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
+
+
+## Re-resolve every recorded role from the active theme mode (docs/13 §7.1).
+## The index sits under the HUD CanvasLayer, outside the root theme's Control
+## chain, so it replays its roles instead of keeping colours captured at build
+## time. Visual only and safe to call again at any time.
+func apply_theme() -> void:
+	Design.replay_roles(self)
+
+
+## Row-state style factory for role replay.
+func _row_style_factory(state: String) -> StyleBox:
+	return Design.row_style(state)
+
+
+## Re-apply one button kind's styleboxes and font colours after a theme switch.
+func _apply_button_kind(button: Button, kind: String) -> void:
+	if button == null:
+		return
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _notification(what: int) -> void:
@@ -1149,11 +1169,11 @@ func _render_entries() -> void:
 		button.set_meta("index_reason", reason)
 		if enabled:
 			button.text = label
-			button.add_theme_color_override("font_color", TEXT_COLOR)
-			button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-			button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-			button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-			button.add_theme_color_override("font_disabled_color", TEXT_COLOR)
+			for item in [
+				&"font_color", &"font_focus_color", &"font_hover_color",
+				&"font_pressed_color", &"font_disabled_color",
+			]:
+				Design.set_color_role(button, item, "text")
 			button.accessibility_name = _clip(
 				_t("base.ui.dashboard.index.row_a11y", "{label} · {state}", {
 					"label": label,
@@ -1172,11 +1192,11 @@ func _render_entries() -> void:
 				"{label} · unavailable · {reason}",
 				{"label": label, "reason": reason}
 			)
-			button.add_theme_color_override("font_color", DISABLED_COLOR)
-			button.add_theme_color_override("font_focus_color", DISABLED_COLOR)
-			button.add_theme_color_override("font_hover_color", DISABLED_COLOR)
-			button.add_theme_color_override("font_pressed_color", DISABLED_COLOR)
-			button.add_theme_color_override("font_disabled_color", DISABLED_COLOR)
+			for item in [
+				&"font_color", &"font_focus_color", &"font_hover_color",
+				&"font_pressed_color", &"font_disabled_color",
+			]:
+				Design.set_color_role(button, item, "text_faint")
 			button.accessibility_name = _clip(
 				_t("base.ui.dashboard.index.a11y.disabled",
 					"{label} is unavailable: {reason}",
@@ -1369,12 +1389,10 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
-	for state in styles:
-		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
-	for item in colors:
-		button.add_theme_color_override(item, colors[item])
+	Design.set_refresh_role(
+		button, "button_kind", _apply_button_kind.bind(button, Design.BUTTON_SECONDARY)
+	)
+	_apply_button_kind(button, Design.BUTTON_SECONDARY)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
