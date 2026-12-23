@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags: [release, m0, vertical-slice]
 ---
 
@@ -593,3 +593,11 @@ The Wave 100 integration train merged twenty further slices; details, markers, a
 - **Copy/export and sorting** — TSV Copy/Export for server status (`SERVER_STATUS_EXPORT checks=66`), resource packs (`RESOURCE_PACKS_EXPORT checks=40`), mod selection (`MOD_SELECTION_EXPORT checks=79`), keybind conflicts (`KEYBIND_CONFLICTS_EXPORT checks=44`), stalled sites (`STALLED_EXPORT checks=81`), controls help (`CONTROLS_HELP_EXPORT checks=105`), objective card (`OBJECTIVE_CARD_EXPORT checks=49`), color mode (`COLOR_MODE_EXPORT checks=266`), photo mode (`PHOTO_MODE_EXPORT checks=49`), bug bundle (`BUG_BUNDLE_EXPORT checks=143`), and first-hour guide (`FIRST_HOUR_GUIDE_EXPORT checks=65`); sort modes for keybind conflicts (`KEYBIND_CONFLICTS_SORT checks=87`) and resource packs (`RESOURCE_PACKS_SORT checks=106`).
 - **Tooling JSON output** — `build_godot_ext.sh --json` (`REPO_TOOLING_SMOKE checks=117`), `gen_pack_test_font.py --json`, `gen_dev_tls.sh --json`, `check.sh --json` (26-step summary), and `editor_playtest_session.sh --json`, each with strict flags, deterministic objects, bounded errors, and unchanged text output.
 - **Docs** — Q-116/Q-118 no longer claim Answered while D-036/D-037 are proposed, and the future-dated D-054/D-055/Q-132 timestamps were corrected to their real landing dates.
+
+### Wave 101 integration wave (2026-12-23)
+
+The Wave 101 integration train merged twenty further slices; details stay in [[101 - Phase 8 Release Readiness]] and routes B-319/B-320 and E-57–E-59 in [[100 - Manual Test Checklist]].
+
+- **UI design system completion** — light theme with a persisted Dark/Light setting, validated pack theme overrides, WCAG AA faint text, minimap focus de-duplication, and design-system migrations for building detail, citizen detail, save slots, language packs, district policy, keybind profiles, first-hour guide, chat, and the perf HUD.
+- **Tooling** — docs validator (`DOCS files=111 errors=0`), screenshot regression harness (`VISUAL images=6 changed=0`), `check.sh --filter/--list`, and a full SCRIPT ERROR sweep across the UI and M0 smokes.
+- **Docs** — status refresh in [[00 - Start Here]] and the docs/13 design-system inventory.

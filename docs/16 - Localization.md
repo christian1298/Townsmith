@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - localization
@@ -719,6 +719,10 @@ Wave 99 adds EN/DE strings under `base.ui.bus.lines.sort.*` (bus lines sort), `b
 ### Wave 100 localization additions (2026-12-22)
 
 Wave 100 adds EN/DE strings for the server status Copy/Export, resource packs Copy/Export and sort, mod selection export, keybind conflicts export and sort, stalled sites export, controls help export, objective card export (in the editor table under its existing `base.editor.*` namespace), color mode export, photo mode settings export, bug bundle export, first-hour guide export, and language/keybind export surfaces, with EN/DE parity and pseudo-locale 120/240 bounds. The editor table grows to **399** keys and content stays at 34. The world table holds **7556** keys; Wave 100 floors are `editor=399`, `world=7556`, `content=34`.
+
+### Wave 101 localization additions (2026-12-23)
+
+Wave 101 adds the Dark/Light theme strings (`base.ui.menu.settings.theme*` and the accessibility hint) in EN and DE, with EN/DE parity and pseudo-locale 120/240 bounds. The design-system migrations added no other user-facing keys, and content stays at 34. The editor table stays at **399** keys. The world table holds **7560** keys; Wave 101 floors are `editor=399`, `world=7560`, `content=34`.
 
 ## 12. Testing and CI
 
