@@ -17,6 +17,9 @@ extends Control
 ## - the five F1 dashboard sub-panels (budget breakdown, happiness breakdown,
 ##   events summary, district budgets, construction queue): title, secondary
 ##   line, first row, and Copy action text/surface replay their roles;
+## - the pause menu, controls help, and mod manager (panel/background + title),
+##   plus a fresh pause menu opened while Light is already active (the captured
+##   constants used to pair the light panel with dark title text at 1.05:1);
 ## - the same for a High contrast preview, and every fixed surface to change
 ##   value in each mode;
 ## - every audited pair to clear WCAG AA in all three modes, and switching back
@@ -28,7 +31,8 @@ extends Control
 ## `scripts/smoke_light_mode.sh` runs it twice under isolated XDG directories
 ## and requires identical markers:
 ##   LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 \
-##     placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1
+##     placement=1 campaign=1 panels=1 pause=1 controls=1 mods=1 light_start=1 \
+##     switch=1 hc=1 contrast=1 restore=1
 
 const MainMenuScene = preload("res://main_menu.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
@@ -40,6 +44,9 @@ const HappinessBreakdown = preload("res://happiness_breakdown_panel.gd")
 const EventsSummary = preload("res://events_summary_panel.gd")
 const DistrictBudget = preload("res://district_budget_panel.gd")
 const ConstructionQueue = preload("res://construction_queue_panel.gd")
+const PauseMenuScene = preload("res://pause_menu.tscn")
+const ControlsHelpScene = preload("res://controls_help.tscn")
+const ModManagerScene = preload("res://mod_manager.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const Design = preload("res://ui_theme.gd")
@@ -59,6 +66,9 @@ var _happiness
 var _events
 var _district_budget
 var _construction
+var _pause
+var _controls
+var _mods
 var _dark: Dictionary = {}
 var _light: Dictionary = {}
 var _high_contrast: Dictionary = {}
@@ -155,6 +165,22 @@ func _run() -> void:
 			{"id": "school", "done": false},
 		],
 	}, 4)
+
+	_pause = PauseMenuScene.instantiate()
+	add_child(_pause)
+	await _frames(2)
+	_pause.configure(i18n)
+	_pause.open()
+
+	_controls = ControlsHelpScene.instantiate()
+	add_child(_controls)
+	await _frames(2)
+	_controls.configure(i18n)
+	_controls.open()
+
+	_mods = ModManagerScene.instantiate()
+	_mods.configure(true)
+	add_child(_mods)
 	await _frames(2)
 
 	# Dashboard sub-panels capture their colours at build time and replay the
@@ -246,6 +272,37 @@ func _run() -> void:
 				"restore_hc.%s.%s" % [key, part]
 			)
 
+	# --- Start in Light, then open the pause menu --------------------------
+	# Regression for the captured-constant bug: the panel resolved the light
+	# surface while the title kept the dark text (1.05:1, unreadable). A fresh
+	# instance opened while Light is already active must resolve both.
+	var applied_again: String = _menu._apply_theme_mode(Design.MODE_LIGHT)
+	_check(applied_again == Design.MODE_LIGHT, "light_start.mode=%s" % applied_again)
+	await _frames(2)
+	var pause_light = PauseMenuScene.instantiate()
+	add_child(pause_light)
+	await _frames(2)
+	pause_light.configure(i18n)
+	pause_light.open()
+	await _frames(2)
+	var light_panel: Color = _style_bg(pause_light._panel)
+	var light_title: Color = pause_light._title.get_theme_color("font_color")
+	var light_ratio := ContrastAudit.ratio(light_title, light_panel)
+	_check(light_panel == Design.LIGHT_SURFACE_ALT, "light_start.panel=%s" % light_panel.to_html(true))
+	_check(light_title == Design.LIGHT_TEXT, "light_start.title=%s" % light_title.to_html(true))
+	_check(
+		ContrastAudit.passes(light_ratio, false),
+		"light_start.contrast=%.2f" % light_ratio
+	)
+	print(
+		"LIGHT_MODE_PAUSE_START panel=%s title=%s ratio=%.2f"
+		% [light_panel.to_html(false), light_title.to_html(false), light_ratio]
+	)
+	pause_light.queue_free()
+	await _frames(2)
+	_menu._apply_theme_mode(Design.MODE_DARK)
+	await _frames(2)
+
 	_report()
 
 
@@ -261,6 +318,14 @@ func _snapshot() -> Dictionary:
 	var district_bg := _style_bg(district_panel)
 	var placement_bg := _style_bg(_placement)
 	var campaign_bg := _style_bg(_campaign)
+	var pause_bg := _style_bg(_pause._panel)
+	var controls_bg := _style_bg(_controls._panel)
+	var mods_background: ColorRect = null
+	for child in _mods.get_children():
+		if child is ColorRect:
+			mods_background = child
+			break
+	var mods_bg: Color = mods_background.color if mods_background != null else Color.MAGENTA
 	var menu_button: Button = _menu._buttons[1]
 	var catalog_row: Button = _catalog._row_widgets["base:lumber"]["button"]
 	var snap := {
@@ -342,6 +407,18 @@ func _snapshot() -> Dictionary:
 		},
 		"campaign.footer": {
 			"fg": _campaign._footer.get_theme_color("font_color"), "bg": campaign_bg,
+		},
+		"pause.panel": {"color": pause_bg},
+		"pause.title": {
+			"fg": _pause._title.get_theme_color("font_color"), "bg": pause_bg,
+		},
+		"controls.panel": {"color": controls_bg},
+		"controls.title": {
+			"fg": _controls._title.get_theme_color("font_color"), "bg": controls_bg,
+		},
+		"mods.background": {"color": mods_bg},
+		"mods.title": {
+			"fg": _mods._title_label.get_theme_color("font_color"), "bg": mods_bg,
 		},
 	}
 	snap.merge(_panel_snapshot())
@@ -442,6 +519,12 @@ func _expected_dark() -> Dictionary:
 		"campaign.progress": {"fg": Design.TEXT_MUTED},
 		"campaign.current_step": {"fg": Design.ACCENT},
 		"campaign.footer": {"fg": Design.ACCENT},
+		"pause.panel": {"color": Design.SURFACE_ALT},
+		"pause.title": {"fg": Design.TEXT},
+		"controls.panel": {"color": Design.SURFACE},
+		"controls.title": {"fg": Design.TEXT},
+		"mods.background": {"color": Design.BG},
+		"mods.title": {"fg": Design.TEXT},
 	}
 	expected.merge(_expected_panels("dark"))
 	return expected
@@ -483,6 +566,12 @@ func _expected_light() -> Dictionary:
 		"campaign.progress": {"fg": Design.LIGHT_TEXT_MUTED},
 		"campaign.current_step": {"fg": Design.LIGHT_ACCENT},
 		"campaign.footer": {"fg": Design.LIGHT_ACCENT},
+		"pause.panel": {"color": Design.LIGHT_SURFACE_ALT},
+		"pause.title": {"fg": Design.LIGHT_TEXT},
+		"controls.panel": {"color": Design.LIGHT_SURFACE},
+		"controls.title": {"fg": Design.LIGHT_TEXT},
+		"mods.background": {"color": Design.LIGHT_BG},
+		"mods.title": {"fg": Design.LIGHT_TEXT},
 	}
 	expected.merge(_expected_panels("light"))
 	return expected
@@ -524,6 +613,12 @@ func _expected_high_contrast() -> Dictionary:
 		"campaign.progress": {"fg": Design.HC_TEXT_MUTED},
 		"campaign.current_step": {"fg": Design.HC_ACCENT},
 		"campaign.footer": {"fg": Design.HC_ACCENT},
+		"pause.panel": {"color": Design.HC_SURFACE_ALT},
+		"pause.title": {"fg": Design.HC_TEXT},
+		"controls.panel": {"color": Design.HC_SURFACE},
+		"controls.title": {"fg": Design.HC_TEXT},
+		"mods.background": {"color": Design.HC_BG},
+		"mods.title": {"fg": Design.HC_TEXT},
 	}
 	expected.merge(_expected_panels("high_contrast"))
 	return expected
@@ -556,7 +651,8 @@ func _report() -> void:
 	if _failures.is_empty():
 		print((
 			"LIGHT_MODE status=ok checks=%d menu=1 settings=1 catalog=1 "
-			+ "district=1 placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1"
+			+ "district=1 placement=1 campaign=1 panels=1 pause=1 controls=1 "
+			+ "mods=1 light_start=1 switch=1 hc=1 contrast=1 restore=1"
 		) % _checks)
 		get_tree().quit(0)
 		return

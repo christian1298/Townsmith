@@ -177,6 +177,46 @@ func _ready() -> void:
 	_apply_labels()
 	apply_direction(_i18n.direction() if _i18n != null else "ltr")
 	_root.visible = false
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
+
+
+# --- Live theme roles -------------------------------------------------------
+## The overlay lives under a CanvasLayer, outside the root theme's Control
+## chain, so every hand-applied token records its semantic role here and is
+## re-resolved after a live Dark/Light/High contrast switch (docs/13 §7.1,
+## docs/102 §4). Visual only: no text, layout, focus, or behavior changes.
+
+## Re-resolve every recorded role from the active theme mode.
+func apply_theme() -> void:
+	Design.replay_roles(self)
+
+
+## Apply a palette token and remember it for replay.
+func _theme_color(control: Control, item: StringName, role: String) -> void:
+	Design.set_color_role(control, item, role)
+
+
+## Apply a stylebox factory and remember it for replay.
+func _theme_style(control: Control, item: StringName, factory: Callable) -> void:
+	Design.set_style_role(control, item, factory)
+
+
+## Re-apply one button preset from the active palette.
+func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	if button == null:
+		return
+	Design.set_refresh_role(button, "button_chrome", _render_button_chrome.bind(button, kind))
+	_render_button_chrome(button, kind)
+
+
+func _render_button_chrome(button: Button, kind: String) -> void:
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func configure(p_i18n = null) -> void:
@@ -222,9 +262,9 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(720.0, 0.0)
-	_panel.add_theme_stylebox_override("panel", Design.box(
-		Design.SURFACE,
-		Design.BORDER,
+	_theme_style(_panel, &"panel", func() -> StyleBox: return Design.box(
+		Design.surface(),
+		Design.border(),
 		1,
 		Design.RADIUS_MODAL,
 		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
@@ -240,7 +280,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
-	_title.add_theme_color_override("font_color", Design.TEXT)
+	_theme_color(_title, &"font_color", "text")
 	column.add_child(_title)
 
 	_scroll = ScrollContainer.new()
@@ -248,6 +288,9 @@ func _build_ui() -> void:
 	_scroll.custom_minimum_size = Vector2(660.0, 430.0)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.focus_mode = Control.FOCUS_NONE
+	Design.set_refresh_role(
+		_scroll, "scroll_theme", func() -> void: _scroll.theme = Design.scroll_theme()
+	)
 	_scroll.theme = Design.scroll_theme()
 	column.add_child(_scroll)
 
@@ -282,7 +325,7 @@ func _build_ui() -> void:
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_status.add_theme_color_override("font_color", Design.ACCENT)
+	_theme_color(_status, &"font_color", "accent")
 	_status.visible = false
 	column.add_child(_status)
 
@@ -291,7 +334,7 @@ func _build_ui() -> void:
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	_theme_color(_hint, &"font_color", "text_muted")
 	column.add_child(_hint)
 
 
@@ -316,6 +359,7 @@ func _header_label(fallback: String, key: String) -> Label:
 	label.custom_minimum_size = Vector2(190.0 if fallback != "Action" else 0.0, 0.0)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL if fallback == "Action" else Control.SIZE_FILL
 	Design.section_label(label)
+	_theme_color(label, &"font_color", "text_muted")
 	return label
 
 
@@ -326,12 +370,7 @@ func _action_button(fallback: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(120.0, 0.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
-	for state in styles:
-		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
-	for item in colors:
-		button.add_theme_color_override(item, colors[item])
+	_apply_button_chrome(button, Design.BUTTON_SECONDARY)
 	return button
 
 
@@ -344,7 +383,7 @@ func _build_group(group: Dictionary) -> void:
 	var heading := Label.new()
 	heading.name = "Heading"
 	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	heading.add_theme_color_override("font_color", Design.ACCENT)
+	_theme_color(heading, &"font_color", "accent")
 	box.add_child(heading)
 	_group_nodes.append({"id": str(group.get("id", "")), "node": heading})
 
@@ -360,20 +399,20 @@ func _build_group(group: Dictionary) -> void:
 		keys_label.name = "Keys"
 		keys_label.custom_minimum_size = Vector2(190.0, 0.0)
 		keys_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		keys_label.add_theme_color_override("font_color", Design.TEXT)
+		_theme_color(keys_label, &"font_color", "text")
 		grid.add_child(keys_label)
 		var pad_label := Label.new()
 		pad_label.name = "Pad"
 		pad_label.custom_minimum_size = Vector2(190.0, 0.0)
 		pad_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		pad_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+		_theme_color(pad_label, &"font_color", "text_muted")
 		grid.add_child(pad_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		action_label.add_theme_color_override("font_color", Design.TEXT)
+		_theme_color(action_label, &"font_color", "text")
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"group_id": str(group.get("id", "")),
