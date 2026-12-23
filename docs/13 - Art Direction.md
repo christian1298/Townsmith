@@ -316,6 +316,7 @@ states from the `UiTheme` tokens instead of local literals.
 | Campaign | `campaign_panel.gd` |
 | District overview | `district_panel.gd` |
 | Citizen detail | `citizen_detail.gd` |
+| Chat panel | `chat_panel.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
