@@ -95,6 +95,7 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
 		button.custom_minimum_size = Vector2(0.0, 20.0)
 		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
@@ -106,6 +107,7 @@ func _init() -> void:
 		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.visible = false
 		button.pressed.connect(_on_row_pressed.bind(index))
+		button.resized.connect(_update_row_tooltip.bind(index))
 		add_child(button)
 		_rows.append(button)
 
@@ -316,6 +318,22 @@ func row_a11y_description(section_id: String) -> String:
 	if index < 0:
 		return ""
 	return str(_rows[index].accessibility_description)
+
+
+## Full row text as a tooltip when the pinned-width row clips it; empty when
+## the whole label already fits (no redundant hover text).
+func row_tooltip(section_id: String) -> String:
+	var index := entry_index(section_id)
+	if index < 0:
+		return ""
+	return _rows[index].tooltip_text
+
+
+func row_truncated(section_id: String) -> bool:
+	var index := entry_index(section_id)
+	if index < 0:
+		return false
+	return bool(_rows[index].get_meta("index_truncated", false))
 
 
 func rows() -> Array[Button]:
@@ -1110,11 +1128,14 @@ func _render_entries() -> void:
 			button.visible = false
 			button.focus_mode = Control.FOCUS_NONE
 			button.text = ""
+			button.tooltip_text = ""
 			button.accessibility_name = ""
 			button.accessibility_description = ""
 			button.set_meta("section_id", "")
 			button.set_meta("index_enabled", false)
 			button.set_meta("index_reason", "")
+			button.set_meta("index_base_description", "")
+			button.set_meta("index_truncated", false)
 			continue
 		var entry: Dictionary = _entries[index]
 		var section_id := str(entry.get("id", ""))
@@ -1168,8 +1189,61 @@ func _render_entries() -> void:
 					{"label": label, "reason": reason}),
 				A11Y_DESCRIPTION_LIMIT
 			)
+		button.set_meta(
+			"index_base_description", str(button.accessibility_description))
+		_update_row_tooltip(index)
 	_update_action_availability()
 	_wire_focus_ring()
+
+
+## The dashboard column is a pinned ~470 px, so long rows clip. When the row's
+## full text does not fit the button's content width, expose that exact text as
+## the hover tooltip and as the bounded screen-reader description; clear both
+## again when the row fits so short labels never carry redundant tooltip text.
+func _update_row_tooltip(index: int) -> void:
+	if index < 0 or index >= _rows.size():
+		return
+	var button: Button = _rows[index]
+	if index >= _entries.size() or not button.visible:
+		button.tooltip_text = ""
+		button.set_meta("index_truncated", false)
+		return
+	var truncated := _row_text_truncated(button)
+	button.set_meta("index_truncated", truncated)
+	if truncated:
+		button.tooltip_text = button.text
+		button.accessibility_description = _clip(
+			button.text, A11Y_DESCRIPTION_LIMIT)
+	else:
+		button.tooltip_text = ""
+		button.accessibility_description = str(
+			button.get_meta("index_base_description", ""))
+
+
+## Measure the widest rendered line against the row's content box. Buttons are
+## single-line, so a newline-bearing label counts by its widest line.
+func _row_text_truncated(button: Button) -> bool:
+	if button == null or button.text.is_empty() or button.size.x <= 0.0:
+		return false
+	var margin := 0.0
+	var style := button.get_theme_stylebox("normal")
+	if style != null:
+		margin = style.get_margin(SIDE_LEFT) + style.get_margin(SIDE_RIGHT)
+	var available := button.size.x - margin
+	if available <= 0.0:
+		return false
+	var font := button.get_theme_font("font")
+	if font == null:
+		return false
+	var font_size := button.get_theme_font_size("font_size")
+	var widest := 0.0
+	for line in button.text.split("\n"):
+		widest = maxf(
+			widest,
+			font.get_string_size(
+				line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		)
+	return widest > available + 0.5
 
 
 func _wire_focus_ring() -> void:

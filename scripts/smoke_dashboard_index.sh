@@ -8,7 +8,7 @@
 # EN/DE locale table.
 #
 # Success:
-#   DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1
+#   DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 tooltip=1 readonly=1 i18n=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +29,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^DASHBOARD_INDEX status=ok checks=[0-9]+ open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1$'
+CONTRACT='^DASHBOARD_INDEX status=ok checks=[0-9]+ open=1 jump=1 wrap=1 missing=1 pad=1 tooltip=1 readonly=1 i18n=1$'
 
 run_panel() {
 	local log="$1"
