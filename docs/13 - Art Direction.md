@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - art
@@ -325,7 +325,9 @@ The per-widget contrast rows for these surfaces live in
 ### 7.3 Visual capture
 
 Headless smokes prove layout, locale, and contrast, but not the rendered look.
-Live captures are a manual verification step, not a gate:
+Captures are a local verification step, not a gate.
+
+#### Manual captures
 
 - Run the real binary on the session display, e.g.
   `DISPLAY=:0 XAUTHORITY=<session xauth> godot --path godot --script <capture.gd>`.
@@ -336,6 +338,53 @@ Live captures are a manual verification step, not a gate:
   dashboard, a standalone panel (District overview), and a modal (Build
   catalog).
 - PNGs live under `/tmp/opencode/ui-shots/` and are never committed.
+
+#### UI screenshot regression harness
+
+`godot/visual_capture.gd` renders the same six UI states at a fixed 1920x1080 in
+an offscreen `SubViewport`: main menu, Settings overlay, HUD, F1 dashboard,
+Build catalog modal, and District overview. Every view uses the real scene with
+fixed fixtures:
+
+- Reduced motion, English, and a fresh isolated `user://` (the script points
+  `XDG_*` at a work directory), so no developer profile, save slot, or setting
+  leaks into the image.
+- The world scene is frozen immediately after `_ready`, so the clock stays at
+  `Day 0 · 00:00`, the HUD save path is pinned, and no autosave or lifecycle
+  tick runs.
+- World-backed views hide the 3D branch. This is a UI baseline, not a
+  GPU/terrain benchmark.
+
+Godot's headless driver is the dummy renderer and cannot read back a viewport
+texture, so captures are display-backed (X11/Xwayland, Wayland, or
+`xvfb-run`); the harness says so instead of writing blank PNGs.
+
+```bash
+GODOT=/path/to/godot ./scripts/visual_regression.sh --update    # baseline + manifest
+GODOT=/path/to/godot ./scripts/visual_regression.sh             # compare
+GODOT=/path/to/godot ./scripts/visual_regression.sh --capture   # baseline PNGs only
+GODOT=/path/to/godot ./scripts/visual_regression.sh --json
+./scripts/visual_regression.sh --self-test                     # no Godot, no display
+```
+
+- PNG baselines live under `/tmp/opencode/townsmith-visual/baseline`
+  (`VISUAL_BASELINE_DIR` overrides) and are never committed.
+- `benchmarks/visual/ui_baseline.json` is committed and stores per image
+  sha256, byte size, dimensions, and mean luma. A byte-identical render passes
+  on the hash alone; otherwise the PNGs are decoded and the RGB mean absolute
+  difference must stay at or below 0.5% (`--threshold`).
+- Compare prints one deterministic line, e.g.
+  `VISUAL status=ok images=6 changed=0 max_mad=0.000 threshold=0.5` or
+  `VISUAL status=error images=6 changed=2 names=build_catalog,settings
+  max_mad=1.234 threshold=0.5`.
+- `--self-test` covers identical images (pass), a one-level perturbation
+  (pass), a threshold-exceeding perturbation (fail), a size mismatch, a
+  missing render, and an unexpected render.
+
+The committed manifest is a reference fingerprint from the capture
+environment. Fonts, GPU drivers, and the Godot build can move hashes on other
+hardware; local comparisons also need the local baseline PNGs, so refresh with
+`--update` when the reference is intentionally re-baselined.
 
 ## 8. Audio
 
