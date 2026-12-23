@@ -32,6 +32,7 @@ signal quit_requested
 
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 const DEMO_HASH := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property, not the
 ## named enum constants). The error code line is assertive so screen readers
@@ -318,7 +319,7 @@ func _build_ui() -> void:
 
 	var background := ColorRect.new()
 	background.name = "Background"
-	background.color = Color(0.02, 0.025, 0.03, 0.96)
+	background.color = Color(Design.BG, 0.96)
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(background)
@@ -331,13 +332,10 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(760, 0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.085, 0.095, 0.115)
-	style.border_color = Color(0.96, 0.42, 0.38)
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(10)
-	style.set_content_margin_all(28.0)
-	_panel.add_theme_stylebox_override("panel", style)
+	var padding := Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	_panel.add_theme_stylebox_override(
+		"panel", Design.box(Design.SURFACE, Design.DANGER, 2, Design.RADIUS_CARD, padding)
+	)
 	center.add_child(_panel)
 
 	var box := VBoxContainer.new()
@@ -345,24 +343,33 @@ func _build_ui() -> void:
 	box.add_theme_constant_override("separation", 14)
 	_panel.add_child(box)
 
-	_title_label = _add_label(box, 30)
-	_title_label.add_theme_color_override("font_color", Color(0.98, 0.55, 0.50))
+	_title_label = _add_label(box, Design.TYPE_DISPLAY)
+	_title_label.add_theme_color_override("font_color", Design.DANGER)
 
-	_code_label = _add_label(box, 16)
-	_message_label = _add_label(box, 16)
+	_code_label = _add_label(box, Design.TYPE_TITLE)
+	_code_label.add_theme_color_override("font_color", Design.TEXT)
+	_message_label = _add_label(box, Design.TYPE_TITLE)
+	_message_label.add_theme_color_override("font_color", Design.TEXT)
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	_hash_label = _add_label(box, 16)
+	_hash_label = _add_label(box, Design.TYPE_TITLE)
+	_hash_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_hash_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	box.add_child(HSeparator.new())
+	var separator := HSeparator.new()
+	var separator_style := StyleBoxLine.new()
+	separator_style.color = Design.BORDER
+	separator_style.thickness = 1
+	separator.add_theme_stylebox_override("separator", separator_style)
+	box.add_child(separator)
 
-	_instruction_label = _add_label(box, 17)
+	_instruction_label = _add_label(box, Design.TYPE_TITLE)
+	_instruction_label.add_theme_color_override("font_color", Design.TEXT)
 	_instruction_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	_safety_label = _add_label(box, 14)
+	_safety_label = _add_label(box, Design.TYPE_BODY)
 	_safety_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_safety_label.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	_safety_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
@@ -371,10 +378,16 @@ func _build_ui() -> void:
 	box.add_child(buttons)
 
 	_retry_button = _add_button(
-		buttons, _t("base.ui.content_mismatch.retry", ""), func() -> void: press_retry()
+		buttons,
+		_t("base.ui.content_mismatch.retry", ""),
+		func() -> void: press_retry(),
+		Design.BUTTON_PRIMARY
 	)
 	_quit_button = _add_button(
-		buttons, _t("base.ui.content_mismatch.quit", ""), func() -> void: press_quit()
+		buttons,
+		_t("base.ui.content_mismatch.quit", ""),
+		func() -> void: press_quit(),
+		Design.BUTTON_GHOST
 	)
 	_retry_button.focus_neighbor_right = _quit_button.get_path()
 	_quit_button.focus_neighbor_left = _retry_button.get_path()
@@ -391,10 +404,22 @@ func _add_label(parent: VBoxContainer, font_size: int) -> Label:
 	return label
 
 
-func _add_button(parent: HBoxContainer, text: String, callback: Callable) -> Button:
+func _add_button(
+	parent: HBoxContainer,
+	text: String,
+	callback: Callable,
+	kind: String = Design.BUTTON_SECONDARY
+) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.custom_minimum_size = Vector2(140, 42)
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	button.pressed.connect(callback)
 	parent.add_child(button)
 	return button
