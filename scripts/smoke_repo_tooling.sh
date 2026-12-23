@@ -2,7 +2,8 @@
 # Regression self-test for the local repo tooling bug-hunt fixes:
 # TOOL-01 run.sh recovery hint + docs, TOOL-02 CARGO_TARGET_DIR,
 # TOOL-03 atomic GDExtension replacement, TOOL-04 collect_logs bundle layout,
-# TOOL-05 deterministic support-bundle manifest inventory and --json summary.
+# TOOL-05 deterministic support-bundle manifest inventory and --json summary,
+# TOOL-06 check.sh --list/--filter selection and strict argument handling.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -531,5 +532,118 @@ for cli_case in 	"--json=1 $CLI_OUT" 	"--json $CLI_OUT --json" 	"--bogus $CLI_OU
 	check test ! -e "$CLI_OUT"
 	check test ! -e "$TMP/extra-positional"
 done
+
+# TOOL-06: check.sh --list and --filter select steps without running the rest.
+REPO6="$TMP/repo-check"
+mkdir -p "$REPO6/scripts"
+cp "$ROOT/scripts/check.sh" "$REPO6/scripts/check.sh"
+cat > "$REPO6/scripts/check_locale.sh" <<'SH'
+#!/usr/bin/env bash
+echo "fixture locale"
+SH
+cat > "$REPO6/scripts/check_docs.py" <<'PY'
+print("fixture docs")
+PY
+chmod +x "$REPO6/scripts/check_locale.sh"
+CHECK="$REPO6/scripts/check.sh"
+
+cat > "$TMP/validate_check_list.py" <<'PY'
+import json
+import sys
+
+names = json.load(open(sys.argv[1]))
+lines = open(sys.argv[2]).read().splitlines()
+if not isinstance(names, list) or names != lines:
+    raise SystemExit(f"list JSON does not match text list: {names!r} != {lines!r}")
+if len(names) < 3 or names[0] != "locale" or names[-1] != "test":
+    raise SystemExit(f"unexpected step list: {names!r}")
+if len(set(names)) != len(names):
+    raise SystemExit("duplicate step names")
+PY
+
+cat > "$TMP/validate_check_summary.py" <<'PY'
+import json
+import sys
+
+path, total, selected = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(",")
+doc = json.load(open(path))
+if list(doc) != ["status", "exit", "steps", "counts"]:
+    raise SystemExit(f"unexpected key order: {list(doc)}")
+if doc["status"] != "ok" or doc["exit"] != 0:
+    raise SystemExit(f"unexpected status: {doc}")
+steps = doc["steps"]
+if len(steps) != total:
+    raise SystemExit(f"expected {total} steps, got {len(steps)}")
+for step in steps:
+    if list(step) != ["name", "status", "exit"]:
+        raise SystemExit(f"unexpected step keys: {step}")
+    if step["name"] in selected:
+        if step != {"name": step["name"], "status": "ok", "exit": 0}:
+            raise SystemExit(f"selected step did not run: {step}")
+    elif step["status"] != "skipped" or step["exit"] is not None:
+        raise SystemExit(f"unselected step not skipped: {step}")
+expected = {"steps": total, "passed": len(selected), "failed": 0,
+            "skipped": total - len(selected)}
+if doc["counts"] != expected:
+    raise SystemExit(f"unexpected counts: {doc['counts']} != {expected}")
+PY
+
+cat > "$TMP/validate_check_error.py" <<'PY'
+import json
+import sys
+
+doc = json.load(open(sys.argv[1]))
+if list(doc) != ["status", "code", "message"]:
+    raise SystemExit(f"unexpected key order: {list(doc)}")
+if doc["status"] != "error" or doc["code"] != "invalid_arguments":
+    raise SystemExit(f"unexpected error object: {doc}")
+message = doc["message"]
+if "\n" in message or len(message) > 1024:
+    raise SystemExit("unbounded error message")
+for needle in ("unknown step: bogus", "valid steps:", "locale", "test"):
+    if needle not in message:
+        raise SystemExit(f"missing {needle!r} in {message!r}")
+PY
+
+(cd "$REPO6" && bash "$CHECK" --list) > "$TMP/check-list.txt"
+check test "$(head -n 1 "$TMP/check-list.txt")" = locale
+check test "$(tail -n 1 "$TMP/check-list.txt")" = test
+check bash -c '! grep -q fixture "$1"' _ "$TMP/check-list.txt"
+(cd "$REPO6" && bash "$CHECK" --list --json) > "$TMP/check-list.json"
+check python3 "$TMP/validate_check_list.py" "$TMP/check-list.json" "$TMP/check-list.txt"
+(cd "$REPO6" && bash "$CHECK" --list --filter docs,locale) > "$TMP/check-list-filter.txt"
+check test "$(cat "$TMP/check-list-filter.txt")" = $'locale\ndocs'
+
+(cd "$REPO6" && bash "$CHECK" --filter docs,locale) > "$TMP/check-filter.txt" 2> "$TMP/check-filter.err"
+check test ! -s "$TMP/check-filter.err"
+check test "$(cat "$TMP/check-filter.txt")" = $'fixture locale\nfixture docs'
+(cd "$REPO6" && bash "$CHECK" --filter locale,docs --json) \
+	> "$TMP/check-filter.json" 2> "$TMP/check-filter-json.err"
+check test ! -s "$TMP/check-filter-json.err"
+check python3 "$TMP/validate_check_summary.py" "$TMP/check-filter.json" \
+	"$(wc -l < "$TMP/check-list.txt")" locale,docs
+
+for ARGS in "--filter" "--filter=locale" "--filter locale --filter docs" \
+	"--filter locale,locale" "--filter locale,,docs" "--list --list" \
+	"--list=1" "--filter bogus"; do
+	set +e
+	# shellcheck disable=SC2086
+	(cd "$REPO6" && bash "$CHECK" $ARGS) > "$TMP/check-args.out" 2> "$TMP/check-args.err"
+	ARGS_RC=$?
+	set -e
+	check test "$ARGS_RC" -eq 2
+	check test -s "$TMP/check-args.err"
+	check test "$(wc -c < "$TMP/check-args.err")" -le 1024
+	check test ! -s "$TMP/check-args.out"
+done
+
+set +e
+(cd "$REPO6" && bash "$CHECK" --json --filter bogus) \
+	> "$TMP/check-unknown.json" 2> "$TMP/check-unknown.err"
+UNKNOWN_RC=$?
+set -e
+check test "$UNKNOWN_RC" -eq 2
+check test -s "$TMP/check-unknown.err"
+check python3 "$TMP/validate_check_error.py" "$TMP/check-unknown.json"
 
 echo "REPO_TOOLING_SMOKE status=ok checks=$CHECKS"
