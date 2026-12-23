@@ -22,6 +22,7 @@ extends CanvasLayer
 
 const EditorI18n = preload("res://editor_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 
 const CONFIG_PATH := "user://editor_onboarding.cfg"
 const CONFIG_SECTION := "onboarding"
@@ -129,54 +130,55 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(560.0, 0.0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(20)
-	_panel.add_theme_stylebox_override("panel", style)
+	_panel.add_theme_stylebox_override("panel", Design.box(
+		Design.SURFACE,
+		Design.BORDER,
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	))
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", Design.SPACE_M)
 	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", 24)
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_title)
 
 	_intro = Label.new()
 	_intro.name = "Intro"
 	_intro.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_intro.add_theme_font_size_override("font_size", 14)
-	_intro.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+	_intro.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_intro.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_intro)
 
 	var grid := GridContainer.new()
 	grid.name = "Rows"
 	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 16)
-	grid.add_theme_constant_override("v_separation", 4)
+	grid.add_theme_constant_override("h_separation", Design.SPACE_L)
+	grid.add_theme_constant_override("v_separation", Design.SPACE_XS)
 	column.add_child(grid)
 
 	for row in ROWS:
 		var keys_label := Label.new()
 		keys_label.name = "Keys"
 		keys_label.custom_minimum_size = Vector2(170.0, 0.0)
-		keys_label.add_theme_font_size_override("font_size", 14)
-		keys_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.95))
+		keys_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		keys_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 		grid.add_child(keys_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		action_label.add_theme_font_size_override("font_size", 14)
+		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+		action_label.add_theme_color_override("font_color", Design.TEXT)
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"keys": keys_label,
@@ -188,20 +190,34 @@ func _build_ui() -> void:
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 12)
+	buttons.add_theme_constant_override("separation", Design.SPACE_M)
 	column.add_child(buttons)
 
 	_controls = Button.new()
 	_controls.name = "OpenControls"
 	_controls.focus_mode = Control.FOCUS_ALL
 	_controls.pressed.connect(activate_controls)
+	_style_button(_controls, Design.BUTTON_SECONDARY)
 	buttons.add_child(_controls)
 
 	_primary = Button.new()
 	_primary.name = "StartBuilding"
 	_primary.focus_mode = Control.FOCUS_ALL
 	_primary.pressed.connect(activate_primary)
+	_style_button(_primary, Design.BUTTON_PRIMARY)
 	buttons.add_child(_primary)
+
+
+## Apply a design-system button preset. The card lives under a CanvasLayer, so
+## it does not inherit the root theme and every state is set explicitly.
+func _style_button(button: Button, kind: String) -> void:
+	button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 
 
 func _apply_labels() -> void:
