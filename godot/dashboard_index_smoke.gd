@@ -68,6 +68,15 @@ const PSEUDO_PREFIXES := [
 	"base.ui.events_summary.",
 	"base.ui.construction_queue.",
 ]
+const TOOLTIP_LONG_LABEL := (
+	"Resources & production · unavailable · This deliberately long section "
+	+ "label keeps going so the pinned dashboard column must truncate it "
+	+ "instead of silently hiding the rest"
+)
+const TOOLTIP_LONG_REASON := (
+	"This deliberately long disabled reason also overflows the pinned "
+	+ "dashboard column so its combined row text needs a tooltip too"
+)
 
 var _world
 var _checks := 0
@@ -87,6 +96,7 @@ func _run() -> void:
 	var wrap_ok := true
 	var missing_ok := true
 	var pad_ok := true
+	var tooltip_ok := true
 	var readonly_ok := true
 	var i18n_ok := true
 
@@ -382,6 +392,77 @@ func _run() -> void:
 		"jump_after_photo"
 	) and open_ok
 
+	# --- truncation tooltips: full text on clipped rows, none when it fits --
+	_world._unhandled_input(_key(KEY_HOME))
+	index.focus_section("budget")
+	var focus_before_tooltip: String = index.focused_id()
+	index.refresh([
+		{
+			"id": "tip_long", "label": TOOLTIP_LONG_LABEL, "enabled": true,
+			"target": "Tip/Long",
+		},
+		{
+			"id": "tip_short", "label": "Budget", "enabled": true,
+			"target": "Tip/Short",
+		},
+		{
+			"id": "tip_disabled", "label": "Maintenance", "enabled": false,
+			"reason": TOOLTIP_LONG_REASON,
+		},
+	])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	tooltip_ok = _check(index.visible_count() == 3, "tooltip_row_count") and tooltip_ok
+	tooltip_ok = _check(
+		index.row_text("tip_long") == TOOLTIP_LONG_LABEL
+			and index.row_truncated("tip_long")
+			and index.row_tooltip("tip_long") == TOOLTIP_LONG_LABEL,
+		"tooltip_long_full_text"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.row_a11y_description("tip_long") == TOOLTIP_LONG_LABEL,
+		"tooltip_long_a11y_description"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		not index.row_truncated("tip_short")
+			and index.row_tooltip("tip_short").is_empty(),
+		"tooltip_short_not_redundant"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.row_truncated("tip_disabled")
+			and index.row_tooltip("tip_disabled") == index.row_text("tip_disabled")
+			and index.row_text("tip_disabled").contains(TOOLTIP_LONG_REASON),
+		"tooltip_disabled_full_text"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.focus_section("tip_short") and index.focused_id() == "tip_short",
+		"tooltip_focus_short"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.move_focus(1) == 2 and index.focused_id() == "tip_disabled",
+		"tooltip_focus_step"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.move_focus(1) == 0 and index.focused_id() == "tip_long",
+		"tooltip_focus_wrap"
+	) and tooltip_ok
+	_world._update_dashboard()
+	await get_tree().process_frame
+	tooltip_ok = _check(
+		index.section_ids() == EXPECTED_ORDER, "tooltip_restores_order"
+	) and tooltip_ok
+	tooltip_ok = _check(
+		index.focus_section(focus_before_tooltip)
+			and index.focused_id() == focus_before_tooltip,
+		"tooltip_restores_focus"
+	) and tooltip_ok
+	for section_id in EXPECTED_ORDER:
+		var tip: String = index.row_tooltip(str(section_id))
+		tooltip_ok = _check(
+			tip.is_empty() or tip == index.row_text(str(section_id)),
+			"tooltip_row_consistent_%s" % str(section_id)
+		) and tooltip_ok
+
 	# --- readonly: no store/checksum/save mutation across every flow --------
 	for _step in 4:
 		_world._update_dashboard()
@@ -462,7 +543,8 @@ func _run() -> void:
 	_world._update_dashboard()
 
 	_report(
-		"", open_ok, jump_ok, wrap_ok, missing_ok, pad_ok, readonly_ok, i18n_ok
+		"", open_ok, jump_ok, wrap_ok, missing_ok, pad_ok, tooltip_ok,
+		readonly_ok, i18n_ok
 	)
 
 
@@ -639,14 +721,15 @@ func _report(
 	wrap_ok := true,
 	missing_ok := true,
 	pad_ok := true,
+	tooltip_ok := true,
 	readonly_ok := true,
 	i18n_ok := true
 ) -> void:
 	var flags_ok := open_ok and jump_ok and wrap_ok and missing_ok \
-		and pad_ok and readonly_ok and i18n_ok
+		and pad_ok and tooltip_ok and readonly_ok and i18n_ok
 	if reason == "" and _failures.is_empty() and flags_ok:
 		print(
-			"DASHBOARD_INDEX status=ok checks=%d open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1"
+			"DASHBOARD_INDEX status=ok checks=%d open=1 jump=1 wrap=1 missing=1 pad=1 tooltip=1 readonly=1 i18n=1"
 			% _checks
 		)
 		get_tree().quit(0)
