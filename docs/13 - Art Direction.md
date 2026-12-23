@@ -414,6 +414,7 @@ GODOT=/path/to/godot ./scripts/visual_regression.sh --update    # baseline + man
 GODOT=/path/to/godot ./scripts/visual_regression.sh             # compare
 GODOT=/path/to/godot ./scripts/visual_regression.sh --capture   # baseline PNGs only
 GODOT=/path/to/godot ./scripts/visual_regression.sh --json
+GODOT=/path/to/godot ./scripts/visual_regression.sh --ci        # advisory CI compare
 ./scripts/visual_regression.sh --self-test                     # no Godot, no display
 ```
 
@@ -435,6 +436,24 @@ The committed manifest is a reference fingerprint from the capture
 environment. Fonts, GPU drivers, and the Godot build can move hashes on other
 hardware; local comparisons also need the local baseline PNGs, so refresh with
 `--update` when the reference is intentionally re-baselined.
+
+#### CI
+
+`.github/workflows/ci.yml` runs the harness in the **advisory** `UI visual
+regression` job when a pull request touches the Godot shell, the harness, the
+manifest, or the shared Godot setup (manual dispatch always runs it). Xvfb
+supplies the display and the `setup-godot` action builds the GDExtension, so the
+job exercises the same path as a local run. It is deliberately **not a gate**:
+
+- The committed manifest comes from one capture environment. CI renders with
+  llvmpipe and may have different drivers or fonts, so pixels can differ for
+  reasons unrelated to the change.
+- `--ci` keeps the real status in the JSON summary but exits 0 on an image
+  mismatch, and the job is `continue-on-error`, so a renderer failure cannot
+  turn a PR red. The summary is uploaded as an artifact
+  (`visual-regression-summary`); read it as "inspect the diff", not "block".
+- After an intentional UI change, refresh the reference locally with
+  `scripts/visual_regression.sh --update` and commit the manifest.
 
 ## 8. Audio
 
