@@ -8936,10 +8936,9 @@ func _load_settings() -> void:
 	_color_mode = MenuSettings.apply_color_mode(
 		state.get("color_mode", MenuSettings.DEFAULT_COLOR_MODE)
 	)
-	_theme_mode = MenuSettings.apply_ui_theme(
+	_theme_mode = _apply_theme_mode(
 		state.get("ui_theme", MenuSettings.DEFAULT_UI_THEME)
 	)
-	UiTheme.apply_mode(_theme_mode)
 	_language = MenuSettings.sanitize_language(state.get("language", MenuSettings.DEFAULT_LANGUAGE))
 	_i18n.set_locale(_language)
 	_autosave_seconds = MenuSettings.apply_autosave(
@@ -9128,13 +9127,23 @@ func _on_color_mode_selected(index: int) -> void:
 		return
 
 
+## Publish a theme mode and rebuild the root theme only when it actually
+## changed. A redundant rebuild would replace the Theme instance that other
+## systems capture and restore (pack fonts keep the pre-pack root Theme and put
+## it back when the pack stops), for no visual difference.
+func _apply_theme_mode(mode_name: String) -> String:
+	var selected := MenuSettings.apply_ui_theme(mode_name)
+	if Design.mode() != selected:
+		UiTheme.apply_mode(selected)
+	return selected
+
+
 ## Dark/Light preview. The autoload rebuilds and reassigns the root theme
 ## immediately; persistence still waits for Save (Cancel restores).
 func _on_theme_selected(index: int) -> void:
 	if index < 0 or index >= MenuSettings.UI_THEME_MODES.size():
 		return
-	_theme_mode = MenuSettings.apply_ui_theme(MenuSettings.UI_THEME_MODES[index])
-	UiTheme.apply_mode(_theme_mode)
+	_theme_mode = _apply_theme_mode(MenuSettings.UI_THEME_MODES[index])
 	if _applying_settings:
 		return
 
@@ -10438,8 +10447,7 @@ func _on_settings_reset() -> void:
 	_camera_edge_scroll = bool(defaults["camera_edge_scroll"])
 	_camera_zoom_to_cursor = bool(defaults["camera_zoom_to_cursor"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
-	_theme_mode = MenuSettings.apply_ui_theme(defaults["ui_theme"])
-	UiTheme.apply_mode(_theme_mode)
+	_theme_mode = _apply_theme_mode(defaults["ui_theme"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(defaults["day_night"])
 	_weather_visuals = MenuSettings.apply_weather_visuals(defaults["weather_visuals"])
@@ -12264,8 +12272,7 @@ func _apply_menu_settings_state(flat: Dictionary) -> void:
 	_camera_edge_scroll = bool(flat["camera_edge_scroll"])
 	_camera_zoom_to_cursor = bool(flat["camera_zoom_to_cursor"])
 	_color_mode = MenuSettings.apply_color_mode(flat["color_mode"])
-	_theme_mode = MenuSettings.apply_ui_theme(flat["ui_theme"])
-	UiTheme.apply_mode(_theme_mode)
+	_theme_mode = _apply_theme_mode(flat["ui_theme"])
 	_autosave_seconds = MenuSettings.apply_autosave(flat["autosave_seconds"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(flat["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(flat["day_night"])
@@ -12532,7 +12539,7 @@ func _on_settings_save() -> void:
 		_sound_cue_volume, _theme_mode
 	)
 	if error == OK:
-		UiTheme.apply_mode(_theme_mode)
+		_apply_theme_mode(_theme_mode)
 		var binding_error := InputBindings.save_bindings()
 		if binding_error != OK:
 			error = binding_error
@@ -12560,8 +12567,7 @@ func _on_settings_cancel() -> void:
 	_camera_edge_scroll = _open_camera_edge_scroll
 	_camera_zoom_to_cursor = _open_camera_zoom_to_cursor
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
-	_theme_mode = MenuSettings.apply_ui_theme(_open_theme_mode)
-	UiTheme.apply_mode(_theme_mode)
+	_theme_mode = _apply_theme_mode(_open_theme_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_day_night = MenuSettings.apply_day_night(_open_day_night)
