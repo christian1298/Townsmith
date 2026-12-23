@@ -364,6 +364,7 @@ scripts once.
 | Building detail | `building_detail.gd` |
 | District policy | `district_policy_panel.gd` |
 | Keybind profiles | `keybind_profiles.gd` |
+| First-hour guide | `first_hour_guide.gd` |
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.

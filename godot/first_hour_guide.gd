@@ -64,6 +64,7 @@ extends Control
 
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
+const Design = preload("res://ui_theme.gd")
 
 const CONFIG_FILE := "first_hour.cfg"
 const CONFIG_SECTION := "first_hour"
@@ -406,30 +407,24 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.92)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.6)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(12)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 6)
+	column.add_theme_constant_override("separation", Design.SPACE_XS)
 	_panel.add_child(column)
 
 	var header := HBoxContainer.new()
 	header.name = "Header"
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(header)
 
 	_title = Label.new()
 	_title.name = "Title"
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title.add_theme_font_size_override("font_size", 18)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	header.add_child(_title)
 
 	_collapse = Button.new()
@@ -437,19 +432,19 @@ func _build_ui() -> void:
 	_collapse.custom_minimum_size = Vector2(30.0, 26.0)
 	_collapse.focus_mode = Control.FOCUS_ALL
 	_collapse.pressed.connect(toggle_collapsed)
+	_style_button(_collapse, Design.BUTTON_GHOST)
 	header.add_child(_collapse)
 
 	_progress = Label.new()
 	_progress.name = "Progress"
 	_progress.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_progress.add_theme_font_size_override("font_size", 12)
-	_progress.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	Design.section_label(_progress)
 	_progress.accessibility_live = 1
 	column.add_child(_progress)
 
 	_body = VBoxContainer.new()
 	_body.name = "Body"
-	_body.add_theme_constant_override("separation", 6)
+	_body.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.add_child(_body)
 
 	for step in STEPS:
@@ -457,7 +452,7 @@ func _build_ui() -> void:
 
 	_next_body = VBoxContainer.new()
 	_next_body.name = "NextBody"
-	_next_body.add_theme_constant_override("separation", 6)
+	_next_body.add_theme_constant_override("separation", Design.SPACE_XS)
 	_next_body.visible = false
 	column.add_child(_next_body)
 	for step in NEXT_STEPS:
@@ -467,21 +462,20 @@ func _build_ui() -> void:
 	_advice_label = Label.new()
 	_advice_label.name = "FundsAdvice"
 	_advice_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_advice_label.add_theme_font_size_override("font_size", 11)
-	_advice_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.42))
+	_advice_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_advice_label.add_theme_color_override("font_color", Design.ACCENT)
 	_advice_label.visible = false
 	_body.add_child(_advice_label)
 
 	var footer := HBoxContainer.new()
 	footer.name = "Footer"
-	footer.add_theme_constant_override("separation", 8)
+	footer.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(footer)
 
 	_residents_label = Label.new()
 	_residents_label.name = "Residents"
 	_residents_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_residents_label.add_theme_font_size_override("font_size", 12)
-	_residents_label.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	Design.section_label(_residents_label)
 	footer.add_child(_residents_label)
 
 	_page_button = Button.new()
@@ -489,42 +483,47 @@ func _build_ui() -> void:
 	_page_button.focus_mode = Control.FOCUS_ALL
 	_page_button.visible = false
 	_page_button.pressed.connect(_on_page_button_pressed)
+	_style_button(_page_button, Design.BUTTON_SECONDARY)
 	footer.add_child(_page_button)
 
 	_reset = LinkButton.new()
 	_reset.name = "Reset"
 	_reset.focus_mode = Control.FOCUS_ALL
 	_reset.pressed.connect(reset)
+	_style_link(_reset)
 	footer.add_child(_reset)
 
 	_skip = LinkButton.new()
 	_skip.name = "Skip"
 	_skip.focus_mode = Control.FOCUS_ALL
 	_skip.pressed.connect(skip)
+	_style_link(_skip)
 	footer.add_child(_skip)
 
 	var export_row := HBoxContainer.new()
 	export_row.name = "ExportRow"
-	export_row.add_theme_constant_override("separation", 8)
+	export_row.add_theme_constant_override("separation", Design.SPACE_S)
 	column.add_child(export_row)
 
 	_copy = Button.new()
 	_copy.name = "Copy"
 	_copy.focus_mode = Control.FOCUS_ALL
 	_copy.pressed.connect(copy_steps)
+	_style_button(_copy, Design.BUTTON_SECONDARY)
 	export_row.add_child(_copy)
 
 	_export = Button.new()
 	_export.name = "Export"
 	_export.focus_mode = Control.FOCUS_ALL
 	_export.pressed.connect(export_steps)
+	_style_button(_export, Design.BUTTON_SECONDARY)
 	export_row.add_child(_export)
 
 	_status = Label.new()
 	_status.name = "ExportStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_status.add_theme_color_override("font_color", Design.ACCENT)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.accessibility_live = 1
@@ -548,13 +547,13 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 
 	var line := HBoxContainer.new()
 	line.name = "Line"
-	line.add_theme_constant_override("separation", 6)
+	line.add_theme_constant_override("separation", Design.SPACE_XS)
 	row.add_child(line)
 
 	var mark := Label.new()
 	mark.name = "Mark"
 	mark.custom_minimum_size = Vector2(18.0, 0.0)
-	mark.add_theme_font_size_override("font_size", 14)
+	mark.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	mark.visible = not with_check
 	line.add_child(mark)
 
@@ -562,7 +561,7 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 	text.name = "Text"
 	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.add_theme_font_size_override("font_size", 14)
+	text.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	line.add_child(text)
 
 	var check: CheckBox = null
@@ -574,6 +573,7 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 		check.focus_mode = Control.FOCUS_ALL
 		check.custom_minimum_size = Vector2(26.0, 24.0)
 		check.tooltip_text = ""
+		check.add_theme_stylebox_override("focus", Design.focus_ring())
 		check.toggled.connect(func(checked: bool) -> void:
 			_on_next_check_toggled(step_id, checked))
 		line.add_child(check)
@@ -581,8 +581,8 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 	var hint := Label.new()
 	hint.name = "Hint"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+	hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	row.add_child(hint)
 
 	var action := LinkButton.new()
@@ -590,6 +590,7 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 	action.focus_mode = Control.FOCUS_ALL
 	action.visible = false
 	action.pressed.connect(func() -> void: show_me_requested.emit(step_id))
+	_style_link(action, true)
 	row.add_child(action)
 
 	return {
@@ -605,6 +606,38 @@ func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) ->
 		"action": action,
 		"check": check,
 	}
+
+
+## Apply one design-system button preset (styles, state colours, small type).
+## The per-control overrides are explicit so the guide keeps the look even when
+## it is hosted outside a Control-rooted scene that inherits the global theme.
+func _style_button(button: Button, kind: String) -> void:
+	if button == null:
+		return
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+
+
+## LinkButton variant: small type, a 2 px focus ring, and a readable link pair.
+## `emphasis` is the accent action used by a row's Show me link; footer links
+## stay muted until hovered.
+func _style_link(link: LinkButton, emphasis := false) -> void:
+	if link == null:
+		return
+	link.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var normal := Design.ACCENT if emphasis else Design.TEXT_MUTED
+	var hover := Design.ACCENT_HOVER if emphasis else Design.TEXT
+	link.add_theme_color_override("font_color", normal)
+	link.add_theme_color_override("font_hover_color", hover)
+	link.add_theme_color_override("font_pressed_color", hover)
+	link.add_theme_color_override("font_focus_color", hover)
+	link.add_theme_color_override("font_disabled_color", Design.TEXT_FAINT)
+	link.add_theme_stylebox_override("focus", Design.focus_ring())
 
 
 func _apply_labels() -> void:
@@ -718,15 +751,15 @@ func _apply_state() -> void:
 		mark.text = "✓" if checked else ("→" if active else "•")
 		mark.add_theme_color_override(
 			"font_color",
-			Color(0.6, 0.95, 0.65) if checked else (
-				Color(1.0, 0.88, 0.45) if active else Color(0.6, 0.66, 0.75)))
+			Design.SUCCESS if checked else (
+				Design.ACCENT if active else Design.TEXT_MUTED))
 		text.add_theme_color_override(
 			"font_color",
-			Color(0.6, 0.95, 0.65) if checked else (
-				Color(0.98, 0.92, 0.7) if active else Color(0.74, 0.8, 0.88)))
+			Design.SUCCESS if checked else (
+				Design.ACCENT if active else Design.TEXT_MUTED))
 		hint_label.add_theme_color_override(
 			"font_color",
-			Color(0.78, 0.84, 0.92) if active else Color(0.58, 0.64, 0.72))
+			Design.TEXT if active else Design.TEXT_MUTED)
 		row.accessibility_name = _bounded(
 			_t("base.ui.first_hour.a11y.row", "Step {index} of {total}: {title}. {state}. {hint}",
 				{
