@@ -720,6 +720,30 @@ one-line diagnostic bounded to 200 characters, and contributes no colors.
 Failure is all-or-nothing: one invalid document rejects the whole theme layer
 rather than applying a partial theme.
 
+**Build-time validation (`townsmith-content theme`).** The content CLI applies
+the same rules offline, before a pack ships:
+
+```bash
+cargo run -q -p townsmith-content -- theme <packs-root>
+cargo run -q -p townsmith-content -- theme <packs-root> --json
+```
+
+`<packs-root>` is a resource-pack root (child directories with
+`resource_pack.json`). The command discovers packs with
+`core_city::resource_pack`, reads every declared `ui/theme` document in pack-ID
+order, and validates it exactly like the runtime: 16 KiB cap, `format_version:
+1`, the six-token allowlist, `#RRGGBB` or a 3/4-number array, bounded
+diagnostics. It prints `THEME_CHECK status=ok packs=N documents=N tokens=N`, or
+`THEME_CHECK status=error code=pack_theme.* pack=<id> document=<path>
+message=<one line>` and exits 1. Pack discovery failures keep their
+`resource.*` code and exit 2. `--json` emits
+`{status, packs, documents, tokens, records: [{pack, document, tokens, names}]}`
+on success and `{status: "error", code, pack, document, message}` for a rejected
+document (or `{status: "error", code, message}` for a discovery failure). The
+Rust allowlist in `crates/content_cli/src/theme.rs` is a second copy of
+`pack_theme.gd`'s `ALLOWED_COLORS` (the repository has no shared schema file for
+this document), so the two lists must change together.
+
 **Precedence.** `resource_packs.gd` loads the stack, sorts packs by ID, and
 merges every `ui/theme` document token by token. A later pack overrides an
 earlier one; every pack sits above the base `UiTheme` palette, and the base
