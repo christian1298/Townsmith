@@ -75,10 +75,6 @@ const SORT_STATUS_ORDER: Array[String] = ["active", "upcoming"]
 const Design = preload("res://ui_theme.gd")
 const UiTruncation = preload("res://ui_truncation.gd")
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const STATUS_COLOR := Design.SUCCESS
-
 var _i18n
 var _title: Label
 var _summary: Label
@@ -128,7 +124,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "EventsSummaryTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, "font_color", "text")
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -137,7 +133,7 @@ func _init() -> void:
 	_summary.name = "EventsSummarySummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_summary.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_summary, "font_color", "text")
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
 	add_child(_summary)
@@ -146,7 +142,7 @@ func _init() -> void:
 	_overflow.name = "EventsSummaryOverflow"
 	_overflow.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_overflow.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_overflow.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_overflow, "font_color", "text_muted")
 	_overflow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overflow.focus_mode = Control.FOCUS_NONE
 	_overflow.visible = false
@@ -171,13 +167,13 @@ func _init() -> void:
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+		Design.set_color_role(button, "font_color", "text")
+		Design.set_color_role(button, "font_focus_color", "text")
+		Design.set_color_role(button, "font_hover_color", "text")
+		Design.set_style_role(button, "normal", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+		Design.set_style_role(button, "hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+		Design.set_style_role(button, "pressed", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+		Design.set_style_role(button, "focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
 		button.set_meta("events_summary_slot", index)
 		button.pressed.connect(_on_row_pressed.bind(index))
 		button.resized.connect(_update_row_tooltip.bind(index))
@@ -187,7 +183,7 @@ func _init() -> void:
 		detail.name = "EventsSummaryEffect%d" % index
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(detail, "font_color", "text_muted")
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
 		detail.visible = false
@@ -222,7 +218,7 @@ func _init() -> void:
 	_status.name = "EventsSummaryStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", STATUS_COLOR)
+	Design.set_color_role(_status, "font_color", "success")
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -243,7 +239,16 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -1178,15 +1183,22 @@ func _make_action_button(label: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "events_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = label
+	button.accessibility_description = label
+	return button
+
+
+## Re-resolve one action button preset from the active mode. Split so a replay
+## never rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = label
-	button.accessibility_description = label
-	return button
 
 
 # --- parsing and rendering -------------------------------------------------

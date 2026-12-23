@@ -77,13 +77,6 @@ const STATUS_SORT_RANK := {
 	"unavailable": 4,
 }
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const GOOD_COLOR := Design.SUCCESS
-const NEUTRAL_COLOR := Design.TEXT
-const WARN_COLOR := Design.ACCENT
-const BAD_COLOR := Design.DANGER
-
 var _i18n
 var _title: Label
 var _overall: Label
@@ -132,20 +125,20 @@ func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
 	add_theme_constant_override("separation", 3)
 
-	_title = _make_label("HappinessBreakdownTitle", Design.TYPE_TITLE, TEXT_COLOR)
+	_title = _make_label("HappinessBreakdownTitle", Design.TYPE_TITLE, "text")
 	add_child(_title)
 
-	_overall = _make_label("HappinessOverall", Design.TYPE_BODY, TEXT_COLOR)
+	_overall = _make_label("HappinessOverall", Design.TYPE_BODY, "text")
 	add_child(_overall)
 
-	_counts = _make_label("HappinessCounts", Design.TYPE_SMALL, DETAIL_COLOR)
+	_counts = _make_label("HappinessCounts", Design.TYPE_SMALL, "text_muted")
 	add_child(_counts)
 
-	_top_driver = _make_label("HappinessTopDriver", Design.TYPE_SMALL, TEXT_COLOR)
+	_top_driver = _make_label("HappinessTopDriver", Design.TYPE_SMALL, "text")
 	_top_driver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_top_driver)
 
-	_empty = _make_label("HappinessEmpty", Design.TYPE_SMALL, DETAIL_COLOR)
+	_empty = _make_label("HappinessEmpty", Design.TYPE_SMALL, "text_muted")
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty.visible = false
 	add_child(_empty)
@@ -168,9 +161,9 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 21.0)
 		button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		Design.set_color_role(button, "font_color", "text")
+		Design.set_color_role(button, "font_focus_color", "text")
+		Design.set_color_role(button, "font_hover_color", "text")
 		_apply_row_chrome(button)
 		button.set_meta("happiness_factor_id", key)
 		button.pressed.connect(_on_row_pressed.bind(key))
@@ -180,7 +173,7 @@ func _init() -> void:
 		detail.name = "%sDetail" % _pascal(key)
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(detail, "font_color", "text_muted")
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
 		detail.visible = false
@@ -211,12 +204,12 @@ func _init() -> void:
 	_export_button.pressed.connect(_on_export_pressed)
 	_action_bar.add_child(_export_button)
 
-	_status = _make_label("HappinessExportStatus", Design.TYPE_CAPTION, DETAIL_COLOR)
+	_status = _make_label("HappinessExportStatus", Design.TYPE_CAPTION, "text_muted")
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.visible = false
 	add_child(_status)
 
-	_hint = _make_label("HappinessHint", Design.TYPE_CAPTION, DETAIL_COLOR)
+	_hint = _make_label("HappinessHint", Design.TYPE_CAPTION, "text_muted")
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_hint)
 
@@ -234,8 +227,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_apply_action_availability()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func _notification(what: int) -> void:
@@ -1634,15 +1636,22 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "happiness_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
+## Re-resolve one action button preset from the active mode. Split so a replay
+## never rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = fallback
-	button.accessibility_description = fallback
-	return button
 
 
 # --- rendering -------------------------------------------------------------
@@ -1817,7 +1826,7 @@ func _refresh_row(key: String) -> void:
 				}
 			),
 		]
-		button.add_theme_color_override("font_color", _status_color(status))
+		Design.set_color_role(button, "font_color", _status_role(status))
 		detail_text_value = _available_detail(factor)
 		name_text = _t(
 			"base.ui.happiness.a11y.row",
@@ -1842,7 +1851,7 @@ func _refresh_row(key: String) -> void:
 				{"name": name, "value": "—", "reason": reason}
 			),
 		]
-		button.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(button, "font_color", "text_muted")
 		detail_text_value = _t(
 			"base.ui.happiness.detail.unavailable",
 			"Reason: {reason}",
@@ -2082,18 +2091,18 @@ func _status_name(status: String) -> String:
 	)
 
 
-func _status_color(status: String) -> Color:
+func _status_role(status: String) -> String:
 	match status:
 		"good":
-			return GOOD_COLOR
+			return "success"
 		"warn":
-			return WARN_COLOR
+			return "accent"
 		"bad":
-			return BAD_COLOR
+			return "danger"
 		"neutral":
-			return NEUTRAL_COLOR
+			return "text"
 		_:
-			return DETAIL_COLOR
+			return "text_muted"
 
 
 func _localize_reason(key: String, fallback: String) -> String:
@@ -2110,11 +2119,11 @@ func _advisor_title(code: String) -> String:
 	return ""
 
 
-func _make_label(node_name: String, font_size: int, color: Color) -> Label:
+func _make_label(node_name: String, font_size: int, role: String) -> Label:
 	var label := Label.new()
 	label.name = node_name
 	label.add_theme_font_size_override("font_size", font_size)
-	label.add_theme_color_override("font_color", color)
+	Design.set_color_role(label, "font_color", role)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
 	return label
@@ -2157,10 +2166,10 @@ func _wire_focus_ring() -> void:
 ## Shared chrome for the flat factor rows: transparent resting row, hover and
 ## selected tints, and the 2 px focus ring.
 func _apply_row_chrome(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	Design.set_style_role(button, "normal", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+	Design.set_style_role(button, "hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(button, "pressed", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+	Design.set_style_role(button, "focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
 
 
 func _int_or_null(value) -> Variant:

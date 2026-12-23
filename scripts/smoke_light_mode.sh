@@ -6,13 +6,14 @@
 # clean-worktree retry, and runs `godot/light_mode_smoke.tscn` twice headless at
 # 1920x1080 under isolated XDG directories. Both runs must print the same
 # deterministic marker:
-#   LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1
+#   LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1
 #
 # The scene builds the main menu, its Settings overlay, the Build catalog, the
-# District overview, the Placement preview, and the First Settlement campaign
-# header in Dark, pins their dark tokens, previews Light and then High contrast
-# through the Settings row path, requires every fixed surface to change in each
-# mode and every text pair to clear WCAG AA, then switches back to Dark and
+# District overview, the Placement preview, the First Settlement campaign
+# header, and the five F1 dashboard sub-panels in Dark, pins their dark tokens,
+# previews Light and then High contrast through the Settings row path, requires
+# every fixed surface to change in each mode and every text pair to clear WCAG
+# AA, then switches back to Dark and
 # requires the opening colours.
 set -euo pipefail
 
@@ -36,7 +37,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^LIGHT_MODE status=ok checks=[0-9]+ menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1$'
+CONTRACT='^LIGHT_MODE status=ok checks=[0-9]+ menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1$'
 
 run_once() {
 	local log="$1"

@@ -14,8 +14,11 @@ extends Control
 ## - the bottom-left Placement preview (panel, title, row label, row value);
 ## - the "First Settlement" campaign header (panel, title, progress, current
 ##   step, next footer);
+## - the five F1 dashboard sub-panels (budget breakdown, happiness breakdown,
+##   events summary, district budgets, construction queue): title, secondary
+##   line, first row, and Copy action text/surface replay their roles;
 ## - the same for a High contrast preview, and every fixed surface to change
-##   value in both modes;
+##   value in each mode;
 ## - every audited pair to clear WCAG AA in all three modes, and switching back
 ##   to Dark to restore the opening colours.
 ##
@@ -25,13 +28,18 @@ extends Control
 ## `scripts/smoke_light_mode.sh` runs it twice under isolated XDG directories
 ## and requires identical markers:
 ##   LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 \
-##     placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1
+##     placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1
 
 const MainMenuScene = preload("res://main_menu.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
 const BuildCatalog = preload("res://build_catalog.gd")
 const PlacementStats = preload("res://placement_stats.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
+const BudgetBreakdown = preload("res://budget_breakdown.gd")
+const HappinessBreakdown = preload("res://happiness_breakdown_panel.gd")
+const EventsSummary = preload("res://events_summary_panel.gd")
+const DistrictBudget = preload("res://district_budget_panel.gd")
+const ConstructionQueue = preload("res://construction_queue_panel.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const Design = preload("res://ui_theme.gd")
@@ -46,6 +54,11 @@ var _catalog
 var _district
 var _placement
 var _campaign
+var _budget
+var _happiness
+var _events
+var _district_budget
+var _construction
 var _dark: Dictionary = {}
 var _light: Dictionary = {}
 var _high_contrast: Dictionary = {}
@@ -144,6 +157,31 @@ func _run() -> void:
 	}, 4)
 	await _frames(2)
 
+	# Dashboard sub-panels capture their colours at build time and replay the
+	# recorded semantic roles on a theme switch (docs/13 §7.1). They are fed no
+	# payload: the always-built title, hint, first row, and action button are
+	# enough to prove the replay reaches text and surface overrides.
+	_budget = BudgetBreakdown.new()
+	add_child(_budget)
+	_budget.configure(i18n)
+
+	_happiness = HappinessBreakdown.new()
+	add_child(_happiness)
+	_happiness.configure(i18n)
+
+	_events = EventsSummary.new()
+	add_child(_events)
+	_events.configure(i18n)
+
+	_district_budget = DistrictBudget.new()
+	add_child(_district_budget)
+	_district_budget.configure(i18n)
+
+	_construction = ConstructionQueue.new()
+	add_child(_construction)
+	_construction.configure(i18n)
+	await _frames(2)
+
 	# --- Dark baseline ----------------------------------------------------
 	_check(Design.mode() == Design.MODE_DARK, "dark.mode")
 	_dark = _snapshot()
@@ -225,7 +263,7 @@ func _snapshot() -> Dictionary:
 	var campaign_bg := _style_bg(_campaign)
 	var menu_button: Button = _menu._buttons[1]
 	var catalog_row: Button = _catalog._row_widgets["base:lumber"]["button"]
-	return {
+	var snap := {
 		"menu.background": {"color": _menu._background_rect.color},
 		"menu.panel": {"color": menu_bg},
 		"menu.title": {"fg": _menu._title_label.get_theme_color("font_color"), "bg": menu_bg},
@@ -306,10 +344,70 @@ func _snapshot() -> Dictionary:
 			"fg": _campaign._footer.get_theme_color("font_color"), "bg": campaign_bg,
 		},
 	}
+	snap.merge(_panel_snapshot())
+	return snap
+
+
+## The five dashboard sub-panels that capture colours at build time: title,
+## secondary line, first row, and the Copy action button (text + surface).
+func _panel_snapshot() -> Dictionary:
+	var snap: Dictionary = {}
+	snap.merge(_panel_entries(
+		"budget", _budget._title, _budget._hint, _budget._rows[0],
+		_budget._copy_button))
+	snap.merge(_panel_entries(
+		"happiness", _happiness._title, _happiness._hint, _happiness._rows[0],
+		_happiness._copy_button))
+	snap.merge(_panel_entries(
+		"events", _events._title, _events._overflow, _events._rows[0],
+		_events._copy_button))
+	snap.merge(_panel_entries(
+		"district_budget", _district_budget._title, _district_budget._hint,
+		_district_budget._pool[0]["button"], _district_budget._copy_button))
+	snap.merge(_panel_entries(
+		"construction", _construction._title, _construction._hint,
+		_construction._rows[0], _construction._copy_button))
+	return snap
+
+
+func _panel_entries(
+	prefix: String, title: Label, secondary: Label, row: Button, action: Button
+) -> Dictionary:
+	var surface := Design.surface()
+	return {
+		"%s.title" % prefix: {"fg": title.get_theme_color("font_color"), "bg": surface},
+		"%s.secondary" % prefix: {"fg": secondary.get_theme_color("font_color"), "bg": surface},
+		"%s.row" % prefix: {"fg": row.get_theme_color("font_color"), "bg": surface},
+		"%s.action" % prefix: {
+			"fg": action.get_theme_color("font_color"),
+			"bg": _style_bg(action, "normal"),
+		},
+	}
+
+
+func _expected_panels(mode: String) -> Dictionary:
+	var title := Design.TEXT
+	var muted := Design.TEXT_MUTED
+	var action_bg := Design.SURFACE_ALT
+	if mode == "light":
+		title = Design.LIGHT_TEXT
+		muted = Design.LIGHT_TEXT_MUTED
+		action_bg = Design.LIGHT_SURFACE_ALT
+	elif mode == "high_contrast":
+		title = Design.HC_TEXT
+		muted = Design.HC_TEXT_MUTED
+		action_bg = Design.HC_SURFACE_ALT
+	var expected: Dictionary = {}
+	for prefix in ["budget", "happiness", "events", "district_budget", "construction"]:
+		expected["%s.title" % prefix] = {"fg": title}
+		expected["%s.secondary" % prefix] = {"fg": muted}
+		expected["%s.row" % prefix] = {"fg": title}
+		expected["%s.action" % prefix] = {"fg": title, "bg": action_bg}
+	return expected
 
 
 func _expected_dark() -> Dictionary:
-	return {
+	var expected := {
 		"menu.background": {"color": Design.BG},
 		"menu.panel": {"color": Design.SURFACE},
 		"menu.title": {"fg": Design.TEXT},
@@ -345,10 +443,12 @@ func _expected_dark() -> Dictionary:
 		"campaign.current_step": {"fg": Design.ACCENT},
 		"campaign.footer": {"fg": Design.ACCENT},
 	}
+	expected.merge(_expected_panels("dark"))
+	return expected
 
 
 func _expected_light() -> Dictionary:
-	return {
+	var expected := {
 		"menu.background": {"color": Design.LIGHT_BG},
 		"menu.panel": {"color": Design.LIGHT_SURFACE},
 		"menu.title": {"fg": Design.LIGHT_TEXT},
@@ -384,10 +484,12 @@ func _expected_light() -> Dictionary:
 		"campaign.current_step": {"fg": Design.LIGHT_ACCENT},
 		"campaign.footer": {"fg": Design.LIGHT_ACCENT},
 	}
+	expected.merge(_expected_panels("light"))
+	return expected
 
 
 func _expected_high_contrast() -> Dictionary:
-	return {
+	var expected := {
 		"menu.background": {"color": Design.HC_BG},
 		"menu.panel": {"color": Design.HC_SURFACE},
 		"menu.title": {"fg": Design.HC_TEXT},
@@ -423,6 +525,8 @@ func _expected_high_contrast() -> Dictionary:
 		"campaign.current_step": {"fg": Design.HC_ACCENT},
 		"campaign.footer": {"fg": Design.HC_ACCENT},
 	}
+	expected.merge(_expected_panels("high_contrast"))
+	return expected
 
 
 func _check_expected(phase: String, actual: Dictionary, expected: Dictionary) -> void:
@@ -452,7 +556,7 @@ func _report() -> void:
 	if _failures.is_empty():
 		print((
 			"LIGHT_MODE status=ok checks=%d menu=1 settings=1 catalog=1 "
-			+ "district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1"
+			+ "district=1 placement=1 campaign=1 panels=1 switch=1 hc=1 contrast=1 restore=1"
 		) % _checks)
 		get_tree().quit(0)
 		return
