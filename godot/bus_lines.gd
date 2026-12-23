@@ -11,6 +11,7 @@ extends Node3D
 ## without a graphics device.
 
 const OverlayPalette = preload("res://overlay_palette.gd")
+const Design = preload("res://ui_theme.gd")
 
 const LINE_PALETTE: Array[Color] = [
 	Color(0.18, 0.78, 0.86),
@@ -1835,8 +1836,8 @@ func _refresh_overview() -> void:
 		label.name = "LineRow_%d" % int(line.get("id", -1))
 		label.text = _overview_row_text(line)
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.add_theme_font_size_override("font_size", 13)
-		label.add_theme_color_override("font_color", Color(0.86, 0.9, 0.95))
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+		label.add_theme_color_override("font_color", Design.TEXT)
 		label.accessibility_name = _clip(label.text)
 		label.accessibility_description = _clip(label.text)
 		_overview_rows_box.add_child(label)
@@ -2022,13 +2023,7 @@ func _build_overview_ui() -> void:
 	_overview_panel.offset_bottom = 420.0
 	_overview_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_overview_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.08, 0.11, 0.96)
-	style.border_color = Color(0.3, 0.92, 1.0, 0.8)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(12)
-	_overview_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_overview_panel)
 	_overview_root.add_child(_overview_panel)
 
 	var column := VBoxContainer.new()
@@ -2038,21 +2033,21 @@ func _build_overview_ui() -> void:
 
 	_overview_title = Label.new()
 	_overview_title.name = "Title"
-	_overview_title.add_theme_font_size_override("font_size", 17)
-	_overview_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_overview_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_overview_title.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_overview_title)
 
 	_overview_subtitle = Label.new()
 	_overview_subtitle.name = "Subtitle"
 	_overview_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_overview_subtitle.add_theme_font_size_override("font_size", 12)
-	_overview_subtitle.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_overview_subtitle.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_overview_subtitle.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_overview_subtitle)
 
 	_overview_summary = Label.new()
 	_overview_summary.name = "Summary"
-	_overview_summary.add_theme_font_size_override("font_size", 12)
-	_overview_summary.add_theme_color_override("font_color", Color(0.78, 0.96, 1.0))
+	_overview_summary.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_overview_summary.add_theme_color_override("font_color", Design.TEXT)
 	column.add_child(_overview_summary)
 
 	_overview_scroll = ScrollContainer.new()
@@ -2060,6 +2055,7 @@ func _build_overview_ui() -> void:
 	_overview_scroll.custom_minimum_size = Vector2(0.0, 120.0)
 	_overview_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_overview_scroll.follow_focus = true
+	_overview_scroll.theme = Design.scroll_theme()
 	column.add_child(_overview_scroll)
 
 	_overview_rows_box = VBoxContainer.new()
@@ -2071,30 +2067,30 @@ func _build_overview_ui() -> void:
 	_overview_empty = Label.new()
 	_overview_empty.name = "Empty"
 	_overview_empty.visible = false
-	_overview_empty.add_theme_font_size_override("font_size", 12)
-	_overview_empty.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82))
+	_overview_empty.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_overview_empty.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_overview_empty)
 
 	_overview_overflow = Label.new()
 	_overview_overflow.name = "Overflow"
 	_overview_overflow.visible = false
-	_overview_overflow.add_theme_font_size_override("font_size", 11)
-	_overview_overflow.add_theme_color_override("font_color", Color(0.98, 0.78, 0.35))
+	_overview_overflow.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_overview_overflow.add_theme_color_override("font_color", Design.ACCENT)
 	column.add_child(_overview_overflow)
 
 	_overview_hint = Label.new()
 	_overview_hint.name = "Hint"
 	_overview_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_overview_hint.add_theme_font_size_override("font_size", 11)
-	_overview_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	_overview_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_overview_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	column.add_child(_overview_hint)
 
 	_overview_status = Label.new()
 	_overview_status.name = "Status"
 	_overview_status.visible = false
 	_overview_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_overview_status.add_theme_font_size_override("font_size", 12)
-	_overview_status.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	_overview_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_overview_status.add_theme_color_override("font_color", Design.SUCCESS)
 	column.add_child(_overview_status)
 
 	_overview_action_bar = HBoxContainer.new()
@@ -2138,12 +2134,11 @@ func _make_overview_button(button_name: String) -> Button:
 	button.name = button_name
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(120.0, 32.0)
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.09, 0.12, 0.16, 0.92)
-	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	button.add_theme_stylebox_override("focus", ring)
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	return button

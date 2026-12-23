@@ -69,12 +69,14 @@ const DEFAULT_REMOVE_REFUND := 2500.0
 const DEFAULT_REMOVE_REFUND_PERCENT := 50
 const DEFAULT_ADD_COST := 5000.0
 
-const TEXT_COLOR := Color(0.9, 0.93, 0.97)
-const DETAIL_COLOR := Color(0.72, 0.76, 0.82)
-const GOLD_COLOR := Color(0.98, 0.78, 0.25)
-const OK_COLOR := Color(0.62, 0.86, 0.66)
-const WARN_COLOR := Color(0.98, 0.78, 0.35)
-const ERROR_COLOR := Color(0.96, 0.48, 0.42)
+const Design = preload("res://ui_theme.gd")
+
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const GOLD_COLOR := Design.ACCENT
+const OK_COLOR := Design.SUCCESS
+const WARN_COLOR := Design.ACCENT
+const ERROR_COLOR := Design.DANGER
 
 var _i18n
 var _open := false
@@ -1409,13 +1411,13 @@ func _load_lines(payload: Dictionary) -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.custom_minimum_size = Vector2(0.0, 32.0)
-		button.add_theme_font_size_override("font_size", 14)
+		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", _row_style(Color(0.09, 0.12, 0.16, 0.94), Color(0.18, 0.22, 0.28)))
-		button.add_theme_stylebox_override("hover", _row_style(Color(0.11, 0.14, 0.19, 0.96), Color(0.32, 0.38, 0.46)))
-		button.add_theme_stylebox_override("pressed", _row_style(Color(0.07, 0.09, 0.12, 0.96), Color(0.98, 0.78, 0.25, 0.7)))
-		button.add_theme_stylebox_override("focus", _focus_ring())
+		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
+		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
+		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
+		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
 		button.pressed.connect(_on_line_pressed.bind(id))
 		_lines_box.add_child(button)
 		_line_buttons[id] = button
@@ -2752,13 +2754,7 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(760.0, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.set_content_margin_all(16)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -2768,20 +2764,20 @@ func _build_ui() -> void:
 
 	_title = Label.new()
 	_title.name = "Title"
-	_title.add_theme_font_size_override("font_size", 20)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
 	_title.add_theme_color_override("font_color", GOLD_COLOR)
 	column.add_child(_title)
 
 	_subtitle = Label.new()
 	_subtitle.name = "Subtitle"
 	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_subtitle.add_theme_font_size_override("font_size", 13)
+	_subtitle.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	_subtitle.add_theme_color_override("font_color", TEXT_COLOR)
 	column.add_child(_subtitle)
 
 	_selected_label = Label.new()
 	_selected_label.name = "Selected"
-	_selected_label.add_theme_font_size_override("font_size", 13)
+	_selected_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_selected_label.add_theme_color_override("font_color", GOLD_COLOR)
 	column.add_child(_selected_label)
 
@@ -2795,6 +2791,7 @@ func _build_ui() -> void:
 	_scroll.name = "LineScroll"
 	_scroll.custom_minimum_size = Vector2(0.0, 140.0)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.theme = Design.scroll_theme()
 	column.add_child(_scroll)
 	_lines_box = VBoxContainer.new()
 	_lines_box.name = "Lines"
@@ -2804,7 +2801,7 @@ func _build_ui() -> void:
 
 	_overflow_label = Label.new()
 	_overflow_label.name = "Overflow"
-	_overflow_label.add_theme_font_size_override("font_size", 12)
+	_overflow_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_overflow_label.add_theme_color_override("font_color", WARN_COLOR)
 	column.add_child(_overflow_label)
 
@@ -2820,7 +2817,7 @@ func _build_ui() -> void:
 		var label := Label.new()
 		label.name = "FieldLabel_%s" % field
 		label.custom_minimum_size = Vector2(150.0, 0.0)
-		label.add_theme_font_size_override("font_size", 13)
+		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		label.add_theme_color_override("font_color", DETAIL_COLOR)
 		row.add_child(label)
 		_field_labels[field] = label
@@ -2829,7 +2826,8 @@ func _build_ui() -> void:
 		input.focus_mode = Control.FOCUS_ALL
 		input.custom_minimum_size = Vector2(440.0, 0.0)
 		input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		input.add_theme_stylebox_override("focus", _focus_ring())
+		input.add_theme_stylebox_override("normal", Design.input())
+		input.add_theme_stylebox_override("focus", Design.input_focus())
 		input.text_submitted.connect(_on_text_submitted)
 		input.gui_input.connect(_on_field_gui_input.bind(field))
 		row.add_child(input)
@@ -2850,7 +2848,7 @@ func _build_ui() -> void:
 	_bounds_label = Label.new()
 	_bounds_label.name = "Bounds"
 	_bounds_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_bounds_label.add_theme_font_size_override("font_size", 12)
+	_bounds_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_bounds_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_bounds_label)
 
@@ -2863,7 +2861,7 @@ func _build_ui() -> void:
 	_confirm_label = Label.new()
 	_confirm_label.name = "DeleteConfirmLabel"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_confirm_label.add_theme_font_size_override("font_size", 13)
+	_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_confirm_label.add_theme_color_override("font_color", WARN_COLOR)
 	_confirm_box.add_child(_confirm_label)
 
@@ -2871,7 +2869,7 @@ func _build_ui() -> void:
 	_confirm_detail_label.name = "DuplicateConfirmDetail"
 	_confirm_detail_label.visible = false
 	_confirm_detail_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_confirm_detail_label.add_theme_font_size_override("font_size", 12)
+	_confirm_detail_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_confirm_detail_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	_confirm_box.add_child(_confirm_detail_label)
 
@@ -2885,7 +2883,7 @@ func _build_ui() -> void:
 	_confirm_cancel_button.name = "ConfirmCancelButton"
 	_confirm_cancel_button.focus_mode = Control.FOCUS_ALL
 	_confirm_cancel_button.custom_minimum_size = Vector2(120.0, 34.0)
-	_confirm_cancel_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_confirm_cancel_button, Design.BUTTON_SECONDARY)
 	_confirm_cancel_button.pressed.connect(_cancel_delete_confirm)
 	confirm_buttons.add_child(_confirm_cancel_button)
 
@@ -2893,15 +2891,14 @@ func _build_ui() -> void:
 	_confirm_delete_button.name = "ConfirmDeleteButton"
 	_confirm_delete_button.focus_mode = Control.FOCUS_ALL
 	_confirm_delete_button.custom_minimum_size = Vector2(160.0, 34.0)
-	_confirm_delete_button.add_theme_color_override("font_color", ERROR_COLOR)
-	_confirm_delete_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_confirm_delete_button, Design.BUTTON_DANGER)
 	_confirm_delete_button.pressed.connect(_confirm_delete)
 	confirm_buttons.add_child(_confirm_delete_button)
 
 	_status_label = Label.new()
 	_status_label.name = "Status"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_status_label.add_theme_color_override("font_color", ERROR_COLOR)
 	column.add_child(_status_label)
 
@@ -2915,7 +2912,7 @@ func _build_ui() -> void:
 	_apply_button.name = "ApplyButton"
 	_apply_button.focus_mode = Control.FOCUS_ALL
 	_apply_button.custom_minimum_size = Vector2(160.0, 34.0)
-	_apply_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_apply_button, Design.BUTTON_PRIMARY)
 	_apply_button.pressed.connect(_on_apply_pressed)
 	buttons.add_child(_apply_button)
 
@@ -2923,8 +2920,8 @@ func _build_ui() -> void:
 	_duplicate_button.name = "DuplicateButton"
 	_duplicate_button.focus_mode = Control.FOCUS_ALL
 	_duplicate_button.custom_minimum_size = Vector2(140.0, 34.0)
+	_style_button(_duplicate_button, Design.BUTTON_SECONDARY)
 	_duplicate_button.add_theme_color_override("font_color", OK_COLOR)
-	_duplicate_button.add_theme_stylebox_override("focus", _focus_ring())
 	_duplicate_button.pressed.connect(_on_duplicate_pressed)
 	buttons.add_child(_duplicate_button)
 
@@ -2932,8 +2929,7 @@ func _build_ui() -> void:
 	_delete_button.name = "DeleteButton"
 	_delete_button.focus_mode = Control.FOCUS_ALL
 	_delete_button.custom_minimum_size = Vector2(140.0, 34.0)
-	_delete_button.add_theme_color_override("font_color", ERROR_COLOR)
-	_delete_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_delete_button, Design.BUTTON_DANGER)
 	_delete_button.pressed.connect(_on_delete_pressed)
 	buttons.add_child(_delete_button)
 
@@ -2941,7 +2937,7 @@ func _build_ui() -> void:
 	_cancel_button.name = "CancelButton"
 	_cancel_button.focus_mode = Control.FOCUS_ALL
 	_cancel_button.custom_minimum_size = Vector2(120.0, 34.0)
-	_cancel_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_cancel_button, Design.BUTTON_SECONDARY)
 	_cancel_button.pressed.connect(cancel)
 	buttons.add_child(_cancel_button)
 
@@ -2958,8 +2954,7 @@ func _build_ui() -> void:
 	_copy_button.custom_minimum_size = Vector2(140.0, 34.0)
 	_copy_button.disabled = true
 	_copy_button.visible = false
-	_copy_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_copy_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_copy_button, Design.BUTTON_SECONDARY)
 	_copy_button.pressed.connect(_on_copy_pressed)
 	_export_bar.add_child(_copy_button)
 
@@ -2969,15 +2964,14 @@ func _build_ui() -> void:
 	_export_button.custom_minimum_size = Vector2(140.0, 34.0)
 	_export_button.disabled = true
 	_export_button.visible = false
-	_export_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_export_button.add_theme_stylebox_override("focus", _focus_ring())
+	_style_button(_export_button, Design.BUTTON_SECONDARY)
 	_export_button.pressed.connect(_on_export_pressed)
 	_export_bar.add_child(_export_button)
 
 	_hint_label = Label.new()
 	_hint_label.name = "Hint"
 	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint_label.add_theme_font_size_override("font_size", 12)
+	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_hint_label.add_theme_color_override("font_color", DETAIL_COLOR)
 	column.add_child(_hint_label)
 
@@ -2991,21 +2985,14 @@ func _build_ui() -> void:
 	column.add_child(_a11y)
 
 
-func _row_style(bg: Color, border: Color) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = bg
-	box.border_color = border
-	box.set_border_width_all(1)
-	box.set_corner_radius_all(5)
-	box.set_content_margin_all(6)
-	return box
-
-
-func _focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = Color(0.09, 0.12, 0.16, 0.96)
-	ring.border_color = GOLD_COLOR
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	ring.set_content_margin_all(4)
-	return ring
+## Apply one design-system button preset (styles, state colours, small type).
+func _style_button(button: Button, kind: String) -> void:
+	if button == null:
+		return
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
