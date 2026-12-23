@@ -18,6 +18,7 @@ extends VBoxContainer
 signal repair_all_requested
 
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
@@ -38,13 +39,10 @@ const SORT_ORDER: Array[String] = [
 	SORT_DEFAULT, SORT_COST, SORT_CONDITION, SORT_NAME,
 ]
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const HEADER_COLOR := Color(0.7, 0.76, 0.85)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const REASON_COLOR := Color(0.94, 0.78, 0.58)
-const CONFIRM_COLOR := Color(0.98, 0.88, 0.55)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_COLOR := Design.TEXT
+const DETAIL_COLOR := Design.TEXT_MUTED
+const REASON_COLOR := Design.ACCENT
+const CONFIRM_COLOR := Design.ACCENT
 
 var _i18n
 var _title: Label
@@ -110,7 +108,7 @@ func _init() -> void:
 
 	_title = Label.new()
 	_title.name = "MaintenanceTitle"
-	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
@@ -137,16 +135,13 @@ func _init() -> void:
 	_repair_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_repair_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_repair_button.custom_minimum_size = Vector2(0.0, 28.0)
-	_repair_button.add_theme_font_size_override("font_size", 13)
-	_repair_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_repair_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	_repair_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	_repair_button.add_theme_color_override("font_disabled_color", DETAIL_COLOR)
-	_repair_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	_repair_button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
-	_repair_button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-	_repair_button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
-	_repair_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	_repair_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var repair_styles := Design.button_styles(Design.BUTTON_GHOST)
+	for state in repair_styles:
+		_repair_button.add_theme_stylebox_override(state, repair_styles[state])
+	var repair_colors := Design.button_colors(Design.BUTTON_GHOST)
+	for item in repair_colors:
+		_repair_button.add_theme_color_override(item, repair_colors[item])
 	_repair_button.pressed.connect(_on_repair_pressed)
 	add_child(_repair_button)
 
@@ -172,7 +167,7 @@ func _init() -> void:
 	_status = Label.new()
 	_status.name = "MaintenanceStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	_status.add_theme_color_override("font_color", CONFIRM_COLOR)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
@@ -198,7 +193,7 @@ func _init() -> void:
 	_confirm_label = Label.new()
 	_confirm_label.name = "ConfirmLabel"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_confirm_label.add_theme_font_size_override("font_size", 12)
+	_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_confirm_label.add_theme_color_override("font_color", CONFIRM_COLOR)
 	_confirm_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_confirm_label.focus_mode = Control.FOCUS_NONE
@@ -2005,24 +2000,13 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2034,7 +2018,7 @@ func _make_detail_label(node_name: String) -> Label:
 	var label := Label.new()
 	label.name = node_name
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.add_theme_font_size_override("font_size", 12)
+	label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	label.add_theme_color_override("font_color", DETAIL_COLOR)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
@@ -2047,8 +2031,13 @@ func _make_confirm_button(node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
-	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
 	return button
 
 
@@ -2080,15 +2069,6 @@ func _wire_focus_ring() -> void:
 		_confirm_button.focus_neighbor_right = _cancel_button.get_path()
 		_cancel_button.focus_neighbor_left = _confirm_button.get_path()
 		_cancel_button.focus_neighbor_right = _confirm_button.get_path()
-
-
-func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
 
 
 func _reveal_settle_confirm() -> void:
