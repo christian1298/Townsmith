@@ -18,18 +18,21 @@
 //! townsmith-content list  <dir> [--json]
 //! townsmith-content resolve <dir> [--json]
 //! townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
+//! townsmith-content theme <packs-root> [--json]
 //! townsmith-content save inspect <path> [--content-dir DIR] [--json]
 //! townsmith-content save migrate <in> <out> [--json]
 //! townsmith-content save diff <save-a> <save-b> [--json]
 //! ```
 
 mod save;
+mod theme;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use core_city::content_loader::{discover_packs, resolve_load_order, ContentPack, LoadError};
 use core_city::content_validate::{validate_content_tree, ContentTreeError};
+use core_city::resource_pack::{discover_resource_packs, ResourcePack, ResourcePackError};
 use core_city::runtime_content::DefinitionCounts;
 
 use crate::save::{
@@ -39,6 +42,7 @@ use crate::save::{
 
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
        townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
+       townsmith-content theme <packs-root> [--json]
        townsmith-content save inspect <path> [--content-dir DIR] [--json]
        townsmith-content save migrate <in> <out> [--json]
        townsmith-content save diff <save-a> <save-b> [--json]";
@@ -60,6 +64,9 @@ fn run(args: &[String]) -> Result<(), u8> {
     };
     if command == "validate" {
         return run_validate(&args[1..]);
+    }
+    if command == "theme" {
+        return run_theme(&args[1..]);
     }
     if command == "save" {
         return run_save(&args[1..]);
@@ -376,6 +383,148 @@ fn report_validate_failure(failure: &ContentTreeError, json: bool) -> Result<(),
         );
     }
     Err(1)
+}
+
+/// Validate every `ui/theme` document declared by resource packs under a root.
+///
+/// This is the build-time counterpart of `godot/pack_theme.gd` (docs/06 §6.5):
+/// the same allowlist, format version, size cap, color forms, stable codes, and
+/// bounded diagnostics. Pack discovery reuses `core_city::resource_pack`, so a
+/// missing manifest or missing theme file keeps its existing `resource.*`
+/// code. Documents are checked in pack-ID order and the first invalid one
+/// fails the command, matching the runtime's all-or-nothing layer.
+fn run_theme(args: &[String]) -> Result<(), u8> {
+    let (root, json) = match parse_theme_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => return usage(&message),
+    };
+
+    let packs = match discover_resource_packs(&root) {
+        Ok(packs) => packs,
+        Err(error) => return fail_theme_loader(&error, json),
+    };
+
+    let mut documents = 0usize;
+    let mut tokens = 0usize;
+    let mut records: Vec<serde_json::Value> = Vec::new();
+    for pack in &packs {
+        let Some(path) = pack.overrides.get(theme::THEME_KEY) else {
+            continue;
+        };
+        documents += 1;
+        let document_path = theme_document_path(pack, path);
+        match theme::load_document(path) {
+            Ok(document) => {
+                let count = document.colors.len();
+                tokens += count;
+                records.push(serde_json::json!({
+                    "pack": pack.id,
+                    "document": document_path,
+                    "tokens": count,
+                    "names": document.token_names(),
+                }));
+            }
+            Err(error) => {
+                if json {
+                    let value = serde_json::json!({
+                        "status": "error",
+                        "code": error.code(),
+                        "pack": pack.id,
+                        "document": document_path,
+                        "message": error.message(),
+                    });
+                    println!("{value}");
+                } else {
+                    println!(
+                        "THEME_CHECK status=error code={} pack={} document={} message={}",
+                        error.code(),
+                        pack.id,
+                        document_path,
+                        error.message()
+                    );
+                }
+                return Err(1);
+            }
+        }
+    }
+
+    if json {
+        let value = serde_json::json!({
+            "status": "ok",
+            "packs": packs.len(),
+            "documents": documents,
+            "tokens": tokens,
+            "records": records,
+        });
+        println!("{value}");
+    } else {
+        println!(
+            "THEME_CHECK status=ok packs={} documents={} tokens={}",
+            packs.len(),
+            documents,
+            tokens
+        );
+    }
+    Ok(())
+}
+
+fn parse_theme_args(args: &[String]) -> Result<(PathBuf, bool), String> {
+    let mut root: Option<PathBuf> = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') && other.len() > 1 => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => {
+                if root.is_some() {
+                    return Err("expected 1 packs root argument".to_string());
+                }
+                root = Some(PathBuf::from(other));
+            }
+        }
+    }
+    let Some(root) = root else {
+        return Err("missing packs root".to_string());
+    };
+    Ok((root, json))
+}
+
+/// Stable path text for diagnostics: forward slashes on every platform.
+///
+/// `Path::display` keeps the host separator, so a Windows pack would report
+/// `ui\theme.json` where the runtime document and the docs use `ui/theme.json`.
+fn display_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Document path shown in diagnostics: pack-relative when possible, bounded.
+fn theme_document_path(pack: &ResourcePack, path: &Path) -> String {
+    let base = pack
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| pack.path.clone());
+    let relative = path.strip_prefix(&base).unwrap_or(path);
+    theme::bounded(&display_path(relative))
+}
+
+fn fail_theme_loader(error: &ResourcePackError, json: bool) -> Result<(), u8> {
+    if json {
+        let value = serde_json::json!({
+            "status": "error",
+            "code": error.code(),
+            "message": error.to_string(),
+        });
+        println!("{value}");
+    } else {
+        println!(
+            "THEME_CHECK status=error code={} message={}",
+            error.code(),
+            error
+        );
+    }
+    Err(2)
 }
 
 /// Resolve the display order against the discovered packs.
@@ -992,9 +1141,9 @@ fn fail(command: &str, error: &LoadError, json: bool) -> Result<(), u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::ordered_packs;
+    use super::{display_path, ordered_packs};
     use core_city::content_loader::ContentPack;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn pack(id: &str) -> ContentPack {
         ContentPack {
@@ -1020,5 +1169,27 @@ mod tests {
         let (code, message) = ordered_packs(&packs, &unknown).expect_err("unknown id");
         assert_eq!(code, "content.order_mismatch");
         assert!(message.contains("ghost:pack"), "{message}");
+    }
+
+    #[test]
+    fn display_path_normalizes_windows_separators() {
+        // A Windows-style input normalizes on every platform: on Windows the
+        // separators are real components, on Unix they are literal characters.
+        assert_eq!(
+            display_path(Path::new(r"theme\zeta.json")),
+            "theme/zeta.json"
+        );
+        assert_eq!(
+            display_path(Path::new(r"packs\alpha\ui\theme.json")),
+            "packs/alpha/ui/theme.json"
+        );
+        assert_eq!(
+            display_path(Path::new("theme/zeta.json")),
+            "theme/zeta.json"
+        );
+        assert_eq!(
+            display_path(Path::new(r"mixed\alpha/ui/theme.json")),
+            "mixed/alpha/ui/theme.json"
+        );
     }
 }
