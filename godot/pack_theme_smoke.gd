@@ -32,6 +32,10 @@ const UNKNOWN_ROOT := FIXTURE_ROOT + "/invalid_unknown"
 const HEX_ROOT := FIXTURE_ROOT + "/invalid_hex"
 const TYPE_ROOT := FIXTURE_ROOT + "/invalid_type"
 const RANGE_ROOT := FIXTURE_ROOT + "/invalid_range"
+const SCHEMA_PATH := "res://ui_theme_schema.json"
+const SCHEMA_FIXTURE := "res://tests/resource_packs/ui_theme_schema/ui_theme_schema.fixture.json"
+const GLOW_DOCUMENT := "res://tests/resource_packs/ui_theme_schema/glow_theme.json"
+const ACCENT_DOCUMENT := "res://tests/resource_packs/ui_theme_schema/accent_theme.json"
 
 const ALPHA_ACCENT := Color("#d0662b")
 const ALPHA_SURFACE := Color("#1a2230")
@@ -145,6 +149,32 @@ func _check_base() -> void:
 	_check(palette["text"] == Design.TEXT, "base.text")
 	_check(Design.pack_token_keys() == PackTheme.allowed_colors(), "base.allowlist_match")
 	_check(Design.pack_token_keys().size() == 6, "base.allowlist_size")
+
+	# The runtime rules come from the shipped schema file, not from constants.
+	var shipped: Variant = JSON.parse_string(FileAccess.get_file_as_string(SCHEMA_PATH))
+	if _check(typeof(shipped) == TYPE_DICTIONARY, "schema.parsed"):
+		var runtime := PackTheme.schema()
+		_check(not runtime.is_empty(), "schema.loaded")
+		_check(
+			int(runtime.get("max_bytes", -1)) == int(shipped["max_bytes"]),
+			"schema.max_bytes"
+		)
+		_check(
+			int(runtime.get("format_version", -1)) == int(shipped["format_version"]),
+			"schema.format_version"
+		)
+		var tokens: Array = []
+		for token in shipped["allowed_colors"]:
+			tokens.append(str(token))
+		tokens.sort()
+		_check(PackTheme.allowed_colors() == tokens, "schema.allowlist")
+		var lengths: Array = []
+		for length in shipped["array"]["lengths"]:
+			lengths.append(int(length))
+		_check(
+			runtime.get("array", {}).get("lengths", []) == lengths,
+			"schema.array_lengths"
+		)
 	_check(autoload.applied_theme != null, "base.applied")
 	_check(get_tree().root.theme == autoload.applied_theme, "base.root_theme")
 	_check(_primary_bg() == Design.ACCENT, "base.primary")
@@ -250,6 +280,27 @@ func _check_invalid() -> void:
 		String(mixed.theme_status().get("error", "")).contains("theme:bad_hex"),
 		"invalid.mixed.names_pack"
 	)
+
+	# The schema is the only source of the allowlist: the fixture schema
+	# renames `accent` to `glow` and flips which documents are accepted. The
+	# Rust test reads the same fixture.
+	var fixture_text := FileAccess.get_file_as_string(SCHEMA_FIXTURE)
+	_check(PackTheme.set_schema_for_test(fixture_text), "schema.fixture.parsed")
+	_check(
+		bool(PackTheme.load_document(GLOW_DOCUMENT).get("ok", false)),
+		"schema.fixture.renamed"
+	)
+	_check(
+		not bool(PackTheme.load_document(ACCENT_DOCUMENT).get("ok", true)),
+		"schema.fixture.original"
+	)
+	_check(not PackTheme.set_schema_for_test("{ not json"), "schema.fixture.invalid")
+	_check(
+		not bool(PackTheme.load_document(GLOW_DOCUMENT).get("ok", true)),
+		"schema.fixture.invalid_closed"
+	)
+	PackTheme.reset_schema()
+	_check(PackTheme.allowed_colors().has("accent"), "schema.fixture.restored")
 
 
 # --- Unload restores base ---------------------------------------------------

@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "max_bytes": 16384,
+  "max_error": 200,
+  "allowed_fields": ["format_version", "colors"],
+  "required_fields": ["format_version", "colors"],
+  "allowed_colors": [
+    "accent",
+    "accent_hover",
+    "accent_pressed",
+    "border",
+    "on_accent",
+    "surface"
+  ],
+  "hex": {
+    "prefix": "#",
+    "digits": 6,
+    "label": "#RRGGBB"
+  },
+  "array": {
+    "lengths": [3, 4],
+    "min": 0.0,
+    "max": 1.0
+  }
+}

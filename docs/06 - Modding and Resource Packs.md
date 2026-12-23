@@ -696,7 +696,8 @@ styleboxes. Fonts stay in language packs (`pack_fonts.gd`).
 }
 ```
 
-**Allowlist.** Exactly these six tokens, each a `UiTheme` palette key:
+**Allowlist.** The schema's `allowed_colors` list, each a `UiTheme` palette
+key:
 
 | Token | Role |
 |---|---|
@@ -708,17 +709,25 @@ styleboxes. Fonts stay in language packs (`pack_fonts.gd`).
 | `border` | Hairline borders and separators |
 
 A color is either `#RRGGBB` hex (exactly six hex digits) or an array of 3
-(`[r, g, b]`) or 4 (`[r, g, b, a]`) numbers in `0..1`.
+(`[r, g, b]`) or 4 (`[r, g, b, a]`) numbers in `0..1`; the schema carries the
+exact prefix, digit count, component counts, and range.
 
-**Validation (`godot/pack_theme.gd`).** The document must be a JSON object of
-at most 16 KiB with only `format_version` and `colors`; `format_version` must
-be the integer `1`; `colors` must be a non-empty object of at most six entries.
-Unknown fields or tokens, wrong types, invalid hex, and out-of-range components
-are rejected. A rejected document reports a stable
-`pack_theme.invalid` / `pack_theme.too_large` / `pack_theme.io` code with a
-one-line diagnostic bounded to 200 characters, and contributes no colors.
-Failure is all-or-nothing: one invalid document rejects the whole theme layer
-rather than applying a partial theme.
+**Validation (`godot/pack_theme.gd`).** Every rule comes from one shared
+machine-readable schema, `godot/ui_theme_schema.json` (read by the runtime as
+`res://ui_theme_schema.json`): the token allowlist, the allowed and required
+fields, `format_version`, the 16 KiB size cap, the hex and array shapes, and
+the 200-character diagnostic bound. The content CLI embeds the same file, so
+the runtime and the offline validator cannot drift apart. The document must be
+a JSON object of at most the schema's size cap with only `format_version` and
+`colors`; `format_version` must be the schema's integer version; `colors` must
+be a non-empty object of at most one entry per allowlisted token. Unknown
+fields or tokens, wrong types, invalid hex, and out-of-range components are
+rejected. A rejected document reports a stable `pack_theme.invalid` /
+`pack_theme.too_large` / `pack_theme.io` code with a one-line diagnostic
+bounded by the schema, and contributes no colors. Failure is all-or-nothing:
+one invalid document rejects the whole theme layer rather than applying a
+partial theme. A missing or malformed schema fails closed and rejects every
+document.
 
 **Build-time validation (`townsmith-content theme`).** The content CLI applies
 the same rules offline, before a pack ships:
@@ -731,18 +740,19 @@ cargo run -q -p townsmith-content -- theme <packs-root> --json
 `<packs-root>` is a resource-pack root (child directories with
 `resource_pack.json`). The command discovers packs with
 `core_city::resource_pack`, reads every declared `ui/theme` document in pack-ID
-order, and validates it exactly like the runtime: 16 KiB cap, `format_version:
-1`, the six-token allowlist, `#RRGGBB` or a 3/4-number array, bounded
-diagnostics. It prints `THEME_CHECK status=ok packs=N documents=N tokens=N`, or
+order, and validates it exactly like the runtime from the same embedded schema:
+size cap, `format_version`, the token allowlist, hex or 3/4-number arrays,
+bounded diagnostics. It prints `THEME_CHECK status=ok packs=N documents=N tokens=N`, or
 `THEME_CHECK status=error code=pack_theme.* pack=<id> document=<path>
 message=<one line>` and exits 1. Pack discovery failures keep their
 `resource.*` code and exit 2. `--json` emits
 `{status, packs, documents, tokens, records: [{pack, document, tokens, names}]}`
 on success and `{status: "error", code, pack, document, message}` for a rejected
-document (or `{status: "error", code, message}` for a discovery failure). The
-Rust allowlist in `crates/content_cli/src/theme.rs` is a second copy of
-`pack_theme.gd`'s `ALLOWED_COLORS` (the repository has no shared schema file for
-this document), so the two lists must change together.
+document (or `{status: "error", code, message}` for a discovery failure).
+There is no second allowlist: `crates/content_cli/src/theme.rs` embeds
+`godot/ui_theme_schema.json` with `include_str!`, and both the runtime smoke and
+the Rust tests drive a renamed-token fixture schema
+(`godot/tests/resource_packs/ui_theme_schema/`) through their validators.
 
 **Precedence.** `resource_packs.gd` loads the stack, sorts packs by ID, and
 merges every `ui/theme` document token by token. A later pack overrides an
