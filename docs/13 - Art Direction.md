@@ -223,7 +223,7 @@ text, or behavior.
 | `border_strong` | `#3A4A59` | Emphasised borders, scrollbar grabs |
 | `text` | `#E8EDF2` | Primary text |
 | `text_muted` | `#9AA7B4` | Secondary text (still AA) |
-| `text_faint` | `#6C7A88` | Decorative / disabled only |
+| `text_faint` | `#818D99` | Disabled / placeholder text (AA on text surfaces) |
 | `accent` | `#E8B453` | Focus, selection, primary fills, large text |
 | `accent_hover` | `#F3C56A` | Primary hover |
 | `accent_pressed` | `#D19E3E` | Primary pressed |
@@ -245,7 +245,7 @@ text, or behavior.
 | `border_strong` | `#A3977F` | Emphasised borders, scrollbar grabs |
 | `text` | `#1B1915` | Primary dark ink |
 | `text_muted` | `#5A544A` | Secondary text (still AA) |
-| `text_faint` | `#857D6F` | Decorative / disabled only |
+| `text_faint` | `#6C655A` | Disabled / placeholder text (AA on text surfaces) |
 | `accent` | `#8A5A00` | Same amber family, darkened for contrast |
 | `accent_hover` | `#A56B00` | Primary hover |
 | `accent_pressed` | `#6D4700` | Primary pressed |
@@ -255,9 +255,11 @@ text, or behavior.
 | `info` | `#1D5B8C` | Informational status |
 | `focus` | `#6D4700` | Focus indicator |
 
-Both sets clear WCAG AA: `text` and `text_muted` ≥ 4.5:1 on `surface` and
-`bg`, `on_accent` ≥ 4.5:1 on `accent`, and `accent`/`focus` ≥ 3:1 for large
-text and non-text UI.
+Both sets clear WCAG AA: `text`, `text_muted`, and `text_faint` ≥ 4.5:1 on
+`surface` and `bg` (`text_faint` also clears `surface_alt`: 4.64:1 dark,
+4.63:1 light), `on_accent` ≥ 4.5:1 on `accent`, and `accent`/`focus` ≥ 3:1 for
+large text and non-text UI. `text_faint` stays a visible step below
+`text_muted` (1.38:1 dark, 1.30:1 light) so the hierarchy does not collapse.
 
 **Spacing** (px at 100% scale): `XS 4 · S 8 · M 12 · L 16 · XL 24 · XXL 32`.
 
@@ -290,10 +292,12 @@ migrates.
   `focus` border. Read-only fields use `surface_alt`.
 - **Accent discipline:** accent is reserved for focus, selection, primary
   fills, and large text. Body copy is `text`; `text_muted` is the secondary
-  tone; `text_faint` is decorative or disabled only.
-- **Contrast:** WCAG 2.1 AA is a headless contract. `text` and `text_muted`
-  clear 4.5:1 on both `surface` and `bg`, `on_accent` clears 4.5:1 on `accent`,
-  and accent/focus clear the 3:1 large-text and non-text floor.
+  tone; `text_faint` is the disabled/placeholder tone and still clears AA on
+  every text surface.
+- **Contrast:** WCAG 2.1 AA is a headless contract. `text`, `text_muted`, and
+  `text_faint` clear 4.5:1 on `surface` and `bg` (`text_faint` also on
+  `surface_alt`), `on_accent` clears 4.5:1 on `accent`, and accent/focus clear
+  the 3:1 large-text and non-text floor.
 - **Settings still apply on top:** UI scale multiplies the px tokens through
   `content_scale_factor`, and the colour-mode remaps (docs/102) keep
   overriding semantic widget colours.

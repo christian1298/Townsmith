@@ -103,8 +103,10 @@ const AUDIT_ROWS := [
 	# Migrated dashboard surfaces (docs/13 §7.2). Each row represents one text
 	# role the owning widget renders, paired with the surface it draws on:
 	# `surface` for panel bodies, `surface_alt` for header strips / resting
-	# chips, and `surface_raised` for hovered controls. Only readable content is
-	# listed; `text_faint` stays decorative/disabled and is not audited as copy.
+	# chips, and `surface_raised` for hovered controls. Faint placeholder and
+	# disabled copy is readable content too: it clears AA on every surface it is
+	# used on (surface, surface_alt, bg). The popup hint tone is audited on its
+	# raised panel because the popup panel draws at surface_raised.
 	{"name": "minimap.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "minimap.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_CAPTION, "large": false},
 	{"name": "minimap.control", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_CAPTION, "large": false},
@@ -186,6 +188,10 @@ const AUDIT_ROWS := [
 	{"name": "mod_manager.ok", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.error", "fg": Design.DANGER, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.muted", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "text_faint.surface", "fg": Design.TEXT_FAINT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "text_faint.surface_alt", "fg": Design.TEXT_FAINT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "text_faint.bg", "fg": Design.TEXT_FAINT, "bg": Design.BG, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "popup.accelerator", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_BODY, "large": false},
 ]
 
 
