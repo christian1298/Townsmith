@@ -65,8 +65,10 @@ const BORDER_STRONG := Color("3a4a59")
 const TEXT := Color("e8edf2")
 ## Secondary text: still AA on every surface.
 const TEXT_MUTED := Color("9aa7b4")
-## Decorative / disabled text only; never body copy.
-const TEXT_FAINT := Color("6c7a88")
+## Disabled / placeholder text. Still readable: 5.08:1 on surface, 4.64:1 on
+## surface_alt, and 5.51:1 on bg (WCAG AA), while staying one visible step
+## below text_muted (1.38:1 between the two).
+const TEXT_FAINT := Color("818d99")
 ## Brand accent: focus, selection, primary fills, large text only.
 const ACCENT := Color("e8b453")
 const ACCENT_HOVER := Color("f3c56a")
@@ -91,7 +93,9 @@ const LIGHT_BORDER := Color("cdc4b1")
 const LIGHT_BORDER_STRONG := Color("a3977f")
 const LIGHT_TEXT := Color("1b1915")
 const LIGHT_TEXT_MUTED := Color("5a544a")
-const LIGHT_TEXT_FAINT := Color("857d6f")
+## Disabled / placeholder text on the light set: 5.66:1 on surface, 4.63:1 on
+## surface_alt, and 5.01:1 on bg, one visible step below light text_muted.
+const LIGHT_TEXT_FAINT := Color("6c655a")
 const LIGHT_ACCENT := Color("8a5a00")
 const LIGHT_ACCENT_HOVER := Color("a56b00")
 const LIGHT_ACCENT_PRESSED := Color("6d4700")
@@ -703,8 +707,10 @@ static func _apply_popup_menu(theme: Theme, tokens: Dictionary) -> void:
 	theme.set_stylebox("separator", "PopupMenu", separator)
 	theme.set_color("font_color", "PopupMenu", tokens["text"])
 	theme.set_color("font_hover_color", "PopupMenu", tokens["text"])
-	theme.set_color("font_accelerator_color", "PopupMenu", tokens["text_faint"])
-	theme.set_color("font_disabled_color", "PopupMenu", tokens["text_faint"])
+	# The popup panel is surface_raised; hints and disabled entries use the
+	# muted tone so every popup text role clears AA on that surface.
+	theme.set_color("font_accelerator_color", "PopupMenu", tokens["text_muted"])
+	theme.set_color("font_disabled_color", "PopupMenu", tokens["text_muted"])
 	theme.set_color("font_separator_color", "PopupMenu", tokens["text_muted"])
 	theme.set_font_size("font_size", "PopupMenu", TYPE_BODY)
 	theme.set_font_size("font_separator_size", "PopupMenu", TYPE_SMALL)

@@ -81,7 +81,7 @@ func _check_tokens() -> void:
 		"border_strong": "3a4a59",
 		"text": "e8edf2",
 		"text_muted": "9aa7b4",
-		"text_faint": "6c7a88",
+		"text_faint": "818d99",
 		"accent": "e8b453",
 		"accent_hover": "f3c56a",
 		"accent_pressed": "d19e3e",
@@ -108,7 +108,7 @@ func _check_tokens() -> void:
 		"border_strong": "a3977f",
 		"text": "1b1915",
 		"text_muted": "5a544a",
-		"text_faint": "857d6f",
+		"text_faint": "6c655a",
 		"accent": "8a5a00",
 		"accent_hover": "a56b00",
 		"accent_pressed": "6d4700",
@@ -439,6 +439,15 @@ func _check_contrast() -> void:
 			prefix + "text_muted.surface", tokens["text_muted"], tokens["surface"], AA_NORMAL
 		)
 		_check_ratio(prefix + "text_muted.bg", tokens["text_muted"], tokens["bg"], AA_NORMAL)
+		# Faint placeholder / disabled copy is readable text: AA on every
+		# surface it is used on, and still a visible step below muted.
+		_check_ratio(prefix + "text_faint.surface", tokens["text_faint"], tokens["surface"], AA_NORMAL)
+		_check_ratio(
+			prefix + "text_faint.surface_alt", tokens["text_faint"], tokens["surface_alt"], AA_NORMAL
+		)
+		_check_ratio(prefix + "text_faint.bg", tokens["text_faint"], tokens["bg"], AA_NORMAL)
+		var faint_gap := ContrastAudit.ratio(tokens["text_faint"], tokens["text_muted"])
+		_check(faint_gap >= 1.2, "contrast.%stext_faint.distinct=%.3f" % [prefix, faint_gap])
 		_check_ratio(
 			prefix + "on_accent.accent", tokens["on_accent"], tokens["accent"], AA_NORMAL
 		)
