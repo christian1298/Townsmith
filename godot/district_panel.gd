@@ -142,6 +142,11 @@ const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 const A11Y_LIVE_ASSERTIVE := 2
 
+## Logical width where the page switches to its narrow layout. 200% UI scale at
+## 1920x1080 leaves a 960 px logical viewport while 150% leaves 1280, so the
+## wide two-column body and single-row toolbar are unchanged at 100/150%.
+const NARROW_LAYOUT_WIDTH := 1100.0
+
 ## Deterministic gamepad actions. Up/Down step the settlement selection in id
 ## order (the list's own keyboard behavior), Left/Right move between the
 ## Previous/Next paging buttons, Accept presses the focused paging button or
@@ -245,6 +250,13 @@ var _clipboard_writer: Callable = Callable()
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
 var _background: ColorRect
+## Responsive body/toolbar state; see `_update_responsive_layout`.
+var _columns: Container
+var _columns_stacked := false
+var _toolbar_row: Container
+var _toolbar_wrapped := false
+var _list_panel: Control
+var _summary_panel: Control
 
 
 func _ready() -> void:
@@ -2919,8 +2931,11 @@ func _build_ui() -> void:
 	columns.add_theme_constant_override("separation", 16)
 	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(columns)
-	columns.add_child(_build_list_panel())
-	columns.add_child(_build_summary_panel())
+	_columns = columns
+	_list_panel = _build_list_panel()
+	_summary_panel = _build_summary_panel()
+	columns.add_child(_list_panel)
+	columns.add_child(_summary_panel)
 
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 12)
@@ -2957,6 +2972,8 @@ func _build_ui() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	root.add_child(_live)
 	_refresh_export_labels()
+	resized.connect(_on_panel_resized)
+	_update_responsive_layout()
 
 
 func _build_toolbar() -> Control:
@@ -3020,6 +3037,7 @@ func _build_toolbar() -> Control:
 	_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(_state_label)
+	_toolbar_row = row
 	return panel
 
 
@@ -3151,6 +3169,60 @@ func _add_summary_label(box: VBoxContainer, text: String, role: String) -> Label
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(label)
 	return label
+
+
+## Below `NARROW_LAYOUT_WIDTH` (200% UI scale at 1080p is a 960 px logical
+## viewport) the two-column body stacks vertically and the toolbar wraps, so
+## the detail column and the header stay inside the viewport instead of being
+## clipped at its right edge. 100/150% keep the original wide arrangement.
+## Deferred from `resized` so the swap never runs inside an active layout pass.
+func _on_panel_resized() -> void:
+	_update_responsive_layout.call_deferred()
+
+
+func _update_responsive_layout() -> void:
+	if not is_inside_tree():
+		return
+	var narrow := size.x > 0.0 and size.x < NARROW_LAYOUT_WIDTH
+	if narrow == _columns_stacked and narrow == _toolbar_wrapped:
+		return
+	_columns_stacked = narrow
+	_toolbar_wrapped = narrow
+	_columns = _swap_layout_box(
+		_columns, VBoxContainer.new() if narrow else HBoxContainer.new()
+	)
+	_columns.add_theme_constant_override("separation", 16)
+	_columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_toolbar_row = _swap_layout_box(
+		_toolbar_row, HFlowContainer.new() if narrow else HBoxContainer.new()
+	)
+	_toolbar_row.add_theme_constant_override("separation", 8)
+
+
+## Move every child of `old` into `replacement`, put `replacement` at the same
+## tree position, and free `old`. Layout-only helper for the responsive switch.
+func _swap_layout_box(old: Container, replacement: Container) -> Container:
+	var parent := old.get_parent()
+	var index := old.get_index()
+	for child in old.get_children():
+		(child as Node).reparent(replacement, false)
+	parent.add_child(replacement)
+	parent.move_child(replacement, index)
+	old.queue_free()
+	return replacement
+
+
+## Narrow-layout state for the 200% layout smoke.
+func columns_stacked() -> bool:
+	return _columns_stacked
+
+
+func list_panel() -> Control:
+	return _list_panel
+
+
+func summary_panel() -> Control:
+	return _summary_panel
 
 
 func _on_apply_seed_pressed() -> void:

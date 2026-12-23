@@ -81,4 +81,11 @@ if [[ ! "$WORLD_LINE" =~ ^LAYOUT_200_WORLD\ status=ok\ checks=[0-9]+\ hud=1\ pau
 	exit 1
 fi
 
+# --- 3. District overview at 200% ------------------------------------------
+DISTRICT_LINE="$(grep "LAYOUT_200_DISTRICT " <<<"$WORLD_OUTPUT" | tail -1 || true)"
+if [[ ! "$DISTRICT_LINE" =~ ^LAYOUT_200_DISTRICT\ status=ok\ checks=[0-9]+\ stacked=1\ list=1\ detail=1\ en=1\ de=1\ pseudo=1$ ]]; then
+	echo "200% district layout contract mismatch: ${DISTRICT_LINE:-no marker}" >&2
+	exit 1
+fi
+
 echo "LAYOUT_200_SMOKE status=ok"

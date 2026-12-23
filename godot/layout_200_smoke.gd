@@ -5,7 +5,9 @@ extends Node
 ## Boots the real `world_placement.tscn` at 1920x1080, applies the real 200%
 ## UI-scale option, and asserts the HUD, the F1 dashboard, and the pause
 ## overlay stay inside the viewport with no clipped text in EN, DE, and
-## pseudo-locale.
+## pseudo-locale. It then boots the standalone district overview at the same
+## 960x540 logical viewport and asserts its settlement list and detail column
+## stay reachable without horizontal clipping.
 ##
 ## Run with:
 ##   godot --headless --path godot res://layout_200_smoke.tscn \
@@ -14,8 +16,11 @@ extends Node
 ## `scripts/smoke_layout_200.sh` asserts:
 ##   LAYOUT_200_WORLD status=ok checks=N hud=1 pause=1 dashboard=1 en=1 de=1 \
 ##     pseudo=1 readonly=1
+##   LAYOUT_200_DISTRICT status=ok checks=N stacked=1 list=1 detail=1 en=1 \
+##     de=1 pseudo=1
 
 const WorldScene = preload("res://world_placement.tscn")
+const DistrictPanelScene = preload("res://district_panel.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
 
 const VIEWPORT := Vector2i(1920, 1080)
@@ -106,6 +111,21 @@ func _run() -> void:
 			phase_clean = phase_clean and bool(phase_results.get(surface, false))
 		_results[phase] = phase_clean and viewport_ok
 
+	var district: Dictionary = await _audit_district()
+	for phase in ["en", "de", "pseudo"]:
+		_results[phase] = bool(_results[phase]) and bool(district.get(phase, false))
+	_results["district"] = bool(district.get("ok", false))
+	print("LAYOUT_200_DISTRICT status=%s checks=%d stacked=%s list=%s detail=%s en=%s de=%s pseudo=%s" % [
+		"ok" if bool(district.get("ok", false)) else "layout",
+		int(district.get("checks", 0)),
+		_flag_of(bool(district.get("stacked", false))),
+		_flag_of(bool(district.get("list", false))),
+		_flag_of(bool(district.get("detail", false))),
+		_flag_of(bool(district.get("en", false))),
+		_flag_of(bool(district.get("de", false))),
+		_flag_of(bool(district.get("pseudo", false))),
+	])
+
 	_world.i18n.set_override_table({})
 	_world.i18n.set_locale("en")
 	_world._update_hud()
@@ -140,6 +160,69 @@ func _run() -> void:
 
 func _flag(key: String) -> String:
 	return "1" if bool(_results.get(key, false)) else "0"
+
+
+func _flag_of(value: bool) -> String:
+	return "1" if value else "0"
+
+
+## Audit the standalone district overview at the same 200% logical viewport.
+## The page must keep every label inside its container (no horizontal clip),
+## and both the settlement list and the scrollable detail column must stay
+## fully reachable inside the viewport in EN, DE, and pseudo-locale.
+func _audit_district() -> Dictionary:
+	var result := {
+		"list": true, "detail": true, "stacked": true,
+		"en": true, "de": true, "pseudo": true,
+		"checks": 0, "ok": false,
+	}
+	var panel = DistrictPanelScene.instantiate()
+	add_child(panel)
+	await _frames(3)
+	panel._load_fixture()
+	await _frames(2)
+	for phase in ["en", "de", "pseudo"]:
+		if phase == "pseudo":
+			panel._i18n.set_override_table(_pseudo)
+			panel._i18n.set_locale("en")
+		else:
+			panel._i18n.set_override_table({})
+			panel._i18n.set_locale(phase)
+		panel._refresh()
+		await _frames(2)
+		var surface_ok := _audit_surface(
+			panel, phase + ".district", get_viewport().get_visible_rect()
+		)
+		var detail := panel.summary_panel() as ScrollContainer
+		var list_ok := _reachable(panel.list_panel())
+		var detail_ok := _reachable(detail) \
+			and detail.vertical_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED
+		result["stacked"] = bool(result["stacked"]) and panel.columns_stacked()
+		result["list"] = bool(result["list"]) and list_ok
+		result["detail"] = bool(result["detail"]) and detail_ok
+		result[phase] = surface_ok and list_ok and detail_ok and panel.columns_stacked()
+		result["checks"] = int(result["checks"]) + 1
+	panel.queue_free()
+	await _frames(1)
+	var ok := true
+	for phase in ["en", "de", "pseudo"]:
+		ok = ok and bool(result[phase])
+	result["ok"] = ok
+	return result
+
+
+## A control counts as reachable when it is visible and its whole rect sits
+## inside the viewport.
+func _reachable(control: Control) -> bool:
+	if control == null or not is_instance_valid(control) or not control.is_visible_in_tree():
+		return false
+	var viewport := get_viewport().get_visible_rect()
+	var rect := control.get_global_rect()
+	return rect.size.x > 0.0 and rect.size.y > 0.0 \
+		and rect.position.x >= viewport.position.x - 0.5 \
+		and rect.end.x <= viewport.end.x + 0.5 \
+		and rect.position.y >= viewport.position.y - 0.5 \
+		and rect.end.y <= viewport.end.y + 0.5
 
 
 func _set_phase_locale(phase: String) -> void:
