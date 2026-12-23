@@ -4616,6 +4616,46 @@ func _hud_stats_bottom_reserve() -> float:
 	return reserve
 
 
+## Gap kept between the wide chip lane and the centred time cluster.
+const CHIP_TIME_GAP := 8.0
+
+
+## Wide bottom-left chips, lowest first: the stalled group (up to 620 px with
+## its inspect/copy/export actions) and every chip stacked above it. The
+## narrower stamp chip stays beside the clock.
+func _hud_wide_chip_lane() -> Array:
+	return [
+		stalled_chip, move_chip, terraform_chip, pedestrian_chip,
+		bus_chip, bus_markers_chip,
+	]
+
+
+## Keep the wide chip lane above the centred time cluster. At 1600 px the
+## clock starts at x=500 while the stalled group reaches x=620, so the two
+## bottom clusters used to overlap in either direction; the lane only ever
+## moves vertically (RTL mirrors horizontal anchors, not these offsets), so
+## the clearance holds at every width >= 1600 px regardless of direction.
+## Idempotent: the shift is computed from the current offsets and is a no-op
+## once the lane already clears the cluster.
+func _lift_wide_chip_lane_above_time_cluster() -> void:
+	if time_controls == null or not is_instance_valid(time_controls):
+		return
+	var lowest := -INF
+	for raw in _hud_wide_chip_lane():
+		if raw is Control and is_instance_valid(raw):
+			lowest = maxf(lowest, (raw as Control).offset_bottom)
+	if lowest == -INF:
+		return
+	var shift: float = (time_controls.offset_top - CHIP_TIME_GAP) - lowest
+	if shift >= 0.0:
+		return
+	for raw in _hud_wide_chip_lane():
+		if raw is Control and is_instance_valid(raw):
+			var chip := raw as Control
+			chip.offset_top += shift
+			chip.offset_bottom += shift
+
+
 ## Keep the stats panel above the visible bottom-left clusters. Cheap and
 ## idempotent: it only writes the panel's bottom offset.
 func _sync_hud_stats_bounds() -> void:
@@ -5114,6 +5154,7 @@ func _setup_ui() -> void:
 	time_controls.pause_requested.connect(_on_time_pause_requested)
 	time_controls.rate_requested.connect(_on_time_rate_requested)
 	time_controls.vote_requested.connect(_on_time_vote_requested)
+	_lift_wide_chip_lane_above_time_cluster()
 	_sync_hud_stats_bounds()
 	_apply_ui_direction()
 
