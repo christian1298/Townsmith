@@ -963,6 +963,56 @@ func _run() -> void:
 		"readonly.model_unchanged"
 	) and readonly_ok
 
+	# --- long line rows stay readable in the cramped overview --------------
+	if _overlay.overview_open():
+		_overlay.close_overview()
+	var long_line := (
+		"Intercity Express Loop Through The Entire Metropolitan District ".repeat(4)
+	).strip_edges()
+	_overlay.refresh_committed({
+		"ok": true, "open": true, "seed": SEED, "count": 2,
+		"checksum": "tooltip",
+		"lines": [
+			_line(1, PackedInt32Array([10, 20, 30, 40]), {"name": "Short", "label": "Short"}),
+			_line(2, PackedInt32Array([10, 20, 30, 40]), {
+				"name": long_line, "label": long_line,
+			}),
+		],
+	})
+	_overlay.open_overview()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var tip_texts: PackedStringArray = _overlay.overview_row_texts()
+	_check(_overlay.overview_row_count() == 2, "tooltip.row_count")
+	_check(
+		tip_texts.size() == 2
+			and tip_texts[0].begins_with("Line 1")
+			and tip_texts[1].begins_with("Line 2"),
+		"tooltip.row_order"
+	)
+	_check(
+		not _overlay.overview_row_truncated(0)
+			and _overlay.overview_row_tooltip(0).is_empty()
+			and _overlay.overview_row_a11y_description(0).length() <= 120,
+		"tooltip.short_no_tooltip"
+	)
+	_check(
+		_overlay.overview_row_truncated(1)
+			and tip_texts.size() == 2
+			and _overlay.overview_row_tooltip(1) == tip_texts[1]
+			and _overlay.overview_row_a11y_description(1).length() <= 240,
+		"tooltip.long_full_text"
+	)
+	var ring_after: Array = _overlay.overview_action_ids()
+	_check(
+		ring_after.size() == 4
+			and str(ring_after[0]) == "sort"
+			and str(ring_after[1]) == "copy"
+			and str(ring_after[2]) == "export"
+			and str(ring_after[3]) == "close",
+		"tooltip.focus_ring_unchanged"
+	)
+
 	_overlay.queue_free()
 	_remove_tree(base)
 	_report({

@@ -83,6 +83,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Design = preload("res://ui_theme.gd")
+const UiTruncation = preload("res://ui_truncation.gd")
 
 const A11Y_LIVE_POLITE := 1
 const A11Y_MAX := 120
@@ -599,6 +600,21 @@ func row_text(id: int) -> String:
 	if not _items_by_id.has(id):
 		return ""
 	return _row_text(_items_by_id[id])
+
+
+func row_tooltip(id: int) -> String:
+	var button := _row_button(id)
+	return button.tooltip_text if button != null else ""
+
+
+func row_truncated(id: int) -> bool:
+	var button := _row_button(id)
+	return bool(button.get_meta("locate_truncated", false)) if button != null else false
+
+
+func row_a11y_description(id: int) -> String:
+	var button := _row_button(id)
+	return str(button.accessibility_description) if button != null else ""
 
 
 func last_announcement() -> String:
@@ -3000,9 +3016,11 @@ func _rebuild_rows() -> void:
 		button.custom_minimum_size = Vector2(0.0, 34.0)
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		button.clip_text = false
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		_style_row_button(button)
 		button.pressed.connect(_on_row_pressed.bind(id))
 		button.focus_entered.connect(_on_row_focus_entered.bind(id))
+		button.resized.connect(_update_row_tooltip.bind(id))
 		_rows_box.add_child(button)
 		_row_order.append(id)
 		_row_widgets[id] = {"button": button}
@@ -3992,10 +4010,7 @@ func _apply_labels() -> void:
 		var text := row_text(id)
 		button.text = text
 		button.accessibility_name = _bounded(text)
-		button.accessibility_description = _bounded(_t(
-			"base.ui.locate.row_desc",
-			"Press Enter or A to move the camera to this building."
-		))
+		_update_row_tooltip(id)
 
 	var has_rows := not _row_order.is_empty()
 	_scroll.visible = has_rows
@@ -4105,6 +4120,27 @@ func _row_text(info: Dictionary) -> String:
 			"rotation": rotation,
 		}
 	)
+
+
+## Rows are capped to the modal width, so long building names can clip. When
+## the full row text does not fit the row's content width, expose that exact
+## text as the hover tooltip and as the bounded screen-reader description;
+## fitting rows keep the semantic row hint instead.
+func _update_row_tooltip(id: int) -> void:
+	var button := _row_button(id)
+	if button == null:
+		return
+	var truncated := UiTruncation.is_truncated(button, button.text)
+	button.set_meta("locate_truncated", truncated)
+	if truncated:
+		button.tooltip_text = button.text
+		button.accessibility_description = UiTruncation.bounded(button.text)
+	else:
+		button.tooltip_text = ""
+		button.accessibility_description = _bounded(_t(
+			"base.ui.locate.row_desc",
+			"Press Enter or A to move the camera to this building."
+		))
 
 
 # --- helpers ---------------------------------------------------------------

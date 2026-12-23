@@ -122,6 +122,7 @@ func _ready() -> void:
 func _run() -> void:
 	MenuSettings.apply_reduced_motion(true)
 	_run_synthetic_panel_checks()
+	await _run_row_tooltip_checks()
 
 	_world = WorldScene.instantiate()
 	add_child(_world)
@@ -1018,6 +1019,78 @@ func _run_synthetic_panel_checks() -> void:
 	i18n.set_override_table({})
 	i18n.set_locale("en")
 	panel.configure(i18n)
+	panel.close()
+	panel.queue_free()
+
+
+## Long row text stays readable: the exact full text becomes the tooltip and a
+## bounded screen-reader description, while fitting rows keep the row hint and
+## no tooltip. Focus order over the rows is unchanged.
+func _run_row_tooltip_checks() -> void:
+	var i18n = WorldI18n.new("en")
+	var panel = LocatePanel.new()
+	panel.name = "LocateTooltipProbe"
+	add_child(panel)
+	await get_tree().process_frame
+	panel.configure(i18n)
+	var long_name := (
+		"Overlong Factory Of Extremely Specific Municipal Purpose ".repeat(4)
+	).strip_edges()
+	var state := {
+		"ok": true,
+		"open": true,
+		"placements": [
+			{
+				"id": 1,
+				"name": "Shed",
+				"blueprint_id": "base:shed",
+				"kind": "residential",
+				"age": "wood",
+				"district": "Alpha District",
+				"settlement": "Alpha Settlement",
+				"settlement_id": 1,
+				"rotation_deg": 0.0,
+				"center": [1.0, 0.0, 1.0],
+			},
+			{
+				"id": 2,
+				"name": long_name,
+				"blueprint_id": "local:overlong_factory",
+				"kind": "industry",
+				"age": "wood",
+				"district": "Alpha District",
+				"settlement": "Alpha Settlement",
+				"settlement_id": 1,
+				"rotation_deg": 90.0,
+				"center": [2.0, 0.0, 2.0],
+			},
+		],
+	}
+	_check(panel.open(state), "tooltip.open")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(panel.result_ids() == [1, 2], "tooltip.order")
+	_check(
+		not panel.row_truncated(1)
+			and panel.row_tooltip(1).is_empty()
+			and panel.row_a11y_description(1) == "Press Enter or A to move the camera to this building.",
+		"tooltip.short_keeps_hint"
+	)
+	_check(
+		panel.row_truncated(2)
+			and panel.row_tooltip(2) == panel.row_text(2)
+			and panel.row_a11y_description(2).length() <= 240
+			and panel.row_text(2).begins_with(panel.row_a11y_description(2)),
+		"tooltip.long_full_text"
+	)
+	_check(
+		panel.handle_pad("ui_down")
+			and panel.focused_kind() == "row"
+			and panel.focused_id() == 1,
+		"tooltip.focus_first"
+	)
+	_check(panel.handle_pad("ui_down") and panel.focused_id() == 2, "tooltip.focus_second")
+	_check(panel.handle_pad("ui_down") and panel.focused_id() == 1, "tooltip.focus_wrap")
 	panel.close()
 	panel.queue_free()
 

@@ -12,6 +12,7 @@ extends Node3D
 
 const OverlayPalette = preload("res://overlay_palette.gd")
 const Design = preload("res://ui_theme.gd")
+const UiTruncation = preload("res://ui_truncation.gd")
 
 const LINE_PALETTE: Array[Color] = [
 	Color(0.18, 0.78, 0.86),
@@ -652,6 +653,27 @@ func overview_row_texts() -> PackedStringArray:
 	for child in _overview_rows_box.get_children():
 		texts.append(str((child as Label).text))
 	return texts
+
+
+func overview_row_tooltip(index: int) -> String:
+	var rows: Array = _overview_rows_box.get_children() if _overview_rows_box != null else []
+	if index < 0 or index >= rows.size():
+		return ""
+	return (rows[index] as Label).tooltip_text
+
+
+func overview_row_truncated(index: int) -> bool:
+	var rows: Array = _overview_rows_box.get_children() if _overview_rows_box != null else []
+	if index < 0 or index >= rows.size():
+		return false
+	return bool((rows[index] as Label).get_meta("bus_row_truncated", false))
+
+
+func overview_row_a11y_description(index: int) -> String:
+	var rows: Array = _overview_rows_box.get_children() if _overview_rows_box != null else []
+	if index < 0 or index >= rows.size():
+		return ""
+	return str((rows[index] as Label).accessibility_description)
 
 
 func overview_overflow_text() -> String:
@@ -1836,11 +1858,15 @@ func _refresh_overview() -> void:
 		label.name = "LineRow_%d" % int(line.get("id", -1))
 		label.text = _overview_row_text(line)
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		label.mouse_filter = Control.MOUSE_FILTER_PASS
 		label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		label.add_theme_color_override("font_color", Design.TEXT)
 		label.accessibility_name = _clip(label.text)
-		label.accessibility_description = _clip(label.text)
+		label.set_meta("bus_row_base_description", _clip(label.text))
+		label.resized.connect(_update_overview_row_tooltip.bind(label))
 		_overview_rows_box.add_child(label)
+		_update_overview_row_tooltip(label)
 	_overview_empty.visible = total == 0
 	_overview_scroll.visible = total > 0
 	_overview_overflow.visible = total > shown
@@ -1868,6 +1894,23 @@ func _refresh_overview() -> void:
 	_sync_overview_actions()
 	if focused != "" and _overview_ring_ids().has(focused):
 		focus_overview_action(focused, false)
+
+
+## The 560 px overview column clips long line names. When the row text does
+## not fit, expose that exact text as the hover tooltip and as the bounded
+## screen-reader description; fitting rows restore their semantic text.
+func _update_overview_row_tooltip(label: Label) -> void:
+	if label == null or not is_instance_valid(label):
+		return
+	var truncated := UiTruncation.is_truncated(label, label.text)
+	label.set_meta("bus_row_truncated", truncated)
+	if truncated:
+		label.tooltip_text = label.text
+		label.accessibility_description = UiTruncation.bounded(label.text)
+	else:
+		label.tooltip_text = ""
+		label.accessibility_description = str(
+			label.get_meta("bus_row_base_description", ""))
 
 
 func _overview_summary_text() -> String:
