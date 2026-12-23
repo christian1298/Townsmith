@@ -96,8 +96,8 @@ const AUDIT_ROWS := [
 	{"name": "pause.confirm.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_HEADING, "large": true},
 	{"name": "pause.confirm.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
 	# HUD chrome under the CanvasLayer (docs/13 §7.2). Token-backed rows are
-	# evaluated once per theme mode, so the light accessibility variant is
-	# audited with the dark dashboard instead of inheriting dark literals.
+	# evaluated once per theme mode, so every theme variant (dark, light, high
+	# contrast) is audited instead of inheriting dark literals.
 	{"name": "hud.treasury", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "hud.population", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "hud.time", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
@@ -268,7 +268,8 @@ static func editor_accent(mode) -> Color:
 ## documented `{name, fg, bg, size_px, large}` shape; `fg_mode` and the
 ## `*_token` / `bg_chip` / `bg_tint` sources are consumed here. Theme-token rows
 ## are evaluated against the selected palette, so the same table audits the
-## dark dashboard and the light accessibility variant.
+## dark dashboard, the light accessibility variant, and the high-contrast
+## variant.
 static func audit_rows(
 	mode := ColorMode.DEFAULT_MODE, theme_mode := Design.MODE_DARK
 ) -> Array:

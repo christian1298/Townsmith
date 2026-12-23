@@ -12,18 +12,21 @@ extends Node
 ## keeps the existing hand-styled panels working while surfaces migrate one at
 ## a time.
 ##
-## Two token sets share one component factory: the default dark dashboard and
+## Three token sets share one component factory: the default dark dashboard,
 ## a light variant for accessibility (docs/13 §7: "Default to dark for long
-## sessions; light for accessibility"). `build()` follows `mode()`;
-## `build_light()` always builds the light set. `set_mode()` is the pure
-## selector, `apply_mode()` is the autoload method that re-applies the root
-## theme live. The dark `const` tokens below stay the default values external
-## call sites read; runtime helpers resolve the active mode instead.
+## sessions; light for accessibility"), and a maximum-contrast variant on pure
+## black/white surfaces for low-vision and high-contrast users. `build()`
+## follows `mode()`; `build_dark()`/`build_light()`/`build_high_contrast()`
+## always build one explicit set. `set_mode()` is the pure selector,
+## `apply_mode()` is the autoload method that re-applies the root theme live.
+## The dark `const` tokens below stay the default values external call sites
+## read; runtime helpers resolve the active mode instead.
 ##
 ## Everything here is pure and deterministic: no file, network, clock, or RNG
 ## access, and every stylebox is rebuilt from the same tokens. The headless
-## contract (`ui_theme_smoke.gd`, `scripts/smoke_ui_theme.sh`) pins both token
-## sets, builds each theme twice, and checks WCAG AA contrast in both modes.
+## contract (`ui_theme_smoke.gd`, `scripts/smoke_ui_theme.sh`) pins all three
+## token sets, builds each theme twice, and checks WCAG AA contrast in every
+## mode (AAA for primary text where the palette allows).
 ##
 ## Component presets are public so later migrations can reuse them instead of
 ## inventing local colours:
@@ -47,7 +50,10 @@ const MenuSettings = preload("res://menu_settings.gd")
 # --- Theme modes -----------------------------------------------------------
 const MODE_DARK := "dark"
 const MODE_LIGHT := "light"
-const MODES := [MODE_DARK, MODE_LIGHT]
+const MODE_HIGH_CONTRAST := "high_contrast"
+## Display order for consumers that iterate every mode; the Settings row uses
+## `MenuSettings.UI_THEME_MODES` for its own UI order.
+const MODES := [MODE_DARK, MODE_LIGHT, MODE_HIGH_CONTRAST]
 
 # --- Palette (dark dashboard) ---------------------------------------------
 ## App background behind every surface.
@@ -106,6 +112,30 @@ const LIGHT_SUCCESS := Color("1e6b3a")
 const LIGHT_INFO := Color("1d5b8c")
 const LIGHT_FOCUS := Color("6d4700")
 
+# --- Palette (high contrast) ------------------------------------------------
+## Maximum-contrast variant: pure black surfaces, white text, white borders,
+## and the amber accent boosted to a saturated yellow. Primary text is 21:1 on
+## the black surfaces, muted is 13.1:1, and faint stays a visible step below
+## muted while clearing 7:1 (WCAG AAA) on surface and surface_alt.
+const HC_BG := Color("000000")
+const HC_SURFACE := Color("000000")
+const HC_SURFACE_ALT := Color("1a1a1a")
+const HC_SURFACE_RAISED := Color("262626")
+const HC_BORDER := Color("ffffff")
+const HC_BORDER_STRONG := Color("ffffff")
+const HC_TEXT := Color("ffffff")
+const HC_TEXT_MUTED := Color("cccccc")
+const HC_TEXT_FAINT := Color("a6a6a6")
+## Boosted amber: the same accent family pushed to maximum chroma on black.
+const HC_ACCENT := Color("ffd60a")
+const HC_ACCENT_HOVER := Color("ffe45c")
+const HC_ACCENT_PRESSED := Color("e6be00")
+const HC_ON_ACCENT := Color("000000")
+const HC_DANGER := Color("ff6b6b")
+const HC_SUCCESS := Color("6bff9e")
+const HC_INFO := Color("7cc7ff")
+const HC_FOCUS := Color("ffffff")
+
 ## The dark token set, keyed by the names used in the docs table.
 const DARK_PALETTE := {
 	"bg": BG,
@@ -146,6 +176,27 @@ const LIGHT_PALETTE := {
 	"success": LIGHT_SUCCESS,
 	"info": LIGHT_INFO,
 	"focus": LIGHT_FOCUS,
+}
+
+## The high-contrast token set, same keys as `DARK_PALETTE`.
+const HIGH_CONTRAST_PALETTE := {
+	"bg": HC_BG,
+	"surface": HC_SURFACE,
+	"surface_alt": HC_SURFACE_ALT,
+	"surface_raised": HC_SURFACE_RAISED,
+	"border": HC_BORDER,
+	"border_strong": HC_BORDER_STRONG,
+	"text": HC_TEXT,
+	"text_muted": HC_TEXT_MUTED,
+	"text_faint": HC_TEXT_FAINT,
+	"accent": HC_ACCENT,
+	"accent_hover": HC_ACCENT_HOVER,
+	"accent_pressed": HC_ACCENT_PRESSED,
+	"on_accent": HC_ON_ACCENT,
+	"danger": HC_DANGER,
+	"success": HC_SUCCESS,
+	"info": HC_INFO,
+	"focus": HC_FOCUS,
 }
 
 ## Active theme mode. Sanitized through `set_mode`; read by every runtime
@@ -279,15 +330,17 @@ func _refresh_pack_theme() -> void:
 
 # --- Mode selection --------------------------------------------------------
 
-## The active theme mode: "dark" (default) or "light".
+## The active theme mode: "dark" (default), "light", or "high_contrast".
 static func mode() -> String:
 	return _mode
 
 
 ## Unknown, null, or wrong-typed values fall back to dark.
 static func sanitize_mode(raw) -> String:
-	if typeof(raw) == TYPE_STRING and str(raw).to_lower() == MODE_LIGHT:
-		return MODE_LIGHT
+	if typeof(raw) == TYPE_STRING or typeof(raw) == TYPE_STRING_NAME:
+		var value := str(raw).strip_edges().to_lower()
+		if MODES.has(value):
+			return value
 	return MODE_DARK
 
 
@@ -303,7 +356,12 @@ static func set_mode(mode_name: String) -> String:
 ## applied, overrides tokens on top of either base set.
 static func palette_for(mode_name = null) -> Dictionary:
 	var selected := _mode if mode_name == null else str(mode_name)
-	var source := LIGHT_PALETTE if sanitize_mode(selected) == MODE_LIGHT else DARK_PALETTE
+	var mode_id := sanitize_mode(selected)
+	var source := DARK_PALETTE
+	if mode_id == MODE_LIGHT:
+		source = LIGHT_PALETTE
+	elif mode_id == MODE_HIGH_CONTRAST:
+		source = HIGH_CONTRAST_PALETTE
 	var tokens := source.duplicate()
 	for key in _pack_colors:
 		tokens[key] = _pack_colors[key]
@@ -319,7 +377,7 @@ static func palette() -> Dictionary:
 ## Runtime accessors resolve the active mode (plus any pack layer) at call
 ## time. The dark `const` tokens above stay the default values external call
 ## sites read; surfaces that re-style at runtime - the CanvasLayer HUD, its
-## chips, time cluster, and minimap - call these so a live Dark/Light switch
+## chips, time cluster, and minimap - call these so a live theme switch
 ## recolours them on the next refresh without a restart.
 
 ## One palette token by the documented name; unknown names fall back to the
@@ -753,6 +811,11 @@ static func build() -> Theme:
 ## Build the light Theme regardless of the active mode.
 static func build_light() -> Theme:
 	return _build_theme(palette_for(MODE_LIGHT))
+
+
+## Build the high-contrast Theme regardless of the active mode.
+static func build_high_contrast() -> Theme:
+	return _build_theme(palette_for(MODE_HIGH_CONTRAST))
 
 
 ## Build the dark Theme regardless of the active mode.

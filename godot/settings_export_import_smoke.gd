@@ -845,7 +845,8 @@ func _all_nondefault_state() -> Dictionary:
 		"invert_y": true,
 		"language": "de",
 		"color_mode": "protanopia",
-		"ui_theme": "light",
+		# The third theme mode proves the document model carries the full set.
+		"ui_theme": "high_contrast",
 		"reduced_motion": true,
 		"toast_announcements": "assertive",
 		"toast_verbosity": "verbose",

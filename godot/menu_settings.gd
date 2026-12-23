@@ -158,9 +158,10 @@ extends RefCounted
 ## scene reload. It lives in `[accessibility]` and an audio-only save preserves
 ## it, like every other setting.
 ##
-## `ui_theme` is one of `UI_THEME_MODES` (`dark`, `light`) and defaults to
-## `dark`, the shipped long-session look; `light` is the accessibility variant
-## (docs/13 §7). Unknown strings, wrong types, and null sanitize to `dark`. The
+## `ui_theme` is one of `UI_THEME_MODES` (`dark`, `light`, `high_contrast`) and
+## defaults to `dark`, the shipped long-session look; `light` and
+## `high_contrast` are the accessibility variants (docs/13 §7). Unknown
+## strings, wrong types, and null sanitize to `dark`. The
 ## live value is `ui_theme`, published through `apply_ui_theme`; the `UiTheme`
 ## autoload reads it at startup and re-applies the root theme live when the
 ## Settings row changes. It lives in `[accessibility]` beside `color_mode` and
@@ -259,9 +260,9 @@ const DEFAULT_SENSITIVITY := 1.0
 const DEFAULT_INVERT_Y := false
 const DEFAULT_COLOR_MODE := ColorMode.DEFAULT_MODE
 ## UI theme mode persisted in `[accessibility] ui_theme`. Dark is the shipped
-## default; light is the accessibility variant (docs/13 §7). Display order is
-## the UI order.
-const UI_THEME_MODES := ["dark", "light"]
+## default; light is the accessibility variant and high_contrast the
+## maximum-contrast variant (docs/13 §7). Display order is the UI order.
+const UI_THEME_MODES := ["dark", "light", "high_contrast"]
 const DEFAULT_UI_THEME := "dark"
 ## Locale code persisted in `[ui] language`; packs are validated at apply time.
 const DEFAULT_LANGUAGE := "en"

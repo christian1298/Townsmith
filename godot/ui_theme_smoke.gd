@@ -2,26 +2,28 @@ extends Control
 
 ## Headless contract for the design system (docs/13 §7, docs/102).
 ##
-## Pins every dark and light palette/spacing/radius/type token, builds each
-## Theme twice and requires identical item values, checks WCAG AA contrast for
-## the text tokens in both modes (and the large-text 3:1 floor for
-## accent/focus), asserts the `UiTheme` autoload applied a non-null theme to the
-## scene-tree root, resolves common controls through that theme (Button font
-## size, Panel stylebox, 2 px focus ring), and proves the light theme applies
-## live when selected while its styleboxes differ from dark. Per-control
-## overrides must still win over the Theme.
+## Pins every dark, light, and high-contrast palette/spacing/radius/type token,
+## builds each Theme twice and requires identical item values, checks WCAG AA
+## contrast for the text tokens in every mode (AAA for primary text, and the
+## large-text 3:1 floor for accent/focus), asserts the `UiTheme` autoload
+## applied a non-null theme to the scene-tree root, resolves common controls
+## through that theme (Button font size, Panel stylebox, 2 px focus ring), and
+## proves the light and high-contrast themes apply live when selected while
+## their styleboxes differ from dark and light. Per-control overrides must
+## still win over the Theme.
 ##
 ## Run:
 ##   godot --headless --path godot res://ui_theme_smoke.tscn
 ##
 ## Success marker:
-##   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1
+##   UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1 high_contrast=1
 
 const Design = preload("res://ui_theme.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 
 const AA_NORMAL := 4.5
 const AA_LARGE := 3.0
+const AAA_NORMAL := 7.0
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -41,6 +43,7 @@ func _ready() -> void:
 	_check_overrides()
 	_sections["overrides"] = _failures.size() == overrides_before
 	_run("light", _check_light)
+	_run("high_contrast", _check_high_contrast)
 	_report()
 
 
@@ -63,7 +66,7 @@ func _report() -> void:
 	var parts := PackedStringArray()
 	parts.append("UI_THEME status=%s" % ("ok" if _failures.is_empty() else "failed"))
 	parts.append("checks=%d" % _checks)
-	for section in ["tokens", "chrome", "deterministic", "contrast", "autoload", "controls", "overrides", "light"]:
+	for section in ["tokens", "chrome", "deterministic", "contrast", "autoload", "controls", "overrides", "light", "high_contrast"]:
 		parts.append("%s=%d" % [section, 1 if _sections.get(section, false) else 0])
 	print(" ".join(parts))
 	get_tree().quit(0 if _failures.is_empty() else 1)
@@ -136,15 +139,74 @@ func _check_tokens() -> void:
 			light_palette.has(key) and light_palette[key] != palette[key],
 			"light.palette.%s.differs" % key
 		)
-	_check(Design.MODE_DARK == "dark" and Design.MODE_LIGHT == "light", "mode.names")
-	_check(Design.MODES == ["dark", "light"], "mode.list")
+
+	var expected_high_contrast := {
+		"bg": "000000",
+		"surface": "000000",
+		"surface_alt": "1a1a1a",
+		"surface_raised": "262626",
+		"border": "ffffff",
+		"border_strong": "ffffff",
+		"text": "ffffff",
+		"text_muted": "cccccc",
+		"text_faint": "a6a6a6",
+		"accent": "ffd60a",
+		"accent_hover": "ffe45c",
+		"accent_pressed": "e6be00",
+		"on_accent": "000000",
+		"danger": "ff6b6b",
+		"success": "6bff9e",
+		"info": "7cc7ff",
+		"focus": "ffffff",
+	}
+	var high_palette := Design.palette_for(Design.MODE_HIGH_CONTRAST)
+	_check(
+		high_palette.size() == expected_high_contrast.size(),
+		"high_contrast.palette.count=%d" % high_palette.size()
+	)
+	for key in expected_high_contrast:
+		if not _check(high_palette.has(key), "high_contrast.palette.%s.missing" % key):
+			continue
+		var high_actual: Color = high_palette[key]
+		_check(
+			high_actual == Color(expected_high_contrast[key]),
+			"high_contrast.palette.%s=%s" % [key, high_actual.to_html(false)]
+		)
+	for key in expected_palette:
+		_check(
+			high_palette.has(key)
+				and high_palette[key] != palette[key]
+				and high_palette[key] != light_palette[key],
+			"high_contrast.palette.%s.differs" % key
+		)
+	_check(
+		Design.MODE_DARK == "dark" and Design.MODE_LIGHT == "light"
+			and Design.MODE_HIGH_CONTRAST == "high_contrast",
+		"mode.names"
+	)
+	_check(Design.MODES == ["dark", "light", "high_contrast"], "mode.list")
 	_check(Design.mode() == Design.MODE_DARK, "mode.default")
 	_check(Design.sanitize_mode("light") == Design.MODE_LIGHT, "mode.sanitize_light")
 	_check(Design.sanitize_mode("LIGHT") == Design.MODE_LIGHT, "mode.sanitize_case")
+	_check(
+		Design.sanitize_mode("high_contrast") == Design.MODE_HIGH_CONTRAST,
+		"mode.sanitize_high_contrast"
+	)
+	_check(
+		Design.sanitize_mode("HIGH_CONTRAST") == Design.MODE_HIGH_CONTRAST,
+		"mode.sanitize_high_contrast_case"
+	)
 	_check(Design.sanitize_mode("bogus") == Design.MODE_DARK, "mode.sanitize_unknown")
 	_check(Design.sanitize_mode(null) == Design.MODE_DARK, "mode.sanitize_null")
 	_check(Design.set_mode("light") == Design.MODE_LIGHT, "mode.set_light")
 	_check(Design.mode() == Design.MODE_LIGHT, "mode.set_light_read")
+	_check(
+		Design.set_mode("high_contrast") == Design.MODE_HIGH_CONTRAST,
+		"mode.set_high_contrast"
+	)
+	_check(
+		Design.mode() == Design.MODE_HIGH_CONTRAST, "mode.set_high_contrast_read"
+	)
 	_check(Design.set_mode("dark") == Design.MODE_DARK, "mode.set_dark")
 	_check(Design.mode() == Design.MODE_DARK, "mode.set_dark_read")
 
@@ -159,6 +221,14 @@ func _check_tokens() -> void:
 	_check(Design.text_muted() == Design.LIGHT_TEXT_MUTED, "accessor.light.text_muted")
 	_check(Design.token("accent") == Design.LIGHT_ACCENT, "accessor.light.token")
 	_check(Design.token("unknown") == Design.LIGHT_TEXT, "accessor.fallback")
+	Design.set_mode(Design.MODE_HIGH_CONTRAST)
+	_check(Design.surface() == Design.HC_SURFACE, "accessor.high_contrast.surface")
+	_check(Design.text() == Design.HC_TEXT, "accessor.high_contrast.text")
+	_check(
+		Design.text_faint() == Design.HC_TEXT_FAINT,
+		"accessor.high_contrast.text_faint"
+	)
+	_check(Design.token("accent") == Design.HC_ACCENT, "accessor.high_contrast.token")
 	Design.set_mode(Design.MODE_DARK)
 
 	var expected_spacing := {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24, "xxl": 32}
@@ -384,6 +454,48 @@ func _check_determinism() -> void:
 			and dark_focus.border_color != light_focus.border_color,
 		"determinism.mode_focus_differs"
 	)
+
+	# The high-contrast set is deterministic too, uses the same factory, and
+	# differs from both shipped sets.
+	var high_first := Design.build_high_contrast()
+	var high_second := Design.build_high_contrast()
+	var high_signature_a := _theme_signature(high_first)
+	var high_signature_b := _theme_signature(high_second)
+	_check(not high_signature_a.is_empty(), "determinism.high_contrast.empty")
+	_check(
+		high_signature_a == high_signature_b,
+		"determinism.high_contrast.signature"
+	)
+	_check(
+		high_signature_a != signature_a,
+		"determinism.high_contrast.differs_from_dark"
+	)
+	_check(
+		high_signature_a != light_signature_a,
+		"determinism.high_contrast.differs_from_light"
+	)
+	_check(
+		high_first.get_type_list() == first.get_type_list(),
+		"determinism.high_contrast.same_components"
+	)
+	_check(
+		high_first.default_font_size == first.default_font_size,
+		"determinism.high_contrast.same_font_size"
+	)
+	var high_button := high_first.get_stylebox("normal", "Button") as StyleBoxFlat
+	_check(
+		dark_button != null and light_button != null and high_button != null
+			and high_button.bg_color != dark_button.bg_color
+			and high_button.bg_color != light_button.bg_color,
+		"determinism.high_contrast.styleboxes_differ"
+	)
+	var high_focus := high_first.get_stylebox("focus", "Button") as StyleBoxFlat
+	_check(
+		high_focus != null and dark_focus != null and light_focus != null
+			and high_focus.border_color != dark_focus.border_color
+			and high_focus.border_color != light_focus.border_color,
+		"determinism.high_contrast.focus_differs"
+	)
 	Design.set_mode(Design.MODE_LIGHT)
 	_check(
 		_theme_signature(Design.build()) == light_signature_a,
@@ -392,6 +504,11 @@ func _check_determinism() -> void:
 	_check(
 		_theme_signature(Design.build_dark()) == signature_a,
 		"determinism.build_dark_explicit"
+	)
+	Design.set_mode(Design.MODE_HIGH_CONTRAST)
+	_check(
+		_theme_signature(Design.build()) == high_signature_a,
+		"determinism.build_high_contrast_follows_mode"
 	)
 	Design.set_mode(Design.MODE_DARK)
 	_check(
@@ -464,11 +581,13 @@ func _same_stylebox(a: StyleBox, b: StyleBox) -> bool:
 # --- Contrast --------------------------------------------------------------
 
 func _check_contrast() -> void:
-	for theme_mode in [Design.MODE_DARK, Design.MODE_LIGHT]:
+	for theme_mode in Design.MODES:
 		var tokens := Design.palette_for(theme_mode)
 		var prefix := str(theme_mode) + "."
-		_check_ratio(prefix + "text.surface", tokens["text"], tokens["surface"], AA_NORMAL)
-		_check_ratio(prefix + "text.bg", tokens["text"], tokens["bg"], AA_NORMAL)
+		# Primary text is the reading surface: AA everywhere, and AAA (7:1)
+		# wherever the palette allows it - every shipped set clears it.
+		_check_ratio(prefix + "text.surface", tokens["text"], tokens["surface"], AAA_NORMAL)
+		_check_ratio(prefix + "text.bg", tokens["text"], tokens["bg"], AAA_NORMAL)
 		_check_ratio(
 			prefix + "text_muted.surface", tokens["text_muted"], tokens["surface"], AA_NORMAL
 		)
@@ -496,10 +615,14 @@ func _check_contrast() -> void:
 
 		# Accent is reserved for focus, selection, fills, and large text: no
 		# normal-size font colour may be the accent.
-		var theme := (
-			Design.build_light() if theme_mode == Design.MODE_LIGHT
-			else Design.build_dark()
-		)
+		var theme: Theme
+		match theme_mode:
+			Design.MODE_LIGHT:
+				theme = Design.build_light()
+			Design.MODE_HIGH_CONTRAST:
+				theme = Design.build_high_contrast()
+			_:
+				theme = Design.build_dark()
 		for type in theme.get_type_list():
 			for item in theme.get_color_list(type):
 				if theme.get_color(item, type) != tokens["accent"]:
@@ -583,6 +706,72 @@ func _check_light() -> void:
 	_check(
 		get_tree().root.theme.get_color("font_color", "Label") == Design.TEXT,
 		"light.restore_label_color"
+	)
+
+
+# --- High-contrast theme applies live --------------------------------------
+
+func _check_high_contrast() -> void:
+	var autoload = get_node_or_null("/root/UiTheme")
+	if not _check(autoload != null, "high_contrast.autoload"):
+		return
+	var dark_theme: Theme = get_tree().root.theme
+	if not _check(dark_theme != null, "high_contrast.dark_root"):
+		return
+	var dark_signature := _theme_signature(dark_theme)
+	var dark_button := dark_theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	var light_theme := Design.build_light()
+	var light_signature := _theme_signature(light_theme)
+	var light_button := light_theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	var applied := str(autoload.apply_mode(Design.MODE_HIGH_CONTRAST))
+	_check(applied == Design.MODE_HIGH_CONTRAST, "high_contrast.mode=%s" % applied)
+	_check(
+		Design.mode() == Design.MODE_HIGH_CONTRAST,
+		"high_contrast.static_mode"
+	)
+	var high_theme: Theme = get_tree().root.theme
+	if not _check(high_theme != null, "high_contrast.root"):
+		return
+	_check(high_theme == autoload.applied_theme, "high_contrast.same_theme")
+	_check(
+		_theme_signature(high_theme) == _theme_signature(Design.build_high_contrast()),
+		"high_contrast.signature"
+	)
+	_check(
+		_theme_signature(high_theme) != dark_signature,
+		"high_contrast.differs_from_dark"
+	)
+	_check(
+		_theme_signature(high_theme) != light_signature,
+		"high_contrast.differs_from_light"
+	)
+	var high_button := high_theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	_check(
+		dark_button != null and light_button != null and high_button != null
+			and high_button.bg_color != dark_button.bg_color
+			and high_button.bg_color != light_button.bg_color,
+		"high_contrast.styleboxes_differ"
+	)
+	_check(
+		high_theme.get_color("font_color", "Label") == Design.HC_TEXT,
+		"high_contrast.label_color"
+	)
+	_check(
+		high_theme.get_color("font_color", "Label") != Design.TEXT
+			and high_theme.get_color("font_color", "Label") != Design.LIGHT_TEXT,
+		"high_contrast.label_differs"
+	)
+	# The dark default is restored so later checks and the next open start
+	# from the shipped look.
+	autoload.apply_mode(Design.MODE_DARK)
+	_check(Design.mode() == Design.MODE_DARK, "high_contrast.restore_mode")
+	_check(
+		get_tree().root.theme == autoload.applied_theme,
+		"high_contrast.restore_theme"
+	)
+	_check(
+		get_tree().root.theme.get_color("font_color", "Label") == Design.TEXT,
+		"high_contrast.restore_label_color"
 	)
 
 
