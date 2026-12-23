@@ -8,7 +8,9 @@
 #      extent, and the action buttons stay reachable.
 #   2. World: boots the real world scene at 1920x1080 (960x540 logical) and
 #      asserts the HUD, F1 dashboard, and pause overlay stay inside the
-#      viewport with no clipped text in EN/DE/pseudo.
+#      viewport with no clipped text in EN/DE/pseudo. It then boots the real
+#      main menu at the same scale and asserts every menu button is reachable
+#      inside the menu scroll and focus can reach Quit.
 #
 # Success:
 #   LAYOUT_200_SMOKE status=ok
@@ -78,6 +80,11 @@ fi
 WORLD_LINE="$(grep "LAYOUT_200_WORLD " <<<"$WORLD_OUTPUT" | tail -1 || true)"
 if [[ ! "$WORLD_LINE" =~ ^LAYOUT_200_WORLD\ status=ok\ checks=[0-9]+\ hud=1\ pause=1\ dashboard=1\ en=1\ de=1\ pseudo=1\ readonly=1$ ]]; then
 	echo "200% world layout contract mismatch: ${WORLD_LINE:-no marker}" >&2
+	exit 1
+fi
+MENU_LINE="$(grep "LAYOUT_200_MENU " <<<"$WORLD_OUTPUT" | tail -1 || true)"
+if [[ ! "$MENU_LINE" =~ ^LAYOUT_200_MENU\ status=ok\ buttons=[0-9]+\ focus=quit\ scroll=1$ ]]; then
+	echo "200% main-menu reachability contract mismatch: ${MENU_LINE:-no marker}" >&2
 	exit 1
 fi
 
