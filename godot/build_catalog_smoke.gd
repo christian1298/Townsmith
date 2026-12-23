@@ -764,6 +764,10 @@ func _run() -> void:
 	_check(not panel.is_open(), "filter.close_esc")
 	_check(not (_world.pause_menu != null and _world.pause_menu.is_open()), "filter.close_no_pause")
 
+	# --- bounded layout at 150/200%: footer reachable, modal above the HUD ---
+	var layout_ok := await _check_scaled_layout(panel)
+	_check(layout_ok, "marker.layout_fit")
+
 	# --- read-only: no world/simulation checksum or save file changed -------
 	var readonly_ok := true
 	readonly_ok = _check(
@@ -802,6 +806,91 @@ func _run() -> void:
 func _check_esc(panel) -> bool:
 	_check(panel.handle_key(KEY_ESCAPE), "close.key")
 	return not panel.is_open()
+
+
+func _settle_frames(count: int) -> void:
+	for _index in count:
+		await get_tree().process_frame
+
+
+## 150/200% UI-scale contract (docs/102): the catalog body shrinks inside a
+## bounded panel, the hint and Copy/Export/Close footer stay inside the
+## viewport, the modal draws above the HUD chips and time cluster sharing its
+## CanvasLayer, and 100% keeps the authored panel height.
+func _check_scaled_layout(panel) -> bool:
+	var ok := true
+	var window := get_window()
+	var original_size: Vector2i = window.size
+	var original_scale := float(window.content_scale_factor)
+	window.size = Vector2i(1920, 1080)
+	await _settle_frames(3)
+	_smoke_key(KEY_B, true)
+	await _settle_frames(6)
+	ok = _check(panel.is_open(), "layout.open_100") and ok
+	var authored_height: float = panel.panel_node().size.y
+	ok = _check(authored_height > 0.0, "layout.authored_height") and ok
+	for percent in [150, 200]:
+		MenuSettings.apply_ui_scale(percent / 100.0)
+		await _settle_frames(6)
+		var viewport := get_viewport().get_visible_rect()
+		ok = _check(
+			viewport.size.is_equal_approx(
+				Vector2(1920.0, 1080.0) / (percent / 100.0)
+			),
+			"layout.%d.viewport" % percent
+		) and ok
+		var panel_rect: Rect2 = panel.panel_node().get_global_rect()
+		ok = _check(
+			panel_rect.position.y >= -0.5 and panel_rect.end.y <= viewport.end.y + 0.5,
+			"layout.%d.panel_inside" % percent
+		) and ok
+		var scroll: ScrollContainer = panel.panel_node().find_child(
+			"RowsScroll", true, false
+		)
+		var hint: Control = panel.panel_node().find_child("Hint", true, false)
+		var actions: Control = panel.panel_node().find_child("Actions", true, false)
+		ok = _check(scroll != null and scroll.size.y <= 360.0,
+			"layout.%d.body_bounded" % percent) and ok
+		for entry in [["scroll", scroll], ["hint", hint], ["actions", actions]]:
+			if entry[1] == null:
+				continue
+			var rect: Rect2 = (entry[1] as Control).get_global_rect()
+			ok = _check(
+				rect.position.y >= -0.5 and rect.end.y <= viewport.end.y + 0.5,
+				"layout.%d.%s_inside" % [percent, entry[0]]
+			) and ok
+		for action in [panel.copy_button(), panel.export_button(), panel.close_button()]:
+			if action == null:
+				continue
+			var rect: Rect2 = action.get_global_rect()
+			ok = _check(
+				action.visible and rect.end.y <= viewport.end.y + 0.5
+				and rect.position.x >= -0.5 and rect.end.x <= viewport.end.x + 0.5,
+				"layout.%d.action_inside.%s" % [percent, action.name]
+			) and ok
+		ok = _check(
+			panel.z_index > _world.catalog_button.z_index,
+			"layout.%d.above_catalog_button" % percent
+		) and ok
+		ok = _check(
+			panel.z_index > _world.time_controls.z_index,
+			"layout.%d.above_time_cluster" % percent
+		) and ok
+		if percent == 200:
+			ok = _check(scroll.size.y < 360.0, "layout.200.body_shrank") and ok
+			var bar := scroll.get_v_scroll_bar()
+			ok = _check(bar.max_value > bar.page, "layout.200.rows_scrollable") and ok
+	MenuSettings.apply_ui_scale(original_scale)
+	await _settle_frames(6)
+	ok = _check(
+		is_equal_approx(panel.panel_node().size.y, authored_height),
+		"layout.100.authored_height"
+	) and ok
+	_smoke_key(KEY_ESCAPE)
+	await _settle_frames(2)
+	window.size = original_size
+	await _settle_frames(2)
+	return ok
 
 
 func _a11y_bounded(snapshot: Dictionary) -> bool:

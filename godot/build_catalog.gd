@@ -51,6 +51,13 @@ const A11Y_MAX := 120
 const OPEN_SECONDS := 0.10
 const PANEL_MIN_W := 780.0
 const SCROLL_MIN_H := 360.0
+## Outer gap kept between the bounded panel and the viewport edge at large UI
+## scales (150/200% leave only 720/540 logical px of height on 1080p).
+const SCREEN_MARGIN := 16.0
+## The modal owns the screen while open, so it draws above every HUD chip,
+## button, and the time cluster sharing the HUD CanvasLayer, whichever order
+## the world added them in. Stays below the pause overlay (layer 90).
+const HUD_OVERLAY_Z := 100
 const A11Y_STATUS_MAX := 160
 const A11Y_DESC_MAX := 240
 const EXPORT_DIR := "user://exports"
@@ -154,6 +161,7 @@ var _category_filter := FILTER_ALL
 var _search_text := ""
 var _sort_mode := SORT_DEFAULT
 var _filter_updating := false
+var _fit_queued := false
 
 var _catalog_items: Array = []
 var _catalog_categories: Array[String] = []
@@ -1412,6 +1420,7 @@ func _restore_focus() -> void:
 
 func _build_ui() -> void:
 	name = "BuildCatalog"
+	z_index = HUD_OVERLAY_Z
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
@@ -1548,6 +1557,7 @@ func _build_ui() -> void:
 	_scroll = ScrollContainer.new()
 	_scroll.name = "RowsScroll"
 	_scroll.custom_minimum_size = Vector2(0.0, SCROLL_MIN_H)
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.focus_mode = Control.FOCUS_NONE
 	column.add_child(_scroll)
@@ -1633,6 +1643,8 @@ func _build_ui() -> void:
 	_a11y.focus_mode = Control.FOCUS_NONE
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_a11y)
+	resized.connect(_queue_fit)
+	_panel.resized.connect(_queue_fit)
 
 
 func _style_action_button(button: Button) -> void:
@@ -1709,6 +1721,44 @@ func _modal_style() -> StyleBoxFlat:
 	return style
 
 
+## Bound the catalog body to the viewport so the hint and Copy/Export/Close
+## footer stay pinned and reachable at 150/200% UI scale. The authored 360 px
+## body is kept while it fits (100% is unchanged); when the logical viewport is
+## shorter, only the shortfall is taken from the scroll area, and the rows stay
+## reachable through its scrollbar. Layout only: no text, focus, or state change.
+func _fit_to_viewport() -> void:
+	if _scroll == null or _panel == null:
+		return
+	if size.y <= 0.0 or _panel.size.x <= 0.0:
+		return
+	var current := _scroll.custom_minimum_size.y
+	var preferred := _panel.get_combined_minimum_size().y - current + SCROLL_MIN_H
+	var available := maxf(0.0, size.y - SCREEN_MARGIN * 2.0)
+	var body := SCROLL_MIN_H
+	if preferred > available:
+		body = maxf(0.0, available - (preferred - SCROLL_MIN_H))
+	if is_equal_approx(current, body):
+		return
+	_scroll.custom_minimum_size.y = body
+	# Re-measure once after the layout settles on the new body height.
+	_queue_fit()
+
+
+## Defer the fit until pending container sorts have run: autowrap labels report
+## a huge minimum height at width 0, which would collapse the body by mistake.
+## A deferred call is dropped safely if the panel is freed first.
+func _queue_fit() -> void:
+	if _fit_queued or not is_inside_tree():
+		return
+	_fit_queued = true
+	_fit_deferred.call_deferred()
+
+
+func _fit_deferred() -> void:
+	_fit_queued = false
+	_fit_to_viewport()
+
+
 ## Re-resolve every hand-styled control from the active theme mode. Called on a
 ## live root-theme change and safe to call again at any time; visual only.
 func apply_theme() -> void:
@@ -1716,6 +1766,7 @@ func apply_theme() -> void:
 		return
 	Design.replay_roles(self)
 	_apply_status_tone()
+	_queue_fit()
 
 
 func _apply_status_tone() -> void:
@@ -2338,6 +2389,7 @@ func _apply_labels() -> void:
 		))
 		if _last_announcement.is_empty():
 			_a11y.accessibility_name = _a11y.accessibility_description
+	_queue_fit()
 
 
 # --- copy / export ---------------------------------------------------------
