@@ -33,6 +33,9 @@ extends CanvasLayer
 const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const Profile = preload("res://profile.gd")
+## The overlay lives under a CanvasLayer, so the UiTheme autoload's root theme
+## does not reach it; every surface below opts in through the shared tokens.
+const Design = preload("res://ui_theme.gd")
 
 ## Label refresh cadence. Four updates per second keeps the readout live
 ## without turning the overlay itself into measurable frame cost.
@@ -58,6 +61,10 @@ const CONFIG_FILE := "perf_hud.cfg"
 const PAGE_BASIC := 0
 const PAGE_DETAIL := 1
 const PAGE_COUNT := 2
+## FPS bands for the readout tone, matching the benchmark rating scale
+## (docs/15): 60 FPS is the target and 30 FPS the playable floor.
+const FPS_GOOD := 60.0
+const FPS_WARNING := 30.0
 
 ## Detail page layout: [section key, section fallback, rows], where each
 ## row is [row id, label key, label fallback]. Built once in `_build_ui`,
@@ -127,6 +134,9 @@ var _detail: Dictionary = {}
 ## Row id -> {"name": Label, "value": Label}. Built once in `_build_ui`.
 var _rows: Dictionary = {}
 var _last_text: Dictionary = {}
+## Row id -> last applied severity tone, so an unchanged sample does not
+## rewrite a theme override every refresh.
+var _last_tone: Dictionary = {}
 var label_writes := 0
 var update_count := 0
 
@@ -214,18 +224,12 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(236.0, 0.0)
 	_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_panel.focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.04, 0.06, 0.09, 0.9)
-	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(10)
-	_panel.add_theme_stylebox_override("panel", style)
+	Design.apply_panel(_panel)
 	_root.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
-	column.add_theme_constant_override("separation", 4)
+	column.add_theme_constant_override("separation", Design.SPACE_XS)
 	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.focus_mode = Control.FOCUS_NONE
 	_panel.add_child(column)
@@ -238,24 +242,24 @@ func _build_ui() -> void:
 	_title = Label.new()
 	_title.name = "Title"
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title.add_theme_font_size_override("font_size", 15)
-	_title.add_theme_color_override("font_color", Color(0.98, 0.82, 0.38))
+	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.add_theme_color_override("font_color", Design.TEXT)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	heading.add_child(_title)
 
 	_page_label = Label.new()
 	_page_label.name = "Page"
-	_page_label.add_theme_font_size_override("font_size", 12)
-	_page_label.add_theme_color_override("font_color", Color(0.98, 0.82, 0.38))
+	_page_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_page_label.add_theme_color_override("font_color", Design.ACCENT)
 	_page_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_page_label.focus_mode = Control.FOCUS_NONE
 	heading.add_child(_page_label)
 
 	_hint = Label.new()
 	_hint.name = "Hint"
-	_hint.add_theme_font_size_override("font_size", 12)
-	_hint.add_theme_color_override("font_color", Color(0.64, 0.7, 0.78))
+	_hint.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.focus_mode = Control.FOCUS_NONE
 	heading.add_child(_hint)
@@ -263,8 +267,8 @@ func _build_ui() -> void:
 	_basic_grid = GridContainer.new()
 	_basic_grid.name = "Rows"
 	_basic_grid.columns = 2
-	_basic_grid.add_theme_constant_override("h_separation", 12)
-	_basic_grid.add_theme_constant_override("v_separation", 2)
+	_basic_grid.add_theme_constant_override("h_separation", Design.SPACE_M)
+	_basic_grid.add_theme_constant_override("v_separation", Design.SPACE_XS)
 	_basic_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_basic_grid.focus_mode = Control.FOCUS_NONE
 	column.add_child(_basic_grid)
@@ -273,7 +277,7 @@ func _build_ui() -> void:
 
 	_detail_box = VBoxContainer.new()
 	_detail_box.name = "Detail"
-	_detail_box.add_theme_constant_override("separation", 3)
+	_detail_box.add_theme_constant_override("separation", Design.SPACE_XS)
 	_detail_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_detail_box.focus_mode = Control.FOCUS_NONE
 	column.add_child(_detail_box)
@@ -297,8 +301,8 @@ func _add_row(grid: GridContainer, id: String, text: String) -> void:
 	var name_label := Label.new()
 	name_label.name = "Name_" + node_id
 	name_label.text = text
-	name_label.add_theme_font_size_override("font_size", 13)
-	name_label.add_theme_color_override("font_color", Color(0.7, 0.76, 0.84))
+	name_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	name_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	name_label.focus_mode = Control.FOCUS_NONE
 	grid.add_child(name_label)
@@ -307,8 +311,8 @@ func _add_row(grid: GridContainer, id: String, text: String) -> void:
 	value_label.name = "Value_" + node_id
 	value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	value_label.add_theme_font_size_override("font_size", 13)
-	value_label.add_theme_color_override("font_color", Color(0.93, 0.96, 1.0))
+	value_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	value_label.add_theme_color_override("font_color", Design.TEXT)
 	value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	value_label.focus_mode = Control.FOCUS_NONE
 	grid.add_child(value_label)
@@ -325,9 +329,7 @@ func _build_detail_rows() -> void:
 		var slug := str(section[0]).get_slice(".", -1)
 		var header := Label.new()
 		header.name = "Section_" + slug
-		header.text = str(section[1])
-		header.add_theme_font_size_override("font_size", 12)
-		header.add_theme_color_override("font_color", Color(0.98, 0.82, 0.38))
+		Design.section_label(header, str(section[1]))
 		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		header.focus_mode = Control.FOCUS_NONE
 		_detail_box.add_child(header)
@@ -336,8 +338,8 @@ func _build_detail_rows() -> void:
 		var grid := GridContainer.new()
 		grid.name = "Rows_" + slug
 		grid.columns = 2
-		grid.add_theme_constant_override("h_separation", 12)
-		grid.add_theme_constant_override("v_separation", 2)
+		grid.add_theme_constant_override("h_separation", Design.SPACE_M)
+		grid.add_theme_constant_override("v_separation", Design.SPACE_XS)
 		grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		grid.focus_mode = Control.FOCUS_NONE
 		_detail_box.add_child(grid)
@@ -641,14 +643,14 @@ func _window_max_ms() -> float:
 
 
 func _write_rows() -> void:
-	_set_value("fps", _number(_fps, 1))
+	_set_value("fps", _number(_fps, 1), fps_tone(_fps))
 	if _frame_avg_ms < 0.0 or _frame_max_ms < 0.0:
 		_set_value("frame", "—")
 	else:
 		_set_value("frame", str(_i18n.t("base.ui.perf_hud.frame_value", {
 			"avg": _number(_frame_avg_ms, 1),
 			"max": _number(_frame_max_ms, 1),
-		})))
+		})), frame_tone(_frame_avg_ms))
 	if _memory_mb < 0.0:
 		_set_value("memory", "—")
 	else:
@@ -667,14 +669,22 @@ func _write_rows() -> void:
 		})))
 
 
-func _set_value(id: String, value: String) -> void:
+func _set_value(id: String, value: String, tone: Color = Color.TRANSPARENT) -> void:
 	var row: Dictionary = _rows.get(id, {})
 	if row.is_empty():
 		return
+	var label: Label = row.get("value")
+	if label != null:
+		# The tone is a visual encoding of the current sample, so it is
+		# refreshed even when the formatted text is unchanged (the text write
+		# below stays throttled by `_last_text`); an unchanged tone is a no-op.
+		var color := tone if tone.a > 0.0 else Design.TEXT
+		if _last_tone.get(id) != color:
+			_last_tone[id] = color
+			label.add_theme_color_override("font_color", color)
 	if str(_last_text.get(id, "")) == value:
 		return
 	_last_text[id] = value
-	var label: Label = row.get("value")
 	if label != null:
 		label.text = value
 		label.accessibility_name = "%s: %s" % [
@@ -694,6 +704,30 @@ func _integer(value: int) -> String:
 	if value < 0:
 		return "—"
 	return str(_i18n.format_int(value))
+
+
+## Severity tone for a live FPS sample, on the design-system palette. Unknown
+## samples stay neutral; the bands are the benchmark rating scale (docs/15).
+static func fps_tone(fps: float) -> Color:
+	if fps < 0.0 or not is_finite(fps):
+		return Design.TEXT
+	if fps < FPS_WARNING:
+		return Design.DANGER
+	if fps < FPS_GOOD:
+		return Design.ACCENT
+	return Design.SUCCESS
+
+
+## Severity tone for a frame-time sample in milliseconds: the same 60/30 FPS
+## bands expressed as 16.7 / 33.3 ms. Unknown samples stay neutral.
+static func frame_tone(ms: float) -> Color:
+	if ms < 0.0 or not is_finite(ms):
+		return Design.TEXT
+	if ms > 1000.0 / FPS_WARNING:
+		return Design.DANGER
+	if ms > 1000.0 / FPS_GOOD:
+		return Design.ACCENT
+	return Design.SUCCESS
 
 
 ## Sample the detail page. With no drawing device (headless or a dummy
@@ -740,9 +774,17 @@ func _write_detail_rows() -> void:
 	_set_value("render.draw_calls", _integer(int(_detail["draw_calls"])))
 	_set_value("render.primitives", _integer(int(_detail["primitives"])))
 	_set_value("render.objects", _integer(int(_detail["objects"])))
-	_set_value("frame.fps", _number(_fps, 1))
-	_set_value("frame.process", _milliseconds(float(_detail["process_ms"])))
-	_set_value("frame.physics", _milliseconds(float(_detail["physics_ms"])))
+	_set_value("frame.fps", _number(_fps, 1), fps_tone(_fps))
+	_set_value(
+		"frame.process",
+		_milliseconds(float(_detail["process_ms"])),
+		frame_tone(float(_detail["process_ms"]))
+	)
+	_set_value(
+		"frame.physics",
+		_milliseconds(float(_detail["physics_ms"])),
+		frame_tone(float(_detail["physics_ms"]))
+	)
 	_set_value("world.loaded", _integer(int(_detail["chunks_loaded"])))
 	_set_value("world.queued", _integer(int(_detail["chunks_queued"])))
 	_set_value("city.placements", _integer(int(_detail["placements"])))

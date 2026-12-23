@@ -287,6 +287,27 @@ func _check_chrome() -> void:
 	)
 	panel.free()
 
+	# Scroll chrome for containers outside the root theme: only the scroll
+	# types, and the grabber matches the VScrollBar entry of the full theme.
+	var scroll_theme := Design.scroll_theme()
+	_check(scroll_theme.get_type_list().has("VScrollBar"), "chrome.scroll.vscroll")
+	_check(scroll_theme.get_type_list().has("ScrollContainer"), "chrome.scroll.container")
+	_check(not scroll_theme.get_type_list().has("Button"), "chrome.scroll.only_scroll")
+	_check(
+		_same_stylebox(
+			scroll_theme.get_stylebox("grabber", "VScrollBar"),
+			Design.build().get_stylebox("grabber", "VScrollBar")
+		),
+		"chrome.scroll.grabber_matches_theme"
+	)
+	_check(
+		_same_stylebox(
+			Design.scroll_theme().get_stylebox("grabber", "VScrollBar"),
+			scroll_theme.get_stylebox("grabber", "VScrollBar")
+		),
+		"chrome.scroll.deterministic"
+	)
+
 
 # --- Determinism -----------------------------------------------------------
 

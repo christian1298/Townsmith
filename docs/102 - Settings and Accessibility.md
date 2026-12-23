@@ -777,7 +777,7 @@ with oldest-drop, and unchanged world store checksums and save signature.
 
 `godot/contrast_audit.gd` is the single source for the audited tones. The widgets read the same constants, and `AUDIT_ROWS` lists each foreground/background pair with its text size and large-text flag. `audit_rows(mode)` resolves the mode-dependent accents, then `contrast_audit_smoke.gd` evaluates the table in `off`, `high_contrast`, `protanopia`, `deuteranopia`, and `tritanopia`.
 
-Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text (24 px regular here). Translucent panels are audited at their near-opaque tone; the HUD panel was made 94% opaque so bright terrain cannot wash out the label.
+Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text (24 px regular here). Translucent panels are audited at their near-opaque tone; the HUD stats column is an opaque `Design.SURFACE` card so bright terrain cannot wash out the label.
 
 | Surface | Foreground / background | Size | Min ratio (all modes) | Threshold |
 |---|---|---|---|---|
@@ -799,7 +799,7 @@ Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text
 | Pause volume value | `PAUSE_VALUE_COLOR` / `PAUSE_PANEL_BG` | 14 px | 10.47 | 4.5 |
 | Restart confirmation title | `PAUSE_CONFIRM_TITLE_COLOR` / `PAUSE_CONFIRM_BG` | 24 px | 15.52 | 3.0 |
 | Restart confirmation body | `PAUSE_CONFIRM_BODY_COLOR` / `PAUSE_CONFIRM_BG` | 14 px | 11.79 | 4.5 |
-| HUD treasury, population, time | `HUD_TEXT_COLOR` / `HUD_PANEL_BG` | 16 px | 16.39 | 4.5 |
+| HUD treasury, population, time | `Design.TEXT` / `Design.SURFACE` | 14 px | 14.59 | 4.5 |
 | Editor accent | `editor_accent(mode)` / `EDITOR_PANEL_BG` | 13 px | 5.43 | 4.5 |
 
 The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.5, 0.58)` scored 4.12:1. It is now `FOOTER_COLOR` `(0.55, 0.61, 0.69)` at 5.90:1. Every other pair already passed, so `off` otherwise keeps the shipped look. Settings value/status accents now follow the colour mode (`menu_accent`), which is why that row moves; `off` still uses the shipped gold. A visual pass on target hardware remains manual evidence, not a headless contract.

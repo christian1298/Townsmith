@@ -35,6 +35,7 @@ extends Node
 ##   UiTheme.apply_panel(panel)
 ##   UiTheme.row_style("normal" | "hover" | "focus" | "selected")
 ##   UiTheme.section_label(label) / UiTheme.close_button_style()
+##   UiTheme.scroll_theme()
 ##   UiTheme.button_styles("primary" | "secondary" | "ghost" | "danger")
 ##   UiTheme.button_colors("primary" | "secondary" | "ghost" | "danger")
 ## A Button can also opt into a preset with `theme_type_variation` set to
@@ -438,6 +439,16 @@ static func apply_panel(panel: PanelContainer) -> PanelContainer:
 	if panel != null:
 		panel.add_theme_stylebox_override("panel", panel_body_style())
 	return panel
+
+
+## Scroll chrome for a ScrollContainer hosted outside the root theme (for
+## example under a CanvasLayer). Assign it to the container:
+## `scroll.theme = UiTheme.scroll_theme()`. Only the scroll types are included,
+## so labels and buttons inside keep their own overrides and look.
+static func scroll_theme() -> Theme:
+	var theme := Theme.new()
+	_apply_scroll(theme, palette())
+	return theme
 
 
 # --- Button presets --------------------------------------------------------

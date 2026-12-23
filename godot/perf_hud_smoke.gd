@@ -24,6 +24,7 @@ const PerfHudScene = preload("res://perf_hud.tscn")
 const PerfHud = preload("res://perf_hud.gd")
 const TerrainStreamer = preload("res://terrain_streamer.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SMOKE_CONFIG := "user://perf_hud_smoke.cfg"
 const FORCED_CONFIG := "user://perf_hud_forced_smoke.cfg"
@@ -194,6 +195,25 @@ func _run() -> void:
 	_check(float(values["frame_max_ms"]) >= float(values["frame_avg_ms"]), "values.frame_max")
 	# No world source was attached, so the shell-specific rows stay unknown.
 	_check(int(values["agents"]) == -1 and int(values["chunks"]) == -1, "values.unknown")
+
+	# --- severity tones map onto the design-system palette -----------------
+	_check(PerfHud.fps_tone(-1.0) == Design.TEXT, "tone.fps_unknown")
+	_check(PerfHud.fps_tone(60.0) == Design.SUCCESS, "tone.fps_good")
+	_check(PerfHud.fps_tone(45.0) == Design.ACCENT, "tone.fps_warning")
+	_check(PerfHud.fps_tone(20.0) == Design.DANGER, "tone.fps_danger")
+	_check(PerfHud.frame_tone(-1.0) == Design.TEXT, "tone.frame_unknown")
+	_check(PerfHud.frame_tone(16.0) == Design.SUCCESS, "tone.frame_good")
+	_check(PerfHud.frame_tone(25.0) == Design.ACCENT, "tone.frame_warning")
+	_check(PerfHud.frame_tone(40.0) == Design.DANGER, "tone.frame_danger")
+	# The panel chrome is the shared design-system body, not a local literal.
+	var hud_panel := _hud.get_node("PerfHudRoot/PerfHudPanel") as PanelContainer
+	var hud_style: StyleBoxFlat = null
+	if hud_panel != null:
+		hud_style = hud_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	_check(
+		hud_style != null and hud_style.bg_color == Design.SURFACE,
+		"tone.panel_surface"
+	)
 
 	# --- a real source fills the shell rows ---------------------------------
 	var fake := FakeSource.new()

@@ -60,9 +60,8 @@ const PAUSE_CONFIRM_BORDER := Color(0.95, 0.52, 0.42, 0.8)
 const PAUSE_CONFIRM_TITLE_COLOR := Color(1.0, 0.9, 0.86)
 const PAUSE_CONFIRM_BODY_COLOR := Color(0.84, 0.8, 0.78)
 
-## In-world HUD. The panel is nearly opaque so terrain behind it cannot wash the
-## text out; the audit evaluates the opaque tone.
-const HUD_PANEL_BG := Color(0.06, 0.08, 0.11, 0.94)
+## In-world HUD text read by the weather forecast line. The audited HUD rows
+## below use the design-system surface/text tokens the stats column renders.
 const HUD_TEXT_COLOR := Color(0.92, 0.95, 1.0)
 
 ## Editor panels and palette accent. `editor_accent` matches the editor's own
@@ -96,9 +95,9 @@ const AUDIT_ROWS := [
 	{"name": "pause.volume.value", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "pause.confirm.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_HEADING, "large": true},
 	{"name": "pause.confirm.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "hud.treasury", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
-	{"name": "hud.population", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
-	{"name": "hud.time", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
+	{"name": "hud.treasury", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.population", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "hud.time", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "editor.accent", "fg": EDITOR_ACCENT_COLOR, "bg": EDITOR_PANEL_BG, "size_px": 13, "large": false, "fg_mode": "editor_accent"},
 	# Migrated dashboard surfaces (docs/13 §7.2). Each row represents one text
 	# role the owning widget renders, paired with the surface it draws on:
