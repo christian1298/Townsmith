@@ -491,16 +491,22 @@ fn parse_theme_args(args: &[String]) -> Result<(PathBuf, bool), String> {
     Ok((root, json))
 }
 
-/// Document path shown in diagnostics: pack-relative when possible.
+/// Stable path text for diagnostics: forward slashes on every platform.
+///
+/// `Path::display` keeps the host separator, so a Windows pack would report
+/// `ui\theme.json` where the runtime document and the docs use `ui/theme.json`.
+fn display_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Document path shown in diagnostics: pack-relative when possible, bounded.
 fn theme_document_path(pack: &ResourcePack, path: &Path) -> String {
     let base = pack
         .path
         .canonicalize()
         .unwrap_or_else(|_| pack.path.clone());
-    path.strip_prefix(&base)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+    let relative = path.strip_prefix(&base).unwrap_or(path);
+    theme::bounded(&display_path(relative))
 }
 
 fn fail_theme_loader(error: &ResourcePackError, json: bool) -> Result<(), u8> {
@@ -1135,9 +1141,9 @@ fn fail(command: &str, error: &LoadError, json: bool) -> Result<(), u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::ordered_packs;
+    use super::{display_path, ordered_packs};
     use core_city::content_loader::ContentPack;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn pack(id: &str) -> ContentPack {
         ContentPack {
@@ -1163,5 +1169,27 @@ mod tests {
         let (code, message) = ordered_packs(&packs, &unknown).expect_err("unknown id");
         assert_eq!(code, "content.order_mismatch");
         assert!(message.contains("ghost:pack"), "{message}");
+    }
+
+    #[test]
+    fn display_path_normalizes_windows_separators() {
+        // A Windows-style input normalizes on every platform: on Windows the
+        // separators are real components, on Unix they are literal characters.
+        assert_eq!(
+            display_path(Path::new(r"theme\zeta.json")),
+            "theme/zeta.json"
+        );
+        assert_eq!(
+            display_path(Path::new(r"packs\alpha\ui\theme.json")),
+            "packs/alpha/ui/theme.json"
+        );
+        assert_eq!(
+            display_path(Path::new("theme/zeta.json")),
+            "theme/zeta.json"
+        );
+        assert_eq!(
+            display_path(Path::new(r"mixed\alpha/ui/theme.json")),
+            "mixed/alpha/ui/theme.json"
+        );
     }
 }

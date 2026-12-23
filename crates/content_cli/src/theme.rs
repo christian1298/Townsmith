@@ -305,7 +305,7 @@ fn invalid(message: impl Into<String>) -> ThemeError {
 }
 
 /// Keep a diagnostic short and on one line (`pack_theme.gd::_bounded`).
-fn bounded(text: &str) -> String {
+pub(crate) fn bounded(text: &str) -> String {
     let trimmed = text.trim();
     let one_line = trimmed.replace(['\n', '\r'], " ");
     if one_line.chars().count() <= MAX_ERROR {
