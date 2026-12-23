@@ -70,13 +70,13 @@ extends RefCounted
 ## non-finite number, or the wrong type falls back to `0`, matching the way a
 ## UI list can never display an unsupported rate.
 ##
-## `ui_scale` is one of `UI_SCALES` (1.0, 1.25, 1.5 = 100/125/150%). A value
-## that does not round to one of `UI_SCALE_PERCENTS`, a non-finite number, or
-## the wrong type falls back to `1.0`. It is deliberately a root-Control font
-## scale, not `Window.content_scale_factor`: content scaling would also enlarge
-## the 3D world viewport, which this setting must not touch. `scale_font_size`
-## is the pure multiplier the menu tree uses; `--ui-scale-smoke` measures the
-## applied size.
+## `ui_scale` is one of `UI_SCALE_PERCENTS` (1.0, 1.25, 1.5, 2.0 =
+## 100/125/150/200%). A value that does not round to one of them, a non-finite
+## number, or the wrong type falls back to `1.0`; a stored percentage above the
+## largest option clamps to it. It is applied as the root window's
+## `content_scale_factor`, so menus, HUD, and 3D framing scale together.
+## `scale_font_size` is the pure multiplier the menu tree uses;
+## `--ui-scale-smoke` measures the applied size.
 ##
 ## `reduced_motion` is a bool (default false, so the shipped camera and
 ## overlay motion is unchanged). When true, camera smoothing and the campaign
@@ -248,8 +248,8 @@ const DEFAULT_VSYNC := true
 ## Display order is the UI order; 0 is uncapped and the default.
 const FPS_CAPS := [0, 30, 60, 120, 144, 240]
 const DEFAULT_FPS_CAP := 0
-## Display order is the UI order: 100%, 125%, 150%.
-const UI_SCALE_PERCENTS := [100, 125, 150]
+## Display order is the UI order: 100%, 125%, 150%, 200%.
+const UI_SCALE_PERCENTS := [100, 125, 150, 200]
 const DEFAULT_UI_SCALE := 1.0
 ## Camera look: 0.25x .. 3.0x in 0.05 steps, 1.0x (the old fixed speed) default.
 const SENSITIVITY_MIN := 0.25
@@ -541,15 +541,19 @@ static func sanitize_fps_cap(raw) -> int:
 	return value if FPS_CAPS.has(value) else DEFAULT_FPS_CAP
 
 
-## One of `UI_SCALE_PERCENTS` (100/125/150). The value is compared as a
+## One of `UI_SCALE_PERCENTS` (100/125/150/200). The value is compared as a
 ## whole-number percentage, so `1.25` saves and loads without float equality
-## surprises; anything else is `1.0`.
+## surprises; a stored percentage above the largest option clamps to it and
+## anything else is `1.0`.
 static func sanitize_ui_scale(raw) -> float:
 	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
 		return DEFAULT_UI_SCALE
 	if typeof(raw) == TYPE_FLOAT and not is_finite(raw):
 		return DEFAULT_UI_SCALE
 	var percent := roundi(float(raw) * 100.0)
+	var max_percent: int = UI_SCALE_PERCENTS[UI_SCALE_PERCENTS.size() - 1]
+	if percent > max_percent:
+		return float(max_percent) / 100.0
 	if not UI_SCALE_PERCENTS.has(percent):
 		return DEFAULT_UI_SCALE
 	return float(percent) / 100.0
@@ -567,7 +571,7 @@ static func ui_scale_index(scale: float) -> int:
 
 ## A scaled font size: the base override times the sanitized scale, rounded
 ## and floored at 1 px. The menu applies this to every `font_size` override,
-## so a 150% label is measurably larger and never leaves the world viewport.
+## so a 200% label is measurably larger and never leaves the world viewport.
 static func scale_font_size(base: int, scale: float) -> int:
 	return maxi(1, roundi(float(base) * sanitize_ui_scale(scale)))
 

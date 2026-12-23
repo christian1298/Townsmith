@@ -2,11 +2,10 @@ extends Node
 
 ## 200% UI-scale layout contract for the world surfaces (docs/13, docs/102).
 ##
-## Boots the real `world_placement.tscn` at 1920x1080, sets the root window's
-## `content_scale_factor` to 2.0 (the shipped UI-scale setting currently caps at
-## 150%, so this forward-compat probe persists nothing), and asserts the HUD,
-## the F1 dashboard, and the pause overlay stay inside the viewport with no
-## clipped text in EN, DE, and pseudo-locale.
+## Boots the real `world_placement.tscn` at 1920x1080, applies the real 200%
+## UI-scale option, and asserts the HUD, the F1 dashboard, and the pause
+## overlay stay inside the viewport with no clipped text in EN, DE, and
+## pseudo-locale.
 ##
 ## Run with:
 ##   godot --headless --path godot res://layout_200_smoke.tscn \
@@ -79,10 +78,10 @@ func _run() -> void:
 	if _save_existed:
 		_save_text = FileAccess.get_file_as_string(_save_path)
 
-	# The probe scale is set directly: `MenuSettings.apply_ui_scale` would
-	# sanitize 2.0 back to 100% while the setting caps at 150%.
+	# Use the shipped 200% option end to end rather than assigning the window
+	# factor directly, so the smoke covers the setting's own apply path.
 	var original_scale := float(get_window().content_scale_factor)
-	get_window().content_scale_factor = PROBE_SCALE
+	var applied_scale := MenuSettings.apply_ui_scale(PROBE_SCALE)
 	await _frames(3)
 
 	if _world.dashboard_visible:
@@ -91,7 +90,8 @@ func _run() -> void:
 		_world.pause_menu.resume()
 	await _frames(1)
 
-	var viewport_ok := get_viewport().get_visible_rect().size.is_equal_approx(LOGICAL_VIEWPORT)
+	var viewport_ok := get_viewport().get_visible_rect().size.is_equal_approx(LOGICAL_VIEWPORT) \
+		and is_equal_approx(applied_scale, PROBE_SCALE)
 	_checks += 1
 	for surface in SURFACES:
 		_results[surface] = true
@@ -110,7 +110,7 @@ func _run() -> void:
 	_world.i18n.set_locale("en")
 	_world._update_hud()
 	_world._update_dashboard()
-	get_window().content_scale_factor = original_scale
+	MenuSettings.apply_ui_scale(original_scale)
 	await _frames(1)
 
 	var readonly := true

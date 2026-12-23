@@ -14867,9 +14867,9 @@ func _layout_smoke_scale() -> float:
 	return 1.5
 
 
-## Apply a layout probe scale. Values the shipped setting accepts go through
-## `MenuSettings.apply_ui_scale`; a forward-compat probe above the current cap
-## sets the root window factor directly so nothing is persisted or sanitized.
+## Apply a layout probe scale. Values the setting lists go through
+## `MenuSettings.apply_ui_scale`; an unlisted original window factor is
+## restored directly so nothing is sanitized away.
 func _apply_layout_probe_scale(scale: float) -> void:
 	if MenuSettings.UI_SCALE_PERCENTS.has(roundi(scale * 100.0)):
 		MenuSettings.apply_ui_scale(scale)
@@ -14975,6 +14975,8 @@ func _run_ui_scale_smoke() -> void:
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale("1.5"), MenuSettings.DEFAULT_UI_SCALE)
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale(NAN), MenuSettings.DEFAULT_UI_SCALE)
 		or not is_equal_approx(MenuSettings.sanitize_ui_scale(1.5), 1.5)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(2.0), 2.0)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(3.0), 2.0)
 	):
 		status = "sanitize"
 	checks += 1
@@ -14995,6 +14997,12 @@ func _run_ui_scale_smoke() -> void:
 	checks += 1
 	if not is_equal_approx(_ui_scale, 1.5):
 		status = "ui_scale"
+	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(200))
+	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(200))
+	checks += 1
+	if not is_equal_approx(_ui_scale, 2.0) \
+		or not is_equal_approx(get_window().content_scale_factor, 2.0):
+		status = "ui_scale_200"
 	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(125))
 	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(125))
 	checks += 1
@@ -15018,6 +15026,9 @@ func _run_ui_scale_smoke() -> void:
 	checks += 1
 	if _settings_ui_scale.get_item_text(2) != "150%":
 		status = "en_option"
+	checks += 1
+	if _settings_ui_scale.get_item_text(3) != "200%":
+		status = "en_option_200"
 
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(absolute)
@@ -16654,6 +16665,7 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.ui_scale.100",
 		"base.ui.menu.settings.ui_scale.125",
 		"base.ui.menu.settings.ui_scale.150",
+		"base.ui.menu.settings.ui_scale.200",
 		"base.ui.menu.a11y.vsync_hint",
 		"base.ui.menu.a11y.fps_cap_hint",
 		"base.ui.menu.a11y.ui_scale_hint",
