@@ -144,7 +144,16 @@ func _ready() -> void:
 	_build_ui()
 	_apply_labels()
 	_apply_direction()
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_root.visible = false
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## overlay lives under a CanvasLayer, outside the root theme's reach; visual
+## only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(p_i18n = null) -> void:
@@ -196,13 +205,7 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	_panel.custom_minimum_size = Vector2(720.0, 0.0)
-	_panel.add_theme_stylebox_override("panel", Design.box(
-		Design.SURFACE,
-		Design.BORDER,
-		1,
-		Design.RADIUS_MODAL,
-		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
-	))
+	Design.set_style_role(_panel, "panel", _panel_style)
 	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
@@ -214,7 +217,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
-	_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_title, "font_color", "text")
 	column.add_child(_title)
 
 	_build_filter_bar(column)
@@ -224,7 +227,8 @@ func _build_ui() -> void:
 	_scroll.custom_minimum_size = Vector2(660.0, 430.0)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.focus_mode = Control.FOCUS_NONE
-	_scroll.theme = Design.scroll_theme()
+	Design.set_refresh_role(_scroll, "editor_help_scroll", _refresh_scroll)
+	_refresh_scroll()
 	column.add_child(_scroll)
 
 	_columns = VBoxContainer.new()
@@ -241,7 +245,7 @@ func _build_ui() -> void:
 	_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_empty_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_empty_label, "font_color", "text_muted")
 	_empty_label.visible = false
 	_columns.add_child(_empty_label)
 
@@ -250,7 +254,7 @@ func _build_ui() -> void:
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_hint, "font_color", "text_muted")
 	column.add_child(_hint)
 
 	_actions = HBoxContainer.new()
@@ -277,7 +281,7 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_label = Label.new()
 	_filter_label.name = "FilterLabel"
 	_filter_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_filter_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_filter_label, "font_color", "text_muted")
 	_filter_bar.add_child(_filter_label)
 
 	_filter_edit = LineEdit.new()
@@ -287,10 +291,10 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_edit.focus_mode = Control.FOCUS_ALL
 	_filter_edit.max_length = FILTER_MAX_LENGTH
 	_filter_edit.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_filter_edit.add_theme_color_override("font_color", Design.TEXT)
-	_filter_edit.add_theme_color_override("font_placeholder_color", Design.TEXT_MUTED)
-	_filter_edit.add_theme_stylebox_override("normal", Design.input())
-	_filter_edit.add_theme_stylebox_override("focus", Design.input_focus())
+	Design.set_color_role(_filter_edit, "font_color", "text")
+	Design.set_color_role(_filter_edit, "font_placeholder_color", "text_faint")
+	Design.set_style_role(_filter_edit, "normal", Design.input)
+	Design.set_style_role(_filter_edit, "focus", Design.input_focus)
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	_filter_bar.add_child(_filter_edit)
 
@@ -308,21 +312,45 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_filter_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_filter_status.add_theme_color_override("font_color", Design.ACCENT)
+	Design.set_color_role(_filter_status, "font_color", "accent")
 	_filter_status.visible = false
 	column.add_child(_filter_status)
 
 
 ## Apply a design-system button preset. The overlay lives under a CanvasLayer,
 ## so it does not inherit the root theme and every state is set explicitly.
+## The preset is recorded as a refresh role so a live theme switch re-resolves
+## it from the active palette.
 func _style_button(button: Button, kind: String) -> void:
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "editor_help_button", _render_button.bind(button, kind))
+	_render_button(button, kind)
+
+
+func _render_button(button: Button, kind: String) -> void:
 	var styles := Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+
+
+## Modal surface for the overlay panel.
+func _panel_style() -> StyleBox:
+	return Design.box(
+		Design.surface(),
+		Design.border(),
+		1,
+		Design.RADIUS_MODAL,
+		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
+	)
+
+
+## Scroll chrome depends on the active palette, so it is rebuilt on replay.
+func _refresh_scroll() -> void:
+	if _scroll != null:
+		_scroll.theme = Design.scroll_theme()
 
 
 func _build_a11y_region() -> void:
@@ -385,7 +413,7 @@ func _build_group(group: Dictionary) -> void:
 	var heading := Label.new()
 	heading.name = "Heading"
 	heading.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	heading.add_theme_color_override("font_color", Design.ACCENT)
+	Design.set_color_role(heading, "font_color", "accent")
 	box.add_child(heading)
 	_group_nodes.append({
 		"id": str(group.get("id", "")),
@@ -406,14 +434,14 @@ func _build_group(group: Dictionary) -> void:
 		keys_label.name = "Keys"
 		keys_label.custom_minimum_size = Vector2(190.0, 0.0)
 		keys_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		keys_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+		Design.set_color_role(keys_label, "font_color", "text_muted")
 		grid.add_child(keys_label)
 		var action_label := Label.new()
 		action_label.name = "Action"
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		action_label.add_theme_color_override("font_color", Design.TEXT)
+		Design.set_color_role(action_label, "font_color", "text")
 		grid.add_child(action_label)
 		_row_nodes.append({
 			"keys": keys_label,

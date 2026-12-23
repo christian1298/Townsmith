@@ -39,6 +39,7 @@ const ObjectiveCardScene = preload("res://objective_card.tscn")
 const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 const EditorColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
@@ -174,9 +175,6 @@ const PALETTE_CHIP_SIZE := Vector2(78.0, 22.0)
 const PALETTE_CHIP_SEPARATION := Vector2(6.0, 4.0)
 const PALETTE_CHIP_FONT_SIZE := 13
 const PALETTE_CHIP_A11Y_BOUND := 160
-const PALETTE_CHIP_IDLE_COLOR := Color(0.80, 0.84, 0.88)
-const PALETTE_CHIP_ACTIVE_BG := Color(0.20, 0.24, 0.30, 0.95)
-const PALETTE_CHIP_IDLE_BG := Color(0.10, 0.12, 0.15, 0.72)
 const PALETTE_CHIP_ACTIVE_BORDER := 3
 
 ## Recently used materials row (docs/98 §13b). Every material selection through
@@ -493,6 +491,9 @@ var _first_load := false
 ## Confirmation shown only when a Reset objectives request would clear a
 ## completed step. A fresh card resets without a modal.
 var _reset_dialog: ConfirmationDialog
+## Embedded dialog windows styled explicitly: they are Window children of the
+## editor root, so the CanvasLayer migration does not reach them.
+var _editor_dialogs: Array = []
 ## Coarse authoring counters for manual playtests (`--editor-playtest`).
 var _metrics
 
@@ -518,12 +519,41 @@ func _palette_active_color() -> Color:
 	return ContrastAudit.editor_accent(EditorMenuSettings.ensure_color_mode_loaded())
 
 
+## Palette chips sit on the 3D view, not a theme surface, so their tones are
+## resolved from the active theme mode instead of captured literals. The whole
+## row is re-rendered through a recorded refresh role after a live switch.
+func _palette_chip_idle_color() -> Color:
+	return Design.text()
+
+
+func _palette_chip_active_bg() -> Color:
+	return Color(Design.surface_alt(), 0.95)
+
+
+func _palette_chip_idle_bg() -> Color:
+	return Color(Design.bg(), 0.72)
+
+
+## Re-resolve every recorded semantic role after a Dark/Light/High contrast
+## switch. The editor UI lives under a CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func _apply_editor_theme() -> void:
+	Design.replay_roles(self)
+	if _grid != null:
+		_grid.apply_theme()
+	for dialog in _editor_dialogs:
+		if is_instance_valid(dialog):
+			dialog.theme = Design.build()
+
+
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
 	_i18n = EditorI18n.new()
 	_metrics = EditorMetrics.new()
 	_load_editor_prefs()
 	_load_recent_materials()
+	if not get_tree().root.theme_changed.is_connected(_apply_editor_theme):
+		get_tree().root.theme_changed.connect(_apply_editor_theme)
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
@@ -741,6 +771,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		_run_grid_smoke()
+		return
+
+	if _is_theme_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_theme_smoke")
 		return
 
 	_build_shell()
@@ -1017,13 +1054,28 @@ func _highlight_library_row() -> void:
 		var row: Button = _library_popup_list.get_child(index)
 		var on := index == _library_selection
 		row.set_meta("highlighted", on)
-		if not on:
-			row.remove_theme_color_override("font_color")
-			continue
-		row.add_theme_color_override("font_color", _palette_active_color())
-		if not row.has_focus():
+		_render_library_row(row)
+		if on and not row.has_focus():
 			row.grab_focus()
 	_update_library_copy_button()
+
+
+## Paint one library row from the active palette. Recorded as a refresh role,
+## so a Dark/Light/High contrast switch keeps the highlight readable.
+func _render_library_row(row: Button) -> void:
+	if row == null:
+		return
+	var styles := Design.button_styles(Design.BUTTON_GHOST)
+	for state in styles:
+		row.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_GHOST)
+	for item in colors:
+		row.add_theme_color_override(item, colors[item])
+	var highlighted := bool(row.get_meta("highlighted", false))
+	var tone := _palette_active_color() if highlighted else Design.text()
+	row.add_theme_color_override("font_color", tone)
+	row.add_theme_color_override("font_hover_color", tone)
+	row.add_theme_color_override("font_focus_color", tone)
 
 
 ## Up/Down own the palette material, matching the number keys. Stepping past
@@ -3923,13 +3975,7 @@ func _build_room_panel(parent: Control) -> void:
 	_room_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_room_panel.visible = false
 
-	var style := StyleBoxFlat.new()
-	style.bg_color = ContrastAudit.EDITOR_PANEL_BG
-	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(10)
-	_room_panel.add_theme_stylebox_override("panel", style)
+	Design.set_style_role(_room_panel, "panel", _overlay_panel_style)
 
 	_room_panel_label = RichTextLabel.new()
 	_room_panel_label.name = "RoomStatsText"
@@ -3939,6 +3985,7 @@ func _build_room_panel(parent: Control) -> void:
 	_room_panel_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_room_panel_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_room_panel_label.add_theme_font_size_override("normal_font_size", 13)
+	Design.set_color_role(_room_panel_label, "default_color", "text")
 	_room_panel.add_child(_room_panel_label)
 	parent.add_child(_room_panel)
 
@@ -3959,13 +4006,7 @@ func _build_history_panel(parent: Control) -> void:
 	_history_panel.offset_bottom = -16.0
 	_history_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	var style := StyleBoxFlat.new()
-	style.bg_color = ContrastAudit.EDITOR_PANEL_BG
-	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(10)
-	_history_panel.add_theme_stylebox_override("panel", style)
+	Design.set_style_role(_history_panel, "panel", _overlay_panel_style)
 
 	_history_label = RichTextLabel.new()
 	_history_label.name = "EditHistoryText"
@@ -3975,9 +4016,63 @@ func _build_history_panel(parent: Control) -> void:
 	_history_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_history_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_history_label.add_theme_font_size_override("normal_font_size", 13)
+	Design.set_color_role(_history_label, "default_color", "text")
 	_history_panel.add_child(_history_label)
 	parent.add_child(_history_panel)
 	_refresh_history_panel()
+
+
+## Read-only overlay panel chrome: a near-opaque theme surface over the 3D view
+## so the room and history panels stay readable in every theme mode.
+func _overlay_panel_style() -> StyleBox:
+	return Design.box(
+		Color(Design.surface(), 0.92),
+		Design.border(),
+		1,
+		6,
+		Vector4(10, 10, 10, 10))
+
+
+## Apply a design-system button preset to a hand-built editor control. The
+## editor UI lives under a CanvasLayer, so it does not inherit the root theme;
+## the preset is recorded as a refresh role so a live switch re-resolves it.
+func _style_editor_button(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	if button == null:
+		return
+	Design.set_refresh_role(button, "editor_button", _render_editor_button.bind(button, kind))
+	_render_editor_button(button, kind)
+
+
+func _render_editor_button(button: Button, kind: String) -> void:
+	var styles := Design.button_styles(kind)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(kind)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+
+
+## Apply and record the shared text-field chrome. The editor UI lives under a
+## CanvasLayer, so inputs do not inherit the root theme.
+func _style_editor_line_edit(edit: LineEdit) -> void:
+	if edit == null:
+		return
+	Design.set_color_role(edit, "font_color", "text")
+	Design.set_color_role(edit, "font_placeholder_color", "text_faint")
+	Design.set_color_role(edit, "font_uneditable_color", "text_muted")
+	Design.set_color_role(edit, "caret_color", "accent")
+	Design.set_style_role(edit, "normal", Design.input)
+	Design.set_style_role(edit, "focus", Design.input_focus)
+	Design.set_style_role(edit, "read_only", _read_only_input_style)
+
+
+func _read_only_input_style() -> StyleBox:
+	return Design.box(
+		Design.surface_alt(),
+		Design.border(),
+		1,
+		Design.RADIUS_SMALL,
+		Design.INPUT_MARGINS)
 
 
 ## Rebuild the panel from the stacks. Newest entries first, then the redo tail
@@ -4410,26 +4505,32 @@ func _build_ui() -> void:
 	_blueprint_name.text = _default_blueprint_name
 	_blueprint_name.custom_minimum_size = Vector2(220.0, 0.0)
 	blueprint_bar.add_child(_blueprint_name)
+	_style_editor_line_edit(_blueprint_name)
 
 	_save_button = Button.new()
 	_save_button.pressed.connect(_open_save_dialog)
 	blueprint_bar.add_child(_save_button)
+	_style_editor_button(_save_button)
 
 	_load_button = Button.new()
 	_load_button.pressed.connect(_open_load_dialog)
 	blueprint_bar.add_child(_load_button)
+	_style_editor_button(_load_button)
 
 	_library_button = Button.new()
 	_library_button.pressed.connect(_toggle_library_popup)
 	blueprint_bar.add_child(_library_button)
+	_style_editor_button(_library_button)
 
 	_new_button = Button.new()
 	_new_button.pressed.connect(_open_new_confirm)
 	blueprint_bar.add_child(_new_button)
+	_style_editor_button(_new_button)
 
 	_back_button = Button.new()
 	_back_button.pressed.connect(_open_back_confirm)
 	blueprint_bar.add_child(_back_button)
+	_style_editor_button(_back_button)
 
 	var metadata_bar := HBoxContainer.new()
 	metadata_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
@@ -4449,6 +4550,7 @@ func _build_ui() -> void:
 	_blueprint_author.text_direction = Control.TEXT_DIRECTION_LTR
 	_blueprint_author.custom_minimum_size = Vector2(110.0, 0.0)
 	metadata_bar.add_child(_blueprint_author)
+	_style_editor_line_edit(_blueprint_author)
 
 	_tags_label = Label.new()
 	_tags_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -4460,11 +4562,18 @@ func _build_ui() -> void:
 	_blueprint_tags.custom_minimum_size = Vector2(180.0, 0.0)
 	_blueprint_tags.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	metadata_bar.add_child(_blueprint_tags)
+	_style_editor_line_edit(_blueprint_tags)
 
 	_library_check = CheckBox.new()
 	_library_check.button_pressed = _library_enabled
 	_library_check.toggled.connect(_on_library_toggled)
 	metadata_bar.add_child(_library_check)
+	Design.set_color_role(_library_check, "font_color", "text")
+	Design.set_color_role(_library_check, "font_hover_color", "text")
+	Design.set_color_role(_library_check, "font_pressed_color", "text")
+	Design.set_color_role(_library_check, "font_focus_color", "text")
+	Design.set_color_role(_library_check, "checkbox_checked_color", "accent")
+	Design.set_color_role(_library_check, "checkbox_unchecked_color", "border_strong")
 
 	var directory_error := DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(BLUEPRINT_DIR))
@@ -4520,6 +4629,11 @@ func _build_ui() -> void:
 	add_child(_back_dialog)
 
 	_build_library_popup(ui)
+	_editor_dialogs = [
+		_reset_dialog, _save_dialog, _load_dialog, _library_export_dialog,
+		_library_delete_dialog, _recent_clear_dialog, _new_dialog, _back_dialog,
+	]
+	_apply_editor_theme()
 	_apply_direction()
 
 ## In-editor library browser: a bounded read-only list that loads a package
@@ -4532,6 +4646,7 @@ func _build_library_popup(parent: Control) -> void:
 	_library_popup.offset_top = -180.0
 	_library_popup.offset_bottom = 180.0
 	_library_popup.visible = false
+	Design.set_style_role(_library_popup, "panel", _overlay_panel_style)
 	parent.add_child(_library_popup)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
@@ -4540,10 +4655,12 @@ func _build_library_popup(parent: Control) -> void:
 	title.name = "LibraryTitle"
 	box.add_child(title)
 	title.add_theme_font_size_override("font_size", 16)
+	Design.set_color_role(title, "font_color", "text")
 	_library_popup_status = Label.new()
 	_library_popup_status.name = "LibraryStatus"
 	_library_popup_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_library_popup_status)
+	Design.set_color_role(_library_popup_status, "font_color", "text_muted")
 	_library_popup_status.accessibility_live = A11Y_LIVE_POLITE
 	_refresh_library_status_a11y()
 	var scroll := ScrollContainer.new()
@@ -4560,6 +4677,7 @@ func _build_library_popup(parent: Control) -> void:
 	repair.name = "LibraryRepair"
 	repair.pressed.connect(_repair_library_thumbnails)
 	actions.add_child(repair)
+	_style_editor_button(repair)
 	var copy_hash := Button.new()
 	copy_hash.name = "LibraryCopyHash"
 	copy_hash.focus_mode = Control.FOCUS_ALL
@@ -4567,23 +4685,28 @@ func _build_library_popup(parent: Control) -> void:
 	copy_hash.visible = false
 	copy_hash.pressed.connect(copy_library_hash)
 	actions.add_child(copy_hash)
+	_style_editor_button(copy_hash)
 	_library_copy_button = copy_hash
 	var export := Button.new()
 	export.name = "LibraryExport"
 	export.pressed.connect(_open_library_export)
 	actions.add_child(export)
+	_style_editor_button(export)
 	var delete := Button.new()
 	delete.name = "LibraryDelete"
 	delete.pressed.connect(_open_library_delete_confirm)
 	actions.add_child(delete)
+	_style_editor_button(delete)
 	var refresh := Button.new()
 	refresh.name = "LibraryRefresh"
 	refresh.pressed.connect(_refresh_library_popup)
 	actions.add_child(refresh)
+	_style_editor_button(refresh)
 	var close := Button.new()
 	close.name = "LibraryClose"
 	close.pressed.connect(_close_library_popup)
 	actions.add_child(close)
+	_style_editor_button(close)
 	_library_popup.set_meta("refresh", refresh)
 	_library_popup.set_meta("close", close)
 	_library_popup.set_meta("repair", repair)
@@ -4723,6 +4846,7 @@ func _refresh_library_popup() -> void:
 		button.focus_entered.connect(_select_library_row.bind(hash))
 		button.mouse_entered.connect(_select_library_row.bind(hash))
 		_library_popup_list.add_child(button)
+		Design.set_refresh_role(button, "editor_library_row", _render_library_row.bind(button))
 	var visible_hashes := _library_visible_hashes()
 	if not _library_selected_hash.is_empty():
 		if not visible_hashes.has(_library_selected_hash):
@@ -5316,6 +5440,10 @@ func _build_snap_row(ui: Control) -> void:
 	_snap_toggle.button_pressed = snap_enabled
 	_snap_toggle.toggled.connect(_on_snap_toggled)
 	_snap_row.add_child(_snap_toggle)
+	for item in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		Design.set_color_role(_snap_toggle, item, "text")
+	Design.set_color_role(_snap_toggle, "button_checked_color", "accent")
+	Design.set_color_role(_snap_toggle, "button_unchecked_color", "border_strong")
 	_snap_step_option = OptionButton.new()
 	_snap_step_option.name = "SnapStep"
 	for step in SNAP_STEPS:
@@ -5323,6 +5451,7 @@ func _build_snap_row(ui: Control) -> void:
 	_snap_step_option.selected = maxi(0, SNAP_STEPS.find(snap_step_m))
 	_snap_step_option.item_selected.connect(_on_snap_step_selected)
 	_snap_row.add_child(_snap_step_option)
+	_style_editor_button(_snap_step_option)
 	ui.add_child(_snap_row)
 
 
@@ -5399,7 +5528,8 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	label.set_anchors_and_offsets_preset(preset)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.add_theme_font_size_override("font_size", 16)
-	label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	Design.set_color_role(label, "font_color", "text")
+	Design.set_color_role(label, "font_shadow_color", "bg")
 	label.add_theme_constant_override("shadow_offset_x", 1)
 	label.add_theme_constant_override("shadow_offset_y", 1)
 	parent.add_child(label)
@@ -5723,30 +5853,41 @@ func _add_palette_chip(key: String, number: int) -> void:
 	chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	chip.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
 	_palette_chips_flow.add_child(chip)
+	var index := _palette_chips.size()
 	_palette_chips.append(chip)
 	_palette_chip_keys.append(key)
 	_palette_chip_numbers.append(number)
+	Design.set_refresh_role(chip, "editor_palette_chip", _refresh_palette_chip.bind(index))
 
 ## Rebuild every chip's text, tooltip, screen-reader text, and highlight. Runs
 ## on material/prop selection, locale switches, and structure changes; never
 ## touches `_active_material`, `_active_prop`, `_history`, or `_redo`.
 func _refresh_palette_chips() -> void:
 	for index in _palette_chips.size():
-		var chip: Label = _palette_chips[index]
-		var key: String = _palette_chip_keys[index]
-		var text: String = _i18n.t("base.editor.palette.chip", [
-			_palette_chip_numbers[index], _palette_entry_name(key)])
-		var description := _palette_entry_description(key)
-		chip.text = text
-		chip.tooltip_text = description
-		chip.accessibility_name = _bounded_to(text, PALETTE_CHIP_A11Y_BOUND)
-		chip.accessibility_description = _bounded_to(
-			description, maxi(1, PALETTE_CHIP_A11Y_BOUND - text.length()))
-		_apply_palette_chip_style(chip, _palette_key_is_active(key))
+		_refresh_palette_chip(index)
+
+
+## Re-render one chip from the current selection and theme mode. Recorded as a
+## refresh role, so a Dark/Light/High contrast switch recolours the row in
+## place without changing any selection state.
+func _refresh_palette_chip(index: int) -> void:
+	if index < 0 or index >= _palette_chips.size():
+		return
+	var chip: Label = _palette_chips[index]
+	var key: String = _palette_chip_keys[index]
+	var text: String = _i18n.t("base.editor.palette.chip", [
+		_palette_chip_numbers[index], _palette_entry_name(key)])
+	var description := _palette_entry_description(key)
+	chip.text = text
+	chip.tooltip_text = description
+	chip.accessibility_name = _bounded_to(text, PALETTE_CHIP_A11Y_BOUND)
+	chip.accessibility_description = _bounded_to(
+		description, maxi(1, PALETTE_CHIP_A11Y_BOUND - text.length()))
+	_apply_palette_chip_style(chip, _palette_key_is_active(key))
 
 func _apply_palette_chip_style(chip: Label, active: bool) -> void:
 	var box := StyleBoxFlat.new()
-	box.bg_color = PALETTE_CHIP_ACTIVE_BG if active else PALETTE_CHIP_IDLE_BG
+	box.bg_color = _palette_chip_active_bg() if active else _palette_chip_idle_bg()
 	box.set_corner_radius_all(4)
 	box.set_content_margin_all(1.0)
 	box.content_margin_left = 6.0
@@ -5756,7 +5897,7 @@ func _apply_palette_chip_style(chip: Label, active: bool) -> void:
 		box.border_color = _palette_active_color()
 	chip.add_theme_stylebox_override("normal", box)
 	chip.add_theme_color_override("font_color",
-		_palette_active_color() if active else PALETTE_CHIP_IDLE_COLOR)
+		_palette_active_color() if active else _palette_chip_idle_color())
 
 func _palette_entry_name(key: String) -> String:
 	if key.begins_with("material:"):
@@ -5797,7 +5938,7 @@ func _palette_chip_is_active(index: int) -> bool:
 		return false
 	var flat := box as StyleBoxFlat
 	return flat.border_width_left == PALETTE_CHIP_ACTIVE_BORDER \
-		and flat.bg_color.is_equal_approx(PALETTE_CHIP_ACTIVE_BG) \
+		and flat.bg_color.is_equal_approx(_palette_chip_active_bg()) \
 		and chip.get_theme_color("font_color").is_equal_approx(_palette_active_color())
 
 ## Numbers of the chips currently drawn as active, in palette order.
@@ -5855,7 +5996,7 @@ func _build_recent_materials_row(parent: Control) -> void:
 	_recent_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_recent_title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_recent_title_label.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
-	_recent_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	Design.set_color_role(_recent_title_label, "font_shadow_color", "bg")
 	_recent_title_label.add_theme_constant_override("shadow_offset_x", 1)
 	_recent_title_label.add_theme_constant_override("shadow_offset_y", 1)
 	header.add_child(_recent_title_label)
@@ -5867,6 +6008,7 @@ func _build_recent_materials_row(parent: Control) -> void:
 	_recent_clear_button.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
 	_recent_clear_button.pressed.connect(_open_recent_clear_confirm)
 	header.add_child(_recent_clear_button)
+	_style_editor_button(_recent_clear_button, Design.BUTTON_GHOST)
 
 	_recent_chips_flow = HFlowContainer.new()
 	_recent_chips_flow.name = "RecentMaterialChips"
@@ -5888,6 +6030,7 @@ func _build_recent_materials_row(parent: Control) -> void:
 		chip.pressed.connect(_activate_recent_chip.bind(index))
 		_recent_chips_flow.add_child(chip)
 		_recent_chips.append(chip)
+		Design.set_refresh_role(chip, "editor_recent_chip", _refresh_recent_chip.bind(index))
 
 	_recent_empty_label = Label.new()
 	_recent_empty_label.name = "RecentMaterialsEmpty"
@@ -5895,7 +6038,7 @@ func _build_recent_materials_row(parent: Control) -> void:
 	_recent_empty_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_recent_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_recent_empty_label.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
-	_recent_empty_label.add_theme_color_override("font_color", Color(0.72, 0.77, 0.84))
+	Design.set_color_role(_recent_empty_label, "font_color", "text_muted")
 	_recent_row.add_child(_recent_empty_label)
 	_refresh_recent_materials()
 
@@ -6250,13 +6393,14 @@ func _refresh_recent_materials() -> void:
 
 func _apply_recent_chip_style(chip: Button, active: bool) -> void:
 	var accent := _palette_active_color()
+	var text_color := accent if active else Design.text()
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var box := StyleBoxFlat.new()
-		box.bg_color = PALETTE_CHIP_ACTIVE_BG if active else PALETTE_CHIP_IDLE_BG
+		box.bg_color = _palette_chip_active_bg() if active else _palette_chip_idle_bg()
 		if state == "hover" and not active:
-			box.bg_color = Color(0.17, 0.20, 0.26, 0.9)
+			box.bg_color = Color(Design.surface_raised(), 0.9)
 		elif state == "pressed":
-			box.bg_color = PALETTE_CHIP_ACTIVE_BG
+			box.bg_color = _palette_chip_active_bg()
 		box.set_corner_radius_all(4)
 		box.set_content_margin_all(1.0)
 		box.content_margin_left = 6.0
@@ -6268,11 +6412,23 @@ func _apply_recent_chip_style(chip: Button, active: bool) -> void:
 			box.set_border_width_all(2)
 			box.border_color = accent
 		chip.add_theme_stylebox_override(state, box)
-	var text_color := accent if active else Color(0.86, 0.89, 0.93)
 	chip.add_theme_color_override("font_color", text_color)
-	chip.add_theme_color_override("font_focus_color", accent if active else Color(0.96, 0.98, 1.0))
-	chip.add_theme_color_override("font_hover_color", accent if active else Color(0.96, 0.98, 1.0))
+	chip.add_theme_color_override("font_focus_color", accent if active else Design.text())
+	chip.add_theme_color_override("font_hover_color", accent if active else Design.text())
 	chip.add_theme_color_override("font_pressed_color", accent)
+
+
+## Re-render one recent chip from the current selection and theme mode. Recorded
+## as a refresh role, so a live theme switch recolours visible chips in place
+## without touching focus or the persisted recent list.
+func _refresh_recent_chip(index: int) -> void:
+	if index < 0 or index >= _recent_chips.size():
+		return
+	var chip: Button = _recent_chips[index]
+	if not chip.visible:
+		return
+	var id := int(chip.get_meta("material_id", 0))
+	_apply_recent_chip_style(chip, _active_prop < 0 and id == _active_material)
 
 
 func _refresh_recent_accessibility(title: String = "") -> void:
@@ -9607,6 +9763,197 @@ func _run_grid_smoke() -> void:
 
 func _is_grid_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--grid-smoke")
+
+
+## Headless Light/High contrast contract for the editor shell (docs/13 §7.2).
+##
+## Builds the real editor UI (and the 3D build grid) under a forced Dark
+## baseline, switches the root theme through `UiTheme.apply_mode()` exactly
+## like the Settings Theme row, and requires the shell labels, toolbar
+## buttons, palette/recent chips, room/history panels, library popup,
+## help/onboarding overlays, objective card, and grid ruler to re-resolve from
+## the active palette. Every audited text pair clears WCAG AA, Light has no
+## dark surface left, and switching back to Dark restores the opening colours.
+## Prints `EDITOR_THEME status=ok checks=N light=1 hc=1 switch=1 contrast=1
+## restore=1`.
+func _run_theme_smoke() -> void:
+	await get_tree().process_frame
+	var ui_theme = get_node_or_null("/root/UiTheme")
+	var failures: PackedStringArray = PackedStringArray()
+	var checks := 0
+	if ui_theme == null:
+		print("EDITOR_THEME status=error checks=0 problem=no_autoload")
+		get_tree().quit(1)
+		return
+	ui_theme.apply_mode(Design.MODE_DARK)
+	await get_tree().process_frame
+	_set_grid(true)
+	await get_tree().process_frame
+
+	var dark := _theme_snapshot()
+	checks += _theme_expect(failures, "dark", dark, Design.MODE_DARK)
+	checks += _theme_contrast(failures, "dark", dark)
+
+	for mode in [Design.MODE_LIGHT, Design.MODE_HIGH_CONTRAST]:
+		ui_theme.apply_mode(mode)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var snapshot := _theme_snapshot()
+		checks += _theme_expect(failures, mode, snapshot, mode)
+		checks += _theme_contrast(failures, mode, snapshot)
+		for key in dark:
+			checks += 1
+			if snapshot.get(key) == dark[key]:
+				failures.append("%s.switch.%s" % [mode, key])
+
+	ui_theme.apply_mode(Design.MODE_DARK)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var restored := _theme_snapshot()
+	for key in dark:
+		checks += 1
+		if restored.get(key) != dark[key]:
+			failures.append("restore.%s" % key)
+
+	if failures.is_empty():
+		print((
+			"EDITOR_THEME status=ok checks=%d light=1 hc=1 switch=1 "
+			+ "contrast=1 restore=1"
+		) % checks)
+		get_tree().quit(0)
+		return
+	push_error("Editor theme smoke failed: " + ", ".join(failures))
+	print("EDITOR_THEME status=error checks=%d failures=%s" % [
+		checks, ",".join(failures)])
+	get_tree().quit(1)
+
+
+func _is_theme_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--theme-smoke")
+
+
+## One colour per named editor surface, read back from the live controls so the
+## contract audits what actually renders.
+func _theme_snapshot() -> Dictionary:
+	var chip_style: StyleBoxFlat = _palette_chips[0].get_theme_stylebox("normal")
+	var room_style: StyleBoxFlat = _room_panel.get_theme_stylebox("panel")
+	var history_style: StyleBoxFlat = _history_panel.get_theme_stylebox("panel")
+	var library_style: StyleBoxFlat = _library_popup.get_theme_stylebox("panel")
+	var save_style: StyleBoxFlat = _save_button.get_theme_stylebox("normal")
+	var help_style: StyleBoxFlat = _help._panel.get_theme_stylebox("panel")
+	var onboarding_style: StyleBoxFlat = _onboarding._panel.get_theme_stylebox("panel")
+	var objective_style: StyleBoxFlat = _objectives._panel.get_theme_stylebox("panel")
+	return {
+		"label.text": _palette_label.get_theme_color("font_color"),
+		"label.shadow": _palette_label.get_theme_color("font_shadow_color"),
+		"status.text": _status_label.get_theme_color("font_color"),
+		"stats.text": _stats_label.get_theme_color("font_color"),
+		"help.text": _help_label.get_theme_color("font_color"),
+		"language.text": _language_label.get_theme_color("font_color"),
+		"cell.text": _cell_readout.get_theme_color("font_color"),
+		"chip.text": _palette_chips[0].get_theme_color("font_color"),
+		"chip.bg": chip_style.bg_color,
+		"chip.border": chip_style.border_color,
+		"recent_empty.text": _recent_empty_label.get_theme_color("font_color"),
+		"recent_title.shadow": _recent_title_label.get_theme_color("font_shadow_color"),
+		"room.bg": room_style.bg_color,
+		"room.border": room_style.border_color,
+		"room.text": _room_panel_label.get_theme_color("default_color"),
+		"history.bg": history_style.bg_color,
+		"history.text": _history_label.get_theme_color("default_color"),
+		"library.bg": library_style.bg_color,
+		"library.title": (_library_popup.get_meta("title") as Label).get_theme_color("font_color"),
+		"library.status": _library_popup_status.get_theme_color("font_color"),
+		"save_button.bg": save_style.bg_color,
+		"save_button.text": _save_button.get_theme_color("font_color"),
+		"input.bg": (_blueprint_name.get_theme_stylebox("normal") as StyleBoxFlat).bg_color,
+		"input.text": _blueprint_name.get_theme_color("font_color"),
+		"snap_option.bg": (_snap_step_option.get_theme_stylebox("normal") as StyleBoxFlat).bg_color,
+		"snap_option.text": _snap_step_option.get_theme_color("font_color"),
+		"dialog.bg": _save_dialog.get_theme_stylebox("panel").bg_color,
+		"help.panel": help_style.bg_color,
+		"help.title": _help._title.get_theme_color("font_color"),
+		"help.keys": (_help._row_nodes[0]["keys"] as Label).get_theme_color("font_color"),
+		"onboarding.panel": onboarding_style.bg_color,
+		"onboarding.title": _onboarding._title.get_theme_color("font_color"),
+		"objective.panel": objective_style.bg_color,
+		"objective.title": _objectives._title.get_theme_color("font_color"),
+		"objective.progress": _objectives._progress.get_theme_color("font_color"),
+		"grid.label": _grid._labels[0].modulate,
+		"grid.outline": _grid._labels[0].outline_modulate,
+	}
+
+
+## Surfaces must be light in Light and dark in Dark/High contrast; text is the
+## opposite tone. This is the "no dark-only surface remains" assertion.
+const THEME_SURFACES := [
+	"chip.bg", "room.bg", "history.bg", "library.bg", "save_button.bg",
+	"input.bg", "snap_option.bg", "dialog.bg",
+	"help.panel", "onboarding.panel", "objective.panel",
+]
+const THEME_TEXTS := [
+	"label.text", "status.text", "chip.text", "recent_empty.text",
+	"room.text", "history.text", "help.title", "onboarding.title",
+	"objective.title", "input.text", "snap_option.text",
+]
+
+
+func _theme_expect(
+		failures: PackedStringArray, phase: String,
+		snapshot: Dictionary, mode: String) -> int:
+	var n := 0
+	var light := mode == Design.MODE_LIGHT
+	for key in THEME_SURFACES:
+		n += 1
+		var value: Color = snapshot.get(key, Color.MAGENTA)
+		var lum := ContrastAudit.relative_luminance(value)
+		var ok := lum > 0.5 if light else lum < 0.5
+		if not ok:
+			failures.append("%s.surface.%s=%.3f" % [phase, key, lum])
+	for key in THEME_TEXTS:
+		n += 1
+		var value: Color = snapshot.get(key, Color.MAGENTA)
+		var lum := ContrastAudit.relative_luminance(value)
+		# Dark is the baseline: its muted tones are legitimately dim, so the
+		# text tone is only classified in the accessibility variants.
+		var ok := true
+		if mode != Design.MODE_DARK:
+			ok = lum < 0.5 if light else lum > 0.5
+		if not ok:
+			failures.append("%s.text.%s=%.3f" % [phase, key, lum])
+	return n
+
+
+func _theme_contrast(
+		failures: PackedStringArray, phase: String,
+		snapshot: Dictionary) -> int:
+	var n := 0
+	var pairs := {
+		"label_halo": ["label.text", "label.shadow"],
+		"chip_active": ["chip.text", "chip.bg"],
+		"room": ["room.text", "room.bg"],
+		"history": ["history.text", "history.bg"],
+		"library_title": ["library.title", "library.bg"],
+		"library_status": ["library.status", "library.bg"],
+		"save_button": ["save_button.text", "save_button.bg"],
+		"input": ["input.text", "input.bg"],
+		"snap_option": ["snap_option.text", "snap_option.bg"],
+		"help_title": ["help.title", "help.panel"],
+		"help_keys": ["help.keys", "help.panel"],
+		"onboarding_title": ["onboarding.title", "onboarding.panel"],
+		"objective_title": ["objective.title", "objective.panel"],
+		"objective_progress": ["objective.progress", "objective.panel"],
+		"grid_label": ["grid.label", "grid.outline"],
+	}
+	for name in pairs:
+		var pair: Array = pairs[name]
+		var fg: Color = snapshot.get(pair[0], Color.MAGENTA)
+		var bg: Color = snapshot.get(pair[1], Color.MAGENTA)
+		var value := ContrastAudit.ratio(fg, bg)
+		n += 1
+		if not ContrastAudit.passes(value, false):
+			failures.append("%s.contrast.%s=%.2f" % [phase, name, value])
+	return n
 
 ## Palette chip contract (docs/98 §13).
 ##

@@ -119,7 +119,7 @@ const AUDIT_ROWS := [
 	{"name": "hud.bulldoze", "fg_token": "danger", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "hud.road_width", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "hud.build_pad", "fg_token": "text_muted", "bg_token": "surface_alt", "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "editor.accent", "fg": EDITOR_ACCENT_COLOR, "bg": EDITOR_PANEL_BG, "size_px": 13, "large": false, "fg_mode": "editor_accent"},
+	{"name": "editor.accent", "fg_mode": "editor_accent", "bg_token": "surface", "size_px": 13, "large": false},
 	# Migrated dashboard surfaces (docs/13 §7.2). Each row represents one text
 	# role the owning widget renders, paired with the surface it draws on:
 	# `surface` for panel bodies, `surface_alt` for header strips / resting
@@ -288,10 +288,21 @@ static func _readable_on(accent: Color, background: Color) -> Color:
 
 
 ## Editor palette accent for a colour mode, mirroring `editor.gd`'s rule.
-static func editor_accent(mode) -> Color:
+## `theme_mode` defaults to the active theme; the Light and High contrast
+## variants use their own accent so small accent text stays readable on the
+## paper/black surfaces.
+static func editor_accent(mode, theme_mode = null) -> Color:
+	var theme_id := Design.mode() if theme_mode == null else Design.sanitize_mode(theme_mode)
 	if ColorMode.sanitize(mode) == "off":
+		if theme_id == Design.MODE_LIGHT:
+			return Design.LIGHT_ACCENT
+		if theme_id == Design.MODE_HIGH_CONTRAST:
+			return Design.HC_ACCENT
 		return EDITOR_ACCENT_COLOR
-	return ColorMode.semantic(mode, "selection")
+	var accent := ColorMode.semantic(mode, "selection")
+	if theme_id == Design.MODE_LIGHT:
+		return _readable_on(accent, Design.LIGHT_SURFACE)
+	return accent
 
 
 ## Resolve `AUDIT_ROWS` for one colour mode and theme mode. Entries keep the
@@ -322,7 +333,7 @@ static func audit_rows(
 		if source == "menu_accent":
 			entry["fg"] = menu_accent(mode, theme_mode)
 		elif source == "editor_accent":
-			entry["fg"] = editor_accent(mode)
+			entry["fg"] = editor_accent(mode, theme_mode)
 		for key in ["fg_mode", "fg_token", "bg_token", "bg_chip", "bg_tint"]:
 			entry.erase(key)
 		rows.append(entry)
