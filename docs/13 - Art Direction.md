@@ -477,6 +477,45 @@ environment. Fonts, GPU drivers, and the Godot build can move hashes on other
 hardware; local comparisons also need the local baseline PNGs, so refresh with
 `--update` when the reference is intentionally re-baselined.
 
+#### Capture matrix (manual visual review)
+
+`scripts/visual_matrix.sh` renders the same six UI states as a full review
+matrix: every theme at every UI scale, 54 PNGs at 1920x1080.
+
+| Axis | Values |
+|---|---|
+| Theme | `dark`, `light`, `high_contrast` |
+| UI scale | `100`, `150`, `200` percent |
+| View | main menu, Settings overlay, HUD, F1 dashboard, Build catalog, District overview |
+
+```bash
+./scripts/visual_matrix.sh                       # full 3 x 3 x 6 matrix
+./scripts/visual_matrix.sh --themes dark,light
+./scripts/visual_matrix.sh --scales 100,200 --views hud,dashboard
+```
+
+- Output: `/tmp/opencode/ui-matrix/<theme>/<scale>/<view>.png`
+  (`VISUAL_MATRIX_DIR` overrides). PNGs are review artifacts and are never
+  committed.
+- `high_contrast` is the shipped high-contrast **color mode** on the dark
+  theme. The design system has only dark and light theme modes, so the matrix
+  reports the color mode as its own column instead of pretending it is a third
+  theme.
+- UI scale uses the viewport's 2D size override: the UI is laid out in the same
+  logical viewport as the app's `content_scale_factor` (960x540 at 200%), then
+  stretched back to 1920x1080. Text is therefore upscaled rather than
+  re-rasterized at the higher scale; layout, clipping, and contrast are what the
+  matrix reviews.
+- The harness applies the built theme through a wrapper `Control`, because a
+  `SubViewport` is its own theme scope and does not inherit the window theme.
+  The isolated `user://` still holds the theme/scale/reduced-motion settings the
+  real scenes read on `_ready`.
+- The matrix is a review aid, not a gate: there is no baseline, manifest, or
+  pass/fail threshold. Use the regression harness above for change detection.
+- Display-backed only, exactly like the regression harness
+  (`DISPLAY`/`WAYLAND_DISPLAY` or `xvfb-run`); the headless dummy renderer
+  cannot read back a viewport texture.
+
 #### CI
 
 `.github/workflows/ci.yml` runs the harness in the **advisory** `UI visual
