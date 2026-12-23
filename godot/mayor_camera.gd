@@ -117,12 +117,17 @@ func ease_to_view(view: Dictionary, seconds: float) -> Tween:
 	cancel_view_ease()
 	if view.is_empty():
 		return null
+	# Reduced motion owns every camera ease: the owning scene's opt-in and the
+	# live persisted setting both collapse the span to an instant apply.
+	if reduced_motion or MenuSettings.ensure_reduced_motion_loaded():
+		seconds = 0.0
 	if not is_finite(seconds) or seconds <= 0.0:
 		apply_view(view)
 		return null
 	var from := capture_view()
 	var to := view.duplicate()
 	var span := seconds
+	# reduced-motion: handled - the span above is already zero when it is on.
 	_view_tween = create_tween()
 	_view_tween.set_trans(Tween.TRANS_SINE)
 	_view_tween.set_ease(Tween.EASE_IN_OUT)
