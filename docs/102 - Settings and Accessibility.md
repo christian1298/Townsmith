@@ -820,6 +820,8 @@ The HUD lives under a `CanvasLayer`, so it does not inherit the root theme. `wor
 
 All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `duration()` is the single gate: it returns `0.0` when **Reduced motion** is On and otherwise clamps the request to 150 ms. `fade_in`, `fade_out`, and `slide_in` apply the final state in the calling frame with no Tween under reduced motion. `cancel()` kills a live tween and writes its target alpha (and resting position), so a control is never stranded at a partial fade; starting a second transition on the same control cancels the first.
 
+New tween call sites must either live in `ui_motion.gd` or carry a `# reduced-motion: handled` annotation explaining the gate, and a file that uses `UiMotion` must preload it. `scripts/smoke_reduced_motion_audit.sh` enforces that convention across every shipped root script (smoke scripts are exempt), rejects `tween_property()` outside the helper, and re-checks the behaviour: On returns no Tween with the final alpha/resting position and snaps a Mayor camera recall, Off keeps the requested 120 ms under the 150 ms UI cap and the 250 ms camera cap. Marker: `REDUCED_MOTION_AUDIT status=ok checks=<n> files=<n> tween_sites=<n> handled=<n> instant=1 capped=1`.
+
 | Surface | Helper | Span | Reduced motion |
 |---|---|---|---|
 | Pause menu open/close | `fade_in`/`fade_out` + `slide_in` | 120 ms open, 100 ms close | Instant; Resume is focused before the tween starts |
@@ -1182,6 +1184,7 @@ GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_dates.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
+GODOT=/path/to/godot ./scripts/smoke_reduced_motion_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh

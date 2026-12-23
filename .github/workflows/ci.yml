@@ -485,6 +485,7 @@ jobs:
             smoke_profile_settings \
             smoke_profile_picker \
             smoke_reduced_motion_ui \
+            smoke_reduced_motion_audit \
             smoke_mod_selection \
             smoke_mod_selection_export \
             smoke_menu_settings \
