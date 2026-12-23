@@ -184,9 +184,9 @@ A construction site must read as **work in progress**, not a missing building.
 ## 7. UI and UX art
 
 - **City-builder dashboard:** clear hierarchy, readable numbers, trends.
-- **Dark and light themes.** Dark is the default for long sessions; light is the
-  accessibility variant. Both ship in §7.1, and the five colour modes and UI
-  scale layer on top of the active theme.
+- **Dark, light, and high-contrast themes.** Dark is the default for long
+  sessions; light and high contrast are the accessibility variants. All ship in
+  §7.1, and the five colour modes and UI scale layer on top of the active theme.
 - **Colorblind-safe overlays:** use patterns, icons, and labels, not just red/green.
 - **Scalable text:** 100–200% UI scale; no fixed pixel fonts.
 - **Icons:** simple, consistent, 2 px strokes; material icons match the palette.
@@ -198,18 +198,19 @@ A construction site must read as **work in progress**, not a missing building.
 ### 7.1 Design system foundation
 
 The shared UI foundation is `godot/ui_theme.gd`, applied by the `UiTheme`
-autoload (`get_tree().root.theme = UiTheme.build()`). Two token sets share one
-component factory: the default **dark** dashboard and the **light**
-accessibility variant from §7's "Default to dark for long sessions; light for
-accessibility". `mode()`/`set_mode("dark"|"light")` select the active set,
-`build()` follows it, `build_light()`/`build_dark()` are explicit, and the
-autoload's `apply_mode()` re-applies the root theme live. The choice persists
-as `[accessibility] ui_theme` in the active profile (Settings **Theme** row:
-preview live, Save persists, Cancel restores, Reset defaults returns Dark).
-It is a **fallback** theme: existing per-control `add_theme_*_override` calls
-keep winning, and surfaces migrate to the tokens one panel at a time.
-Migration is visual only: it must not change control structure, focus order,
-text, or behavior.
+autoload (`get_tree().root.theme = UiTheme.build()`). Three token sets share one
+component factory: the default **dark** dashboard, the **light** accessibility
+variant from §7's "Default to dark for long sessions; light for accessibility",
+and a **high contrast** maximum-contrast variant on pure black/white surfaces.
+`mode()`/`set_mode("dark"|"light"|"high_contrast")` select the active set,
+`build()` follows it, `build_dark()`/`build_light()`/`build_high_contrast()` are
+explicit, and the autoload's `apply_mode()` re-applies the root theme live. The
+choice persists as `[accessibility] ui_theme` in the active profile (Settings
+**Theme** row: Dark / Light / High contrast; preview live, Save persists, Cancel
+restores, Reset defaults returns Dark). It is a **fallback** theme: existing
+per-control `add_theme_*_override` calls keep winning, and surfaces migrate to
+the tokens one panel at a time. Migration is visual only: it must not change
+control structure, focus order, text, or behavior.
 
 **Palette (dark dashboard)**
 
@@ -255,11 +256,37 @@ text, or behavior.
 | `info` | `#1D5B8C` | Informational status |
 | `focus` | `#6D4700` | Focus indicator |
 
-Both sets clear WCAG AA: `text`, `text_muted`, and `text_faint` ≥ 4.5:1 on
-`surface` and `bg` (`text_faint` also clears `surface_alt`: 4.64:1 dark,
-4.63:1 light), `on_accent` ≥ 4.5:1 on `accent`, and `accent`/`focus` ≥ 3:1 for
-large text and non-text UI. `text_faint` stays a visible step below
-`text_muted` (1.38:1 dark, 1.30:1 light) so the hierarchy does not collapse.
+**Palette (high contrast variant)**
+
+| Token | Hex | Role |
+|---|---|---|
+| `bg` | `#000000` | Pure black background behind every surface |
+| `surface` | `#000000` | Default card / panel fill |
+| `surface_alt` | `#1A1A1A` | Inputs, list rows, resting buttons |
+| `surface_raised` | `#262626` | Popups, hovered rows |
+| `border` | `#FFFFFF` | Hairline borders and separators |
+| `border_strong` | `#FFFFFF` | Emphasised borders, scrollbar grabs |
+| `text` | `#FFFFFF` | Primary text (21:1 on surface and bg) |
+| `text_muted` | `#CCCCCC` | Secondary text (13.1:1 on surface) |
+| `text_faint` | `#A6A6A6` | Disabled / placeholder text (8.6:1 on surface, 7.15:1 on surface_alt) |
+| `accent` | `#FFD60A` | Boosted amber: focus, selection, primary fills, large text |
+| `accent_hover` | `#FFE45C` | Primary hover |
+| `accent_pressed` | `#E6BE00` | Primary pressed |
+| `on_accent` | `#000000` | Text/icons on an accent fill |
+| `danger` | `#FF6B6B` | Destructive actions and errors |
+| `success` | `#6BFF9E` | Positive status |
+| `info` | `#7CC7FF` | Informational status |
+| `focus` | `#FFFFFF` | Focus indicator |
+
+Both dark and light sets clear WCAG AA: `text`, `text_muted`, and `text_faint`
+≥ 4.5:1 on `surface` and `bg` (`text_faint` also clears `surface_alt`: 4.64:1
+dark, 4.63:1 light), `on_accent` ≥ 4.5:1 on `accent`, and `accent`/`focus` ≥ 3:1
+for large text and non-text UI. `text_faint` stays a visible step below
+`text_muted` (1.38:1 dark, 1.30:1 light) so the hierarchy does not collapse. The
+high contrast set goes further: primary `text` clears WCAG AAA (7:1) on
+`surface` and `bg` (21:1), `text_muted` clears AAA (13.1:1), and `text_faint`
+clears AAA on `surface` (8.6:1) and on `surface_alt` (7.15:1) while staying a
+1.52:1 step below muted.
 
 **Spacing** (px at 100% scale): `XS 4 · S 8 · M 12 · L 16 · XL 24 · XXL 32`.
 
@@ -294,19 +321,21 @@ migrates.
   fills, and large text. Body copy is `text`; `text_muted` is the secondary
   tone; `text_faint` is the disabled/placeholder tone and still clears AA on
   every text surface.
-- **Contrast:** WCAG 2.1 AA is a headless contract. `text`, `text_muted`, and
-  `text_faint` clear 4.5:1 on `surface` and `bg` (`text_faint` also on
-  `surface_alt`), `on_accent` clears 4.5:1 on `accent`, and accent/focus clear
-  the 3:1 large-text and non-text floor.
+- **Contrast:** WCAG 2.1 AA is a headless contract (AAA for primary text in
+  the high contrast variant). `text`, `text_muted`, and `text_faint` clear
+  4.5:1 on `surface` and `bg` (`text_faint` also on `surface_alt`), `on_accent`
+  clears 4.5:1 on `accent`, and accent/focus clear the 3:1 large-text and
+  non-text floor.
 - **Settings still apply on top:** UI scale multiplies the px tokens through
   `content_scale_factor`, and the colour-mode remaps (docs/102) keep
   overriding semantic widget colours.
 - **Resource packs** may replace the theme (docs/06); these tokens are the
   default pack.
-- **Theme variants:** the dark dashboard is the default and the light
-  accessibility variant is the second token set (`build_light()`), selected by
-  the Settings **Theme** row; the five colour-mode remaps (docs/102) and UI
-  scale layer on top of whichever theme is active.
+- **Theme variants:** the dark dashboard is the default; the light
+  accessibility variant (`build_light()`) and the high contrast variant
+  (`build_high_contrast()`) are the other token sets, selected by the Settings
+  **Theme** row; the five colour-mode remaps (docs/102) and UI scale layer on
+  top of whichever theme is active.
 
 Scenes whose root is a Control inherit the root theme automatically. UI hosted
 under a `CanvasLayer` or a non-Control node keeps its local styling until that
@@ -316,17 +345,19 @@ Headless evidence:
 
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_ui_theme.sh
-# UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1
+# UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1 high_contrast=1
 ```
 
-It pins every dark and light token, builds each theme twice and requires
-identical item values, asserts WCAG AA in both modes, checks the autoload
-themed the root, resolves common controls through it, applies the light theme
-live (styleboxes must differ from dark) and restores dark, and proves
-per-control overrides still win.
+It pins every dark, light, and high contrast token, builds each theme twice and
+requires identical item values, asserts WCAG AA in every mode (AAA for primary
+text), checks the autoload themed the root, resolves common controls through
+it, applies the light and high contrast themes live (styleboxes must differ
+from dark and from each other) and restores dark, and proves per-control
+overrides still win.
 
 `godot/contrast_audit.gd` carries the WCAG row table for these surfaces;
-`scripts/smoke_contrast_audit.sh` evaluates it in all five colour modes.
+`scripts/smoke_contrast_audit.sh` evaluates it in all five colour modes and all
+three theme modes.
 
 ### 7.2 Migrated surfaces
 
@@ -377,7 +408,7 @@ The per-widget contrast rows for these surfaces live in
 CanvasLayer chrome follows the active theme at refresh time: the HUD helpers,
 time cluster, minimap frame, and minimap legend resolve the mode-aware
 `UiTheme` accessors and replay their semantic roles on the next HUD refresh
-after a live Dark/Light switch. `HUD_LIGHT status=ok checks=163 hud=1 chips=1
+after a live Dark/Light switch. `HUD_LIGHT status=ok checks=165 hud=1 chips=1
 time=1 minimap=1 toast=1 switch=1 layout=1 contrast=1 readonly=1`
 (`scripts/smoke_hud_light.sh`) pins both modes, the re-colour on switch, the
 unchanged #1269/#1272 layout bounds, and the AA contrast rows.

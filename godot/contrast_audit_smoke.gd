@@ -9,7 +9,7 @@ extends SceneTree
 ##   godot --headless --path godot --script res://contrast_audit_smoke.gd
 ##
 ## Success marker:
-##   CONTRAST_AUDIT status=ok modes=5 rows=<n> min=<ratio> fails=0 large=<n>
+##   CONTRAST_AUDIT status=ok modes=5 themes=3 rows=<n> min=<ratio> fails=0 large=<n>
 
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
@@ -61,17 +61,19 @@ func _initialize() -> void:
 		problems.append("no_rows")
 
 	# The HUD rows are token-backed: every one of them must actually change
-	# between the dark and light theme sets, or the light variant is not being
-	# audited at all.
+	# between the dark, light, and high-contrast theme sets, or a variant is
+	# not being audited at all.
 	var dark_rows := ContrastAudit.audit_rows("off", Design.MODE_DARK)
 	var light_rows := ContrastAudit.audit_rows("off", Design.MODE_LIGHT)
+	var high_rows := ContrastAudit.audit_rows("off", Design.MODE_HIGH_CONTRAST)
 	var unchanged_hud := 0
 	for index in dark_rows.size():
 		var name := str(dark_rows[index]["name"])
 		if not name.begins_with("hud.") and not name.begins_with("minimap."):
 			continue
-		if dark_rows[index]["fg"] == light_rows[index]["fg"] \
-				and dark_rows[index]["bg"] == light_rows[index]["bg"]:
+		var dark_pair := [dark_rows[index]["fg"], dark_rows[index]["bg"]]
+		if dark_pair == [light_rows[index]["fg"], light_rows[index]["bg"]] \
+				or dark_pair == [high_rows[index]["fg"], high_rows[index]["bg"]]:
 			unchanged_hud += 1
 	if unchanged_hud > 0:
 		problems.append("hud_rows_not_theme_resolved=%d" % unchanged_hud)

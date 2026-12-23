@@ -9392,8 +9392,9 @@ func _apply_theme_mode(mode_name: String) -> String:
 	return selected
 
 
-## Dark/Light preview. The autoload rebuilds and reassigns the root theme
-## immediately; persistence still waits for Save (Cancel restores).
+## Theme preview (Dark/Light/High contrast). The autoload rebuilds and
+## reassigns the root theme immediately; persistence still waits for Save
+## (Cancel restores).
 func _on_theme_selected(index: int) -> void:
 	if index < 0 or index >= MenuSettings.UI_THEME_MODES.size():
 		return
@@ -16283,42 +16284,61 @@ func _run_menu_settings_smoke() -> void:
 	)
 	_on_settings_cancel()
 
-	# Theme row: two options, live root-theme preview, Cancel restore, Save
-	# persist. The persisted file is removed by the cleanup below.
+	# Theme row: three options (Dark/Light/High contrast), live root-theme
+	# preview, Cancel restore, Reset default, Save persist. The persisted file
+	# is removed by the cleanup below.
 	_open_settings()
 	checks += _smoke_check(
-		_settings_theme.item_count == 2
+		_settings_theme.item_count == MenuSettings.UI_THEME_MODES.size()
+		and _settings_theme.item_count == 3
+		and _settings_theme.get_item_text(2)
+			== _i18n.t("base.ui.menu.settings.theme.high_contrast")
 		and _settings_theme_label.text == _i18n.t("base.ui.menu.settings.theme"),
 		"theme_options",
 		failures
 	)
 	var theme_before := _theme_mode
-	var theme_preview := "light" if theme_before == "dark" else "dark"
-	var theme_preview_index := MenuSettings.UI_THEME_MODES.find(theme_preview)
-	_settings_theme.select(theme_preview_index)
-	_on_theme_selected(theme_preview_index)
+	for theme_preview in ["light", "high_contrast"]:
+		if theme_preview != "light":
+			_open_settings()
+		var theme_preview_index := MenuSettings.UI_THEME_MODES.find(theme_preview)
+		_settings_theme.select(theme_preview_index)
+		_on_theme_selected(theme_preview_index)
+		checks += _smoke_check(
+			_theme_mode == theme_preview
+			and Design.mode() == theme_preview
+			and get_tree().root.theme == UiTheme.applied_theme,
+			"theme_preview_" + theme_preview,
+			failures
+		)
+		_on_settings_cancel()
+		checks += _smoke_check(
+			_theme_mode == theme_before and Design.mode() == theme_before,
+			"theme_cancel_" + theme_preview,
+			failures
+		)
+	# Reset returns the live preview to Dark without persisting.
+	_open_settings()
+	var high_contrast_index := MenuSettings.UI_THEME_MODES.find("high_contrast")
+	_settings_theme.select(high_contrast_index)
+	_on_theme_selected(high_contrast_index)
+	_on_settings_reset()
 	checks += _smoke_check(
-		_theme_mode == theme_preview
-		and Design.mode() == theme_preview
-		and get_tree().root.theme == UiTheme.applied_theme,
-		"theme_preview",
+		_theme_mode == MenuSettings.DEFAULT_UI_THEME
+		and Design.mode() == MenuSettings.DEFAULT_UI_THEME,
+		"theme_reset",
 		failures
 	)
 	_on_settings_cancel()
-	checks += _smoke_check(
-		_theme_mode == theme_before and Design.mode() == theme_before,
-		"theme_cancel",
-		failures
-	)
 	_open_settings()
-	_settings_theme.select(theme_preview_index)
-	_on_theme_selected(theme_preview_index)
+	_settings_theme.select(high_contrast_index)
+	_on_theme_selected(high_contrast_index)
 	_on_settings_save()
 	var saved_theme := MenuSettings.load_from(_settings_path)
 	checks += _smoke_check(
-		str(saved_theme["ui_theme"]) == theme_preview
-		and _theme_mode == theme_preview
-		and Design.mode() == theme_preview,
+		str(saved_theme["ui_theme"]) == "high_contrast"
+		and _theme_mode == "high_contrast"
+		and Design.mode() == "high_contrast",
 		"theme_persist",
 		failures
 	)
