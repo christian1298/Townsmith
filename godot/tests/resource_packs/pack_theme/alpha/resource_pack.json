@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "theme:alpha",
+  "version": "1.0.0",
+  "namespace": "theme",
+  "name": "Theme Alpha",
+  "overrides": {
+    "ui/theme": "ui_theme.json"
+  }
+}

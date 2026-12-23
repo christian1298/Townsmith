@@ -39,6 +39,7 @@ extends RefCounted
 ## See `docs/06 - Modding and Resource Packs.md` §6.
 
 const VoxelMaterials = preload("res://voxel_materials.gd")
+const PackTheme = preload("res://pack_theme.gd")
 
 const MANIFEST_FILE := "resource_pack.json"
 const FORMAT_VERSION := 1
@@ -56,6 +57,10 @@ const TILE_DOC_FORMAT_VERSION := 1
 const MAX_TILE_DOC_ENTRIES := 16
 const MAX_TILE_DOC_BYTES := 65536
 
+## Logical key for the optional UI theme document (docs/06 §6.5). It is a
+## non-texture key: its value is a JSON document merged by `pack_theme.gd`.
+const THEME_KEY := "ui/theme"
+
 const ALLOWED_FIELDS := ["format_version", "id", "version", "namespace", "name", "overrides"]
 const TILE_ALLOWED_FIELDS := ["format_version", "tiles"]
 const TILE_ENTRY_FIELDS := ["material", "pattern", "color", "rows", "cells"]
@@ -72,6 +77,9 @@ var _placeholder: Texture2D = null
 var _tiles: Dictionary = {}
 var _tile_rejected := 0
 var _tile_error := ""
+var _theme: Dictionary = {}
+var _theme_sources: Dictionary = {}
+var _theme_status: Dictionary = _empty_theme_status()
 
 ## Load and stack manifests from pack root directories (`res://...`).
 ##
@@ -134,10 +142,18 @@ func load_stack(paths: Array) -> Dictionary:
 	_tiles = {}
 	_tile_rejected = 0
 	_tile_error = ""
+	_theme = {}
+	_theme_sources = {}
+	_theme_status = _empty_theme_status()
 	var keys: Array = _effective.keys()
 	keys.sort()
 	for key in keys:
 		var entry: Dictionary = _effective[key]
+		if key == THEME_KEY:
+			# A theme document is JSON, not a texture; it is merged below.
+			entry["texture"] = null
+			entry["missing"] = false
+			continue
 		if key == TILES_KEY:
 			var loaded_tiles := _load_tiles(String(entry["path"]))
 			_tiles = loaded_tiles["tiles"]
@@ -157,6 +173,21 @@ func load_stack(paths: Array) -> Dictionary:
 			entry["texture"] = texture
 			entry["missing"] = false
 
+	var theme_result := PackTheme.load_for_packs(loaded)
+	_theme = theme_result["colors"]
+	_theme_sources = theme_result["sources"]
+	_theme_status = {
+		"ok": bool(theme_result["ok"]),
+		"error_code": String(theme_result["error_code"]),
+		"error": String(theme_result["error"]),
+		"tokens": _theme.size(),
+		"documents": int(theme_result["documents"]),
+	}
+	if _effective.has(THEME_KEY):
+		_effective[THEME_KEY]["missing"] = not bool(_theme_status["ok"])
+		if not bool(_theme_status["ok"]):
+			missing += 1
+
 	_packs = loaded
 	_status = {
 		"ok": true,
@@ -169,6 +200,8 @@ func load_stack(paths: Array) -> Dictionary:
 		"tiles": _tiles.size(),
 		"tiles_rejected": _tile_rejected,
 		"tile_error": _tile_error,
+		"theme": _theme.size(),
+		"theme_error": String(_theme_status["error_code"]),
 	}
 	return _status.duplicate(true)
 
@@ -192,6 +225,30 @@ func tile_status() -> Dictionary:
 		"tiles": _tiles.size(),
 		"rejected": _tile_rejected,
 		"error_code": _tile_error,
+	}
+
+## Merged, validated UI theme overrides for the last stack, keyed by the
+## `UiTheme` design token names from `pack_theme.gd`. Empty when no pack
+## declares `ui/theme` or when a document was rejected (fail closed).
+func theme_overrides() -> Dictionary:
+	return _theme.duplicate(true)
+
+## Pack IDs that supplied each merged theme token.
+func theme_sources() -> Dictionary:
+	return _theme_sources.duplicate(true)
+
+## Theme-document status from the last stack load:
+## `{ok, error_code, error, tokens, documents}`.
+func theme_status() -> Dictionary:
+	return _theme_status.duplicate(true)
+
+static func _empty_theme_status() -> Dictionary:
+	return {
+		"ok": true,
+		"error_code": "",
+		"error": "",
+		"tokens": 0,
+		"documents": 0,
 	}
 
 ## True when `key` is declared but its asset could not be loaded. Unknown keys
@@ -354,6 +411,9 @@ func _reset() -> void:
 	_tiles = {}
 	_tile_rejected = 0
 	_tile_error = ""
+	_theme = {}
+	_theme_sources = {}
+	_theme_status = _empty_theme_status()
 	_status = {
 		"ok": false,
 		"error_code": "",
@@ -365,6 +425,8 @@ func _reset() -> void:
 		"tiles": 0,
 		"tiles_rejected": 0,
 		"tile_error": "",
+		"theme": 0,
+		"theme_error": "",
 	}
 
 func _fail(code: String, message: String) -> Dictionary:

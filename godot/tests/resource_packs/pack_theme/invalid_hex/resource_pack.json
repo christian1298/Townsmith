@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "theme:bad_hex",
+  "version": "1.0.0",
+  "namespace": "theme",
+  "name": "Theme Bad Hex",
+  "overrides": {
+    "ui/theme": "ui_theme.json"
+  }
+}

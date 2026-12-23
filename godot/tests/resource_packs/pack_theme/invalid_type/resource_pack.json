@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "theme:bad_type",
+  "version": "1.0.0",
+  "namespace": "theme",
+  "name": "Theme Bad Type",
+  "overrides": {
+    "ui/theme": "ui_theme.json"
+  }
+}
