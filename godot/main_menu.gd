@@ -387,6 +387,13 @@ var _background_rect: ColorRect
 var _slot_summary_label: Label
 var _hint_label: Label
 var _footer_label: Label
+## Menu column scroll chain (docs/102). `_menu_scroll` keeps every button
+## reachable when the UI scale (or a long localized string) makes the column
+## taller than the viewport; at 100% it is exactly the content size, so the
+## centered layout is unchanged.
+var _menu_panel: PanelContainer
+var _menu_scroll: ScrollContainer
+var _menu_column: VBoxContainer
 var _buttons_box: VBoxContainer
 var _buttons: Array[Button] = []
 var _ids := PackedStringArray()
@@ -900,6 +907,7 @@ func _ready() -> void:
 	if not startup_content_failure.is_empty():
 		_show_local_content_mismatch(startup_content_failure)
 	resized.connect(_update_focus_ring)
+	resized.connect(_update_menu_scroll_limits)
 
 	if forward_target(args) != "":
 		# Deferred: Godot forbids replacing the current scene from inside its
@@ -2325,6 +2333,8 @@ func _refresh_slot_summary() -> void:
 		_i18n.t("base.ui.menu.slots.a11y.summary"),
 		text
 	)
+	# The summary is a column row; showing/hiding it changes the scroll bound.
+	call_deferred("_update_menu_scroll_limits")
 
 
 func _remove_dir_tree(path: String) -> void:
@@ -2418,6 +2428,7 @@ func _build_ui() -> void:
 	panel.name = "MenuPanel"
 	Design.set_style_role(panel, "panel", _panel_style)
 	center.add_child(panel)
+	_menu_panel = panel
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", Design.SPACE_XXL)
@@ -2426,9 +2437,24 @@ func _build_ui() -> void:
 	margin.add_theme_constant_override("margin_bottom", Design.SPACE_XL)
 	panel.add_child(margin)
 
+	# The column scrolls instead of being clipped: at 200% UI scale the
+	# buttons are taller than the viewport and Quit used to be off-screen.
+	# `follow_focus` keeps keyboard/pad focus scrolled into view, and the
+	# bounds below keep 100% at the exact content size (no scrollbar, same
+	# centered panel).
+	var scroll := ScrollContainer.new()
+	scroll.name = "MenuScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	margin.add_child(scroll)
+	_menu_scroll = scroll
+	scroll.get_v_scroll_bar().value_changed.connect(_on_menu_scroll_changed)
+
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", Design.SPACE_M)
-	margin.add_child(column)
+	scroll.add_child(column)
+	_menu_column = column
 
 	_title_label = Label.new()
 	_title_label.name = "Title"
@@ -2500,6 +2526,51 @@ func _build_ui() -> void:
 	_focus_ring.visible = false
 	Design.set_style_role(_focus_ring, "panel", _focus_ring_style)
 	add_child(_focus_ring)
+
+
+## Bound the menu scroll so the centered panel keeps its exact content size
+## when it fits, and fills the viewport (scrolling) when it does not. The
+## scroll's minimum is the only knob: with no overflow the panel is identical
+## to the pre-scroll layout, and a scrollbar width is reserved only while the
+## bar is actually needed so a 460 px button is never clipped under it.
+func _update_menu_scroll_limits() -> void:
+	if _menu_scroll == null or _menu_column == null or _menu_panel == null:
+		return
+	if not is_inside_tree():
+		return
+	var viewport := get_viewport_rect().size
+	var natural := _menu_column.get_combined_minimum_size()
+	var chrome := Vector2(Design.SPACE_XXL * 2, Design.SPACE_XL * 2)
+	var panel_style := _menu_panel.get_theme_stylebox("panel")
+	if panel_style != null:
+		chrome += panel_style.get_minimum_size()
+	var available := Vector2(
+		maxf(viewport.x - chrome.x, 0.0),
+		maxf(viewport.y - chrome.y, 0.0)
+	)
+	# Scroll only when the column cannot fit the viewport at all. Between
+	# `available` and the viewport height the old centered panel overflowed
+	# its margins but kept every row visible (the 150% case), so that layout
+	# stays untouched.
+	var needs_scroll := natural.y > viewport.y
+	var bar_width := 0.0
+	if needs_scroll:
+		var bar := _menu_scroll.get_v_scroll_bar()
+		if bar != null:
+			bar_width = bar.get_combined_minimum_size().x
+	_menu_scroll.custom_minimum_size = Vector2(
+		natural.x + bar_width,
+		available.y if needs_scroll else natural.y
+	)
+	# The bound change re-sorts the panel, which moves the buttons. Queue the
+	# ring refresh after that sort so it never points at the pre-scroll rect.
+	call_deferred("_update_focus_ring")
+
+
+## A scroll (mouse wheel, follow-focus) moves the focused button under the
+## ring; keep the ring on it.
+func _on_menu_scroll_changed(_value: float) -> void:
+	_update_focus_ring()
 
 
 ## (Re)build every button from `_items`. Called on ready (through the first
@@ -6642,6 +6713,8 @@ func _apply_locale(locale: String) -> String:
 	if _content_mismatch_screen != null and is_instance_valid(_content_mismatch_screen):
 		_content_mismatch_screen.configure(true, resolved)
 	_apply_direction()
+	# Text (and therefore the column height) changed; re-bound the scroll.
+	call_deferred("_update_menu_scroll_limits")
 	return resolved
 
 
@@ -15075,6 +15148,14 @@ func _run_layout_150_smoke() -> void:
 		status])
 
 	_close_settings()
+	await get_tree().process_frame
+	# Main menu itself: every button reachable in the menu scroll and the
+	# focus chain able to reach Quit.
+	checks += 1
+	if status == "ok":
+		var menu_problem: String = await _menu_layout_problem(layout_scale)
+		if menu_problem != "":
+			status = menu_problem
 	_apply_layout_probe_scale(original_scale)
 	window.size = original_size
 	await get_tree().process_frame
@@ -15110,6 +15191,7 @@ func _apply_layout_probe_scale(scale: float) -> void:
 		MenuSettings.apply_ui_scale(scale)
 	else:
 		get_window().content_scale_factor = scale
+	call_deferred("_update_menu_scroll_limits")
 
 
 ## Every Settings row at 150% scale: the row and each label/option control must
@@ -15176,6 +15258,70 @@ func _layout_scroll_problem(scroll: Control, phase: String) -> String:
 		return phase + "_buttons_outside"
 	scroll.scroll_vertical = 0
 	await get_tree().process_frame
+	return ""
+
+
+## Main-menu reachability contract shared by the 150% and 200% layout smokes.
+## Every menu button must stay inside the menu scroll's horizontal extent and
+## become fully visible once scrolled to; at 200% the column must really
+## scroll, and the Up/Down (D-pad) focus chain must reach Quit with each stop
+## scrolled into view by `follow_focus`.
+func _menu_layout_problem(scale: float) -> String:
+	if _menu_scroll == null or _menu_column == null or _buttons.is_empty():
+		return "menu_missing"
+	var scroll_rect := _menu_scroll.get_global_rect()
+	if scroll_rect.size.x <= 0.0 or scroll_rect.size.y <= 0.0:
+		return "menu_scroll_size"
+	if scale >= 2.0:
+		var bar := _menu_scroll.get_v_scroll_bar()
+		if bar.max_value - bar.page <= 0.5:
+			return "menu_not_scrollable"
+	for button in _buttons:
+		var rect := button.get_global_rect()
+		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+			return "menu_hidden_" + str(button.name)
+		if rect.position.x < scroll_rect.position.x - 0.5 \
+				or rect.end.x > scroll_rect.end.x + 0.5:
+			return "menu_width_" + str(button.name)
+		_menu_scroll.ensure_control_visible(button)
+		await get_tree().process_frame
+		rect = button.get_global_rect()
+		if rect.position.y < scroll_rect.position.y - 0.5 \
+				or rect.end.y > scroll_rect.end.y + 0.5:
+			return "menu_unreachable_" + str(button.name)
+	var quit_index := _index_of("quit")
+	if quit_index < 0:
+		return "menu_quit_missing"
+	var quit_button := _buttons[quit_index]
+	var current: Control = null
+	for button in _buttons:
+		if not button.disabled and button.focus_mode == Control.FOCUS_ALL:
+			current = button
+			break
+	if current == null:
+		return "menu_focus_none"
+	current.grab_focus()
+	await get_tree().process_frame
+	var steps := 0
+	while current != quit_button and steps <= _buttons.size() + 1:
+		var next_path := str(current.focus_neighbor_bottom)
+		if next_path.is_empty():
+			return "menu_focus_gap_" + str(current.name)
+		var next_node := current.get_node_or_null(next_path)
+		if not (next_node is Control):
+			return "menu_focus_target_" + str(current.name)
+		current = next_node
+		current.grab_focus()
+		await get_tree().process_frame
+		steps += 1
+		if not current.has_focus():
+			return "menu_focus_denied_" + str(current.name)
+		var focus_rect := current.get_global_rect()
+		if focus_rect.position.y < scroll_rect.position.y - 0.5 \
+				or focus_rect.end.y > scroll_rect.end.y + 0.5:
+			return "menu_focus_offscreen_" + str(current.name)
+	if current != quit_button:
+		return "menu_focus_quit"
 	return ""
 
 

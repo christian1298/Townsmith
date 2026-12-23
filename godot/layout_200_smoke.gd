@@ -7,7 +7,9 @@ extends Node
 ## overlay stay inside the viewport with no clipped text in EN, DE, and
 ## pseudo-locale. It then boots the standalone district overview at the same
 ## 960x540 logical viewport and asserts its settlement list and detail column
-## stay reachable without horizontal clipping.
+## stay reachable without horizontal clipping. Finally it boots the real main
+## menu at the same scale and asserts every menu button is reachable in the
+## menu scroll and that focus can reach Quit.
 ##
 ## Run with:
 ##   godot --headless --path godot res://layout_200_smoke.tscn \
@@ -18,9 +20,11 @@ extends Node
 ##     pseudo=1 readonly=1
 ##   LAYOUT_200_DISTRICT status=ok checks=N stacked=1 list=1 detail=1 en=1 \
 ##     de=1 pseudo=1
+##   LAYOUT_200_MENU status=ok buttons=N focus=quit scroll=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
+const MainMenuScene = preload("res://main_menu.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
 
 const VIEWPORT := Vector2i(1920, 1080)
@@ -126,6 +130,10 @@ func _run() -> void:
 		_flag_of(bool(district.get("pseudo", false))),
 	])
 
+	# Main menu at the same 200% scale: every button reachable in the menu
+	# scroll and the focus chain able to reach Quit.
+	_results["menu"] = await _audit_main_menu()
+
 	_world.i18n.set_override_table({})
 	_world.i18n.set_locale("en")
 	_world._update_hud()
@@ -140,10 +148,12 @@ func _run() -> void:
 	else:
 		readonly = not FileAccess.file_exists(_save_path)
 
-	var clean := viewport_ok and readonly
+	var world_clean := viewport_ok and readonly
 	for key in _results:
-		clean = clean and bool(_results[key])
-	var status := "ok" if clean else "layout"
+		if key != "menu":
+			world_clean = world_clean and bool(_results[key])
+	var menu_clean := bool(_results.get("menu", false))
+	var status := "ok" if world_clean else "layout"
 	print("LAYOUT_200_WORLD status=%s checks=%d hud=%s pause=%s dashboard=%s en=%s de=%s pseudo=%s readonly=%s" % [
 		status,
 		_checks,
@@ -155,7 +165,33 @@ func _run() -> void:
 		_flag("pseudo"),
 		"1" if readonly else "0",
 	])
-	get_tree().quit(0 if status == "ok" else 1)
+	get_tree().quit(0 if status == "ok" and menu_clean else 1)
+
+
+## Boot the real main menu at 200% and audit it. The menu applies its persisted
+## UI scale on `_ready`, so re-apply the probe scale once it is in the tree, then
+## reuse the menu's own reachability contract (buttons inside the menu scroll,
+## focus can reach Quit).
+func _audit_main_menu() -> bool:
+	var menu = MainMenuScene.instantiate()
+	add_child(menu)
+	await _frames(2)
+	MenuSettings.apply_ui_scale(PROBE_SCALE)
+	await _frames(3)
+	var problem: String = await menu._menu_layout_problem(PROBE_SCALE)
+	var button_count: int = menu._buttons.size()
+	menu.queue_free()
+	await _frames(1)
+	var ok := problem.is_empty()
+	print("LAYOUT_200_MENU status=%s buttons=%d focus=%s scroll=%s" % [
+		"ok" if ok else "error",
+		button_count,
+		"quit" if ok else "missing",
+		"1" if ok else "0",
+	])
+	if not ok:
+		printerr("LAYOUT_200_MENU_PROBLEM %s" % problem)
+	return ok
 
 
 func _flag(key: String) -> String:
