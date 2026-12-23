@@ -1,0 +1,60 @@
+{
+  "godot": "4.7.2.stable.official.ed1daf0bf",
+  "images": [
+    {
+      "bytes": 335781,
+      "height": 1080,
+      "mean_luma": 16.825,
+      "name": "build_catalog",
+      "sha256": "94111c1f1de945a89b9e877b548f473f07b4d907a26306cb6f74bb223185dfd7",
+      "width": 1920
+    },
+    {
+      "bytes": 490042,
+      "height": 1080,
+      "mean_luma": 21.167,
+      "name": "dashboard",
+      "sha256": "8363b9f652c8a3351ff369dc148b889c5a5c86d5998caaca16f608c9379007bc",
+      "width": 1920
+    },
+    {
+      "bytes": 186696,
+      "height": 1080,
+      "mean_luma": 28.712,
+      "name": "district_panel",
+      "sha256": "f04aa7e11cd2b0ed0782e25697a424fa2c844c0d053e10330b10c49f99b6509f",
+      "width": 1920
+    },
+    {
+      "bytes": 411581,
+      "height": 1080,
+      "mean_luma": 17.221,
+      "name": "hud",
+      "sha256": "7a9c17f086eda856cbf065435d58fd90e8ba49c50f89ccebd0eb87fe2d75bf17",
+      "width": 1920
+    },
+    {
+      "bytes": 47341,
+      "height": 1080,
+      "mean_luma": 22.562,
+      "name": "main_menu",
+      "sha256": "8abb15ce4087240fdbbe01a8286f34620ad88b023521a9dc322ba4e037983d16",
+      "width": 1920
+    },
+    {
+      "bytes": 120189,
+      "height": 1080,
+      "mean_luma": 16.483,
+      "name": "settings",
+      "sha256": "210daa514704ce26a9d7eb50ce6a983040d4da410e08bc23dcbb059b04731ba3",
+      "width": 1920
+    }
+  ],
+  "schema": 1,
+  "suite": "ui_visual",
+  "threshold_percent": 0.5,
+  "viewport": {
+    "height": 1080,
+    "width": 1920
+  }
+}
