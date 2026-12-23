@@ -1135,17 +1135,17 @@ static func entry_row_style(
 	match state:
 		Design.ROW_HOVER:
 			return Design.box(
-				Color(Design.DANGER, 0.16), Design.DANGER, 1,
+				Color(Design.danger(), 0.16), Design.danger(), 1,
 				Design.RADIUS_SMALL, margins
 			)
 		Design.ROW_FOCUS, Design.ROW_SELECTED, "pressed":
 			return Design.box(
-				Color(Design.DANGER, 0.22), Design.DANGER, 2,
+				Color(Design.danger(), 0.22), Design.danger(), 2,
 				Design.RADIUS_SMALL, margins
 			)
 		_:
 			return Design.box(
-				Color(Design.DANGER, 0.10), Design.DANGER, 1,
+				Color(Design.danger(), 0.10), Design.danger(), 1,
 				Design.RADIUS_SMALL, margins
 			)
 
@@ -1153,18 +1153,18 @@ static func entry_row_style(
 ## Text tone for one picker entry: a valid profile is readable copy, an invalid
 ## file is a refusal.
 static func entry_tone(entry: Dictionary) -> Color:
-	return Design.TEXT if bool(entry.get("valid", false)) else Design.DANGER
+	return Design.text() if bool(entry.get("valid", false)) else Design.danger()
 
 
 ## Tone for a result code: success takes the accent, every refusal is danger.
 static func code_tone(code: int) -> Color:
-	return Design.ACCENT if code == CODE_OK else Design.DANGER
+	return Design.accent() if code == CODE_OK else Design.danger()
 
 
 ## Tone for the conflict count: clean bindings stay muted, a collision is
 ## danger.
 static func conflict_tone(count: int) -> Color:
-	return Design.TEXT_MUTED if count <= 0 else Design.DANGER
+	return Design.text_muted() if count <= 0 else Design.danger()
 
 
 # --- helpers ---------------------------------------------------------------

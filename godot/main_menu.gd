@@ -324,14 +324,6 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## string never turns into a wall of speech.
 const A11Y_DESCRIPTION_MAX := 160
 
-## Widget tones now come from the design system (docs/13 §7). The aliases keep
-## the existing call sites readable while every surface migrates at once; the
-## contrast audit tracks the same tokens.
-const TITLE_COLOR := Design.TEXT
-const TEXT_COLOR := Design.TEXT
-const MUTED_COLOR := Design.TEXT_MUTED
-const BACKGROUND_COLOR := Design.BG
-const FOOTER_COLOR := Design.TEXT_MUTED
 const BUTTON_WIDTH := 460.0
 const BUTTON_HEIGHT := 46.0
 const SETTINGS_WIDTH := 440.0
@@ -391,6 +383,7 @@ var _muted := MenuSettings.DEFAULT_MUTED
 
 var _title_label: Label
 var _subtitle_label: Label
+var _background_rect: ColorRect
 var _slot_summary_label: Label
 var _hint_label: Label
 var _footer_label: Label
@@ -2409,12 +2402,12 @@ func _print_startup_conflicts() -> void:
 
 
 func _build_ui() -> void:
-	var background := ColorRect.new()
-	background.name = "Background"
-	background.color = BACKGROUND_COLOR
-	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(background)
+	_background_rect = ColorRect.new()
+	_background_rect.name = "Background"
+	_background_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_background_rect)
+	_background_rect.color = Design.bg()
 
 	var center := CenterContainer.new()
 	center.name = "Center"
@@ -2423,7 +2416,7 @@ func _build_ui() -> void:
 
 	var panel := PanelContainer.new()
 	panel.name = "MenuPanel"
-	panel.add_theme_stylebox_override("panel", _panel_style())
+	Design.set_style_role(panel, "panel", _panel_style)
 	center.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -2440,14 +2433,14 @@ func _build_ui() -> void:
 	_title_label = Label.new()
 	_title_label.name = "Title"
 	_title_label.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
-	_title_label.add_theme_color_override("font_color", TITLE_COLOR)
+	Design.set_color_role(_title_label, "font_color", "text")
 	_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(_title_label)
 
 	_subtitle_label = Label.new()
 	_subtitle_label.name = "Subtitle"
 	_subtitle_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_subtitle_label, "font_color", "text_muted")
 	_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(_subtitle_label)
 
@@ -2465,7 +2458,7 @@ func _build_ui() -> void:
 	_slot_summary_label.name = "SlotSummary"
 	_slot_summary_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 0)
 	_slot_summary_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_slot_summary_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_slot_summary_label, "font_color", "text_muted")
 	_slot_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_slot_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_slot_summary_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2482,7 +2475,7 @@ func _build_ui() -> void:
 	_hint_label.name = "Hint"
 	_hint_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 36)
 	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_hint_label, "font_color", "text_muted")
 	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_hint_label)
@@ -2491,7 +2484,7 @@ func _build_ui() -> void:
 	_footer_label.name = "Footer"
 	_footer_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 20)
 	_footer_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_footer_label.add_theme_color_override("font_color", FOOTER_COLOR)
+	Design.set_color_role(_footer_label, "font_color", "text_muted")
 	_footer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_footer_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_footer_label)
@@ -2505,10 +2498,7 @@ func _build_ui() -> void:
 	_focus_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_focus_ring.z_index = 20
 	_focus_ring.visible = false
-	var ring_style := Design.focus_ring()
-	ring_style.draw_center = false
-	ring_style.border_color = ContrastAudit.menu_accent(_color_mode)
-	_focus_ring.add_theme_stylebox_override("panel", ring_style)
+	Design.set_style_role(_focus_ring, "panel", _focus_ring_style)
 	add_child(_focus_ring)
 
 
@@ -2667,7 +2657,7 @@ func _build_profile_overlay() -> void:
 	panel.name = "ProfilePanel"
 	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	Design.set_style_role(panel, "panel", _panel_style.bind(Design.RADIUS_MODAL))
 	scroll.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -2684,14 +2674,14 @@ func _build_profile_overlay() -> void:
 	_profile_title = Label.new()
 	_profile_title.name = "ProfileTitle"
 	_profile_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_profile_title.add_theme_color_override("font_color", TITLE_COLOR)
+	Design.set_color_role(_profile_title, "font_color", "text")
 	column.add_child(_profile_title)
 
 	_profile_body = Label.new()
 	_profile_body.name = "ProfileBody"
 	_profile_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_body.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_profile_body, "font_color", "text_muted")
 	_profile_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_body)
 
@@ -2699,7 +2689,7 @@ func _build_profile_overlay() -> void:
 	_profile_active_label.name = "ProfileActive"
 	_profile_active_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_active_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_profile_active_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_active_label, "font_color", "text")
 	_profile_active_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_active_label)
 
@@ -2707,9 +2697,7 @@ func _build_profile_overlay() -> void:
 	_profile_locked_label.name = "ProfileLocked"
 	_profile_locked_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_locked_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_locked_label.add_theme_color_override(
-		"font_color", ContrastAudit.menu_accent(_color_mode)
-	)
+	_theme_menu_accent(_profile_locked_label)
 	_profile_locked_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_profile_locked_label.visible = false
 	column.add_child(_profile_locked_label)
@@ -2718,7 +2706,7 @@ func _build_profile_overlay() -> void:
 	_profile_list_label.name = "ProfileAvailable"
 	_profile_list_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_list_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_profile_list_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_profile_list_label, "font_color", "text_muted")
 	_profile_list_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_list_label)
 
@@ -2732,7 +2720,7 @@ func _build_profile_overlay() -> void:
 	_profile_rename_label.name = "ProfileRenameLabel"
 	_profile_rename_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_rename_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_rename_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_rename_label, "font_color", "text")
 	_profile_rename_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_rename_label)
 
@@ -2746,7 +2734,7 @@ func _build_profile_overlay() -> void:
 	_profile_rename_name_label.name = "ProfileRenameNameLabel"
 	_profile_rename_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_rename_name_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_rename_name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_rename_name_label, "font_color", "text")
 	column.add_child(_profile_rename_name_label)
 
 	var rename_row := HBoxContainer.new()
@@ -2775,7 +2763,7 @@ func _build_profile_overlay() -> void:
 	_profile_rename_note.name = "ProfileRenameNote"
 	_profile_rename_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_rename_note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_profile_rename_note.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_profile_rename_note, "font_color", "text_muted")
 	_profile_rename_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_rename_note)
 
@@ -2783,7 +2771,7 @@ func _build_profile_overlay() -> void:
 	_profile_delete_label.name = "ProfileDeleteLabel"
 	_profile_delete_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_delete_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_delete_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_delete_label, "font_color", "text")
 	_profile_delete_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_delete_label)
 
@@ -2803,7 +2791,7 @@ func _build_profile_overlay() -> void:
 	_profile_delete_note.name = "ProfileDeleteNote"
 	_profile_delete_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_delete_note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_profile_delete_note.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_profile_delete_note, "font_color", "text_muted")
 	_profile_delete_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_delete_note)
 
@@ -2811,7 +2799,7 @@ func _build_profile_overlay() -> void:
 	_profile_name_label.name = "ProfileNameLabel"
 	_profile_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_name_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_profile_name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_name_label, "font_color", "text")
 	column.add_child(_profile_name_label)
 
 	var name_row := HBoxContainer.new()
@@ -2840,9 +2828,7 @@ func _build_profile_overlay() -> void:
 	_profile_status.name = "ProfileStatus"
 	_profile_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
 	_profile_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_profile_status.add_theme_color_override(
-		"font_color", ContrastAudit.menu_accent(_color_mode)
-	)
+	_theme_menu_accent(_profile_status)
 	_profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_profile_status)
 
@@ -2876,7 +2862,7 @@ func _build_profile_overlay() -> void:
 
 	var confirm_panel := PanelContainer.new()
 	confirm_panel.name = "ProfileConfirmPanel"
-	confirm_panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	Design.set_style_role(confirm_panel, "panel", _panel_style.bind(Design.RADIUS_MODAL))
 	confirm_center.add_child(confirm_panel)
 
 	var confirm_margin := MarginContainer.new()
@@ -2893,14 +2879,14 @@ func _build_profile_overlay() -> void:
 	_profile_confirm_title = Label.new()
 	_profile_confirm_title.name = "ProfileConfirmTitle"
 	_profile_confirm_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_profile_confirm_title.add_theme_color_override("font_color", TITLE_COLOR)
+	Design.set_color_role(_profile_confirm_title, "font_color", "text")
 	confirm_column.add_child(_profile_confirm_title)
 
 	_profile_confirm_body = Label.new()
 	_profile_confirm_body.name = "ProfileConfirmBody"
 	_profile_confirm_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_profile_confirm_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_profile_confirm_body.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_profile_confirm_body, "font_color", "text")
 	_profile_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	confirm_column.add_child(_profile_confirm_body)
 
@@ -3754,7 +3740,7 @@ func _build_settings_overlay() -> void:
 	panel.name = "SettingsPanel"
 	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	Design.set_style_role(panel, "panel", _panel_style.bind(Design.RADIUS_MODAL))
 	scroll.add_child(panel)
 	_settings_panel = panel
 
@@ -3772,14 +3758,14 @@ func _build_settings_overlay() -> void:
 	_settings_title = Label.new()
 	_settings_title.name = "SettingsTitle"
 	_settings_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_settings_title.add_theme_color_override("font_color", TITLE_COLOR)
+	Design.set_color_role(_settings_title, "font_color", "text")
 	column.add_child(_settings_title)
 
 	_settings_body = Label.new()
 	_settings_body.name = "SettingsBody"
 	_settings_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_body.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_settings_body, "font_color", "text_muted")
 	_settings_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_body)
 
@@ -3793,7 +3779,7 @@ func _build_settings_overlay() -> void:
 	_settings_search_label = Label.new()
 	_settings_search_label.name = "SettingsSearchLabel"
 	_settings_search_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_search_label.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_settings_search_label, "font_color", "text_muted")
 	_settings_search_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	search_row.add_child(_settings_search_label)
 	var search_bar := HBoxContainer.new()
@@ -3807,12 +3793,10 @@ func _build_settings_overlay() -> void:
 	_settings_search.focus_mode = Control.FOCUS_ALL
 	_settings_search.max_length = SETTINGS_SEARCH_MAX_LENGTH
 	_settings_search.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_search.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_search.add_theme_color_override(
-		"font_placeholder_color", MUTED_COLOR
-	)
-	_settings_search.add_theme_stylebox_override("normal", Design.input())
-	_settings_search.add_theme_stylebox_override("focus", Design.input_focus())
+	Design.set_color_role(_settings_search, "font_color", "text")
+	Design.set_color_role(_settings_search, "font_placeholder_color", "text_muted")
+	Design.set_style_role(_settings_search, "normal", func(): return Design.input())
+	Design.set_style_role(_settings_search, "focus", func(): return Design.input_focus())
 	_settings_search.text_changed.connect(_on_settings_search_changed)
 	_settings_search.focus_entered.connect(
 		_on_overlay_focus.bind(_settings_search)
@@ -3828,9 +3812,7 @@ func _build_settings_overlay() -> void:
 	_settings_search_status.name = "SettingsSearchStatus"
 	_settings_search_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_search_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_settings_search_status.add_theme_color_override(
-		"font_color", ContrastAudit.menu_accent(_color_mode)
-	)
+	_theme_menu_accent(_settings_search_status)
 	_settings_search_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_search_status.visible = false
 	column.add_child(_settings_search_status)
@@ -3839,7 +3821,7 @@ func _build_settings_overlay() -> void:
 	_settings_search_no_match.name = "SettingsSearchNoMatch"
 	_settings_search_no_match.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_search_no_match.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_settings_search_no_match.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_settings_search_no_match, "font_color", "text_muted")
 	_settings_search_no_match.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_search_no_match.visible = false
 	column.add_child(_settings_search_no_match)
@@ -3870,7 +3852,7 @@ func _build_settings_overlay() -> void:
 	_settings_language_label.name = "LanguageLabel"
 	_settings_language_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_language_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_language_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_language_label, "font_color", "text")
 	language_row.add_child(_settings_language_label)
 	_settings_language = OptionButton.new()
 	_settings_language.name = "Language"
@@ -3928,7 +3910,7 @@ func _build_settings_overlay() -> void:
 
 	_language_export_live = Label.new()
 	_language_export_live.name = "LanguageExportLive"
-	_language_export_live.modulate = Color(Design.TEXT, 0.0)
+	_language_export_live.modulate = Color(Design.text(), 0.0)
 	_language_export_live.custom_minimum_size = Vector2(1.0, 1.0)
 	_language_export_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_language_export_live.focus_mode = Control.FOCUS_NONE
@@ -3944,13 +3926,13 @@ func _build_settings_overlay() -> void:
 	_settings_volume_label.name = "VolumeLabel"
 	_settings_volume_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_volume_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_volume_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_volume_label, "font_color", "text")
 	volume_row.add_child(_settings_volume_label)
 
 	_settings_volume_value = Label.new()
 	_settings_volume_value.name = "VolumeValue"
 	_settings_volume_value.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_volume_value.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+	_theme_menu_accent(_settings_volume_value)
 	_settings_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	volume_row.add_child(_settings_volume_value)
 
@@ -3971,9 +3953,9 @@ func _build_settings_overlay() -> void:
 	_settings_mute.button_pressed = _muted
 	_settings_mute.focus_mode = Control.FOCUS_ALL
 	_settings_mute.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_mute.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_mute.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_settings_mute.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	Design.set_color_role(_settings_mute, "font_color", "text")
+	Design.set_color_role(_settings_mute, "font_hover_color", "text")
+	Design.set_color_role(_settings_mute, "font_focus_color", "text")
 	_settings_mute.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	_settings_mute.focus_entered.connect(_on_overlay_focus.bind(_settings_mute))
 	_settings_mute.toggled.connect(_on_muted_toggled)
@@ -3987,7 +3969,7 @@ func _build_settings_overlay() -> void:
 	_settings_sound_cues_label.name = "SoundCuesLabel"
 	_settings_sound_cues_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_sound_cues_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_sound_cues_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_sound_cues_label, "font_color", "text")
 	sound_cues_row.add_child(_settings_sound_cues_label)
 	_settings_sound_cues = OptionButton.new()
 	_settings_sound_cues.name = "SoundCuesOption"
@@ -4012,14 +3994,12 @@ func _build_settings_overlay() -> void:
 	_settings_sound_cue_volume_label.name = "SoundCueVolumeLabel"
 	_settings_sound_cue_volume_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_sound_cue_volume_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_sound_cue_volume_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_sound_cue_volume_label, "font_color", "text")
 	sound_cue_volume_row.add_child(_settings_sound_cue_volume_label)
 	_settings_sound_cue_volume_value = Label.new()
 	_settings_sound_cue_volume_value.name = "SoundCueVolumeValue"
 	_settings_sound_cue_volume_value.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_sound_cue_volume_value.add_theme_color_override(
-		"font_color", ContrastAudit.menu_accent(_color_mode)
-	)
+	_theme_menu_accent(_settings_sound_cue_volume_value)
 	_settings_sound_cue_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	sound_cue_volume_row.add_child(_settings_sound_cue_volume_value)
 	_settings_sound_cue_volume = HSlider.new()
@@ -4044,7 +4024,7 @@ func _build_settings_overlay() -> void:
 	_settings_window_label.name = "WindowLabel"
 	_settings_window_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_window_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_window_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_window_label, "font_color", "text")
 	window_row.add_child(_settings_window_label)
 	_settings_window = OptionButton.new()
 	_settings_window.name = "WindowMode"
@@ -4064,7 +4044,7 @@ func _build_settings_overlay() -> void:
 	_settings_vsync_label.name = "VsyncLabel"
 	_settings_vsync_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_vsync_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_vsync_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_vsync_label, "font_color", "text")
 	vsync_row.add_child(_settings_vsync_label)
 	_settings_vsync = OptionButton.new()
 	_settings_vsync.name = "Vsync"
@@ -4085,7 +4065,7 @@ func _build_settings_overlay() -> void:
 	_settings_fps_label.name = "FpsLabel"
 	_settings_fps_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_fps_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_fps_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_fps_label, "font_color", "text")
 	fps_row.add_child(_settings_fps_label)
 	_settings_fps = OptionButton.new()
 	_settings_fps.name = "FpsCap"
@@ -4105,7 +4085,7 @@ func _build_settings_overlay() -> void:
 	_settings_ui_scale_label.name = "UiScaleLabel"
 	_settings_ui_scale_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_ui_scale_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_ui_scale_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_ui_scale_label, "font_color", "text")
 	ui_scale_row.add_child(_settings_ui_scale_label)
 	_settings_ui_scale = OptionButton.new()
 	_settings_ui_scale.name = "UiScale"
@@ -4125,7 +4105,7 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity_label.name = "SensitivityLabel"
 	_settings_sensitivity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_sensitivity_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_sensitivity_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_sensitivity_label, "font_color", "text")
 	sensitivity_row.add_child(_settings_sensitivity_label)
 	_settings_sensitivity = HSlider.new()
 	_settings_sensitivity.name = "Sensitivity"
@@ -4141,7 +4121,7 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity_value.name = "SensitivityValue"
 	_settings_sensitivity_value.custom_minimum_size = Vector2(56, 0)
 	_settings_sensitivity_value.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_sensitivity_value.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+	_theme_menu_accent(_settings_sensitivity_value)
 	sensitivity_row.add_child(_settings_sensitivity_value)
 
 	var invert_row := HBoxContainer.new()
@@ -4152,7 +4132,7 @@ func _build_settings_overlay() -> void:
 	_settings_invert_label.name = "InvertYLabel"
 	_settings_invert_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_invert_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_invert_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_invert_label, "font_color", "text")
 	invert_row.add_child(_settings_invert_label)
 	_settings_invert = OptionButton.new()
 	_settings_invert.name = "InvertY"
@@ -4174,7 +4154,7 @@ func _build_settings_overlay() -> void:
 	_settings_edge_scroll_label.name = "CameraEdgeScrollLabel"
 	_settings_edge_scroll_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_edge_scroll_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_edge_scroll_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_edge_scroll_label, "font_color", "text")
 	edge_scroll_row.add_child(_settings_edge_scroll_label)
 	_settings_edge_scroll = OptionButton.new()
 	_settings_edge_scroll.name = "CameraEdgeScroll"
@@ -4200,7 +4180,7 @@ func _build_settings_overlay() -> void:
 	_settings_zoom_cursor_label.name = "CameraZoomCursorLabel"
 	_settings_zoom_cursor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_zoom_cursor_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_zoom_cursor_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_zoom_cursor_label, "font_color", "text")
 	zoom_cursor_row.add_child(_settings_zoom_cursor_label)
 	_settings_zoom_cursor = OptionButton.new()
 	_settings_zoom_cursor.name = "CameraZoomToCursor"
@@ -4226,7 +4206,7 @@ func _build_settings_overlay() -> void:
 	_settings_color_mode_label.name = "ColorModeLabel"
 	_settings_color_mode_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_color_mode_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_color_mode_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_color_mode_label, "font_color", "text")
 	color_row.add_child(_settings_color_mode_label)
 	_settings_color_mode = OptionButton.new()
 	_settings_color_mode.name = "ColorMode"
@@ -4250,7 +4230,7 @@ func _build_settings_overlay() -> void:
 	_settings_theme_label.name = "ThemeLabel"
 	_settings_theme_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_theme_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_theme_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_theme_label, "font_color", "text")
 	theme_row.add_child(_settings_theme_label)
 	_settings_theme = OptionButton.new()
 	_settings_theme.name = "Theme"
@@ -4274,7 +4254,7 @@ func _build_settings_overlay() -> void:
 	_settings_autosave_label.name = "AutosaveLabel"
 	_settings_autosave_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_autosave_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_autosave_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_autosave_label, "font_color", "text")
 	autosave_row.add_child(_settings_autosave_label)
 	_settings_autosave = OptionButton.new()
 	_settings_autosave.name = "Autosave"
@@ -4296,7 +4276,7 @@ func _build_settings_overlay() -> void:
 	_settings_autosave_note.name = "AutosaveNote"
 	_settings_autosave_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_autosave_note.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_settings_autosave_note.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_settings_autosave_note, "font_color", "text_muted")
 	_settings_autosave_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_autosave_note)
 
@@ -4308,7 +4288,7 @@ func _build_settings_overlay() -> void:
 	_settings_motion_label.name = "ReducedMotionLabel"
 	_settings_motion_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_motion_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_motion_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_motion_label, "font_color", "text")
 	motion_row.add_child(_settings_motion_label)
 	_settings_motion = OptionButton.new()
 	_settings_motion.name = "ReducedMotion"
@@ -4330,7 +4310,7 @@ func _build_settings_overlay() -> void:
 	_settings_day_night_label.name = "DayNightLabel"
 	_settings_day_night_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_day_night_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_day_night_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_day_night_label, "font_color", "text")
 	day_night_row.add_child(_settings_day_night_label)
 	_settings_day_night = OptionButton.new()
 	_settings_day_night.name = "DayNight"
@@ -4352,7 +4332,7 @@ func _build_settings_overlay() -> void:
 	_settings_weather_visuals_label.name = "WeatherVisualsLabel"
 	_settings_weather_visuals_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_weather_visuals_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_weather_visuals_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_weather_visuals_label, "font_color", "text")
 	weather_visuals_row.add_child(_settings_weather_visuals_label)
 	_settings_weather_visuals = OptionButton.new()
 	_settings_weather_visuals.name = "WeatherVisuals"
@@ -4378,7 +4358,7 @@ func _build_settings_overlay() -> void:
 	_settings_weather_affects_sim_label.name = "WeatherAffectsSimLabel"
 	_settings_weather_affects_sim_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_weather_affects_sim_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_weather_affects_sim_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_weather_affects_sim_label, "font_color", "text")
 	weather_affects_row.add_child(_settings_weather_affects_sim_label)
 	_settings_weather_affects_sim = OptionButton.new()
 	_settings_weather_affects_sim.name = "WeatherAffectsSim"
@@ -4406,7 +4386,7 @@ func _build_settings_overlay() -> void:
 	_settings_announcements_label.name = "ToastAnnouncementsLabel"
 	_settings_announcements_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_announcements_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_announcements_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_announcements_label, "font_color", "text")
 	announcements_row.add_child(_settings_announcements_label)
 	_settings_announcements = OptionButton.new()
 	_settings_announcements.name = "ToastAnnouncements"
@@ -4430,7 +4410,7 @@ func _build_settings_overlay() -> void:
 	_settings_verbosity_label.name = "ToastVerbosityLabel"
 	_settings_verbosity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_verbosity_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_verbosity_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_verbosity_label, "font_color", "text")
 	verbosity_row.add_child(_settings_verbosity_label)
 	_settings_verbosity = OptionButton.new()
 	_settings_verbosity.name = "ToastVerbosity"
@@ -4456,9 +4436,7 @@ func _build_settings_overlay() -> void:
 	_settings_notifications_section.add_theme_font_size_override(
 		"font_size", Design.TYPE_SMALL
 	)
-	_settings_notifications_section.add_theme_color_override(
-		"font_color", Design.TEXT_MUTED
-	)
+	Design.set_color_role(_settings_notifications_section, "font_color", "text_muted")
 	column.add_child(_settings_notifications_section)
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		var notification_row := HBoxContainer.new()
@@ -4469,7 +4447,7 @@ func _build_settings_overlay() -> void:
 		notification_label.name = "Notification" + category.capitalize() + "Label"
 		notification_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		notification_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-		notification_label.add_theme_color_override("font_color", TEXT_COLOR)
+		Design.set_color_role(notification_label, "font_color", "text")
 		notification_row.add_child(notification_label)
 		_settings_notification_labels[category] = notification_label
 		var notification_option := OptionButton.new()
@@ -4497,7 +4475,7 @@ func _build_settings_overlay() -> void:
 	_settings_privacy_label.name = "PrivacyLabel"
 	_settings_privacy_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_privacy_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_privacy_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_privacy_label, "font_color", "text")
 	privacy_row.add_child(_settings_privacy_label)
 	_settings_privacy = OptionButton.new()
 	_settings_privacy.name = "CrashReports"
@@ -4515,7 +4493,7 @@ func _build_settings_overlay() -> void:
 	_settings_privacy_notice.name = "PrivacyNotice"
 	_settings_privacy_notice.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_privacy_notice.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_settings_privacy_notice.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_settings_privacy_notice, "font_color", "text_muted")
 	_settings_privacy_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_privacy_notice)
 
@@ -4527,7 +4505,7 @@ func _build_settings_overlay() -> void:
 	_settings_movement_label.name = "MovementLabel"
 	_settings_movement_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_movement_label.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_movement_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_movement_label, "font_color", "text")
 	movement_row.add_child(_settings_movement_label)
 	_settings_movement = OptionButton.new()
 	_settings_movement.name = "MovementScheme"
@@ -4551,8 +4529,8 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_rebind.focus_mode = Control.FOCUS_ALL
 	_settings_rebind.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_rebind.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_rebind.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_rebind, "font_color", "text")
+	Design.set_color_role(_settings_rebind, "font_hover_color", "text")
 	_settings_rebind.pressed.connect(_on_rebind_pressed)
 	_settings_rebind.focus_entered.connect(_on_overlay_focus.bind(_settings_rebind))
 	rebind_row.add_child(_settings_rebind)
@@ -4570,8 +4548,8 @@ func _build_settings_overlay() -> void:
 	_settings_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_actions.focus_mode = Control.FOCUS_ALL
 	_settings_actions.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_actions.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_actions.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_actions, "font_color", "text")
+	Design.set_color_role(_settings_actions, "font_hover_color", "text")
 	_settings_actions.pressed.connect(_on_actions_pressed)
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
@@ -4589,8 +4567,8 @@ func _build_settings_overlay() -> void:
 	_settings_pad_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_pad_actions.focus_mode = Control.FOCUS_ALL
 	_settings_pad_actions.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_pad_actions.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_pad_actions.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_pad_actions, "font_color", "text")
+	Design.set_color_role(_settings_pad_actions, "font_hover_color", "text")
 	_settings_pad_actions.pressed.connect(_on_pad_actions_pressed)
 	_settings_pad_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_pad_actions))
 	pad_actions_row.add_child(_settings_pad_actions)
@@ -4611,9 +4589,9 @@ func _build_settings_overlay() -> void:
 	_settings_copy_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_copy_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_copy_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_copy_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_copy_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_settings_copy_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	Design.set_color_role(_settings_copy_tsv, "font_color", "text")
+	Design.set_color_role(_settings_copy_tsv, "font_hover_color", "text")
+	Design.set_color_role(_settings_copy_tsv, "font_focus_color", "text")
 	_settings_copy_tsv.text = _i18n.t("base.ui.menu.settings.export.copy")
 	_settings_copy_tsv.accessibility_name = _settings_copy_tsv.text
 	_settings_copy_tsv.accessibility_description = _i18n.t(
@@ -4632,9 +4610,9 @@ func _build_settings_overlay() -> void:
 	_settings_export_tsv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_export_tsv.focus_mode = Control.FOCUS_ALL
 	_settings_export_tsv.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_export_tsv.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_export_tsv.add_theme_color_override("font_hover_color", TITLE_COLOR)
-	_settings_export_tsv.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	Design.set_color_role(_settings_export_tsv, "font_color", "text")
+	Design.set_color_role(_settings_export_tsv, "font_hover_color", "text")
+	Design.set_color_role(_settings_export_tsv, "font_focus_color", "text")
 	_settings_export_tsv.text = _i18n.t("base.ui.menu.settings.export.export")
 	_settings_export_tsv.accessibility_name = _settings_export_tsv.text
 	_settings_export_tsv.accessibility_description = _i18n.t(
@@ -4828,8 +4806,8 @@ func _build_settings_overlay() -> void:
 	_settings_reference.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_reference.focus_mode = Control.FOCUS_ALL
 	_settings_reference.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_settings_reference.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_reference.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_reference, "font_color", "text")
+	Design.set_color_role(_settings_reference, "font_hover_color", "text")
 	_settings_reference.pressed.connect(_on_controls_reference_pressed)
 	_settings_reference.focus_entered.connect(_on_overlay_focus.bind(_settings_reference))
 	reference_row.add_child(_settings_reference)
@@ -4849,8 +4827,8 @@ func _build_settings_overlay() -> void:
 	_settings_transfer_export.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_transfer_export.focus_mode = Control.FOCUS_ALL
 	_settings_transfer_export.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_transfer_export.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_transfer_export.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_transfer_export, "font_color", "text")
+	Design.set_color_role(_settings_transfer_export, "font_hover_color", "text")
 	_settings_transfer_export.text = _i18n.t(
 		"base.ui.menu.settings.transfer.export"
 	)
@@ -4873,8 +4851,8 @@ func _build_settings_overlay() -> void:
 	_settings_transfer_import.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_transfer_import.focus_mode = Control.FOCUS_ALL
 	_settings_transfer_import.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_transfer_import.add_theme_color_override("font_color", TEXT_COLOR)
-	_settings_transfer_import.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_settings_transfer_import, "font_color", "text")
+	Design.set_color_role(_settings_transfer_import, "font_hover_color", "text")
 	_settings_transfer_import.text = _i18n.t(
 		"base.ui.menu.settings.transfer.import"
 	)
@@ -4906,7 +4884,7 @@ func _build_settings_overlay() -> void:
 		action_label.name = "ActionLabel_" + str(action)
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		action_label.add_theme_color_override("font_color", TEXT_COLOR)
+		Design.set_color_role(action_label, "font_color", "text")
 		action_row.add_child(action_label)
 		_action_labels[action] = action_label
 		var key_button := Button.new()
@@ -4914,8 +4892,8 @@ func _build_settings_overlay() -> void:
 		key_button.custom_minimum_size = Vector2(150, 32)
 		key_button.focus_mode = Control.FOCUS_ALL
 		key_button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		key_button.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
-		key_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		_theme_menu_accent(key_button)
+		Design.set_color_role(key_button, "font_hover_color", "text")
 		key_button.pressed.connect(_on_action_rebind_pressed.bind(str(action)))
 		key_button.focus_entered.connect(_on_overlay_focus.bind(key_button))
 		_action_buttons[action] = key_button
@@ -4929,8 +4907,8 @@ func _build_settings_overlay() -> void:
 	_actions_reset.custom_minimum_size = Vector2(150, 32)
 	_actions_reset.focus_mode = Control.FOCUS_ALL
 	_actions_reset.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_actions_reset.add_theme_color_override("font_color", TEXT_COLOR)
-	_actions_reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_actions_reset, "font_color", "text")
+	Design.set_color_role(_actions_reset, "font_hover_color", "text")
 	_actions_reset.pressed.connect(_on_actions_reset)
 	_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_actions_reset))
 	action_reset_row.add_child(_actions_reset)
@@ -4950,7 +4928,7 @@ func _build_settings_overlay() -> void:
 		pad_label.name = "PadActionLabel_" + str(action)
 		pad_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pad_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		pad_label.add_theme_color_override("font_color", TEXT_COLOR)
+		Design.set_color_role(pad_label, "font_color", "text")
 		pad_row.add_child(pad_label)
 		_pad_action_labels[action] = pad_label
 		var pad_button := Button.new()
@@ -4958,8 +4936,8 @@ func _build_settings_overlay() -> void:
 		pad_button.custom_minimum_size = Vector2(150, 32)
 		pad_button.focus_mode = Control.FOCUS_ALL
 		pad_button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		pad_button.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
-		pad_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		_theme_menu_accent(pad_button)
+		Design.set_color_role(pad_button, "font_hover_color", "text")
 		pad_button.pressed.connect(_on_pad_action_rebind_pressed.bind(str(action)))
 		pad_button.focus_entered.connect(_on_overlay_focus.bind(pad_button))
 		_pad_action_buttons[action] = pad_button
@@ -4973,8 +4951,8 @@ func _build_settings_overlay() -> void:
 	_pad_actions_reset.custom_minimum_size = Vector2(180, 32)
 	_pad_actions_reset.focus_mode = Control.FOCUS_ALL
 	_pad_actions_reset.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_pad_actions_reset.add_theme_color_override("font_color", TEXT_COLOR)
-	_pad_actions_reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	Design.set_color_role(_pad_actions_reset, "font_color", "text")
+	Design.set_color_role(_pad_actions_reset, "font_hover_color", "text")
 	_pad_actions_reset.pressed.connect(_on_pad_actions_reset)
 	_pad_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_pad_actions_reset))
 	pad_reset_row.add_child(_pad_actions_reset)
@@ -5004,13 +4982,12 @@ func _build_settings_overlay() -> void:
 	_settings_capture.name = "CaptureHint"
 	_settings_capture.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_capture.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_capture.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+	_theme_menu_accent(_settings_capture)
 	# Live capture reads as a highlighted state row, not plain hint copy.
-	_settings_capture.add_theme_stylebox_override(
-		"normal",
-		Design.box(
-			Color(Design.ACCENT, 0.12),
-			Design.FOCUS,
+	Design.set_style_role(_settings_capture, "normal", func() -> StyleBox:
+		return Design.box(
+			Color(Design.accent(), 0.12),
+			Design.focus(),
 			1,
 			Design.RADIUS_SMALL,
 			Vector4(Design.SPACE_S, Design.SPACE_XS, Design.SPACE_S, Design.SPACE_XS),
@@ -5035,7 +5012,7 @@ func _build_settings_overlay() -> void:
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
 	_settings_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_settings_status.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
+	_theme_menu_accent(_settings_status)
 	_settings_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_status)
 
@@ -5276,18 +5253,16 @@ func _build_settings_overlay() -> void:
 		_settings_autosave, _settings_motion, _settings_movement,
 		_settings_announcements,
 	]:
-		option.add_theme_color_override("font_color", TEXT_COLOR)
-		option.add_theme_color_override("font_hover_color", TITLE_COLOR)
-		option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+		Design.set_color_role(option, "font_color", "text")
+		Design.set_color_role(option, "font_hover_color", "text")
+		Design.set_color_role(option, "font_focus_color", "text")
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		if not _settings_notification_rows.has(category):
 			continue
 		var notification_option: OptionButton = _settings_notification_rows[category]
-		notification_option.add_theme_color_override(
-			"font_color", TEXT_COLOR
-		)
-		notification_option.add_theme_color_override("font_hover_color", TITLE_COLOR)
-		notification_option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+		Design.set_color_role(notification_option, "font_color", "text")
+		Design.set_color_role(notification_option, "font_hover_color", "text")
+		Design.set_color_role(notification_option, "font_focus_color", "text")
 	# Original slider top points at cancel in the shipped wiring; the search
 	# loop above now enters the slider through LanguageRow. Keep the cancel
 	# top neighbor unchanged so the reset/cancel/save row behaves as before.
@@ -6184,14 +6159,14 @@ func _build_import_picker_overlay() -> void:
 	_import_picker_title.add_theme_font_size_override(
 		"font_size", Design.TYPE_HEADING
 	)
-	_import_picker_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_import_picker_title, "font_color", "text")
 	column.add_child(_import_picker_title)
 
 	_import_picker_body = Label.new()
 	_import_picker_body.name = "KeybindImportBody"
 	_import_picker_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_import_picker_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_import_picker_body.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_import_picker_body, "font_color", "text_muted")
 	_import_picker_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_import_picker_body)
 
@@ -6205,7 +6180,7 @@ func _build_import_picker_overlay() -> void:
 	_import_picker_status.name = "KeybindImportStatus"
 	_import_picker_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
 	_import_picker_status.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_import_picker_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_import_picker_status, "font_color", "text_muted")
 	_import_picker_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_import_picker_status)
 
@@ -6262,7 +6237,7 @@ func _build_settings_import_confirm_overlay() -> void:
 	panel.name = "SettingsImportConfirmPanel"
 	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	Design.set_style_role(panel, "panel", _panel_style.bind(Design.RADIUS_MODAL))
 	scroll.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -6279,14 +6254,14 @@ func _build_settings_import_confirm_overlay() -> void:
 	_settings_import_confirm_title = Label.new()
 	_settings_import_confirm_title.name = "SettingsImportConfirmTitle"
 	_settings_import_confirm_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_settings_import_confirm_title.add_theme_color_override("font_color", TITLE_COLOR)
+	Design.set_color_role(_settings_import_confirm_title, "font_color", "text")
 	column.add_child(_settings_import_confirm_title)
 
 	_settings_import_confirm_body = Label.new()
 	_settings_import_confirm_body.name = "SettingsImportConfirmBody"
 	_settings_import_confirm_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_import_confirm_body.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_settings_import_confirm_body.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_settings_import_confirm_body, "font_color", "text")
 	_settings_import_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_import_confirm_body)
 
@@ -6344,19 +6319,62 @@ func _settings_button(node_name: String) -> Button:
 ## Panel surface for the menu card and every overlay. Overlays pass the modal
 ## radius so a dialog reads rounder than the main menu card.
 func _panel_style(radius: int = Design.RADIUS_CARD) -> StyleBoxFlat:
-	return Design.box(Design.SURFACE, Design.BORDER, 1, radius, Vector4.ZERO)
+	return Design.box(Design.surface(), Design.border(), 1, radius, Vector4.ZERO)
 
 
 ## Apply one design-system button preset (`primary`, `secondary`, `ghost`,
 ## `danger`). Per-control state overrides set afterwards still win, which keeps
-## the disabled/locked/error styling working.
+## the disabled/locked/error styling working. The kind is recorded so a live
+## theme switch re-applies the matching preset from the new mode.
 func _apply_button_kind(button: Button, kind := Design.BUTTON_SECONDARY) -> void:
+	button.set_meta(&"menu_button_kind", kind)
+	Design.set_refresh_role(button, "button_kind", _render_button_kind.bind(button, kind))
+	_render_button_kind(button, kind)
+
+
+## Re-resolve a recorded button preset. Split from `_apply_button_kind` so a
+## replay never rewrites the role registry it is iterating.
+func _render_button_kind(button: Button, kind: String) -> void:
 	var styles := Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+
+
+# --- Live theme roles ------------------------------------------------------
+## Every hand-styled main-menu surface records its semantic role through these
+## helpers; `_replay_theme_roles()` re-resolves them after a Dark/Light/High
+## contrast preview instead of keeping the colours captured at build time.
+## Visual only: no text, structure, focus, or behavior changes.
+
+## Apply a semantic colour role and remember it for replay.
+func _theme_color(control: Control, item: StringName, role: String) -> void:
+	Design.set_color_role(control, item, role)
+
+
+## Accent text follows `ContrastAudit.menu_accent` (the legacy menu gold in
+## Dark, the darkened light accent in Light) instead of the raw accent token.
+func _theme_menu_accent(control: Control, item: StringName = &"font_color") -> void:
+	Design.set_refresh_role(
+		control, "menu_accent_" + String(item), _render_menu_accent.bind(control, item)
+	)
+	_render_menu_accent(control, item)
+
+
+func _render_menu_accent(control: Control, item: StringName) -> void:
+	control.add_theme_color_override(item, ContrastAudit.menu_accent(_color_mode))
+
+
+## Re-resolve every recorded role after the root theme changed. Cheap and
+## idempotent; it never touches layout, text, focus, or behavior.
+func _replay_theme_roles() -> void:
+	if _background_rect != null:
+		_background_rect.color = Design.bg()
+	Design.replay_roles(self)
+	_apply_menu_colors()
+	_apply_conflicts_toggle_style()
 
 
 ## Conflict toggle tone: a saved collision reads danger while the list is
@@ -6369,10 +6387,13 @@ func _apply_conflicts_toggle_style() -> void:
 		_settings_conflicts,
 		Design.BUTTON_PRIMARY if _conflicts_open else Design.BUTTON_DANGER
 	)
-	_settings_conflicts.add_theme_color_override(
+	_theme_color(
+		_settings_conflicts,
 		"font_color",
-		Design.ACCENT if _conflicts_open
-			else KeybindProfiles.conflict_tone(KeybindConflicts.conflict_count())
+		"accent" if _conflicts_open
+			else (
+				"danger" if KeybindConflicts.conflict_count() > 0 else "text_muted"
+			)
 	)
 
 
@@ -7619,7 +7640,7 @@ func _build_slots_overlay() -> void:
 	_slots_overlay.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _panel_style(Design.RADIUS_MODAL))
+	Design.set_style_role(panel, "panel", _panel_style.bind(Design.RADIUS_MODAL))
 	center.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -7636,14 +7657,14 @@ func _build_slots_overlay() -> void:
 	_slots_title = Label.new()
 	_slots_title.name = "SlotsTitle"
 	_slots_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
-	_slots_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_slots_title, "font_color", "text")
 	column.add_child(_slots_title)
 
 	_slots_hint_label = Label.new()
 	_slots_hint_label.name = "SlotsHint"
 	_slots_hint_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_hint_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_hint_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_slots_hint_label, "font_color", "text_muted")
 	_slots_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_slots_hint_label)
 
@@ -7702,7 +7723,7 @@ func _build_slots_overlay() -> void:
 	_slots_no_match.name = "SlotsNoMatch"
 	_slots_no_match.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_no_match.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_no_match.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_slots_no_match, "font_color", "text_muted")
 	_slots_no_match.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_slots_no_match.visible = false
 	column.add_child(_slots_no_match)
@@ -7711,7 +7732,7 @@ func _build_slots_overlay() -> void:
 	_slots_status_label.name = "SlotsStatus"
 	_slots_status_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_slots_status_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	_slots_status_label.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_slots_status_label, "font_color", "text_muted")
 	_slots_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_slots_status_label.visible = false
 	column.add_child(_slots_status_label)
@@ -8063,36 +8084,43 @@ func _clear_slot_search() -> void:
 ## unreadable file, faint for an empty slot. The overlay's external focus ring
 ## stays the focus indicator, so the button's own focus box remains empty.
 func _apply_slot_row_style(button: Button, entry: Dictionary) -> void:
+	Design.set_refresh_role(button, "slot_row", _render_slot_row_style.bind(button, entry))
+	_render_slot_row_style(button, entry)
+
+
+## Re-resolve one save-slot row from the active theme. Split from
+## `_apply_slot_row_style` so a replay never rewrites the role registry.
+func _render_slot_row_style(button: Button, entry: Dictionary) -> void:
 	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
 	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
 	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
 	var present := bool(entry.get("present", false))
 	var corrupt := bool(entry.get("corrupt", false))
 	var disabled_style := Design.row_style(Design.ROW_NORMAL)
-	var disabled_color := Design.TEXT_FAINT
+	var disabled_role := "text_faint"
 	if corrupt:
 		disabled_style = Design.box(
-			Color(Design.DANGER, 0.10),
-			Design.DANGER,
+			Color(Design.danger(), 0.10),
+			Design.danger(),
 			1,
 			Design.RADIUS_SMALL,
 			Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0),
 		)
-		disabled_color = Design.DANGER
+		disabled_role = "danger"
 	elif present:
 		disabled_style = Design.box(
-			Color(Design.SURFACE_ALT, 0.6),
-			Design.BORDER,
+			Color(Design.surface_alt(), 0.6),
+			Design.border(),
 			1,
 			Design.RADIUS_SMALL,
 			Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0),
 		)
-		disabled_color = Design.TEXT_MUTED
+		disabled_role = "text_muted"
 	button.add_theme_stylebox_override("disabled", disabled_style)
-	button.add_theme_color_override("font_color", Design.TEXT)
-	button.add_theme_color_override("font_hover_color", Design.TEXT)
-	button.add_theme_color_override("font_pressed_color", Design.TEXT)
-	button.add_theme_color_override("font_disabled_color", disabled_color)
+	Design.set_color_role(button, "font_color", "text")
+	Design.set_color_role(button, "font_hover_color", "text")
+	Design.set_color_role(button, "font_pressed_color", "text")
+	Design.set_color_role(button, "font_disabled_color", disabled_role)
 
 
 ## One row action button. Bounded a11y name (what it does to which slot) plus a
@@ -8167,7 +8195,7 @@ func _build_confirm_row(row: HBoxContainer, slot: int) -> void:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-	label.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(label, "font_color", "text")
 	row.add_child(label)
 	var delete_button := _slot_action_button(
 		"Slot%dConfirmDelete" % slot,
@@ -9389,6 +9417,7 @@ func _apply_theme_mode(mode_name: String) -> String:
 	var selected := MenuSettings.apply_ui_theme(mode_name)
 	if Design.mode() != selected:
 		UiTheme.apply_mode(selected)
+		_replay_theme_roles()
 	return selected
 
 
@@ -9407,20 +9436,26 @@ func _on_theme_selected(index: int) -> void:
 ## auditing helper owns the palette, so the preview, Cancel, and Reset paths all
 ## render the exact colour the contrast table evaluates.
 func _apply_menu_colors() -> void:
-	var accent := ContrastAudit.menu_accent(_color_mode)
 	for label in [
 		_settings_volume_value, _settings_sensitivity_value,
 		_settings_capture, _settings_status, _settings_search_status,
 		_profile_status,
 	]:
 		if label != null:
-			label.add_theme_color_override("font_color", accent)
+			_theme_menu_accent(label)
 	if _focus_ring != null:
-		var style := _focus_ring.get_theme_stylebox("panel")
-		if style is StyleBoxFlat:
-			(style as StyleBoxFlat).border_color = accent
+		Design.set_style_role(_focus_ring, "panel", _focus_ring_style)
 	if _import_picker_status != null:
 		_render_import_picker_status()
+
+
+## Accent focus ring for the menu's own keyboard/pad ring. A fresh stylebox per
+## call keeps a live theme or colour-mode switch from mutating a shared one.
+func _focus_ring_style() -> StyleBoxFlat:
+	var style := Design.focus_ring()
+	style.draw_center = false
+	style.border_color = ContrastAudit.menu_accent(_color_mode)
+	return style
 
 
 func _on_reduced_motion_selected(index: int) -> void:
@@ -9711,12 +9746,16 @@ func _render_import_picker_status() -> void:
 	# Idle is muted, an informational listing note keeps the colour-mode
 	# accent, and a refused import takes the shared result-code tone (danger).
 	# Re-rendered on colour-mode changes, so the dynamic accent stays current.
-	var tone := Design.TEXT_MUTED
 	if _import_picker_status_code >= 0:
-		tone = KeybindProfiles.code_tone(_import_picker_status_code)
+		_theme_color(
+			_import_picker_status,
+			"font_color",
+			"accent" if _import_picker_status_code == KeybindProfiles.CODE_OK else "danger"
+		)
 	elif not _import_picker_status_key.is_empty():
-		tone = ContrastAudit.menu_accent(_color_mode)
-	_import_picker_status.add_theme_color_override("font_color", tone)
+		_theme_menu_accent(_import_picker_status)
+	else:
+		_theme_color(_import_picker_status, "font_color", "text_muted")
 	_a11y_set(
 		_import_picker_status,
 		_i18n.t("base.ui.menu.a11y.status"),
@@ -9804,15 +9843,15 @@ func _apply_import_picker_row_style(button: Button, entry: Dictionary) -> void:
 		"pressed": Design.ROW_SELECTED,
 	}
 	for item in states:
-		button.add_theme_stylebox_override(
-			item, KeybindProfiles.entry_row_style(entry, states[item])
+		Design.set_style_role(
+			button, item, KeybindProfiles.entry_row_style.bind(entry, states[item])
 		)
-	var tone := KeybindProfiles.entry_tone(entry)
+	var role := "text" if bool(entry.get("valid", false)) else "danger"
 	for item in [
 		"font_color", "font_hover_color", "font_pressed_color",
 		"font_hover_pressed_color", "font_focus_color",
 	]:
-		button.add_theme_color_override(item, tone)
+		Design.set_color_role(button, item, role)
 
 
 func _wire_import_picker_focus() -> void:
@@ -10303,7 +10342,7 @@ func _rebuild_conflict_rows(conflicts: Array) -> void:
 		var label := Label.new()
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		label.add_theme_color_override("font_color", Design.DANGER)
+		Design.set_color_role(label, "font_color", "danger")
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		label.text = _i18n.t("base.ui.menu.settings.conflicts.row", {
 			"action": _action_label(str(entry.get("a", ""))),

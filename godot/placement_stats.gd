@@ -39,6 +39,9 @@ extends PanelContainer
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
 const ContentI18n = preload("res://content_i18n.gd")
+## Shared design system: the preview card lives under the HUD CanvasLayer, so
+## it records semantic roles and replays them from the active theme mode.
+const Design = preload("res://ui_theme.gd")
 
 const NOT_AVAILABLE := "—"
 const A11Y_LIMIT := 120
@@ -52,11 +55,6 @@ const EXPORT_FILENAME := "placement_stats.tsv"
 const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
 const A11Y_LIVE_POLITE := 1
-
-const TEXT_COLOR := Color(0.9, 0.93, 0.97)
-const MUTED_COLOR := Color(0.66, 0.74, 0.82)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 
 const ROWS := [
 	{"id": "blueprint", "key": "base.ui.placement_stats.row.blueprint", "fallback": "Blueprint"},
@@ -119,6 +117,8 @@ func _ready() -> void:
 		_i18n = WorldI18n.new()
 	_connect_locale()
 	_build_ui()
+	if is_inside_tree() and not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_apply_direction()
 	_apply_labels()
 	if _applied:
@@ -180,13 +180,7 @@ func _build_ui() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.07, 0.10, 0.72)
-	style.border_color = Color(0.45, 0.72, 0.9, 0.55)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(6)
-	add_theme_stylebox_override("panel", style)
+	Design.set_style_role(self, "panel", _panel_style)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
@@ -200,7 +194,7 @@ func _build_ui() -> void:
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	_title.add_theme_font_size_override("font_size", FONT_SIZE + 1)
-	_title.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
+	Design.set_color_role(_title, "font_color", "info")
 	column.add_child(_title)
 
 	_grid = GridContainer.new()
@@ -220,7 +214,7 @@ func _build_ui() -> void:
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		label.focus_mode = Control.FOCUS_NONE
 		label.add_theme_font_size_override("font_size", FONT_SIZE)
-		label.add_theme_color_override("font_color", Color(0.66, 0.74, 0.82))
+		Design.set_color_role(label, "font_color", "text_muted")
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_grid.add_child(label)
 		var value := Label.new()
@@ -229,7 +223,7 @@ func _build_ui() -> void:
 		value.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		value.focus_mode = Control.FOCUS_NONE
 		value.add_theme_font_size_override("font_size", FONT_SIZE)
-		value.add_theme_color_override("font_color", Color(0.9, 0.93, 0.97))
+		Design.set_color_role(value, "font_color", "text")
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_grid.add_child(value)
 		_row_widgets[field] = {"label": label, "value": value}
@@ -252,7 +246,7 @@ func _build_ui() -> void:
 	_status.visible = false
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", FONT_SIZE)
-	_status.add_theme_color_override("font_color", MUTED_COLOR)
+	Design.set_color_role(_status, "font_color", "text_muted")
 	_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_status)
 
@@ -267,18 +261,14 @@ func _make_action_button(node_name: String, which: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(96.0, 26.0)
 	button.add_theme_font_size_override("font_size", FONT_SIZE)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	button.add_theme_stylebox_override("normal", _action_style(
-		Color(0.1, 0.13, 0.17, 0.72), Color(0.35, 0.42, 0.5, 0.8), 1))
-	button.add_theme_stylebox_override("hover", _action_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("pressed", _action_style(
-		Color(0.16, 0.2, 0.25, 0.85), FOCUS_BORDER, 1))
-	button.add_theme_stylebox_override("focus", _action_style(
-		FOCUS_FILL, FOCUS_BORDER, 2))
+	for item in [
+		"font_color", "font_focus_color", "font_hover_color", "font_pressed_color",
+	]:
+		Design.set_color_role(button, item, "text")
+	Design.set_style_role(button, "normal", _action_style.bind("normal"))
+	Design.set_style_role(button, "hover", _action_style.bind("hover"))
+	Design.set_style_role(button, "pressed", _action_style.bind("pressed"))
+	Design.set_style_role(button, "focus", _action_style.bind("focus"))
 	button.accessibility_name = button.text
 	button.accessibility_description = button.text
 	if which == "copy":
@@ -289,14 +279,42 @@ func _make_action_button(node_name: String, which: String) -> Button:
 	return button
 
 
-func _action_style(fill: Color, border: Color, width: int) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = fill
-	style.border_color = border
-	style.set_border_width_all(width)
-	style.set_corner_radius_all(4)
-	style.set_content_margin_all(5)
-	return style
+## Card surface: a nearly opaque design surface so the preview reads over any
+## terrain in either theme, with the standard hairline border.
+func _panel_style() -> StyleBoxFlat:
+	return Design.box(
+		Color(Design.surface(), 0.92),
+		Design.border_strong(),
+		1,
+		Design.RADIUS_SMALL,
+		Vector4(6, 6, 6, 6)
+	)
+
+
+## Action-button chrome for one interaction state, resolved from the active
+## mode each time it is applied.
+func _action_style(state: String) -> StyleBoxFlat:
+	match state:
+		"hover", "pressed":
+			return Design.box(
+				Design.surface_raised(), Design.focus(), 1, Design.RADIUS_SMALL,
+				Vector4(5, 5, 5, 5))
+		"focus":
+			return Design.box(
+				Color(Design.surface_raised(), 0.86), Design.focus(), 2,
+				Design.RADIUS_SMALL, Vector4(5, 5, 5, 5))
+		_:
+			return Design.box(
+				Color(Design.surface_alt(), 0.85), Design.border_strong(), 1,
+				Design.RADIUS_SMALL, Vector4(5, 5, 5, 5))
+
+
+## Re-resolve the card from the active theme mode. Connected to the root theme
+## change; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	if _title == null:
+		return
+	Design.replay_roles(self)
 
 
 func _apply_labels() -> void:

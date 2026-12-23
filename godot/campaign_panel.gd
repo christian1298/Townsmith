@@ -88,7 +88,7 @@ func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
 	accessibility_live = 1
 
-	Design.apply_panel(self)
+	Design.set_style_role(self, "panel", func() -> StyleBox: return Design.panel_body_style())
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_XS)
@@ -97,12 +97,12 @@ func _init() -> void:
 	_title = Label.new()
 	_title.text = "First Settlement"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", Design.TEXT)
+	Design.set_color_role(_title, "font_color", "text")
 	box.add_child(_title)
 
 	_progress = Label.new()
 	_progress.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_progress.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_progress, "font_color", "text_muted")
 	_progress.accessibility_name = "Step progress"
 	box.add_child(_progress)
 
@@ -131,7 +131,7 @@ func _init() -> void:
 	_step_hint = Label.new()
 	_step_hint.name = "StepHint"
 	_step_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_step_hint.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_step_hint, "font_color", "text_muted")
 	_step_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_step_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_step_hint.focus_mode = Control.FOCUS_NONE
@@ -139,7 +139,7 @@ func _init() -> void:
 	box.add_child(_step_hint)
 
 	_population = Label.new()
-	_population.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_population, "font_color", "text_muted")
 	box.add_child(_population)
 
 	# Persistent free-play guidance after the tutorial completes. The world
@@ -148,7 +148,7 @@ func _init() -> void:
 	_hint = Label.new()
 	_hint.name = "FreePlayHint"
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.add_theme_color_override("font_color", Design.INFO)
+	Design.set_color_role(_hint, "font_color", "info")
 	_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_hint.visible = false
 	box.add_child(_hint)
@@ -174,7 +174,7 @@ func _init() -> void:
 	_status.name = "CampaignObjectiveExportStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", Design.TEXT_MUTED)
+	Design.set_color_role(_status, "font_color", "text_muted")
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -195,8 +195,17 @@ func _init() -> void:
 func _ready() -> void:
 	if not visibility_changed.is_connected(_on_visibility_changed):
 		visibility_changed.connect(_on_visibility_changed)
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_action_focus_ring()
 	_sync_actions()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## panel lives under the HUD CanvasLayer, outside the root theme's reach;
+## visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func _on_visibility_changed() -> void:
@@ -272,20 +281,20 @@ func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 		var title := _step_title(step_id)
 		_rows[index].text = title
 		_row_marks[index].text = "✓" if done else ("→" if is_current else "•")
-		var row_color := Design.SUCCESS if done \
-			else (Design.ACCENT if is_current else Design.TEXT_MUTED)
-		_rows[index].add_theme_color_override("font_color", row_color)
-		_row_marks[index].add_theme_color_override("font_color", row_color)
+		var row_role := "success" if done \
+			else ("accent" if is_current else "text_muted")
+		Design.set_color_role(_rows[index], "font_color", row_role)
+		Design.set_color_role(_row_marks[index], "font_color", row_role)
 		_rows[index].accessibility_name = _row_state_prefix(done, is_current) + title
 
 	var founded := complete and population >= FOUNDED_POPULATION
 	if complete:
 		_footer.text = _t("base.ui.campaign.complete", "Settlement founded")
-		_footer.add_theme_color_override("font_color", Design.SUCCESS)
+		Design.set_color_role(_footer, "font_color", "success")
 	else:
 		var next_title := _step_title(current_id) if current_id != "" else ""
 		_footer.text = _t("base.ui.campaign.next", "Next: {title}", {"title": next_title})
-		_footer.add_theme_color_override("font_color", Design.ACCENT)
+		Design.set_color_role(_footer, "font_color", "accent")
 	_update_step_hint(current_id, complete)
 	_population.text = _t("base.ui.campaign.population", "Population {population}", {
 		"population": _i18n.format_int(population) if _i18n != null else str(population),
@@ -694,16 +703,23 @@ func _make_action_button(fallback: String, node_name: String, which: String) -> 
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "campaign_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	button.focus_entered.connect(_on_action_focus_entered.bind(which))
+	return button
+
+
+## Re-resolve one action button preset from the active mode. Split so a replay
+## never rewrites the role registry it is iterating.
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = fallback
-	button.accessibility_description = fallback
-	button.focus_entered.connect(_on_action_focus_entered.bind(which))
-	return button
 
 
 func _refresh_action_labels() -> void:

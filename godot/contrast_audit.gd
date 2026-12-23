@@ -74,18 +74,18 @@ const EDITOR_ACCENT_COLOR := Color(1.0, 0.88, 0.42)
 ## `{name, fg, bg, size_px, large}`. Rows whose foreground changes by mode also
 ## carry `fg_mode`; `audit_rows` resolves it before evaluation.
 const AUDIT_ROWS := [
-	{"name": "main_menu.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_DISPLAY, "large": true},
-	{"name": "main_menu.subtitle", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "main_menu.button", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_TITLE, "large": false},
-	{"name": "main_menu.button_hover", "fg": Design.TEXT, "bg": Design.SURFACE_RAISED, "size_px": Design.TYPE_TITLE, "large": false},
-	{"name": "main_menu.hint", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "main_menu.footer", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "main_menu.settings.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_HEADING, "large": true},
-	{"name": "main_menu.settings.body", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
-	{"name": "main_menu.settings.row", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
-	{"name": "main_menu.settings.option", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
-	{"name": "main_menu.settings.value", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false, "fg_mode": "menu_accent"},
-	{"name": "main_menu.settings.status", "fg": ACCENT_COLOR, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false, "fg_mode": "menu_accent"},
+	{"name": "main_menu.title", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_DISPLAY, "large": true},
+	{"name": "main_menu.subtitle", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "main_menu.button", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.button_hover", "fg_token": "text", "bg_token": "surface_raised", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.hint", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "main_menu.footer", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "main_menu.settings.title", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_HEADING, "large": true},
+	{"name": "main_menu.settings.body", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "main_menu.settings.row", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.settings.option", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.settings.value", "fg_mode": "menu_accent", "bg_token": "surface", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "main_menu.settings.status", "fg_mode": "menu_accent", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "pause.title", "fg": Design.TEXT, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_DISPLAY, "large": true},
 	{"name": "pause.button", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_TITLE, "large": false},
 	{"name": "pause.settings.note", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE_ALT, "size_px": Design.TYPE_SMALL, "large": false},
@@ -134,11 +134,11 @@ const AUDIT_ROWS := [
 	{"name": "minimap.action", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_CAPTION, "large": false},
 	{"name": "minimap.legend.entry", "fg_token": "text", "bg_token": "surface_alt", "size_px": 8, "large": false},
 	{"name": "minimap.legend.status", "fg_token": "text_muted", "bg_token": "surface_alt", "size_px": 8, "large": false},
-	{"name": "campaign.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
-	{"name": "campaign.progress", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "campaign.hint", "fg": Design.INFO, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "campaign.step_current", "fg": Design.ACCENT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "campaign.step_done", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "campaign.title", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_TITLE, "large": false},
+	{"name": "campaign.progress", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "campaign.hint", "fg_token": "info", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "campaign.step_current", "fg_token": "accent", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "campaign.step_done", "fg_token": "success", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "demand.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_TITLE, "large": false},
 	{"name": "demand.row", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_BODY, "large": false},
 	{"name": "demand.detail", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
@@ -170,12 +170,12 @@ const AUDIT_ROWS := [
 	{"name": "construction_queue.phases", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "construction_queue.reason", "fg": Design.ACCENT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "construction_queue.status", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "build_catalog.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_HEADING, "large": true},
-	{"name": "build_catalog.subtitle", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "build_catalog.entry", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "build_catalog.entry_selected", "fg": Design.ACCENT, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "build_catalog.status_ok", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
-	{"name": "build_catalog.status_error", "fg": Design.DANGER, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "build_catalog.title", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_HEADING, "large": true},
+	{"name": "build_catalog.subtitle", "fg_token": "text_muted", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "build_catalog.entry", "fg_token": "text", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "build_catalog.entry_selected", "fg_token": "accent", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "build_catalog.status_ok", "fg_token": "success", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "build_catalog.status_error", "fg_token": "danger", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "data_table.title", "fg": Design.TEXT, "bg": Design.SURFACE, "size_px": Design.TYPE_HEADING, "large": true},
 	{"name": "data_table.subtitle", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "data_table.header", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
@@ -209,6 +209,13 @@ const AUDIT_ROWS := [
 	{"name": "mod_manager.ok", "fg": Design.SUCCESS, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.error", "fg": Design.DANGER, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "mod_manager.muted", "fg": Design.TEXT_MUTED, "bg": Design.SURFACE, "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "district.title", "fg_token": "text", "bg_token": "bg", "size_px": Design.TYPE_HEADING, "large": true},
+	{"name": "district.line", "fg_token": "text", "bg_token": "surface", "size_px": Design.TYPE_BODY, "large": false},
+	{"name": "district.muted", "fg_token": "text_muted", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "district.note", "fg_token": "text_muted", "bg_token": "bg", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "placement.title", "fg_token": "text", "bg_token": "surface_raised", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "placement.label", "fg_token": "text_muted", "bg_token": "surface_raised", "size_px": Design.TYPE_SMALL, "large": false},
+	{"name": "placement.value", "fg_token": "text", "bg_token": "surface_raised", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "text_faint.surface", "fg_token": "text_faint", "bg_token": "surface", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "text_faint.surface_alt", "fg_token": "text_faint", "bg_token": "surface_alt", "size_px": Design.TYPE_SMALL, "large": false},
 	{"name": "text_faint.bg", "fg_token": "text_faint", "bg_token": "bg", "size_px": Design.TYPE_SMALL, "large": false},
@@ -248,13 +255,36 @@ static func passes(value: float, large: bool) -> bool:
 	return value >= (LARGE_MIN if large else NORMAL_MIN)
 
 
-## Settings value/status accent for a colour mode. `off` keeps the shipped gold;
-## the other modes reuse the shared accent role so the menu follows the same
-## palette as the editor and HUD.
-static func menu_accent(mode) -> Color:
-	if ColorMode.sanitize(mode) == "off":
-		return ACCENT_COLOR
-	return ColorMode.semantic(mode, "accent")
+## Settings value/status accent for a colour mode and theme mode. `off` keeps
+## the shipped gold on the dark dashboard and uses the light/high-contrast
+## accent token on the accessibility variants; the other colour modes reuse the
+## shared accent role so the menu follows the editor and HUD palette.
+## `theme_mode` defaults to the active mode.
+static func menu_accent(mode, theme_mode = null) -> Color:
+	var theme_id := Design.mode() if theme_mode == null else Design.sanitize_mode(theme_mode)
+	var light := theme_id == Design.MODE_LIGHT
+	if ColorMode.sanitize(mode) != "off":
+		var accent := ColorMode.semantic(mode, "accent")
+		# The CVD accents are tuned for the dark dashboard; on the light
+		# accessibility variant keep the hue but step the tone down until small
+		# accent text clears AA on the paper surface.
+		return _readable_on(accent, Design.LIGHT_SURFACE) if light else accent
+	if light:
+		return Design.LIGHT_ACCENT
+	if theme_id == Design.MODE_HIGH_CONTRAST:
+		return Design.HC_ACCENT
+	return ACCENT_COLOR
+
+
+## Deterministic contrast floor for a small-text accent: darken in 5% steps
+## until it clears WCAG AA on `background` (at most to black).
+static func _readable_on(accent: Color, background: Color) -> Color:
+	var value := accent
+	for _step in 20:
+		if ratio(value, background) >= NORMAL_MIN:
+			break
+		value = value.darkened(0.05)
+	return value
 
 
 ## Editor palette accent for a colour mode, mirroring `editor.gd`'s rule.
@@ -290,7 +320,7 @@ static func audit_rows(
 			)
 		var source := str(entry.get("fg_mode", ""))
 		if source == "menu_accent":
-			entry["fg"] = menu_accent(mode)
+			entry["fg"] = menu_accent(mode, theme_mode)
 		elif source == "editor_accent":
 			entry["fg"] = editor_accent(mode)
 		for key in ["fg_mode", "fg_token", "bg_token", "bg_chip", "bg_tint"]:
