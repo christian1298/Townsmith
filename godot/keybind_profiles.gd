@@ -43,6 +43,7 @@ extends RefCounted
 const InputBindings = preload("res://input_bindings.gd")
 const KeybindConflicts = preload("res://keybind_conflicts.gd")
 const Profile = preload("res://profile.gd")
+const Design = preload("res://ui_theme.gd")
 
 const FORMAT := "townsmith.keybind-profile"
 const VERSION := 1
@@ -1113,6 +1114,57 @@ static func _export_names(names: Array) -> String:
 	if names.size() > shown.size():
 		text += " …"
 	return text
+
+
+# --- management UI tones ---------------------------------------------------
+#
+# The keybind profile surface in the Settings overlay reads its colours here so
+# the import picker, status line, and conflict row cannot drift from the design
+# system. These are pure visual helpers: they never change an entry, a result
+# code, a binding, or a saved profile.
+
+## Row chrome for one import-picker entry. A valid profile reads as a normal
+## list row; an invalid file keeps a danger tone so the refusal is visible
+## before the localized reason is read. `state` uses the UiTheme row names.
+static func entry_row_style(
+	entry: Dictionary, state: String = Design.ROW_NORMAL
+) -> StyleBoxFlat:
+	var margins := Vector4(Design.SPACE_XS, 0, Design.SPACE_XS, 0)
+	if bool(entry.get("valid", false)):
+		return Design.row_style(state)
+	match state:
+		Design.ROW_HOVER:
+			return Design.box(
+				Color(Design.DANGER, 0.16), Design.DANGER, 1,
+				Design.RADIUS_SMALL, margins
+			)
+		Design.ROW_FOCUS, Design.ROW_SELECTED, "pressed":
+			return Design.box(
+				Color(Design.DANGER, 0.22), Design.DANGER, 2,
+				Design.RADIUS_SMALL, margins
+			)
+		_:
+			return Design.box(
+				Color(Design.DANGER, 0.10), Design.DANGER, 1,
+				Design.RADIUS_SMALL, margins
+			)
+
+
+## Text tone for one picker entry: a valid profile is readable copy, an invalid
+## file is a refusal.
+static func entry_tone(entry: Dictionary) -> Color:
+	return Design.TEXT if bool(entry.get("valid", false)) else Design.DANGER
+
+
+## Tone for a result code: success takes the accent, every refusal is danger.
+static func code_tone(code: int) -> Color:
+	return Design.ACCENT if code == CODE_OK else Design.DANGER
+
+
+## Tone for the conflict count: clean bindings stay muted, a collision is
+## danger.
+static func conflict_tone(count: int) -> Color:
+	return Design.TEXT_MUTED if count <= 0 else Design.DANGER
 
 
 # --- helpers ---------------------------------------------------------------

@@ -18,6 +18,7 @@ extends SceneTree
 const InputBindings = preload("res://input_bindings.gd")
 const KeybindConflicts = preload("res://keybind_conflicts.gd")
 const KeybindProfiles = preload("res://keybind_profiles.gd")
+const Design = preload("res://ui_theme.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 
 const DIR := "user://keybind_profiles_smoke"
@@ -315,6 +316,44 @@ func _init() -> void:
 		"base.ui.menu.settings.profiles.error.version", {"version": 7, "expected": 1}
 	)
 	_check(version_text.contains("7"), "i18n_version_param")
+
+	# 9. Management-UI tones stay on the design-system palette: a valid picker
+	# entry reads as a normal row, an invalid file keeps a danger tone in every
+	# state, and result codes/conflict counts map to accent, danger, and muted.
+	var valid_entry := {"valid": true}
+	var invalid_entry := {"valid": false}
+	for state in [Design.ROW_NORMAL, Design.ROW_HOVER, Design.ROW_SELECTED]:
+		_check(
+			KeybindProfiles.entry_row_style(valid_entry, state).bg_color
+				== Design.row_style(state).bg_color,
+			"tone_entry_valid_" + state
+		)
+		_check(
+			KeybindProfiles.entry_row_style(invalid_entry, state).border_color
+				== Design.DANGER,
+			"tone_entry_invalid_" + state
+		)
+	_check(KeybindProfiles.entry_tone(valid_entry) == Design.TEXT, "tone_text_valid")
+	_check(
+		KeybindProfiles.entry_tone(invalid_entry) == Design.DANGER,
+		"tone_text_invalid"
+	)
+	_check(
+		KeybindProfiles.code_tone(KeybindProfiles.CODE_OK) == Design.ACCENT,
+		"tone_code_ok"
+	)
+	_check(
+		KeybindProfiles.code_tone(KeybindProfiles.CODE_SCHEMA) == Design.DANGER,
+		"tone_code_error"
+	)
+	_check(
+		KeybindProfiles.conflict_tone(0) == Design.TEXT_MUTED,
+		"tone_conflict_clean"
+	)
+	_check(
+		KeybindProfiles.conflict_tone(2) == Design.DANGER,
+		"tone_conflict_dirty"
+	)
 
 	_clear_fixture()
 	InputBindings.reset_defaults()
