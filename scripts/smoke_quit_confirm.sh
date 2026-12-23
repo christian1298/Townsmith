@@ -10,6 +10,8 @@
 # Cancel returns focus to the Main Menu row and never calls the callback;
 # confirm calls it exactly once and unpauses; a dirty world names the unsaved
 # loss; Escape and pad-only cancel work; Reduced motion settles in one frame.
+# The run must also exit without ObjectDB leak warnings: transient sound-cue
+# playback is released on tree exit.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -38,6 +40,12 @@ fi
 LINE="$(grep "QUIT_CONFIRM " <<<"$OUTPUT" | tail -1 || true)"
 if [[ ! "$LINE" =~ ^QUIT_CONFIRM\ status=ok\ checks=[0-9]+\ cancel=1\ confirm=1\ dirty=1\ focus=1\ pad=1\ instant=1$ ]]; then
 	echo "Quit confirm contract mismatch: ${LINE:-no marker}" >&2
+	exit 1
+fi
+# Sound cues are transient: the scene must shut down without leaked
+# AudioStreamPlayback/AudioStream objects in the ObjectDB report.
+if grep -q 'ObjectDB instances were leaked' <<<"$OUTPUT"; then
+	echo "Quit confirm smoke failed: ObjectDB instances leaked at exit" >&2
 	exit 1
 fi
 echo "QUIT_CONFIRM_SMOKE status=ok"
