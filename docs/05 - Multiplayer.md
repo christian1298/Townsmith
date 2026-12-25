@@ -210,6 +210,15 @@ Accepted commands produce **events** (construction site created, phase changed, 
 >
 > Moving a record does not require construction completion because the v1 server has no construction-completion simulation and the core `world_move_placement` rule accepts any placed record; the single-player tool still arms only completed sites. The debug Godot multiplayer client now has opt-in `--move-id`/`--move-x`/`--move-z`/`--move-rotation` wiring (see §Interest view 3D world client); a production multiplayer move UI/tool remains a follow-up, and existing single-player `world_move_placement` is unchanged. Evidence: `SERVER_MOVE status=ok placed=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=…` (`townsmith-server --move-smoke`, `scripts/smoke_server_move.sh`) and `crates/server/tests/server_move_listen.rs`.
 
+> [!success] Implemented command: authoritative road-width mutation (additive)
+> Protocol v1 adds the additive `set_road_width` command to the authoritative executor:
+>
+> ```text
+> set_road_width { road_id, width_m }
+> ```
+>
+> It resizes one existing server-owned road segment in place through `core_city::road::RoadStore::set_width`, preserving the id, endpoints, direction flag, surface tier, and all other world state. The response is `set_road_width_result { tick, road_id, width_m, changed, road_checksum, world_checksum, road }` with the updated `RoadView`; the road store feeds snapshot counts and `interest_view` roads, so the next view reports the new width. Payload validation requires `road_id > 0` (`road.invalid_id`) and `width_m` within `2..=24` m (`road.invalid_width`); a missing segment rejects `road.unknown_id`. The **Mayor** role is required (Admin inherits it; Viewer is refused with `role.forbidden`), and the command is allowed while paused because editing continues under D-021. A changed width advances the tick once and refreshes both checksums; repeating the current width returns success with `changed = false`, the same tick, and unchanged checksums. It reuses the per-session token bucket, audit ring (tag `set_road_width`, journaled like any command), and the D-035 content-read-only freeze guard (`content_read_only`); every rejection mutates nothing. The transport-only `protocol::Session` rejects it with `road.width_unavailable`. The width persists in the road save and reload matches checksums; existing saves with unchanged widths stay byte-identical. Evidence: `SERVER_ROAD_WIDTH status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 save=1 reload=1 checksum=…` (`townsmith-server --road-width-smoke`, `scripts/smoke_server_road_width.sh`) and `crates/server/src/road_width_smoke.rs`; see [[46 - Road Network]].
+
 > [!success] Implemented commands: settlement found and list (D-033, staged v1)
 > Protocol v1 adds the first settlement commands to the authoritative executor:
 >

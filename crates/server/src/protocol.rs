@@ -186,6 +186,15 @@ pub mod codes {
     pub const ROAD_EMPTY: &str = "road.empty";
     pub const ROAD_OUT_OF_BOUNDS: &str = "road.out_of_bounds";
     pub const ROAD_TOO_LONG: &str = "road.too_long";
+    // Authoritative road-width mutation (additive `set_road_width`).
+    /// `road_id` must be greater than zero.
+    pub const ROAD_INVALID_ID: &str = "road.invalid_id";
+    /// Width must be within the core road range 2..=24 m.
+    pub const ROAD_INVALID_WIDTH: &str = "road.invalid_width";
+    /// No authoritative road segment has the requested id.
+    pub const ROAD_UNKNOWN_ID: &str = "road.unknown_id";
+    /// The transport-only reference session keeps no authoritative road store.
+    pub const ROAD_WIDTH_UNAVAILABLE: &str = "road.width_unavailable";
 
     // Blueprint placement (D-032). These are the stable wire codes for the
     // `place_blueprint` command and its rejections.
@@ -461,6 +470,20 @@ pub enum ClientCommand {
     PlaceRoad {
         start: [i32; 2],
         end: [i32; 2],
+    },
+    /// Additive authoritative road-width mutation.
+    ///
+    /// Resizes one existing road segment in place without moving it or
+    /// changing its id, endpoints, direction flag, surface tier, or build
+    /// charge. `road_id` must be positive and `width_m` within the core road
+    /// range 2..=24 m. Requires the Mayor role and is allowed while paused
+    /// (D-021 editing continues). Repeating the current width is an idempotent
+    /// no-op success with `changed = false` and no tick advance.
+    SetRoadWidth {
+        /// Existing road id from `place_road`.
+        road_id: u64,
+        /// New road width in metres, 2..=24.
+        width_m: u8,
     },
     /// Per-session viewport used by interest filtering.
     ///
@@ -842,6 +865,7 @@ impl ClientCommand {
             ClientCommand::TimeVote { .. } => "time_vote",
             ClientCommand::SetTax { .. } => "set_tax",
             ClientCommand::PlaceRoad { .. } => "place_road",
+            ClientCommand::SetRoadWidth { .. } => "set_road_width",
             ClientCommand::SetInterest { .. } => "set_interest",
             ClientCommand::PlaceBlueprint { .. } => "place_blueprint",
             ClientCommand::MoveBuilding { .. } => "move_building",
@@ -1404,6 +1428,30 @@ pub enum ServerMessage {
         /// Copy of the moved placement without any server filesystem path.
         placement: PlacementView,
     },
+    /// Accepted authoritative road-width mutation (additive).
+    ///
+    /// Sent only when `set_road_width` succeeded. `changed` is true when the
+    /// stored width actually changed (and the tick advanced); repeating the
+    /// current width returns the same success shape with `changed = false`,
+    /// the same tick, and unchanged checksums. `road_checksum` is the stable
+    /// 16-hex checksum of the road store, `world_checksum` is the world
+    /// checksum at `tick`, and `road` is the updated authoritative segment.
+    SetRoadWidthResult {
+        /// Authoritative tick after the accepted command.
+        tick: u64,
+        /// Id of the resized segment.
+        road_id: u64,
+        /// Width now stored on the segment, in metres.
+        width_m: u8,
+        /// True when the width changed; false for an idempotent repeat.
+        changed: bool,
+        /// Stable 16-hex checksum of the road store.
+        road_checksum: String,
+        /// Stable 16-hex checksum of the whole world.
+        world_checksum: String,
+        /// Copy of the updated authoritative road segment.
+        road: RoadView,
+    },
     /// Accepted advisory blueprint lock or refresh (v0).
     ///
     /// `checksum` is a stable 16-hex FNV over the lock table's sorted
@@ -1837,6 +1885,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "time_vote",
         "set_tax",
         "place_road",
+        "set_road_width",
         "set_interest",
         "place_blueprint",
         "move_building",
@@ -2059,6 +2108,29 @@ pub fn validate_road(start: [i32; 2], end: [i32; 2]) -> Result<(), Rejection> {
                 "road length {} exceeds the maximum of {MAX_ROAD_LENGTH} cells",
                 dx.max(dy)
             ),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `set_road_width` payload before the executor touches a store.
+///
+/// The road id must be positive and the width must be within the core road
+/// range (`MIN_ROAD_WIDTH_M..=MAX_ROAD_WIDTH_M`, i.e. 2..=24 m). Store
+/// lookup of `road_id` happens later and reports [`codes::ROAD_UNKNOWN_ID`].
+pub fn validate_set_road_width(road_id: u64, width_m: u8) -> Result<(), Rejection> {
+    if road_id == 0 {
+        return Err(Rejection::new(
+            codes::ROAD_INVALID_ID,
+            "road_id must be greater than zero",
+        ));
+    }
+    let min = core_city::road::MIN_ROAD_WIDTH_M;
+    let max = core_city::road::MAX_ROAD_WIDTH_M;
+    if !(min..=max).contains(&width_m) {
+        return Err(Rejection::new(
+            codes::ROAD_INVALID_WIDTH,
+            format!("road width {width_m} m is outside {min}..={max} m"),
         ));
     }
     Ok(())
@@ -2365,6 +2437,10 @@ impl Session {
                 self.tick = self.tick.saturating_add(1);
                 vec![self.snapshot()]
             }
+            ClientCommand::SetRoadWidth { .. } => reject(
+                codes::ROAD_WIDTH_UNAVAILABLE,
+                "road width changes require the authoritative executor with a road store, not the transport-only session",
+            ),
             ClientCommand::SetInterest { .. } => reject(
                 codes::INTEREST_UNAVAILABLE,
                 "interest filtering requires the authoritative executor, not the transport-only session",
@@ -3077,6 +3153,95 @@ mod tests {
             serde_json::from_str::<ServerMessage>(&json).expect("decode"),
             message
         );
+    }
+
+    #[test]
+    fn set_road_width_decodes_and_validates_its_payload() {
+        let payload = r#"{"type":"set_road_width","road_id":7,"width_m":12}"#;
+        let decoded = decode_client_command(payload.as_bytes()).expect("set_road_width decodes");
+        assert_eq!(
+            decoded,
+            ClientCommand::SetRoadWidth {
+                road_id: 7,
+                width_m: 12,
+            }
+        );
+        assert_eq!(decoded.tag(), "set_road_width");
+        assert_eq!(
+            crate::world::ClientRole::required_role_for(&decoded),
+            crate::world::ClientRole::Mayor
+        );
+        assert!(validate_set_road_width(1, 2).is_ok());
+        assert!(validate_set_road_width(u64::MAX, 24).is_ok());
+
+        for (road_id, width, expected) in [
+            (0, 8, codes::ROAD_INVALID_ID),
+            (1, 0, codes::ROAD_INVALID_WIDTH),
+            (1, 1, codes::ROAD_INVALID_WIDTH),
+            (1, 25, codes::ROAD_INVALID_WIDTH),
+            (1, u8::MAX, codes::ROAD_INVALID_WIDTH),
+            (0, 1, codes::ROAD_INVALID_ID),
+        ] {
+            assert_eq!(
+                validate_set_road_width(road_id, width).unwrap_err().code,
+                expected,
+                "road_id={road_id} width={width}"
+            );
+        }
+
+        for payload in [
+            br#"{"type":"set_road_width","road_id":"7","width_m":12}"#.as_slice(),
+            br#"{"type":"set_road_width","road_id":7}"#.as_slice(),
+            br#"{"type":"set_road_width","width_m":12}"#.as_slice(),
+            br#"{"type":"set_road_width","road_id":-1,"width_m":12}"#.as_slice(),
+            br#"{"type":"set_road_width","road_id":7,"width_m":256}"#.as_slice(),
+            br#"{"type":"set_road_width","road_id":7,"width_m":12.5}"#.as_slice(),
+        ] {
+            let rejection = decode_client_command(payload).expect_err("strict decode must refuse");
+            assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+        }
+    }
+
+    #[test]
+    fn set_road_width_result_round_trips() {
+        let message = ServerMessage::SetRoadWidthResult {
+            tick: 5,
+            road_id: 1,
+            width_m: 12,
+            changed: true,
+            road_checksum: "0123456789abcdef".to_string(),
+            world_checksum: "fedcba9876543210".to_string(),
+            road: RoadView {
+                id: 1,
+                start: [0, 0],
+                end: [8, 0],
+                width_m: 12,
+                one_way: false,
+            },
+        };
+        let json = String::from_utf8(encode_json(&message).expect("encode")).expect("utf8");
+        assert!(json.contains("\"type\":\"set_road_width_result\""));
+        assert!(json.contains("\"changed\":true"));
+        assert!(json.contains("\"width_m\":12"));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            message
+        );
+    }
+
+    #[test]
+    fn transport_session_rejects_set_road_width_without_mutation() {
+        let mut session = Session::new(LOOPBACK_SEED);
+        session.handle(hello());
+        let tick = session.tick();
+        let checksum = session.checksum();
+        let messages = session.handle(ClientCommand::SetRoadWidth {
+            road_id: 1,
+            width_m: 12,
+        });
+        expect_reject(&messages, codes::ROAD_WIDTH_UNAVAILABLE);
+        assert_eq!(session.tick(), tick);
+        assert_eq!(session.checksum(), checksum);
     }
 
     #[test]

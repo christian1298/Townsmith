@@ -663,6 +663,31 @@ impl RoadStore {
         })
     }
 
+    /// Change one existing segment's width in metres without moving it.
+    ///
+    /// The id, endpoints, direction flag, surface tier, and all other fields
+    /// are preserved. Re-setting the current width is accepted as a no-op that
+    /// leaves the store bytes and checksum unchanged. Widths outside
+    /// [`MIN_ROAD_WIDTH_M`]`..=`[`MAX_ROAD_WIDTH_M`] are rejected before the
+    /// store is touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RoadError::InvalidWidth`] when `width_m` is outside
+    /// `2..=24`, and [`RoadError::UnknownId`] when no segment carries `id`.
+    pub fn set_width(&mut self, id: u64, width_m: u8) -> Result<RoadSegment, RoadError> {
+        if !(MIN_ROAD_WIDTH_M..=MAX_ROAD_WIDTH_M).contains(&width_m) {
+            return Err(RoadError::InvalidWidth { width: width_m });
+        }
+        let index = self
+            .roads
+            .iter()
+            .position(|road| road.id == id)
+            .ok_or(RoadError::UnknownId { id })?;
+        self.roads[index].width_m = width_m;
+        Ok(self.roads[index].clone())
+    }
+
     /// Set or clear one segment's direction without changing its geometry.
     ///
     /// Clearing direction is always allowed. Enabling it fails with
@@ -1513,5 +1538,82 @@ mod tests {
                 .code(),
             "invalid_json"
         );
+    }
+
+    #[test]
+    fn set_width_preserves_other_fields_and_round_trips_save() {
+        let mut store = RoadStore::new(2026);
+        let mut first_request = request(true);
+        first_request.one_way = true;
+        let first = store.add(&first_request, flat).expect("first road");
+        let second = store.add(&request(false), flat).expect("second road");
+        store.set_tier(first.id, RoadTier::Paved).expect("paved");
+        let original = store.roads[0].clone();
+        assert_eq!(original.tier, RoadTier::Paved);
+        assert!(original.one_way);
+        let checksum_before = store.checksum();
+        let default_json_before = store.to_json_pretty().expect("json");
+
+        let resized = store.set_width(first.id, 12).expect("resize");
+        assert_eq!(resized.id, first.id);
+        assert_eq!(resized.start, first.start);
+        assert_eq!(resized.end, first.end);
+        assert_eq!(resized.width_m, 12);
+        assert_eq!(resized.one_way, first.one_way);
+        assert_eq!(resized.tier, original.tier);
+        assert_eq!(store.roads[1], second, "other segments are untouched");
+        assert_eq!(store.next_id, 3, "ids keep counting from the same place");
+        assert_ne!(store.checksum(), checksum_before);
+
+        // Repeating the same width is a byte- and checksum-stable no-op.
+        let repeated_json = store.to_json_pretty().expect("json");
+        let repeated_checksum = store.checksum();
+        assert_eq!(store.set_width(first.id, 12).expect("repeat"), resized);
+        assert_eq!(store.to_json_pretty().expect("json"), repeated_json);
+        assert_eq!(store.checksum(), repeated_checksum);
+
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"width_m\": 12"), "{json}");
+        assert_ne!(json, default_json_before);
+        let mut decoded = RoadStore::from_json(&json).expect("decode");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(decoded.roads[0].width_m, 12);
+        assert_eq!(decoded.roads[0].tier, RoadTier::Paved);
+        assert!(decoded.roads[0].one_way);
+
+        // Restoring the original width restores the original bytes/checksum.
+        assert_eq!(decoded.set_width(first.id, 8).expect("restore"), original);
+        assert_eq!(decoded.checksum(), checksum_before);
+        assert_eq!(decoded.to_json_pretty().expect("json"), default_json_before);
+    }
+
+    #[test]
+    fn set_width_rejects_invalid_width_and_unknown_id_without_mutation() {
+        let mut store = RoadStore::new(1);
+        store.add(&request(true), flat).expect("road");
+        let before = store.clone();
+        let checksum_before = store.checksum();
+
+        for width in [0, 1, MAX_ROAD_WIDTH_M + 1, u8::MAX] {
+            let error = store
+                .set_width(1, width)
+                .expect_err("out-of-range width must refuse");
+            assert_eq!(error.code(), "invalid_width");
+            assert_eq!(error, RoadError::InvalidWidth { width });
+            assert_eq!(store, before);
+            assert_eq!(store.checksum(), checksum_before);
+        }
+        let error = store.set_width(99, 8).expect_err("unknown id");
+        assert_eq!(error.code(), "unknown_id");
+        assert_eq!(error, RoadError::UnknownId { id: 99 });
+        // Width validation runs before the id lookup, so an invalid width
+        // reports invalid_width even for a missing segment.
+        assert_eq!(
+            store.set_width(99, 1).expect_err("bad width first"),
+            RoadError::InvalidWidth { width: 1 }
+        );
+        assert_eq!(store, before);
+        assert_eq!(store.checksum(), checksum_before);
     }
 }

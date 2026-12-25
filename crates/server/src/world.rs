@@ -63,13 +63,13 @@ use crate::auth::AuthState;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
-    validate_move_building, validate_place_blueprint, validate_road, validate_tax_rates,
-    write_json_frame, AuditLogEntry, BlueprintLockView, BuildingView, ChatEntry, ClientCommand,
-    FrameError, PlacementEditOp, PlacementEditView, PlacementView, PlayerView, Rejection, RoadView,
-    ServerMessage, SessionConfig, SettlementMemberView, SettlementView, TimeAction,
-    CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS,
-    MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP,
-    PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    validate_move_building, validate_place_blueprint, validate_road, validate_set_road_width,
+    validate_tax_rates, write_json_frame, AuditLogEntry, BlueprintLockView, BuildingView,
+    ChatEntry, ClientCommand, FrameError, PlacementEditOp, PlacementEditView, PlacementView,
+    PlayerView, Rejection, RoadView, ServerMessage, SessionConfig, SettlementMemberView,
+    SettlementView, TimeAction, CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED,
+    MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP,
+    PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
@@ -396,6 +396,7 @@ impl ClientRole {
             | "content_definition" => Self::Viewer,
             "set_tax"
             | "place_road"
+            | "set_road_width"
             | "place_blueprint"
             | "move_building"
             | "edit_placement_voxels"
@@ -543,6 +544,7 @@ fn command_mutates_read_only_world(command: &ClientCommand) -> bool {
             | ClientCommand::TimeVote { .. }
             | ClientCommand::SetTax { .. }
             | ClientCommand::PlaceRoad { .. }
+            | ClientCommand::SetRoadWidth { .. }
             | ClientCommand::PlaceBlueprint { .. }
             | ClientCommand::MoveBuilding { .. }
             | ClientCommand::FoundSettlement { .. }
@@ -3043,6 +3045,9 @@ impl ServerWorld {
                 accepted(self.snapshot())
             }
             ClientCommand::PlaceRoad { start, end } => self.apply_place_road(*start, *end),
+            ClientCommand::SetRoadWidth { road_id, width_m } => {
+                self.apply_set_road_width(*road_id, *width_m)
+            }
             ClientCommand::PlaceBlueprint {
                 blueprint_hash,
                 x,
@@ -3645,6 +3650,68 @@ impl ServerWorld {
             }
             Err(error) => reject_road_error(error),
         }
+    }
+
+    /// Additive authoritative `set_road_width`.
+    ///
+    /// Resizes one existing road segment in place through
+    /// [`core_city::road::RoadStore::set_width`]. The id, endpoints, direction
+    /// flag, surface tier, and all other world state are untouched. Validation
+    /// order is fixed and every rejection mutates nothing:
+    ///
+    /// 1. payload: `road_id > 0` and width within `2..=24` m;
+    /// 2. the road id exists;
+    /// 3. idempotency: setting the current width returns the same result with
+    ///    `changed = false` and does not advance the tick or checksums.
+    ///
+    /// A changed width advances the tick once, refreshes the world checksum,
+    /// and reuses the per-session token bucket, audit ring, and the shared
+    /// content-read-only freeze guard. Editing is allowed while paused, per
+    /// D-021. The transport-only `Session` rejects the command with
+    /// `road.width_unavailable`.
+    fn apply_set_road_width(
+        &mut self,
+        road_id: u64,
+        width_m: u8,
+    ) -> (Vec<ServerMessage>, &'static str) {
+        if let Err(rejection) = validate_set_road_width(road_id, width_m) {
+            return from_rejection(rejection);
+        }
+        let previous_width = match self
+            .roads
+            .roads
+            .iter()
+            .find(|road| road.id == road_id)
+            .map(|road| road.width_m)
+        {
+            Some(width) => width,
+            None => return reject_road_error(RoadError::UnknownId { id: road_id }),
+        };
+        let segment = match self.roads.set_width(road_id, width_m) {
+            Ok(segment) => segment,
+            Err(error) => return reject_road_error(error),
+        };
+        let changed = previous_width != width_m;
+        if changed {
+            self.tick = self.tick.saturating_add(1);
+            self.refresh_checksum();
+        }
+        let road_checksum = format!("{:016x}", self.roads.checksum());
+        accepted(ServerMessage::SetRoadWidthResult {
+            tick: self.tick,
+            road_id,
+            width_m: segment.width_m,
+            changed,
+            road_checksum,
+            world_checksum: self.checksum(),
+            road: RoadView {
+                id: segment.id,
+                start: segment.start,
+                end: segment.end,
+                width_m: segment.width_m,
+                one_way: segment.one_way,
+            },
+        })
     }
 
     /// Authoritative `place_blueprint` (D-032).
@@ -5540,6 +5607,8 @@ fn reject_road_error(error: RoadError) -> (Vec<ServerMessage>, &'static str) {
         RoadError::ZeroLength => crate::protocol::codes::ROAD_EMPTY,
         RoadError::TooLong { .. } => crate::protocol::codes::ROAD_TOO_LONG,
         RoadError::CoordinateOutOfRange => crate::protocol::codes::ROAD_OUT_OF_BOUNDS,
+        RoadError::InvalidWidth { .. } => crate::protocol::codes::ROAD_INVALID_WIDTH,
+        RoadError::UnknownId { .. } => crate::protocol::codes::ROAD_UNKNOWN_ID,
         _ => codes::ROAD_REJECTED,
     };
     reject_with(code, error.to_string())
@@ -8809,6 +8878,308 @@ mod tests {
         assert_eq!(world.tick, 0);
         assert!(world.roads.roads.is_empty());
         assert_eq!(world.checksum(), before);
+    }
+
+    #[test]
+    fn set_road_width_updates_width_checksums_interest_and_save() {
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        let id = world.roads.roads[0].id;
+        world
+            .roads
+            .set_tier(id, core_city::road::RoadTier::Paved)
+            .expect("paved");
+        world.roads.set_one_way(id, true).expect("one way");
+        let before_segment = world.roads.roads[0].clone();
+        let before_tick = world.tick;
+        let before_checksum = world.checksum();
+        let before_road_checksum = format!("{:016x}", world.roads.checksum());
+        let balance_before = world.economy.balance;
+        let next_id_before = world.roads.next_id;
+
+        let message = world.apply(&ClientCommand::SetRoadWidth {
+            road_id: id,
+            width_m: 12,
+        });
+        match message {
+            ServerMessage::SetRoadWidthResult {
+                tick,
+                road_id,
+                width_m,
+                changed,
+                road_checksum,
+                world_checksum,
+                road,
+            } => {
+                assert_eq!(tick, before_tick + 1);
+                assert_eq!(road_id, id);
+                assert_eq!(width_m, 12);
+                assert!(changed);
+                assert_eq!(road_checksum, format!("{:016x}", world.roads.checksum()));
+                assert_eq!(world_checksum, world.checksum());
+                assert_eq!(
+                    road,
+                    RoadView {
+                        id,
+                        start: before_segment.start,
+                        end: before_segment.end,
+                        width_m: 12,
+                        one_way: true,
+                    }
+                );
+            }
+            other => panic!("expected set_road_width_result, got {other:?}"),
+        }
+        let stored = world.roads.roads[0].clone();
+        assert_eq!(stored.id, before_segment.id);
+        assert_eq!(stored.start, before_segment.start);
+        assert_eq!(stored.end, before_segment.end);
+        assert_eq!(stored.width_m, 12);
+        assert_eq!(stored.one_way, before_segment.one_way);
+        assert_eq!(stored.tier, before_segment.tier);
+        assert_eq!(stored.tier, core_city::road::RoadTier::Paved);
+        assert!(stored.one_way);
+        assert_eq!(world.roads.next_id, next_id_before);
+        assert_eq!(world.economy.balance, balance_before);
+        assert_ne!(world.checksum(), before_checksum);
+        assert_ne!(
+            format!("{:016x}", world.roads.checksum()),
+            before_road_checksum
+        );
+        let last_audit = world.audit_state().last().cloned().expect("audit");
+        assert_eq!(last_audit.tag, "set_road_width");
+        assert_eq!(last_audit.code, AUDIT_ACCEPTED);
+
+        // The interest view reports the updated width from the road store.
+        match world.interest_view() {
+            ServerMessage::InterestView { roads, .. } => {
+                assert_eq!(roads.len(), 1);
+                assert_eq!(roads[0].id, id);
+                assert_eq!(roads[0].width_m, 12);
+                assert!(roads[0].one_way);
+            }
+            other => panic!("expected interest_view, got {other:?}"),
+        }
+
+        // Save/reload keeps the new width, tier, direction, and checksum.
+        let json = world.to_save_json_pretty().expect("save json");
+        assert!(json.contains("\"width_m\": 12"), "{json}");
+        let loaded = ServerWorld::from_save_json(&json).expect("load json");
+        assert_eq!(loaded.checksum(), world.checksum());
+        assert_eq!(loaded.roads, world.roads);
+        let reloaded = &loaded.roads.roads[0];
+        assert_eq!(reloaded.width_m, 12);
+        assert_eq!(reloaded.tier, core_city::road::RoadTier::Paved);
+        assert!(reloaded.one_way);
+    }
+
+    #[test]
+    fn set_road_width_is_idempotent_and_preserves_default_save_bytes() {
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        let id = world.roads.roads[0].id;
+        let json_before = world.to_save_json_pretty().expect("save json");
+        let tick_before = world.tick;
+        let checksum_before = world.checksum();
+        let road_checksum_before = format!("{:016x}", world.roads.checksum());
+
+        for _ in 0..2 {
+            match world.apply(&ClientCommand::SetRoadWidth {
+                road_id: id,
+                width_m: WORLD_ROAD_WIDTH_M,
+            }) {
+                ServerMessage::SetRoadWidthResult {
+                    tick,
+                    road_id,
+                    width_m,
+                    changed,
+                    road_checksum,
+                    world_checksum,
+                    road,
+                } => {
+                    assert_eq!(tick, tick_before, "a no-op must not advance the tick");
+                    assert_eq!(road_id, id);
+                    assert_eq!(width_m, WORLD_ROAD_WIDTH_M);
+                    assert!(!changed);
+                    assert_eq!(road_checksum, road_checksum_before);
+                    assert_eq!(world_checksum, checksum_before);
+                    assert_eq!(road.width_m, WORLD_ROAD_WIDTH_M);
+                }
+                other => panic!("expected idempotent set_road_width_result, got {other:?}"),
+            }
+            assert_eq!(world.tick, tick_before);
+            assert_eq!(world.checksum(), checksum_before);
+            assert_eq!(world.to_save_json_pretty().expect("save json"), json_before);
+        }
+    }
+
+    #[test]
+    fn set_road_width_rejects_invalid_payload_unknown_id_and_viewer_without_mutation() {
+        assert_eq!(
+            ClientRole::required_role("set_road_width"),
+            ClientRole::Mayor
+        );
+        assert_eq!(
+            ClientRole::required_role_for(&ClientCommand::SetRoadWidth {
+                road_id: 1,
+                width_m: 8,
+            }),
+            ClientRole::Mayor
+        );
+
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        let id = world.roads.roads[0].id;
+        let state = |world: &ServerWorld| {
+            (
+                world.tick,
+                world.checksum(),
+                world.roads.clone(),
+                world.economy.balance,
+            )
+        };
+        let before = state(&world);
+        let cases = [
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: 0,
+                    width_m: 12,
+                },
+                protocol_codes::ROAD_INVALID_ID,
+            ),
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: 0,
+                },
+                protocol_codes::ROAD_INVALID_WIDTH,
+            ),
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: 1,
+                },
+                protocol_codes::ROAD_INVALID_WIDTH,
+            ),
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: 25,
+                },
+                protocol_codes::ROAD_INVALID_WIDTH,
+            ),
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: u8::MAX,
+                },
+                protocol_codes::ROAD_INVALID_WIDTH,
+            ),
+            (
+                ClientCommand::SetRoadWidth {
+                    road_id: 9_999,
+                    width_m: 12,
+                },
+                protocol_codes::ROAD_UNKNOWN_ID,
+            ),
+        ];
+        for (command, expected) in cases {
+            expect_reject(&world.apply(&command), expected);
+            assert_eq!(
+                state(&world),
+                before,
+                "rejection must not mutate {command:?}"
+            );
+        }
+
+        world.set_role(ClientRole::Viewer);
+        expect_reject(
+            &world.apply(&ClientCommand::SetRoadWidth {
+                road_id: id,
+                width_m: 12,
+            }),
+            codes::FORBIDDEN,
+        );
+        assert_eq!(state(&world), before);
+
+        // Mayor and Admin both inherit the permission.
+        for role in [ClientRole::Mayor, ClientRole::Admin] {
+            world.set_role(role);
+            assert!(matches!(
+                world.apply(&ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: 12,
+                }),
+                ServerMessage::SetRoadWidthResult { changed: true, .. }
+            ));
+            assert!(matches!(
+                world.apply(&ClientCommand::SetRoadWidth {
+                    road_id: id,
+                    width_m: WORLD_ROAD_WIDTH_M,
+                }),
+                ServerMessage::SetRoadWidthResult { changed: true, .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn set_road_width_edits_while_paused_and_honors_content_read_only() {
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        let id = world.roads.roads[0].id;
+        let (tick, _, _, _) = expect_snapshot(&world.apply(&ClientCommand::TimeControl {
+            action: TimeAction::Pause,
+        }));
+        assert!(world.paused);
+        assert_eq!(world.tick, tick);
+        let paused_tick = world.tick;
+        let paused_checksum = world.checksum();
+
+        match world.apply(&ClientCommand::SetRoadWidth {
+            road_id: id,
+            width_m: 14,
+        }) {
+            ServerMessage::SetRoadWidthResult {
+                tick,
+                changed,
+                width_m,
+                world_checksum,
+                road,
+                ..
+            } => {
+                assert!(changed);
+                assert_eq!(width_m, 14);
+                assert_eq!(road.width_m, 14);
+                assert_eq!(tick, paused_tick + 1);
+                assert_eq!(world_checksum, world.checksum());
+                assert_ne!(world_checksum, paused_checksum);
+            }
+            other => panic!("expected paused set_road_width_result, got {other:?}"),
+        }
+        assert!(world.paused, "editing must not resume the paused world");
+
+        world.set_content_read_only(true);
+        let before = (world.tick, world.checksum(), world.roads.clone());
+        expect_reject(
+            &world.apply(&ClientCommand::SetRoadWidth {
+                road_id: id,
+                width_m: 16,
+            }),
+            protocol_codes::CONTENT_READ_ONLY,
+        );
+        assert_eq!((world.tick, world.checksum(), world.roads.clone()), before);
     }
 
     #[test]
