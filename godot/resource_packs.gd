@@ -27,8 +27,9 @@ extends RefCounted
 ##
 ## `voxel/tiles` is the one non-texture presentation key: it names a JSON tile
 ## document inside the pack. `tile_overrides()` returns its validated entries
-## keyed by editor palette material id (docs/17 §10.1). A malformed entry is
-## rejected individually, so the targeted layer keeps its procedural tile.
+## keyed by editor palette material id (docs/17 §10.1), including optional
+## per-tile `roughness`/`emissive`. A malformed entry is rejected individually,
+## so the targeted layer keeps its procedural tile.
 ##
 ## Usage:
 ##   var packs := preload("res://resource_packs.gd").new()
@@ -63,7 +64,9 @@ const THEME_KEY := "ui/theme"
 
 const ALLOWED_FIELDS := ["format_version", "id", "version", "namespace", "name", "overrides"]
 const TILE_ALLOWED_FIELDS := ["format_version", "tiles"]
-const TILE_ENTRY_FIELDS := ["material", "pattern", "color", "rows", "cells"]
+const TILE_ENTRY_FIELDS := [
+	"material", "pattern", "color", "rows", "cells", "roughness", "emissive",
+]
 
 const PLACEHOLDER_SIZE := 8
 const PLACEHOLDER_A := Color(0.55, 0.20, 0.55, 1.0)

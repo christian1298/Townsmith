@@ -2,7 +2,7 @@
 title: Voxel and Scale
 project: Townsmith
 status: accepted
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - voxel
@@ -250,7 +250,7 @@ The editor renders the accepted array path (`VOXEL_TEXTURE_ARRAY status=ok tiles
 - `godot/voxel_materials.gd` builds five deterministic 16×16 RGBA8 tiles in code from the `ColorMode` palette, so no binary art asset is committed. Each palette material gets its own authored pattern (timber boards, stone courses, roof shingles, a glass pane, a door leaf) plus a fixed-seed, zero-sum grain. The pattern field is normalised to mean 1, so the tile mean stays the flat palette colour within 0.02 and a nearest-filtered surface keeps the shipped tone.
 - `godot/editor.gd` writes the material layer into `UV2.x` and rebuilds the per-face planar UV in metres, oriented by the face normal so the tile is not mirrored on the negative side of an axis and stays continuous across greedy quads. `godot/voxel_surface.gdshader` samples `sampler2DArray atlas` at that UV with a `filter_nearest` sampler and adds a small world-space grain/mortar overlay.
 - The shader keeps a procedural fallback: when no atlas is bound (`atlas_layers` is 0) or a layer is outside the array, it shades the vertex colour instead. The editor material sets `atlas_layers` beside `atlas`; resource-pack tile overrides go through the same array.
-- Switching the accessibility colour mode changes the array colours (`off` reproduces the shipped look). A resource pack can replace a palette tile with a data-only `voxel/tiles` document (`RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1`, [[17 - Materials and Structure]] §10.1). Painted art and per-material roughness/emissive remain follow-ups.
+- Switching the accessibility colour mode changes the array colours (`off` reproduces the shipped look). A resource pack can replace a palette tile with a data-only `voxel/tiles` document, including optional per-tile `roughness`/`emissive` values bound to the shader's per-layer uniforms (`RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1 roughness=1 emissive=1`, [[17 - Materials and Structure]] §10.1). Painted art remains a follow-up.
 - The surface contract prints `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` (`scripts/smoke_editor_surface.sh`).
 - `godot/editor_grid.gd` is untouched: the build grid never samples the voxel material array.
 

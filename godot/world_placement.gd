@@ -25617,6 +25617,7 @@ func _apply_content_tiles(overrides: Dictionary) -> int:
 		if material is ShaderMaterial:
 			(material as ShaderMaterial).set_shader_parameter("atlas", atlas)
 			(material as ShaderMaterial).set_shader_parameter("atlas_layers", atlas.get_layers())
+			VoxelMaterials.apply_shader_parameters(material as ShaderMaterial, overrides)
 			applied += 1
 	return 1 if applied > 0 else 0
 

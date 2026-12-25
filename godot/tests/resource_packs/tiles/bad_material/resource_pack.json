@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "tiles:bad_material",
+  "version": "1.0.0",
+  "namespace": "tiles",
+  "name": "Tiles Bad Material",
+  "overrides": {
+    "voxel/tiles": "tiles.json"
+  }
+}

@@ -227,7 +227,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 
 ### Wave 76 voxel texture array (2026-12-12)
 
-The editor voxel faces now sample a procedural five-layer texture array instead of a single vertex-colour material: `godot/voxel_materials.gd` builds deterministic 16×16 tiles from the `ColorMode` palette (no binary art), `godot/editor.gd` writes the layer into `UV2`, and `godot/voxel_surface.gdshader` uses a nearest-filtered `sampler2DArray`. The default look stays within 0.02 of the old flat colour, and a CVD mode recolours the tiles (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`). Authored tiles and per-material roughness/emissive remain deferred.
+The editor voxel faces now sample a procedural five-layer texture array instead of a single vertex-colour material: `godot/voxel_materials.gd` builds deterministic 16×16 tiles from the `ColorMode` palette (no binary art), `godot/editor.gd` writes the layer into `UV2`, and `godot/voxel_surface.gdshader` uses a nearest-filtered `sampler2DArray`. The default look stays within 0.02 of the old flat colour, and a CVD mode recolours the tiles (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`). Authored (painted) tiles remain deferred; data-only per-tile roughness/emissive overrides ship through `voxel/tiles`.
 
 The atlas cost on the remesh path is now measured: `editor_remesh --runs 5 --atlas-uv2` reports the full volume at +0.03% (19.3 µs of layer assignment over 1,220 vertices) and the edited chunk at +0.16% (1.55 µs over 96 vertices), with the `UV2` attribute inside the noise. `scripts/smoke_editor_remesh_atlas.sh` pins the marker shape (`EDITOR_REMESH_ATLAS_SMOKE status=ok mode=1 uv2=1 delta=0.02`), and the advisory record is `benchmarks/baselines/editor_remesh_atlas.json`. The Rust-equivalent measurement excludes the engine-side surface rebuild, so moving UV2 emission into the Rust mesh builder stays a deferred cleanup, not a measured need ([[15 - Benchmarks]] "Atlas remesh cost").
 
@@ -348,7 +348,7 @@ Settings gained per-action capture beyond movement: `build`, `rotate`, `delete`,
 
 #### Resource-pack voxel tiles
 
-A data-only resource pack can override the five editor palette tiles without shipping binary art: the pack declares `voxel/tiles`, the loader validates each `pattern`/`color` row, and `voxel_materials.gd` applies the overrides while the procedural layer remains the fallback. Contract: `RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1`; [[17 - Materials and Structure]] §10.1.
+A data-only resource pack can override the five editor palette tiles without shipping binary art: the pack declares `voxel/tiles`, the loader validates each `pattern`/`color` row plus optional `roughness`/`emissive` fields, and `voxel_materials.gd` applies the overrides while the procedural layer remains the fallback. Contract: `RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1 roughness=1 emissive=1`; [[17 - Materials and Structure]] §10.1.
 
 #### Blueprint dependency inspection
 

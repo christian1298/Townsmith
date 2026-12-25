@@ -24,7 +24,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 	exit 1
 fi
 LINE="$(grep "RP_TILES " <<<"$OUTPUT" | tail -1 || true)"
-if [[ "$LINE" != "RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1" ]]; then
+if [[ "$LINE" != "RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1 roughness=1 emissive=1" ]]; then
 	echo "Resource-pack tile contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi

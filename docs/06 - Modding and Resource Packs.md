@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - modding
@@ -626,7 +626,7 @@ A resource pack can override an editor palette tile with the logical presentatio
 "overrides": { "voxel/tiles": "tiles.json" }
 ```
 
-`tiles.json` is a data-only document (`format_version: 1`, `tiles` array) keyed by palette material id `1..5`. Each entry uses one of the closed `pattern` set (`solid`, `checker`, `noise`, `bricks`, `planks`) or a deterministic `rows`/`cells` hex spec, always with an RGB base colour. The loader validates the document and every entry, keeps the procedural tile for a rejected entry, and exposes `tile_overrides()` / `tile_status()`; the editor applies it at startup and through `refresh_resource_packs()`. No binary assets, shaders, or gameplay content are involved. Shape, limits, stable codes, and the marker are in [[17 - Materials and Structure]] §10.1.
+`tiles.json` is a data-only document (`format_version: 1`, `tiles` array) keyed by palette material id `1..5`. Each entry uses one of the closed `pattern` set (`solid`, `checker`, `noise`, `bricks`, `planks`) or a deterministic `rows`/`cells` hex spec, always with an RGB base colour. Entries may also carry optional material fields: `roughness` (finite `0.0..=1.0`, default `1.0`) and `emissive` (`{color: [r, g, b], energy: 0.0..=8.0}`, default no emission); invalid fields reject that entry with `voxel.tile_invalid_roughness` or `voxel.tile_invalid_emissive` without changing tile pixels. The loader validates the document and every entry, keeps the procedural tile for a rejected entry, and exposes `tile_overrides()` / `tile_status()`; the editor and world content reload apply it at startup and through `refresh_resource_packs()`. No binary assets, shader code, or gameplay content are involved. Shape, limits, stable codes, and the marker are in [[17 - Materials and Structure]] §10.1.
 
 ### 6.4 In-game hot reload (2026-12-12)
 

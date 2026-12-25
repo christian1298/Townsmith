@@ -103,7 +103,13 @@ func _run() -> String:
 		3: {"material": 3.0, "pattern": "solid", "color": [0.40, 0.50, 0.60]},
 	}
 	var updated_overrides := {
-		1: {"material": 1.0, "pattern": "bricks", "color": [0.22, 0.55, 0.34]},
+		1: {
+			"material": 1.0,
+			"pattern": "bricks",
+			"color": [0.22, 0.55, 0.34],
+			"roughness": 0.4,
+			"emissive": {"color": [0.1, 0.2, 0.3], "energy": 2.0},
+		},
 		3: {"material": 3.0, "pattern": "solid", "color": [0.40, 0.50, 0.60]},
 	}
 	var base_bytes := _bytes_for(base_overrides)
@@ -113,7 +119,10 @@ func _run() -> String:
 		return "prime_atlas"
 	if _atlas_assignments != 1:
 		return "prime_atlas_assignments_%d" % _atlas_assignments
-	_checks += 6
+	if not is_equal_approx(_chunk_roughness(0), 1.0) \
+			or not _chunk_emissive(0).is_equal_approx(Vector3.ZERO):
+		return "prime_material_defaults"
+	_checks += 7
 
 	# 1. Same pack set, tile + string change: both apply, one remesh pass.
 	var applies_before := _tile_applies
@@ -138,9 +147,12 @@ func _run() -> String:
 		return "reload_overrides"
 	if _bytes_for(_active_overrides) == base_bytes:
 		return "reload_atlas_unchanged"
+	if not is_equal_approx(_chunk_roughness(0), 0.4) \
+			or not _chunk_emissive(0).is_equal_approx(Vector3(0.2, 0.4, 0.6)):
+		return "reload_material_params"
 	if _sim_tick != tick_before:
 		return "reload_tick_%d" % _sim_tick
-	_checks += 10
+	_checks += 11
 
 	var good_hud := _hud.text
 	var good_bytes := _bytes_for(_active_overrides)
@@ -317,10 +329,35 @@ func _apply_tiles(overrides: Dictionary) -> int:
 	if material != null:
 		material.set_shader_parameter("atlas", atlas)
 		material.set_shader_parameter("atlas_layers", atlas.get_layers())
+		VoxelMaterials.apply_shader_parameters(material, overrides)
 		if material.get_shader_parameter("atlas") is Texture2DArray:
 			_atlas_assignments += 1
 	_chunk.set_meta("atlas", atlas)
 	return 1
+
+
+func _chunk_roughness(layer: int) -> float:
+	var material := _chunk.material_override as ShaderMaterial
+	if material == null:
+		return -1.0
+	var values: Variant = material.get_shader_parameter("tile_roughness")
+	if typeof(values) != TYPE_PACKED_FLOAT32_ARRAY:
+		return -1.0
+	var layers: PackedFloat32Array = values
+	return layers[layer] if layer >= 0 and layer < layers.size() else -1.0
+
+
+func _chunk_emissive(layer: int) -> Vector3:
+	var material := _chunk.material_override as ShaderMaterial
+	if material == null:
+		return Vector3(-1.0, -1.0, -1.0)
+	var values: Variant = material.get_shader_parameter("tile_emissive")
+	if typeof(values) != TYPE_PACKED_VECTOR3_ARRAY:
+		return Vector3(-1.0, -1.0, -1.0)
+	var layers: PackedVector3Array = values
+	if layer < 0 or layer >= layers.size():
+		return Vector3(-1.0, -1.0, -1.0)
+	return layers[layer]
 
 
 func _refresh_hud() -> void:
