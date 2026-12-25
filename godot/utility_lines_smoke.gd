@@ -152,6 +152,49 @@ func _run() -> void:
 	_world._refresh_utility_lines()
 	_check(_signature(overlay.segments()) == signature, "lines.deterministic")
 
+	# --- compact-query-only payload and bridge bounds ----------------------
+	var compact_payload: Dictionary = _world.core.world_placements_compact(
+		UtilityLines.MAX_PLACEMENTS_SCANNED
+	)
+	var compact_rows: Array = compact_payload.get("placements", [])
+	var compact_ok := bool(compact_payload.get("ok", false)) \
+		and int(compact_payload.get("limit", -1)) == UtilityLines.MAX_PLACEMENTS_SCANNED \
+		and int(compact_payload.get("returned", -1)) == compact_rows.size() \
+		and compact_rows.size() >= 2
+	for row in compact_rows:
+		compact_ok = compact_ok and row is Dictionary \
+			and not row.has("structure") and not row.has("blueprint_path") \
+			and not row.has("condition") and row.has("id") and row.has("center")
+	var compact_state: Dictionary = overlay.refresh(
+		utilities, compact_payload, _world._construction_index()
+	)
+	compact_ok = compact_ok \
+		and _signature(overlay.segments()) == signature \
+		and int(compact_state.get("placements", -1)) == int(overlay.state().get("placements", -2))
+	_check(compact_ok, "compact.payload_only")
+	_world._refresh_utility_lines()
+
+	var missing_core = TownsmithCore.new()
+	var missing_state: Dictionary = missing_core.world_placements_compact(4)
+	_check(
+		bool(missing_state.get("ok", false))
+			and not bool(missing_state.get("open", true))
+			and int(missing_state.get("count", -1)) == 0
+			and (missing_state.get("placements", []) as Array).is_empty(),
+		"compact.missing_store"
+	)
+	var bad_limit: Dictionary = _world.core.world_placements_compact(-1)
+	var bad_bounds: Dictionary = _world.core.world_placements_compact(
+		4, PackedFloat64Array([1.0, 0.0, 0.0, 0.0])
+	)
+	_check(
+		not bool(bad_limit.get("ok", true))
+			and str(bad_limit.get("error_code", "")) == "invalid_limit"
+			and not bool(bad_bounds.get("ok", true))
+			and str(bad_bounds.get("error_code", "")) == "invalid_bounds",
+		"compact.invalid_args"
+	)
+
 	# --- a site under construction is skipped, and a site new build ------
 	# The bridge only assigns a lead time on the opt-in campaign clock, so the
 	# skip rule is exercised on a synthetic payload that keeps the same shape as

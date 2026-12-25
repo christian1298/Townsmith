@@ -13,7 +13,7 @@ const Design = preload("res://ui_theme.gd")
 ## footprints coloured by kind, active construction sites (joined to their
 ## placement footprint), and the Mayor camera's target plus a view cone.
 ## Services overlays operational utility/civic coverage radii and tinted homes
-## from `services_state()` / `utilities_state()` / `world_placements()`. Traffic
+## from `services_state()` / `utilities_state()` / `world_placements_compact()`. Traffic
 ## colours road edges by the live `traffic_congestion` load/capacity metric with
 ## a peak hint. Zones paints `zone_state()` cells (residential, commercial,
 ## industrial, park). Districts draws named district policy circles with
@@ -1885,7 +1885,7 @@ func refresh() -> Dictionary:
 		max_point = max_point.max(a).max(b)
 	_build_one_way_arrows(one_way_malformed)
 
-	var placement_state: Dictionary = _call_source(_placements_source)
+	var placement_state: Dictionary = _call_placements_source(_placements_source)
 	var placement_rows: Array = placement_state.get("placements", [])
 	for i in mini(placement_rows.size(), MAX_PLACEMENTS):
 		var placement = placement_rows[i]
@@ -2701,7 +2701,7 @@ func _construction_candidate_before(a: Dictionary, b: Dictionary) -> bool:
 
 
 ## Join active `construction_sites()` rows with the already-parsed
-## `world_placements()` geometry by placement id. Completed sites are excluded,
+## `world_placements_compact()` geometry by placement id. Completed sites are excluded,
 ## malformed/missing-geometry rows are counted as skipped, and remaining rows
 ## sort by ascending placement id before the deterministic cap.
 func _refresh_construction_sites() -> void:
@@ -3019,6 +3019,18 @@ func _call_source(source: Callable) -> Dictionary:
 	if not source.is_valid():
 		return {}
 	var value = source.call()
+	if typeof(value) != TYPE_DICTIONARY:
+		return {}
+	return value
+
+
+## Request the compact bounded placement projection. The source receives the
+## minimap's existing 4,096-placement cap so the bridge never serialises the
+## full placement list on the hot refresh path.
+func _call_placements_source(source: Callable) -> Dictionary:
+	if not source.is_valid():
+		return {}
+	var value = source.call(MAX_PLACEMENTS)
 	if typeof(value) != TYPE_DICTIONARY:
 		return {}
 	return value

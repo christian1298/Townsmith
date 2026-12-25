@@ -22,6 +22,67 @@ extends Node
 ##   SERVICE_OVERLAY status=ok checks=<n> sites=<n> served=<n> unserved=<n> none=<n> legend=1 a11y=1 locale=1 dismiss=1 readonly=1
 
 const WorldScene = preload("res://world_placement.tscn")
+const ServiceOverlayScript = preload("res://service_overlay.gd")
+
+class CompactOnlyCore:
+	var compact_calls := 0
+	var full_calls := 0
+	var last_limit := -1
+
+	func utilities_state() -> Dictionary:
+		return {"ok": true, "open": true, "sites": []}
+
+	func services_state() -> Dictionary:
+		return {
+			"ok": true, "open": true, "sites": [],
+			"fire_sites": 0, "fire_coverage": 0.0,
+		}
+
+	func world_placements() -> Dictionary:
+		full_calls += 1
+		return {"ok": false, "open": false, "error_code": "full_query_forbidden"}
+
+	func world_placements_compact(limit: int) -> Dictionary:
+		compact_calls += 1
+		last_limit = limit
+		return {
+			"ok": true, "open": true, "count": 2, "total": 2,
+			"matched": 2, "returned": 2, "truncated": false,
+			"culled": 0, "limit": limit,
+			"placements": [
+				{
+					"id": 7,
+					"center": PackedFloat32Array([20.0, 40.0, 20.0]),
+					"rotation_deg": 0,
+					"footprint": PackedFloat32Array([4.0, 4.0]),
+					"bounds": PackedFloat32Array([4.0, 6.0, 4.0]),
+					"resident_capacity": 2,
+					"job_slots": 0,
+					"blueprint_id": "base:cottage",
+					"name": "Compact Cottage",
+				},
+				{
+					"id": 8,
+					"center": PackedFloat32Array([24.0, 40.0, 24.0]),
+					"rotation_deg": 0,
+					"footprint": PackedFloat32Array([4.0, 4.0]),
+					"bounds": PackedFloat32Array([4.0, 6.0, 4.0]),
+					"resident_capacity": 0,
+					"job_slots": 0,
+					"blueprint_id": "base:park",
+					"name": "Compact Town Park",
+				},
+			],
+		}
+
+	func world_height_at(_seed: int, _x: float, _z: float) -> float:
+		return 40.0
+
+	func tourism_state() -> Dictionary:
+		return {
+			"ok": true, "open": true, "visitors": 4.0,
+			"overnight": 0.0, "capacity": 0,
+		}
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -152,6 +213,47 @@ func _run() -> void:
 		and str(after.get("economy", "")) == str(before.get("economy", "")),
 		"readonly.checksums"
 	)
+
+	# --- compact-query-only probe (fake core) -----------------------------
+	var compact_probe = ServiceOverlayScript.new()
+	compact_probe.name = "CompactOnlyServiceProbe"
+	add_child(compact_probe)
+	compact_probe.configure(_world.i18n)
+	compact_probe.set_mode("service")
+	compact_probe.set_overlay_visible(true)
+	var fake_core = CompactOnlyCore.new()
+	var fake_counts: Dictionary = compact_probe.refresh(fake_core, _world.SEED, {})
+	_check(fake_core.compact_calls == 1 and fake_core.full_calls == 0, "compact.service_only_query")
+	_check(fake_core.last_limit == ServiceOverlayScript.MAX_PLACEMENTS_READ, "compact.service_limit")
+	_check(int(fake_counts.get("homes", -1)) == 1 and int(fake_counts.get("none", -1)) == 1, "compact.service_home")
+	compact_probe.set_mode("tourism")
+	var fake_tourism: Dictionary = compact_probe.refresh(fake_core, _world.SEED, {})
+	_check(fake_core.compact_calls == 2 and fake_core.full_calls == 0, "compact.tourism_only_query")
+	_check(int(fake_tourism.get("attractions", -1)) == 1 and int(fake_tourism.get("parks", -1)) == 1, "compact.tourism_park")
+	compact_probe.queue_free()
+
+	# Real bridge compact payload stays minimal and rejects invalid arguments.
+	var real_compact: Dictionary = _world.core.world_placements_compact(
+		ServiceOverlayScript.MAX_PLACEMENTS_READ
+	)
+	var real_rows: Array = real_compact.get("placements", [])
+	var real_ok := bool(real_compact.get("ok", false)) \
+		and int(real_compact.get("returned", -1)) == real_rows.size() \
+		and real_rows.size() == 2
+	for row in real_rows:
+		real_ok = real_ok and row is Dictionary and not row.has("structure") \
+			and not row.has("blueprint_path") and not row.has("condition") \
+			and row.has("id") and row.has("center") and row.has("blueprint_id") \
+			and row.has("name")
+	_check(real_ok, "compact.real_bridge_fields")
+	var bad_limit: Dictionary = _world.core.world_placements_compact(-1)
+	_check(not bool(bad_limit.get("ok", true)) \
+		and str(bad_limit.get("error_code", "")) == "invalid_limit", "compact.invalid_limit")
+	var bad_bounds: Dictionary = _world.core.world_placements_compact(
+		4, PackedFloat64Array([0.0, 0.0, 1.0])
+	)
+	_check(not bool(bad_bounds.get("ok", true)) \
+		and str(bad_bounds.get("error_code", "")) == "invalid_bounds", "compact.invalid_bounds")
 
 	# --- dismissal: Shift+F toggles closed, then Esc and pad B ------------
 	_check(not _world._toggle_service_coverage(), "dismiss.toggle")

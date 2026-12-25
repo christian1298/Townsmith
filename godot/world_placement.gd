@@ -11279,7 +11279,7 @@ func _setup_minimap() -> void:
 	minimap.configure(
 		i18n,
 		Callable(core, "roads"),
-		Callable(core, "world_placements"),
+		Callable(core, "world_placements_compact"),
 		Callable(self, "_minimap_camera_state"),
 		Callable(self, "_minimap_recentre"),
 		Callable(core, "services_state"),
@@ -12524,7 +12524,9 @@ func _refresh_utility_lines() -> Dictionary:
 	var state: Dictionary
 	if utility_lines.is_enabled():
 		state = utility_lines.refresh(
-			utilities, core.world_placements(), core.construction_sites()
+			utilities,
+			core.world_placements_compact(UtilityLines.MAX_PLACEMENTS_SCANNED),
+			core.construction_sites()
 		)
 	else:
 		# Off: the legend still reads a state code, so no placement scan happens.

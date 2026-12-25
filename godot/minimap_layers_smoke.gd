@@ -70,6 +70,7 @@ var _service_calls := 0
 var _utility_calls := 0
 var _traffic_calls := 0
 var _zone_calls := 0
+var _placement_limit := 0
 var _last_traffic_center := Vector2.ZERO
 var _last_traffic_radius := 0.0
 var _recentre_calls := 0
@@ -120,6 +121,7 @@ func _run_all() -> void:
 	base_ok = _expect(bool(base_state.get("available", false)), "base.available") and base_ok
 	base_ok = _expect(int(base_state.get("roads", 0)) == 2, "base.roads") and base_ok
 	base_ok = _expect(int(base_state.get("placements", 0)) == 4, "base.placements") and base_ok
+	base_ok = _expect(_placement_limit == Minimap.MAX_PLACEMENTS, "base.compact_limit") and base_ok
 	base_ok = _expect(
 		panel.layer_legend_text() == "2 roads · 4 buildings · no construction sites",
 		"base.legend"
@@ -623,7 +625,8 @@ func _roads_state() -> Dictionary:
 	return _roads
 
 
-func _placements_state() -> Dictionary:
+func _placements_state(_limit: int = Minimap.MAX_PLACEMENTS) -> Dictionary:
+	_placement_limit = _limit
 	return _placements
 
 

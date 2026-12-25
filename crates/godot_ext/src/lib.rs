@@ -23,8 +23,8 @@ use core_city::upgrade::{
     MAX_UPGRADE_TIER,
 };
 use godot::builtin::{
-    PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedInt64Array,
-    PackedVector2Array, PackedVector3Array, VarArray, Variant,
+    PackedByteArray, PackedColorArray, PackedFloat32Array, PackedFloat64Array, PackedInt32Array,
+    PackedInt64Array, PackedVector2Array, PackedVector3Array, VarArray, Variant,
 };
 use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::{ArrayMesh, SurfaceTool};
@@ -159,6 +159,9 @@ const PEDESTRIAN_COST_PER_METRE: f64 = 40.0;
 const PEDESTRIAN_REFUND_SHARE: f64 = 0.5;
 /// Hard cap on placements returned by one `world_placements_near` query.
 const WORLD_PLACEMENTS_NEAR_MAX_LIMIT: i64 = 8192;
+
+/// Hard cap on placements returned by one `world_placements_compact` query.
+const WORLD_PLACEMENTS_COMPACT_MAX_LIMIT: i64 = 8192;
 
 /// Cost of a path of `length_m` metres.
 fn pedestrian_cost(length_m: i64) -> f64 {
@@ -3211,6 +3214,75 @@ impl TownsmithCore {
                 result.set("placements", &Array::<VarDictionary>::new().to_variant());
             }
         }
+        result
+    }
+
+    /// Read-only bounded compact placement query for overlays.
+    ///
+    /// Returns only the fields the minimap, service-coverage and utility-line
+    /// overlays consume, in the same store order as [`Self::world_placements`]
+    /// (placement insertion order), capped at `limit` and at
+    /// [`WORLD_PLACEMENTS_COMPACT_MAX_LIMIT`]. Each compact record carries
+    /// `id`, `blueprint_id`, `name`, `center`, `rotation_deg`, `footprint`,
+    /// `bounds`, `resident_capacity`, and `job_slots` with identical types and
+    /// values to the full payload; heavy unused fields (structure, paths,
+    /// hashes, live condition, costs, tiers) are omitted.
+    ///
+    /// `bounds` is an optional `PackedFloat64Array` of `[min_x, min_z, max_x,
+    /// max_z]` world-XZ limits (inclusive); an empty array is unbounded. Any
+    /// other length, a non-finite component, or `min > max` returns `ok=false`
+    /// with `error_code=invalid_bounds`; a negative `limit` returns
+    /// `invalid_limit`. The query never mutates state.
+    ///
+    /// Response: `ok`, `open`, `seed`, `next_id`, `count`, `total`, `matched`,
+    /// `returned`, `truncated`, `culled`, `limit`, `bounds`, `checksum`, and
+    /// `placements`.
+    #[func]
+    fn world_placements_compact(
+        &self,
+        limit: i64,
+        #[opt(default = &PackedFloat64Array::new())] bounds: PackedFloat64Array,
+    ) -> VarDictionary {
+        let (effective_limit, parsed_bounds) =
+            match validate_world_placements_compact(limit, bounds.as_slice()) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    return world_placements_compact_error(error.code(), error.message());
+                }
+            };
+        let built = {
+            let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            build_world_placements_compact(guard.as_ref(), parsed_bounds, effective_limit)
+        };
+        let bounds_values = PackedFloat64Array::from(
+            built
+                .bounds
+                .map(|bounds| bounds.as_array().to_vec())
+                .unwrap_or_default(),
+        );
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("open", built.open);
+        result.set("limit", built.limit as i64);
+        result.set("bounds", &bounds_values.to_variant());
+        result.set("seed", built.seed as i64);
+        result.set("next_id", built.next_id as i64);
+        result.set("count", built.total as i64);
+        result.set("total", built.total as i64);
+        result.set("matched", built.matched_count as i64);
+        result.set("returned", built.selected.len() as i64);
+        result.set("truncated", built.is_truncated());
+        result.set("culled", built.culled_count() as i64);
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", built.checksum)),
+        );
+        let mut placements: Array<VarDictionary> = Array::new();
+        for record in &built.selected {
+            let item = placement_compact_payload(record);
+            placements.push(&item);
+        }
+        result.set("placements", &placements.to_variant());
         result
     }
 
@@ -23473,6 +23545,229 @@ fn world_placements_near_error(code: &str, message: &str) -> VarDictionary {
     result
 }
 
+/// Deterministic refusal codes for `world_placements_compact`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorldPlacementsCompactError {
+    Limit,
+    Bounds,
+}
+
+impl WorldPlacementsCompactError {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Limit => "invalid_limit",
+            Self::Bounds => "invalid_bounds",
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::Limit => "placement query limit must be non-negative",
+            Self::Bounds => "placement query bounds must be four finite values with min <= max",
+        }
+    }
+}
+
+/// Inclusive world-XZ rectangle for `world_placements_compact`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WorldPlacementsCompactBounds {
+    min_x: f64,
+    min_z: f64,
+    max_x: f64,
+    max_z: f64,
+}
+
+impl WorldPlacementsCompactBounds {
+    fn contains(self, center: [f32; 3]) -> bool {
+        let x = f64::from(center[0]);
+        let z = f64::from(center[2]);
+        x.is_finite()
+            && z.is_finite()
+            && x >= self.min_x
+            && x <= self.max_x
+            && z >= self.min_z
+            && z <= self.max_z
+    }
+
+    fn as_array(self) -> [f64; 4] {
+        [self.min_x, self.min_z, self.max_x, self.max_z]
+    }
+}
+
+/// Validate and clamp one compact-placement query.
+fn validate_world_placements_compact(
+    limit: i64,
+    bounds: &[f64],
+) -> Result<(usize, Option<WorldPlacementsCompactBounds>), WorldPlacementsCompactError> {
+    if limit < 0 {
+        return Err(WorldPlacementsCompactError::Limit);
+    }
+    let parsed_bounds = if bounds.is_empty() {
+        None
+    } else {
+        if bounds.len() != 4 || !bounds.iter().all(|value| value.is_finite()) {
+            return Err(WorldPlacementsCompactError::Bounds);
+        }
+        let [min_x, min_z, max_x, max_z] = [bounds[0], bounds[1], bounds[2], bounds[3]];
+        if min_x > max_x || min_z > max_z {
+            return Err(WorldPlacementsCompactError::Bounds);
+        }
+        Some(WorldPlacementsCompactBounds {
+            min_x,
+            min_z,
+            max_x,
+            max_z,
+        })
+    };
+    Ok((
+        limit.min(WORLD_PLACEMENTS_COMPACT_MAX_LIMIT) as usize,
+        parsed_bounds,
+    ))
+}
+
+/// Pure compact placement record: the exact fields overlays consume, kept
+/// engine-independent so Rust tests can assert field parity without a running
+/// Godot runtime.
+#[derive(Debug, Clone, PartialEq)]
+struct PlacementCompactRecord {
+    id: i64,
+    blueprint_id: String,
+    name: String,
+    center: [f32; 3],
+    rotation_deg: i64,
+    footprint: [f32; 2],
+    bounds: [f32; 3],
+    resident_capacity: i64,
+    job_slots: i64,
+}
+
+impl PlacementCompactRecord {
+    fn from_placement(placement: &Placement) -> Self {
+        Self {
+            id: placement.id as i64,
+            blueprint_id: placement.blueprint_id.clone(),
+            name: placement.name.clone(),
+            center: placement.center,
+            rotation_deg: i64::from(placement.rotation_deg),
+            footprint: placement.footprint_m,
+            bounds: placement.bounds_m,
+            resident_capacity: i64::from(placement.resident_capacity),
+            job_slots: i64::from(placement.job_slots),
+        }
+    }
+}
+
+/// Pure result of one compact-placement query: metadata plus the selected
+/// records in placement insertion order.
+#[derive(Debug, Clone, PartialEq)]
+struct WorldPlacementsCompactResult {
+    open: bool,
+    seed: u64,
+    next_id: u64,
+    total: usize,
+    matched_count: usize,
+    selected: Vec<PlacementCompactRecord>,
+    limit: usize,
+    bounds: Option<WorldPlacementsCompactBounds>,
+    checksum: u64,
+}
+
+impl WorldPlacementsCompactResult {
+    fn is_truncated(&self) -> bool {
+        self.matched_count > self.selected.len()
+    }
+
+    fn culled_count(&self) -> usize {
+        self.total - self.matched_count
+    }
+}
+
+/// Select up to `effective_limit` placements in store order, applying the
+/// optional inclusive world-XZ bounds before the cap.
+fn build_world_placements_compact(
+    store: Option<&PlacementStore>,
+    bounds: Option<WorldPlacementsCompactBounds>,
+    effective_limit: usize,
+) -> WorldPlacementsCompactResult {
+    let Some(store) = store else {
+        return WorldPlacementsCompactResult {
+            open: false,
+            seed: 0,
+            next_id: 1,
+            total: 0,
+            matched_count: 0,
+            selected: Vec::new(),
+            limit: effective_limit,
+            bounds,
+            checksum: 0,
+        };
+    };
+    let mut matched_count = 0usize;
+    let mut selected = Vec::with_capacity(effective_limit.min(store.placements.len()));
+    for placement in &store.placements {
+        if bounds.is_none_or(|bounds| bounds.contains(placement.center)) {
+            matched_count += 1;
+            if selected.len() < effective_limit {
+                selected.push(PlacementCompactRecord::from_placement(placement));
+            }
+        }
+    }
+    WorldPlacementsCompactResult {
+        open: true,
+        seed: store.seed,
+        next_id: store.next_id,
+        total: store.placements.len(),
+        matched_count,
+        selected,
+        limit: effective_limit,
+        bounds,
+        checksum: store.checksum(),
+    }
+}
+
+/// Minimal placement dictionary for `world_placements_compact`: only the
+/// fields minimap, service-coverage and utility-line overlays read, with the
+/// same types as `placement_to_dictionary`.
+fn placement_compact_payload(record: &PlacementCompactRecord) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("id", record.id);
+    result.set("blueprint_id", &GString::from(record.blueprint_id.as_str()));
+    result.set("name", &GString::from(record.name.as_str()));
+    result.set(
+        "center",
+        &PackedFloat32Array::from(record.center.to_vec()).to_variant(),
+    );
+    result.set("rotation_deg", record.rotation_deg);
+    result.set(
+        "footprint",
+        &PackedFloat32Array::from(record.footprint.to_vec()).to_variant(),
+    );
+    result.set(
+        "bounds",
+        &PackedFloat32Array::from(record.bounds.to_vec()).to_variant(),
+    );
+    result.set("resident_capacity", record.resident_capacity);
+    result.set("job_slots", record.job_slots);
+    result
+}
+
+/// Deterministic refusal payload for `world_placements_compact`.
+fn world_placements_compact_error(code: &str, message: &str) -> VarDictionary {
+    let mut result = placement_simple_error(code, message);
+    result.set("open", false);
+    result.set("seed", 0i64);
+    result.set("next_id", 1i64);
+    result.set("count", 0i64);
+    result.set("total", 0i64);
+    result.set("matched", 0i64);
+    result.set("returned", 0i64);
+    result.set("truncated", false);
+    result.set("culled", 0i64);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result.set("placements", &Array::<VarDictionary>::new().to_variant());
+    result
+}
+
 /// Lead time assigned to a new utility or civic site under a construction clock.
 ///
 /// Developer mode keeps the legacy immediate behavior; campaign mode assigns
@@ -32881,6 +33176,367 @@ mod tests {
         let incomplete = full_fields.get(&2).expect("incomplete");
         assert!(!incomplete.complete);
         assert!(!incomplete.condition_warning);
+    }
+
+    type CompactSpec<'a> = (f32, f32, [f32; 3], u16, u32, u32, &'a str, &'a str);
+
+    fn compact_query_store(seed: u64, specs: &[CompactSpec<'_>]) -> PlacementStore {
+        let mut store = PlacementStore::new(seed);
+        for (index, &(x, z, bounds_m, rotation_deg, residents, jobs, blueprint_id, name)) in
+            specs.iter().enumerate()
+        {
+            let request = PlacementRequest {
+                blueprint_id: blueprint_id.to_string(),
+                blueprint_hash: format!("blake3:compact-{index}"),
+                blueprint_path: format!("/tmp/compact_{index}.tsbp"),
+                name: name.to_string(),
+                bounds_m,
+                center_x: x,
+                center_z: z,
+                rotation_deg,
+                material_cost: 100.0,
+                resident_capacity: residents,
+                job_slots: jobs,
+                solid_voxels: 100,
+                structure: None,
+            };
+            store.place(&request, |_, _| 40).expect("placement");
+        }
+        store
+    }
+
+    fn compact_selected_ids(result: &WorldPlacementsCompactResult) -> Vec<i64> {
+        result.selected.iter().map(|record| record.id).collect()
+    }
+
+    #[test]
+    fn world_placements_compact_matches_full_consumed_fields() {
+        let store = compact_query_store(
+            2026,
+            &[
+                (
+                    0.0,
+                    0.0,
+                    [6.0, 6.0, 5.0],
+                    90,
+                    6,
+                    0,
+                    "base:cottage",
+                    "Compact Cottage",
+                ),
+                (
+                    14.0,
+                    -8.0,
+                    [8.0, 6.0, 6.0],
+                    180,
+                    0,
+                    12,
+                    "base:workshop",
+                    "Compact Workshop",
+                ),
+                (
+                    -6.0,
+                    9.0,
+                    [10.0, 9.0, 8.0],
+                    270,
+                    0,
+                    0,
+                    "base:park",
+                    "Compact Town Park",
+                ),
+            ],
+        );
+        let result = build_world_placements_compact(Some(&store), None, 100);
+        assert!(result.open);
+        assert_eq!(result.seed, 2026);
+        assert_eq!(result.next_id, 4);
+        assert_eq!(result.total, 3);
+        assert_eq!(result.matched_count, 3);
+        assert_eq!(result.selected.len(), 3);
+        assert_eq!(result.limit, 100);
+        assert_eq!(result.bounds, None);
+        assert_eq!(result.checksum, store.checksum());
+        assert!(!result.is_truncated());
+        assert_eq!(result.culled_count(), 0);
+
+        for (record, placement) in result.selected.iter().zip(&store.placements) {
+            // Full `placement_to_dictionary` pulls these exact typed fields from
+            // the placement record; the compact struct carries the same values
+            // in the same types and omits the heavy fields (structure, paths,
+            // hashes, live condition, costs, tiers).
+            let PlacementCompactRecord {
+                id,
+                blueprint_id,
+                name,
+                center,
+                rotation_deg,
+                footprint,
+                bounds,
+                resident_capacity,
+                job_slots,
+            } = record.clone();
+            assert_eq!(id, placement.id as i64);
+            assert_eq!(blueprint_id, placement.blueprint_id);
+            assert_eq!(name, placement.name);
+            assert_eq!(center, placement.center);
+            assert_eq!(rotation_deg, i64::from(placement.rotation_deg));
+            assert_eq!(footprint, placement.footprint_m);
+            assert_eq!(bounds, placement.bounds_m);
+            assert_eq!(resident_capacity, i64::from(placement.resident_capacity));
+            assert_eq!(job_slots, i64::from(placement.job_slots));
+        }
+        let first = &result.selected[0];
+        assert_eq!(first.name, "Compact Cottage");
+        assert_eq!(first.blueprint_id, "base:cottage");
+        assert_eq!(first.resident_capacity, 6);
+        assert_eq!(first.job_slots, 0);
+        assert_eq!(first.rotation_deg, 90);
+        assert_eq!(first.center, [0.0, 40.0, 0.0]);
+        assert_eq!(first.bounds, [6.0, 6.0, 5.0]);
+        assert_eq!(first.footprint, [5.0, 6.0]);
+        let second = &result.selected[1];
+        assert_eq!(second.job_slots, 12);
+        assert_eq!(second.rotation_deg, 180);
+        assert_eq!(second.blueprint_id, "base:workshop");
+    }
+
+    #[test]
+    fn world_placements_compact_orders_caps_and_reports_truncation() {
+        let mut store = compact_query_store(
+            2026,
+            &[
+                (0.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:a", "A"),
+                (10.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:b", "B"),
+                (20.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:c", "C"),
+                (30.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:d", "D"),
+                (40.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:e", "E"),
+            ],
+        );
+        let full_ids: Vec<i64> = store.placements.iter().map(|p| p.id as i64).collect();
+        let capped = build_world_placements_compact(Some(&store), None, 2);
+        assert_eq!(compact_selected_ids(&capped), vec![1, 2]);
+        assert_eq!(compact_selected_ids(&capped), full_ids[..2].to_vec());
+        assert_eq!(capped.limit, 2);
+        assert_eq!(capped.total, 5);
+        assert_eq!(capped.matched_count, 5);
+        assert_eq!(capped.selected.len(), 2);
+        assert!(capped.is_truncated());
+        assert_eq!(capped.culled_count(), 0);
+
+        let zero = build_world_placements_compact(Some(&store), None, 0);
+        assert!(zero.selected.is_empty());
+        assert_eq!(zero.matched_count, 5);
+        assert_eq!(zero.selected.len(), 0);
+        assert!(zero.is_truncated());
+
+        let clamped_limit = validate_world_placements_compact(1_000_000, &[])
+            .expect("valid")
+            .0;
+        assert_eq!(clamped_limit as i64, WORLD_PLACEMENTS_COMPACT_MAX_LIMIT);
+        let huge = build_world_placements_compact(Some(&store), None, clamped_limit);
+        assert_eq!(huge.limit, WORLD_PLACEMENTS_COMPACT_MAX_LIMIT as usize);
+        assert_eq!(compact_selected_ids(&huge), vec![1, 2, 3, 4, 5]);
+        assert!(!huge.is_truncated());
+
+        // Compact order follows the full store's insertion order exactly.
+        store.placements.reverse();
+        let reversed_full_ids: Vec<i64> = store.placements.iter().map(|p| p.id as i64).collect();
+        let reversed_compact = build_world_placements_compact(Some(&store), None, 2);
+        assert_eq!(
+            compact_selected_ids(&reversed_compact),
+            reversed_full_ids[..2].to_vec()
+        );
+        assert_eq!(compact_selected_ids(&reversed_compact), vec![5, 4]);
+    }
+
+    #[test]
+    fn world_placements_compact_bounds_are_inclusive_and_validated() {
+        let store = compact_query_store(
+            2026,
+            &[
+                (0.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:a", "A"),
+                (10.0, 5.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:b", "B"),
+                (10.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:c", "C"),
+                (20.0, 5.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:d", "D"),
+                (-4.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:e", "E"),
+            ],
+        );
+        let (limit, bounds) =
+            validate_world_placements_compact(100, &[0.0, 0.0, 10.0, 5.0]).expect("valid");
+        let result = build_world_placements_compact(Some(&store), bounds, limit);
+        assert_eq!(compact_selected_ids(&result), vec![1, 2, 3]);
+        assert_eq!(result.total, 5);
+        assert_eq!(result.matched_count, 3);
+        assert_eq!(result.selected.len(), 3);
+        assert!(!result.is_truncated());
+        assert_eq!(result.culled_count(), 2);
+        assert_eq!(
+            result.bounds.expect("bounded").as_array(),
+            [0.0, 0.0, 10.0, 5.0]
+        );
+
+        // Bounds apply before the cap; truncation compares matched vs returned.
+        let (limit, bounds) =
+            validate_world_placements_compact(2, &[0.0, 0.0, 10.0, 5.0]).expect("valid");
+        let capped = build_world_placements_compact(Some(&store), bounds, limit);
+        assert_eq!(compact_selected_ids(&capped), vec![1, 2]);
+        assert_eq!(capped.matched_count, 3);
+        assert_eq!(capped.selected.len(), 2);
+        assert!(capped.is_truncated());
+        assert_eq!(capped.culled_count(), 2);
+
+        // Empty bounds is unbounded; degenerate finite bounds still include the edge.
+        let (limit, bounds) = validate_world_placements_compact(10, &[]).expect("unbounded");
+        assert_eq!(bounds, None);
+        let unbounded = build_world_placements_compact(Some(&store), bounds, limit);
+        assert_eq!(unbounded.matched_count, 5);
+        let (limit, bounds) =
+            validate_world_placements_compact(10, &[10.0, 5.0, 10.0, 5.0]).expect("point");
+        let point = build_world_placements_compact(Some(&store), bounds, limit);
+        assert_eq!(compact_selected_ids(&point), vec![2]);
+
+        assert_eq!(
+            validate_world_placements_compact(-1, &[]),
+            Err(WorldPlacementsCompactError::Limit)
+        );
+        assert_eq!(
+            validate_world_placements_compact(i64::MIN, &[]),
+            Err(WorldPlacementsCompactError::Limit)
+        );
+        assert_eq!(WorldPlacementsCompactError::Limit.code(), "invalid_limit");
+        for bad in [
+            vec![0.0, 0.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0, 2.0],
+            vec![f64::NAN, 0.0, 1.0, 1.0],
+            vec![0.0, f64::INFINITY, 1.0, 1.0],
+            vec![0.0, 0.0, f64::NEG_INFINITY, 1.0],
+            vec![0.0, 0.0, 1.0, f64::NAN],
+            vec![2.0, 0.0, 1.0, 1.0],
+            vec![0.0, 2.0, 1.0, 1.0],
+        ] {
+            assert_eq!(
+                validate_world_placements_compact(10, &bad),
+                Err(WorldPlacementsCompactError::Bounds),
+                "bounds {bad:?}"
+            );
+        }
+        assert_eq!(WorldPlacementsCompactError::Bounds.code(), "invalid_bounds");
+    }
+
+    #[test]
+    fn world_placements_compact_handles_missing_and_empty_stores() {
+        let missing = build_world_placements_compact(None, None, 10);
+        assert!(!missing.open);
+        assert_eq!(missing.seed, 0);
+        assert_eq!(missing.next_id, 1);
+        assert_eq!(missing.total, 0);
+        assert_eq!(missing.matched_count, 0);
+        assert!(missing.selected.is_empty());
+        assert_eq!(missing.limit, 10);
+        assert_eq!(missing.bounds, None);
+        assert_eq!(missing.checksum, 0);
+        assert!(!missing.is_truncated());
+        assert_eq!(missing.culled_count(), 0);
+
+        let empty_store = PlacementStore::new(2026);
+        let empty = build_world_placements_compact(Some(&empty_store), None, 10);
+        assert!(empty.open);
+        assert_eq!(empty.seed, 2026);
+        assert_eq!(empty.next_id, 1);
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.matched_count, 0);
+        assert!(empty.selected.is_empty());
+        assert_eq!(empty.limit, 10);
+        assert_eq!(empty.bounds, None);
+        assert_eq!(empty.checksum, empty_store.checksum());
+        assert!(!empty.is_truncated());
+        assert_eq!(empty.culled_count(), 0);
+    }
+
+    #[test]
+    fn world_placements_compact_is_deterministic_read_only_and_caps_4096_plus() {
+        let store = compact_query_store(
+            2026,
+            &[
+                (0.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:a", "A"),
+                (4.0, 0.0, [2.0, 6.0, 2.0], 90, 0, 4, "base:b", "B"),
+                (8.0, 0.0, [2.0, 6.0, 2.0], 180, 2, 0, "base:c", "C"),
+            ],
+        );
+        let before_store = store.clone();
+        let before_checksum = store.checksum();
+        let first = build_world_placements_compact(Some(&store), None, 2);
+        let second = build_world_placements_compact(Some(&store), None, 2);
+        assert_eq!(first, second);
+        assert_eq!(store, before_store);
+        assert_eq!(store.checksum(), before_checksum);
+        assert_eq!(first.checksum, before_checksum);
+
+        // 4096+ placements stay deterministic, capped, and never panic or mutate.
+        let mut bulk_store = PlacementStore::new(7);
+        let template = Placement {
+            id: 1,
+            blueprint_id: "base:bulk".to_string(),
+            blueprint_hash: "blake3:bulk".to_string(),
+            blueprint_path: "/tmp/bulk.tsbp".to_string(),
+            blueprint_ref: None,
+            name: "Bulk".to_string(),
+            center: [0.0, 40.0, 0.0],
+            rotation_deg: 0,
+            footprint_m: [2.0, 2.0],
+            bounds_m: [2.0, 6.0, 2.0],
+            foundation_m: 0.0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+            condition: FULL_CONDITION,
+            condition_at_s: None,
+            upgrade_tier: 0,
+        };
+        let count = 8_300u64;
+        for id in 1..=count {
+            let mut placement = template.clone();
+            placement.id = id;
+            placement.center = [id as f32 * 2.0, 40.0, 0.0];
+            bulk_store.placements.push(placement);
+        }
+        bulk_store.next_id = count + 1;
+        let bulk_before = bulk_store.clone();
+        let bulk_first = build_world_placements_compact(Some(&bulk_store), None, 4096);
+        let bulk_second = build_world_placements_compact(Some(&bulk_store), None, 4096);
+        assert_eq!(bulk_first, bulk_second);
+        assert_eq!(bulk_store, bulk_before);
+        assert_eq!(bulk_first.total, count as usize);
+        assert_eq!(bulk_first.matched_count, count as usize);
+        assert_eq!(bulk_first.selected.len(), 4096);
+        assert!(bulk_first.is_truncated());
+        assert_eq!(bulk_first.culled_count(), 0);
+        let ids = compact_selected_ids(&bulk_first);
+        assert_eq!(ids.len(), 4096);
+        assert_eq!(ids.first(), Some(&1));
+        assert_eq!(ids.last(), Some(&4096));
+
+        let (clamped_limit, bounds) =
+            validate_world_placements_compact(100_000, &[]).expect("clamped");
+        assert_eq!(clamped_limit as i64, WORLD_PLACEMENTS_COMPACT_MAX_LIMIT);
+        let bulk_clamped = build_world_placements_compact(Some(&bulk_store), bounds, clamped_limit);
+        assert_eq!(
+            bulk_clamped.limit as i64,
+            WORLD_PLACEMENTS_COMPACT_MAX_LIMIT
+        );
+        assert_eq!(
+            bulk_clamped.selected.len() as i64,
+            WORLD_PLACEMENTS_COMPACT_MAX_LIMIT
+        );
+        assert!(bulk_clamped.is_truncated());
+        let clamped_ids = compact_selected_ids(&bulk_clamped);
+        assert_eq!(clamped_ids.first(), Some(&1));
+        assert_eq!(
+            clamped_ids.last(),
+            Some(&WORLD_PLACEMENTS_COMPACT_MAX_LIMIT)
+        );
     }
 
     #[test]

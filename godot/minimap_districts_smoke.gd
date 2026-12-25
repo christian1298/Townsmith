@@ -44,6 +44,7 @@ var _roads: Dictionary = {}
 var _placements: Dictionary = {}
 var _districts: Dictionary = {}
 var _district_calls := 0
+var _placement_limit := 0
 var _camera_x := 180.0
 var _camera_z := 130.0
 var _camera_yaw := 0.0
@@ -90,6 +91,7 @@ func _run_all() -> void:
 		"layers.order"
 	)
 	lazy_ok = _expect(_district_calls == 0, "lazy.base_no_district_read") and lazy_ok
+	lazy_ok = _expect(_placement_limit == Minimap.MAX_PLACEMENTS, "base.compact_limit") and lazy_ok
 	for other_layer in ["services", "traffic", "zones"]:
 		panel.set_layer(other_layer)
 		lazy_ok = _expect(_district_calls == 0, "lazy.no_district_read:" + other_layer) and lazy_ok
@@ -825,7 +827,8 @@ func _roads_state() -> Dictionary:
 	return _roads
 
 
-func _placements_state() -> Dictionary:
+func _placements_state(_limit: int = Minimap.MAX_PLACEMENTS) -> Dictionary:
+	_placement_limit = _limit
 	return _placements
 
 

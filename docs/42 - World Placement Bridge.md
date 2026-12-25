@@ -2,7 +2,7 @@
 title: World Placement Bridge
 project: Townsmith
 status: active
-updated: 2026-12-29
+updated: 2026-12-25
 tags:
   - townsmith
   - phase-2
@@ -34,6 +34,7 @@ tags:
 | `blueprint_library_resolve(root_path, hash)` | `Dictionary` | Resolve `blake3:<hex>` to `ok`, `path`, `exists`; a valid missing hash is `ok = true`, `exists = false` |
 | `world_place_blueprint(seed, path, x, z, rotation)` | `Dictionary` | Validate, apply the district construction/allowlist gate, and append; `ok`, `seed`, `count`, `checksum`, `placement` |
 | `world_placements()` | `Dictionary` | `open`, `seed`, `next_id`, `count`, `checksum`, `placements[]`; a record with a content-addressed library reference also carries `blueprint_ref`, and a placement resolved from the library during `world_load_with_library` also carries bridge-only `resolved_blueprint_path` |
+| `world_placements_compact(limit, bounds = PackedFloat64Array())` | `Dictionary` | Read-only bounded compact overlay projection in `world_placements()` insertion order, capped at 8,192: placement rows carry only `id`, `blueprint_id`, `name`, `center`, `rotation_deg`, `footprint`, `bounds`, `resident_capacity`, and `job_slots`; metadata `open`, `seed`, `next_id`, `count`, `total`, `matched`, `returned`, `truncated`, `culled`, `limit`, `bounds`, `checksum`; optional inclusive XZ bounds `[min_x, min_z, max_x, max_z]`; invalid limit/bounds return `invalid_limit`/`invalid_bounds`; no save/checksum change |
 | `world_placement_count()` | `int` | Placement count |
 | `world_placement_checksum()` | `String` | Stable 64-bit checksum, hex |
 | `world_clear_placements()` | `bool` | Clear placements; keep the seed |

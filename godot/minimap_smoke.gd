@@ -56,6 +56,7 @@ var _camera_z := 125.0
 var _camera_yaw := 0.0
 var _road_calls := 0
 var _placement_calls := 0
+var _placement_limit := 0
 var _recentre_calls := 0
 var _last_recentre := Vector2.ZERO
 
@@ -150,6 +151,8 @@ func _run_all() -> void:
 	var readonly_ok := _expect(digest_before == digest_after, "readonly.digest")
 	readonly_ok = _expect(_road_calls == 1 and _placement_calls == 1, "readonly.one_read") \
 		and readonly_ok
+	placements_ok = _expect(_placement_limit == Minimap.MAX_PLACEMENTS, "city.compact_limit") \
+		and placements_ok
 
 	# Camera marker follows the camera target and stays inside the panel.
 	var camera_ok := true
@@ -927,8 +930,9 @@ func _roads_state() -> Dictionary:
 	return _roads
 
 
-func _placements_state() -> Dictionary:
+func _placements_state(_limit: int = Minimap.MAX_PLACEMENTS) -> Dictionary:
 	_placement_calls += 1
+	_placement_limit = _limit
 	return _placements
 
 
