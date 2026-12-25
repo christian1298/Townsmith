@@ -29,6 +29,7 @@ extends Control
 const SUITE := "q101_playtest_capture"
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiFocus = preload("res://ui_focus.gd")
 const DEFAULT_LOCALE := "en"
 const SCHEMA_VERSION := 1
 const ROUTE_ID := "q101"
@@ -256,6 +257,8 @@ func _process(delta: float) -> void:
 
 func _input(event: InputEvent) -> void:
 	if smoke_mode:
+		return
+	if UiFocus.has_text_input_focus(self):
 		return
 	if not event is InputEventKey:
 		return

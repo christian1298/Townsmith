@@ -2,15 +2,19 @@
 # Deterministic headless text-input/hotkey isolation audit (docs/100 B-326,
 # docs/101, docs/102).
 #
-# Boots the real world scene, focuses each audited search/text field
-# (production search, data-table filter, build-catalog search, research
-# search, locate search, loans borrow amount, pause notifications search,
-# controls-reference filter, Save As name), injects real InputEventKey
-# presses for every colliding world letter, Shift/unicode events, Ctrl
-# editing/world chords, F-keys, caret/Home/End/Backspace/Delete, Enter, Escape
-# and Tab, and verifies field text/caret/focus, no world command/overlay/
-# placement/camera/rotation/store mutation, polled camera blocking, and that
-# normal unfocused F1/Ctrl+F/Ctrl+B/Escape hotkeys still work.
+# Boots the real world scene and each remaining standalone player surface,
+# focuses every audited LineEdit/TextEdit (world dashboard/modal fields,
+# loans repay amount, settlement rename, bus-line editor, pause menu, Save As,
+# plus chat draft, main-menu settings/slot search/slot rename/profile fields,
+# mod-manager search, policy-editor fields, district-panel seed, settlement
+# editor/screen fields, blueprint-browser root/filter, playtest-capture fields
+# and notes TextEdit, voxel-editor placement, editor metadata fields and
+# editor-help filter), injects real InputEventKey presses for every colliding
+# world letter, Shift/unicode events, Ctrl editing/world chords, F-keys,
+# caret/Home/End/Backspace/Delete, Enter, Escape and Tab, and verifies field
+# text/caret/focus, no command/overlay/placement/camera/rotation/store
+# mutation, polled camera blocking, and that normal unfocused F1/Ctrl+F/Ctrl+B/
+# Escape hotkeys still work.
 #
 # Runs twice under isolated XDG directories; both runs must emit the exact
 # same marker/checksum:

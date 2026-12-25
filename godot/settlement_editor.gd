@@ -70,6 +70,7 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiFocus = preload("res://ui_focus.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 
@@ -1083,6 +1084,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		# Focus trap: the modal owns every key until it closes.
 		_handle_modal_key(key)
 		get_viewport().set_input_as_handled()
+		return
+	if UiFocus.has_text_input_focus(self):
 		return
 	match key.keycode:
 		KEY_UP:
