@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-20
+updated: 2026-12-25
 tags:
   - townsmith
   - design
@@ -38,7 +38,7 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 > The world HUD now exposes these D-021 controls directly: a bottom-centre clock cluster with **Pause / 1× / 2× / 4×**, a visible paused banner that says editing is allowed, and **Space** + **1/2/4** keys. Single-player also auto-pauses on window-focus loss and never auto-resumes when focus returns; resuming is always explicit. In multiplayer the cluster is server-authoritative — a player without `time.control` sees the rate read-only, and the vote affordance appears only when a vote is possible. See [[102 - Settings and Accessibility]] §2.
 
 > [!note] Night window lights
-> Presentation-only warm windows appear on completed residential and commercial/workplace buildings, fading in from dusk to midnight and out toward dawn on the same simulated clock as the day/night cycle. Construction sites stay dark and completed homes with no residents yet are dimmer; rain and snow dim the lights, disabling day/night hides them completely, and photo-mode filters still render them. They write no save data or checksum. See [[100 - Manual Test Checklist]] B-52.
+> Presentation-only warm windows appear on completed residential and commercial/workplace buildings, fading in from dusk to midnight and out toward dawn on the same simulated clock as the day/night cycle. Construction sites stay dark and completed homes with no residents yet are dimmer; rain and snow dim the lights, disabling day/night hides them completely, and photo-mode filters still render them. Lit windows are selected from the read-only near-camera `world_placements_near` query (240 m world-XZ radius of the bound camera, bounded cap) so distant buildings stay dark without crossing the full placement list. They write no save data or checksum. See [[100 - Manual Test Checklist]] B-52.
 
 > [!note] Wet-surface shading
 > Presentation-only wetness darkens and glosses the shared road and terrain materials in place on simulated rain/snow (rain faster than snow), caps at 100%, and dries gradually in clear weather back to the exact captured base values. **Weather visuals** Off suppresses it and restores the baseline immediately; D-021 pause and photo mode hold wetness frozen, Reduced motion changes nothing, and reset/exit restores baseline. No simulation rule, RNG, save field, wall clock, or checksum changes; see [[102 - Settings and Accessibility]] and [[57 - Dashboard and Advisor]] §5.14.

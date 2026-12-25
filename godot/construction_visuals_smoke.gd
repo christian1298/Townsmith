@@ -33,15 +33,67 @@ class SyntheticCore:
 	var placement_records: Array = []
 	var site_reads := 0
 	var placement_reads := 0
+	var near_reads := 0
+	var full_reads := 0
 
 	func world_placements() -> Dictionary:
 		placement_reads += 1
+		full_reads += 1
 		return {
 			"ok": true,
 			"open": true,
 			"count": placement_records.size(),
 			"placements": placement_records,
 		}
+
+	func world_placements_near(
+		center: Vector3, radius_m: float, limit: int
+	) -> Dictionary:
+		placement_reads += 1
+		near_reads += 1
+		var radius := maxf(0.0, radius_m)
+		var radius_sq := radius * radius
+		var matched: Array = []
+		for placement in placement_records:
+			var values: PackedFloat32Array = placement.get(
+				"center", PackedFloat32Array()
+			)
+			if values.size() != 3:
+				continue
+			var dx := center.x - float(values[0])
+			var dz := center.z - float(values[2])
+			var distance_sq := dx * dx + dz * dz
+			if not is_finite(distance_sq) or distance_sq > radius_sq:
+				continue
+			matched.append({
+				"id": int(placement.get("id", 0)),
+				"distance_sq": distance_sq,
+				"placement": placement,
+			})
+		matched.sort_custom(_near_before)
+		var cap := clampi(limit, 0, 8192)
+		var items: Array = []
+		for index in mini(cap, matched.size()):
+			items.append(matched[index]["placement"])
+		return {
+			"ok": true,
+			"open": true,
+			"count": placement_records.size(),
+			"total": placement_records.size(),
+			"matched": matched.size(),
+			"returned": items.size(),
+			"truncated": matched.size() > items.size(),
+			"limit": cap,
+			"radius_m": radius,
+			"placements": items,
+		}
+
+	func _near_before(a: Dictionary, b: Dictionary) -> bool:
+		var da := float(a.get("distance_sq", 0.0))
+		var db := float(b.get("distance_sq", 0.0))
+		if da != db:
+			return da < db
+		return int(a.get("id", 0)) < int(b.get("id", 0))
 
 	func construction_sites() -> Dictionary:
 		site_reads += 1
@@ -231,6 +283,7 @@ func _run_budget_checks() -> void:
 	_bcheck("readonly_placement_checksum", str(core.world_placement_checksum()) == placement_before)
 	_bcheck("readonly_placement_matches_run", placement_before == placement_checksum)
 	_bcheck("readonly_construction_checksum", str(core.construction_checksum()) == construction_before)
+	_bcheck("near_query_field_parity", _near_parity_ok())
 	_run_distance_checks()
 	_run_modest_budget_checks()
 	_run_nearest_and_tie_checks()
@@ -241,6 +294,53 @@ func _run_budget_checks() -> void:
 		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
 		ConstructionVisuals.DEFAULT_SITE_BUDGET
 	)
+
+func _near_parity_ok() -> bool:
+	var full: Dictionary = core.world_placements()
+	var near: Dictionary = core.world_placements_near(
+		Vector3(FIXTURE_X, 41.0, FIXTURE_Z), 240.0, 8192
+	)
+	if not bool(near.get("ok", false)):
+		return false
+	var full_rows: Array = full.get("placements", [])
+	var near_rows: Array = near.get("placements", [])
+	if near_rows.size() != full_rows.size():
+		return false
+	if int(near.get("total", -1)) != int(full.get("count", -2)):
+		return false
+	if int(near.get("returned", -1)) != near_rows.size():
+		return false
+	var full_by_id := {}
+	for row in full_rows:
+		full_by_id[int(row.get("id", -1))] = row
+	for row in near_rows:
+		var id := int(row.get("id", -1))
+		if not full_by_id.has(id):
+			return false
+		if not _deep_equal(row, full_by_id[id]):
+			return false
+	return true
+
+
+func _deep_equal(left, right) -> bool:
+	if typeof(left) != typeof(right):
+		return false
+	if typeof(left) == TYPE_DICTIONARY:
+		if left.size() != right.size():
+			return false
+		for key in left.keys():
+			if not right.has(key) or not _deep_equal(left[key], right[key]):
+				return false
+		return true
+	if typeof(left) == TYPE_ARRAY:
+		if left.size() != right.size():
+			return false
+		for index in left.size():
+			if not _deep_equal(left[index], right[index]):
+				return false
+		return true
+	return left == right
+
 
 func _run_distance_checks() -> void:
 	visuals.clear()
@@ -307,6 +407,7 @@ func _run_distance_checks() -> void:
 		not is_instance_valid(old_1) and not is_instance_valid(old_4)
 	)
 	_bcheck("distance_readonly_inputs", fake.site_records.size() == 6 and fake.placement_records.size() == 6)
+	_bcheck("distance_near_query_only", fake.near_reads > 0 and fake.full_reads == 0)
 	visuals.clear()
 
 func _run_modest_budget_checks() -> void:
@@ -498,6 +599,7 @@ func _run_large_budget_checks() -> void:
 		and fake.placement_records.size() == large_count
 		and float(fake.site_records[0].get("progress", -1.0)) == 0.25
 		and fake.site_reads > 0 and fake.placement_reads > 0
+		and fake.near_reads > 0 and fake.full_reads == 0
 	)
 	visuals.clear()
 

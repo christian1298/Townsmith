@@ -25,15 +25,67 @@ class SyntheticCore:
 	var site_records: Array = []
 	var placement_reads := 0
 	var site_reads := 0
+	var near_reads := 0
+	var full_reads := 0
 
 	func world_placements() -> Dictionary:
 		placement_reads += 1
+		full_reads += 1
 		return {
 			"ok": true,
 			"open": true,
 			"count": placement_records.size(),
 			"placements": placement_records,
 		}
+
+	func world_placements_near(
+		center: Vector3, radius_m: float, limit: int
+	) -> Dictionary:
+		placement_reads += 1
+		near_reads += 1
+		var radius := maxf(0.0, radius_m)
+		var radius_sq := radius * radius
+		var matched: Array = []
+		for placement in placement_records:
+			var values: PackedFloat32Array = placement.get(
+				"center", PackedFloat32Array()
+			)
+			if values.size() != 3:
+				continue
+			var dx := center.x - float(values[0])
+			var dz := center.z - float(values[2])
+			var distance_sq := dx * dx + dz * dz
+			if not is_finite(distance_sq) or distance_sq > radius_sq:
+				continue
+			matched.append({
+				"id": int(placement.get("id", 0)),
+				"distance_sq": distance_sq,
+				"placement": placement,
+			})
+		matched.sort_custom(_near_before)
+		var cap := clampi(limit, 0, 8192)
+		var items: Array = []
+		for index in mini(cap, matched.size()):
+			items.append(matched[index]["placement"])
+		return {
+			"ok": true,
+			"open": true,
+			"count": placement_records.size(),
+			"total": placement_records.size(),
+			"matched": matched.size(),
+			"returned": items.size(),
+			"truncated": matched.size() > items.size(),
+			"limit": cap,
+			"radius_m": radius,
+			"placements": items,
+		}
+
+	func _near_before(a: Dictionary, b: Dictionary) -> bool:
+		var da := float(a.get("distance_sq", 0.0))
+		var db := float(b.get("distance_sq", 0.0))
+		if da != db:
+			return da < db
+		return int(a.get("id", 0)) < int(b.get("id", 0))
 
 	func construction_sites() -> Dictionary:
 		site_reads += 1
@@ -151,14 +203,14 @@ func _run_synthetic_checks() -> void:
 	visuals.bind(fake)
 	var result: Dictionary = visuals.refresh()
 	_check("bounds_ok", bool(result.get("ok", false)))
-	_check("bounds_total", int(result.get("total", -1)) == 4)
+	_check("bounds_total", int(result.get("total", -1)) == 3)
 	_check("bounds_incomplete", int(result.get("incomplete", -1)) == 1)
 	_check("bounds_pristine", int(result.get("pristine", -1)) == 1)
 	_check("bounds_worn", int(result.get("worn", -1)) == 2)
-	_check("bounds_damaged", int(result.get("damaged", -1)) == 1)
-	_check("bounds_degraded", int(result.get("degraded", -1)) == 3)
+	_check("bounds_damaged", int(result.get("damaged", -1)) == 0)
+	_check("bounds_degraded", int(result.get("degraded", -1)) == 2)
 	_check("bounds_in_range", int(result.get("in_range", -1)) == 2)
-	_check("bounds_culled", int(result.get("culled", -1)) == 1)
+	_check("bounds_culled", int(result.get("culled", -1)) == 0)
 	_check("bounds_visible", int(result.get("visible", -1)) == 2)
 	_check("bounds_selected_alias", int(result.get("selected", -1)) == 2)
 	_check("bounds_truncated", int(result.get("truncated", -1)) == 0)
@@ -170,12 +222,12 @@ func _run_synthetic_checks() -> void:
 	_check("bounds_out_of_range_culled", visuals.building_state(4).is_empty())
 	var state: Dictionary = visuals.status()
 	_check("bounds_state_counts",
-		int(state.get("total", -1)) == 4
+		int(state.get("total", -1)) == 3
 		and int(state.get("pristine", -1)) == 1
 		and int(state.get("worn", -1)) == 2
-		and int(state.get("damaged", -1)) == 1
+		and int(state.get("damaged", -1)) == 0
 		and int(state.get("visible", -1)) == 2
-		and int(state.get("culled", -1)) == 1
+		and int(state.get("culled", -1)) == 0
 		and int(state.get("budget", -1)) == ConditionVisuals.DEFAULT_BUILDING_BUDGET
 		and is_equal_approx(float(state.get("radius_m", 0.0)),
 			ConditionVisuals.DEFAULT_VISIBLE_DISTANCE_M)
@@ -189,6 +241,7 @@ func _run_synthetic_checks() -> void:
 		and float(fake.placement_records[1].get("condition", 0.0)) == 0.75
 		and float(fake.placement_records[4].get("condition", 0.0)) == 0.3
 		and fake.placement_reads > 0 and fake.site_reads > 0
+		and fake.near_reads > 0 and fake.full_reads == 0
 	)
 	var signature := str(visuals.signature())
 	var instances: int = int(visuals.instance_count())
@@ -203,7 +256,7 @@ func _run_synthetic_checks() -> void:
 	result = visuals.refresh()
 	_check("bounds_camera_move",
 		int(result.get("in_range", -1)) == 2
-		and int(result.get("culled", -1)) == 1
+		and int(result.get("culled", -1)) == 0
 		and visuals.visual_count() == 2
 		and visuals.building_state(2).is_empty()
 		and not visuals.building_state(3).is_empty()
@@ -386,6 +439,7 @@ func _run_synthetic_checks() -> void:
 		large.placement_records.size() == large_count
 		and float(large.placement_records[0].get("condition", 0.0)) == 0.5
 		and large.placement_reads > 0
+		and large.near_reads > 0 and large.full_reads == 0
 	)
 	visuals.clear()
 	budget_ok = failures.is_empty()

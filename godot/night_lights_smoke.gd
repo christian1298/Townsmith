@@ -44,10 +44,15 @@ var failures: Array[String] = []
 
 func _ready() -> void:
 	core = TownsmithCore.new()
+	var smoke_camera := Node3D.new()
+	smoke_camera.name = "NightLightsSmokeCamera"
+	add_child(smoke_camera)
+	smoke_camera.position = Vector3(181.0, 41.0, 135.0)
 	lights = NightLights.new()
 	lights.name = "NightLightsSmoke"
 	add_child(lights)
 	lights.bind(core)
+	lights.bind_camera(smoke_camera)
 
 	var home: Dictionary = _place_starter("base:cottage", HOME_SPOTS)
 	var work: Dictionary = _place_starter("base:workshop", WORK_SPOTS)
@@ -274,6 +279,7 @@ func _ready() -> void:
 	second.name = "NightLightsSmokeSecond"
 	add_child(second)
 	second.bind(core)
+	second.bind_camera(lights._camera)
 	second.refresh()
 	second.update(MIDNIGHT_SECONDS, true, "clear", 0.0, true)
 	stable_ok = _check(

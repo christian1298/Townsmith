@@ -3,10 +3,10 @@ extends Node3D
 ## Read-only condition wear overlay for completed buildings.
 ##
 ## Presentation only. Every `refresh()` derives the overlay from the
-## authoritative `world_placements` (live age-decayed `condition`) plus
-## `construction_sites` (to skip open sites). It never writes to the bridge, so
-## it cannot change a placement, construction site, treasury, population, world
-## checksum, or save.
+## authoritative near-camera `world_placements_near` query (live age-decayed
+## `condition`) plus `construction_sites` (to skip open sites). It never writes
+## to the bridge, so it cannot change a placement, construction site, treasury,
+## population, world checksum, or save.
 ##
 ## Thresholds:
 ## - `condition > 0.75`: pristine, drawn with no overlay at all (no pool node,
@@ -21,8 +21,11 @@ extends Node3D
 ## no animation (Reduced motion adds no branch).
 ##
 ## Two presentation-only bounds keep a late-game city cheap:
-## - Distance cull: degraded placements within `visible_distance_m` (default
-##   240 m) of the active camera (or explicit origin override) are drawn.
+## - Distance cull: the bridge near query returns only placements within
+##   `visible_distance_m` (default 240 m) of the active camera (or explicit
+##   origin override) in the world XZ plane, so a 250k-placement city no longer
+##   crosses the full placement payload into GDScript. State counts below cover
+##   this near query set.
 ## - Building budget: at most `building_budget` (default 256) in-range degraded
 ##   buildings are drawn, nearest first with placement id as the tie-break.
 ## Pristine buildings never consume overlay budget. All selected buildings share
@@ -33,6 +36,9 @@ const PRISTINE_THRESHOLD := 0.75
 const DAMAGED_THRESHOLD := 0.40
 const DEFAULT_VISIBLE_DISTANCE_M := 240.0
 const DEFAULT_BUILDING_BUDGET := 256
+## Bridge-side cap on one near-placement query. Large enough that overlays can
+## still apply their own smaller budgets after filtering degraded sites.
+const NEAR_QUERY_LIMIT := 8192
 
 const STAIN_COLOR := Color(0.20, 0.17, 0.12)
 const CRACK_COLOR := Color(0.05, 0.04, 0.04)
@@ -171,11 +177,6 @@ func refresh(origin_override = null) -> Dictionary:
 		clear()
 		return _result(false)
 
-	var placements := []
-	var placement_state = core.world_placements()
-	if typeof(placement_state) == TYPE_DICTIONARY:
-		placements = placement_state.get("placements", [])
-
 	var sites := {}
 	var site_state = core.construction_sites()
 	if typeof(site_state) == TYPE_DICTIONARY:
@@ -186,6 +187,15 @@ func refresh(origin_override = null) -> Dictionary:
 	var origin := _resolve_origin(origin_override)
 	var radius := maxf(0.0, visible_distance_m)
 	var radius_sq := radius * radius
+	var placement_state = core.world_placements_near(origin, radius, NEAR_QUERY_LIMIT)
+	if typeof(placement_state) != TYPE_DICTIONARY \
+			or not bool(placement_state.get("ok", false)):
+		clear()
+		return _result(false)
+	var placements := []
+	if typeof(placement_state.get("placements", [])) == TYPE_ARRAY:
+		placements = placement_state.get("placements", [])
+
 	var total := 0
 	var incomplete := 0
 	var pristine := 0
@@ -227,7 +237,7 @@ func refresh(origin_override = null) -> Dictionary:
 			culled += 1
 			continue
 		var center_pos := Vector3(center[0], center[1], center[2])
-		var distance_sq := origin.distance_squared_to(center_pos)
+		var distance_sq := _xz_distance_sq(origin, center_pos)
 		if not is_finite(distance_sq) or distance_sq > radius_sq:
 			culled += 1
 			continue
@@ -342,6 +352,11 @@ func _result(ok: bool) -> Dictionary:
 		"budget": int(_state.get("budget", building_budget)),
 	}
 
+
+static func _xz_distance_sq(origin: Vector3, center: Vector3) -> float:
+	var dx := origin.x - center.x
+	var dz := origin.z - center.z
+	return dx * dx + dz * dz
 
 func _resolve_origin(origin_override) -> Vector3:
 	if origin_override is Vector3:

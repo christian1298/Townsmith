@@ -4422,6 +4422,7 @@ func _setup_world() -> void:
 	night_lights.name = "NightLights"
 	add_child(night_lights)
 	night_lights.bind(core)
+	night_lights.bind_camera(camera if camera != null else mayor_camera)
 	_refresh_night_lights()
 
 	placed_root = Node3D.new()
@@ -25262,6 +25263,7 @@ func _refresh_night_lights() -> Dictionary:
 	if night_lights == null or core == null:
 		return {}
 	night_lights_refresh_accum = 0.0
+	night_lights.bind_camera(camera if camera != null else mayor_camera)
 	return night_lights.refresh()
 
 func _refresh_condition_overlay() -> Dictionary:
