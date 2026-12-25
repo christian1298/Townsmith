@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -445,7 +445,7 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - `build_editor_chunk_mesh(x, y, z)` exposes it to the editor.
 - The editor keeps one `MeshInstance3D` per chunk under an `EditorVolume` root. A dirty set is filled from the edited cell; an edit on a chunk border also dirties the neighbour on that axis. The existing debounce flushes only the dirty set. Load, undo/redo, and acceptance still rebuild everything.
 - Greedy quads cannot merge across chunk boundaries, so a chunked mesh can contain a few more quads than the whole-volume mesh. The visual result is the same.
-- `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
+- `EDITOR_CHUNK_MESH status=ok checks=9 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
 
 ## 31. Door model foundation (2026-12-06)
 

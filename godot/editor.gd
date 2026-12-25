@@ -3772,6 +3772,8 @@ func _rebuild_volume_mesh() -> void:
 ## Rebuild only the chunks touched since the last remesh. An edit on a chunk
 ## border also dirties the neighbour, because faces are culled across it.
 func _flush_dirty_chunks() -> void:
+	if _volume_root == null:
+		return
 	if _dirty_chunks.is_empty():
 		_rebuild_volume_mesh()
 		return
@@ -3805,6 +3807,8 @@ func _chunk_in_range(chunk: Vector3i) -> bool:
 		and chunk.z < _volume_chunks.z
 
 func _assign_chunk_mesh(chunk: Vector3i) -> void:
+	if _volume_root == null:
+		return
 	_chunk_rebuilds += 1
 	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
 	_apply_voxel_surface(mesh)
@@ -9389,6 +9393,26 @@ func _run_chunk_mesh_smoke() -> void:
 	checks += 1
 	if get_tree().get_nodes_in_group("editor_chunk_mesh").size() < 0:
 		status = "nodes"
+	# A missing volume root must turn dirty-chunk flush and mesh assignment
+	# into no-ops, even when a fresh chunk has voxels ready to mesh.
+	checks += 1
+	if not _core.editor_set_voxel(40, 10, 10, 1):
+		status = "guard_set_failed"
+	var guard_chunk := Vector3i(1, 0, 0)
+	var saved_root := _volume_root
+	var saved_rebuilds := _chunk_rebuilds
+	_dirty_chunks.clear()
+	_mark_dirty_chunks([Vector3i(40, 10, 10)])
+	_volume_root = null
+	_flush_dirty_chunks()
+	_assign_chunk_mesh(guard_chunk)
+	checks += 1
+	if _chunk_rebuilds != saved_rebuilds \
+			or not _dirty_chunks.has(guard_chunk) \
+			or _chunk_meshes.has(guard_chunk):
+		status = "missing_root_guard"
+	_volume_root = saved_root
+	_dirty_chunks.clear()
 	if status == "ok":
 		print("EDITOR_CHUNK_MESH status=ok checks=%d dirty=1 neighbour=2 chunks=%d" % [checks, _chunk_meshes.size()])
 		get_tree().quit(0)

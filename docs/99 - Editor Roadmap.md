@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -47,7 +47,7 @@ tags: [editor, roadmap, phase-7]
 | `BLUEPRINT_SMOKE solid=257 props=1 hash=blake3:5c73f3532f7e6608ee61308baf86d66244b9172002e1eb5628a158ca3ac9d098 status=ok` | Blueprint roundtrip |
 | `EDITOR_SELECTION status=ok checks=13 copy=1 cut=1 paste=1` | Selection copy/cut/paste |
 | `EDITOR_SHAPES status=ok checks=16 line=1 box=1 mirror=1` | Line, box, mirror |
-| `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1` | Chunk-local remesh |
+| `EDITOR_CHUNK_MESH status=ok checks=9 dirty=1 neighbour=2 chunks=1` | Chunk-local remesh |
 | `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` | Palette atlas, per-face UVs, procedural fallback |
 | `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` | Grid and ruler |
 | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
