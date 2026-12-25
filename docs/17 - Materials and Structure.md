@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-29
+updated: 2026-12-25
 tags:
   - townsmith
   - building
@@ -240,7 +240,9 @@ When a live content pack is active, the pack's `materials.json` owns the unit pr
 
 `core_blueprint::estimate_material_cost` is pure: it counts solid voxels per numeric material and returns the authored cost, an optional derived total, and one `(material, count, unit)` line per material. An empty table, a missing material, or an invalid unit price leaves `derived: None`; the server rejects that placement rather than falling back to a client-authored cost. A successful derivation flows through `first_construction_payment` and `ConstructionStore::add_priced_site` unchanged.
 
-The authoritative server always recomputes the table from its own `RuntimeContent`, so a forged low `stats.material_cost` cannot lower the charge. Marker: `LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=…` (`scripts/smoke_live_pack_pricing.sh`). Footprints, production, and simulation prices are still authored or base-only.
+The authoritative server always recomputes the table from its own `RuntimeContent`, so a forged low `stats.material_cost` cannot lower the charge. Marker: `LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=…` (`scripts/smoke_live_pack_pricing.sh`).
+
+The Godot bridge mirrors the same rule when `load_live_content` holds an active pack (`crates/godot_ext`). `world_blueprint_info`, `world_validate_placement`, `zone_growth_plan` starter previews, and `world_place_blueprint` derive `material_cost` from counted voxels with the same palette mapping; info/validation add `pricing_source` (`"live"` or `"authored"`) and validation exposes the effective `material_cost`. A placement whose counted material has no usable live price (or whose price table is invalid) fails closed with bridge code `blueprint_package_invalid` and the server's `blueprint package <hash> cannot be priced: …` message before any world, construction, or treasury mutation. Base-only worlds keep the authored cost and byte-identical saves; clearing the live slot restores authored pricing. Relocation (`world_validate_move`, `world_move_placement`), refunds, repairs, and upgrades are cost-neutral and read the stored `placement.material_cost` (which carries the live-derived price saved at placement). Placements and construction sites save the live-derived price. Footprints, production, and simulation prices are still authored or base-only; starter catalog building costs remain base-authored.
 
 ## 10. Modding
 

@@ -22,7 +22,7 @@ The `Content validation` CI job resolves the merged pack set (`townsmith-content
 
 ### Implementation status (2026-12-04)
 
-Merged: `RuntimeContent` base+live resolution with `runtime.base_override` / `runtime.duplicate_definition` / `runtime.invalid_documents` and a canonical `blake3` `documents_checksum` (#671); outer save v3 `content` identity with `save.invalid_content_identity`, `save.content_identity_missing`, `save.content_missing`, `save.content_mismatch` (#672); `--content-packs DIR --live-pack ID` startup resolution printing `SERVER_CONTENT_LIVE` and refusing to open a mismatched save (#673); `townsmith-content resolve` for the merged runtime checksum (#674); CI gates for both resolve paths (#675). Still open: placement/simulation lookups from `RuntimeContent`, the bridge live mirror and v3 save header, and mod-manager selection (Q-130 adoption/switching).
+Merged: `RuntimeContent` base+live resolution with `runtime.base_override` / `runtime.duplicate_definition` / `runtime.invalid_documents` and a canonical `blake3` `documents_checksum` (#671); outer save v3 `content` identity with `save.invalid_content_identity`, `save.content_identity_missing`, `save.content_missing`, `save.content_mismatch` (#672); `--content-packs DIR --live-pack ID` startup resolution printing `SERVER_CONTENT_LIVE` and refusing to open a mismatched save (#673); `townsmith-content resolve` for the merged runtime checksum (#674); CI gates for both resolve paths (#675). The live pack is consumed for content-definition reads, dependency resolution, and placement pricing on both server and bridge (server updates landed earlier; bridge live pricing in Wave 104). Still open: footprints, production, prop/room/building costs, simulation lookups from `RuntimeContent`, broader bridge v3 header mirroring, and mod-manager selection (Q-130 adoption/switching).
 
 ## 1. Current state
 
@@ -150,7 +150,7 @@ The world can hold the resolved live pack as process-only state (`runtime_conten
 - `content_definition { kind, id }` is a read-only Viewer command for `materials | props | rooms | recipes | buildings | tech`. It returns `{ kind, id, found, source, name }`, where `source` is `"live"` when the live pack defines the id and `name` is the definition's localization key. An unknown kind is rejected with `content.definition_kind`; the transport-only session rejects the command with `content.definition_unavailable`.
 - The read never advances the tick, mutates a store, or changes the checksum.
 - Blueprint dependency resolution accepts the live pack's manifest id as a `mod` provider in addition to the active content registry, and the live pack id is appended to the active id set for package validation. A package that requires an unknown mod still fails closed with `blueprint.missing_dependency`.
-- Placement pricing now consults live material `cost_per_litre` values through `core_city::pricing` and `core_blueprint::estimate_material_cost`; the authoritative server recomputes the table and overrides a forged authored cost. Footprints, prop/room/building costs, production, and simulation still use base or authored values, and the bridge live slot is not wired into placement.
+- Placement pricing now consults live material `cost_per_litre` values through `core_city::pricing` and `core_blueprint::estimate_material_cost`; the authoritative server recomputes the table and overrides a forged authored cost. The Godot bridge mirrors the same derivation in `world_blueprint_info`, `world_validate_placement`, `zone_growth_plan`, and `world_place_blueprint` (with additive `pricing_source` and validation `material_cost`, and `blueprint_package_invalid` refusal for unpriced/invalid tables). Footprints, prop/room/building costs, production, and simulation still use base or authored values.
 
 ## Bridge live content (2026-12-04)
 
@@ -161,13 +161,13 @@ The bridge can resolve and hold one live pack beside its older registry wrapper,
 - `clear_live_content()` clears the slot and returns `"live":null`.
 - `content_definition_json(kind, id)` reads `materials|props|rooms|recipes|buildings|tech` and returns `{status, kind, id, found, name}` where `name` is the localization key; an unknown kind is `content.definition_kind`.
 
-The slot is process configuration: loading or clearing a world does not clear it, and the bridge does not use these definitions for meshes, costs, placement, or simulation. World-scene resource overrides remain the separate `resource_pack` path.
+The slot is process configuration: loading or clearing a world does not clear it, and the bridge uses these definitions for content-definition reads, dependency resolution, and live placement pricing only; meshes, footprints, other building costs, and simulation still use base or authored values. World-scene resource overrides remain the separate `resource_pack` path.
 
 ### Implementation status (2026-12-04)
 
 The read surface is shipped on both sides: the authoritative world exposes `content_definition` and uses the live pack id for dependency resolution (#678), and the bridge exposes `load_live_content` / `live_content_json` / `content_definition_json` / `clear_live_content` (#680). The runtime-content benchmark is pinned in [[15 - Benchmarks]] (#679).
 
-Live material prices are consumed by authoritative placement costs (base-only saves stay byte-identical); footprints, production, and simulation are not. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
+Live material prices are consumed by authoritative placement costs (base-only saves stay byte-identical) and the bridge mirrors the same pricing in info/validation/zone-growth previews/placement (`live_pack_pricing*` Rust unit tests); footprints, production, prop/room/building costs, and simulation are not. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
 
 ## Offline save/content identity check (2026-12-29)
 

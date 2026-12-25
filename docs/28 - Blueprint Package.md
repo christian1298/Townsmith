@@ -2,7 +2,7 @@
 title: Blueprint Package
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-25
 tags:
   - townsmith
   - vertical-slice
@@ -195,6 +195,7 @@ Stable bridge error codes:
 | Library entry is unreadable or fails package validation | `blueprint_library_invalid_package` |
 | Package content hash differs from the record | `blueprint_hash_mismatch` |
 | Package id, name, bounds, capacity, jobs, or structure differs | `blueprint_metadata_mismatch` |
+| Active live pack cannot price a counted blueprint material or its `materials.json` price is invalid | `blueprint_package_invalid` (`blueprint package <hash> cannot be priced: …`) |
 | A different file is already stored under the same hash | `blueprint_library_collision` |
 
 A failed save-with-library validates all unique packages before the first insert, so a missing, corrupt, or mismatched source leaves the library unchanged; the save is not written. A failed load leaves placements, construction, population, and every other world store unchanged, as before.
