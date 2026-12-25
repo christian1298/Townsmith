@@ -181,6 +181,12 @@ jobs:
           set -euo pipefail
           ./scripts/smoke_content_parity.sh | tee "$RUNNER_TEMP/content-parity.txt"
           grep -q '^CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=' "$RUNNER_TEMP/content-parity.txt"
+      - name: Content CLI definitions
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_content_cli_definitions.sh | tee "$RUNNER_TEMP/content-cli-definitions.txt"
+          grep -q '^CONTENT_CLI_DEFINITIONS status=ok ' "$RUNNER_TEMP/content-cli-definitions.txt"
+          grep -q '^CONTENT_CLI_DEFINITIONS_SMOKE OK$' "$RUNNER_TEMP/content-cli-definitions.txt"
       - name: Content loader benchmark smoke
         run: |
           set -euo pipefail
