@@ -33,6 +33,7 @@ use townsmith_server::journal_cli;
 use townsmith_server::listen::{
     run_listen_with_heartbeat, run_rollback_smoke, run_save_load_smoke, ListenConfig,
 };
+use townsmith_server::live_roundtrip::{run_live_pack_roundtrip_smoke, LIVE_ROUNDTRIP_PACK};
 use townsmith_server::load_smoke;
 use townsmith_server::move_smoke::run_move_smoke;
 use townsmith_server::placement::{
@@ -3273,7 +3274,7 @@ fn print_usage() {
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --bans-smoke | --live-pricing-smoke |\n",
-            "                 --dep-activation-smoke | --resume-smoke\n",
+            "                 --live-roundtrip-smoke | --dep-activation-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
             "\n",
@@ -3298,6 +3299,12 @@ fn print_usage() {
             "                             copper:age pack and override a forged low\n",
             "                             authored cost. Prints one\n",
             "                             LIVE_PACK_PRICING status=ok line; no socket\n",
+            "  --live-roundtrip-smoke     Place a copper:age-priced building, save it\n",
+            "                             through the atomic v3 save path, reload it\n",
+            "                             with the same live pack, and check the\n",
+            "                             fail-closed missing/mismatch paths. Prints\n",
+            "                             one LIVE_PACK_ROUNDTRIP status=ok line; no\n",
+            "                             socket\n",
             "Operational status:\n",
             "  --status                   Read the listener heartbeat and print one\n",
             "                             SERVER_STATUS line; --json prints the same\n",
@@ -3822,6 +3829,34 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("LIVE_PACK_PRICING status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--live-roundtrip-smoke") {
+        match run_live_pack_roundtrip_smoke() {
+            Ok(report) => println!(
+                "LIVE_PACK_ROUNDTRIP status=ok pack={} placed={} cost={} site={} treasury={} save={} reload={} placement={} identity={} missing={} readonly={} mismatch={} base={} checksum={} content={}",
+                LIVE_ROUNDTRIP_PACK,
+                u8::from(report.placed),
+                u8::from(report.cost),
+                u8::from(report.site),
+                u8::from(report.treasury),
+                u8::from(report.save),
+                u8::from(report.reload),
+                u8::from(report.placement),
+                u8::from(report.identity),
+                u8::from(report.missing),
+                u8::from(report.readonly),
+                u8::from(report.mismatch),
+                u8::from(report.base),
+                report.checksum,
+                report.content_checksum
+            ),
+            Err(error) => {
+                eprintln!("LIVE_PACK_ROUNDTRIP status=error error={error}");
                 std::process::exit(1);
             }
         }
