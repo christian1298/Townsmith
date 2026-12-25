@@ -244,7 +244,9 @@ or `scripts/ui_smoke_registry_allowlist.txt` with an explicit category and
 reason. It also validates registry uniqueness, executable scripts, and stale
 allowlist rows (`UI_SMOKE_REGISTRY status=ok scripts=427 registered=227
 m0=17 ci=134 allowlisted=59 missing=0 duplicate=0 unregistered=0 stale=0
-malformed=0`).
+malformed=0`). `--json` prints one compact strict-JSON object with the same
+counts or a bounded `{"status":"error","code":...,"message":...}` object, and
+`--self-test --json` prints `{"status":"ok","cases":17}`.
 
 ## 10. M0 playtest capture (2026-12-05)
 
