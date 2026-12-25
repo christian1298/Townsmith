@@ -316,12 +316,15 @@ func _run() -> void:
 	_check(str(copy["message"]).length() <= STATUS_LIMIT, "copy.message_bounded")
 	_check(_pseudo(str(copy["message"])).length() <= STATUS_LIMIT, "copy.message_pseudo_bounded")
 	_clipboard_accept = false
+	var copy_signature := _palette_signature()
 	var refused = OverlayPalette.copy_palette(en, "off", Callable(self, "_record_clipboard"))
 	_check(not bool(refused["written"]), "copy.refused_written")
+	_check(not bool(refused["clipboard"]), "copy.refused_clipboard")
 	_check(str(refused["status"]) == "unavailable", "copy.refused_status")
 	_check(str(refused["reason"]) == "refused", "copy.refused_reason")
 	_check(str(refused["text"]) == text, "copy.refused_text_recorded")
 	_check(_clipboard.size() == 2, "copy.refused_recorded")
+	_check(_palette_signature() == copy_signature, "copy.refused_no_mutation")
 	_clipboard_accept = true
 	var headless := DisplayServer.get_name() == "headless"
 	var plain_copy = OverlayPalette.copy_palette(en, "off")
