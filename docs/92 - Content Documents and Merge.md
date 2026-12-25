@@ -100,11 +100,28 @@ Duplicate detection is per document. The same ID may appear in different kinds (
 
 The merge is data-structure only. The live server and bridge consume the merged documents for content-definition reads, dependency resolution, and placement material pricing ([[17 - Materials and Structure]] §9.2); footprints, other building costs, production, and simulation still use base or authored values.
 
+### Structured definition reads
+
+`RuntimeContent` exposes one schema for reads through `DEFINITION_KINDS`, `is_definition_kind`, `definition_name_key(kind, id)`, and `definition_value(kind, id)` using the plural kind labels `materials`, `props`, `rooms`, `recipes`, `buildings`, and `tech`. `definition_value` serializes the validated core definition with `serde_json` in deterministic sorted-key order, preserving every authored field:
+
+| Kind | Structured `definition` fields |
+|---|---|
+| `materials` | `id`, `name_key`, `category`, `density_kg_m3`, `color`, `cost_per_litre`, `tags`, `draft` |
+| `props` | `id`, `name_key`, `footprint_m`, `height_m`, `cost`, `allowed_rooms`, `tags`, `draft` |
+| `rooms` | `id`, `name_key`, `category`, `min_area_m2`, `required_tags`, `draft` |
+| `recipes` | `id`, `name_key`, `inputs`, `outputs`, `seconds` |
+| `buildings` | `id`, `name_key`, `footprint`, `stories`, `rooms`, `materials` |
+| `tech` | `id`, `name_key`, `cost`, `requires`, `unlocks` |
+
+The authoritative server's `content_definition` returns its summary (`kind`, `id`, `found`, `source`, `name`); the bridge's `content_definition_json(kind, id)` keeps those summary fields (`status`, `kind`, `id`, `found`, `name`) and adds `source`, `pack_id`, `pack_version`, and `definition`. Missing IDs and cleared/absent live packs return `found:false` with `name`, `source`, `pack_id`, `pack_version`, and `definition` all `null`; an unknown kind is `content.definition_kind`. Reads never mutate the pack slot, world, or checksum and survive a poisoned lock.
+
+The bridge headless smoke `scripts/smoke_content_definitions.sh` exercises all six kinds, missing IDs, unknown kinds, empty/cleared state, determinism, and read-only identity twice (`CONTENT_DEFINITIONS status=ok checks=488 kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 deterministic=1`); Rust tests cover the shared core helpers and server/bridge parity.
+
 ## 4. Tests
 
 `crates/core_city/src/content_docs.rs` covers the real example and Copper Age packs, missing files, partial packs, malformed JSON, unknown fields, negative numbers, non-UTF-8, versions 0 and 2, duplicate IDs, cross-kind IDs, malformed ID forms, the 4 MiB and 4,096-entry bounds, and directory errors.
 
-`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions (including the new building kind), determinism, document-error propagation, and the real two-pack merge (19 definitions: 6 materials, 6 props, 4 rooms, 1 recipe, 1 building, 1 tech node).
+`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions (including the new building kind), determinism, document-error propagation, and the real two-pack merge (19 definitions: 6 materials, 6 props, 4 rooms, 1 recipe, 1 building, 1 tech node). `runtime_content::tests::definition_read_helpers_cover_all_six_kinds` covers the shared structured read helpers, and `godot_ext` / `townsmith-server` tests cover the bridge's six-kind structured responses and server parity against the same core helpers.
 
 ## 5. Non-goals
 
