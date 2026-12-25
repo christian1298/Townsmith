@@ -15,6 +15,7 @@ extends Node
 ##   BUS_UI status=ok checks=<n> arm=1 stops=1 commit=1 charge=1 riders=1 remove=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
+const Design = preload("res://ui_theme.gd")
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -88,7 +89,7 @@ func _run() -> void:
 	var arm_ok: bool = (
 		_world.bus_mode
 		and _world.bus_chip.visible
-		and _world.bus_button.text == _world.i18n.t("base.ui.bus.active")
+		and Design.button_label(_world.bus_button) == _world.i18n.t("base.ui.bus.active")
 		and _world.modal_label.text.contains("Bus tool")
 		and _world.bus_overlay.ghost_stop_count() == 0
 	)
@@ -228,12 +229,12 @@ func _run() -> void:
 	)
 	_check(a11y_ok, "a11y.photo_lists")
 	var en_chip: String = _world.bus_chip_label.text
-	var en_button: String = _world.bus_button.text
+	var en_button: String = Design.button_label(_world.bus_button)
 	var en_tool: String = _world.i18n.t("base.ui.bus.tool_hint")
 	_world.i18n.set_locale("de")
 	_world._refresh_bus_chip()
 	var de_chip: String = _world.bus_chip_label.text
-	var de_button: String = _world.bus_button.text
+	var de_button: String = Design.button_label(_world.bus_button)
 	var de_tool: String = _world.i18n.t("base.ui.bus.tool_hint")
 	_world.i18n.set_locale("en")
 	_world._refresh_bus_chip()

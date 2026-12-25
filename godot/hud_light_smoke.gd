@@ -160,6 +160,31 @@ func _run() -> void:
 	_world = WorldScene.instantiate()
 	add_child(_world)
 	await _frames(3)
+	# Compact icon-first HUD contract: matching icons, hover tooltips, no text labels.
+	var compact_buttons: Array = [
+		_world.bulldoze_button, _world.catalog_button, _world.research_button,
+		_world.land_value_overlay_button, _world.locate_button, _world.heatmap_button,
+		_world.bus_button, _world.bus_markers_button, _world.bus_edit_button,
+		_world.stamp_button, _world._build_pad, _world.hud_details_button,
+		_world.time_controls._pause_button, _world.time_controls._rate_buttons.get(1),
+		_world.time_controls._rate_buttons.get(2), _world.time_controls._rate_buttons.get(4),
+		_world.time_controls._vote_button,
+	]
+	for button in compact_buttons:
+		_check(button != null and button.icon != null, "icon.%s" % str(button.name if button != null else "null"))
+		_check(button != null and not str(button.tooltip_text).strip_edges().is_empty(), "tooltip.%s" % str(button.name if button != null else "null"))
+		_check(button != null and str(button.text) == "", "icon_only.%s" % str(button.name if button != null else "null"))
+	var compact_bottom: float = _world.hud_panel.offset_bottom
+	_check(not _world.hud_stats_scroll.visible, "details.hidden")
+	_world._toggle_hud_details()
+	await _frames(3)
+	_check(_world.hud_stats_scroll.visible, "details.opened")
+	_check(_world.hud_panel.offset_bottom > compact_bottom, "details.grown")
+	_world._toggle_hud_details()
+	await _frames(3)
+	_check(not _world.hud_stats_scroll.visible, "details.closed")
+	_check(_world.hud_panel.offset_bottom <= compact_bottom + 0.5, "details.restored")
+	await _frames(3)
 	_world.set_process(false)
 	_world.i18n.set_locale("en")
 	# A visible notification and a modal line exercise the toast/status tones.
@@ -393,8 +418,10 @@ func _check_layout(phase: String) -> void:
 	_check(dash.end.y <= viewport.y + 0.5, "%s.dash_inside_y" % phase)
 	_check(not (hud.position.x < dash.end.x - 0.5 and hud.end.x > dash.position.x + 0.5),
 		"%s.hud_dash_separate" % phase)
-	_check(absf(_world.hud_panel.offset_bottom + _world._hud_stats_bottom_reserve()) <= 0.5,
+	_check(_world.hud_panel.offset_bottom <= viewport.y - _world._hud_stats_bottom_reserve() + 0.5,
 		"%s.hud_stats_reserve" % phase)
+	_check(_world.hud_panel.offset_bottom - _world.hud_panel.offset_top < viewport.y - 96.0,
+		"%s.hud_compact_height" % phase)
 	var time_rect: Rect2 = rects["time_controls"]
 	_check(absf(time_rect.get_center().x - viewport.x * 0.5) <= 1.5, "%s.time_centered" % phase)
 	for key in ["stamp_chip", "stalled_chip", "move_chip", "terraform_chip",

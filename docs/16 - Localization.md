@@ -478,7 +478,7 @@ remains open.
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=399 world=7638 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=399 world=7643 content=34
 long=14 dir=rtl status=ok`; the default LTR marker is unchanged. The world HUD
 smoke loads the generated pseudo-RTL table over an RTL pack and verifies bidi
 markers, intact numeric runs, and readable row/panel layout.
@@ -757,7 +757,7 @@ Wave 104 adds EN/DE strings for the world live-pack HUD status and the placement
 
 ### Wave 105 localization additions (2026-12-25)
 
-All Wave 99–104 floor statements above are historical; the current pinned floors are **399 / 7,638 / 34**. Wave 105 adds 52 EN/DE strings under `base.ui.mod_live_pack.*` for the mod-manager single-live-pack section: rows and counts, invalid/refusal copy, catalog status/error, selection preview and applied state, Apply/Cancel actions, status/live announcements, bounded a11y names/descriptions, and focus labels. EN/DE parity and placeholder sets match; all values stay within the 120-character pseudo-expanded bound (pseudo-locale 120/240 contract; a11y descriptions are additionally bounded at runtime). Editor keys stay at **399** and content at **34**. The world table holds **7638** keys; Wave 105 floors are `editor=399`, `world=7638`, `content=34`; `LOCALE_CHECK editor=399 world=7638 content=34 missing_de=0 status=ok`, pseudo `PSEUDO_LOCALE editor=399 world=7638 content=34 long=14 status=ok`, and RTL pseudo `PSEUDO_LOCALE_RTL editor=399 world=7638 content=34 long=14 dir=rtl status=ok`.
+All Wave 99–104 floor statements above are historical; the current pinned floors are **399 / 7,643 / 34**. Wave 105 adds 52 EN/DE strings under `base.ui.mod_live_pack.*` for the mod-manager single-live-pack section: rows and counts, invalid/refusal copy, catalog status/error, selection preview and applied state, Apply/Cancel actions, status/live announcements, bounded a11y names/descriptions, and focus labels. EN/DE parity and placeholder sets match; all values stay within the 120-character pseudo-expanded bound (pseudo-locale 120/240 contract; a11y descriptions are additionally bounded at runtime). Editor keys stay at **399** and content at **34**. The world table holds **7638** keys; Wave 105 floors are `editor=399`, `world=7638`, `content=34`; `LOCALE_CHECK editor=399 world=7638 content=34 missing_de=0 status=ok`, pseudo `PSEUDO_LOCALE editor=399 world=7638 content=34 long=14 status=ok`, and RTL pseudo `PSEUDO_LOCALE_RTL editor=399 world=7638 content=34 long=14 dir=rtl status=ok`. The compact icon-first HUD rework adds 5 EN/DE strings (`base.ui.hud.compact.mayor`, `.compact.architect`, `.compact.city`, `.details.show`, `.details.hide`), raising the current world floor to **7,643** (pseudo-locale LTR/RTL and 120/240 bounds green).
 
 ## 12. Testing and CI
 
@@ -777,7 +777,7 @@ All Wave 99–104 floor statements above are historical; the current pinned floo
 stdout and nothing else:
 
 ```json
-{"status":"ok","editor":399,"world":7638,"content":34,"missing_de":0,"missing_en":0}
+{"status":"ok","editor":399,"world":7643,"content":34,"missing_de":0,"missing_en":0}
 ```
 
 It covers the same static three-table audit as the text summary (EN/DE parity

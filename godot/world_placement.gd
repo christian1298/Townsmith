@@ -955,6 +955,10 @@ const UPGRADE_TIER_ACCENTS := [
 
 var hud: Label
 var hud_panel: PanelContainer
+var hud_header_label: Label
+var hud_summary_label: Label
+var hud_details_button: Button
+var hud_details_open := false
 ## Scrollable stats column inside `hud_panel` (docs/13 §7.1). It keeps the
 ## panel bounded above the bottom HUD clusters without dropping any line.
 var hud_stats_scroll: ScrollContainer
@@ -4651,6 +4655,21 @@ func _style_hud_button(
 	_apply_hud_button_style(button, kind, font_size, tone)
 
 
+func _set_hud_icon_button(
+	button: Button,
+	icon_name: String,
+	label: String,
+	tooltip: String,
+	description: String,
+	kind: String = Design.BUTTON_SECONDARY,
+	tone: String = "",
+	size: float = Design.ICON_BUTTON_SIZE
+) -> void:
+	Design.set_icon_button(button, icon_name, label, tooltip, description, Design.ICON_SIZE_BODY)
+	_style_hud_button(button, kind, Design.TYPE_SMALL, tone)
+	button.custom_minimum_size = Vector2(size, size)
+
+
 func _apply_hud_button_style(button: Button, kind: String, font_size: int, tone: String) -> void:
 	var styles: Dictionary = Design.button_styles(kind)
 	for state in styles:
@@ -4668,6 +4687,11 @@ func _apply_hud_button_style(button: Button, kind: String, font_size: int, tone:
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
 	button.add_theme_font_size_override("font_size", font_size)
+	Design.apply_icon_button_colors(
+		button, kind, _hud_tone(tone) if not tone.is_empty() else Color.TRANSPARENT
+	)
+	button.add_theme_constant_override("icon_max_width", Design.ICON_SIZE_BODY)
+	button.add_theme_constant_override("h_separation", 2)
 
 
 ## Chip caption: body text on the chip surface, sized from the type scale.
@@ -4751,14 +4775,14 @@ func _apply_hud_theme(force := false) -> void:
 
 
 ## Minimum space kept clear under the stats column for the bottom build strip.
-const HUD_STATS_BOTTOM_RESERVE := 72.0
+const HUD_STATS_BOTTOM_RESERVE := 56.0
 ## Authored stats-column width (docs/13 §7.1), left margin, and the floor it
 ## may shrink to on a narrow logical viewport. At 200% UI scale a 1080p window
 ## is 960 px wide, so the centred First Settlement card starts at x=300; the
 ## column clamps left of it instead of running underneath it.
-const HUD_STATS_NATURAL_WIDTH := 620.0
+const HUD_STATS_NATURAL_WIDTH := 340.0
 const HUD_STATS_SCREEN_MARGIN := 16.0
-const HUD_STATS_MIN_WIDTH := 220.0
+const HUD_STATS_MIN_WIDTH := 180.0
 ## Gap kept between the stats column and the centred campaign card.
 const HUD_STATS_CAMPAIGN_GAP := 8.0
 ## Share of the stats-column height the instruction block may occupy. The
@@ -4768,7 +4792,7 @@ const HUD_INSTRUCTIONS_MAX_SHARE := 0.5
 const HUD_INSTRUCTIONS_MIN_HEIGHT := 96.0
 ## Space kept clear under the F1 dashboard for the right-side action stack;
 ## its highest button (Locate / heatmap metric) starts 238 px above the bottom.
-const DASHBOARD_BOTTOM_RESERVE := 246.0
+const DASHBOARD_BOTTOM_RESERVE := 290.0
 
 
 ## Bottom-left/centre HUD clusters that share the screen with the stats column.
@@ -4829,22 +4853,8 @@ func _place_strip_x(control, left: float, right: float, half: float) -> void:
 func _layout_hud_edges() -> void:
 	if hud_root == null or not is_instance_valid(hud_root):
 		return
-	var width := hud_root.size.x
-	if width <= 0.0:
+	if hud_root.size.x <= 0.0:
 		return
-	var half := width * 0.5
-	var strip: Array = [
-		bus_button, bus_edit_button, stamp_button, bus_markers_button,
-		bulldoze_button, catalog_button, research_button,
-		land_value_overlay_button, land_value_overlay_mode_button,
-		locate_button, _build_pad,
-	]
-	for raw in strip:
-		if raw is Control and is_instance_valid(raw):
-			var control := raw as Control
-			var natural: Array = _natural_x_offsets(control)
-			control.offset_left = float(natural[0])
-			control.offset_right = float(natural[1])
 	for raw in _hud_wide_chip_lane():
 		if raw is Control and is_instance_valid(raw):
 			var chip := raw as Control
@@ -4862,29 +4872,6 @@ func _layout_hud_edges() -> void:
 		var clock: Array = time_controls.get_meta("hud_strip_natural_y")
 		time_controls.offset_top = float(clock[0])
 		time_controls.offset_bottom = float(clock[1])
-	if half >= HUD_STRIP_MIN_HALF:
-		_lift_wide_chip_lane_above_time_cluster()
-		_sync_hud_stats_bounds()
-		return
-	var margin := HUD_EDGE_MARGIN
-	var gap := HUD_STRIP_GAP
-	var bus_right := margin + HUD_STRIP_BUS_WIDTH
-	var stamp_left := bus_right + gap
-	var stamp_right := stamp_left + HUD_STRIP_STAMP_WIDTH
-	_place_strip_x(bus_button, margin, bus_right, half)
-	_place_strip_x(bus_edit_button, margin, margin + HUD_STRIP_SIDE_WIDTH, half)
-	_place_strip_x(stamp_button, stamp_left, stamp_right, half)
-	_place_strip_x(bus_markers_button, stamp_left, stamp_right, half)
-	for raw in [
-		bulldoze_button, catalog_button, research_button,
-		land_value_overlay_button, land_value_overlay_mode_button,
-		locate_button,
-	]:
-		_place_strip_x(raw, width - margin - HUD_STRIP_SIDE_WIDTH, width - margin, half)
-	_place_strip_x(
-		_build_pad, stamp_right + gap, width - margin - HUD_STRIP_SIDE_WIDTH - gap, half
-	)
-	_lift_time_cluster_above_strip()
 	_lift_wide_chip_lane_above_time_cluster()
 	_sync_hud_stats_bounds()
 
@@ -4946,6 +4933,23 @@ func _lift_wide_chip_lane_above_time_cluster() -> void:
 			chip.offset_bottom += shift
 
 
+## Toggle the compact HUD's expandable full stats column.
+func _toggle_hud_details() -> void:
+	hud_details_open = not hud_details_open
+	if hud_stats_scroll != null and is_instance_valid(hud_stats_scroll):
+		hud_stats_scroll.visible = hud_details_open
+	if hud_details_button != null and is_instance_valid(hud_details_button):
+		var label: String = i18n.t(
+			"base.ui.hud.details.hide" if hud_details_open else "base.ui.hud.details.show"
+		)
+		Design.set_icon_button(
+			hud_details_button, "info", label, label, label,
+			Design.COMPACT_ICON_BUTTON_SIZE
+		)
+		_style_hud_button(hud_details_button, Design.BUTTON_GHOST, Design.TYPE_SMALL)
+	_sync_hud_stats_bounds()
+
+
 ## Keep the stats panel above the visible bottom-left clusters and clear of the
 ## centred campaign card. Cheap and idempotent: it only writes the panel's
 ## offsets and the instruction block's bound.
@@ -4958,9 +4962,21 @@ func _sync_hud_stats_bounds() -> void:
 				widget.visibility_changed.connect(_sync_hud_stats_bounds)
 	if hud_panel == null or not is_instance_valid(hud_panel):
 		return
-	hud_panel.offset_bottom = -_hud_stats_bottom_reserve()
+	var available := maxf(0.0, hud_root.size.y - HUD_STATS_SCREEN_MARGIN - _hud_stats_bottom_reserve())
+	var height := 44.0
+	if hud_details_open and hud_stats_scroll != null and is_instance_valid(hud_stats_scroll):
+		height = minf(available, 340.0)
+		hud_stats_scroll.custom_minimum_size = Vector2(0.0, maxf(0.0, height - 64.0))
+	else:
+		var summary_height := 20.0
+		if hud_summary_label != null and is_instance_valid(hud_summary_label):
+			summary_height = maxf(20.0, hud_summary_label.get_combined_minimum_size().y)
+		height = minf(available, maxf(48.0, 52.0 + summary_height))
+		hud_panel.offset_bottom = hud_panel.offset_top + height
 	_sync_hud_stats_width()
 	_sync_hud_instructions_height()
+	if hud_details_open:
+		hud_panel.offset_bottom = hud_panel.offset_top + height
 
 
 ## Clamp the stats column so it never runs under the centred campaign card
@@ -4994,6 +5010,8 @@ func _sync_hud_instructions_height() -> void:
 			or hud_root == null or not is_instance_valid(hud_root):
 		return
 	var available := hud_root.size.y - HUD_STATS_SCREEN_MARGIN - _hud_stats_bottom_reserve()
+	if hud_details_open:
+		available = maxf(120.0, minf(available, 340.0) - 120.0)
 	if available <= 0.0:
 		return
 	var content := hud.size.y
@@ -5058,35 +5076,74 @@ func _setup_ui() -> void:
 	layer.add_child(hud_root)
 	var panel := PanelContainer.new()
 	hud_panel = panel
-	# Top-left, but bounded to the bottom edge: the panel never grows over the
-	# bottom build strip or the tool chips. `_sync_hud_stats_bounds()` keeps
-	# `offset_bottom` above whichever bottom-left cluster is visible, and the
-	# scroll container below keeps every stats line reachable inside that box.
+	# Compact top-left card: a one-line summary plus an icon-only details
+	# toggle. The full stats column (old text HUD) stays one click away and the
+	# card sizes to its visible content instead of stretching down the screen.
 	panel.anchor_left = 0.0
 	panel.anchor_right = 0.0
 	panel.anchor_top = 0.0
-	panel.anchor_bottom = 1.0
+	panel.anchor_bottom = 0.0
 	panel.offset_left = HUD_STATS_SCREEN_MARGIN
 	panel.offset_right = HUD_STATS_SCREEN_MARGIN + HUD_STATS_NATURAL_WIDTH
 	panel.offset_top = HUD_STATS_SCREEN_MARGIN
-	panel.offset_bottom = -HUD_STATS_BOTTOM_RESERVE
+	panel.offset_bottom = HUD_STATS_SCREEN_MARGIN + 44.0
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_apply_hud_panel_style(panel)
 	hud_root.add_child(panel)
-	# The stats column is read-only debug detail: it must never steal wheel or
+	var hud_outer := VBoxContainer.new()
+	hud_outer.name = "HudOuter"
+	hud_outer.add_theme_constant_override("separation", Design.SPACE_XS)
+	hud_outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(hud_outer)
+	var hud_header := HBoxContainer.new()
+	hud_header.name = "HudHeader"
+	hud_header.add_theme_constant_override("separation", Design.SPACE_S)
+	hud_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_outer.add_child(hud_header)
+	var hud_icon := TextureRect.new()
+	hud_icon.texture = Design.icon("city")
+	hud_icon.custom_minimum_size = Vector2(18.0, 18.0)
+	hud_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	hud_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hud_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_header.add_child(hud_icon)
+	hud_header_label = Label.new()
+	hud_header_label.name = "HudHeaderLabel"
+	hud_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_header_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_style_hud_label(hud_header_label, "text", Design.TYPE_BODY)
+	hud_header.add_child(hud_header_label)
+	hud_details_button = Button.new()
+	hud_details_button.name = "HudDetailsButton"
+	hud_details_button.focus_mode = Control.FOCUS_ALL
+	hud_details_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	Design.set_icon_button(
+		hud_details_button, "info", i18n.t("base.ui.hud.details.show"),
+		i18n.t("base.ui.hud.details.show"), i18n.t("base.ui.hud.details.show"),
+		Design.COMPACT_ICON_BUTTON_SIZE
+	)
+	_style_hud_button(hud_details_button, Design.BUTTON_GHOST, Design.TYPE_SMALL)
+	hud_details_button.custom_minimum_size = Vector2.ONE * Design.COMPACT_ICON_BUTTON_SIZE
+	hud_details_button.pressed.connect(_toggle_hud_details)
+	hud_header.add_child(hud_details_button)
+	hud_summary_label = Label.new()
+	hud_summary_label.name = "HudSummary"
+	hud_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hud_summary_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_hud_label(hud_summary_label, "muted", Design.TYPE_SMALL)
+	hud_outer.add_child(hud_summary_label)
+	# The stats column is read-only detail: it must never steal wheel or
 	# focus input from the world, but its scrollbar stays draggable so no line
-	# becomes unreachable when the column is taller than the reserved box.
+	# becomes unreachable when expanded.
 	hud_stats_scroll = ScrollContainer.new()
 	hud_stats_scroll.name = "HudStatsScroll"
 	hud_stats_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	hud_stats_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	hud_stats_scroll.focus_mode = Control.FOCUS_NONE
 	hud_stats_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# The HUD sits under a CanvasLayer, so the UiTheme root theme does not
-	# reach this scrollbar; the scroll-only theme keeps its track and grabber
-	# on the same tokens as every themed panel.
 	hud_stats_scroll.theme = Design.scroll_theme()
-	panel.add_child(hud_stats_scroll)
+	hud_stats_scroll.visible = false
+	hud_outer.add_child(hud_stats_scroll)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_S)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5158,8 +5215,8 @@ func _setup_ui() -> void:
 	modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
 	modal_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	modal_label.visible = false
-	box.add_child(modal_label)
-	_setup_road_width_ui(box)
+	hud_outer.add_child(modal_label)
+	_setup_road_width_ui(hud_outer)
 
 	# Bulldoze readout (docs/02 §demolition). Kept in the existing HUD panel so
 	# the name/refund is always near the status line, and mirrored onto the
@@ -5170,26 +5227,28 @@ func _setup_ui() -> void:
 	bulldoze_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_style_hud_label(bulldoze_label, "danger", Design.TYPE_BODY)
 	bulldoze_label.visible = false
-	box.add_child(bulldoze_label)
+	hud_outer.add_child(bulldoze_label)
 
 	# Focusable HUD button, adjacent to the pad build strip. It shares the same
 	# additive input path: clicking it toggles the mode and never places.
 	bulldoze_button = Button.new()
 	bulldoze_button.name = "BulldozeButton"
-	bulldoze_button.text = i18n.t("base.ui.world.bulldoze")
 	bulldoze_button.focus_mode = Control.FOCUS_ALL
 	bulldoze_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	bulldoze_button.anchor_left = 0.5
-	bulldoze_button.anchor_right = 0.5
+	bulldoze_button.anchor_left = 1.0
+	bulldoze_button.anchor_right = 1.0
 	bulldoze_button.anchor_top = 1.0
 	bulldoze_button.anchor_bottom = 1.0
-	bulldoze_button.offset_left = 428.0
-	bulldoze_button.offset_right = 572.0
-	bulldoze_button.offset_top = -54.0
-	bulldoze_button.offset_bottom = -14.0
-	_style_hud_button(bulldoze_button, Design.BUTTON_DANGER, Design.TYPE_BODY)
+	bulldoze_button.offset_left = -50.0
+	bulldoze_button.offset_right = -10.0
+	bulldoze_button.offset_top = -46.0
+	bulldoze_button.offset_bottom = -12.0
+	_set_hud_icon_button(
+		bulldoze_button, "bulldoze", i18n.t("base.ui.world.bulldoze"),
+		i18n.t("base.ui.world.bulldoze"), i18n.t("base.ui.world.bulldoze_desc"),
+		Design.BUTTON_DANGER, ""
+	)
 	bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
-	bulldoze_button.accessibility_description = i18n.t("base.ui.world.bulldoze_desc")
 	bulldoze_button.pressed.connect(_toggle_bulldoze_mode)
 	hud_root.add_child(bulldoze_button)
 
@@ -5197,9 +5256,9 @@ func _setup_ui() -> void:
 	campaign_panel.name = "CampaignPanel"
 	campaign_panel.anchor_left = 0.5
 	campaign_panel.anchor_right = 0.5
-	campaign_panel.offset_left = -180.0
-	campaign_panel.offset_right = 180.0
-	campaign_panel.offset_top = 16.0
+	campaign_panel.offset_left = -150.0
+	campaign_panel.offset_right = 150.0
+	campaign_panel.offset_top = 12.0
 	campaign_panel.configure(i18n)
 	hud_root.add_child(campaign_panel)
 
@@ -5211,7 +5270,7 @@ func _setup_ui() -> void:
 	campaign_toast.anchor_right = 0.5
 	campaign_toast.offset_left = -240.0
 	campaign_toast.offset_right = 240.0
-	campaign_toast.offset_top = 260.0
+	campaign_toast.offset_top = 204.0
 	campaign_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	campaign_toast.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	campaign_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5528,10 +5587,10 @@ func _setup_ui() -> void:
 	time_controls.anchor_right = 0.5
 	time_controls.anchor_top = 1.0
 	time_controls.anchor_bottom = 1.0
-	time_controls.offset_left = -300.0
-	time_controls.offset_right = 300.0
-	time_controls.offset_top = -122.0
-	time_controls.offset_bottom = -58.0
+	time_controls.offset_left = -160.0
+	time_controls.offset_right = 160.0
+	time_controls.offset_top = -76.0
+	time_controls.offset_bottom = -12.0
 	hud_root.add_child(time_controls)
 	time_controls.configure(i18n)
 	time_controls.pause_requested.connect(_on_time_pause_requested)
@@ -6215,50 +6274,50 @@ func _setup_land_value_overlay(layer: Control) -> void:
 
 	land_value_overlay_button = Button.new()
 	land_value_overlay_button.name = "LandValueOverlayButton"
-	land_value_overlay_button.text = i18n.t("base.ui.land_value_overlay.button")
 	land_value_overlay_button.focus_mode = Control.FOCUS_ALL
 	land_value_overlay_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	land_value_overlay_button.anchor_left = 0.5
-	land_value_overlay_button.anchor_right = 0.5
+	land_value_overlay_button.anchor_left = 1.0
+	land_value_overlay_button.anchor_right = 1.0
 	land_value_overlay_button.anchor_top = 1.0
 	land_value_overlay_button.anchor_bottom = 1.0
-	land_value_overlay_button.offset_left = 428.0
-	land_value_overlay_button.offset_right = 572.0
-	land_value_overlay_button.offset_top = -192.0
-	land_value_overlay_button.offset_bottom = -152.0
-	_style_hud_button(land_value_overlay_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "warning")
+	land_value_overlay_button.offset_left = -188.0
+	land_value_overlay_button.offset_right = -148.0
+	land_value_overlay_button.offset_top = -184.0
+	land_value_overlay_button.offset_bottom = -144.0
+	_set_hud_icon_button(
+		land_value_overlay_button, "land_value",
+		i18n.t("base.ui.land_value_overlay.button"),
+		i18n.t("base.ui.land_value_overlay.button"),
+		_a11y_clip(i18n.t("base.ui.land_value_overlay.button_desc")),
+		Design.BUTTON_SECONDARY, "warning"
+	)
 	land_value_overlay_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.button_a11y"
-	)
-	land_value_overlay_button.accessibility_description = _a11y_clip(
-		i18n.t("base.ui.land_value_overlay.button_desc")
 	)
 	land_value_overlay_button.pressed.connect(_toggle_land_value_overlay)
 	hud_root.add_child(land_value_overlay_button)
 
 	land_value_overlay_mode_button = Button.new()
 	land_value_overlay_mode_button.name = "LandValueOverlayModeButton"
-	land_value_overlay_mode_button.text = i18n.t(
-		"base.ui.land_value_overlay.mode_button_band"
-	)
 	land_value_overlay_mode_button.focus_mode = Control.FOCUS_ALL
 	land_value_overlay_mode_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	land_value_overlay_mode_button.anchor_left = 0.5
-	land_value_overlay_mode_button.anchor_right = 0.5
+	land_value_overlay_mode_button.anchor_left = 1.0
+	land_value_overlay_mode_button.anchor_right = 1.0
 	land_value_overlay_mode_button.anchor_top = 1.0
 	land_value_overlay_mode_button.anchor_bottom = 1.0
-	land_value_overlay_mode_button.offset_left = 428.0
-	land_value_overlay_mode_button.offset_right = 572.0
-	land_value_overlay_mode_button.offset_top = -146.0
-	land_value_overlay_mode_button.offset_bottom = -106.0
-	_style_hud_button(
-		land_value_overlay_mode_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "warning"
+	land_value_overlay_mode_button.offset_left = -234.0
+	land_value_overlay_mode_button.offset_right = -194.0
+	land_value_overlay_mode_button.offset_top = -184.0
+	land_value_overlay_mode_button.offset_bottom = -144.0
+	_set_hud_icon_button(
+		land_value_overlay_mode_button, "layers",
+		i18n.t("base.ui.land_value_overlay.mode_button_band"),
+		i18n.t("base.ui.land_value_overlay.mode_button_band"),
+		_a11y_clip(i18n.t("base.ui.land_value_overlay.mode_desc")),
+		Design.BUTTON_SECONDARY, "warning"
 	)
 	land_value_overlay_mode_button.accessibility_name = i18n.t(
 		"base.ui.land_value_overlay.mode_a11y"
-	)
-	land_value_overlay_mode_button.accessibility_description = _a11y_clip(
-		i18n.t("base.ui.land_value_overlay.mode_desc")
 	)
 	land_value_overlay_mode_button.pressed.connect(_cycle_land_value_overlay_mode)
 	land_value_overlay_mode_button.visible = false
@@ -6268,29 +6327,33 @@ func _setup_land_value_overlay(layer: Control) -> void:
 
 func _refresh_land_value_overlay_buttons() -> void:
 	if land_value_overlay_button != null:
-		land_value_overlay_button.text = (
-			i18n.t("base.ui.land_value_overlay.button_active")
+		var label: String = i18n.t(
+			"base.ui.land_value_overlay.button_active"
 			if land_value_overlay_visible
-			else i18n.t("base.ui.land_value_overlay.button")
+			else "base.ui.land_value_overlay.button"
+		)
+		_set_hud_icon_button(
+			land_value_overlay_button, "land_value", label, label,
+			_a11y_clip(i18n.t("base.ui.land_value_overlay.button_desc")),
+			Design.BUTTON_SECONDARY, "warning" if land_value_overlay_visible else ""
 		)
 		land_value_overlay_button.accessibility_name = _a11y_clip(
 			i18n.t("base.ui.land_value_overlay.button_a11y")
 		)
-		land_value_overlay_button.accessibility_description = _a11y_clip(
-			i18n.t("base.ui.land_value_overlay.button_desc")
-		)
 	if land_value_overlay_mode_button != null:
 		var rent_mode: bool = land_value_overlay != null \
 			and land_value_overlay.mode() == LandValueOverlay.MODE_RENT
-		land_value_overlay_mode_button.text = i18n.t(
+		var mode_label: String = i18n.t(
 			"base.ui.land_value_overlay.mode_button_rent"
 			if rent_mode else "base.ui.land_value_overlay.mode_button_band"
 		)
+		_set_hud_icon_button(
+			land_value_overlay_mode_button, "layers", mode_label, mode_label,
+			_a11y_clip(i18n.t("base.ui.land_value_overlay.mode_desc")),
+			Design.BUTTON_SECONDARY, "warning"
+		)
 		land_value_overlay_mode_button.accessibility_name = _a11y_clip(
 			i18n.t("base.ui.land_value_overlay.mode_a11y")
-		)
-		land_value_overlay_mode_button.accessibility_description = _a11y_clip(
-			i18n.t("base.ui.land_value_overlay.mode_desc")
 		)
 		land_value_overlay_mode_button.visible = land_value_overlay_visible
 
@@ -6382,9 +6445,9 @@ func land_value_overlay_snapshot() -> Dictionary:
 		"legend": land_value_overlay.legend_text() if land_value_overlay != null else "",
 		"markers": land_value_overlay.marker_count() if land_value_overlay != null else 0,
 		"refresh_accum": land_value_overlay_refresh_accum,
-		"button": land_value_overlay_button.text if land_value_overlay_button != null else "",
+		"button": Design.button_label(land_value_overlay_button) if land_value_overlay_button != null else "",
 		"mode_button": (
-			land_value_overlay_mode_button.text
+			Design.button_label(land_value_overlay_mode_button)
 			if land_value_overlay_mode_button != null else ""
 		),
 	}
@@ -6749,20 +6812,23 @@ func _on_achievements_closed() -> void:
 func _setup_build_catalog(layer: Control) -> void:
 	catalog_button = Button.new()
 	catalog_button.name = "CatalogButton"
-	catalog_button.text = i18n.t("base.ui.world.catalog_button")
 	catalog_button.focus_mode = Control.FOCUS_ALL
 	catalog_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	catalog_button.anchor_left = 0.5
-	catalog_button.anchor_right = 0.5
+	catalog_button.anchor_left = 1.0
+	catalog_button.anchor_right = 1.0
 	catalog_button.anchor_top = 1.0
 	catalog_button.anchor_bottom = 1.0
-	catalog_button.offset_left = 428.0
-	catalog_button.offset_right = 572.0
-	catalog_button.offset_top = -100.0
-	catalog_button.offset_bottom = -60.0
-	_style_hud_button(catalog_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "warning")
+	catalog_button.offset_left = -96.0
+	catalog_button.offset_right = -56.0
+	catalog_button.offset_top = -92.0
+	catalog_button.offset_bottom = -52.0
+	_set_hud_icon_button(
+		catalog_button, "catalog", i18n.t("base.ui.world.catalog_button"),
+		i18n.t("base.ui.world.catalog_button"),
+		i18n.t("base.ui.world.catalog_button_desc"),
+		Design.BUTTON_SECONDARY, "warning"
+	)
 	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
-	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
 	catalog_button.pressed.connect(_toggle_build_catalog)
 	hud_root.add_child(catalog_button)
 
@@ -6888,20 +6954,23 @@ func _on_build_catalog_select_requested(id: String) -> void:
 func _setup_locate_building(layer: Control) -> void:
 	locate_button = Button.new()
 	locate_button.name = "LocateButton"
-	locate_button.text = i18n.t("base.ui.world.locate_button")
 	locate_button.focus_mode = Control.FOCUS_ALL
 	locate_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	locate_button.anchor_left = 0.5
-	locate_button.anchor_right = 0.5
+	locate_button.anchor_left = 1.0
+	locate_button.anchor_right = 1.0
 	locate_button.anchor_top = 1.0
 	locate_button.anchor_bottom = 1.0
-	locate_button.offset_left = 428.0
-	locate_button.offset_right = 572.0
-	locate_button.offset_top = -238.0
-	locate_button.offset_bottom = -198.0
-	_style_hud_button(locate_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "success")
+	locate_button.offset_left = -234.0
+	locate_button.offset_right = -194.0
+	locate_button.offset_top = -230.0
+	locate_button.offset_bottom = -190.0
+	_set_hud_icon_button(
+		locate_button, "locate", i18n.t("base.ui.world.locate_button"),
+		i18n.t("base.ui.world.locate_button"),
+		i18n.t("base.ui.world.locate_button_desc"),
+		Design.BUTTON_SECONDARY, "success"
+	)
 	locate_button.accessibility_name = i18n.t("base.ui.world.locate_button_a11y")
-	locate_button.accessibility_description = i18n.t("base.ui.world.locate_button_desc")
 	locate_button.pressed.connect(_toggle_locate_panel)
 	layer.add_child(locate_button)
 
@@ -7218,20 +7287,23 @@ func last_locate_jump() -> Dictionary:
 func _setup_research_ui(layer: Control) -> void:
 	research_button = Button.new()
 	research_button.name = "ResearchButton"
-	research_button.text = i18n.t("base.ui.world.research_button")
 	research_button.focus_mode = Control.FOCUS_ALL
 	research_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	research_button.anchor_left = 0.5
-	research_button.anchor_right = 0.5
+	research_button.anchor_left = 1.0
+	research_button.anchor_right = 1.0
 	research_button.anchor_top = 1.0
 	research_button.anchor_bottom = 1.0
-	research_button.offset_left = 428.0
-	research_button.offset_right = 572.0
-	research_button.offset_top = -146.0
-	research_button.offset_bottom = -106.0
-	_style_hud_button(research_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
+	research_button.offset_left = -142.0
+	research_button.offset_right = -102.0
+	research_button.offset_top = -138.0
+	research_button.offset_bottom = -98.0
+	_set_hud_icon_button(
+		research_button, "research", i18n.t("base.ui.world.research_button"),
+		i18n.t("base.ui.world.research_button"),
+		i18n.t("base.ui.world.research_button_desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
-	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
 	research_button.pressed.connect(_toggle_research_panel)
 	hud_root.add_child(research_button)
 
@@ -7588,20 +7660,22 @@ func _photo_world_items() -> Array:
 func _setup_build_pad(layer: Control) -> void:
 	_build_pad = Button.new()
 	_build_pad.name = "BuildPad"
-	_build_pad.text = i18n.t("base.ui.world.build_pad")
 	_build_pad.focus_mode = Control.FOCUS_ALL
 	_build_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_build_pad.anchor_left = 0.5
-	_build_pad.anchor_right = 0.5
+	_build_pad.anchor_left = 0.0
+	_build_pad.anchor_right = 0.0
 	_build_pad.anchor_top = 1.0
 	_build_pad.anchor_bottom = 1.0
-	_build_pad.offset_left = -420.0
-	_build_pad.offset_right = 420.0
-	_build_pad.offset_top = -54.0
-	_build_pad.offset_bottom = -14.0
-	_style_hud_button(_build_pad, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "muted")
+	_build_pad.offset_left = 194.0
+	_build_pad.offset_right = 234.0
+	_build_pad.offset_top = -46.0
+	_build_pad.offset_bottom = -12.0
+	_set_hud_icon_button(
+		_build_pad, "build_pad", i18n.t("base.ui.world.build_pad"),
+		i18n.t("base.ui.world.build_pad"), i18n.t("base.ui.world.build_pad_desc"),
+		Design.BUTTON_SECONDARY, "muted"
+	)
 	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
-	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
 	_build_pad.pressed.connect(_on_build_pad_pressed)
 	hud_root.add_child(_build_pad)
 
@@ -7638,20 +7712,22 @@ func _setup_stamp_ui(layer: Control) -> void:
 
 	stamp_button = Button.new()
 	stamp_button.name = "StampButton"
-	stamp_button.text = i18n.t("base.ui.stamp.button")
 	stamp_button.focus_mode = Control.FOCUS_ALL
 	stamp_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	stamp_button.anchor_left = 0.5
-	stamp_button.anchor_right = 0.5
+	stamp_button.anchor_left = 0.0
+	stamp_button.anchor_right = 0.0
 	stamp_button.anchor_top = 1.0
 	stamp_button.anchor_bottom = 1.0
-	stamp_button.offset_left = -572.0
-	stamp_button.offset_right = -428.0
-	stamp_button.offset_top = -54.0
-	stamp_button.offset_bottom = -14.0
-	_style_hud_button(stamp_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
+	stamp_button.offset_left = 148.0
+	stamp_button.offset_right = 188.0
+	stamp_button.offset_top = -46.0
+	stamp_button.offset_bottom = -12.0
+	_set_hud_icon_button(
+		stamp_button, "stamp", i18n.t("base.ui.stamp.button"),
+		i18n.t("base.ui.stamp.button"), i18n.t("base.ui.stamp.desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
-	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
 	hud_root.add_child(stamp_button)
 
@@ -10503,30 +10579,39 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_button.name = "HeatmapButton"
 	heatmap_button.focus_mode = Control.FOCUS_ALL
 	heatmap_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	heatmap_button.anchor_left = 0.5
-	heatmap_button.anchor_right = 0.5
+	heatmap_button.anchor_left = 1.0
+	heatmap_button.anchor_right = 1.0
 	heatmap_button.anchor_top = 1.0
 	heatmap_button.anchor_bottom = 1.0
-	heatmap_button.offset_left = -376.0
-	heatmap_button.offset_right = -232.0
-	heatmap_button.offset_top = -192.0
-	heatmap_button.offset_bottom = -152.0
-	_style_hud_button(heatmap_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
+	heatmap_button.offset_left = -280.0
+	heatmap_button.offset_right = -240.0
+	heatmap_button.offset_top = -276.0
+	heatmap_button.offset_bottom = -236.0
+	_set_hud_icon_button(
+		heatmap_button, "heatmap", i18n.t("base.ui.heatmap.button"),
+		i18n.t("base.ui.heatmap.button"), i18n.t("base.ui.heatmap.button_desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	heatmap_button.pressed.connect(_on_heatmap_button_pressed)
 	layer.add_child(heatmap_button)
 	heatmap_metric_button = Button.new()
 	heatmap_metric_button.name = "HeatmapMetricButton"
 	heatmap_metric_button.focus_mode = Control.FOCUS_ALL
 	heatmap_metric_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	heatmap_metric_button.anchor_left = 0.5
-	heatmap_metric_button.anchor_right = 0.5
+	heatmap_metric_button.anchor_left = 1.0
+	heatmap_metric_button.anchor_right = 1.0
 	heatmap_metric_button.anchor_top = 1.0
 	heatmap_metric_button.anchor_bottom = 1.0
-	heatmap_metric_button.offset_left = -376.0
-	heatmap_metric_button.offset_right = -232.0
-	heatmap_metric_button.offset_top = -238.0
-	heatmap_metric_button.offset_bottom = -198.0
-	_style_hud_button(heatmap_metric_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
+	heatmap_metric_button.offset_left = -326.0
+	heatmap_metric_button.offset_right = -286.0
+	heatmap_metric_button.offset_top = -276.0
+	heatmap_metric_button.offset_bottom = -236.0
+	_set_hud_icon_button(
+		heatmap_metric_button, "metric", i18n.t("base.ui.heatmap.metric.population"),
+		i18n.t("base.ui.heatmap.metric.population"),
+		i18n.t("base.ui.heatmap.metric_button_desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	heatmap_metric_button.pressed.connect(_on_heatmap_metric_button_pressed)
 	layer.add_child(heatmap_metric_button)
 	_refresh_heatmap_buttons()
@@ -10534,15 +10619,17 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 
 func _refresh_heatmap_buttons() -> void:
 	if heatmap_button != null:
-		heatmap_button.text = i18n.t(
+		var heat_label: String = i18n.t(
 			"base.ui.heatmap.button_active"
 			if heatmap_visible else "base.ui.heatmap.button"
 		)
+		_set_hud_icon_button(
+			heatmap_button, "heatmap", heat_label, heat_label,
+			_heatmap_a11y_clip(i18n.t("base.ui.heatmap.button_desc")),
+			Design.BUTTON_SECONDARY, "info" if heatmap_visible else ""
+		)
 		heatmap_button.accessibility_name = _heatmap_a11y_clip(
 			i18n.t("base.ui.heatmap.button_a11y")
-		)
-		heatmap_button.accessibility_description = _heatmap_a11y_clip(
-			i18n.t("base.ui.heatmap.button_desc")
 		)
 	if heatmap_metric_button != null:
 		var metric_text := str(i18n.t(
@@ -10550,12 +10637,13 @@ func _refresh_heatmap_buttons() -> void:
 				heatmap_metric, "base.ui.heatmap.metric.population"
 			)
 		))
-		heatmap_metric_button.text = metric_text
+		_set_hud_icon_button(
+			heatmap_metric_button, "metric", metric_text, metric_text,
+			_heatmap_a11y_clip(i18n.t("base.ui.heatmap.metric_button_desc")),
+			Design.BUTTON_SECONDARY, "info"
+		)
 		heatmap_metric_button.accessibility_name = _heatmap_a11y_clip(
 			i18n.t("base.ui.heatmap.metric_button_a11y", {"metric": metric_text})
-		)
-		heatmap_metric_button.accessibility_description = _heatmap_a11y_clip(
-			i18n.t("base.ui.heatmap.metric_button_desc")
 		)
 		heatmap_metric_button.visible = heatmap_visible
 
@@ -11309,9 +11397,9 @@ func land_value_heatmap_snapshot() -> Dictionary:
 			heatmap_a11y.accessibility_description
 			if heatmap_a11y != null and heatmap_visible else ""
 		),
-		"button": heatmap_button.text if heatmap_button != null else "",
+		"button": Design.button_label(heatmap_button) if heatmap_button != null else "",
 		"metric_button": (
-			heatmap_metric_button.text if heatmap_metric_button != null else ""
+			Design.button_label(heatmap_metric_button) if heatmap_metric_button != null else ""
 		),
 	}
 
@@ -11349,8 +11437,8 @@ func _setup_minimap() -> void:
 	minimap.anchor_bottom = 1.0
 	minimap.offset_left = 16.0
 	minimap.offset_right = 216.0
-	minimap.offset_top = -216.0
-	minimap.offset_bottom = -16.0
+	minimap.offset_top = -264.0
+	minimap.offset_bottom = -64.0
 	hud_root.add_child(minimap)
 	minimap.configure(
 		i18n,
@@ -11567,40 +11655,45 @@ func _setup_bus_ui(layer: Control) -> void:
 
 	bus_button = Button.new()
 	bus_button.name = "BusButton"
-	bus_button.text = i18n.t("base.ui.bus.button")
 	bus_button.focus_mode = Control.FOCUS_ALL
 	bus_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	bus_button.anchor_left = 0.5
-	bus_button.anchor_right = 0.5
+	bus_button.anchor_left = 0.0
+	bus_button.anchor_right = 0.0
 	bus_button.anchor_top = 1.0
 	bus_button.anchor_bottom = 1.0
-	bus_button.offset_left = -716.0
-	bus_button.offset_right = -580.0
-	bus_button.offset_top = -54.0
-	bus_button.offset_bottom = -14.0
-	_style_hud_button(bus_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
+	bus_button.offset_left = 10.0
+	bus_button.offset_right = 50.0
+	bus_button.offset_top = -46.0
+	bus_button.offset_bottom = -12.0
+	_set_hud_icon_button(
+		bus_button, "bus", i18n.t("base.ui.bus.button"),
+		i18n.t("base.ui.bus.button"), i18n.t("base.ui.bus.desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
-	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
 	hud_root.add_child(bus_button)
 
 
 	bus_edit_button = Button.new()
 	bus_edit_button.name = "BusEditButton"
-	bus_edit_button.text = i18n.t("base.ui.bus.editor.button")
 	bus_edit_button.focus_mode = Control.FOCUS_ALL
 	bus_edit_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	bus_edit_button.anchor_left = 0.5
-	bus_edit_button.anchor_right = 0.5
+	bus_edit_button.anchor_left = 0.0
+	bus_edit_button.anchor_right = 0.0
 	bus_edit_button.anchor_top = 1.0
 	bus_edit_button.anchor_bottom = 1.0
-	bus_edit_button.offset_left = -716.0
-	bus_edit_button.offset_right = -580.0
-	bus_edit_button.offset_top = -96.0
-	bus_edit_button.offset_bottom = -60.0
-	_style_hud_button(bus_edit_button, Design.BUTTON_SECONDARY, Design.TYPE_SMALL, "info")
+	bus_edit_button.offset_left = 102.0
+	bus_edit_button.offset_right = 142.0
+	bus_edit_button.offset_top = -46.0
+	bus_edit_button.offset_bottom = -12.0
+	_set_hud_icon_button(
+		bus_edit_button, "bus_edit", i18n.t("base.ui.bus.editor.button"),
+		i18n.t("base.ui.bus.editor.button"),
+		i18n.t("base.ui.bus.editor.button_desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
-	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
 	bus_edit_button.pressed.connect(_open_bus_line_editor)
 	hud_root.add_child(bus_edit_button)
 
@@ -11623,9 +11716,13 @@ func _setup_bus_line_editor(layer: Control) -> void:
 func _refresh_bus_edit_button() -> void:
 	if bus_edit_button == null:
 		return
-	bus_edit_button.text = i18n.t("base.ui.bus.editor.button")
+	_set_hud_icon_button(
+		bus_edit_button, "bus_edit", i18n.t("base.ui.bus.editor.button"),
+		i18n.t("base.ui.bus.editor.button"),
+		i18n.t("base.ui.bus.editor.button_desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	bus_edit_button.accessibility_name = i18n.t("base.ui.bus.editor.button_a11y")
-	bus_edit_button.accessibility_description = i18n.t("base.ui.bus.editor.button_desc")
 
 
 func _open_bus_line_editor() -> bool:
@@ -12414,8 +12511,12 @@ func _refresh_bus_chip() -> void:
 	var visible_now := bus_mode or lines > 0 or stops > 0 or bus_remove_armed_id >= 0
 	bus_chip.visible = visible_now
 	if bus_button != null:
-		bus_button.text = (
+		var bus_label: String = (
 			i18n.t("base.ui.bus.active") if bus_mode else i18n.t("base.ui.bus.button")
+		)
+		_set_hud_icon_button(
+			bus_button, "bus", bus_label, bus_label, i18n.t("base.ui.bus.desc"),
+			Design.BUTTON_SECONDARY, "info" if bus_mode else ""
 		)
 	if not visible_now:
 		bus_chip_label.text = ""
@@ -12478,20 +12579,23 @@ func _setup_bus_markers(layer: Control) -> void:
 
 	bus_markers_button = Button.new()
 	bus_markers_button.name = "BusMarkersButton"
-	bus_markers_button.text = i18n.t("base.ui.bus_markers.button")
 	bus_markers_button.focus_mode = Control.FOCUS_ALL
 	bus_markers_button.mouse_filter = Control.MOUSE_FILTER_STOP
-	bus_markers_button.anchor_left = 0.5
-	bus_markers_button.anchor_right = 0.5
+	bus_markers_button.anchor_left = 0.0
+	bus_markers_button.anchor_right = 0.0
 	bus_markers_button.anchor_top = 1.0
 	bus_markers_button.anchor_bottom = 1.0
-	bus_markers_button.offset_left = -572.0
-	bus_markers_button.offset_right = -428.0
-	bus_markers_button.offset_top = -54.0
-	bus_markers_button.offset_bottom = -14.0
-	_style_hud_button(bus_markers_button, Design.BUTTON_SECONDARY, Design.TYPE_BODY, "info")
+	bus_markers_button.offset_left = 56.0
+	bus_markers_button.offset_right = 96.0
+	bus_markers_button.offset_top = -46.0
+	bus_markers_button.offset_bottom = -12.0
+	_set_hud_icon_button(
+		bus_markers_button, "bus_markers", i18n.t("base.ui.bus_markers.button"),
+		i18n.t("base.ui.bus_markers.button"),
+		i18n.t("base.ui.bus_markers.desc"),
+		Design.BUTTON_SECONDARY, "info"
+	)
 	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
-	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
 	bus_markers_button.pressed.connect(_toggle_bus_markers)
 	hud_root.add_child(bus_markers_button)
 
@@ -12543,10 +12647,15 @@ func _refresh_bus_markers_chip() -> void:
 		return
 	bus_markers_chip.visible = bus_markers.is_enabled()
 	if bus_markers_button != null:
-		bus_markers_button.text = (
+		var markers_label: String = (
 			i18n.t("base.ui.bus_markers.active")
 			if bus_markers.is_enabled()
 			else i18n.t("base.ui.bus_markers.button")
+		)
+		_set_hud_icon_button(
+			bus_markers_button, "bus_markers", markers_label, markers_label,
+			i18n.t("base.ui.bus_markers.desc"), Design.BUTTON_SECONDARY,
+			"info" if bus_markers.is_enabled() else ""
 		)
 	if not bus_markers_chip.visible:
 		if bus_markers_chip_label != null:
@@ -16565,6 +16674,26 @@ func _update_hud() -> void:
 			"died": i18n.format_int(lifecycle_deaths_total),
 		}))
 	status_label.text = "\n".join(status_lines)
+	if hud_header_label != null:
+		hud_header_label.text = i18n.t(
+			"base.ui.hud.compact.architect" if str(mode) == "architect" \
+			else "base.ui.hud.compact.mayor",
+			{"seed": SEED}
+		)
+	if hud_details_button != null:
+		var details_label: String = i18n.t(
+			"base.ui.hud.details.hide" if hud_details_open else "base.ui.hud.details.show"
+		)
+		Design.set_icon_button(
+			hud_details_button, "info", details_label, details_label,
+			details_label, Design.COMPACT_ICON_BUTTON_SIZE
+		)
+	if hud_summary_label != null:
+		hud_summary_label.text = i18n.t("base.ui.hud.compact.city", {
+			"population": i18n.format_int(int(city.get("population", 0))),
+			"jobs": i18n.format_int(int(city.get("jobs", 0))),
+			"happiness": happiness_text,
+		})
 	if events_countdown_a11y != null:
 		events_countdown_a11y.accessibility_name = i18n.t(
 			"base.ui.events.countdown_a11y_name"
@@ -22500,10 +22629,18 @@ func _refresh_bulldoze_readout() -> void:
 		return
 	if not bulldoze_mode:
 		bulldoze_label.visible = false
-		bulldoze_button.text = i18n.t("base.ui.world.bulldoze")
+		var idle_label: String = i18n.t("base.ui.world.bulldoze")
+		_set_hud_icon_button(
+			bulldoze_button, "bulldoze", idle_label, idle_label,
+			i18n.t("base.ui.world.bulldoze_desc"), Design.BUTTON_DANGER, ""
+		)
 		bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
 		return
-	bulldoze_button.text = i18n.t("base.ui.world.bulldoze_active")
+	var active_label: String = i18n.t("base.ui.world.bulldoze_active")
+	_set_hud_icon_button(
+		bulldoze_button, "bulldoze", active_label, active_label,
+		i18n.t("base.ui.world.bulldoze_desc"), Design.BUTTON_DANGER, "danger"
+	)
 	if bulldoze_drag_active or bulldoze_drag_armed:
 		_refresh_bulldoze_drag_readout()
 		return
@@ -24492,8 +24629,13 @@ func _refresh_stamp_ui() -> void:
 				"count": i18n.format_int(stamp_count),
 			})
 	if stamp_button != null:
-		stamp_button.text = (
+		var stamp_label: String = (
 			i18n.t("base.ui.stamp.active") if stamp_mode else i18n.t("base.ui.stamp.button")
+		)
+		_set_hud_icon_button(
+			stamp_button, "stamp", stamp_label, stamp_label,
+			i18n.t("base.ui.stamp.desc"), Design.BUTTON_SECONDARY,
+			"info" if stamp_mode else ""
 		)
 
 
@@ -30922,7 +31064,7 @@ func _run_stamp_contract() -> Dictionary:
 		arm_ok = arm_ok and stamp_chip_label.text.contains("Stamp · ")
 		arm_ok = arm_ok and stamp_chip_label.text.contains("Esc to finish")
 		arm_ok = arm_ok and stamp_button != null
-		arm_ok = arm_ok and stamp_button.text == i18n.t("base.ui.stamp.active")
+		arm_ok = arm_ok and Design.button_label(stamp_button) == i18n.t("base.ui.stamp.active")
 		if not arm_ok and failure == "":
 			failure = "arm"
 
@@ -30994,7 +31136,7 @@ func _run_stamp_contract() -> Dictionary:
 		checks += 1
 		exit_ok = not stamp_mode and not stamp_chip.visible
 		exit_ok = exit_ok and (pause_menu == null or not pause_menu.is_open())
-		exit_ok = exit_ok and stamp_button.text == i18n.t("base.ui.stamp.button")
+		exit_ok = exit_ok and Design.button_label(stamp_button) == i18n.t("base.ui.stamp.button")
 		if not exit_ok and failure == "":
 			failure = "exit"
 

@@ -430,7 +430,7 @@ CanvasLayer chrome follows the active theme at refresh time: the HUD helpers,
 time cluster, minimap frame, minimap legend, F1 dashboard shell, and sections
 index resolve the mode-aware `UiTheme` accessors and replay their semantic
 roles on the next HUD refresh after a live Dark/Light/High contrast switch.
-`HUD_LIGHT status=ok checks=272 hud=1 chips=1 time=1 minimap=1 toast=1
+`HUD_LIGHT status=ok checks=331 hud=1 chips=1 time=1 minimap=1 toast=1
 switch=1 hc=1 layout=1 contrast=1 readonly=1` (`scripts/smoke_hud_light.sh`)
 pins all three modes, the re-colour on each switch, the unchanged
 #1269/#1272 layout bounds, and the AA contrast rows.
@@ -471,6 +471,14 @@ language packs the same sixteen F1 sub-panels keep their mirrored chrome,
 explicit LTR numeric/data cells, and live theme role replay without losing
 layout direction (`RTL_PANELS status=ok checks=4915 panels=16 ...`;
 `scripts/smoke_rtl_panels.sh`, docs/16 §11c).
+
+### 7.2.1 Icon-first compact HUD and main menu (2026-12-25)
+
+- **Icon set:** 38 hand-authored monochrome SVG icons live under `godot/icons/` (48x48 canvas, `viewBox 0 0 24 24`, 2 px round strokes) covering menu, HUD tool, time-rate, export, detail and navigation actions. `UiTheme.icon(name)`, `set_icon_button()` and `apply_icon_button_colors()` own loading, icon sizing, tooltip and semantic tint so icons match the Dark/Light/High-contrast palette.
+- **Main menu:** the primary **Continue** remains a labelled icon action; the remaining actions and profile tile use a compact three-column grid (`88x62` tiles, 24 px icon) with localized tooltip (`label + hint`), accessibility name/description, and `ui_label` metadata preserving the legacy text checksum. The column fits at 200% UI scale; `MenuScroll` remains only as a short-window fallback.
+- **HUD:** the top-left panel is a compact summary card (title + population/jobs/happiness, new `base.ui.hud.compact.*` keys) with an icon-only details toggle (`base.ui.hud.details.show/hide`) that reveals the full legacy stats/instructions scroll on demand. Alerts, the road-width row and the bulldoze readout stay outside the hidden detail block. Edge-anchored 34 px icon-only rails replace the wide text action buttons: right rail for Bulldoze, Catalog, Research, Land values (+ mode), Locate and Heatmap (+ metric); bottom-left row for Bus, Bus markers, Bus edit, Stamp and Build pad. The centred time cluster uses compact icon controls for pause/play, 1x/2x/4x and vote; station chips and the minimap sit clear above the bottom row. Every icon-only control keeps a hover tooltip plus screen-reader name/description (`Design.button_label()` returns the localized label for smokes/legacy payloads).
+- **First Settlement card:** narrowed to 300 px using compact panel margins, with a two-column objective grid and icon-only Copy/Export TSV actions carrying the same localized tooltips and accessibility text.
+- **Contract:** `HUD_LIGHT status=ok checks=331` asserts icon presence, non-empty tooltips, icon-only labels, details show/hide growth/restore and unchanged theme/contrast/read-only/layout bounds; `MAIN_MENU` keeps `checksum=2cf1465e` and `buttons=8`; `LAYOUT_200` and `RTL_WORLD_HUD` remain green at 100/150/200% in EN/DE/pseudo/RTL.
 
 ### 7.3 Visual capture
 

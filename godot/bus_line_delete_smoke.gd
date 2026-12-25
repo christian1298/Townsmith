@@ -22,6 +22,7 @@ extends Node
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SEED := 2026
 const SAVE_PATH := "user://bus_line_delete_smoke.json"
@@ -545,8 +546,8 @@ func _run() -> void:
 		and _pseudo_length(de_confirm_delete) <= 120
 		and _pseudo_length(de_confirm_cancel) <= 120
 		and _pseudo_length(de_confirm_text) <= 120
-		and _world.bus_edit_button.text == _world.i18n.t("base.ui.bus.editor.button")
-		and not _world.bus_edit_button.text.contains("!base.ui."),
+		and Design.button_label(_world.bus_edit_button) == _world.i18n.t("base.ui.bus.editor.button")
+		and not Design.button_label(_world.bus_edit_button).contains("!base.ui."),
 		"i18n.de_labels"
 	)
 	_key(KEY_ESCAPE)

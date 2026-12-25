@@ -30,6 +30,7 @@ const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
 const LandValueHeatmap = preload("res://land_value_heatmap.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SEED := 2026
 const A11Y_LIMIT := 120
@@ -200,13 +201,13 @@ func _run() -> void:
 	_check(_world.heatmap_visible and _world.heatmap_metric == "land_value", "mouse.button_open")
 	_check(_world.heatmap_metric_button.visible, "mouse.metric_button_visible")
 	_check(
-		_world.heatmap_button.text == _world.i18n.t("base.ui.heatmap.button_active"),
+		Design.button_label(_world.heatmap_button) == _world.i18n.t("base.ui.heatmap.button_active"),
 		"mouse.button_active_text"
 	)
 	_world.heatmap_metric_button.pressed.emit()
 	_check(_world.heatmap_metric == "population", "mouse.metric_cycle")
 	_check(
-		_world.heatmap_metric_button.text == _world.i18n.t("base.ui.heatmap.metric.population"),
+		Design.button_label(_world.heatmap_metric_button) == _world.i18n.t("base.ui.heatmap.metric.population"),
 		"mouse.metric_button_text"
 	)
 	_world.heatmap_button.pressed.emit()
@@ -487,9 +488,9 @@ func _run() -> void:
 	_world._update_hud()
 	var en_status := _status()
 	var en_a11y: String = _world.heatmap_a11y.accessibility_description
-	var en_button: String = _world.heatmap_button.text
+	var en_button: String = Design.button_label(_world.heatmap_button)
 	var en_button_desc: String = _world.heatmap_button.accessibility_description
-	var en_metric_button: String = _world.heatmap_metric_button.text
+	var en_metric_button: String = Design.button_label(_world.heatmap_metric_button)
 	var en_metric_a11y: String = _world.heatmap_metric_button.accessibility_name
 	var en_metric_desc: String = _world.heatmap_metric_button.accessibility_description
 	_world.i18n.set_locale("de")
@@ -508,10 +509,10 @@ func _run() -> void:
 		"i18n.de_a11y"
 	) and i18n_ok
 	i18n_ok = _check(
-		_world.heatmap_button.text == "Heatmap AN"
-			and _world.heatmap_button.text != en_button
-			and _world.heatmap_metric_button.text == "Grundstückswert"
-			and _world.heatmap_metric_button.text != en_metric_button
+		Design.button_label(_world.heatmap_button) == "Heatmap AN"
+			and Design.button_label(_world.heatmap_button) != en_button
+			and Design.button_label(_world.heatmap_metric_button) == "Grundstückswert"
+			and Design.button_label(_world.heatmap_metric_button) != en_metric_button
 			and _world.heatmap_metric_button.accessibility_name.contains("Heatmap-Kennzahl")
 			and _world.heatmap_metric_button.accessibility_name != en_metric_a11y
 			and _world.heatmap_button.accessibility_description != en_button_desc
@@ -527,8 +528,8 @@ func _run() -> void:
 		"i18n.en_a11y_restored"
 	) and i18n_ok
 	i18n_ok = _check(
-		_world.heatmap_button.text == en_button
-			and _world.heatmap_metric_button.text == en_metric_button,
+		Design.button_label(_world.heatmap_button) == en_button
+			and Design.button_label(_world.heatmap_metric_button) == en_metric_button,
 		"i18n.en_buttons_restored"
 	) and i18n_ok
 
