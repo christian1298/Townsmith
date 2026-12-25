@@ -194,6 +194,24 @@ func _run() -> void:
 	await _frames(3)
 	_check(not _world.hud_stats_scroll.visible, "details.closed")
 	_check(_world.hud_panel.offset_bottom <= compact_bottom + 0.5, "details.restored")
+	# Right action rail is one vertical column (shared right-edge x), not a
+	# diagonal staircase, and the left tool row shares one baseline.
+	var right_rail: Array = [
+		_world.bulldoze_button, _world.catalog_button, _world.research_button,
+		_world.land_value_overlay_button, _world.locate_button, _world.heatmap_button,
+	]
+	var rail_x := -1.0
+	for button in right_rail:
+		var rect := _rect(button)
+		if rail_x < 0.0:
+			rail_x = rect.position.x
+		_check(absf(rect.position.x - rail_x) <= 0.5, "rail_aligned.%s" % str(button.name))
+	_check(absf(_rect(_world.land_value_overlay_mode_button).position.x - _rect(_world.land_value_overlay_button).position.x + 46.0) <= 1.0, "rail_mode_left.land_value")
+	_check(absf(_rect(_world.heatmap_metric_button).position.x - _rect(_world.heatmap_button).position.x + 46.0) <= 1.0, "rail_metric_left.heatmap")
+	var left_row: Array = [_world.bus_button, _world.bus_markers_button, _world.bus_edit_button, _world.stamp_button, _world._build_pad]
+	var left_y := _rect(left_row[0]).position.y
+	for button in left_row:
+		_check(absf(_rect(button).position.y - left_y) <= 0.5, "left_row_aligned.%s" % str(button.name))
 	await _frames(3)
 	_world.set_process(false)
 	_world.i18n.set_locale("en")
