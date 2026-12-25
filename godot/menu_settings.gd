@@ -1568,6 +1568,10 @@ static func save_to(
 		notification_values
 	)
 	var config := ConfigFile.new()
+	# Preserve unrelated sections (for example `[live_pack]`, written by the
+	# profile-local mod-manager live-pack selection) across a Settings save.
+	if FileAccess.file_exists(path):
+		config.load(path)
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
 	config.set_value("audio", "muted", sanitize_muted(muted))

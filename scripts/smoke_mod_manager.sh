@@ -63,7 +63,8 @@ run_manager() {
 	set +e
 	output="$(
 		timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" \
-			res://mod_manager.tscn -- --smoke "$@" 2>&1
+			res://mod_manager.tscn -- --smoke "$@" \
+				--live-pack-cfg "$SMOKE_DIR/live_pack.cfg" 2>&1
 	)"
 	godot_status=$?
 	set -e

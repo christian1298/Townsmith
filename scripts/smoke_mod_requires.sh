@@ -39,7 +39,8 @@ set +e
 OUTPUT="$(
 	timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" \
 		res://mod_requires_smoke.tscn -- \
-		--mods-json "$PACKS_JSON" --mods-cfg "$MODS_CFG" 2>&1
+		--mods-json "$PACKS_JSON" --mods-cfg "$MODS_CFG" \
+		--live-pack-cfg "$SMOKE_DIR/live_pack.cfg" 2>&1
 )"
 STATUS=$?
 set -e

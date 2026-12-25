@@ -127,6 +127,10 @@ Entries sort by kind (`DEFINITION_KINDS` order) then ID and carry the bridge det
 
 The read-only bridge `content_live_packs_json(dir)` discovers immediate pack directories under an absolute mods root and validates each candidate through the same loader → `merge_content_documents` → `RuntimeContent::build` path as `load_live_content`/`resolve_live_content`, without activating any pack or touching the held `live_content` slot. Each entry reports `id`, `version`, `namespace`, bounded `path`, `status`/`valid`, total `definitions` plus per-kind `counts`, canonical `blake3:` `checksum`, and per-entry `code`/`message` for invalid manifests or content (for example `content.invalid_manifest`, `content.manifest_missing`, `content.path_escape`, `content.duplicate_id`, `docs.invalid_json`). Entries sort by pack ID then path (unknown-ID errors after known IDs), duplicates fail closed, and the response caps at 256 entries with `truncated`/`omitted`. Valid entries match `load_live_content`'s definitions and checksum exactly; root failures return `invalid_content_path`, `content.directory_missing`, `content.not_a_directory`, or `content.io`. Rust coverage is `cargo test -p godot_ext content_live_packs`; the twice-run bridge smoke is `scripts/smoke_live_pack_catalog.sh` (`LIVE_PACK_CATALOG status=ok checks=79 packs=2 valid=2 invalid=0 parity=1 errors=1 empty=1 readonly=1 deterministic=1`).
 
+### Live-pack selection UI (Wave 105)
+
+The mod manager's appended **Live pack (single-player)** section consumes the read-only catalog and offers None (base) or exactly one valid live pack; invalid entries stay disabled with their refusal code/message. Apply persists `[live_pack]` (`pack_id`, `pack_dir`) atomically into the active profile's existing `settings.cfg` and calls the bridge `load_live_content`/`clear_live_content` slot; Cancel restores the persisted choice; None clears to base. World startup applies that persisted choice before UI/save setup, with `--live-pack-dir/--live-pack-id` taking precedence and a missing/invalid persisted pack failing clearly as `WORLD_LIVE_PACK_SELECTION status=error` without touching saves. The document-layer live slot remains process-only; save identity (outer v3 / bridge D-034 v2) is unchanged. Twice-run contract: `LIVE_PACK_SELECTION` and `WORLD_LIVE_PACK_SELECTION_SMOKE` (`scripts/smoke_live_pack_selection.sh`, registered; docs/91 §10, docs/93, docs/102).
+
 ## 4. Tests
 
 `crates/core_city/src/content_docs.rs` covers the real example and Copper Age packs, missing files, partial packs, malformed JSON, unknown fields, negative numbers, non-UTF-8, versions 0 and 2, duplicate IDs, cross-kind IDs, malformed ID forms, the 4 MiB and 4,096-entry bounds, and directory errors.
@@ -138,7 +142,7 @@ The read-only bridge `content_live_packs_json(dir)` discovers immediate pack dir
 - Recipes, buildings, and tech trees.
 - Compiling a merged document set into the registry or the world.
 - Save identity, migration, or `D-036`/`D-037` compatibility paths (planned in §6; not implemented).
-- A mod-manager UI or any enable/disable/reorder control.
+- A mod-manager reorder control or multi-pack live selection; the profile-local single live-pack selection landed in Wave 105 (`docs/91` §10).
 
 Those are later Phase 7 slices; see [[91 - Phase 7 Modding Plan]].
 

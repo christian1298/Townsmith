@@ -73,6 +73,8 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const ModSelection = preload("res://mod_selection.gd")
+const LivePackSelection = preload("res://live_pack_selection.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
 const UiDirection = preload("res://ui_direction.gd")
 ## The shared design system (docs/13 §7). The panel is Control-rooted, so the
@@ -138,6 +140,7 @@ const STICK_DEADZONE := 0.5
 const GAMEPAD_FOCUS_RING := [
 	"search", "clear", "list", "copy", "export", "errors",
 	"copy_selection", "export_selection", "reload",
+	"live_pack", "live_apply", "live_cancel",
 ]
 
 var smoke_mode := false
@@ -260,6 +263,47 @@ var _errors_title: Label
 var _errors_list: ItemList
 var _footer_label: Label
 var _message_label: Label
+## Live-pack single-selection state (Wave 105). The catalog is read-only via
+## `content_live_packs_json`; the profile-local selection persists in the
+## active profile's settings file under `[live_pack]`.
+var _live_config_path := ""
+var _live_mods_dir := ""
+var _live_catalog_error := ""
+var _live_catalog_message := ""
+var _live_catalog_entries: Array = []
+var _live_catalog_truncated := false
+var _live_catalog_omitted := 0
+var _live_bridge_available := false
+var _live_persisted_id := ""
+var _live_persisted_dir := ""
+var _live_persisted_configured := false
+var _live_persisted_error := ""
+var _live_staged_id := ""
+var _live_staged_dir := ""
+var _live_applied_id := ""
+var _live_applied_error := ""
+var _live_focus_index := 0
+var _live_apply_requests := 0
+var _live_apply_ok := false
+var _live_last_result: Dictionary = {}
+var _live_status_text := ""
+var _live_status_is_error := false
+var _live_panel: PanelContainer
+var _live_title: Label
+var _live_hint: Label
+var _live_catalog_label: Label
+var _live_rows_box: VBoxContainer
+var _live_rows: Array = []
+var _live_row_ids: Array = []
+var _live_row_entries: Array = []
+var _live_preview_title: Label
+var _live_preview_label: Label
+var _live_applied_title: Label
+var _live_applied_label: Label
+var _live_actions: HBoxContainer
+var _live_apply_button: Button
+var _live_cancel_button: Button
+var _live_status_label: Label
 
 
 func _ready() -> void:
@@ -272,6 +316,8 @@ func _ready() -> void:
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
 	_load_payload()
+	_load_live_pack_state()
+	_rebuild_live_rows()
 	_render()
 	if not get_tree().root.theme_changed.is_connected(apply_theme):
 		get_tree().root.theme_changed.connect(apply_theme)
@@ -322,10 +368,14 @@ func _apply_panel_chrome(panel: PanelContainer) -> void:
 ## the panel from starting its own `--smoke` run when the mod-selection smoke is
 ## the contract under test; `config_path` points the selection file at an
 ## isolated temp path.
-func configure(suppress_smoke: bool, config_path: String = "") -> void:
+func configure(
+	suppress_smoke: bool, config_path: String = "", live_config_path: String = ""
+) -> void:
 	_suppress_smoke = suppress_smoke
 	if not config_path.is_empty():
 		_config_path = config_path
+	if not live_config_path.is_empty():
+		_live_config_path = live_config_path
 
 
 ## Active layout direction ("ltr"/"rtl") for panel mirroring (docs/16 §11c).
@@ -417,6 +467,7 @@ func _apply_direction() -> void:
 func _on_locale_changed(_locale: String) -> void:
 	_apply_direction()
 	_refresh_selection_texts()
+	_refresh_live_pack_texts()
 
 
 func _refresh_selection_texts() -> void:
@@ -441,10 +492,16 @@ func _apply_value_direction() -> void:
 		_selection_copy_button, _selection_export_button, _selection_status_label,
 		_state_label, _message_label, _errors_title, _focus_label,
 		_search_edit, _filter_status, _no_match_label,
+		_live_title, _live_hint, _live_catalog_label, _live_preview_title,
+		_live_preview_label, _live_applied_title, _live_applied_label,
+		_live_apply_button, _live_cancel_button, _live_status_label,
 	]:
 		if control is Control:
 			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
 	for row in _rows:
+		if row is Control and is_instance_valid(row):
+			(row as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for row in _live_rows:
 		if row is Control and is_instance_valid(row):
 			(row as Control).text_direction = Control.TEXT_DIRECTION_LTR
 
@@ -466,6 +523,9 @@ func _parse_args() -> void:
 		elif arg == "--mods-cfg" and index + 1 < args.size():
 			index += 1
 			_config_path = args[index]
+		elif arg == "--live-pack-cfg" and index + 1 < args.size():
+			index += 1
+			_live_config_path = args[index]
 		elif arg == "--check-world" and index + 1 < args.size():
 			index += 1
 			_check_path = args[index]
@@ -476,15 +536,14 @@ func _parse_args() -> void:
 ## it the bridge is used unless the class is not registered, in which case the
 ## fixture payload keeps the panel and its smoke usable.
 func _choose_source() -> void:
+	_core = null
+	if ClassDB.class_exists(BRIDGE_CLASS):
+		var candidate = ClassDB.instantiate(BRIDGE_CLASS)
+		if candidate != null:
+			_core = candidate
 	if _payload_explicit:
 		_source = "fixture"
 		return
-	if not ClassDB.class_exists(BRIDGE_CLASS):
-		_source = "fixture"
-		_payload_path = DEFAULT_PAYLOAD
-		_bridge_unavailable = true
-		return
-	_core = ClassDB.instantiate(BRIDGE_CLASS)
 	if _core == null:
 		_source = "fixture"
 		_payload_path = DEFAULT_PAYLOAD
@@ -1075,6 +1134,876 @@ func _show_content_mismatch(result: Dictionary) -> void:
 	_world_refusal = result
 
 
+# --- Live-pack single-player selection (Wave 105) --------------------------
+##
+## The catalog is read-only through `content_live_packs_json(dir)`. Every
+## valid entry plus None (base) is a focusable CheckButton row; invalid entries
+## stay visible but disabled with their refusal reason. Selection is staged
+## locally (preview), persisted only by **Apply live pack** into the profile's
+## settings file under `[live_pack]`, and applied to the bridge live slot via
+## `load_live_content`/`clear_live_content`. **Cancel** restores the staged row
+## to the persisted selection without writing. The panel never changes a world
+## save or its content identity.
+
+func _resolve_abs_mods_dir(raw: String) -> String:
+	var trimmed := raw.strip_edges()
+	if trimmed.is_empty():
+		trimmed = LivePackSelection.DEFAULT_MODS_DIR
+	if trimmed.begins_with("res://") or trimmed.begins_with("user://"):
+		return ProjectSettings.globalize_path(trimmed).simplify_path()
+	if trimmed.is_absolute_path():
+		return trimmed.simplify_path()
+	var project_root := ProjectSettings.globalize_path("res://").simplify_path()
+	var project_parent := project_root.path_join("..").simplify_path()
+	var candidate := project_parent.path_join(trimmed).simplify_path()
+	if DirAccess.dir_exists_absolute(candidate):
+		return candidate
+	var cwd := OS.get_environment("PWD")
+	if not cwd.is_empty():
+		return cwd.path_join(trimmed).simplify_path()
+	return candidate
+
+
+func _load_live_pack_state() -> void:
+	if _live_config_path.is_empty():
+		_live_config_path = MenuSettings.active_settings_path()
+	_live_bridge_available = (
+		_core != null
+		and _core.has_method("content_live_packs_json")
+		and _core.has_method("load_live_content")
+		and _core.has_method("clear_live_content")
+	)
+	_live_mods_dir = _resolve_abs_mods_dir(_bridge_dir())
+	_load_live_catalog()
+	var persisted := LivePackSelection.load_selection(_live_config_path)
+	_live_persisted_configured = bool(persisted.get("configured", false))
+	_live_persisted_error = str(persisted.get("error", ""))
+	_live_persisted_id = str(persisted.get("pack_id", ""))
+	_live_persisted_dir = str(persisted.get("pack_dir", ""))
+	_live_staged_id = _live_persisted_id
+	_live_staged_dir = _live_persisted_dir
+	_live_focus_index = 0
+	_apply_bridge_persisted_selection()
+	if _live_status_text.is_empty():
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.idle")
+
+
+func _load_live_catalog() -> void:
+	_live_catalog_error = ""
+	_live_catalog_message = ""
+	_live_catalog_entries = []
+	_live_catalog_truncated = false
+	_live_catalog_omitted = 0
+	if _core == null or not _core.has_method("content_live_packs_json"):
+		_live_catalog_error = "bridge_unavailable"
+		_live_catalog_message = "live pack catalog requires the content bridge"
+		return
+	var raw = _core.content_live_packs_json(_live_mods_dir)
+	if not (raw is String):
+		_live_catalog_error = "bridge_invalid_payload"
+		_live_catalog_message = "content_live_packs_json returned a non-string"
+		return
+	var parser := JSON.new()
+	var parse_status := parser.parse(raw)
+	if parse_status != OK:
+		_live_catalog_error = "bridge_json_parse_%d" % parse_status
+		_live_catalog_message = "live pack catalog is not valid JSON"
+		return
+	if not (parser.data is Dictionary):
+		_live_catalog_error = "bridge_invalid_payload"
+		_live_catalog_message = "live pack catalog is not an object"
+		return
+	var payload: Dictionary = parser.data
+	if str(payload.get("status", "")).strip_edges() == "error":
+		_live_catalog_error = str(payload.get("code", "content.unknown")).strip_edges()
+		if _live_catalog_error.is_empty():
+			_live_catalog_error = "content.unknown"
+		_live_catalog_message = str(payload.get("message", "")).strip_edges()
+		return
+	var entries = payload.get("entries", null)
+	if not (entries is Array):
+		_live_catalog_error = "bridge_invalid_payload"
+		_live_catalog_message = "live pack catalog entries are not an array"
+		return
+	for value in entries:
+		if value is Dictionary:
+			_live_catalog_entries.append((value as Dictionary).duplicate(true))
+	_live_catalog_truncated = bool(payload.get("truncated", false))
+	_live_catalog_omitted = int(payload.get("omitted", 0))
+
+
+func _bridge_load_live(dir: String, pack_id: String) -> Dictionary:
+	if _core == null or not _core.has_method("load_live_content"):
+		return {"ok": false, "error_code": "bridge_unavailable", "error": "content bridge unavailable"}
+	var raw = _core.load_live_content(dir, pack_id)
+	if not (raw is String):
+		return {"ok": false, "error_code": "bridge_invalid_payload", "error": "bridge returned non-string"}
+	var parsed = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return {"ok": false, "error_code": "bridge_invalid_payload", "error": "bridge returned invalid JSON"}
+	var data: Dictionary = parsed
+	if str(data.get("status", "")) != "ok":
+		return {
+			"ok": false,
+			"error_code": str(data.get("code", "content.load_failed")),
+			"error": str(data.get("message", "")),
+		}
+	return {
+		"ok": true,
+		"pack_id": str(data.get("pack_id", pack_id)),
+		"pack_version": str(data.get("pack_version", "")),
+		"definitions": int(data.get("definitions", 0)),
+		"checksum": str(data.get("checksum", "")),
+	}
+
+
+func _bridge_clear_live() -> Dictionary:
+	if _core == null or not _core.has_method("clear_live_content"):
+		return {"ok": false, "error_code": "bridge_unavailable", "error": "content bridge unavailable"}
+	var raw = _core.clear_live_content()
+	if not (raw is String):
+		return {"ok": false, "error_code": "bridge_invalid_payload", "error": "bridge returned non-string"}
+	var parsed = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return {"ok": false, "error_code": "bridge_invalid_payload", "error": "bridge returned invalid JSON"}
+	if str((parsed as Dictionary).get("status", "")) != "ok":
+		return {
+			"ok": false,
+			"error_code": str((parsed as Dictionary).get("code", "content.clear_failed")),
+			"error": str((parsed as Dictionary).get("message", "")),
+		}
+	return {"ok": true}
+
+
+func _apply_bridge_persisted_selection() -> void:
+	_live_applied_id = ""
+	_live_applied_error = ""
+	if not _live_persisted_error.is_empty():
+		_live_applied_error = _live_persisted_error
+		return
+	if not _live_bridge_available:
+		if not _live_persisted_id.is_empty():
+			_live_applied_error = "bridge_unavailable"
+		return
+	if _live_persisted_id.is_empty():
+		var cleared := _bridge_clear_live()
+		if not bool(cleared.get("ok", false)):
+			_live_applied_error = str(cleared.get("error_code", "content.clear_failed"))
+		return
+	var loaded := _bridge_load_live(_live_persisted_dir, _live_persisted_id)
+	if bool(loaded.get("ok", false)):
+		_live_applied_id = str(loaded.get("pack_id", _live_persisted_id))
+	else:
+		_live_applied_error = str(loaded.get("error_code", "content.live_pack_missing"))
+
+
+func _live_entry_display_name(entry: Dictionary) -> String:
+	var id := str(entry.get("id", "")).strip_edges()
+	if not id.is_empty():
+		return id
+	var path := str(entry.get("path", "")).strip_edges()
+	if not path.is_empty():
+		return path.get_file()
+	return "?"
+
+
+func _live_entry_reason(entry: Dictionary) -> String:
+	var code := str(entry.get("code", "")).strip_edges()
+	if code.is_empty():
+		code = "content.invalid_manifest"
+	var message := str(entry.get("message", "")).strip_edges()
+	if message.is_empty():
+		return code
+	return _i18n.t("base.ui.mod_live_pack.invalid_detail", {
+		"code": code, "message": message,
+	})
+
+
+func _live_entry_for_id(id: String) -> Dictionary:
+	for entry in _live_catalog_entries:
+		var data: Dictionary = entry
+		if not bool(data.get("valid", false)):
+			continue
+		if str(data.get("status", "")).strip_edges() == "error":
+			continue
+		if str(data.get("id", "")).strip_edges() == id:
+			return data
+	return {}
+
+
+func _live_invalid_entry_for_id(id: String) -> Dictionary:
+	for entry in _live_catalog_entries:
+		var data: Dictionary = entry
+		if bool(data.get("valid", false)) and str(data.get("status", "")).strip_edges() != "error":
+			continue
+		if str(data.get("id", "")).strip_edges() == id:
+			return data
+	return {}
+
+
+func _live_counts_text(entry: Dictionary) -> String:
+	var raw_counts = entry.get("counts", {})
+	var counts: Dictionary = raw_counts if raw_counts is Dictionary else {}
+	var primary: String = _i18n.t("base.ui.mod_live_pack.counts.primary", {
+		"materials": _i18n.format_int(int(counts.get("materials", 0))),
+		"props": _i18n.format_int(int(counts.get("props", 0))),
+		"rooms": _i18n.format_int(int(counts.get("rooms", 0))),
+	})
+	var more: String = _i18n.t("base.ui.mod_live_pack.counts.more", {
+		"recipes": _i18n.format_int(int(counts.get("recipes", 0))),
+		"buildings": _i18n.format_int(int(counts.get("buildings", 0))),
+		"tech": _i18n.format_int(int(counts.get("tech", 0))),
+	})
+	return _i18n.t("base.ui.mod_live_pack.row_counts", {"primary": primary, "more": more})
+
+
+func _live_row_text_for(entry: Dictionary, id: String) -> String:
+	if entry.is_empty():
+		return _i18n.t("base.ui.mod_live_pack.none")
+	var valid := bool(entry.get("valid", false)) \
+		and str(entry.get("status", "ok")).strip_edges() != "error"
+	if not valid:
+		return _i18n.t("base.ui.mod_live_pack.row_invalid", {
+			"name": _live_entry_display_name(entry),
+			"reason": _live_entry_reason(entry),
+		})
+	if id.is_empty():
+		id = str(entry.get("id", "")).strip_edges()
+	return "%s · %s" % [
+		_i18n.t("base.ui.mod_live_pack.row", {
+			"pack": id,
+			"version": str(entry.get("version", "")).strip_edges(),
+			"namespace": str(entry.get("namespace", "")).strip_edges(),
+			"definitions": _i18n.format_int(int(entry.get("definitions", 0))),
+		}),
+		_live_counts_text(entry),
+	]
+
+
+func _live_row_a11y_name(entry: Dictionary, id: String) -> String:
+	if entry.is_empty():
+		return _i18n.t("base.ui.mod_live_pack.a11y.none")
+	var valid := bool(entry.get("valid", false)) \
+		and str(entry.get("status", "ok")).strip_edges() != "error"
+	if not valid:
+		return _i18n.t("base.ui.mod_live_pack.a11y.invalid", {
+			"name": _live_entry_display_name(entry),
+		})
+	if id.is_empty():
+		id = str(entry.get("id", "")).strip_edges()
+	return _i18n.t("base.ui.mod_live_pack.a11y.row", {
+		"pack": id,
+		"version": str(entry.get("version", "")).strip_edges(),
+	})
+
+
+func _live_row_a11y_description(entry: Dictionary, id: String) -> String:
+	if entry.is_empty():
+		return _bounded(_i18n.t("base.ui.mod_live_pack.a11y.none_desc"))
+	var valid := bool(entry.get("valid", false)) \
+		and str(entry.get("status", "ok")).strip_edges() != "error"
+	if not valid:
+		return _bounded(_i18n.t("base.ui.mod_live_pack.a11y.invalid_desc", {
+			"reason": _live_entry_reason(entry),
+		}))
+	return _bounded(_i18n.t("base.ui.mod_live_pack.a11y.row_desc", {
+		"namespace": str(entry.get("namespace", "")).strip_edges(),
+		"definitions": _i18n.format_int(int(entry.get("definitions", 0))),
+	}))
+
+
+func _rebuild_live_rows() -> void:
+	if _live_rows_box == null:
+		return
+	for child in _live_rows_box.get_children():
+		_live_rows_box.remove_child(child)
+		child.queue_free()
+	_live_rows = []
+	_live_row_ids = []
+	_live_row_entries = []
+	_add_live_row("", {})
+	for entry in _live_catalog_entries:
+		if not (entry is Dictionary):
+			continue
+		var data: Dictionary = entry
+		var id := str(data.get("id", "")).strip_edges()
+		var valid := bool(data.get("valid", false)) \
+			and str(data.get("status", "ok")).strip_edges() != "error"
+		if valid and not id.is_empty():
+			_add_live_row(id, data)
+		else:
+			_add_live_row("", data)
+	_sync_live_focus_index()
+
+
+func _add_live_row(id: String, entry: Dictionary) -> void:
+	var row := CheckButton.new()
+	row.text_direction = Control.TEXT_DIRECTION_LTR
+	row.clip_text = true
+	row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	var valid_entry := not entry.is_empty() and (
+		bool(entry.get("valid", false))
+		and str(entry.get("status", "ok")).strip_edges() != "error"
+	)
+	var invalid_entry := not entry.is_empty() and not valid_entry
+	var selectable := (not entry.is_empty() and valid_entry) or (entry.is_empty() and id.is_empty())
+	if invalid_entry:
+		selectable = false
+	row.disabled = not selectable
+	row.focus_mode = Control.FOCUS_ALL if selectable else Control.FOCUS_NONE
+	row.button_pressed = selectable and _live_staged_id == id
+	var text := _live_row_text_for(entry, id)
+	row.text = text
+	row.tooltip_text = text
+	row.accessibility_name = _live_row_a11y_name(entry, id)
+	row.accessibility_description = _live_row_a11y_description(entry, id)
+	var row_index := _live_rows.size()
+	if selectable:
+		row.pressed.connect(_on_live_row_pressed.bind(id))
+		row.focus_entered.connect(_on_live_row_focused.bind(row_index))
+	_live_rows_box.add_child(row)
+	_live_rows.append(row)
+	_live_row_ids.append(id if selectable else "")
+	_live_row_entries.append(entry)
+	_apply_live_row_chrome(row, row.button_pressed, invalid_entry)
+
+
+func _apply_live_row_chrome(row: CheckButton, selected: bool, invalid: bool) -> void:
+	if row == null or not is_instance_valid(row):
+		return
+	var selected_state := Design.ROW_SELECTED if selected else Design.ROW_NORMAL
+	Design.set_style_role(row, &"normal", func() -> StyleBox: return Design.row_style(selected_state))
+	Design.set_style_role(row, &"hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(row, &"pressed", func() -> StyleBox: return Design.row_style(selected_state))
+	Design.set_style_role(row, &"hover_pressed", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(row, &"focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
+	Design.set_style_role(row, &"disabled", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+	var tone := ERROR_ROLE if invalid else TEXT_ROLE
+	for item in [
+		&"font_color", &"font_hover_color", &"font_pressed_color",
+		&"font_hover_pressed_color", &"font_focus_color",
+	]:
+		_theme_color(row, item, tone)
+	_theme_color(row, &"font_disabled_color", ERROR_ROLE if invalid else "text_faint")
+	_theme_color(row, &"checkbox_checked_color", "accent")
+	_theme_color(row, &"checkbox_unchecked_color", "border_strong")
+	_theme_color(row, &"button_checked_color", "accent")
+	_theme_color(row, &"button_unchecked_color", "border_strong")
+
+
+func _update_live_row_states() -> void:
+	for index in range(_live_rows.size()):
+		if index >= _live_row_entries.size():
+			continue
+		var row = _live_rows[index]
+		if row == null or not is_instance_valid(row):
+			continue
+		var entry: Dictionary = _live_row_entries[index]
+		var id := str(_live_row_ids[index])
+		var valid_entry := not entry.is_empty() and (
+			bool(entry.get("valid", false))
+			and str(entry.get("status", "ok")).strip_edges() != "error"
+		)
+		var invalid_entry := not entry.is_empty() and not valid_entry
+		var text := _live_row_text_for(entry, id)
+		row.text = text
+		row.tooltip_text = text
+		row.accessibility_name = _live_row_a11y_name(entry, id)
+		row.accessibility_description = _live_row_a11y_description(entry, id)
+		if not row.disabled:
+			var selected := _live_staged_id == id
+			if row.button_pressed != selected:
+				row.set_pressed_no_signal(selected)
+			_apply_live_row_chrome(row, selected, false)
+		else:
+			_apply_live_row_chrome(row, false, invalid_entry)
+
+
+func _live_selectable_row_indices() -> Array:
+	var indices: Array = []
+	for index in range(_live_rows.size()):
+		var row = _live_rows[index]
+		if row != null and is_instance_valid(row) and not row.disabled:
+			indices.append(index)
+	return indices
+
+
+func _sync_live_focus_index() -> void:
+	var selectable := _live_selectable_row_indices()
+	if selectable.is_empty():
+		_live_focus_index = 0
+		return
+	var target := 0
+	for position in range(selectable.size()):
+		var row_index := int(selectable[position])
+		if row_index < _live_row_ids.size() and str(_live_row_ids[row_index]) == _live_staged_id:
+			target = position
+			break
+	_live_focus_index = target
+
+
+func _live_focused_row_index() -> int:
+	var selectable := _live_selectable_row_indices()
+	if selectable.is_empty():
+		return -1
+	return int(selectable[clampi(_live_focus_index, 0, selectable.size() - 1)])
+
+
+func _focus_live_row() -> void:
+	var row_index := _live_focused_row_index()
+	if row_index < 0 or row_index >= _live_rows.size():
+		return
+	var row = _live_rows[row_index]
+	if row != null and is_instance_valid(row) and not row.disabled:
+		row.grab_focus()
+
+
+func _on_live_row_pressed(id: String) -> void:
+	select_live_pack(id)
+
+
+func _on_live_row_focused(row_index: int) -> void:
+	var selectable := _live_selectable_row_indices()
+	var position := selectable.find(row_index)
+	if position >= 0:
+		_live_focus_index = position
+	if _focus != "live_pack":
+		_focus = "live_pack"
+		_update_focus_label()
+
+
+func _on_live_apply_focused() -> void:
+	if _focus != "live_apply":
+		_focus = "live_apply"
+		_update_focus_label()
+
+
+func _on_live_cancel_focused() -> void:
+	if _focus != "live_cancel":
+		_focus = "live_cancel"
+		_update_focus_label()
+
+
+func _step_live_selection(step: int) -> bool:
+	var selectable := _live_selectable_row_indices()
+	if selectable.is_empty():
+		return false
+	_live_focus_index = posmod(_live_focus_index + step, selectable.size())
+	var row_index := int(selectable[_live_focus_index])
+	var id := str(_live_row_ids[row_index])
+	_focus = "live_pack"
+	select_live_pack(id)
+	_focus_live_row()
+	_update_focus_label()
+	return true
+
+
+## Stage one live pack id (`""` = None/base) without writing the profile file.
+func select_live_pack(id: String) -> bool:
+	var target := str(id).strip_edges()
+	if target.is_empty():
+		_live_staged_id = ""
+		_live_staged_dir = ""
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.staged_base")
+		_live_status_is_error = false
+		_live_last_result = {"ok": true, "pack_id": "", "staged": true}
+		_sync_live_focus_index()
+		_refresh_live_pack_section()
+		return true
+	var entry := _live_entry_for_id(target)
+	if entry.is_empty():
+		var reason := "content.live_pack_missing"
+		var invalid := _live_invalid_entry_for_id(target)
+		if not invalid.is_empty():
+			reason = str(invalid.get("code", "content.invalid_manifest"))
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.invalid_selection", {
+			"pack": target, "reason": reason,
+		})
+		_live_status_is_error = true
+		_live_last_result = {"ok": false, "code": reason}
+		_refresh_live_pack_section()
+		return false
+	_live_staged_id = target
+	_live_staged_dir = _live_mods_dir
+	_live_status_text = _i18n.t("base.ui.mod_live_pack.status.staged_pack", {
+		"pack": target,
+		"version": str(entry.get("version", "")).strip_edges(),
+	})
+	_live_status_is_error = false
+	_live_last_result = {"ok": true, "pack_id": target, "staged": true}
+	_sync_live_focus_index()
+	_refresh_live_pack_section()
+	return true
+
+
+func select_live_none() -> bool:
+	return select_live_pack("")
+
+
+## Persist the staged selection and apply it to the bridge live slot.
+## Refuses invalid/missing packs or a bridge failure without writing the file.
+func apply_live_pack() -> bool:
+	_live_apply_requests += 1
+	var id := _live_staged_id
+	var dir := _live_staged_dir
+	if not id.is_empty():
+		var entry := _live_entry_for_id(id)
+		if entry.is_empty():
+			var reason := "content.live_pack_missing"
+			var invalid := _live_invalid_entry_for_id(id)
+			if not invalid.is_empty():
+				reason = str(invalid.get("code", "content.invalid_manifest"))
+			return _live_apply_refuse(reason, "")
+	if not _live_bridge_available:
+		return _live_apply_refuse("bridge_unavailable", "")
+	var applied: Dictionary
+	if id.is_empty():
+		applied = _bridge_clear_live()
+	else:
+		applied = _bridge_load_live(dir, id)
+	if not bool(applied.get("ok", false)):
+		return _live_apply_refuse(
+			str(applied.get("error_code", "content.load_failed")),
+			str(applied.get("error", "")),
+		)
+	var persisted := LivePackSelection.save_selection(id, dir, _live_config_path)
+	if not bool(persisted.get("ok", false)):
+		_restore_bridge_persisted()
+		return _live_apply_refuse(
+			"save_" + str(persisted.get("error", "failed")), ""
+		)
+	_live_persisted_id = id
+	_live_persisted_dir = dir if not id.is_empty() else ""
+	_live_persisted_configured = true
+	_live_persisted_error = ""
+	_live_applied_id = id if not id.is_empty() else ""
+	_live_applied_error = ""
+	_live_status_is_error = false
+	if id.is_empty():
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.applied_base")
+	else:
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.applied_pack", {
+			"pack": id,
+			"version": str(applied.get("pack_version", "")),
+		})
+	_live_apply_ok = true
+	_live_last_result = {
+		"ok": true,
+		"pack_id": id,
+		"pack_version": str(applied.get("pack_version", "")),
+		"definitions": int(applied.get("definitions", 0)),
+		"checksum": str(applied.get("checksum", "")),
+		"persisted": true,
+	}
+	_refresh_live_pack_section()
+	return true
+
+
+func _live_apply_refuse(code: String, message: String) -> bool:
+	_live_apply_ok = false
+	_live_status_is_error = true
+	_live_status_text = _i18n.t("base.ui.mod_live_pack.status.refused", {
+		"reason": code,
+	})
+	_live_last_result = {"ok": false, "code": code, "message": message}
+	_refresh_live_pack_section()
+	return false
+
+
+func _restore_bridge_persisted() -> void:
+	if not _live_bridge_available:
+		return
+	if _live_persisted_id.is_empty():
+		_bridge_clear_live()
+	else:
+		_bridge_load_live(_live_persisted_dir, _live_persisted_id)
+
+
+## Revert the staged row/preview to the persisted profile choice (no write).
+func cancel_live_pack() -> bool:
+	_live_staged_id = _live_persisted_id
+	_live_staged_dir = _live_persisted_dir
+	_live_status_is_error = false
+	_live_status_text = _i18n.t("base.ui.mod_live_pack.status.cancelled")
+	_live_last_result = {"ok": true, "cancelled": true, "pack_id": _live_staged_id}
+	_sync_live_focus_index()
+	_refresh_live_pack_section()
+	return true
+
+
+func _live_preview_info() -> Dictionary:
+	if not _live_persisted_error.is_empty() and _live_staged_id == _live_persisted_id:
+		return {
+			"text": _i18n.t("base.ui.mod_live_pack.preview.refusal", {
+				"reason": _live_persisted_error,
+			}),
+			"error": true,
+		}
+	if _live_staged_id.is_empty():
+		return {
+			"text": _i18n.t("base.ui.mod_live_pack.preview.base"),
+			"error": false,
+		}
+	var entry := _live_entry_for_id(_live_staged_id)
+	if entry.is_empty():
+		var reason := "content.live_pack_missing"
+		var invalid := _live_invalid_entry_for_id(_live_staged_id)
+		if not invalid.is_empty():
+			reason = str(invalid.get("code", "content.invalid_manifest"))
+		return {
+			"text": _i18n.t("base.ui.mod_live_pack.preview.refusal", {
+				"reason": reason,
+			}),
+			"error": true,
+		}
+	var lines := PackedStringArray()
+	lines.append(_i18n.t("base.ui.mod_live_pack.preview.pack", {
+		"pack": _live_staged_id,
+		"version": str(entry.get("version", "")).strip_edges(),
+		"namespace": str(entry.get("namespace", "")).strip_edges(),
+	}))
+	lines.append(_i18n.t("base.ui.mod_live_pack.preview.definitions", {
+		"definitions": _i18n.format_int(int(entry.get("definitions", 0))),
+	}))
+	lines.append(_live_counts_text(entry))
+	var checksum := str(entry.get("checksum", "")).strip_edges()
+	if not checksum.is_empty():
+		lines.append(_i18n.t("base.ui.mod_live_pack.preview.checksum", {
+			"checksum": checksum,
+		}))
+	return {"text": "\n".join(lines), "error": false}
+
+
+func _live_applied_info() -> Dictionary:
+	if not _live_applied_error.is_empty():
+		return {
+			"text": _i18n.t("base.ui.mod_live_pack.applied.refused", {
+				"reason": _live_applied_error,
+			}),
+			"error": true,
+		}
+	if _live_applied_id.is_empty():
+		return {
+			"text": _i18n.t("base.ui.mod_live_pack.applied.base"),
+			"error": false,
+		}
+	var entry := _live_entry_for_id(_live_applied_id)
+	var version := ""
+	if not entry.is_empty():
+		version = str(entry.get("version", "")).strip_edges()
+	return {
+		"text": _i18n.t("base.ui.mod_live_pack.applied.pack", {
+			"pack": _live_applied_id,
+			"version": version,
+		}),
+		"error": false,
+	}
+
+
+func _live_catalog_text() -> String:
+	if not _live_catalog_error.is_empty():
+		return _i18n.t("base.ui.mod_live_pack.catalog.error", {
+			"code": _live_catalog_error,
+			"message": _live_catalog_message,
+		})
+	if _live_catalog_entries.is_empty():
+		return _i18n.t("base.ui.mod_live_pack.catalog.empty")
+	var valid := 0
+	var invalid := 0
+	for entry in _live_catalog_entries:
+		if entry is Dictionary and bool((entry as Dictionary).get("valid", false)) \
+				and str((entry as Dictionary).get("status", "ok")).strip_edges() != "error":
+			valid += 1
+		else:
+			invalid += 1
+	var text: String = _i18n.t("base.ui.mod_live_pack.catalog.summary", {
+		"valid": _i18n.format_int(valid),
+		"invalid": _i18n.format_int(invalid),
+		"count": _i18n.format_int(_live_catalog_entries.size()),
+	})
+	if _live_catalog_truncated:
+		text += " · " + _i18n.t("base.ui.mod_live_pack.catalog.truncated", {
+			"omitted": _i18n.format_int(_live_catalog_omitted),
+		})
+	return text
+
+
+func _refresh_live_pack_texts() -> void:
+	if _live_title == null:
+		return
+	_live_title.text = _i18n.t("base.ui.mod_live_pack.title")
+	_live_hint.text = _i18n.t("base.ui.mod_live_pack.hint")
+	_live_preview_title.text = _i18n.t("base.ui.mod_live_pack.preview.title")
+	_live_applied_title.text = _i18n.t("base.ui.mod_live_pack.applied.title")
+	if _live_apply_button != null:
+		_live_apply_button.text = _i18n.t("base.ui.mod_live_pack.apply")
+	if _live_cancel_button != null:
+		_live_cancel_button.text = _i18n.t("base.ui.mod_live_pack.cancel")
+	if _live_status_text.is_empty():
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.idle")
+	_refresh_live_pack_section()
+
+
+func _refresh_live_pack_section() -> void:
+	if _live_panel == null:
+		return
+	_live_title.text = _i18n.t("base.ui.mod_live_pack.title")
+	_live_hint.text = _i18n.t("base.ui.mod_live_pack.hint")
+	_live_preview_title.text = _i18n.t("base.ui.mod_live_pack.preview.title")
+	_live_applied_title.text = _i18n.t("base.ui.mod_live_pack.applied.title")
+	_live_apply_button.text = _i18n.t("base.ui.mod_live_pack.apply")
+	_live_cancel_button.text = _i18n.t("base.ui.mod_live_pack.cancel")
+	_live_catalog_label.text = _live_catalog_text()
+	_theme_color(
+		_live_catalog_label, &"font_color",
+		ERROR_ROLE if not _live_catalog_error.is_empty() else MUTED_ROLE
+	)
+	_update_live_row_states()
+	var preview := _live_preview_info()
+	_live_preview_label.text = str(preview.get("text", ""))
+	_theme_color(
+		_live_preview_label, &"font_color",
+		ERROR_ROLE if bool(preview.get("error", false)) else TEXT_ROLE
+	)
+	var applied := _live_applied_info()
+	_live_applied_label.text = str(applied.get("text", ""))
+	_theme_color(
+		_live_applied_label, &"font_color",
+		ERROR_ROLE if bool(applied.get("error", false)) else OK_ROLE
+	)
+	if _live_status_text.is_empty():
+		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.idle")
+	_live_status_label.text = _live_status_text
+	_theme_color(
+		_live_status_label, &"font_color",
+		ERROR_ROLE if _live_status_is_error else MUTED_ROLE
+	)
+	_live_status_label.accessibility_live = (
+		A11Y_LIVE_ASSERTIVE if _live_status_is_error else A11Y_LIVE_POLITE
+	)
+	_refresh_live_accessibility()
+
+
+func _refresh_live_accessibility() -> void:
+	if _live_title == null:
+		return
+	_live_title.accessibility_name = _i18n.t("base.ui.mod_live_pack.a11y.section")
+	_set_a11y_text(
+		_live_title, _i18n.t("base.ui.mod_live_pack.a11y.section"),
+		_i18n.t("base.ui.mod_live_pack.title")
+	)
+	if _live_hint != null:
+		_set_a11y_text(
+			_live_hint, _i18n.t("base.ui.mod_live_pack.a11y.section"),
+			_i18n.t("base.ui.mod_live_pack.hint")
+		)
+	if _live_catalog_label != null:
+		_set_a11y_text(
+			_live_catalog_label, "Live pack catalog",
+			_live_catalog_label.text
+		)
+		_live_catalog_label.accessibility_live = A11Y_LIVE_POLITE
+	if _live_preview_title != null:
+		_set_a11y_text(
+			_live_preview_title, _i18n.t("base.ui.mod_live_pack.a11y.preview"),
+			_live_preview_title.text
+		)
+	if _live_applied_title != null:
+		_set_a11y_text(
+			_live_applied_title, _i18n.t("base.ui.mod_live_pack.a11y.applied"),
+			_live_applied_title.text
+		)
+	if _live_preview_label != null:
+		_live_preview_label.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.preview"
+		)
+		_live_preview_label.accessibility_description = _bounded(
+			_live_preview_label.text if not _live_preview_label.text.is_empty()
+			else _i18n.t("base.ui.mod_live_pack.preview.base")
+		)
+		_live_preview_label.accessibility_live = A11Y_LIVE_POLITE
+	if _live_applied_label != null:
+		_live_applied_label.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.applied"
+		)
+		_live_applied_label.accessibility_description = _bounded(
+			_live_applied_label.text
+		)
+	if _live_apply_button != null:
+		_live_apply_button.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.apply"
+		)
+		_live_apply_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_live_pack.a11y.apply_desc")
+		)
+	if _live_cancel_button != null:
+		_live_cancel_button.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.cancel"
+		)
+		_live_cancel_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_live_pack.a11y.cancel_desc")
+		)
+	if _live_status_label != null:
+		_live_status_label.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.status"
+		)
+		_live_status_label.accessibility_description = _bounded(
+			_live_status_label.text
+		)
+	if _live_rows_box != null:
+		_live_rows_box.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.a11y.section"
+		)
+		_live_rows_box.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_live_pack.a11y.section_desc")
+		)
+		_live_rows_box.accessibility_live = A11Y_LIVE_POLITE
+
+
+# --- Public live-pack diagnostics (smokes) ---------------------------------
+
+func live_config_path() -> String:
+	return _live_config_path
+
+func live_entries() -> Array:
+	return _live_catalog_entries.duplicate(true)
+
+func live_catalog_error() -> String:
+	return _live_catalog_error
+
+func live_catalog_text() -> String:
+	return _live_catalog_label.text if _live_catalog_label != null else ""
+
+func live_persisted_id() -> String:
+	return _live_persisted_id
+
+func live_selected_id() -> String:
+	return _live_staged_id
+
+func live_applied_id() -> String:
+	return _live_applied_id
+
+func live_preview_text() -> String:
+	return _live_preview_label.text if _live_preview_label != null else ""
+
+func live_status_text() -> String:
+	return _live_status_text
+
+func live_last_result() -> Dictionary:
+	return _live_last_result.duplicate(true)
+
+func live_apply_requests() -> int:
+	return _live_apply_requests
+
+func live_apply_ok() -> bool:
+	return _live_apply_ok
+
+func live_row_count() -> int:
+	return _live_rows.size()
+
+
 func _stringify_error(value) -> String:
 	if value is Dictionary:
 		var entry: Dictionary = value
@@ -1109,6 +2038,7 @@ func _render() -> void:
 	_refresh_filter_ui()
 	_update_focus_label()
 	_update_selection_actions()
+	_refresh_live_pack_section()
 	_refresh_accessibility()
 
 
@@ -2457,6 +3387,8 @@ func _on_check_pressed() -> void:
 
 func _reload() -> void:
 	_load_payload()
+	_load_live_pack_state()
+	_rebuild_live_rows()
 	_render()
 	if _load_error.is_empty():
 		_set_message("Reloaded pack payload and selection.", false)
@@ -2486,6 +3418,12 @@ func _focus_display(focus: String) -> String:
 			return "Load errors"
 		"reload":
 			return "Reload file"
+		"live_pack":
+			return _i18n.t("base.ui.mod_live_pack.focus.live_pack")
+		"live_apply":
+			return _i18n.t("base.ui.mod_live_pack.focus.live_apply")
+		"live_cancel":
+			return _i18n.t("base.ui.mod_live_pack.focus.live_cancel")
 	return focus
 
 
@@ -2535,6 +3473,14 @@ func _set_focus(focus: String) -> void:
 		"reload":
 			if _reload_button != null:
 				_reload_button.grab_focus()
+		"live_pack":
+			_focus_live_row()
+		"live_apply":
+			if _live_apply_button != null and not _live_apply_button.disabled:
+				_live_apply_button.grab_focus()
+		"live_cancel":
+			if _live_cancel_button != null and not _live_cancel_button.disabled:
+				_live_cancel_button.grab_focus()
 	_update_focus_label()
 
 
@@ -2586,6 +3532,9 @@ func gamepad_snapshot() -> Dictionary:
 		"enabled": _enabled_marker(),
 		"applied": _applied_marker(),
 		"errors": _errors.size(),
+		"live_selected": _live_staged_id,
+		"live_persisted": _live_persisted_id,
+		"live_applied": _live_applied_id,
 	}
 
 
@@ -2652,6 +3601,8 @@ func _dispatch_action(action: String) -> bool:
 
 
 func _step_selection(step: int) -> bool:
+	if _focus == "live_pack":
+		return _step_live_selection(step)
 	if _ordered_packs.is_empty() or _visible_indices.is_empty():
 		return false
 	_focus = "list"
@@ -2690,6 +3641,14 @@ func _focus_ring_entries() -> Array:
 			continue
 		if entry == "export_selection" and (
 			_selection_export_button == null or _selection_export_button.disabled
+		):
+			continue
+		if entry == "live_apply" and (
+			_live_apply_button == null or _live_apply_button.disabled
+		):
+			continue
+		if entry == "live_cancel" and (
+			_live_cancel_button == null or _live_cancel_button.disabled
 		):
 			continue
 		ring.append(entry)
@@ -2734,6 +3693,15 @@ func _accept_focused() -> bool:
 		"reload":
 			_reload()
 			return true
+		"live_pack":
+			var live_index := _live_focused_row_index()
+			if live_index < 0 or live_index >= _live_row_ids.size():
+				return false
+			return select_live_pack(str(_live_row_ids[live_index]))
+		"live_apply":
+			return apply_live_pack()
+		"live_cancel":
+			return cancel_live_pack()
 	return false
 
 
@@ -3132,10 +4100,17 @@ func _build_detail_panel() -> Control:
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 
+	var detail_stack := VBoxContainer.new()
+	detail_stack.name = "DetailStack"
+	detail_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detail_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	detail_stack.add_theme_constant_override("separation", Design.SPACE_M)
+	scroll.add_child(detail_stack)
+
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_apply_panel_chrome(panel)
-	scroll.add_child(panel)
+	detail_stack.add_child(panel)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_XS)
@@ -3218,7 +4193,124 @@ func _build_detail_panel() -> Control:
 	hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
+	detail_stack.add_child(_build_live_pack_panel())
 	return scroll
+
+
+func _build_live_pack_panel() -> PanelContainer:
+	_live_panel = PanelContainer.new()
+	_live_panel.name = "LivePackPanel"
+	_live_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_panel_chrome(_live_panel)
+
+	var box := VBoxContainer.new()
+	box.name = "LivePackBox"
+	box.add_theme_constant_override("separation", Design.SPACE_XS)
+	_live_panel.add_child(box)
+
+	_live_title = Label.new()
+	_live_title.name = "LivePackTitle"
+	_live_title.text = _i18n.t("base.ui.mod_live_pack.title")
+	_live_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_theme_color(_live_title, &"font_color", TEXT_ROLE)
+	box.add_child(_live_title)
+
+	_live_hint = Label.new()
+	_live_hint.name = "LivePackHint"
+	_live_hint.text = _i18n.t("base.ui.mod_live_pack.hint")
+	_live_hint.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_theme_color(_live_hint, &"font_color", MUTED_ROLE)
+	_live_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_live_hint)
+
+	_live_catalog_label = Label.new()
+	_live_catalog_label.name = "LivePackCatalogStatus"
+	_live_catalog_label.text = _i18n.t("base.ui.mod_live_pack.catalog.empty")
+	_live_catalog_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_theme_color(_live_catalog_label, &"font_color", MUTED_ROLE)
+	_live_catalog_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_live_catalog_label.accessibility_live = A11Y_LIVE_POLITE
+	box.add_child(_live_catalog_label)
+
+	_live_rows_box = VBoxContainer.new()
+	_live_rows_box.name = "LivePackRows"
+	_live_rows_box.add_theme_constant_override("separation", Design.SPACE_XS)
+	_live_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(_live_rows_box)
+
+	_live_preview_title = Label.new()
+	_live_preview_title.name = "LivePackPreviewTitle"
+	_live_preview_title.text = _i18n.t("base.ui.mod_live_pack.preview.title")
+	_live_preview_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_theme_color(_live_preview_title, &"font_color", TEXT_ROLE)
+	box.add_child(_live_preview_title)
+
+	_live_preview_label = Label.new()
+	_live_preview_label.name = "LivePackPreview"
+	_live_preview_label.text = _i18n.t("base.ui.mod_live_pack.preview.base")
+	_live_preview_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_theme_color(_live_preview_label, &"font_color", TEXT_ROLE)
+	_live_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_live_preview_label.accessibility_live = A11Y_LIVE_POLITE
+	box.add_child(_live_preview_label)
+
+	_live_applied_title = Label.new()
+	_live_applied_title.name = "LivePackAppliedTitle"
+	_live_applied_title.text = _i18n.t("base.ui.mod_live_pack.applied.title")
+	_live_applied_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_theme_color(_live_applied_title, &"font_color", TEXT_ROLE)
+	box.add_child(_live_applied_title)
+
+	_live_applied_label = Label.new()
+	_live_applied_label.name = "LivePackApplied"
+	_live_applied_label.text = _i18n.t("base.ui.mod_live_pack.applied.base")
+	_live_applied_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_theme_color(_live_applied_label, &"font_color", OK_ROLE)
+	_live_applied_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_live_applied_label)
+
+	_live_actions = HBoxContainer.new()
+	_live_actions.name = "LivePackActions"
+	_live_actions.add_theme_constant_override("separation", Design.SPACE_S)
+	box.add_child(_live_actions)
+
+	_live_apply_button = Button.new()
+	_live_apply_button.name = "LivePackApply"
+	_live_apply_button.text = _i18n.t("base.ui.mod_live_pack.apply")
+	_live_apply_button.focus_mode = Control.FOCUS_ALL
+	_live_apply_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_apply_button_chrome(_live_apply_button, Design.BUTTON_PRIMARY)
+	_live_apply_button.pressed.connect(_on_live_apply_pressed)
+	_live_apply_button.focus_entered.connect(_on_live_apply_focused)
+	_live_actions.add_child(_live_apply_button)
+
+	_live_cancel_button = Button.new()
+	_live_cancel_button.name = "LivePackCancel"
+	_live_cancel_button.text = _i18n.t("base.ui.mod_live_pack.cancel")
+	_live_cancel_button.focus_mode = Control.FOCUS_ALL
+	_live_cancel_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_apply_button_chrome(_live_cancel_button)
+	_live_cancel_button.pressed.connect(_on_live_cancel_pressed)
+	_live_cancel_button.focus_entered.connect(_on_live_cancel_focused)
+	_live_actions.add_child(_live_cancel_button)
+
+	_live_status_label = Label.new()
+	_live_status_label.name = "LivePackStatus"
+	_live_status_label.text = _i18n.t("base.ui.mod_live_pack.status.idle")
+	_live_status_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_theme_color(_live_status_label, &"font_color", MUTED_ROLE)
+	_live_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_live_status_label.accessibility_live = A11Y_LIVE_POLITE
+	box.add_child(_live_status_label)
+	return _live_panel
+
+
+func _on_live_apply_pressed() -> void:
+	apply_live_pack()
+
+
+func _on_live_cancel_pressed() -> void:
+	cancel_live_pack()
 
 
 func _add_detail_label(box: VBoxContainer, text: String) -> Label:
@@ -3379,10 +4471,23 @@ func accessibility_snapshot() -> Dictionary:
 		"footer": _a11y_entry(_footer_label, "label"),
 		"state": _a11y_entry(_state_label, "status"),
 		"message": _a11y_entry(_message_label, "status"),
+		"live_title": _a11y_entry(_live_title, "heading"),
+		"live_hint": _a11y_entry(_live_hint, "label"),
+		"live_catalog": _a11y_entry(_live_catalog_label, "status"),
+		"live_preview_title": _a11y_entry(_live_preview_title, "heading"),
+		"live_preview": _a11y_entry(_live_preview_label, "status"),
+		"live_applied_title": _a11y_entry(_live_applied_title, "heading"),
+		"live_applied": _a11y_entry(_live_applied_label, "status"),
+		"live_apply": _a11y_entry(_live_apply_button, "button"),
+		"live_cancel": _a11y_entry(_live_cancel_button, "button"),
+		"live_status": _a11y_entry(_live_status_label, "status"),
 	}
 	var toggles: Array = []
 	for row in _rows:
 		toggles.append(_a11y_entry(row, "toggle"))
+	var live_rows: Array = []
+	for row in _live_rows:
+		live_rows.append(_a11y_entry(row, "radio" if row != null and not row.disabled else "button"))
 	var unlabelled: Array[String] = []
 	var longest := 0
 	var live := {}
@@ -3400,9 +4505,16 @@ func accessibility_snapshot() -> Dictionary:
 		if name.is_empty() or description.is_empty():
 			unlabelled.append("toggle:" + name)
 		longest = maxi(longest, description.length())
+	for entry in live_rows:
+		var name := str(entry["name"]).strip_edges()
+		var description := str(entry["description"]).strip_edges()
+		if name.is_empty() or description.is_empty():
+			unlabelled.append("live_row:" + name)
+		longest = maxi(longest, description.length())
 	return {
 		"entries": entries,
 		"toggles": toggles,
+		"live_rows": live_rows,
 		"live": live,
 		"rows": _row_texts(),
 		"error_rows": _error_texts(),
@@ -3419,10 +4531,11 @@ func accessibility_snapshot() -> Dictionary:
 		},
 		"counts": {
 			"total": entries.size(),
-			"labelled": entries.size() + toggles.size() - unlabelled.size(),
+			"labelled": entries.size() + toggles.size() + live_rows.size() - unlabelled.size(),
 			"unlabelled": unlabelled,
 			"packs": _ordered_packs.size(),
 			"toggles": toggles.size(),
+			"live_rows": live_rows.size(),
 			"errors": _errors.size(),
 			"max_description": longest,
 			"bound": MAX_A11Y_DESCRIPTION,
@@ -3615,6 +4728,7 @@ func _refresh_accessibility() -> void:
 		_message_label.accessibility_live = (
 			A11Y_LIVE_ASSERTIVE if _message_is_error else A11Y_LIVE_POLITE
 		)
+	_refresh_live_accessibility()
 
 
 func _selected_row_text() -> String:
@@ -3651,6 +4765,8 @@ func _a11y_no_leak(snapshot: Dictionary) -> bool:
 	var groups: Array = [snapshot["entries"]]
 	if snapshot.has("toggles"):
 		groups.append(snapshot["toggles"])
+	if snapshot.has("live_rows"):
+		groups.append(snapshot["live_rows"])
 	for group in groups:
 		if group is Dictionary:
 			for key in group:

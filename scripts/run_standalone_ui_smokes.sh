@@ -274,6 +274,7 @@ SMOKES=(
   smoke_input_isolation
   smoke_content_definitions
   smoke_live_pack_catalog
+  smoke_live_pack_selection
   smoke_world_live_pack
 )
 
