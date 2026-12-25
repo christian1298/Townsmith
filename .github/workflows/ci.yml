@@ -478,6 +478,7 @@ jobs:
             smoke_layout_150 \
             smoke_layout_200 \
             smoke_rtl_layout \
+            smoke_rtl_panels \
             smoke_keybinds \
             smoke_action_rebind \
             smoke_gamepad_rebind \

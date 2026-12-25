@@ -248,6 +248,14 @@ func _init() -> void:
 	add_child(_live)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Data rows/details and numeric status lines stay explicitly LTR while the
+	# section mirrors as a unit (docs/16 §11c).
+	_reason.text_direction = Control.TEXT_DIRECTION_LTR
+	_status.text_direction = Control.TEXT_DIRECTION_LTR
+	_live.text_direction = Control.TEXT_DIRECTION_LTR
+	for key in FOCUS_ROW_KEYS:
+		(_blocks[key]["button"] as Button).text_direction = Control.TEXT_DIRECTION_LTR
+		(_blocks[key]["detail"] as Label).text_direction = Control.TEXT_DIRECTION_LTR
 	_refresh_titles()
 	_render_unavailable()
 
@@ -612,6 +620,11 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -683,24 +696,30 @@ func handle_accept() -> bool:
 
 
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
-	if ctrl and not shift and code == KEY_C:
+	var logical_code := code
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			logical_code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			logical_code = KEY_LEFT
+	if ctrl and not shift and logical_code == KEY_C:
 		copy_season()
 		return true
 	if has_sort_focus():
 		if not shift and not ctrl:
-			if code == KEY_LEFT:
+			if logical_code == KEY_LEFT:
 				return cycle_sort(-1)
-			if code == KEY_RIGHT or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			if logical_code == KEY_RIGHT or logical_code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 				return cycle_sort(1)
 		return false
 	if has_action_focus():
-		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		if not shift and logical_code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
 			return true
-		if not shift and not ctrl and code == KEY_LEFT:
+		if not shift and not ctrl and logical_code == KEY_LEFT:
 			_switch_action(-1)
 			return true
-		if not shift and not ctrl and code == KEY_RIGHT:
+		if not shift and not ctrl and logical_code == KEY_RIGHT:
 			_switch_action(1)
 			return true
 	return false
@@ -1977,7 +1996,7 @@ func _render_available() -> void:
 				else "Day {day} · intensity {intensity}% · effects neutral (off)",
 			detail_params
 		)
-		var marker := "▾" if expanded else "▸"
+		var marker := "▾" if expanded else ("◂" if is_layout_rtl() else "▸")
 		_set_row(key, "%s %s" % [marker, plain], plain, detail, expanded)
 
 	var wind_vector: Vector3 = _state.get("wind", Vector3.ZERO)
@@ -2132,10 +2151,14 @@ func _wire_action_neighbors() -> void:
 	if _copy_button == null or _export_button == null or _sort_button == null \
 			or _rows.is_empty() or not is_inside_tree():
 		return
-	_copy_button.focus_neighbor_left = _sort_button.get_path()
-	_copy_button.focus_neighbor_right = _export_button.get_path()
-	_export_button.focus_neighbor_left = _copy_button.get_path()
-	_export_button.focus_neighbor_right = _sort_button.get_path()
+	_copy_button.focus_neighbor_left = (
+		_export_button.get_path() if is_layout_rtl() else _sort_button.get_path())
+	_copy_button.focus_neighbor_right = (
+		_sort_button.get_path() if is_layout_rtl() else _export_button.get_path())
+	_export_button.focus_neighbor_left = (
+		_sort_button.get_path() if is_layout_rtl() else _copy_button.get_path())
+	_export_button.focus_neighbor_right = (
+		_copy_button.get_path() if is_layout_rtl() else _sort_button.get_path())
 	_sort_button.focus_neighbor_left = _sort_button.get_path()
 	_sort_button.focus_neighbor_right = _sort_button.get_path()
 	var first_row: Button = _rows[0]
@@ -2146,8 +2169,12 @@ func _wire_action_neighbors() -> void:
 	_export_button.focus_neighbor_top = last_row.get_path()
 	_copy_button.focus_neighbor_bottom = first_row.get_path()
 	_export_button.focus_neighbor_bottom = first_row.get_path()
-	first_row.focus_neighbor_left = _export_button.get_path()
-	last_row.focus_neighbor_right = _copy_button.get_path()
+	if is_layout_rtl():
+		first_row.focus_neighbor_right = _export_button.get_path()
+		last_row.focus_neighbor_left = _copy_button.get_path()
+	else:
+		first_row.focus_neighbor_left = _export_button.get_path()
+		last_row.focus_neighbor_right = _copy_button.get_path()
 
 
 func _make_focus_ring() -> StyleBoxFlat:

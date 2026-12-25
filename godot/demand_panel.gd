@@ -347,6 +347,14 @@ func _build_actions() -> void:
 	add_child(_live)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Data headers/details and numeric hint/status lines stay explicitly LTR
+	# while the section mirrors as a unit (docs/16 §11c).
+	for label in [_hints_legend, _hints_reason, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for detail in _details:
+		detail.text_direction = Control.TEXT_DIRECTION_LTR
 
 
 func _make_action_button(label: String, node_name: String) -> Button:
@@ -752,6 +760,11 @@ func move_focus(step: int) -> int:
 ## Down returns to the first row.
 ## The host closes the dashboard on `ui_cancel`, so it stays unhandled here.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -812,6 +825,11 @@ func handle_pad(action: String) -> bool:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_demand()
 		return true
@@ -1014,10 +1032,13 @@ func _wire_action_neighbors() -> void:
 	var actions: Array = [_sort_button, _copy_button, _export_button]
 	for index in actions.size():
 		var action: Button = actions[index]
-		action.focus_neighbor_left = (actions[
-			(index - 1 + actions.size()) % actions.size()] as Button).get_path()
-		action.focus_neighbor_right = (actions[
-			(index + 1) % actions.size()] as Button).get_path()
+		var previous: Button = actions[
+			(index - 1 + actions.size()) % actions.size()]
+		var next: Button = actions[(index + 1) % actions.size()]
+		action.focus_neighbor_left = (
+			next.get_path() if is_layout_rtl() else previous.get_path())
+		action.focus_neighbor_right = (
+			previous.get_path() if is_layout_rtl() else next.get_path())
 	if _rows.is_empty():
 		return
 	var first_row: Button = _rows[0]
@@ -1026,10 +1047,16 @@ func _wire_action_neighbors() -> void:
 		(action as Button).focus_neighbor_top = last_row.get_path()
 		(action as Button).focus_neighbor_bottom = first_row.get_path()
 	if _actions_enabled():
-		first_row.focus_neighbor_left = _export_button.get_path()
-		last_row.focus_neighbor_right = _copy_button.get_path()
+		if is_layout_rtl():
+			first_row.focus_neighbor_right = _export_button.get_path()
+			last_row.focus_neighbor_left = _copy_button.get_path()
+		else:
+			first_row.focus_neighbor_left = _export_button.get_path()
+			last_row.focus_neighbor_right = _copy_button.get_path()
 	else:
 		first_row.focus_neighbor_left = NodePath()
+		first_row.focus_neighbor_right = NodePath()
+		last_row.focus_neighbor_left = NodePath()
 		last_row.focus_neighbor_right = NodePath()
 
 

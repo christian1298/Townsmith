@@ -172,6 +172,18 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Numeric scope/rows/details and status lines stay explicitly LTR while
+	# the section mirrors as a unit (docs/16 §11c).
+	for label in [_scope, _reason, _overflow, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for entry in _pool:
+		var button: Button = entry["button"]
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+		var details: VBoxContainer = entry["details"]
+		for child in details.get_children():
+			if child is Control:
+				(child as Control).text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 	_apply_empty(false, "")
 
@@ -414,6 +426,11 @@ func move_focus(step: int) -> int:
 ## Handle the pad actions the section owns. Rows are read-only except for
 ## expanding their details; the host closes the dashboard on `ui_cancel`.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -445,6 +462,11 @@ func handle_pad(action: String) -> bool:
 ## Keyboard path for focused Copy/Export controls and Ctrl+C. Row expansion
 ## keeps its existing Button/Enter/Space path; unknown keys fall through.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_budget()
 		return true
@@ -1285,7 +1307,7 @@ func _refresh_row(index: int) -> void:
 	var name := _display_name(row)
 	var kind := _kind_name(row)
 	var expanded := is_expanded(index)
-	var marker := "▾" if expanded else "▸"
+	var marker := "▾" if expanded else ("◂" if is_layout_rtl() else "▸")
 	var buildings := _fmt_int(_int_or_zero(row.get("completed_buildings", 0)))
 	var cells := _fmt_int(_cell_total(row))
 	var net := _net_text(row)

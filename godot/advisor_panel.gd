@@ -442,6 +442,18 @@ func _init() -> void:
 	add_child(_live)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Data rows, summaries, and status lines stay explicitly LTR while the
+	# section mirrors as a unit (docs/16 §11c).
+	for label in [
+		_history_summary, _muted_summary, _history_status, _status, _live,
+	]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _history_buttons:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _muted_buttons:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
 	_refresh_labels()
 	_refresh_history_ui()
 
@@ -1652,6 +1664,11 @@ func _move_muted_focus(step: int) -> int:
 ## Pad actions the section owns while one of its rows or history/clear controls
 ## has focus. Cancel falls through so B closes the dashboard like other panels.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -2708,6 +2725,11 @@ func _on_export_pressed() -> void:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		if has_history_control_focus():
 			copy_advisor_history()
@@ -3936,20 +3958,32 @@ func _wire_focus_ring() -> void:
 	_wire_closed_ring(acks)
 	_wire_closed_ring(mutes)
 	for index in rows.size():
-		rows[index].focus_neighbor_left = (
-			mutes[index].get_path() if index < mutes.size() else rows[index].get_path())
-		rows[index].focus_neighbor_right = (
-			acks[index].get_path() if index < acks.size() else rows[index].get_path())
+		var row_left: Button = mutes[index] if index < mutes.size() else rows[index]
+		var row_right: Button = acks[index] if index < acks.size() else rows[index]
+		if is_layout_rtl() and index < mutes.size() and index < acks.size():
+			var swap_row: Button = row_left
+			row_left = row_right
+			row_right = swap_row
+		rows[index].focus_neighbor_left = row_left.get_path()
+		rows[index].focus_neighbor_right = row_right.get_path()
 	for index in acks.size():
-		acks[index].focus_neighbor_left = (
-			rows[index].get_path() if index < rows.size() else acks[index].get_path())
-		acks[index].focus_neighbor_right = (
-			mutes[index].get_path() if index < mutes.size() else acks[index].get_path())
+		var ack_left: Button = rows[index] if index < rows.size() else acks[index]
+		var ack_right: Button = mutes[index] if index < mutes.size() else acks[index]
+		if is_layout_rtl() and index < rows.size() and index < mutes.size():
+			var swap_ack: Button = ack_left
+			ack_left = ack_right
+			ack_right = swap_ack
+		acks[index].focus_neighbor_left = ack_left.get_path()
+		acks[index].focus_neighbor_right = ack_right.get_path()
 	for index in mutes.size():
-		mutes[index].focus_neighbor_left = (
-			acks[index].get_path() if index < acks.size() else mutes[index].get_path())
-		mutes[index].focus_neighbor_right = (
-			rows[index].get_path() if index < rows.size() else mutes[index].get_path())
+		var mute_left: Button = acks[index] if index < acks.size() else mutes[index]
+		var mute_right: Button = rows[index] if index < rows.size() else mutes[index]
+		if is_layout_rtl() and index < acks.size() and index < rows.size():
+			var swap_mute: Button = mute_left
+			mute_left = mute_right
+			mute_right = swap_mute
+		mutes[index].focus_neighbor_left = mute_left.get_path()
+		mutes[index].focus_neighbor_right = mute_right.get_path()
 	var history := _focus_stops(_history_buttons)
 	for extra in [
 		_clear_button, _history_sort_button, _history_copy_button,

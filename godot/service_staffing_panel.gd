@@ -244,6 +244,17 @@ func _init() -> void:
 	add_child(_live)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Data rows/details and numeric status lines stay explicitly LTR while the
+	# section mirrors as a unit (docs/16 §11c).
+	_summary.text_direction = Control.TEXT_DIRECTION_LTR
+	_filter_note.text_direction = Control.TEXT_DIRECTION_LTR
+	_reason.text_direction = Control.TEXT_DIRECTION_LTR
+	_status.text_direction = Control.TEXT_DIRECTION_LTR
+	_live.text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for detail in _details:
+		detail.text_direction = Control.TEXT_DIRECTION_LTR
 	_refresh_titles()
 	_render_state(_empty_state())
 
@@ -682,6 +693,15 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
+	return _handle_pad_logical(action)
+
+
+func _handle_pad_logical(action: String) -> bool:
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -705,9 +725,9 @@ func handle_pad(action: String) -> bool:
 	if has_filter_focus():
 		match action:
 			"ui_left":
-				return cycle_filter(1 if is_layout_rtl() else -1)
+				return cycle_filter(-1)
 			"ui_right":
-				return cycle_filter(-1 if is_layout_rtl() else 1)
+				return cycle_filter(1)
 			"ui_accept":
 				return handle_accept()
 			"ui_up":
@@ -748,6 +768,11 @@ func handle_accept() -> bool:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_staffing()
 		return true
@@ -767,17 +792,17 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 		KEY_ESCAPE, KEY_B:
 			return false
 		KEY_UP:
-			return handle_pad("ui_up")
+			return _handle_pad_logical("ui_up")
 		KEY_DOWN:
-			return handle_pad("ui_down")
+			return _handle_pad_logical("ui_down")
 		KEY_LEFT:
 			if has_filter_focus():
-				return handle_pad("ui_left")
-			return handle_pad("ui_up")
+				return _handle_pad_logical("ui_left")
+			return _handle_pad_logical("ui_up")
 		KEY_RIGHT:
 			if has_filter_focus():
-				return handle_pad("ui_right")
-			return handle_pad("ui_down")
+				return _handle_pad_logical("ui_right")
+			return _handle_pad_logical("ui_down")
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			if shift:
 				return false

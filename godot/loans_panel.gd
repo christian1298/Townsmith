@@ -29,6 +29,7 @@ signal borrow_requested(amount: float)
 
 const UiMotion = preload("res://ui_motion.gd")
 const Design = preload("res://ui_theme.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const MAX_ROWS := 8
 const REVEAL_SECONDS := 0.10
@@ -451,6 +452,22 @@ func _init() -> void:
 	confirm_row.add_child(_cancel_button)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Numeric loan/confirm forms, rows, and inputs stay explicitly LTR while
+	# the section mirrors as a unit (docs/16 §11c).
+	UiDirection.apply_ltr_value(_amount_edit)
+	UiDirection.apply_ltr_value(_borrow_amount_edit)
+	for label in [
+		_summary, _reason, _status, _live, _confirm_label, _confirm_treasury,
+		_confirm_principal, _amount_label, _confirm_error, _borrow_unavailable,
+		_borrow_label, _borrow_rate, _borrow_payment, _borrow_total,
+		_borrow_limit, _borrow_treasury, _borrow_amount_label, _borrow_error,
+	]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for widget in _row_widgets:
+		for key in ["title", "detail1", "detail2", "detail3", "button"]:
+			var control: Control = widget.get(key, null)
+			if control != null:
+				control.text_direction = Control.TEXT_DIRECTION_LTR
 	_refresh_labels()
 	_apply_state()
 
@@ -1287,6 +1304,11 @@ func action_focus_neighbors_ok() -> bool:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_loans()
 		return true
@@ -1558,6 +1580,11 @@ func handle_accept() -> bool:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if _confirm_open:
 		var on_amount := _amount_control_focused()
 		match action:
@@ -2377,8 +2404,7 @@ func _on_sort_pressed() -> void:
 func _cycle_sort_focus(step: int) -> bool:
 	if not has_sort_focus():
 		return false
-	var effective := -step if is_layout_rtl() else step
-	return cycle_sort(effective)
+	return cycle_sort(step)
 
 
 func _refresh_labels() -> void:
@@ -3854,16 +3880,29 @@ func _wire_focus_ring() -> void:
 			and _borrow_amount_inc != null:
 		var borrow_cancel_path := _borrow_cancel_button.get_path() \
 			if _borrow_cancel_button != null else NodePath("")
-		_borrow_amount_dec.focus_neighbor_left = _borrow_amount_dec.get_path()
-		_borrow_amount_dec.focus_neighbor_right = _borrow_amount_edit.get_path()
+		var borrow_dec_left: NodePath = _borrow_amount_dec.get_path()
+		var borrow_dec_right: NodePath = _borrow_amount_edit.get_path()
+		var borrow_edit_left: NodePath = _borrow_amount_dec.get_path()
+		var borrow_edit_right: NodePath = _borrow_amount_inc.get_path()
+		var borrow_inc_left: NodePath = _borrow_amount_edit.get_path()
+		var borrow_inc_right: NodePath = _borrow_amount_inc.get_path()
+		if is_layout_rtl():
+			borrow_dec_left = _borrow_amount_edit.get_path()
+			borrow_dec_right = _borrow_amount_dec.get_path()
+			borrow_edit_left = _borrow_amount_inc.get_path()
+			borrow_edit_right = _borrow_amount_dec.get_path()
+			borrow_inc_left = _borrow_amount_inc.get_path()
+			borrow_inc_right = _borrow_amount_edit.get_path()
+		_borrow_amount_dec.focus_neighbor_left = borrow_dec_left
+		_borrow_amount_dec.focus_neighbor_right = borrow_dec_right
 		_borrow_amount_dec.focus_neighbor_top = borrow_cancel_path
 		_borrow_amount_dec.focus_neighbor_bottom = borrow_cancel_path
-		_borrow_amount_edit.focus_neighbor_left = _borrow_amount_dec.get_path()
-		_borrow_amount_edit.focus_neighbor_right = _borrow_amount_inc.get_path()
+		_borrow_amount_edit.focus_neighbor_left = borrow_edit_left
+		_borrow_amount_edit.focus_neighbor_right = borrow_edit_right
 		_borrow_amount_edit.focus_neighbor_top = borrow_cancel_path
 		_borrow_amount_edit.focus_neighbor_bottom = borrow_cancel_path
-		_borrow_amount_inc.focus_neighbor_left = _borrow_amount_edit.get_path()
-		_borrow_amount_inc.focus_neighbor_right = _borrow_amount_inc.get_path()
+		_borrow_amount_inc.focus_neighbor_left = borrow_inc_left
+		_borrow_amount_inc.focus_neighbor_right = borrow_inc_right
 		_borrow_amount_inc.focus_neighbor_top = borrow_cancel_path
 		_borrow_amount_inc.focus_neighbor_bottom = borrow_cancel_path
 		if _borrow_confirm_button != null and _borrow_cancel_button != null:
@@ -3878,16 +3917,29 @@ func _wire_focus_ring() -> void:
 		_cancel_button.focus_neighbor_right = _confirm_button.get_path()
 	if _amount_edit != null and _amount_dec_button != null and _amount_inc_button != null:
 		var cancel_path := _cancel_button.get_path() if _cancel_button != null else NodePath("")
-		_amount_dec_button.focus_neighbor_left = _amount_dec_button.get_path()
-		_amount_dec_button.focus_neighbor_right = _amount_edit.get_path()
+		var dec_left: NodePath = _amount_dec_button.get_path()
+		var dec_right: NodePath = _amount_edit.get_path()
+		var edit_left: NodePath = _amount_dec_button.get_path()
+		var edit_right: NodePath = _amount_inc_button.get_path()
+		var inc_left: NodePath = _amount_edit.get_path()
+		var inc_right: NodePath = _amount_inc_button.get_path()
+		if is_layout_rtl():
+			dec_left = _amount_edit.get_path()
+			dec_right = _amount_dec_button.get_path()
+			edit_left = _amount_inc_button.get_path()
+			edit_right = _amount_dec_button.get_path()
+			inc_left = _amount_inc_button.get_path()
+			inc_right = _amount_edit.get_path()
+		_amount_dec_button.focus_neighbor_left = dec_left
+		_amount_dec_button.focus_neighbor_right = dec_right
 		_amount_dec_button.focus_neighbor_top = cancel_path
 		_amount_dec_button.focus_neighbor_bottom = cancel_path
-		_amount_edit.focus_neighbor_left = _amount_dec_button.get_path()
-		_amount_edit.focus_neighbor_right = _amount_inc_button.get_path()
+		_amount_edit.focus_neighbor_left = edit_left
+		_amount_edit.focus_neighbor_right = edit_right
 		_amount_edit.focus_neighbor_top = cancel_path
 		_amount_edit.focus_neighbor_bottom = cancel_path
-		_amount_inc_button.focus_neighbor_left = _amount_edit.get_path()
-		_amount_inc_button.focus_neighbor_right = _amount_inc_button.get_path()
+		_amount_inc_button.focus_neighbor_left = inc_left
+		_amount_inc_button.focus_neighbor_right = inc_right
 		_amount_inc_button.focus_neighbor_top = cancel_path
 		_amount_inc_button.focus_neighbor_bottom = cancel_path
 		if _confirm_button != null and _cancel_button != null:
@@ -3933,10 +3985,20 @@ func _wire_action_neighbors() -> void:
 			anchor = sort_control
 		if _copy_enabled() and _export_enabled():
 			# Copy -> Export -> Sort -> Copy is one closed action ring.
-			_copy_button.focus_neighbor_left = sort_control.get_path()
-			_export_button.focus_neighbor_right = sort_control.get_path()
-			_sort_button.focus_neighbor_left = _export_button.get_path()
-			_sort_button.focus_neighbor_right = _copy_button.get_path()
+			if is_layout_rtl():
+				_copy_button.focus_neighbor_left = _export_button.get_path()
+				_copy_button.focus_neighbor_right = sort_control.get_path()
+				_export_button.focus_neighbor_left = sort_control.get_path()
+				_export_button.focus_neighbor_right = _copy_button.get_path()
+				_sort_button.focus_neighbor_left = _copy_button.get_path()
+				_sort_button.focus_neighbor_right = _export_button.get_path()
+			else:
+				_copy_button.focus_neighbor_left = sort_control.get_path()
+				_copy_button.focus_neighbor_right = _export_button.get_path()
+				_export_button.focus_neighbor_left = _copy_button.get_path()
+				_export_button.focus_neighbor_right = sort_control.get_path()
+				_sort_button.focus_neighbor_left = _export_button.get_path()
+				_sort_button.focus_neighbor_right = _copy_button.get_path()
 			_sort_button.focus_neighbor_top = anchor.get_path()
 			_sort_button.focus_neighbor_bottom = _copy_button.get_path()
 			_copy_button.focus_neighbor_top = sort_control.get_path()

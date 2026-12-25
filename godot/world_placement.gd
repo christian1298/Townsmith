@@ -5521,7 +5521,12 @@ func _apply_ui_direction() -> void:
 		hud_panel, placement_stats, weather_forecast, campaign_panel,
 		campaign_toast, bulldoze_button, _save_status_label, modal_label,
 		road_width_row, bulldoze_label,
-		dashboard_panel, dashboard_text, settlement_rename_panel,
+		dashboard_panel, dashboard_text, dashboard_index, demand_panel,
+		production_panel, zone_mix_panel, district_budget_panel, budget_panel,
+		happiness_panel, zone_growth_panel, maintenance_panel, advisor_panel,
+		loans_panel, season_panel, service_staffing_panel, age_roadmap_panel,
+		events_summary_panel, construction_queue_panel,
+		settlement_rename_panel,
 		citizen_panel, _build_pad, stamp_chip, stamp_button, stalled_chip,
 		stalled_action_button, stalled_copy_button, stalled_export_button,
 		move_chip, terraform_chip, pedestrian_chip,
@@ -5537,6 +5542,24 @@ func _apply_ui_direction() -> void:
 	for root in roots:
 		if root is Control and is_instance_valid(root):
 			UiDirection.apply_root(root, direction)
+	# Horizontal focus neighbors on the F1 dashboard sub-panels depend on the
+	# effective layout direction (Left/Right mirror in RTL). Re-wire them after
+	# the direction change so locale switches at runtime keep arrows matched.
+	for dashboard_panel_root in [
+		dashboard_index, demand_panel, budget_panel, happiness_panel,
+		production_panel, zone_mix_panel, zone_growth_panel,
+		district_budget_panel, events_summary_panel, construction_queue_panel,
+		service_staffing_panel, age_roadmap_panel, season_panel, loans_panel,
+		maintenance_panel, advisor_panel,
+	]:
+		if dashboard_panel_root == null or not is_instance_valid(dashboard_panel_root):
+			continue
+		if dashboard_panel_root.has_method("_wire_focus_ring"):
+			dashboard_panel_root.call("_wire_focus_ring")
+		if dashboard_panel_root.has_method("_wire_action_neighbors"):
+			dashboard_panel_root.call("_wire_action_neighbors")
+		if dashboard_panel_root.has_method("_wire_history_neighbors"):
+			dashboard_panel_root.call("_wire_history_neighbors")
 	for panel in [pause_menu, controls_help, perf_hud, data_table, photo_gallery]:
 		if panel != null and is_instance_valid(panel) and panel.has_method("apply_direction"):
 			panel.apply_direction(direction)

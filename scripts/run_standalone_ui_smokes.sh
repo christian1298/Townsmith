@@ -107,6 +107,7 @@ SMOKES=(
   smoke_advisor_actions
   smoke_land_value_overlay
   smoke_rtl_world_hud
+  smoke_rtl_panels
   smoke_radius_preview
   smoke_road_access
   smoke_debt_panel
