@@ -556,6 +556,12 @@ matrix: every theme at every UI scale, 54 PNGs at 1920x1080.
 - Output: `/tmp/opencode/ui-matrix/<theme>/<scale>/<view>.png`
   (`VISUAL_MATRIX_DIR` overrides). PNGs are review artifacts and are never
   committed.
+- Each successful run manages only `<out>/<theme>/<scale>/*.png`: stale matrix
+  PNGs from earlier runs are removed before the current captures are published,
+  other files under `<out>` are left untouched, and `images=` counts only the
+  files produced by this run. Missing or unexpected matrix PNGs fail the run.
+  `./scripts/visual_matrix.sh --self-test` checks this with a fake capture and
+  needs neither Godot nor a display.
 - The three matrix themes are the three Settings **Theme** modes
   (`dark`, `light`, `high_contrast`, §7.1), each applied through
   `UiTheme.apply_mode()`. The separate `high_contrast` **color mode**
