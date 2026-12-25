@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags: [release, m0, vertical-slice]
 ---
 
@@ -99,7 +99,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 
 ### Editor and save feedback (2026-12-06)
 
-- Blueprint editor: 2 m/s fly speed (Shift 3×), per-material vertex colours, X-cycled `1x1x1` / `1x2x1 (door)` / `2x1x1` / `line` / `box` tools, `M`/`Shift+M` mirror X/Z, and chunk-local remesh (75 chunks → touched chunk + boundary neighbour). The brush cycle was unbound in #719 and is fixed in #725. Markers: `EDITOR_SMOKE ... status=ok`, `EDITOR_CHUNK_MESH checks=7`, `EDITOR_SURFACE checks=8 shader=ok`, `EDITOR_SHAPES checks=16 line=1 box=1 mirror=1`.
+- Blueprint editor: 2 m/s fly speed (Shift 3×), per-material vertex colours, X-cycled `1x1x1` / `1x2x1 (door)` / `2x1x1` / `line` / `box` tools, `M`/`Shift+M` mirror X/Z, and chunk-local remesh (75 chunks → touched chunk + boundary neighbour). The brush cycle was unbound in #719 and is fixed in #725. Markers: `EDITOR_SMOKE ... status=ok`, `EDITOR_CHUNK_MESH checks=9`, `EDITOR_SURFACE checks=8 shader=ok`, `EDITOR_SHAPES checks=16 line=1 box=1 mirror=1`.
 - Doors: the door brush places a real `DoorSpec` (camera-derived axis, left hinge) and `E` toggles open/closed with an atomic `door.blocked` check; undo/redo restores the door entity (closed/open) with the voxels; a plain voxel edit still prunes orphan doors. Marker: `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1`.
 - Editor guide: [[98 - Blueprint Editor Guide]] documents the verified controls, materials, brushes, remesh, limits, and troubleshooting.
 - Authoring: optional package metadata (`name`/`author`/`tags`, #729), an in-editor controls overlay on `?`/F12 (`EDITOR_HELP checks=8 rows=19`, #730), rectangular selection copy/cut/paste on `V` (`EDITOR_SELECTION checks=13 copy=1 cut=1 paste=1`, #731), and line/box/mirror tools (`EDITOR_SHAPES checks=16`, #734).
