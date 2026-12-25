@@ -1,6 +1,7 @@
 extends VBoxContainer
 
 signal escape_requested
+signal recipe_switch_requested(placement_id: int, recipe_id: String)
 
 ## Read-only "Resources & production" section for the F1 city dashboard.
 ##
@@ -35,6 +36,13 @@ signal escape_requested
 ## deterministic model order (placement id ascending, then name, kind, and
 ## input order tie) as localized TSV, independent of the current site filter,
 ## sort mode, and 12-row display cap; Ctrl+C copies while the section owns focus.
+##
+## A focusable Recipe action switches the selected workshop site between the
+## bridge-provided `available_recipes`. The panel emits
+## `recipe_switch_requested(placement_id, recipe_id)` and never mutates its
+## local rows; the world calls `world_set_workshop_recipe` and feeds the
+## result back through `apply_recipe_result()`. Refusals surface in the status
+## line and polite live region with localized reasons and leave state unchanged.
 
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -95,6 +103,7 @@ var _filter_status: Label
 var _sort_button: Button
 var _sort_status: Label
 var _action_bar: HBoxContainer
+var _recipe_button: Button
 var _copy_button: Button
 var _export_button: Button
 var _status: Label
@@ -134,6 +143,12 @@ var _last_export_result: Dictionary = {}
 var _export_dir := ""
 var _export_max_rows := MAX_EXPORT_ROWS
 var _export_max_bytes := MAX_EXPORT_BYTES
+var _available_recipes: Array[Dictionary] = []
+var _recipe_target_id := -1
+var _recipe_target_name := ""
+var _recipe_target_recipe_id := ""
+var _recipe_requests := 0
+var _last_recipe_result: Dictionary = {}
 
 
 func _init() -> void:
@@ -316,6 +331,7 @@ func _init() -> void:
 		var button := _make_row_button("Site%dRow" % index)
 		button.set_meta("production_key", "site:%d" % index)
 		button.pressed.connect(_on_site_pressed.bind(index))
+		button.focus_entered.connect(_on_site_row_focus_entered.bind(index))
 		block.add_child(button)
 
 		var detail := _make_detail_label("Site%dDetail" % index)
@@ -340,6 +356,13 @@ func _init() -> void:
 	_action_bar.add_theme_constant_override("separation", 6)
 	_action_bar.visible = false
 	add_child(_action_bar)
+
+	_recipe_button = _make_action_button("Recipe", "ProductionRecipe")
+	_recipe_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_recipe_button.visible = false
+	_recipe_button.disabled = true
+	_recipe_button.pressed.connect(_on_recipe_pressed)
+	_action_bar.add_child(_recipe_button)
 
 	_copy_button = _make_action_button("Copy", "ProductionCopy")
 	_copy_button.pressed.connect(_on_copy_pressed)
@@ -460,6 +483,7 @@ func refresh(data: Dictionary) -> Dictionary:
 			if site is Dictionary:
 				_all_sites.append(site)
 				sites_array.append(site)
+	_parse_available_recipes(source)
 
 	var site_count := int(source.get("site_count", mini(sites_array.size(), MAX_SITE_ROWS))) if ok else 0
 	var overflow := int(source.get("overflow_sites", maxi(0, sites_array.size() - MAX_SITE_ROWS)))
@@ -496,6 +520,7 @@ func refresh(data: Dictionary) -> Dictionary:
 	var total_slots := int(source.get("total_slots", 0)) if open else 0
 
 	_visible_site_count = shown
+	_select_recipe_target()
 	_state = {
 		"ok": ok,
 		"open": open,
@@ -688,6 +713,294 @@ func sort_a11y_description() -> String:
 	return str(_sort_button.accessibility_description) if _sort_button != null else ""
 
 
+func recipe_button() -> Button:
+	return _recipe_button
+
+
+func recipe_button_text() -> String:
+	if _recipe_button == null or not _recipe_button.visible:
+		return ""
+	return _recipe_button.text
+
+
+func recipe_button_visible() -> bool:
+	return _recipe_button != null and _recipe_button.is_visible_in_tree() \
+		and _recipe_button.visible
+
+
+func recipe_button_enabled() -> bool:
+	return _recipe_button != null and _recipe_button.visible \
+		and not _recipe_button.disabled
+
+
+func recipe_target_id() -> int:
+	return _recipe_target_id
+
+
+func recipe_target_recipe_id() -> String:
+	return _recipe_target_recipe_id
+
+
+func recipe_available_ids() -> Array:
+	var ids: Array = []
+	for recipe in _available_recipes:
+		ids.append(str(recipe.get("id", "")))
+	return ids
+
+
+func recipe_requests() -> int:
+	return _recipe_requests
+
+
+func last_recipe_result() -> Dictionary:
+	return _last_recipe_result.duplicate(true)
+
+
+func focus_recipe() -> bool:
+	if _recipe_button == null or not _recipe_button.is_visible_in_tree() \
+			or not _recipe_button.visible or _recipe_button.disabled:
+		return false
+	_recipe_button.grab_focus()
+	return _recipe_button.has_focus()
+
+
+func has_recipe_focus() -> bool:
+	return _recipe_button != null and _recipe_button.visible \
+		and _recipe_button.has_focus()
+
+
+func _recipe_action_available() -> bool:
+	return _recipe_button != null and _recipe_button.visible \
+		and not _recipe_button.disabled
+
+
+func _recipe_display_name(id: String, fallback: String = "") -> String:
+	if id.is_empty():
+		return fallback if not fallback.is_empty() else DASH
+	var name := _resource_name(id, fallback)
+	if name.is_empty():
+		return id
+	return name
+
+
+func _parse_available_recipes(source: Dictionary) -> void:
+	_available_recipes = []
+	var raw = source.get("available_recipes", null)
+	if not (raw is Array):
+		raw = source.get("recipes", [])
+	if not (raw is Array):
+		return
+	var seen: Dictionary = {}
+	for entry in (raw as Array):
+		if not (entry is Dictionary):
+			continue
+		var row: Dictionary = entry
+		var id := str(row.get("id", "")).strip_edges()
+		if id.is_empty() or seen.has(id):
+			continue
+		if row.has("workshop") and not bool(row.get("workshop", true)):
+			continue
+		seen[id] = true
+		_available_recipes.append({
+			"id": id,
+			"name": str(row.get("name", "")),
+			"workshop": true,
+		})
+
+
+func _site_recipe_id(site: Dictionary) -> String:
+	var recipe_value = site.get("recipe", null)
+	if recipe_value is Dictionary:
+		return str((recipe_value as Dictionary).get("id", ""))
+	var fallback = site.get("recipe_id", null)
+	if fallback is String or fallback is StringName:
+		return str(fallback)
+	return ""
+
+
+func _select_recipe_target() -> void:
+	var target: Dictionary = {}
+	if _recipe_target_id >= 0:
+		for site in _all_sites:
+			if int(site.get("placement_id", -1)) == _recipe_target_id \
+					and str(site.get("kind", "")) == "workshop":
+				target = site
+				break
+	if target.is_empty():
+		for site in _all_sites:
+			if str(site.get("kind", "")) == "workshop":
+				target = site
+				break
+	if target.is_empty():
+		_recipe_target_id = -1
+		_recipe_target_name = ""
+		_recipe_target_recipe_id = ""
+		return
+	_recipe_target_id = int(target.get("placement_id", -1))
+	var display_name := str(target.get("name", "")).strip_edges()
+	if display_name.is_empty():
+		display_name = "#%d" % _recipe_target_id
+	_recipe_target_name = display_name
+	_recipe_target_recipe_id = _site_recipe_id(target)
+
+
+func _next_recipe_id() -> String:
+	if _recipe_target_id < 0 or _available_recipes.is_empty():
+		return ""
+	for recipe in _available_recipes:
+		var id := str(recipe.get("id", ""))
+		if not id.is_empty() and id != _recipe_target_recipe_id:
+			return id
+	return ""
+
+
+func _refresh_recipe_button() -> void:
+	if _recipe_button == null:
+		return
+	var populated := bool(_state.get("ok", false)) and bool(_state.get("open", false)) \
+		and not _all_sites.is_empty()
+	var has_target := populated and _recipe_target_id >= 0
+	_recipe_button.visible = has_target
+	if not has_target:
+		_recipe_button.disabled = true
+		return
+	var current_id := _recipe_target_recipe_id
+	var current_name := _recipe_display_name(current_id) if not current_id.is_empty() else DASH
+	var next_id := _next_recipe_id()
+	var next_name := _recipe_display_name(next_id) if not next_id.is_empty() else ""
+	if next_id.is_empty():
+		_recipe_button.text = _t(
+			"base.ui.production.recipe.button_static",
+			"Recipe: {current}",
+			{"current": current_name}
+		)
+		_recipe_button.disabled = true
+		_recipe_button.accessibility_name = _clip(
+			_t("base.ui.production.recipe.a11y_name", "Change workshop recipe"),
+			A11Y_NAME_LIMIT
+		)
+		_recipe_button.accessibility_description = _clip(
+			_t(
+				"base.ui.production.recipe.a11y_static",
+				"Site #{id} uses {current}; no other recipe is available.",
+				{"id": _fmt_int(_recipe_target_id), "current": current_name}
+			),
+			A11Y_DESCRIPTION_LIMIT
+		)
+		return
+	_recipe_button.disabled = false
+	_recipe_button.text = _t(
+		"base.ui.production.recipe.button",
+		"Recipe: {current} → {next}",
+		{"current": current_name, "next": next_name}
+	)
+	_recipe_button.accessibility_name = _clip(
+		_t("base.ui.production.recipe.a11y_name", "Change workshop recipe"),
+		A11Y_NAME_LIMIT
+	)
+	_recipe_button.accessibility_description = _clip(
+		_t(
+			"base.ui.production.recipe.a11y_desc",
+			"Site #{id} ({name}): {current} → {next}. Activate to switch.",
+			{
+				"id": _fmt_int(_recipe_target_id),
+				"name": _recipe_target_name,
+				"current": current_name,
+				"next": next_name,
+			}
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func _request_recipe_switch() -> bool:
+	if not is_visible_in_tree() or _recipe_target_id < 0:
+		return false
+	var next_id := _next_recipe_id()
+	if next_id.is_empty():
+		return false
+	_recipe_requests += 1
+	recipe_switch_requested.emit(_recipe_target_id, next_id)
+	return true
+
+
+func _on_recipe_pressed() -> void:
+	if _recipe_button != null and _recipe_button.visible and not _recipe_button.disabled:
+		_recipe_button.grab_focus()
+	_request_recipe_switch()
+
+
+func _on_site_row_focus_entered(index: int) -> void:
+	if index < 0 or index >= _site_data.size():
+		return
+	var site: Dictionary = _site_data[index]
+	if str(site.get("kind", "")) != "workshop":
+		return
+	var id := int(site.get("placement_id", -1))
+	if id < 0 or id == _recipe_target_id:
+		return
+	_recipe_target_id = id
+	var display_name := str(site.get("name", "")).strip_edges()
+	if display_name.is_empty():
+		display_name = "#%d" % id
+	_recipe_target_name = display_name
+	_recipe_target_recipe_id = _site_recipe_id(site)
+	_refresh_recipe_button()
+
+
+## Feed the authoritative bridge mutation result back into the panel status and
+## polite live region. Never mutates rows or recipes; the next refresh reads the
+## bridge state.
+func apply_recipe_result(result: Dictionary) -> void:
+	var source: Dictionary = result if result is Dictionary else {}
+	_last_recipe_result = source.duplicate(true)
+	if bool(source.get("ok", false)):
+		var recipe_id := str(source.get("recipe_id", ""))
+		var recipe_name := _recipe_display_name(recipe_id, str(source.get("recipe_name", "")))
+		var placement_id := int(source.get("placement_id", _recipe_target_id))
+		var msg := _t(
+			"base.ui.production.recipe.changed",
+			"Recipe for site #{id} changed to {recipe}.",
+			{"id": _fmt_int(placement_id), "recipe": recipe_name}
+		)
+		Design.set_color_role(_status, &"font_color", STATUS_ROLE)
+		_set_status(msg)
+		_announce(msg, "recipe")
+		return
+	var code := str(source.get("error_code", source.get("code", "")))
+	if code.is_empty():
+		code = "unknown"
+	var reason := _recipe_error_label(code)
+	var msg := _t(
+		"base.ui.production.recipe.refused",
+		"Recipe change refused: {reason} ({code}).",
+		{"reason": reason, "code": code}
+	)
+	Design.set_color_role(_status, &"font_color", DEFICIT_ROLE)
+	_set_status(msg)
+	_announce(msg, "recipe")
+
+
+func _recipe_error_label(code: String) -> String:
+	var fallback: String = str({
+		"content_read_only": "Read-only content.",
+		"unknown_placement": "Placement not found.",
+		"unknown_site": "Industry site not found.",
+		"not_workshop": "This site is not a workshop.",
+		"unknown_recipe": "Unknown recipe.",
+		"recipe_not_workshop": "Recipe needs no workshop.",
+		"same_recipe": "Recipe already in use.",
+		"invalid_seed": "Invalid world seed.",
+		"invalid_placement": "Invalid placement id.",
+		"seed_mismatch": "World seed mismatch.",
+		"no_world": "No world open.",
+		"no_jobs": "Site has no job slots.",
+		"industry_closed": "No industry store open.",
+		"industry_failed": "Workshop recipe not changed.",
+	}.get(code, "Recipe change failed."))
+	return _t("base.ui.production.recipe.error.%s" % code, fallback)
+
+
 func focus_sort_available() -> bool:
 	return _sort_button != null and _sort_button.visible \
 		and not _sort_button.disabled
@@ -874,6 +1187,14 @@ func toggle_site(index: int) -> bool:
 	_collapse_all()
 	if expanding:
 		_site_expanded[orig] = true
+		var site: Dictionary = _site_data[index]
+		if str(site.get("kind", "")) == "workshop":
+			var id := int(site.get("placement_id", -1))
+			if id >= 0 and id != _recipe_target_id:
+				_recipe_target_id = id
+				_recipe_target_name = _site_display_name(index)
+				_recipe_target_recipe_id = _site_recipe_id(site)
+				_refresh_recipe_button()
 	_refresh_row_states()
 	var site_name := _site_display_name(index)
 	_announce(_t(
@@ -1147,12 +1468,16 @@ func last_announcement_kind() -> String:
 
 
 func has_action_focus() -> bool:
+	if _recipe_button != null and _recipe_button.visible and _recipe_button.has_focus():
+		return true
 	if _copy_button != null and _copy_button.has_focus():
 		return true
 	return _export_button != null and _export_button.has_focus()
 
 
 func focused_action() -> String:
+	if _recipe_button != null and _recipe_button.visible and _recipe_button.has_focus():
+		return "recipe"
 	if _copy_button != null and _copy_button.has_focus():
 		return "copy"
 	if _export_button != null and _export_button.has_focus():
@@ -1179,7 +1504,10 @@ func focus_export() -> bool:
 func action_focus_neighbors_ok() -> bool:
 	if _copy_button == null or _export_button == null:
 		return false
-	for button in [_copy_button, _export_button]:
+	var buttons: Array = [_copy_button, _export_button]
+	if _recipe_action_available():
+		buttons.append(_recipe_button)
+	for button in buttons:
 		if not button.has_theme_stylebox_override("focus"):
 			return false
 		if button.focus_mode != Control.FOCUS_ALL:
@@ -1193,6 +1521,8 @@ func action_focus_neighbors_ok() -> bool:
 
 
 func _release_action_focus() -> void:
+	if _recipe_button != null and _recipe_button.has_focus():
+		_recipe_button.release_focus()
 	if _copy_button != null and _copy_button.has_focus():
 		_copy_button.release_focus()
 	if _export_button != null and _export_button.has_focus():
@@ -1200,7 +1530,11 @@ func _release_action_focus() -> void:
 
 
 func _switch_action(step: int) -> void:
-	var actions: Array = [_copy_button, _export_button]
+	var actions: Array = []
+	if _recipe_action_available():
+		actions.append(_recipe_button)
+	actions.append(_copy_button)
+	actions.append(_export_button)
 	var index := 0
 	for i in actions.size():
 		if (actions[i] as Button).has_focus():
@@ -1211,7 +1545,9 @@ func _switch_action(step: int) -> void:
 
 
 func _activate_action() -> void:
-	if _copy_button != null and _copy_button.has_focus():
+	if _recipe_button != null and _recipe_button.visible and _recipe_button.has_focus():
+		_request_recipe_switch()
+	elif _copy_button != null and _copy_button.has_focus():
 		copy_production()
 	elif _export_button != null and _export_button.has_focus():
 		export_production()
@@ -1908,6 +2244,8 @@ func a11y_snapshot() -> Dictionary:
 			"description": sort_a11y_description(),
 		},
 		"sort_status": str(_sort_status.accessibility_name) if _sort_status != null else "",
+		"recipe": str(_recipe_button.accessibility_name) if _recipe_button != null else "",
+		"recipe_desc": str(_recipe_button.accessibility_description) if _recipe_button != null else "",
 		"copy": str(_copy_button.accessibility_name) if _copy_button != null else "",
 		"copy_desc": str(_copy_button.accessibility_description) if _copy_button != null else "",
 		"export": str(_export_button.accessibility_name) if _export_button != null else "",
@@ -1929,6 +2267,7 @@ func _render_state(previous_action: String = "") -> void:
 		_copy_button.disabled = not populated_actions
 	if _export_button != null:
 		_export_button.disabled = not populated_actions
+	_refresh_recipe_button()
 	if not populated_actions:
 		_release_action_focus()
 	if not ok:
@@ -1946,7 +2285,10 @@ func _render_state(previous_action: String = "") -> void:
 	_refresh_row_states()
 	_wire_focus_ring()
 	if populated_actions and previous_action != "" and focused_action().is_empty():
-		if previous_action == "copy":
+		if previous_action == "recipe":
+			if not focus_recipe():
+				focus_copy()
+		elif previous_action == "copy":
 			focus_copy()
 		else:
 			focus_export()
@@ -2073,6 +2415,9 @@ func _apply_empty(reason: String) -> void:
 		_sort_status.accessibility_description = ""
 	if _action_bar != null:
 		_action_bar.visible = false
+	if _recipe_button != null:
+		_recipe_button.visible = false
+		_recipe_button.disabled = true
 	if _copy_button != null:
 		_copy_button.disabled = true
 	if _export_button != null:
@@ -2944,15 +3289,27 @@ func _wire_focus_ring() -> void:
 func _wire_action_neighbors() -> void:
 	if _copy_button == null or _export_button == null or not is_inside_tree():
 		return
-	_copy_button.focus_neighbor_left = _export_button.get_path()
-	_copy_button.focus_neighbor_right = _export_button.get_path()
-	_export_button.focus_neighbor_left = _copy_button.get_path()
-	_export_button.focus_neighbor_right = _copy_button.get_path()
+	var recipe_on := _recipe_action_available()
+	if recipe_on:
+		_recipe_button.focus_neighbor_left = _export_button.get_path()
+		_recipe_button.focus_neighbor_right = _copy_button.get_path()
+		_copy_button.focus_neighbor_left = _recipe_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _recipe_button.get_path()
+	else:
+		_copy_button.focus_neighbor_left = _export_button.get_path()
+		_copy_button.focus_neighbor_right = _export_button.get_path()
+		_export_button.focus_neighbor_left = _copy_button.get_path()
+		_export_button.focus_neighbor_right = _copy_button.get_path()
 	if _rows.is_empty():
 		var fallback: Control = _search_edit \
 			if filter_visible() and _search_edit != null else _copy_button
 		_copy_button.focus_neighbor_top = fallback.get_path()
 		_export_button.focus_neighbor_top = fallback.get_path()
+		if _recipe_button != null:
+			_recipe_button.focus_neighbor_top = fallback.get_path()
+			_recipe_button.focus_neighbor_bottom = fallback.get_path()
 		_copy_button.focus_neighbor_bottom = fallback.get_path()
 		_export_button.focus_neighbor_bottom = fallback.get_path()
 		return
@@ -2964,6 +3321,9 @@ func _wire_action_neighbors() -> void:
 	_export_button.focus_neighbor_top = last_row.get_path()
 	_copy_button.focus_neighbor_bottom = bottom.get_path()
 	_export_button.focus_neighbor_bottom = bottom.get_path()
+	if _recipe_button != null:
+		_recipe_button.focus_neighbor_top = last_row.get_path()
+		_recipe_button.focus_neighbor_bottom = bottom.get_path()
 
 
 func _site_orig(index: int) -> int:

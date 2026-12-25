@@ -186,6 +186,7 @@ SMOKES=(
   smoke_minimap_construction
   smoke_minimap_events
   smoke_production_export
+  smoke_production_recipe
   smoke_service_staffing_export
   smoke_locate_export
   smoke_achievements_sort

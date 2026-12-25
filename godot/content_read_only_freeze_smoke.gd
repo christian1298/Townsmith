@@ -180,6 +180,7 @@ func _mutator_cases(s: int, package: String) -> Array:
 		["economy_repay_loan", "dict", "economy_repay_loan", [s, 0, 10.0]],
 		["economy_clear", "bool", "economy_clear", []],
 		["industry_add_site", "dict", "industry_add_site", [s, 1, "lumberjack"]],
+		["world_set_workshop_recipe", "dict", "world_set_workshop_recipe", [s, 1, "clothing"]],
 		["industry_remove_site", "bool", "industry_remove_site", [1]],
 		["industry_tick", "dict", "industry_tick", [s, 1.0]],
 		["industry_clear", "bool", "industry_clear", []],

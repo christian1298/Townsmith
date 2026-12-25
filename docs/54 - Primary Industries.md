@@ -2,7 +2,7 @@
 title: Primary Industries
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - phase-3
@@ -138,7 +138,7 @@ Workshops turn primary goods into processed goods through a small built-in recip
 | `planks` | wood 2 | planks 1 | 0.5 worker-days |
 | `clothing` | hides 2 | clothing 1 | 1.0 worker-days |
 
-A `workshop` site stores an optional recipe id (default `planks`; `add_workshop_site`/`set_recipe` choose another). The same tick that produces primary goods then runs workshops in ascending placement-id order:
+A `workshop` site stores an optional recipe id (default `planks`; `add_workshop_site`/`set_recipe` choose another, and the bridge `world_set_workshop_recipe(seed, placement_id, recipe_id)` exposes the validated mutation to the F1 **Recipe** action). The same tick that produces primary goods then runs workshops in ascending placement-id order:
 
 ```text
 capacity = workers × days × power × condition_factor / work_per_unit
@@ -199,7 +199,7 @@ The selected-building line adds `· industry farm` when a site exists.
 
 ### Dashboard resources & production overview
 
-The F1 **Resources & production** section (`godot/production_panel.gd`) consumes one deterministic `production_state(seed)` bridge payload backed by the pure `core_city::production::production_overview` aggregator. It lists global stockpile rows (wood, food, hides, and construction materials) with amount/unit, produced/consumed/net per day, and status, plus bounded industry site rows (up to 12 in stable id order with an overflow count) naming the placement/building, kind, workers vs slots, output per day, status (`working`, `stalled`, `no_workers`, `no_power`, `missing`), condition, lifetime produced, and explicit `—` stock because per-site stock is not modelled. Rates reuse the same per-kind output constants and food-consumption rule as the industry tick, scaled by the current utility power share; the existing food/water/power supply shares and one-day waste/recycling summary are shown as context, while imports and recipe inputs are not modelled. A closed industry store renders `—` rows with reasons instead of fabricated zeros, and an open store with no sites shows a named empty state. The query is read-only, adds no save field, mutates no store, and changes no checksum. Headless contract: `PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_production_panel.sh`); see [[57 - Dashboard and Advisor]] §5.14 and [[100 - Manual Test Checklist]] B-100.
+The F1 **Resources & production** section (`godot/production_panel.gd`) consumes one deterministic `production_state(seed)` bridge payload backed by the pure `core_city::production::production_overview` aggregator, plus the bridge's additive `available_recipes` list for the focusable **Recipe** action. It lists global stockpile rows (wood, food, hides, and construction materials) with amount/unit, produced/consumed/net per day, and status, plus bounded industry site rows (up to 12 in stable id order with an overflow count) naming the placement/building, kind, workers vs slots, output per day, status (`working`, `stalled`, `no_workers`, `no_power`, `missing`), condition, lifetime produced, and explicit `—` stock because per-site stock is not modelled. Rates reuse the same per-kind output constants and food-consumption rule as the industry tick, scaled by the current utility power share; the existing food/water/power supply shares and one-day waste/recycling summary are shown as context, while imports and recipe inputs are not modelled. A closed industry store renders `—` rows with reasons instead of fabricated zeros, and an open store with no sites shows a named empty state. The read query adds no save field, mutates no store, and changes no checksum; the separate Recipe action calls `world_set_workshop_recipe` and persists through existing industry save state. Headless contract: `PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_production_panel.sh`) and `PRODUCTION_RECIPE status=ok checks=<n> bridge=1 switch=1 persist=1 refusal=1 readonly=1 focus=1 pad=1 copy=1 export=1 i18n=1 checksum=<16 hex>` (`scripts/smoke_production_recipe.sh`); see [[57 - Dashboard and Advisor]] §5.14 and [[100 - Manual Test Checklist]] B-100/B-328.
 
 ## 6. 30-day city loop
 
@@ -260,7 +260,7 @@ Food now reaches the city and stays at 100%; [[55 - Utilities]] keeps water and 
 - Staffing is the global nearest-workplace assignment, not industry-specific hiring.
 - `staffing` can be momentarily stale after capacity or placement changes until the next population tick.
 - Wood has a workshop consumer (planks) and hides have one (clothing); processed goods have no further consumers or trade yet.
-- Recipe selection is a core API and bridge kind (`workshop` defaults to planks); there is no in-world recipe picker yet.
+- Recipe selection is a core API, bridge kind (`workshop` defaults to planks), and the F1 **Recipe** action (planks/clothing); content-pack recipe definitions remain future work.
 - The processed-goods stockpile is one flat map of capped amounts; no per-good warehouses or transport.
 - Food supply is a single city-wide ratio; no district, market, or price effects.
 - Water, power, and rest service are in [[55 - Utilities]]; sewage, garbage, heating, and communications are not modelled.
@@ -272,5 +272,5 @@ Food now reaches the city and stays at 100%; [[55 - Utilities]] keeps water and 
 
 1. 3.8: dashboard and advisor with food/wood/hide context.
 2. Replace the O(H × W) assignment with a spatial index before scaling.
-3. Add consumers for planks and clothing (construction, trade) and a recipe picker.
+3. Add consumers for planks and clothing (construction, trade) and content-pack recipes.
 4. Tune industry rates against the treasury and the headless runner.
