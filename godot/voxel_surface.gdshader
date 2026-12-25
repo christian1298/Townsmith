@@ -13,11 +13,26 @@ render_mode diffuse_burley, specular_schlick_ggx;
 // `UV2.x` is the layer index (an integer float), written by `editor.gd` when a
 // chunk mesh is built. `atlas_layers` is the array layer count; 0 disables the
 // atlas. A mesh without UV2 samples layer 0.
+//
+// Per-layer material overrides mirror `MATERIAL_IDS` order: `tile_roughness`
+// defaults to 1.0 (the original constant roughness) and `tile_emissive` is
+// colour * energy with a zero default (no emission). Callers set them through
+// `voxel_materials.gd::apply_shader_parameters`, so absent/failed overrides
+// keep the shipped render values.
 
 uniform sampler2DArray atlas : filter_nearest, repeat_enable;
 // Layer count of `atlas`. The editor sets this beside the atlas; 0 keeps the
 // procedural-only fallback for a material with no palette array.
 uniform int atlas_layers = 0;
+// One roughness/emissive entry per palette layer (timber, stone, roof, glass,
+// door). Godot shader arrays cannot declare default values, so
+// `tile_material_overrides` gates them: 0 keeps the pre-override look
+// (roughness 1.0, no emission) for materials with no palette atlas; callers
+// set it beside the two arrays through
+// `voxel_materials.gd::apply_shader_parameters`.
+uniform int tile_material_overrides = 0;
+uniform float tile_roughness[5];
+uniform vec3 tile_emissive[5];
 // Multiplied into the sampled tile. Default is neutral; a caller may tint a
 // whole surface (hover, selection, construction state) without editing colours.
 uniform vec3 tint : source_color = vec3(1.0);
@@ -72,9 +87,16 @@ void fragment() {
 	if (atlas_layers > 0 && layer >= 0 && layer < atlas_layers) {
 		albedo = texture(atlas, vec3(UV * uv_scale, float(layer))).rgb;
 	}
+	float roughness = 1.0;
+	vec3 emission = vec3(0.0);
+	if (tile_material_overrides != 0 && layer >= 0 && layer < 5) {
+		roughness = tile_roughness[layer];
+		emission = tile_emissive[layer];
+	}
 
 	ALBEDO = albedo * tint * detail;
-	ROUGHNESS = 1.0;
+	ROUGHNESS = roughness;
 	METALLIC = 0.0;
 	SPECULAR = 0.25;
+	EMISSION = emission;
 }

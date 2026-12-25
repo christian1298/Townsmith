@@ -15,7 +15,10 @@ extends RefCounted
 ## Resource packs may override a palette tile with a data-only spec (docs/17
 ## §10.1). `build_texture_array(mode, overrides)` validates each entry, uses a
 ## valid override for that layer, and keeps the procedural tile for every
-## missing, unknown, or malformed entry.
+## missing, unknown, or malformed entry. Optional `roughness`/`emissive`
+## fields never touch tile pixels; `tile_shader_parameters` and
+## `apply_shader_parameters` bind them to the surface shader's per-layer
+## uniforms with default values when absent.
 ##
 ## Pure static: no scene, node, display, or file dependency. The editor builds
 ## one array at load and shares it across every chunk material.
@@ -45,11 +48,23 @@ const HEX_DIGITS := "0123456789abcdef"
 ## `rows`/`cells` characters map `0..f` to this fraction of the base colour,
 ## so a zero texel stays visible instead of collapsing to black.
 const TILE_SHADE_MIN := 0.25
+const TILE_ENTRY_FIELDS := [
+	"material", "pattern", "color", "rows", "cells", "roughness", "emissive",
+]
+## Optional per-tile material fields. `roughness` is a finite number in
+## `0.0..=1.0`; `emissive` is `{color: [r, g, b], energy: 0.0..=8.0}` with the
+## same RGB range as `color`. Absent fields keep the shipped look exactly:
+## roughness 1.0 and no emission.
+const DEFAULT_ROUGHNESS := 1.0
+const MAX_EMISSIVE_ENERGY := 8.0
+const EMISSIVE_FIELDS := ["color", "energy"]
 ## Stable rejection codes shared by the loader and the renderer.
 const ERR_UNKNOWN_MATERIAL := "voxel.tile_unknown_material"
 const ERR_INVALID_COLOR := "voxel.tile_invalid_color"
 const ERR_INVALID_PATTERN := "voxel.tile_invalid_pattern"
 const ERR_INVALID_SPEC := "voxel.tile_invalid_spec"
+const ERR_INVALID_ROUGHNESS := "voxel.tile_invalid_roughness"
+const ERR_INVALID_EMISSIVE := "voxel.tile_invalid_emissive"
 ## Per-texel grain. Small enough that no channel of any palette colour clamps
 ## at 0 or 1, and the exact zero sum keeps the tile mean equal to the base.
 const GRAIN_AMPLITUDE := 0.035
@@ -151,10 +166,14 @@ static func tile_override_error(material_id: int, spec: Variant) -> String:
 		return ERR_INVALID_SPEC
 	var data: Dictionary = spec
 	for key in data.keys():
-		if not ["material", "pattern", "color", "rows", "cells"].has(String(key)):
+		if not TILE_ENTRY_FIELDS.has(String(key)):
 			return ERR_INVALID_SPEC
 	if not _is_color(data.get("color", null)):
 		return ERR_INVALID_COLOR
+	if data.has("roughness") and not _is_bounded_number(data["roughness"], 0.0, 1.0):
+		return ERR_INVALID_ROUGHNESS
+	if data.has("emissive") and not _is_emissive(data["emissive"]):
+		return ERR_INVALID_EMISSIVE
 	var forms := 0
 	if data.has("pattern"):
 		forms += 1
@@ -182,6 +201,74 @@ static func tile_override_error(material_id: int, spec: Variant) -> String:
 	if not _is_hex(data.get("cells", null), TILE_SIZE * TILE_SIZE):
 		return ERR_INVALID_SPEC
 	return ""
+
+
+## Roughness for a palette layer: the accepted override's optional value, or
+## 1.0 when absent or invalid. Pure, so tests and callers can inspect it
+## without a GPU or a material.
+static func tile_roughness(material_id: int, override: Variant = {}) -> float:
+	return _roughness_from_spec(_accepted_tile_spec(material_id, override))
+
+
+## Emission (colour * energy) for a palette layer, or black when absent or
+## invalid. Emission stays black at energy 0.
+static func tile_emissive(material_id: int, override: Variant = {}) -> Vector3:
+	return _emissive_from_spec(_accepted_tile_spec(material_id, override))
+
+
+## Per-layer shader arrays for `voxel_surface.gdshader`, ordered like
+## `MATERIAL_IDS`. Invalid overrides fall back to the default layer values.
+static func tile_shader_parameters(overrides: Variant = {}) -> Dictionary:
+	var accepted: Dictionary = validate_overrides(overrides)["accepted"]
+	var roughness := PackedFloat32Array()
+	roughness.resize(MATERIAL_IDS.size())
+	var emissive := PackedVector3Array()
+	emissive.resize(MATERIAL_IDS.size())
+	for layer in MATERIAL_IDS.size():
+		var id: int = MATERIAL_IDS[layer]
+		var spec: Dictionary = accepted.get(id, {})
+		roughness[layer] = _roughness_from_spec(spec)
+		emissive[layer] = _emissive_from_spec(spec)
+	return {
+		"tile_roughness": roughness,
+		"tile_emissive": emissive,
+	}
+
+
+## Bind the per-layer roughness/emissive uniforms on a voxel surface material.
+## Callers bind `atlas`/`atlas_layers` separately; default/absent fields keep
+## the exact shipped render values (roughness 1, emission 0).
+static func apply_shader_parameters(material: ShaderMaterial, overrides: Variant = {}) -> void:
+	var parameters := tile_shader_parameters(overrides)
+	material.set_shader_parameter("tile_material_overrides", 1)
+	material.set_shader_parameter("tile_roughness", parameters["tile_roughness"])
+	material.set_shader_parameter("tile_emissive", parameters["tile_emissive"])
+
+
+static func _accepted_tile_spec(material_id: int, override: Variant) -> Dictionary:
+	if typeof(override) == TYPE_DICTIONARY:
+		var spec: Dictionary = override
+		if not spec.is_empty() and tile_override_error(material_id, spec).is_empty():
+			return spec
+	return {}
+
+
+static func _roughness_from_spec(spec: Dictionary) -> float:
+	if spec.is_empty() or not spec.has("roughness"):
+		return DEFAULT_ROUGHNESS
+	return float(spec["roughness"])
+
+
+static func _emissive_from_spec(spec: Dictionary) -> Vector3:
+	if spec.is_empty() or not spec.has("emissive"):
+		return Vector3.ZERO
+	var emissive: Dictionary = spec["emissive"]
+	var color: Array = emissive["color"]
+	var energy := float(emissive["energy"])
+	return Vector3(
+		float(color[0]) * energy,
+		float(color[1]) * energy,
+		float(color[2]) * energy)
 
 
 ## One RGBA8 tile for `material_id`: a validated pack override when present,
@@ -376,12 +463,32 @@ static func _is_color(value: Variant) -> bool:
 	if channels.size() != 3:
 		return false
 	for channel in channels:
-		if typeof(channel) != TYPE_INT and typeof(channel) != TYPE_FLOAT:
-			return false
-		var number := float(channel)
-		if number < 0.0 or number > 1.0:
+		if not _is_bounded_number(channel, 0.0, 1.0):
 			return false
 	return true
+
+
+static func _is_emissive(value: Variant) -> bool:
+	if typeof(value) != TYPE_DICTIONARY:
+		return false
+	var spec: Dictionary = value
+	for key in spec.keys():
+		if not EMISSIVE_FIELDS.has(String(key)):
+			return false
+	if not spec.has("color") or not spec.has("energy"):
+		return false
+	if not _is_color(spec["color"]):
+		return false
+	return _is_bounded_number(spec["energy"], 0.0, MAX_EMISSIVE_ENERGY)
+
+
+static func _is_bounded_number(value: Variant, minimum: float, maximum: float) -> bool:
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return false
+	var number := float(value)
+	if not is_finite(number):
+		return false
+	return number >= minimum and number <= maximum
 
 
 static func _is_hex(value: Variant, length: int) -> bool:

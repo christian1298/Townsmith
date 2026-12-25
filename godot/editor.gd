@@ -5588,10 +5588,21 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 func _vertex_color_material() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = VoxelSurfaceShader
+	var overrides := _resource_tile_overrides()
 	var atlas := _voxel_atlas_texture()
 	material.set_shader_parameter("atlas", atlas)
 	material.set_shader_parameter("atlas_layers", atlas.get_layers())
+	EditorVoxelMaterials.apply_shader_parameters(material, overrides)
 	return material
+
+
+## Resource-pack tile overrides for the active stack, or an empty map when no
+## pack is configured. Shared by the atlas build and the per-layer roughness/
+## emissive uniforms so both always read the same stack.
+func _resource_tile_overrides() -> Dictionary:
+	if _resource_packs != null:
+		return _resource_packs.tile_overrides()
+	return {}
 
 
 ## Build the shared texture array once, using the applied color mode. A CVD or
@@ -5600,9 +5611,7 @@ func _vertex_color_material() -> ShaderMaterial:
 func _voxel_atlas_texture() -> Texture2DArray:
 	if _voxel_atlas == null:
 		var mode := str(EditorMenuSettings.ensure_color_mode_loaded())
-		var overrides: Dictionary = {}
-		if _resource_packs != null:
-			overrides = _resource_packs.tile_overrides()
+		var overrides := _resource_tile_overrides()
 		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode, overrides)
 	return _voxel_atlas
 
@@ -5665,12 +5674,14 @@ func refresh_resource_packs() -> Dictionary:
 func _apply_atlas_to_chunks() -> void:
 	if _chunk_meshes.is_empty():
 		return
+	var overrides := _resource_tile_overrides()
 	var atlas := _voxel_atlas_texture()
 	for node in _chunk_meshes.values():
 		if node != null and node.material_override is ShaderMaterial:
 			var material: ShaderMaterial = node.material_override
 			material.set_shader_parameter("atlas", atlas)
 			material.set_shader_parameter("atlas_layers", atlas.get_layers())
+			EditorVoxelMaterials.apply_shader_parameters(material, overrides)
 
 
 ## Translate an operator-supplied pack directory into a safe `res://` path.

@@ -4,7 +4,9 @@
     {
       "material": 1,
       "pattern": "bricks",
-      "color": [0.22, 0.55, 0.34]
+      "color": [0.22, 0.55, 0.34],
+      "roughness": 0.4,
+      "emissive": { "color": [0.1, 0.2, 0.3], "energy": 2.0 }
     },
     {
       "material": 3,

@@ -4,7 +4,9 @@
     {
       "material": 1,
       "pattern": "planks",
-      "color": [0.62, 0.44, 0.26]
+      "color": [0.62, 0.44, 0.26],
+      "roughness": 0.35,
+      "emissive": { "color": [0.90, 0.20, 0.10], "energy": 2.5 }
     },
     {
       "material": 2,

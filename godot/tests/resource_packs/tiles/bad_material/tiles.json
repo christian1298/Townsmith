@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "tiles": [
+    {
+      "material": 1,
+      "pattern": "solid",
+      "color": [0.50, 0.50, 0.50],
+      "roughness": -0.01
+    },
+    {
+      "material": 2,
+      "pattern": "solid",
+      "color": [0.50, 0.50, 0.50],
+      "roughness": "smooth"
+    },
+    {
+      "material": 3,
+      "pattern": "solid",
+      "color": [0.50, 0.50, 0.50],
+      "roughness": 1.01
+    },
+    {
+      "material": 4,
+      "pattern": "solid",
+      "color": [0.50, 0.50, 0.50],
+      "emissive": { "color": [1.0, 0.5, 0.0], "energy": -0.1 }
+    },
+    {
+      "material": 5,
+      "pattern": "solid",
+      "color": [0.50, 0.50, 0.50],
+      "emissive": { "color": [1.0, 0.5, 0.0], "energy": 8.1 }
+    }
+  ]
+}

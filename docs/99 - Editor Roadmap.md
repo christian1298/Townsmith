@@ -120,7 +120,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 
 | # | Gap | Status |
 |---|---|---|
-| 1 | **Textures.** Surfaces sample a code-generated palette texture array at oriented per-face UVs, with an authored pattern per material (boards, courses, shingles, pane, door leaf) and a procedural grain/mortar fallback. Painted art and per-material roughness/emissive remain follow-ups. | Shipped (v1): `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` |
+| 1 | **Textures.** Surfaces sample a code-generated palette texture array at oriented per-face UVs, with an authored pattern per material (boards, courses, shingles, pane, door leaf) and a procedural grain/mortar fallback. Painted art remains a follow-up; data-only per-tile roughness/emissive overrides ship through `voxel/tiles`. | Shipped (v1): `EDITOR_SURFACE status=ok checks=N shader=ok atlas=1 uv=1 fallback=1` |
 | 2 | **Stats readout.** The live solid/quad/room/footprint/cost panel shipped in #763 (`EDITOR_STATS checks=27`). | Shipped |
 | 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
 | 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
