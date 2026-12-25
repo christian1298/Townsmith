@@ -2,7 +2,7 @@
 title: Voxel Edit Sync
 project: Townsmith
 status: accepted
-updated: 2026-12-21
+updated: 2026-12-25
 tags:
   - townsmith
   - multiplayer
@@ -222,7 +222,7 @@ All codes are stable API; messages are human-readable and not parsed.
 - Per-session rate limiting reuses the existing token bucket; a lock prevents one player from monopolizing a building.
 - Audit entries record the command, actor, placement id, revision, and code; no player names in the wire audit.
 - A structure check runs on a scratch copy; a batch that would make the building unsupported is rejected rather than partially applied.
-- A read-only content mode (D-035) rejects edits with `content_read_only`; it cannot mutate a world whose pack is missing.
+- A read-only content mode (D-035) rejects edits and every bridge world/simulation mutator with `content_read_only`; it cannot mutate a world whose pack is missing.
 - No client-supplied package hash is accepted for the base volume; the placement record is authoritative.
 
 ## 10. Test plan
@@ -287,7 +287,7 @@ The authoritative server now keeps a process-local `placement_edits` log per pla
 
 `TownsmithCore.edit_placement_voxels(placement_id: String, edits_json: String) -> String` exposes the D-038 batch to the single-player/developer bridge without a `townsmith-server` dependency. `placement_id` is decimal; `edits_json` is a JSON array of `{"pos":[x,y,z],"material":n}`. The call keeps a bridge-local `BTreeMap<u64, PlacedBlueprintEdit>` (process state, never serialized and never part of a checksum), applies the same pure-model `apply_batch` semantics as the server, and derives bounds as `ceil(bounds_m / 0.1)` clamped to `u16`. The expected revision is the log's own current revision because the bridge has no competing writer.
 
-Success returns `{"ok":true,"placement_id":<id>,"revision":<new>,"checksum":"<16 hex>","edit_count":<n>}`. Rejections return `{"ok":false,"error_code":"<code>","error":"<message>"}` with the shared protocol strings: `blueprint.edit_unknown`, `blueprint.edit_batch_empty`, `blueprint.edit_batch_too_large`, `blueprint.edit_out_of_bounds`, `blueprint.edit_material_unknown`, `blueprint.edit_duplicate_position`, `blueprint.revision_stale`, plus `invalid_json` for a malformed array or id and `content_read_only` for a D-034 read-only world. Logs are pruned by `world_clear_placements`, `world_remove_placement`, and a successful `world_load`, so a stale id can never alias a new placement. The standalone editor panel provides selection, apply, and add-only undo; restoring a replaced material needs a bridge read API and stays out of scope.
+Success returns `{"ok":true,"placement_id":<id>,"revision":<new>,"checksum":"<16 hex>","edit_count":<n>}`. Rejections return `{"ok":false,"error_code":"<code>","error":"<message>"}` with the shared protocol strings: `blueprint.edit_unknown`, `blueprint.edit_batch_empty`, `blueprint.edit_batch_too_large`, `blueprint.edit_out_of_bounds`, `blueprint.edit_material_unknown`, `blueprint.edit_duplicate_position`, `blueprint.revision_stale`, plus `invalid_json` for a malformed array or id and `content_read_only` for a D-034 read-only world. The D-035 bridge-wide read-only freeze rejects this call and every other world/simulation mutator with `content_read_only` without touching logs or undo stacks. Logs are pruned by `world_clear_placements`, `world_remove_placement`, and a successful `world_load`, so a stale id can never alias a new placement. The standalone editor panel provides selection, apply, and add-only undo; restoring a replaced material needs a bridge read API and stays out of scope.
 
 
 ## In-engine voxel editor panel (2026-12-02)

@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - modding
@@ -265,14 +265,19 @@ The heartbeat reports `kind=read_only` with the retained saved identity (`listen
 
 ### Godot bridge (`crates/godot_ext`)
 
-The bridge is still the D-035 v1 boundary. `world_load_content_checked` records the flag and reports `content_read_only` in its result (`crates/godot_ext/src/lib.rs`, `world_load_impl`), but only two production entry points consult it. The `world_content_read_only` mutex is read at exactly those sites; there is no other read-only guard in the extension.
+`world_load_content_checked` records the flag and reports `content_read_only` in its result (`crates/godot_ext/src/lib.rs`, `world_load_impl`). Every world/simulation `#[func]` mutator now checks it through the shared `content_is_read_only` / `refuse_content_read_only` / `refuse_content_read_only_json` helpers before touching stores, checksums, save bytes, RNG, or undo stacks; refusals keep the method's native result shape (`VarDictionary {ok:false,error_code:"content_read_only",error:…}`, bool `false`, or JSON `{ok:false,error_code:"content_read_only",error:…}`). The headless contract is `scripts/smoke_content_read_only_freeze.sh` (106-mutator table, reads/previews, save refusal, clear guard, mismatch/matching reload, and base-world mutation) plus `crates/godot_ext/src/content_read_only_freeze.rs` unit tests.
 
 | System | State in read-only world | Enforced by (file/code) | Refusal code | Notes |
 |---|---|---|---|---|
-| Saves (`world_save`, `world_save_with_library`, async `world_save_prepare`; `world_save_start`/`poll` only act on prepared data) | **Frozen: hard refusal** | `lib.rs` `world_save_impl` guard | `content_read_only` | Every save entry point shares this implementation |
-| Placement voxel edits (`edit_placement_voxels`) | **Frozen: hard refusal** | `lib.rs` guard | `content_read_only` | |
-| `world_clear_placements` | **Allowed, clears the flag** | `lib.rs` `world_clear_placements` resets `world_content_read_only` | n/a | Recorded by D-035; an exact later load also restores read-write. After the clear, a save of the emptied world is no longer refused |
-| City simulation, construction, population, jobs, economy, zones, roads, utilities, services, policies, research, transit, terrain, settlements, placement mutators | **Not gated** | No `world_content_read_only` check exists in these functions | n/a | Mutations are in-memory only because saves refuse; reachable through the bridge API, not the shipped UI |
+| Saves (`world_save`, `world_save_with_library`, async `world_save_prepare`; `world_save_start`/`poll` only act on prepared data) | **Frozen: hard refusal** | `lib.rs` `world_save_impl` / entry guards | `content_read_only` | Every save entry point shares this guard; no `.tmp`/`.bak` residue or file bytes change |
+| Placement/world mutators (`world_place_blueprint`, `world_move_placement`, `world_clear_placements`, `world_remove_placement`, `edit_placement_voxels`, bulldoze/batch/undo, repair/all, upgrade, road bulldoze) | **Frozen: hard refusal** | shared `lib.rs` mutator guards | `content_read_only` | `world_clear_placements` returns `false`, preserving placements, identity, checksums, and the flag; only a writable clear resets identity/flag |
+| Roads, lots, settlements, players | **World mutations frozen: hard refusal** | shared `lib.rs` guards | `content_read_only` | `road_add*`, set/remove/reverse/clear; `lot_add/remove/clear`; `settlement_found/clear/remove/rename/claim/invite/set_role/remove_member/transfer/release/set_tax`. Local `players_register/list/find` remain available as bridge-local session metadata (never saved, no world checksum) |
+| Construction, weather clock, population, named lifecycle, materialization step, achievements claim | **Frozen: hard refusal** | shared `lib.rs` guards (`*_tick`, configure, set_rate/crew/materials, time scale, clear, claim) | `content_read_only` | Weather `weather_sim_configure` and all tick/step mutators refuse; `weather_sim_state`/`weather_sim_for_day` stay read-only |
+| Economy, industry, utilities, services, waste, tourism, land value, fire, health, crime, transit, research, events | **Frozen: hard refusal** | shared `lib.rs` guards (ticks, site/policy/line/schedule/cancel/unlock/borrow/repay/tax/clear) | `content_read_only` | Loaded stores remain visible; no tick, charge, refund, or site change |
+| District policies, zones, terrain, terraform, pedestrians/footpaths, undo stacks | **Frozen: hard refusal** | shared `lib.rs` guards (policy CRUD, paint/erase, terrain edit/clear, terraform apply/undo, pedestrian add/remove/undo/clear/tick) | `content_read_only` | Terraform, bulldoze, and pedestrian undo stacks are untouched on refusal |
+| Reads, checksums/counts, layout/catalog/info, previews/validation/quote, cache-only clears | **Available** | no refusal in read paths | n/a | `world_placements`, `*_checksum`, `*_state`, `city_summary`, previews (`world_validate_*`, `repair_preview`, `world_bulldoze_preview`, `upgrade_preview`, `pedestrian_quote`, `terraform_preview`), and cache clears (`route_cache_clear`, `road_graph_cache_clear`, `movement_cache_clear`, `materialization_clear`) stay available. State reads that previously refreshed or lazily opened persistent stores (`utilities_state`, `services_state`, `research_state`, `fire_state`, `achievements_state`, `named_citizens_state`, `named_citizens_for`) evaluate copies/fallbacks when read-only so no persisted store, checksum, or save state changes |
+| World load/reload (`world_load`, `world_load_content_checked`, `world_load_with_library`) | **Available** | normal load paths | n/a | Strict loads stay fail-closed; `accept_missing_content = true` re-enters read-only; an exact matching pack load clears the flag and restores writes |
+| Non-world authoring/runtime state (content registry/live content, blueprint library insert/remove, editor volume/package save, local player address book, starter package cache) | **Available** | no world guard | n/a | These do not mutate the loaded world save, stores, or checksums; content registry/live pack changes do not clear read-only or rebind the open world (Q-130) |
 
 ### Client UI (`godot`)
 
@@ -284,8 +289,7 @@ The bridge is still the D-035 v1 boundary. `world_load_content_checked` records 
 
 ### What is NOT covered by D-035 v1
 
-- **A bridge-wide simulation freeze.** Only saves and placement voxel edits refuse in `crates/godot_ext`; every other bridge mutator runs. Its result cannot be saved, but the in-memory world can diverge from the file.
-- **Content hot-reload or pack switching.** The read-only flag clears only on a later exact load (server and bridge) or `world_clear_placements` (bridge). There is no live rebind; pack adoption/switching is Q-130.
+- **Content hot-reload or pack switching.** The read-only flag clears only on a later exact load (server and bridge); `world_clear_placements` refuses while read-only. A writable `world_clear_placements` still clears identity/flag as before. There is no live rebind; pack adoption/switching is Q-130.
 - **Mismatch repair or migration.** No download, install, remap, substitute, or drop. D-036/D-037 are Proposed with no loader code.
 - **A player-facing read-only multiplayer screen.** The heartbeat/status `kind=read_only` is the only live signal today.
 - **Persisting the mode.** `content_read_only` is process state, re-derived from the save identity on every load.

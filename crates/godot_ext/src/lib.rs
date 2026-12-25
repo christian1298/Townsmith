@@ -2640,6 +2640,9 @@ impl TownsmithCore {
         z: f64,
         rotation: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let active_ids = {
             let content = self
                 .content
@@ -2937,6 +2940,9 @@ impl TownsmithCore {
         z: f64,
         rotation: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Some(seed) = world_move_seed(seed) else {
             return move_error("invalid_seed", "world seed must be non-negative");
         };
@@ -3722,6 +3728,9 @@ impl TownsmithCore {
         kind: GString,
         width: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "path seed must be non-negative");
         };
@@ -3814,6 +3823,9 @@ impl TownsmithCore {
     /// Remove one footpath or shortcut by id and refund a fixed share.
     #[func]
     fn pedestrian_remove_path(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "path seed must be non-negative");
         };
@@ -3891,6 +3903,9 @@ impl TownsmithCore {
         expected_before_checksum: GString,
         before_open: bool,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "path seed must be non-negative");
         };
@@ -3974,6 +3989,9 @@ impl TownsmithCore {
         expected_before_checksum: GString,
         before_economy_open: bool,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "path seed must be non-negative");
         };
@@ -4052,6 +4070,9 @@ impl TownsmithCore {
     /// Recompute and return the pedestrian summary for `seed`.
     #[func]
     fn pedestrian_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "path seed must be non-negative");
         };
@@ -4087,6 +4108,9 @@ impl TownsmithCore {
     /// Close and clear the pedestrian path store.
     #[func]
     fn pedestrian_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .pedestrians
             .lock()
@@ -4346,6 +4370,9 @@ impl TownsmithCore {
     /// recorded charge.
     #[func]
     fn road_add(&self, seed: i64, x1: i64, z1: i64, x2: i64, z2: i64, width: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         self.road_add_with_direction(seed, x1, z1, x2, z2, width, false, RoadTier::Dirt)
     }
 
@@ -4366,6 +4393,9 @@ impl TownsmithCore {
         width: i64,
         tier: GString,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let tier = match parse_road_tier(tier.to_string().as_str()) {
             Ok(tier) => tier,
             Err(message) => return placement_simple_error("invalid_tier", message),
@@ -4388,6 +4418,9 @@ impl TownsmithCore {
         z2: i64,
         width: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         self.road_add_with_direction(seed, x1, z1, x2, z2, width, true, RoadTier::Dirt)
     }
 
@@ -4598,6 +4631,9 @@ impl TownsmithCore {
     /// Remove every road segment and refund every recorded road charge.
     #[func]
     fn road_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
         let seed = roads.as_ref().map(|store| store.seed);
         if let Some(store) = roads.as_mut() {
@@ -4632,6 +4668,9 @@ impl TownsmithCore {
     /// money from a legacy save.
     #[func]
     fn road_remove(&self, id: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(id) = u64::try_from(id) else {
             return false;
         };
@@ -4671,6 +4710,9 @@ impl TownsmithCore {
     /// surfaces `direction_conflict`.
     #[func]
     fn road_set_one_way(&self, seed: i64, id: i64, one_way: bool) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let seed = match u64::try_from(seed) {
             Ok(seed) => seed,
             Err(_) => {
@@ -4729,6 +4771,9 @@ impl TownsmithCore {
     /// path.
     #[func]
     fn road_reverse_one_way(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let seed = match u64::try_from(seed) {
             Ok(seed) => seed,
             Err(_) => {
@@ -4778,6 +4823,9 @@ impl TownsmithCore {
     /// new road checksum so a shell can refresh in place.
     #[func]
     fn road_set_tier(&self, seed: i64, id: i64, tier: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let seed = match u64::try_from(seed) {
             Ok(seed) => seed,
             Err(_) => {
@@ -4891,6 +4939,9 @@ impl TownsmithCore {
         max_z: i64,
         zone: GString,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (seed, request) = match lot_request_from_args(seed, min_x, min_z, max_x, max_z, &zone) {
             Ok(value) => value,
             Err(error) => return error,
@@ -5002,6 +5053,9 @@ impl TownsmithCore {
     /// Remove every lot.
     #[func]
     fn lot_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let mut store = self.lots.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(store) = store.as_mut() {
             store.clear();
@@ -5012,6 +5066,9 @@ impl TownsmithCore {
     /// Remove one lot by id.
     #[func]
     fn lot_remove(&self, id: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(id) = u64::try_from(id) else {
             return false;
         };
@@ -5033,6 +5090,9 @@ impl TownsmithCore {
         z: i64,
         radius: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -5253,6 +5313,9 @@ impl TownsmithCore {
     /// Remove every settlement; the seed and next id stay.
     #[func]
     fn settlement_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let mut store = self
             .settlements
             .lock()
@@ -5266,6 +5329,9 @@ impl TownsmithCore {
     /// Remove one settlement by id.
     #[func]
     fn settlement_remove(&self, id: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(id) = u64::try_from(id) else {
             return false;
         };
@@ -5279,6 +5345,9 @@ impl TownsmithCore {
     /// Rename a settlement as its current owner.
     #[func]
     fn settlement_rename(&self, id: i64, name: GString, expected_revision: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_rename_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5311,6 +5380,9 @@ impl TownsmithCore {
     /// Claim an unowned settlement for `player_id`.
     #[func]
     fn settlement_claim(&self, id: i64, player_id: i64, expected_revision: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5339,6 +5411,9 @@ impl TownsmithCore {
         role: GString,
         expected_revision: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5368,6 +5443,9 @@ impl TownsmithCore {
         role: GString,
         expected_revision: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5396,6 +5474,9 @@ impl TownsmithCore {
         player_id: i64,
         expected_revision: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5423,6 +5504,9 @@ impl TownsmithCore {
         player_id: i64,
         expected_revision: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5449,6 +5533,9 @@ impl TownsmithCore {
     /// is its only caller. The revision guard still applies.
     #[func]
     fn settlement_release(&self, id: i64, expected_revision: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (id, expected_revision) = match settlement_mutation_args(id, expected_revision) {
             Ok(args) => args,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -5467,6 +5554,9 @@ impl TownsmithCore {
     /// Set the settlement tax rate as its current owner.
     #[func]
     fn settlement_set_tax(&self, id: i64, rate: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(id) = u64::try_from(id) else {
             return placement_simple_error("invalid_id", "settlement id must be non-negative");
         };
@@ -5627,6 +5717,33 @@ impl TownsmithCore {
         }
     }
 
+    /// Whether the open world is in D-035 read-only inspection mode.
+    ///
+    /// Shared by every mutating `#[func]`: world, simulation, treasury, roads,
+    /// placements, construction, terrain, transit, research, events, policies,
+    /// zones, pedestrians, and undo stacks all start with this guard, while
+    /// read-only inspection queries stay available. New world/simulation
+    /// mutators must call one of these helpers before touching state.
+    fn content_is_read_only(&self) -> bool {
+        *self
+            .world_content_read_only
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Stable `content_read_only` refusal for `VarDictionary` results.
+    fn refuse_content_read_only(&self) -> Option<VarDictionary> {
+        self.content_is_read_only()
+            .then(|| content_identity_error_result(&content_read_only_error()))
+    }
+
+    /// Stable `content_read_only` refusal for JSON-string results.
+    fn refuse_content_read_only_json(&self) -> Option<String> {
+        self.content_is_read_only().then(|| {
+            placement_edit_json_error("content_read_only", &content_read_only_error().message)
+        })
+    }
+
     /// Apply one D-038 voxel-edit batch to a placement (developer path).
     ///
     /// `placement_id` is decimal; `edits_json` is a JSON array of
@@ -5635,15 +5752,8 @@ impl TownsmithCore {
     /// with a stable `error_code`. Never panics on bad input.
     #[func]
     fn edit_placement_voxels(&self, placement_id: String, edits_json: String) -> String {
-        if *self
-            .world_content_read_only
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-        {
-            return placement_edit_json_error(
-                "content_read_only",
-                "this world was opened without its required content pack",
-            );
+        if let Some(error) = self.refuse_content_read_only_json() {
+            return error;
         }
         let Ok(placement_id) = placement_id.parse::<u64>() else {
             return placement_edit_json_error("invalid_json", "placement_id must be a decimal u64");
@@ -5662,6 +5772,9 @@ impl TownsmithCore {
     /// Remove every placement. The seed and an empty store stay open.
     #[func]
     fn world_clear_placements(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let mut guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(store) = guard.as_mut() {
             store.clear();
@@ -5753,6 +5866,9 @@ impl TownsmithCore {
     /// Remove one placement by id.
     #[func]
     fn world_remove_placement(&self, id: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(id) = u64::try_from(id) else {
             return false;
         };
@@ -5968,6 +6084,9 @@ impl TownsmithCore {
     /// the removal itself is still authoritative.
     #[func]
     fn world_bulldoze(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -6042,6 +6161,9 @@ impl TownsmithCore {
         placement_ids: PackedInt64Array,
         road_ids: PackedInt64Array,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         match self.bulldoze_batch_impl(seed, placement_ids.as_slice(), road_ids.as_slice()) {
             Ok(report) => {
                 let mut result = VarDictionary::new();
@@ -6370,6 +6492,9 @@ impl TownsmithCore {
     /// restored items.
     #[func]
     fn world_bulldoze_undo(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         match self.bulldoze_undo_impl(seed) {
             Ok(report) => {
                 let mut result = VarDictionary::new();
@@ -6527,6 +6652,9 @@ impl TownsmithCore {
     /// store refused the mutation, mirroring `settle_first_installment`.
     #[func]
     fn world_repair(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -6679,6 +6807,9 @@ impl TownsmithCore {
     /// mutation rolls back the whole batch and refunds the single charge.
     #[func]
     fn world_repair_all(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -6969,6 +7100,9 @@ impl TownsmithCore {
     /// `error_code`, and the plan's `reason`.
     #[func]
     fn upgrade_apply(&self, seed: i64, id: i64, target_tier: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return upgrade_error_payload(0, 0, "invalid_seed", "world seed must be non-negative");
         };
@@ -7323,6 +7457,9 @@ impl TownsmithCore {
     /// Remove one road segment and refund the bulldoze policy amount.
     #[func]
     fn road_bulldoze(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let quote = self.road_bulldoze_preview(seed, id);
         if !quote.get("ok").is_some_and(|value| value.to::<bool>()) {
             return quote;
@@ -7392,6 +7529,9 @@ impl TownsmithCore {
     /// this again.
     #[func]
     fn weather_sim_configure(&self, sim_seconds: f64, seed: i64, enabled: bool) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let clock = WeatherSimClock::sanitized(sim_seconds, seed, enabled);
         *self
             .weather_sim
@@ -7449,6 +7589,9 @@ impl TownsmithCore {
     /// [`Self::construction_sites`].
     #[func]
     fn construction_tick(&self, delta_seconds: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         if !delta_seconds.is_finite() {
             return placement_simple_error("invalid_delta", "construction delta must be finite");
         }
@@ -7831,6 +7974,9 @@ impl TownsmithCore {
     /// Advance households by `seconds`: move-in, jobs, and needs.
     #[func]
     fn population_tick(&self, seed: i64, seconds: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8090,6 +8236,13 @@ impl TownsmithCore {
             .achievements
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if self.content_is_read_only() {
+            // Read-only inspection evaluates on a copy and never records new
+            // unlocks into the persisted achievement state.
+            let mut snapshot = guard.clone().unwrap_or_default();
+            snapshot.evaluate(&stats, day);
+            return achievements_payload(seed, day, &snapshot, &stats);
+        }
         let state = guard.get_or_insert_with(AchievementState::new);
         state.evaluate(&stats, day);
         achievements_payload(seed, day, state, &stats)
@@ -8102,6 +8255,9 @@ impl TownsmithCore {
     /// returns `already_claimed`; an unknown id returns `unknown_id`.
     #[func]
     fn achievement_claim(&self, id: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let raw = id.to_string();
         let Some(achievement) = AchievementId::parse(&raw) else {
             return placement_simple_error("unknown_id", format!("unknown achievement `{raw}`"));
@@ -8538,6 +8694,9 @@ impl TownsmithCore {
         construction_allowed: bool,
         allowlist: PackedStringArray,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8580,6 +8739,9 @@ impl TownsmithCore {
         construction_allowed: bool,
         allowlist: PackedStringArray,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8621,6 +8783,9 @@ impl TownsmithCore {
         commercial: i64,
         industrial: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8668,6 +8833,9 @@ impl TownsmithCore {
         id: i64,
         percent: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8851,6 +9019,9 @@ impl TownsmithCore {
     /// `seed_mismatch`.
     #[func]
     fn district_policy_remove(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8920,6 +9091,9 @@ impl TownsmithCore {
     /// before the first building.
     #[func]
     fn zone_paint(&self, seed: i64, cells: PackedInt32Array, kind: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -8979,6 +9153,9 @@ impl TownsmithCore {
     /// checksum }`.
     #[func]
     fn zone_erase(&self, seed: i64, cells: PackedInt32Array) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -9672,6 +9849,9 @@ impl TownsmithCore {
     /// Set the move-in rate in residents per simulated second.
     #[func]
     fn population_set_rate(&self, rate: f64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         if !rate.is_finite() {
             return false;
         }
@@ -9708,11 +9888,51 @@ impl TownsmithCore {
                 }
             }
         }
+        let read_only = self.content_is_read_only();
         let population = self
             .population
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut named = self.named.lock().unwrap_or_else(|error| error.into_inner());
+        let payload = |pool: &NamedCitizens| {
+            let mut result = VarDictionary::new();
+            result.set("ok", true);
+            result.set("open", true);
+            result.set("seed", seed as i64);
+            result.set("count", pool.len() as i64);
+            result.set("max", pool.max as i64);
+            let average_age_days = pool.average_age_days();
+            let oldest_age_days = pool.oldest_age_days().unwrap_or(0);
+            result.set("average_age_days", i64::from(average_age_days));
+            result.set(
+                "average_age_years",
+                i64::from(age_years_from_days(average_age_days)),
+            );
+            result.set("oldest_age_days", i64::from(oldest_age_days));
+            result.set(
+                "oldest_age_years",
+                i64::from(age_years_from_days(oldest_age_days)),
+            );
+            result.set(
+                "checksum",
+                &GString::from(&format!("{:016x}", pool.checksum())),
+            );
+            result
+        };
+        if read_only {
+            // Sync a copy so read-only inspection never mutates the persisted
+            // named pool.
+            let mut snapshot = named
+                .as_ref()
+                .filter(|named| named.seed == seed)
+                .cloned()
+                .unwrap_or_else(|| NamedCitizens::new(seed));
+            match population.as_ref().filter(|runtime| runtime.seed == seed) {
+                Some(runtime) => snapshot.sync(&runtime.households),
+                None => snapshot.clear(),
+            }
+            return payload(&snapshot);
+        }
         if named.as_ref().is_some_and(|named| named.seed != seed) {
             *named = None;
         }
@@ -9721,29 +9941,7 @@ impl TownsmithCore {
             Some(runtime) => pool.sync(&runtime.households),
             None => pool.clear(),
         }
-        let mut result = VarDictionary::new();
-        result.set("ok", true);
-        result.set("open", true);
-        result.set("seed", seed as i64);
-        result.set("count", pool.len() as i64);
-        result.set("max", pool.max as i64);
-        let average_age_days = pool.average_age_days();
-        let oldest_age_days = pool.oldest_age_days().unwrap_or(0);
-        result.set("average_age_days", i64::from(average_age_days));
-        result.set(
-            "average_age_years",
-            i64::from(age_years_from_days(average_age_days)),
-        );
-        result.set("oldest_age_days", i64::from(oldest_age_days));
-        result.set(
-            "oldest_age_years",
-            i64::from(age_years_from_days(oldest_age_days)),
-        );
-        result.set(
-            "checksum",
-            &GString::from(&format!("{:016x}", pool.checksum())),
-        );
-        result
+        payload(pool)
     }
 
     /// Named residents of one home, sorted by slot.
@@ -9782,7 +9980,31 @@ impl TownsmithCore {
                 .map(|household| (household.workers, household.workplace_id))
         };
         let mut records: Vec<(u64, String, u32, u32, CitizenJobSlot)> = Vec::new();
-        {
+        if self.content_is_read_only() {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let named = self.named.lock().unwrap_or_else(|error| error.into_inner());
+            let mut snapshot = named
+                .as_ref()
+                .filter(|named| named.seed == seed)
+                .cloned()
+                .unwrap_or_else(|| NamedCitizens::new(seed));
+            match population.as_ref().filter(|runtime| runtime.seed == seed) {
+                Some(runtime) => snapshot.sync(&runtime.households),
+                None => snapshot.clear(),
+            }
+            for citizen in snapshot.citizens_of(placement_id) {
+                records.push((
+                    citizen.id,
+                    citizen.name.clone(),
+                    citizen.slot,
+                    citizen.age_days,
+                    citizen_job_slot(citizen.slot, household),
+                ));
+            }
+        } else {
             let named = self.named.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(pool) = named.as_ref() {
                 for citizen in pool.citizens_of(placement_id) {
@@ -9853,6 +10075,9 @@ impl TownsmithCore {
     /// there is no persisted day or event journal.
     #[func]
     fn named_lifecycle_tick(&self, seed: i64, days: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -10029,6 +10254,9 @@ impl TownsmithCore {
         detailed_radius_m: f64,
         pinned_id: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -10378,6 +10606,9 @@ impl TownsmithCore {
     /// Remove every household.
     #[func]
     fn population_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let mut guard = self
             .population
             .lock()
@@ -11451,6 +11682,9 @@ impl TownsmithCore {
     /// Advance taxes, wages, and upkeep by `seconds`.
     #[func]
     fn economy_tick(&self, seed: i64, seconds: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -11679,6 +11913,9 @@ impl TownsmithCore {
     /// Set the resident and business tax rates.
     #[func]
     fn economy_set_taxes(&self, seed: i64, resident: f64, business: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -11714,6 +11951,9 @@ impl TownsmithCore {
     /// Borrow `amount` with the default rate and term.
     #[func]
     fn economy_borrow(&self, seed: i64, amount: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -11763,6 +12003,9 @@ impl TownsmithCore {
     /// plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`.
     #[func]
     fn economy_repay_loan(&self, seed: i64, index: i64, amount: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -11821,6 +12064,9 @@ impl TownsmithCore {
     /// Clear the treasury and keep no open economy.
     #[func]
     fn economy_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .economy
             .lock()
@@ -11840,6 +12086,9 @@ impl TownsmithCore {
     /// at least one job slot.
     #[func]
     fn industry_add_site(&self, seed: i64, placement_id: i64, kind: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -11901,6 +12150,9 @@ impl TownsmithCore {
     /// Remove one industry site.
     #[func]
     fn industry_remove_site(&self, placement_id: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(placement_id) = u64::try_from(placement_id) else {
             return false;
         };
@@ -12043,6 +12295,9 @@ impl TownsmithCore {
     /// Advance industry production and food consumption by `seconds`.
     #[func]
     fn industry_tick(&self, seed: i64, seconds: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12170,6 +12425,9 @@ impl TownsmithCore {
     /// Close the industry store.
     #[func]
     fn industry_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .industry
             .lock()
@@ -12303,6 +12561,9 @@ impl TownsmithCore {
     /// Designate a placement as a water or power site.
     #[func]
     fn utility_add_site(&self, seed: i64, placement_id: i64, kind: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12433,6 +12694,9 @@ impl TownsmithCore {
     /// Remove one water or power site and refresh service.
     #[func]
     fn utility_remove_site(&self, seed: i64, placement_id: i64, kind: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12472,14 +12736,23 @@ impl TownsmithCore {
         // Weather first, then the utility locks.
         let heating = self.weather_modifiers().heating_demand;
         let consumers = self.collect_utility_consumers();
+        let read_only = self.content_is_read_only();
         let mut guard = self
             .utilities
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match guard.as_mut() {
             Some(store) => {
-                let report = store.refresh_with_heating(&consumers, heating);
-                utility_payload(store, &report)
+                if read_only {
+                    // Cold refresh on a copy: read-only inspection must not
+                    // write cached supply shares into the persisted store.
+                    let mut snapshot = store.clone();
+                    let report = snapshot.refresh_with_heating(&consumers, heating);
+                    utility_payload(&snapshot, &report)
+                } else {
+                    let report = store.refresh_with_heating(&consumers, heating);
+                    utility_payload(store, &report)
+                }
             }
             None => utility_closed_payload(consumers.len()),
         }
@@ -12488,6 +12761,9 @@ impl TownsmithCore {
     /// Recompute utility service from completed buildings and households.
     #[func]
     fn utilities_refresh(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12537,6 +12813,9 @@ impl TownsmithCore {
     /// Close the utilities store.
     #[func]
     fn utilities_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .utilities
             .lock()
@@ -12567,6 +12846,9 @@ impl TownsmithCore {
     /// `seed`, matching the utility and service stores.
     #[func]
     fn waste_set_policy(&self, seed: i64, recycling_share: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12608,6 +12890,9 @@ impl TownsmithCore {
     /// is clamped to that range. The site starts empty and operational.
     #[func]
     fn waste_add_site(&self, seed: i64, kind: GString, x: f64, z: f64, tier: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12716,6 +13001,9 @@ impl TownsmithCore {
     /// day twice.
     #[func]
     fn tourism_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12796,6 +13084,9 @@ impl TownsmithCore {
     /// Remove the tourism store and reset the day counter.
     #[func]
     fn tourism_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .tourism
             .lock()
@@ -13058,6 +13349,9 @@ impl TownsmithCore {
     /// Masonry/Industrial improved, Modern/Information advanced.
     #[func]
     fn service_add_site(&self, seed: i64, placement_id: i64, kind: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13190,6 +13484,9 @@ impl TownsmithCore {
     /// Remove a civic service site and refresh service.
     #[func]
     fn service_remove_site(&self, seed: i64, placement_id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13221,14 +13518,23 @@ impl TownsmithCore {
     #[func]
     fn services_state(&self) -> VarDictionary {
         let consumers = self.collect_service_consumers();
+        let read_only = self.content_is_read_only();
         let mut guard = self
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match guard.as_mut() {
             Some(store) => {
-                let report = store.refresh(&consumers);
-                service_payload(store, &report)
+                if read_only {
+                    // Cold refresh on a copy: read-only inspection must not
+                    // write cached supplies or qualification into the store.
+                    let mut snapshot = store.clone();
+                    let report = snapshot.refresh(&consumers);
+                    service_payload(&snapshot, &report)
+                } else {
+                    let report = store.refresh(&consumers);
+                    service_payload(store, &report)
+                }
             }
             None => service_closed_payload(consumers.len()),
         }
@@ -13287,6 +13593,9 @@ impl TownsmithCore {
     /// Recompute civic service from completed buildings and households.
     #[func]
     fn services_refresh(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13335,6 +13644,9 @@ impl TownsmithCore {
     /// Close the civic service store.
     #[func]
     fn services_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .services
             .lock()
@@ -13429,6 +13741,9 @@ impl TownsmithCore {
     /// condition. An empty result leaves the optional cache closed.
     #[func]
     fn land_value_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13611,7 +13926,22 @@ impl TownsmithCore {
         let seed = self.fire_seed();
         let day = self.fire_day(seed);
         let (stations, buildings) = self.fire_inputs(seed);
+        let read_only = self.content_is_read_only();
         let mut guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+        if read_only {
+            // Do not lazily open or reset the persisted fire store while a
+            // read-only world is being inspected.
+            let fallback;
+            let store = match guard.as_ref() {
+                Some(store) if store.seed == seed => store,
+                _ => {
+                    fallback = FireStore::new(seed);
+                    &fallback
+                }
+            };
+            let state = store.state(&stations, &buildings, day);
+            return fire_payload(store, &state, &stations, day);
+        }
         let store = guard.get_or_insert_with(|| FireStore::new(seed));
         if store.seed != seed {
             *store = FireStore::new(seed);
@@ -13631,6 +13961,9 @@ impl TownsmithCore {
     /// Close the fire store.
     #[func]
     fn fire_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self.fire.lock().unwrap_or_else(|error| error.into_inner()) = None;
         true
     }
@@ -13644,6 +13977,9 @@ impl TownsmithCore {
     /// `fee_due`.
     #[func]
     fn fire_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13658,6 +13994,9 @@ impl TownsmithCore {
     /// changing the store.
     #[func]
     fn fire_ignite(&self, seed: i64, placement_id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13881,6 +14220,9 @@ impl TownsmithCore {
     /// Advance sickness and clinic recovery by one game day.
     #[func]
     fn health_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -13913,6 +14255,9 @@ impl TownsmithCore {
     /// Advance crime by one game day for `seed`.
     #[func]
     fn crime_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14042,6 +14387,9 @@ impl TownsmithCore {
         headway_s: i64,
         fare: f64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14075,6 +14423,9 @@ impl TownsmithCore {
         service_start_min: i64,
         service_end_min: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14139,6 +14490,9 @@ impl TownsmithCore {
     /// unchanged and returns a placement-style error.
     #[func]
     fn transit_remove_line(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14184,6 +14538,9 @@ impl TownsmithCore {
     /// checksum }` or a deterministic placement-style error dictionary.
     #[func]
     fn transit_rename_line(&self, seed: i64, id: i64, name: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14216,6 +14573,9 @@ impl TownsmithCore {
         headway_s: i64,
         fare: f64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14252,6 +14612,9 @@ impl TownsmithCore {
         service_start_min: i64,
         service_end_min: i64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14435,6 +14798,9 @@ impl TownsmithCore {
     /// and does not open a treasury.
     #[func]
     fn transit_tick(&self, seed: i64, days: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -14465,6 +14831,9 @@ impl TownsmithCore {
     /// Close the transit store and clear all bus lines.
     #[func]
     fn transit_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .transit
             .lock()
@@ -15075,12 +15444,19 @@ impl TownsmithCore {
 
     fn civic_research_per_day(&self, seed: u64) -> f64 {
         let consumers = self.collect_service_consumers();
+        let read_only = self.content_is_read_only();
         let mut guard = self
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match guard.as_mut() {
-            Some(store) if store.seed == seed => store.refresh(&consumers).research_per_day,
+            Some(store) if store.seed == seed => {
+                if read_only {
+                    store.clone().refresh(&consumers).research_per_day
+                } else {
+                    store.refresh(&consumers).research_per_day
+                }
+            }
             _ => 0.0,
         }
     }
@@ -15233,6 +15609,9 @@ impl TownsmithCore {
     /// Advance the research pool by `seconds` at the current population rate.
     #[func]
     fn research_tick(&self, seed: i64, seconds: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15275,6 +15654,9 @@ impl TownsmithCore {
     /// Spend research points on one technology node.
     #[func]
     fn research_unlock(&self, seed: i64, node: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15332,6 +15714,9 @@ impl TownsmithCore {
     /// Close and clear the research pool.
     #[func]
     fn research_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .research
             .lock()
@@ -15394,6 +15779,9 @@ impl TownsmithCore {
     /// [`EventRequest::new`].
     #[func]
     fn event_schedule_at(&self, seed: i64, kind: GString, x: f64, z: f64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15506,6 +15894,9 @@ impl TownsmithCore {
     /// calendar is mutated, so a foreign treasury refuses without cancelling.
     #[func]
     fn event_cancel(&self, seed: i64, id: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15607,6 +15998,9 @@ impl TownsmithCore {
     /// nothing, keeping an unused save free of an `events` key.
     #[func]
     fn events_tick(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15828,6 +16222,9 @@ impl TownsmithCore {
     /// Derive the age-specific trade roster and install it on the store.
     #[func]
     fn construction_set_trades(&self, seed: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -15964,6 +16361,9 @@ impl TownsmithCore {
     /// Set the shared crew pool. Values above 64 are rejected.
     #[func]
     fn construction_set_crew(&self, crew_capacity: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(crew_capacity) = u16::try_from(crew_capacity) else {
             return false;
         };
@@ -15980,6 +16380,9 @@ impl TownsmithCore {
     /// Add material litres to the shared stockpile.
     #[func]
     fn construction_add_materials(&self, litres: i64) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         let Ok(litres) = u64::try_from(litres) else {
             return false;
         };
@@ -16003,6 +16406,9 @@ impl TownsmithCore {
         mode: String,
         seconds_per_game_day: f64,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let scale = match parse_construction_time_scale(&mode, seconds_per_game_day) {
             Ok(scale) => scale,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -16041,6 +16447,9 @@ impl TownsmithCore {
     /// Remove every construction site. Sites are also cleared with placements.
     #[func]
     fn construction_clear(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         self.construction
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -16229,6 +16638,9 @@ impl TownsmithCore {
     /// `blueprint_hash_mismatch` / `blueprint_metadata_mismatch`.
     #[func]
     fn world_save_with_library(&self, path: GString, library_root: GString) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let library = match blueprint_library_open(&library_root.to_string()) {
             Ok(library) => library,
             Err((code, message)) => return placement_simple_error(code, message),
@@ -16242,12 +16654,8 @@ impl TownsmithCore {
         library: Option<&BlueprintLibrary>,
         defer_write: bool,
     ) -> VarDictionary {
-        if *self
-            .world_content_read_only
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-        {
-            return content_identity_error_result(&content_read_only_error());
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
         }
         if !defer_write && self.save_write_busy.load(Ordering::SeqCst) {
             return placement_simple_error("save.busy", "a save write is already in flight");
@@ -18154,6 +18562,9 @@ impl TownsmithCore {
     /// the returned chunk. Heights must be 0..=255 m.
     #[func]
     fn terrain_edit_height(&self, seed: i64, x: i64, z: i64, height: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -18243,6 +18654,9 @@ impl TownsmithCore {
     /// Remove every terrain edit.
     #[func]
     fn terrain_clear_deltas(&self) -> bool {
+        if self.content_is_read_only() {
+            return false;
+        }
         *self
             .terrain_deltas
             .write()
@@ -18314,6 +18728,9 @@ impl TownsmithCore {
         target: f64,
         mode: GString,
     ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let (seed, request) =
             match terraform_request_from_args(seed, x, z, radius, target, &mode.to_string()) {
                 Ok(value) => value,
@@ -18445,6 +18862,9 @@ impl TownsmithCore {
     /// refund, balance_before, balance_after, depth, next_token }`.
     #[func]
     fn terraform_undo(&self, token: i64) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
         let Ok(token) = u64::try_from(token) else {
             return placement_simple_error(
                 "invalid_token",
@@ -29313,6 +29733,9 @@ mod settlement_parity_faults;
 
 #[cfg(test)]
 mod save_roster_faults;
+
+#[cfg(test)]
+mod content_read_only_freeze;
 
 /// Job-slot assignment for one named resident, derived from its household.
 ///
