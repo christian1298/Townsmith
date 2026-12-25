@@ -2,14 +2,16 @@
 # Headless deterministic smoke for structured live content definitions.
 #
 # Drives the real Godot bridge: before load every kind is absent with null
-# fields; `load_live_content` resolves the committed Copper Age pack;
-# `content_definition_json` returns every authored field for materials, props,
-# rooms, recipes, buildings, and tech (with source/pack provenance, missing ids
-# and unknown kinds); reads leave the held pack untouched; and
-# `clear_live_content` clears the surface. Runs twice and requires identical
-# deterministic output:
+# fields and the batch listing is empty; `load_live_content` resolves the
+# committed Copper Age pack; `content_definition_json` returns every authored
+# field for materials, props, rooms, recipes, buildings, and tech (with
+# source/pack provenance, missing ids and unknown kinds); `content_definitions_json`
+# lists all six kinds in canonical order with single-read parity, filters,
+# cursor pagination, limit clamps and stable error codes; reads leave the held
+# pack untouched; and `clear_live_content` clears the surface. Runs twice and
+# requires identical deterministic output:
 #
-#   CONTENT_DEFINITIONS status=ok checks=<n> kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 deterministic=1
+#   CONTENT_DEFINITIONS status=ok checks=<n> kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 batch=1 filter=1 page=1 bounds=1 deterministic=1
 #   CONTENT_DEFINITIONS_SMOKE OK
 #
 # Set GODOT=/path/to/godot when Godot is not on PATH.
@@ -38,7 +40,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^CONTENT_DEFINITIONS status=ok checks=[0-9]+ kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 deterministic=1$'
+CONTRACT='^CONTENT_DEFINITIONS status=ok checks=[0-9]+ kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 batch=1 filter=1 page=1 bounds=1 deterministic=1$'
 
 run_smoke() {
 	local log="$1"
