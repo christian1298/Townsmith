@@ -3141,16 +3141,32 @@ impl ServerWorld {
                         "kind must be materials, props, rooms, recipes, buildings, or tech",
                     );
                 }
-                let name = self
-                    .runtime_content
-                    .as_deref()
-                    .and_then(|runtime| runtime.definition_name_key(kind, id));
+                let resolved = self.runtime_content.as_deref().and_then(|runtime| {
+                    let name = runtime.definition_name_key(kind, id)?;
+                    let definition = runtime.definition_value(kind, id)?;
+                    Some((name.to_string(), definition))
+                });
+                let found = resolved.is_some();
+                let (name, definition) = match resolved {
+                    Some((name, definition)) => (Some(name), Some(definition)),
+                    None => (None, None),
+                };
+                let (pack_id, pack_version) = match (found, self.content.as_ref()) {
+                    (true, Some(content)) => (
+                        Some(content.pack_id.clone()),
+                        Some(content.pack_version.clone()),
+                    ),
+                    _ => (None, None),
+                };
                 accepted(ServerMessage::ContentDefinition {
                     kind: kind.clone(),
                     id: id.clone(),
-                    found: name.is_some(),
-                    source: name.map(|_| "live".to_string()),
-                    name: name.map(str::to_string),
+                    found,
+                    source: found.then(|| "live".to_string()),
+                    name,
+                    pack_id,
+                    pack_version,
+                    definition,
                 })
             }
             ClientCommand::ServerStatus => self.apply_server_status(),
@@ -11525,6 +11541,18 @@ mod tests {
         )
     }
 
+    fn install_live_runtime_content(
+        world: &mut ServerWorld,
+        core: &std::sync::Arc<core_city::runtime_content::RuntimeContent>,
+    ) {
+        world.content = Some(crate::save::ContentIdentity {
+            pack_id: "copper:age".to_string(),
+            pack_version: "0.1.0".to_string(),
+            documents_checksum: core.documents_checksum(),
+        });
+        world.set_runtime_content(Some(std::sync::Arc::clone(core)));
+    }
+
     #[test]
     fn content_definition_reads_live_pack() {
         let mut world = ServerWorld::new(SEED);
@@ -11534,7 +11562,16 @@ mod tests {
         ));
         let before = world.checksum();
         let tick = world.tick;
-        world.set_runtime_content(Some(live_runtime_content()));
+        let core = live_runtime_content();
+        let expected_definition = core
+            .definition_value("buildings", "copper:smelter_house")
+            .expect("core building definition");
+        install_live_runtime_content(&mut world, &core);
+        let after_install = world.checksum();
+        assert_eq!(
+            after_install, before,
+            "installing runtime content is not saved"
+        );
         match world.apply(&ClientCommand::ContentDefinition {
             kind: "buildings".to_string(),
             id: "copper:smelter_house".to_string(),
@@ -11543,11 +11580,17 @@ mod tests {
                 found,
                 source,
                 name,
+                pack_id,
+                pack_version,
+                definition,
                 ..
             } => {
                 assert!(found);
                 assert_eq!(source.as_deref(), Some("live"));
                 assert_eq!(name.as_deref(), Some("content.building.smelter_house"));
+                assert_eq!(pack_id.as_deref(), Some("copper:age"));
+                assert_eq!(pack_version.as_deref(), Some("0.1.0"));
+                assert_eq!(definition, Some(expected_definition));
             }
             other => panic!("expected content_definition, got {other:?}"),
         }
@@ -11555,9 +11598,21 @@ mod tests {
             kind: "materials".to_string(),
             id: "copper:absent".to_string(),
         }) {
-            ServerMessage::ContentDefinition { found, source, .. } => {
+            ServerMessage::ContentDefinition {
+                found,
+                source,
+                name,
+                pack_id,
+                pack_version,
+                definition,
+                ..
+            } => {
                 assert!(!found);
                 assert!(source.is_none());
+                assert!(name.is_none());
+                assert!(pack_id.is_none());
+                assert!(pack_version.is_none());
+                assert!(definition.is_none());
             }
             other => panic!("expected content_definition, got {other:?}"),
         }
@@ -11569,6 +11624,58 @@ mod tests {
                 assert_eq!(code, crate::protocol::codes::CONTENT_DEFINITION_KIND);
             }
             other => panic!("expected reject, got {other:?}"),
+        }
+        assert_eq!(world.tick, tick);
+        assert_eq!(world.checksum(), before);
+    }
+
+    #[test]
+    fn content_definition_is_read_only_for_a_viewer_and_matches_bridge_shape() {
+        let mut world = ServerWorld::with_role(SEED, crate::world::ClientRole::Viewer);
+        assert!(matches!(
+            world.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        let core = live_runtime_content();
+        let before = world.checksum();
+        let tick = world.tick;
+        install_live_runtime_content(&mut world, &core);
+        let expected = core
+            .definition_value("materials", "copper:copper_ingot")
+            .expect("core material definition");
+        match world.apply(&ClientCommand::ContentDefinition {
+            kind: "materials".to_string(),
+            id: "copper:copper_ingot".to_string(),
+        }) {
+            ServerMessage::ContentDefinition {
+                kind,
+                id,
+                found,
+                source,
+                name,
+                pack_id,
+                pack_version,
+                definition,
+            } => {
+                assert_eq!(kind, "materials");
+                assert_eq!(id, "copper:copper_ingot");
+                assert!(found);
+                assert_eq!(source.as_deref(), Some("live"));
+                assert_eq!(name.as_deref(), Some("content.material.copper_ingot"));
+                assert_eq!(pack_id.as_deref(), Some("copper:age"));
+                assert_eq!(pack_version.as_deref(), Some("0.1.0"));
+                let structured = definition.expect("structured definition");
+                assert_eq!(structured, expected);
+                assert_eq!(structured["id"], "copper:copper_ingot");
+                assert_eq!(structured["name_key"], "content.material.copper_ingot");
+                assert_eq!(structured["category"], "metal");
+                assert_eq!(structured["density_kg_m3"], 8960.0);
+                assert_eq!(structured["cost_per_litre"], 0.3);
+                assert_eq!(structured["draft"], true);
+                assert!(structured["color"].is_array());
+                assert!(structured["tags"].is_array());
+            }
+            other => panic!("expected content_definition, got {other:?}"),
         }
         assert_eq!(world.tick, tick);
         assert_eq!(world.checksum(), before);
@@ -11614,7 +11721,7 @@ mod tests {
                 "content.tech.copper_smelting",
             ),
         ];
-        world.set_runtime_content(Some(std::sync::Arc::clone(&core)));
+        install_live_runtime_content(&mut world, &core);
         let before = world.checksum();
         let tick = world.tick;
         for (kind, id, name_key) in cases {
@@ -11632,12 +11739,18 @@ mod tests {
                     found,
                     source,
                     name,
+                    pack_id,
+                    pack_version,
+                    definition,
                 } => {
                     assert_eq!(got_kind, kind);
                     assert_eq!(got_id, id);
                     assert!(found);
                     assert_eq!(source.as_deref(), Some("live"));
                     assert_eq!(name.as_deref(), Some(name_key));
+                    assert_eq!(pack_id.as_deref(), Some("copper:age"));
+                    assert_eq!(pack_version.as_deref(), Some("0.1.0"));
+                    assert_eq!(definition, Some(value));
                 }
                 other => panic!("expected content_definition, got {other:?}"),
             }
@@ -11649,11 +11762,17 @@ mod tests {
                     found,
                     source,
                     name,
+                    pack_id,
+                    pack_version,
+                    definition,
                     ..
                 } => {
                     assert!(!found);
                     assert!(source.is_none());
                     assert!(name.is_none());
+                    assert!(pack_id.is_none());
+                    assert!(pack_version.is_none());
+                    assert!(definition.is_none());
                 }
                 other => panic!("expected missing content_definition, got {other:?}"),
             }
@@ -11681,11 +11800,17 @@ mod tests {
                 found,
                 source,
                 name,
+                pack_id,
+                pack_version,
+                definition,
                 ..
             } => {
                 assert!(!found);
                 assert!(source.is_none());
                 assert!(name.is_none());
+                assert!(pack_id.is_none());
+                assert!(pack_version.is_none());
+                assert!(definition.is_none());
             }
             other => panic!("expected content_definition, got {other:?}"),
         }

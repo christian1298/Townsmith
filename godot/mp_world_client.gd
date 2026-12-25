@@ -46,6 +46,22 @@ extends Node3D
 ## `cancel`, and `wait:<path>` (bounded trigger wait; sends nothing). Without
 ## `--time-vote` neither the panel nor any vote command is created or sent.
 ##
+## Structured content definitions are a fifth opt-in path:
+## `--content-definition-script "kind:id;..."` (also repeated
+## `--content-definition kind:id`). After `hello`/`welcome` the client sends
+## `content_definition` commands one at a time in script order, validates the
+## additive server fields (`kind`, `id`, `found`, `source`, `name`, `pack_id`,
+## `pack_version`, `definition`) and exact authored values for the Copper Age
+## cases, expects `content.definition_kind` refusals for syntactically valid
+## unknown kinds, and prints one deterministic
+## `MP_CONTENT_DEFINITION status=ok queries=<n> found=<n> missing=<n> bad_kind=<n> fields=1 pack=<id> pack_version=<v> checksum=<16 hex>`
+## marker before continuing the unchanged road/interest flow and normal
+## `MP_WORLD_CLIENT_DONE`. Malformed kinds, malformed ids, empty segments,
+## duplicate queries, missing values, duplicate script flags, unknown
+## `--content-definition*` flags, and conflicts with other opt-in flow modes
+## fail before the socket opens. Reads never mutate world state, tick, or
+## checksums; without the flags no content-definition command or marker exists.
+##
 ## Screen-reader semantics: every persistent HUD field (status/error, session,
 ## tick/population/balance, pause state, interest viewport, counts, rendered
 ## instances, world checksum, render checksums, placement details, and the chat
@@ -231,6 +247,7 @@ const UiDirection = preload("res://ui_direction.gd")
 enum Phase {
 	CONNECTING,
 	HELLO_SENT,
+	CONTENT_DEFINITION_WAIT,
 	ROAD_SENT,
 	INTEREST_SENT,
 	INTEREST_VIEW_WAIT,
@@ -468,6 +485,19 @@ const TIME_VOTE_SCRIPT_ACTIONS := [
 	"call_pause", "call_resume", "yes", "no", "cancel"
 ]
 
+# Opt-in structured content definitions (`--content-definition` /
+# `--content-definition-script`). Queries are `kind:id` where the kind is a
+# lowercase kind label and the id is a two-part namespaced id. A syntactically
+# valid unknown kind is sent so the server's `content.definition_kind` refusal
+# is exercised; malformed syntax fails before connect.
+const CONTENT_DEFINITION_KINDS := [
+	"materials", "props", "rooms", "recipes", "buildings", "tech"
+]
+const CONTENT_DEFINITION_MAX_QUERIES := 64
+const CONTENT_DEFINITION_KIND_CODE := "content.definition_kind"
+const CONTENT_DEFINITION_PACK_ID := "copper:age"
+const CONTENT_DEFINITION_PACK_VERSION := "0.1.0"
+
 var _peer: StreamPeerTCP
 var _tls: StreamPeerTLS
 var _tls_enabled := false
@@ -557,6 +587,21 @@ var _time_vote_has_status := false
 var _time_vote_last_server_checksum := ""
 var _time_vote_marker := ""
 var _time_vote_args_error := ""
+# Opt-in structured content definitions (`--content-definition*`). Inert
+# without the flags: no query is sent, no marker printed, and the normal flow
+# is byte-identical.
+var _content_definition_enabled := false
+var _content_definition_args_error := ""
+var _content_definition_queries: Array = []
+var _content_definition_index := 0
+var _content_definition_current: Dictionary = {}
+var _content_definition_found := 0
+var _content_definition_missing := 0
+var _content_definition_bad_kind := 0
+var _content_definition_lines: Array = []
+var _content_definition_pack_id := "none"
+var _content_definition_pack_version := "none"
+var _content_definition_marker := ""
 var _camera: Camera3D
 var _road_multimesh: MultiMesh
 var _building_multimesh: MultiMesh
@@ -815,6 +860,13 @@ func _ready() -> void:
 	_time_vote_enabled = args.has("--time-vote") or _time_vote_peer
 	_time_vote_script = _arg(args, "--time-vote-script", DEFAULT_TIME_VOTE_SCRIPT)
 	_time_vote_args_error = _check_time_vote_args(args)
+	var content_definition_parsed := _parse_content_definition_args(args)
+	_content_definition_args_error = str(content_definition_parsed.get("error", ""))
+	_content_definition_queries = content_definition_parsed.get("queries", [])
+	_content_definition_enabled = (
+		_content_definition_args_error.is_empty()
+		and not _content_definition_queries.is_empty()
+	)
 
 	_container = Node3D.new()
 	_container.name = "WorldClientRoot"
@@ -829,6 +881,20 @@ func _ready() -> void:
 	_apply_ui_direction()
 	if not _time_vote_args_error.is_empty():
 		_fail(_time_vote_args_error)
+		return
+	if not _content_definition_args_error.is_empty():
+		_fail(_content_definition_args_error)
+		return
+	if _content_definition_enabled and (
+		_place_ui
+		or not _place_hash.is_empty()
+		or _chat_enabled
+		or _settlement_ui
+		or _time_vote_enabled
+		or _reuse_world
+		or _skip_roads
+	):
+		_fail("content_definition_conflict")
 		return
 	if _rtl_smoke_mode:
 		_phase = Phase.UI_ACTIVE
@@ -915,6 +981,9 @@ func _ready() -> void:
 		return
 	if _move_enabled and (_place_ui or _settlement_ui or _chat_enabled):
 		_fail("invalid_move")
+		return
+	if _content_definition_enabled and _move_enabled:
+		_fail("content_definition_conflict")
 		return
 	if _place_ui and not _prepare_place_ui():
 		return
@@ -1833,6 +1902,458 @@ func _time_vote_finish() -> void:
 	_phase = Phase.DISCONNECT_SENT
 	_arm_deadline(_timeout_ms)
 
+# --- Opt-in structured content definitions --------------------------------
+
+## Parse and strictly validate `--content-definition kind:id` (repeatable) and
+## `--content-definition-script "kind:id;..."`. Returns the ordered queries or
+## a stable error before the socket opens.
+func _parse_content_definition_args(args: PackedStringArray) -> Dictionary:
+	var queries: Array = []
+	var seen_queries: Dictionary = {}
+	var script_seen := false
+	var index := 0
+	while index < args.size():
+		var arg := str(args[index])
+		if arg == "--content-definition-script":
+			if script_seen:
+				return {"error": "content_definition_flag_duplicate", "queries": []}
+			script_seen = true
+			if index + 1 >= args.size() or str(args[index + 1]).begins_with("--"):
+				return {"error": "content_definition_value_missing", "queries": []}
+			var script := str(args[index + 1])
+			if script.strip_edges().is_empty():
+				return {"error": "content_definition_script_empty", "queries": []}
+			var normalized := script.replace("|", ";")
+			for raw in normalized.split(";", true):
+				var token := str(raw).strip_edges()
+				if token.is_empty():
+					return {"error": "content_definition_script_invalid", "queries": []}
+				var parsed := _parse_content_definition_token(token)
+				if not bool(parsed.get("ok", false)):
+					return {
+						"error": str(parsed.get("error", "content_definition_script_invalid")),
+						"queries": [],
+					}
+				var query: Dictionary = parsed.get("query", {})
+				var key := "%s|%s" % [str(query.get("kind", "")), str(query.get("id", ""))]
+				if seen_queries.has(key):
+					return {"error": "content_definition_query_duplicate", "queries": []}
+				seen_queries[key] = true
+				queries.append(query)
+				if queries.size() > CONTENT_DEFINITION_MAX_QUERIES:
+					return {"error": "content_definition_script_too_long", "queries": []}
+			index += 2
+			continue
+		if arg == "--content-definition":
+			if index + 1 >= args.size() or str(args[index + 1]).begins_with("--"):
+				return {"error": "content_definition_value_missing", "queries": []}
+			var token := str(args[index + 1]).strip_edges()
+			var parsed := _parse_content_definition_token(token)
+			if not bool(parsed.get("ok", false)):
+				return {
+					"error": str(parsed.get("error", "content_definition_script_invalid")),
+					"queries": [],
+				}
+			var query: Dictionary = parsed.get("query", {})
+			var key := "%s|%s" % [str(query.get("kind", "")), str(query.get("id", ""))]
+			if seen_queries.has(key):
+				return {"error": "content_definition_query_duplicate", "queries": []}
+			seen_queries[key] = true
+			queries.append(query)
+			if queries.size() > CONTENT_DEFINITION_MAX_QUERIES:
+				return {"error": "content_definition_script_too_long", "queries": []}
+			index += 2
+			continue
+		if arg.begins_with("--content-definition"):
+			return {"error": "content_definition_unknown_flag", "queries": []}
+		index += 1
+	if not seen_queries.is_empty() and queries.is_empty():
+		return {"error": "content_definition_script_empty", "queries": []}
+	return {"error": "", "queries": queries}
+
+## Split one `kind:id` token and validate the syntax of both halves. Unknown
+## kinds stay syntactically valid so the server refusal path is exercised.
+func _parse_content_definition_token(token: String) -> Dictionary:
+	if token.is_empty():
+		return {"ok": false, "error": "content_definition_script_invalid"}
+	var colon := token.find(":")
+	if colon <= 0 or colon >= token.length() - 1:
+		return {"ok": false, "error": "content_definition_script_invalid"}
+	var kind := token.substr(0, colon)
+	var id := token.substr(colon + 1)
+	if not _content_definition_kind_syntax_valid(kind):
+		return {"ok": false, "error": "content_definition_kind_invalid"}
+	if not _content_definition_id_syntax_valid(id):
+		return {"ok": false, "error": "content_definition_id_invalid"}
+	return {"ok": true, "error": "", "query": {"kind": kind, "id": id}}
+
+func _content_definition_kind_syntax_valid(kind: String) -> bool:
+	if kind.is_empty() or kind.length() > 32:
+		return false
+	for index in range(kind.length()):
+		var codepoint := kind.unicode_at(index)
+		if not ((codepoint >= 97 and codepoint <= 122) or codepoint == 95):
+			return false
+	return true
+
+func _content_definition_id_syntax_valid(id: String) -> bool:
+	if id.is_empty() or id.length() > 128:
+		return false
+	var parts := id.split(":", true)
+	if parts.size() != 2:
+		return false
+	for part in parts:
+		var text := str(part)
+		if text.is_empty() or text.length() > 64:
+			return false
+		for index in range(text.length()):
+			var codepoint := text.unicode_at(index)
+			var alnum := (
+				(codepoint >= 48 and codepoint <= 57)
+				or (codepoint >= 65 and codepoint <= 90)
+				or (codepoint >= 97 and codepoint <= 122)
+			)
+			if not (alnum or codepoint == 45 or codepoint == 46 or codepoint == 95):
+				return false
+	return true
+
+func _content_definition_begin() -> void:
+	_content_definition_index = 0
+	_content_definition_current = {}
+	_content_definition_found = 0
+	_content_definition_missing = 0
+	_content_definition_bad_kind = 0
+	_content_definition_lines.clear()
+	_content_definition_pack_id = "none"
+	_content_definition_pack_version = "none"
+	_content_definition_begin_advance()
+
+## Send the next query one at a time so replies are matched strictly in order.
+func _content_definition_begin_advance() -> void:
+	if _content_definition_index >= _content_definition_queries.size():
+		_content_definition_finish()
+		return
+	var query: Dictionary = _content_definition_queries[_content_definition_index]
+	_content_definition_current = query
+	if not _send({
+		"type": "content_definition",
+		"kind": str(query.get("kind", "")),
+		"id": str(query.get("id", "")),
+	}):
+		return
+	_phase = Phase.CONTENT_DEFINITION_WAIT
+	_set_status(
+		"Reading content definition %d/%d."
+		% [_content_definition_index + 1, _content_definition_queries.size()]
+	)
+	_arm_deadline(_timeout_ms)
+
+func _content_definition_finish() -> void:
+	var checksum := "\n".join(_content_definition_lines).sha256_text().substr(0, 16)
+	_content_definition_marker = (
+		"MP_CONTENT_DEFINITION status=ok queries=%d found=%d missing=%d bad_kind=%d"
+		+ " fields=1 pack=%s pack_version=%s checksum=%s"
+	) % [
+		_content_definition_queries.size(),
+		_content_definition_found,
+		_content_definition_missing,
+		_content_definition_bad_kind,
+		_content_definition_pack_id,
+		_content_definition_pack_version,
+		checksum,
+	]
+	print(_content_definition_marker)
+	_set_status("Content definitions verified; placing deterministic roads.")
+	_refresh_hud()
+	_send_next_road()
+
+## Expected authored values for the committed Copper Age fixture and its
+## missing-id shape. Every value matches the shared core `definition_value`
+## serialization also used by the bridge smoke.
+func _expected_content_definition(kind: String, id: String) -> Dictionary:
+	var key := "%s:%s" % [kind, id]
+	match key:
+		"materials:copper:copper_ingot":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.material.copper_ingot",
+				"definition": {
+					"id": "copper:copper_ingot",
+					"name_key": "content.material.copper_ingot",
+					"category": "metal",
+					"density_kg_m3": 8960.0,
+					"color": [0.72, 0.42, 0.24],
+					"cost_per_litre": 0.3,
+					"tags": ["metal", "copper", "ingot", "conductive"],
+					"draft": true,
+				},
+			}
+		"props:copper:smelting_furnace":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.prop.smelting_furnace",
+				"definition": {
+					"id": "copper:smelting_furnace",
+					"name_key": "content.prop.smelting_furnace",
+					"footprint_m": [2.0, 2.0],
+					"height_m": 2.4,
+					"cost": 800.0,
+					"allowed_rooms": ["copper:smelter_floor"],
+					"tags": ["craft", "heat", "copper"],
+					"draft": true,
+				},
+			}
+		"rooms:copper:smelter_floor":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.room.smelter_floor",
+				"definition": {
+					"id": "copper:smelter_floor",
+					"name_key": "content.room.smelter_floor",
+					"category": "work",
+					"min_area_m2": 30.0,
+					"required_tags": ["smelter"],
+					"draft": true,
+				},
+			}
+		"recipes:copper:smelt_copper_ingot":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.recipe.smelt_copper_ingot",
+				"definition": {
+					"id": "copper:smelt_copper_ingot",
+					"name_key": "content.recipe.smelt_copper_ingot",
+					"inputs": [{"material": "copper:copper_ore", "quantity": 4}],
+					"outputs": [{"material": "copper:copper_ingot", "quantity": 1}],
+					"seconds": 45,
+				},
+			}
+		"buildings:copper:smelter_house":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.building.smelter_house",
+				"definition": {
+					"id": "copper:smelter_house",
+					"name_key": "content.building.smelter_house",
+					"footprint": [3, 4],
+					"stories": 1,
+					"rooms": ["copper:smelter_floor", "copper:ingot_store"],
+					"materials": [
+						{"material": "copper:copper_ingot", "quantity": 40},
+						{"material": "copper:patinated_copper_roof", "quantity": 16},
+					],
+				},
+			}
+		"tech:copper:copper_smelting":
+			return {
+				"known": true,
+				"found": true,
+				"name": "content.tech.copper_smelting",
+				"definition": {
+					"id": "copper:copper_smelting",
+					"name_key": "content.tech.copper_smelting",
+					"cost": 1200,
+					"requires": [],
+					"unlocks": ["copper:smelter_house"],
+				},
+			}
+		"materials:copper:absent":
+			return {"known": true, "found": false}
+		_:
+			return {"known": false}
+
+func _content_json_numeric_equal(a: float, b: float) -> bool:
+	return is_finite(a) and is_finite(b) and absf(a - b) <= 0.000001
+
+func _content_json_equal(a: Variant, b: Variant) -> bool:
+	var a_num := typeof(a) == TYPE_INT or typeof(a) == TYPE_FLOAT
+	var b_num := typeof(b) == TYPE_INT or typeof(b) == TYPE_FLOAT
+	if a_num and b_num:
+		return _content_json_numeric_equal(float(a), float(b))
+	if typeof(a) != typeof(b):
+		return false
+	if typeof(a) == TYPE_DICTIONARY:
+		if a.size() != b.size():
+			return false
+		for key in a.keys():
+			if not b.has(key):
+				return false
+			if not _content_json_equal(a[key], b[key]):
+				return false
+		return true
+	if typeof(a) == TYPE_ARRAY:
+		if a.size() != b.size():
+			return false
+		for index in range(a.size()):
+			if not _content_json_equal(a[index], b[index]):
+				return false
+		return true
+	return a == b
+
+func _content_definition_canonical(value: Variant) -> String:
+	if typeof(value) == TYPE_DICTIONARY:
+		var keys: Array = value.keys()
+		keys.sort_custom(func(left, right) -> bool: return str(left) < str(right))
+		var parts: Array = []
+		for key in keys:
+			parts.append(
+				"%s:%s"
+				% [JSON.stringify(str(key)), _content_definition_canonical(value[key])]
+			)
+		return "{" + ",".join(parts) + "}"
+	if typeof(value) == TYPE_ARRAY:
+		var parts: Array = []
+		for item in value:
+			parts.append(_content_definition_canonical(item))
+		return "[" + ",".join(parts) + "]"
+	if typeof(value) == TYPE_FLOAT:
+		if is_finite(value) and value == floorf(value) and absf(value) < 1000000000000000.0:
+			return str(int(value))
+		return String.num(value, 9)
+	if typeof(value) == TYPE_STRING:
+		return JSON.stringify(value)
+	if typeof(value) == TYPE_BOOL:
+		return "true" if value else "false"
+	if value == null:
+		return "null"
+	return JSON.stringify(value)
+
+func _on_content_definition(message: Dictionary) -> void:
+	if _phase != Phase.CONTENT_DEFINITION_WAIT:
+		_fail("content_definition_in_%s" % _phase_name())
+		return
+	var kind := str(_content_definition_current.get("kind", ""))
+	var id := str(_content_definition_current.get("id", ""))
+	if str(message.get("kind", "")) != kind or str(message.get("id", "")) != id:
+		_fail("content_definition_echo_mismatch")
+		return
+	var found_value: Variant = message.get("found", null)
+	if typeof(found_value) != TYPE_BOOL:
+		_fail("content_definition_found_type")
+		return
+	var found: bool = found_value
+	var source_value: Variant = message.get("source", null)
+	var name_value: Variant = message.get("name", null)
+	var pack_id_value: Variant = message.get("pack_id", null)
+	var pack_version_value: Variant = message.get("pack_version", null)
+	var definition_value: Variant = message.get("definition", null)
+	for field in [
+		["source", source_value],
+		["name", name_value],
+		["pack_id", pack_id_value],
+		["pack_version", pack_version_value],
+	]:
+		var value: Variant = field[1]
+		if value != null and typeof(value) != TYPE_STRING:
+			_fail("content_definition_field_type_%s" % str(field[0]))
+			return
+	if definition_value != null and typeof(definition_value) != TYPE_DICTIONARY:
+		_fail("content_definition_field_type_definition")
+		return
+	var expectation := _expected_content_definition(kind, id)
+	var known := bool(expectation.get("known", false))
+	if found:
+		if known and not bool(expectation.get("found", false)):
+			_fail("content_definition_expected_missing")
+			return
+		if (
+			typeof(source_value) != TYPE_STRING
+			or str(source_value) != "live"
+			or typeof(name_value) != TYPE_STRING
+			or str(name_value).is_empty()
+			or typeof(pack_id_value) != TYPE_STRING
+			or str(pack_id_value).is_empty()
+			or typeof(pack_version_value) != TYPE_STRING
+			or str(pack_version_value).is_empty()
+			or typeof(definition_value) != TYPE_DICTIONARY
+		):
+			_fail("content_definition_found_shape")
+			return
+		var definition: Dictionary = definition_value
+		if (
+			str(definition.get("id", "")) != id
+			or str(definition.get("name_key", "")) != str(name_value)
+		):
+			_fail("content_definition_definition_identity")
+			return
+		if known:
+			if str(expectation.get("name", "")) != str(name_value):
+				_fail("content_definition_expected_name")
+				return
+			if not _content_json_equal(definition, expectation.get("definition", {})):
+				_fail("content_definition_expected_definition")
+				return
+			if str(pack_id_value) != CONTENT_DEFINITION_PACK_ID:
+				_fail("content_definition_expected_pack_id")
+				return
+			if str(pack_version_value) != CONTENT_DEFINITION_PACK_VERSION:
+				_fail("content_definition_expected_pack_version")
+				return
+		if (
+			_content_definition_pack_id != "none"
+			and (
+				_content_definition_pack_id != str(pack_id_value)
+				or _content_definition_pack_version != str(pack_version_value)
+			)
+		):
+			_fail("content_definition_pack_mismatch")
+			return
+		_content_definition_pack_id = str(pack_id_value)
+		_content_definition_pack_version = str(pack_version_value)
+		_content_definition_found += 1
+		_content_definition_lines.append(
+			"found|%s|%s|%s|%s|%s|%s|%s"
+			% [
+				kind,
+				id,
+				str(source_value),
+				str(name_value),
+				str(pack_id_value),
+				str(pack_version_value),
+				_content_definition_canonical(definition),
+			]
+		)
+	else:
+		if known and bool(expectation.get("found", false)):
+			_fail("content_definition_expected_found")
+			return
+		if (
+			source_value != null
+			or name_value != null
+			or pack_id_value != null
+			or pack_version_value != null
+			or definition_value != null
+		):
+			_fail("content_definition_missing_shape")
+			return
+		_content_definition_missing += 1
+		_content_definition_lines.append("missing|%s|%s" % [kind, id])
+	_content_definition_index += 1
+	_content_definition_begin_advance()
+
+func _on_content_definition_reject(message: Dictionary) -> void:
+	var kind := str(_content_definition_current.get("kind", ""))
+	var id := str(_content_definition_current.get("id", ""))
+	var code := str(message.get("code", ""))
+	if code.is_empty():
+		_fail("content_definition_reject_missing")
+		return
+	if kind in CONTENT_DEFINITION_KINDS:
+		_fail("content_definition_unexpected_reject_%s" % code)
+		return
+	if code != CONTENT_DEFINITION_KIND_CODE:
+		_fail("content_definition_reject_%s" % code)
+		return
+	_content_definition_bad_kind += 1
+	_content_definition_lines.append("bad_kind|%s|%s|%s" % [kind, id, code])
+	_content_definition_index += 1
+	_content_definition_begin_advance()
+
 func _process(_delta: float) -> void:
 	if _finished:
 		return
@@ -2081,6 +2602,8 @@ func _handle_message(message: Dictionary) -> void:
 	match tag:
 		"welcome":
 			_on_welcome(message)
+		"content_definition":
+			_on_content_definition(message)
 		"snapshot":
 			_on_snapshot(message)
 		"interest_view":
@@ -2142,6 +2665,9 @@ func _on_welcome(message: Dictionary) -> void:
 	_last_tick = tick
 	if _chat_enabled:
 		_chat_panel.set_identity(0, _player_name)
+	if _content_definition_enabled:
+		_content_definition_begin()
+		return
 	if _time_vote_peer:
 		print("MP_TIME_VOTE_READY status=ready mode=peer player=%s" % _player_name)
 		_set_status("Time-vote peer ready.")
@@ -2731,6 +3257,9 @@ func _on_move_building_result(message: Dictionary) -> void:
 	_arm_deadline(_timeout_ms)
 
 func _on_reject(message: Dictionary) -> void:
+	if _phase == Phase.CONTENT_DEFINITION_WAIT:
+		_on_content_definition_reject(message)
+		return
 	if (
 		str(message.get("code", "")) == BLUEPRINT_EDIT_UNAVAILABLE
 		and _last_delta_request > 0
@@ -6978,6 +7507,8 @@ func _phase_name() -> String:
 			return "connecting"
 		Phase.HELLO_SENT:
 			return "hello_sent"
+		Phase.CONTENT_DEFINITION_WAIT:
+			return "content_definition_wait"
 		Phase.ROAD_SENT:
 			return "road_sent"
 		Phase.INTEREST_SENT:

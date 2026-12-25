@@ -339,6 +339,7 @@ jobs:
           for smoke in \
             smoke_mp_client \
             smoke_mp_world_client \
+            smoke_mp_content_definition \
             smoke_mp_placement \
             smoke_mp_placement_ui \
             smoke_mp_placement_move \

@@ -1275,6 +1275,11 @@ pub enum ServerMessage {
         paused: bool,
     },
     /// One runtime content definition (D-045), read-only.
+    ///
+    /// The structured fields mirror the bridge's `content_definition_json`
+    /// payload (`pack_id`, `pack_version`, and the full authored `definition`
+    /// for all six kinds) and are additive: older payloads without them decode
+    /// with `found`/`source`/`name` only and null structured fields.
     ContentDefinition {
         /// Requested definition kind.
         kind: String,
@@ -1283,9 +1288,21 @@ pub enum ServerMessage {
         /// Whether the live runtime content defines it.
         found: bool,
         /// Source label; `"live"` when found.
+        #[serde(default)]
         source: Option<String>,
         /// Definition name key, or `None` when not found.
+        #[serde(default)]
         name: Option<String>,
+        /// Pack id of the live pack that defines the id, or `None`.
+        #[serde(default)]
+        pack_id: Option<String>,
+        /// Pack version of the live pack that defines the id, or `None`.
+        #[serde(default)]
+        pack_version: Option<String>,
+        /// Full authored definition serialized from the shared core helper,
+        /// with deterministic sorted keys, or `None` when not found.
+        #[serde(default)]
+        definition: Option<serde_json::Value>,
     },
     /// Read-only authoritative server status for connected clients.
     ///
@@ -3667,6 +3684,86 @@ mod tests {
                 duration_minutes: None,
             }
         );
+    }
+
+    #[test]
+    fn content_definition_message_round_trips_structured_fields_and_decodes_legacy() {
+        let structured = ServerMessage::ContentDefinition {
+            kind: "buildings".to_string(),
+            id: "copper:smelter_house".to_string(),
+            found: true,
+            source: Some("live".to_string()),
+            name: Some("content.building.smelter_house".to_string()),
+            pack_id: Some("copper:age".to_string()),
+            pack_version: Some("0.1.0".to_string()),
+            definition: Some(serde_json::json!({
+                "id": "copper:smelter_house",
+                "name_key": "content.building.smelter_house",
+                "footprint": [3, 4],
+                "stories": 1,
+                "rooms": ["copper:smelter_floor", "copper:ingot_store"],
+                "materials": [
+                    {"material": "copper:copper_ingot", "quantity": 40}
+                ]
+            })),
+        };
+        let json = String::from_utf8(encode_json(&structured).expect("encode")).expect("utf8");
+        assert!(json.contains("\"type\":\"content_definition\""), "{json}");
+        assert!(json.contains("\"pack_id\":\"copper:age\""), "{json}");
+        assert!(json.contains("\"definition\":{"), "{json}");
+        let decoded: ServerMessage = serde_json::from_str(&json).expect("structured decode");
+        assert_eq!(decoded, structured);
+
+        // Legacy payloads from before the structured fields decode with nulls;
+        // missing source/name also default rather than failing the frame.
+        let legacy = r#"{"type":"content_definition","kind":"materials","id":"copper:absent","found":false}"#;
+        let decoded: ServerMessage = serde_json::from_str(legacy).expect("legacy decode");
+        match decoded {
+            ServerMessage::ContentDefinition {
+                kind,
+                id,
+                found,
+                source,
+                name,
+                pack_id,
+                pack_version,
+                definition,
+            } => {
+                assert_eq!(kind, "materials");
+                assert_eq!(id, "copper:absent");
+                assert!(!found);
+                assert!(source.is_none());
+                assert!(name.is_none());
+                assert!(pack_id.is_none());
+                assert!(pack_version.is_none());
+                assert!(definition.is_none());
+            }
+            other => panic!("expected content_definition, got {other:?}"),
+        }
+
+        // Older summary payloads that include source/name still decode; the
+        // additive fields default to None and never change existing fields.
+        let summary = r#"{"type":"content_definition","kind":"tech","id":"copper:copper_smelting","found":true,"source":"live","name":"content.tech.copper_smelting"}"#;
+        let decoded: ServerMessage = serde_json::from_str(summary).expect("summary decode");
+        match decoded {
+            ServerMessage::ContentDefinition {
+                found,
+                source,
+                name,
+                pack_id,
+                pack_version,
+                definition,
+                ..
+            } => {
+                assert!(found);
+                assert_eq!(source.as_deref(), Some("live"));
+                assert_eq!(name.as_deref(), Some("content.tech.copper_smelting"));
+                assert!(pack_id.is_none());
+                assert!(pack_version.is_none());
+                assert!(definition.is_none());
+            }
+            other => panic!("expected content_definition, got {other:?}"),
+        }
     }
 
     #[test]
