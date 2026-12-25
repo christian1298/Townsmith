@@ -3,11 +3,11 @@
 # Every tracked scripts/smoke_*.sh must be accounted for by exactly one of:
 #   - scripts/run_standalone_ui_smokes.sh (the standalone UI smoke registry),
 #   - scripts/m0_smoke_list.sh (the canonical M0 smoke list),
-#   - .github/workflows/ci.yml (run directly by a CI job),
+#   - .github/workflows/ci.yml (invoked by an executable CI command; comments ignored),
 #   - this file (an explicit, reason-bearing exception).
 #
 # Format: <smoke-script-basename-without-.sh> TAB <category> TAB <reason>
-# Categories: tooling, bench, server, editor, manual-ui.
+# Categories: tooling, bench, server, editor, manual-ui (any other value is malformed).
 # A stale entry (missing or already covered elsewhere) fails the guard.
 # Prefer registering a new standalone UI smoke in
 # scripts/run_standalone_ui_smokes.sh over adding an exception here.
