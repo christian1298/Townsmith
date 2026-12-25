@@ -6286,8 +6286,8 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_button.anchor_right = 1.0
 	land_value_overlay_button.anchor_top = 1.0
 	land_value_overlay_button.anchor_bottom = 1.0
-	land_value_overlay_button.offset_left = -188.0
-	land_value_overlay_button.offset_right = -148.0
+	land_value_overlay_button.offset_left = -50.0
+	land_value_overlay_button.offset_right = -10.0
 	land_value_overlay_button.offset_top = -184.0
 	land_value_overlay_button.offset_bottom = -144.0
 	_set_hud_icon_button(
@@ -6311,8 +6311,8 @@ func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay_mode_button.anchor_right = 1.0
 	land_value_overlay_mode_button.anchor_top = 1.0
 	land_value_overlay_mode_button.anchor_bottom = 1.0
-	land_value_overlay_mode_button.offset_left = -234.0
-	land_value_overlay_mode_button.offset_right = -194.0
+	land_value_overlay_mode_button.offset_left = -96.0
+	land_value_overlay_mode_button.offset_right = -56.0
 	land_value_overlay_mode_button.offset_top = -184.0
 	land_value_overlay_mode_button.offset_bottom = -144.0
 	_set_hud_icon_button(
@@ -6824,8 +6824,8 @@ func _setup_build_catalog(layer: Control) -> void:
 	catalog_button.anchor_right = 1.0
 	catalog_button.anchor_top = 1.0
 	catalog_button.anchor_bottom = 1.0
-	catalog_button.offset_left = -96.0
-	catalog_button.offset_right = -56.0
+	catalog_button.offset_left = -50.0
+	catalog_button.offset_right = -10.0
 	catalog_button.offset_top = -92.0
 	catalog_button.offset_bottom = -52.0
 	_set_hud_icon_button(
@@ -6966,8 +6966,8 @@ func _setup_locate_building(layer: Control) -> void:
 	locate_button.anchor_right = 1.0
 	locate_button.anchor_top = 1.0
 	locate_button.anchor_bottom = 1.0
-	locate_button.offset_left = -234.0
-	locate_button.offset_right = -194.0
+	locate_button.offset_left = -50.0
+	locate_button.offset_right = -10.0
 	locate_button.offset_top = -230.0
 	locate_button.offset_bottom = -190.0
 	_set_hud_icon_button(
@@ -7299,8 +7299,8 @@ func _setup_research_ui(layer: Control) -> void:
 	research_button.anchor_right = 1.0
 	research_button.anchor_top = 1.0
 	research_button.anchor_bottom = 1.0
-	research_button.offset_left = -142.0
-	research_button.offset_right = -102.0
+	research_button.offset_left = -50.0
+	research_button.offset_right = -10.0
 	research_button.offset_top = -138.0
 	research_button.offset_bottom = -98.0
 	_set_hud_icon_button(
@@ -10589,8 +10589,8 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_button.anchor_right = 1.0
 	heatmap_button.anchor_top = 1.0
 	heatmap_button.anchor_bottom = 1.0
-	heatmap_button.offset_left = -280.0
-	heatmap_button.offset_right = -240.0
+	heatmap_button.offset_left = -50.0
+	heatmap_button.offset_right = -10.0
 	heatmap_button.offset_top = -276.0
 	heatmap_button.offset_bottom = -236.0
 	_set_hud_icon_button(
@@ -10608,8 +10608,8 @@ func _setup_heatmap_buttons(layer: Control) -> void:
 	heatmap_metric_button.anchor_right = 1.0
 	heatmap_metric_button.anchor_top = 1.0
 	heatmap_metric_button.anchor_bottom = 1.0
-	heatmap_metric_button.offset_left = -326.0
-	heatmap_metric_button.offset_right = -286.0
+	heatmap_metric_button.offset_left = -96.0
+	heatmap_metric_button.offset_right = -56.0
 	heatmap_metric_button.offset_top = -276.0
 	heatmap_metric_button.offset_bottom = -236.0
 	_set_hud_icon_button(
