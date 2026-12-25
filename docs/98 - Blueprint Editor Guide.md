@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags: [editor, player-guide]
 ---
 
@@ -16,7 +16,7 @@ tags: [editor, player-guide]
 
 ## 1. What it is
 
-The editor is a capped sandbox volume on a neutral pad. The default is 160 × 96 × 160 voxels at 10 cm (5 × 3 × 5 chunks of 32³); `--volume-chunks XxYxZ` opens any valid larger grid up to the core cap of 4,096 chunks (the large smoke uses 512 × 256 × 512 = 16 × 8 × 16). Chunks are stored sparsely, so an empty large volume costs only its slot table. It is an authoring tool, not the live city; placed world buildings do not change when a blueprint is edited.
+The editor is a capped sandbox volume on a neutral pad. The default is 160 × 96 × 160 voxels at 10 cm (5 × 3 × 5 chunks of 32³); `--volume-chunks XxYxZ` opens any valid larger grid up to the core cap of 4,096 chunks (the large smoke uses 512 × 256 × 512 = 16 × 8 × 16). Chunks are stored sparsely, so an empty large volume costs only its slot table, and full remeshes plus headless thumbnail generation visit only allocated non-empty chunks and occupied columns. It is an authoring tool, not the live city; placed world buildings do not change when a blueprint is edited.
 
 Open it from the main menu (**Blueprint Editor**) or the world Architect flow.
 
@@ -133,7 +133,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 ## 7. Saving and remeshing
 
 - `F5` saves the current volume as a `.tsbp` package; `F9` loads one.
-- Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, and accept rebuild every configured chunk (75 for the default volume).
+- Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, accept, and New rebuild only allocated non-empty chunks (all 75 configured chunks of a populated default volume); untouched chunks in a sparse large volume are skipped, and a chunk whose last voxel is removed hides its mesh node.
 - The editor does not autosave. The world scene has its own slot autosave.
 
 ## 8. Current limits
@@ -144,7 +144,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 - Saves write a 128×128 thumbnail; the metadata form covers name, author, and tags; a checked `Add to library` box copies each package into the local library (see §16). The library browser is a standalone scene (see §17), not an editor panel.
 - Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
 - **Right-to-left layout.** The 2D editor shell mirrors for RTL locales (docs/16 §11c): panels/buttons/containers, library popup, help/onboarding/objectives modals, and dialogs flip, while the 3D volume/grid/camera and mirror-plane tools stay unchanged. Numeric/coordinate readouts and blueprint text fields stay LTR-readable. Editor strings remain EN/DE only; full RTL translation, glyph review, and a recorded visual pass remain open.
-- **Volume size.** The default volume is 160 × 96 × 160 voxels; `--volume-chunks XxYxZ` accepts any grid inside the core cap of 32 chunks per axis and 4,096 chunks total (for example 16 × 8 × 16 = 512 × 256 × 512, or the largest cube 16 × 16 × 16 = 512³). Memory scales with occupied chunks, not the bounding box. The package's declared grid follows the same 4,096-chunk budget, while solid voxels stay capped at 8M per package.
+- **Volume size.** The default volume is 160 × 96 × 160 voxels; `--volume-chunks XxYxZ` accepts any grid inside the core cap of 32 chunks per axis and 4,096 chunks total (for example 16 × 8 × 16 = 512 × 256 × 512, or the largest cube 16 × 16 × 16 = 512³). Memory, full remesh work, and headless thumbnail scans scale with occupied chunks, not the bounding box. The package's declared grid follows the same 4,096-chunk budget, while solid voxels stay capped at 8M per package.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
 
@@ -159,7 +159,7 @@ Headless contract for the line tool: `godot --headless --path godot res://editor
 | Paste does nothing | Copy or cut first, aim at an empty placement cell, and remember paste skips occupied and out-of-bounds cells. |
 | A line will not draw | The span is over 128 cells; click an end closer to the start, or press `Esc` to cancel. |
 | A box is smaller than expected | The box is capped at 32 cells per axis; move corner B closer or draw several boxes. |
-| Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
+| Edits feel heavy on load | Load/undo/redo rebuild every occupied chunk; ordinary edits only rebuild the touched chunk, and sparse large volumes skip untouched chunks. |
 | Saving fails with `save.too_large` | The serialized world save exceeded 256 MiB on the server (or 64 MiB through the bridge). The write fails closed before `.tmp`/`.bak` rotate; shrink the build, or raise the limit deliberately. |
 | The game hitches for a frame on autosave | Autosave is synchronous; `AUTOSAVE_HITCH` measures a ~20 ms median. Not a build bug; async save is a later slice. |
 
@@ -235,7 +235,7 @@ The main menu **Blueprints** entry opens the same read-only browser and Back/Esc
 
 ## 18. Thumbnails (2026-12-07)
 
-Every successful `.tsbp` save writes a 128×128 PNG preview to `user://blueprints/thumbnails/<hash>.png`. Windowed runs hide the editor UI for one forced draw before capturing the 3D viewport, so the preview contains no HUD; headless runs use a deterministic top-down render of the volume with the palette colours, so the thumbnail still matches the saved shape. Re-saving identical content overwrites the same file through a `.tmp` rename, and a thumbnail failure only warns: the package save stays successful. `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` covers the generated preview, PNG signature, UI-hidden capture with the HUD restored, overwrite path, and a bad root; `scripts/smoke_editor_thumbnail.sh` runs it headless.
+Every successful `.tsbp` save writes a 128×128 PNG preview to `user://blueprints/thumbnails/<hash>.png`. Windowed runs hide the editor UI for one forced draw before capturing the 3D viewport, so the preview contains no HUD; headless runs use a deterministic top-down render of the volume with the palette colours, so the thumbnail still matches the saved shape. The headless render projects only occupied columns gathered from allocated chunks, keeping byte-identical output for existing volumes while sparse large volumes skip unwritten chunks. Re-saving identical content overwrites the same file through a `.tmp` rename, and a thumbnail failure only warns: the package save stays successful. `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` covers the generated preview, PNG signature, UI-hidden capture with the HUD restored, overwrite path, and a bad root; `scripts/smoke_editor_thumbnail.sh` runs it headless.
 
 ## 19. Live stats (2026-12-07)
 
