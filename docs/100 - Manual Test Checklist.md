@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - qa
@@ -598,7 +598,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-321 | Run `GODOT=/path/to/godot ./scripts/smoke_ui_theme.sh` and `smoke_menu_settings.sh`; open Settings > Theme and cycle Dark/Light/High contrast, then Cancel, Reset, Save. | Three token sets pass AA (High contrast reaches AAA for primary text), preview is live, Cancel restores, Reset returns to Dark, Save persists; `UI_THEME status=ok checks=387 high_contrast=1`. |
 | B-322 | Run `GODOT=/path/to/godot ./scripts/smoke_editor_theme.sh` and the editor smokes; open the blueprint editor in Light and High contrast. | Editor shell, grid, dialogs, help, onboarding and objectives follow the active theme with AA contrast and restore Dark; `EDITOR_THEME status=ok checks=222 light=1 hc=1 switch=1 contrast=1 restore=1`. |
 | B-323 | Run `GODOT=/path/to/godot ./scripts/smoke_layout_200.sh`, `smoke_hud_light.sh` and the catalog/district smokes; set UI scale to 200% and open the HUD, build catalog, district overview, main menu. | HUD instructions wrap without overlapping the settlement card, catalog footer stays on-screen above HUD chips, district overview stacks without clipping, main menu scrolls so Quit is reachable; `LAYOUT_200_SMOKE status=ok`. |
-| B-324 | Run `GODOT=/path/to/godot ./scripts/smoke_light_mode.sh` and `smoke_theme_matrix.sh`; start the game in Light, then open pause, controls help, and mod manager. | Hand-styled surfaces resolve the active theme instead of capturing Dark; the pause title is 14.12:1 starting in Light (was 1.05:1); `THEME_MATRIX status=ok modes=3 surfaces=10 contrast=1`. |
+| B-324 | Run `GODOT=/path/to/godot ./scripts/smoke_light_mode.sh` and `smoke_theme_matrix.sh`; start the game in Light, then open pause, controls help, and mod manager. | Hand-styled surfaces resolve the active theme instead of capturing Dark; the pause title is 14.12:1 starting in Light (was 1.05:1); `THEME_MATRIX status=ok modes=3 surfaces=26 checks=184 contrast=1`. |
 | B-321 | Run `GODOT=/path/to/godot ./scripts/smoke_light_mode.sh`; open Settings > Theme and preview Light and High contrast on the main menu, Settings, Build catalog, District overview, Placement preview, and First Settlement header. | Every hand-styled surface re-colours in place (no dark panel with light ink), every text pair clears WCAG AA in all three theme modes, and switching back restores the opening colours; `LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1`. |
 
 **Pass / Fail / Notes:**
@@ -769,7 +769,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | E-59 | Capture with `DISPLAY=:0 XAUTHORITY=... bash scripts/visual_regression.sh --update`, then compare twice, `--json`, and a perturbed candidate. | Six fixed 1920x1080 UI views render deterministically (byte-identical PNGs across runs); compare reports `VISUAL status=ok images=6 changed=0 max_mad=0.000 threshold=0.5`; a perturbation fails; `VISUAL_SELFTEST cases=7 status=ok`; baseline PNGs stay out of the repo (manifest only). |
 | E-60 | Run `python3 scripts/check_docs.py [--json|--self-test]` and `bash scripts/check.sh --filter docs`. | Docs validator covers frontmatter, ADR/Q/A IDs, wikilinks/anchors and placeholders; 19 self-test cases; `DOCS files=111 errors=0 warnings=0 status=ok`. |
 | E-61 | Run `bash scripts/visual_matrix.sh --themes dark,light,high_contrast --scales 100 --views main_menu,hud` on a display; then `bash scripts/visual_regression.sh` (compare) and `--self-test`. | Matrix captures are deterministic and nested by theme/scale; the regression harness compares against the committed manifest with a MAD threshold; `VISUAL_SELFTEST cases=7 status=ok`. |
-| E-62 | Run `GODOT=/path/to/godot bash scripts/smoke_focus_audit.sh` and `smoke_theme_matrix.sh`. | Every focusable control in 20 scenes is reachable and each ring is closed (`FOCUS_AUDIT status=ok scenes=20 controls=412 rings=1 orphans=0`); the theme matrix resolves 10 surfaces in 3 modes with AA contrast (`THEME_MATRIX status=ok modes=3 surfaces=10 checks=72 contrast=1`). |
+| E-62 | Run `GODOT=/path/to/godot bash scripts/smoke_focus_audit.sh` and `smoke_theme_matrix.sh`. | Every focusable control in 20 scenes is reachable and each ring is closed (`FOCUS_AUDIT status=ok scenes=20 controls=412 rings=1 orphans=0`); the theme matrix resolves 26 surfaces (including all sixteen F1 dashboard sub-panels) in 3 modes with AA contrast (`THEME_MATRIX status=ok modes=3 surfaces=26 checks=184 contrast=1`). |
 | E-63 | Run `CARGO_TARGET_DIR=... cargo test -p core_blueprint -p core_world --test property_roundtrip --test property_delta` and `bash scripts/bench_ui_theme.sh`. | Seeded property tests (240 + 300 cases) prove byte-identical save/world-delta roundtrips and corruption rejection; `UI_THEME_BENCH ... status=ok` guards theme builds at ~0.24 ms against a 5 ms budget. |
 
 > [!warning] The vote UI is not wired into the shipped client

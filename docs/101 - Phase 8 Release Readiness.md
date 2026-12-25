@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - release
@@ -509,7 +509,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| Design-system completion (#1274/#1303/#1322/#1287/#1312/#1286/#1283/#1289/#1321) | **Ready** | `UI_THEME checks=387 high_contrast=1`, `EDITOR_THEME checks=222`, `PACK_THEME checks=131`, `LIGHT_MODE checks=795`, `THEME_MATRIX modes=3 surfaces=10 contrast=1`, `CONTRAST_AUDIT rows=281 min=4.52 fails=0`; dark/light/high-contrast across menus, HUD, panels, modals, editor, pause, mods, chat. | — |
+| Design-system completion (#1274/#1303/#1322/#1287/#1312/#1286/#1283/#1289/#1321) | **Ready** | `UI_THEME checks=387 high_contrast=1`, `EDITOR_THEME checks=222`, `PACK_THEME checks=131`, `LIGHT_MODE checks=795`, `THEME_MATRIX modes=3 surfaces=26 checks=184 contrast=1`, `CONTRAST_AUDIT rows=281 min=4.52 fails=0`; dark/light/high-contrast across menus, HUD, panels, modals, editor, pause, mods, chat. | — |
 | Large-scale UI layout (#1316/#1317/#1315/#1318/#1301) | **Ready** | `LAYOUT_200_SMOKE status=ok`; HUD instructions wrap and clear the settlement card, catalog footer stays reachable above HUD chips, district overview stacks, main menu scrolls to Quit; 100/150% layouts pixel-identical or unchanged. | — |
 | Light/high-contrast surface fixes (#1309/#1311/#1323) | **Ready** | Pause/controls/mods resolve all three modes (`LIGHT_MODE_PAUSE_START ratio=14.12`, was 1.05); HUD/dashboard/catalog/district no longer capture Dark (RMSE 23-31 vs Dark under HC). | — |
 | Tooling and tests (#1271/#1276/#1285/#1288/#1308/#1306/#1293/#1296/#1304/#1307) | **Ready** | Docs validator (`DOCS files=111 errors=0`), visual matrix + regression harness, `check.sh --filter/--list`, SCRIPT ERROR sweep, focus audit (`20 scenes, 412 controls, 0 orphans`), theme build bench (~0.24 ms), seeded save roundtrips, content-CLI theme validation with one shared schema. | — |

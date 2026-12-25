@@ -39,10 +39,10 @@ const SORT_ORDER: Array[String] = [
 	SORT_DEFAULT, SORT_COST, SORT_CONDITION, SORT_NAME,
 ]
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const REASON_COLOR := Design.ACCENT
-const CONFIRM_COLOR := Design.ACCENT
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const REASON_ROLE := "accent"
+const CONFIRM_ROLE := "accent"
 
 var _i18n
 var _title: Label
@@ -109,7 +109,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "MaintenanceTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -124,7 +124,7 @@ func _init() -> void:
 	add_child(_skips_label)
 
 	_reason_label = _make_detail_label("MaintenanceReason")
-	_reason_label.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason_label, &"font_color", REASON_ROLE)
 	_reason_label.visible = false
 	add_child(_reason_label)
 
@@ -136,12 +136,7 @@ func _init() -> void:
 	_repair_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_repair_button.custom_minimum_size = Vector2(0.0, 28.0)
 	_repair_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var repair_styles := Design.button_styles(Design.BUTTON_GHOST)
-	for state in repair_styles:
-		_repair_button.add_theme_stylebox_override(state, repair_styles[state])
-	var repair_colors := Design.button_colors(Design.BUTTON_GHOST)
-	for item in repair_colors:
-		_repair_button.add_theme_color_override(item, repair_colors[item])
+	_apply_button_chrome(_repair_button, Design.BUTTON_GHOST)
 	_repair_button.pressed.connect(_on_repair_pressed)
 	add_child(_repair_button)
 
@@ -168,7 +163,7 @@ func _init() -> void:
 	_status.name = "MaintenanceStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", CONFIRM_COLOR)
+	Design.set_color_role(_status, &"font_color", CONFIRM_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -194,7 +189,7 @@ func _init() -> void:
 	_confirm_label.name = "ConfirmLabel"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_confirm_label.add_theme_color_override("font_color", CONFIRM_COLOR)
+	Design.set_color_role(_confirm_label, &"font_color", CONFIRM_ROLE)
 	_confirm_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_confirm_label.focus_mode = Control.FOCUS_NONE
 	_confirm_box.add_child(_confirm_label)
@@ -216,8 +211,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_update_action_availability()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func _notification(what: int) -> void:
@@ -2001,12 +2005,7 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
-	for state in styles:
-		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
-	for item in colors:
-		button.add_theme_color_override(item, colors[item])
+	_apply_button_chrome(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2019,7 +2018,7 @@ func _make_detail_label(node_name: String) -> Label:
 	label.name = node_name
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	label.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(label, &"font_color", DETAIL_ROLE)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
 	return label
@@ -2032,13 +2031,22 @@ func _make_confirm_button(node_name: String) -> Button:
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	_apply_button_chrome(button)
+	return button
+
+
+func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	Design.set_refresh_role(button, "button_chrome", _render_button_chrome.bind(button, kind))
+	_render_button_chrome(button, kind)
+
+
+func _render_button_chrome(button: Button, kind: String) -> void:
+	var styles := Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	return button
 
 
 func _wire_focus_ring() -> void:

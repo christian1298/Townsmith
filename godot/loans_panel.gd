@@ -90,11 +90,11 @@ const COL_PAYOFF_DAY := 12
 const COL_TREASURY := 13
 const COL_MISSING := 14
 
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const REASON_COLOR := Design.ACCENT
-const CONFIRM_COLOR := Design.ACCENT
-const ERROR_COLOR := Design.DANGER
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const REASON_ROLE := "accent"
+const CONFIRM_ROLE := "accent"
+const ERROR_ROLE := "danger"
 
 var _i18n
 var _title: Label
@@ -204,7 +204,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "LoansTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -217,7 +217,7 @@ func _init() -> void:
 	add_child(_empty)
 
 	_reason = _make_detail_label("LoansReason")
-	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason, &"font_color", REASON_ROLE)
 	_reason.visible = false
 	add_child(_reason)
 
@@ -232,18 +232,13 @@ func _init() -> void:
 	_borrow_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_borrow_button.custom_minimum_size = Vector2(0.0, 28.0)
 	_borrow_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var borrow_styles := Design.button_styles(Design.BUTTON_GHOST)
-	for state in borrow_styles:
-		_borrow_button.add_theme_stylebox_override(state, borrow_styles[state])
-	var borrow_colors := Design.button_colors(Design.BUTTON_GHOST)
-	for item in borrow_colors:
-		_borrow_button.add_theme_color_override(item, borrow_colors[item])
+	_apply_button_chrome(_borrow_button, Design.BUTTON_GHOST)
 	_borrow_button.pressed.connect(_on_borrow_pressed)
 	_borrow_button.visible = false
 	add_child(_borrow_button)
 
 	_borrow_unavailable = _make_detail_label("BorrowUnavailable")
-	_borrow_unavailable.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_borrow_unavailable, &"font_color", REASON_ROLE)
 	_borrow_unavailable.visible = false
 	add_child(_borrow_unavailable)
 
@@ -258,7 +253,7 @@ func _init() -> void:
 	_borrow_label.name = "BorrowConfirmLabel"
 	_borrow_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_borrow_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_borrow_label.add_theme_color_override("font_color", CONFIRM_COLOR)
+	Design.set_color_role(_borrow_label, &"font_color", CONFIRM_ROLE)
 	_borrow_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_borrow_label.focus_mode = Control.FOCUS_NONE
 	_borrow_box.add_child(_borrow_label)
@@ -279,7 +274,7 @@ func _init() -> void:
 	_borrow_box.add_child(_borrow_treasury)
 
 	_borrow_amount_label = _make_detail_label("BorrowAmountLabel")
-	_borrow_amount_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_borrow_amount_label, &"font_color", TEXT_ROLE)
 	_borrow_box.add_child(_borrow_amount_label)
 
 	_borrow_amount_row = HBoxContainer.new()
@@ -299,10 +294,10 @@ func _init() -> void:
 	_borrow_amount_edit.max_length = 24
 	_borrow_amount_edit.select_all_on_focus = true
 	_borrow_amount_edit.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_borrow_amount_edit.add_theme_color_override("font_color", TEXT_COLOR)
-	_borrow_amount_edit.add_theme_color_override("font_placeholder_color", DETAIL_COLOR)
-	_borrow_amount_edit.add_theme_stylebox_override("normal", _make_input_box())
-	_borrow_amount_edit.add_theme_stylebox_override("focus", _make_input_focus_ring())
+	Design.set_color_role(_borrow_amount_edit, &"font_color", TEXT_ROLE)
+	Design.set_color_role(_borrow_amount_edit, &"font_placeholder_color", DETAIL_ROLE)
+	Design.set_style_role(_borrow_amount_edit, &"normal", func() -> StyleBox: return _make_input_box())
+	Design.set_style_role(_borrow_amount_edit, &"focus", func() -> StyleBox: return _make_input_focus_ring())
 	_borrow_amount_edit.text_changed.connect(_on_borrow_amount_text_changed)
 	_borrow_amount_edit.text_submitted.connect(_on_borrow_amount_submitted)
 	_borrow_amount_edit.gui_input.connect(_on_borrow_amount_gui_input)
@@ -317,7 +312,7 @@ func _init() -> void:
 	_borrow_error.name = "BorrowError"
 	_borrow_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_borrow_error.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_borrow_error.add_theme_color_override("font_color", ERROR_COLOR)
+	Design.set_color_role(_borrow_error, &"font_color", ERROR_ROLE)
 	_borrow_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_borrow_error.focus_mode = Control.FOCUS_NONE
 	_borrow_error.accessibility_live = 1
@@ -359,7 +354,7 @@ func _init() -> void:
 	_status.name = "LoansStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_status, &"font_color", DETAIL_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -385,7 +380,7 @@ func _init() -> void:
 	_confirm_label.name = "ConfirmLabel"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_confirm_label.add_theme_color_override("font_color", CONFIRM_COLOR)
+	Design.set_color_role(_confirm_label, &"font_color", CONFIRM_ROLE)
 	_confirm_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_confirm_label.focus_mode = Control.FOCUS_NONE
 	_confirm_box.add_child(_confirm_label)
@@ -397,7 +392,7 @@ func _init() -> void:
 	_confirm_box.add_child(_confirm_principal)
 
 	_amount_label = _make_detail_label("AmountLabel")
-	_amount_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_amount_label, &"font_color", TEXT_ROLE)
 	_confirm_box.add_child(_amount_label)
 
 	_amount_row = HBoxContainer.new()
@@ -417,10 +412,10 @@ func _init() -> void:
 	_amount_edit.max_length = 24
 	_amount_edit.select_all_on_focus = true
 	_amount_edit.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_amount_edit.add_theme_color_override("font_color", TEXT_COLOR)
-	_amount_edit.add_theme_color_override("font_placeholder_color", DETAIL_COLOR)
-	_amount_edit.add_theme_stylebox_override("normal", _make_input_box())
-	_amount_edit.add_theme_stylebox_override("focus", _make_input_focus_ring())
+	Design.set_color_role(_amount_edit, &"font_color", TEXT_ROLE)
+	Design.set_color_role(_amount_edit, &"font_placeholder_color", DETAIL_ROLE)
+	Design.set_style_role(_amount_edit, &"normal", func() -> StyleBox: return _make_input_box())
+	Design.set_style_role(_amount_edit, &"focus", func() -> StyleBox: return _make_input_focus_ring())
 	_amount_edit.text_changed.connect(_on_amount_text_changed)
 	_amount_edit.text_submitted.connect(_on_amount_submitted)
 	_amount_edit.gui_input.connect(_on_amount_gui_input)
@@ -435,7 +430,7 @@ func _init() -> void:
 	_confirm_error.name = "ConfirmError"
 	_confirm_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_error.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_confirm_error.add_theme_color_override("font_color", ERROR_COLOR)
+	Design.set_color_role(_confirm_error, &"font_color", ERROR_ROLE)
 	_confirm_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_confirm_error.focus_mode = Control.FOCUS_NONE
 	_confirm_error.accessibility_live = 1
@@ -461,8 +456,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_sync_actions()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -3716,7 +3720,7 @@ func _add_row_widget(row_index: int) -> void:
 	var title := Label.new()
 	title.name = "LoanTitle%d" % row_index
 	title.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(title, &"font_color", TEXT_ROLE)
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title.focus_mode = Control.FOCUS_NONE
 	box.add_child(title)
@@ -3734,15 +3738,11 @@ func _add_row_widget(row_index: int) -> void:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(0.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_disabled_color", Design.TEXT_FAINT)
-	button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-	button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-	button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-	button.add_theme_stylebox_override("disabled", Design.row_style(Design.ROW_NORMAL))
-	button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+	Design.set_color_role(button, &"font_color", TEXT_ROLE)
+	Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
+	Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
+	Design.set_color_role(button, &"font_disabled_color", "text_faint")
+	_apply_row_chrome(button)
 	button.pressed.connect(_on_repay_pressed.bind(row_index))
 	box.add_child(button)
 	_row_widgets.append({
@@ -3764,7 +3764,7 @@ func _make_detail_label(node_name: String) -> Label:
 	label.name = node_name
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	label.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(label, &"font_color", DETAIL_ROLE)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
 	return label
@@ -3777,12 +3777,7 @@ func _make_confirm_button(node_name: String) -> Button:
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
-	for state in styles:
-		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
-	for item in colors:
-		button.add_theme_color_override(item, colors[item])
+	_apply_button_chrome(button)
 	return button
 
 
@@ -3796,12 +3791,7 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
-	for state in styles:
-		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
-	for item in colors:
-		button.add_theme_color_override(item, colors[item])
+	_apply_button_chrome(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -3813,13 +3803,30 @@ func _make_step_button(node_name: String) -> Button:
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(30.0, 30.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	_apply_button_chrome(button)
+	return button
+
+
+func _apply_button_chrome(button: Button, kind: String = Design.BUTTON_SECONDARY) -> void:
+	Design.set_refresh_role(button, "button_chrome", _render_button_chrome.bind(button, kind))
+	_render_button_chrome(button, kind)
+
+
+func _render_button_chrome(button: Button, kind: String) -> void:
+	var styles := Design.button_styles(kind)
 	for state in styles:
 		button.add_theme_stylebox_override(state, styles[state])
-	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	return button
+
+
+func _apply_row_chrome(button: Button) -> void:
+	Design.set_style_role(button, &"normal", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+	Design.set_style_role(button, &"hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+	Design.set_style_role(button, &"pressed", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+	Design.set_style_role(button, &"disabled", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+	Design.set_style_role(button, &"focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
 
 
 func _make_input_box() -> StyleBoxFlat:

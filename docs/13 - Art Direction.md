@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - art
@@ -379,6 +379,11 @@ scripts once.
 | Demand & capacity | `demand_panel.gd` |
 | Budget breakdown | `budget_breakdown.gd` |
 | Happiness breakdown | `happiness_breakdown_panel.gd` |
+| Production and resources | `production_panel.gd` |
+| Zone mix | `zone_mix_panel.gd` |
+| Zone growth | `zone_growth_panel.gd` |
+| Season and weather | `season_panel.gd` |
+| Service staffing | `service_staffing_panel.gd` |
 | City events | `events_panel.gd` |
 | Events summary | `events_summary_panel.gd` |
 | Construction queue | `construction_queue_panel.gd` |
@@ -436,6 +441,18 @@ replay them on `theme_changed`.
 (`scripts/smoke_editor_theme.sh`, two identical isolated runs) pins the real
 editor scene in Dark, Light, and High contrast, requires every audited pair to
 clear AA, requires Light to have no dark-only surface left, and restores Dark.
+
+The three-mode theme matrix builds all 26 key surfaces once in Dark and replays
+the live Settings **Theme** switch through Dark, Light, and High contrast:
+main menu, Settings overlay, HUD, F1 dashboard shell and all sixteen F1
+dashboard sub-panels (sections index, demand, budget breakdown, happiness
+breakdown, production, zone mix, zone growth, district budgets, events
+summary, construction queue, service staffing, age roadmap, season, loans,
+maintenance, advisor), build catalog, district overview, pause menu, controls
+help, mod manager, and save picker. Every surface/text pair must resolve to the
+active palette, differ across the three modes, and clear WCAG AA:
+`THEME_MATRIX status=ok modes=3 surfaces=26 checks=184 contrast=1`
+(`scripts/smoke_theme_matrix.sh`, two identical isolated runs).
 
 ### 7.3 Visual capture
 
