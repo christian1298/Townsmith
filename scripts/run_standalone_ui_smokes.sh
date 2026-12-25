@@ -268,6 +268,7 @@ SMOKES=(
   smoke_layout_200
   smoke_reduced_motion_audit
   smoke_theme_matrix
+  smoke_content_read_only_freeze
 )
 
 # --- shared helpers --------------------------------------------------------

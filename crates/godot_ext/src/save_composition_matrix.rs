@@ -12,8 +12,9 @@
 //! ```
 //!
 //! [`SimulatedBridge`] mirrors the bridge's commit order and carries the
-//! read-only guard so the `content_read_only` refusal and the
-//! `world_clear_placements` reset are covered. Error assertions pin stable
+//! read-only guard so the `content_read_only` refusal and the read-only
+//! `world_clear_placements` clear refusal/writable reset are covered. Error
+//! assertions pin stable
 //! codes, not message text. Package paths stay legacy save values (D-027);
 //! the matrix only requires identities and references to be path-free.
 
@@ -309,12 +310,17 @@ impl SimulatedBridge {
         Ok(composed)
     }
 
-    /// `world_clear_placements` also drops the recorded identity and guard.
-    fn clear_placements(&mut self) {
+    /// `world_clear_placements` refuses in read-only mode; only a writable
+    /// clear drops placements, the recorded identity, and the guard.
+    fn clear_placements(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         self.store.clear();
         self.construction.clear();
         self.recorded = None;
         self.read_only = false;
+        true
     }
 }
 
@@ -663,15 +669,24 @@ fn inspecting_load_is_read_only_until_a_match_or_clear() {
     assert_eq!(written.content_status, "match");
     assert!(save_path.exists());
 
-    // Read-only again, then `world_clear_placements` drops the guard.
+    // Read-only again: the clear guard refuses and leaves identity and state
+    // untouched, then a matching load restores writable clear/save.
     bridge
         .load(&pack.json, &base_active(), true, None)
         .expect("read-only again");
     assert!(bridge.read_only);
-    bridge.clear_placements();
+    assert!(!bridge.clear_placements(), "read-only clear must refuse");
+    assert!(bridge.read_only);
+    assert_eq!(bridge.recorded, Some(recorded_identity()));
+    assert_eq!(bridge.store.placements.len(), 0);
+
+    bridge
+        .load(&pack.json, &pack_active(), false, None)
+        .expect("matching load after read-only");
+    assert!(!bridge.read_only);
+    assert!(bridge.clear_placements());
     assert!(!bridge.read_only);
     assert_eq!(bridge.recorded, None);
-    assert_eq!(bridge.store.placements.len(), 0);
     let cleared = bridge
         .save(&save_path, &base_active(), None)
         .expect("save after clear");
