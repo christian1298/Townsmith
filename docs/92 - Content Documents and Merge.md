@@ -2,7 +2,7 @@
 title: Content Documents and Merge
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - modding
@@ -98,7 +98,7 @@ Duplicate detection is per document. The same ID may appear in different kinds (
 - `MergedDocuments` exposes `entries`, `order`, `sources` (`"<kind>:<id>"` → pack id), `len`, `material`/`prop`/`room` lookups, and per-kind iterators.
 - A document error inside a pack is propagated as `MergeError::Documents`; `code()` returns the underlying `docs.*` code.
 
-The merge is data-structure only. Nothing applies the result to the live registry, a save, the server, or Godot yet.
+The merge is data-structure only. The live server and bridge consume the merged documents for content-definition reads, dependency resolution, and placement material pricing ([[17 - Materials and Structure]] §9.2); footprints, other building costs, production, and simulation still use base or authored values.
 
 ## 4. Tests
 

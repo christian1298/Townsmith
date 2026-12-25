@@ -31,10 +31,10 @@ use godot::classes::{ArrayMesh, SurfaceTool};
 use godot::prelude::*;
 
 use core_blueprint::{
-    load_tsbp, load_tsbp_with_dependency_issues, save_tsbp_with_hash, Blueprint, BlueprintError,
-    BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, Dependencies,
-    DependencyReason, DoorProp, LibraryInsert, LibrarySummary, PackageMetadata, PropRecord,
-    RoomRecord,
+    estimate_material_cost, load_tsbp, load_tsbp_with_dependency_issues, save_tsbp_with_hash,
+    Blueprint, BlueprintError, BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata,
+    BlueprintStats, Dependencies, DependencyReason, DoorProp, LibraryInsert, LibrarySummary,
+    MaterialPrice, MaterialPriceTable, PackageMetadata, PropRecord, RoomRecord,
 };
 use core_city::budget::{
     monthly_budget, rank_contributors, BudgetCategory, BudgetContributor, BudgetInput,
@@ -57,6 +57,7 @@ use core_city::happiness::{
     RECONCILE_TOLERANCE as HAPPINESS_RECONCILE_TOLERANCE,
 };
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
+use core_city::pricing::{material_palette_prices, MaterialPriceError};
 use core_city::production::{
     production_overview as derive_production_overview, ProductionInput, ProductionOverview,
     ProductionWaste, RecipeFlow, RecipeSiteStatus, RecipeStatusRow,
@@ -206,6 +207,143 @@ fn slice_material_cost(materials: &BTreeMap<String, u64>) -> f64 {
             price * *count as f64
         })
         .sum()
+}
+
+/// Base-only bridge placement price, preserving the authored metadata rule.
+///
+/// Without a live pack the bridge keeps the package's finite positive
+/// `stats.material_cost`; only a missing or unusable authored value falls
+/// back to the slice price table. A live pack never uses this path.
+fn bridge_base_material_cost(blueprint: &Blueprint) -> f64 {
+    let stored_cost = blueprint.metadata.stats.material_cost;
+    if stored_cost.is_finite() && stored_cost > 0.0 {
+        return stored_cost;
+    }
+    let (materials, _) = count_materials(&blueprint.volume);
+    slice_material_cost(&materials)
+}
+
+/// Which price rule produced a bridge placement cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaterialPricingSource {
+    /// Base-only authored `stats.material_cost` (or the slice fallback).
+    Authored,
+    /// Recomputed from the active live pack's counted voxel materials.
+    Live,
+}
+
+impl MaterialPricingSource {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authored => "authored",
+            Self::Live => "live",
+        }
+    }
+}
+
+/// Effective bridge placement price and the rule that produced it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EffectiveMaterialCost {
+    cost: f64,
+    source: MaterialPricingSource,
+}
+
+/// Why a live pack could not price a blueprint.
+///
+/// Mirrors the server's two failure details: an invalid stored
+/// `cost_per_litre` (`content.material_price_invalid`) or a counted material
+/// with no usable live price. Both use the stable bridge package-invalid code
+/// and the server's `blueprint package <hash> cannot be priced: ...` message.
+#[derive(Debug, Clone, PartialEq)]
+enum PlacementPricingError {
+    InvalidPrice(MaterialPriceError),
+    Unpriced(String),
+}
+
+impl PlacementPricingError {
+    /// Stable bridge refusal code equivalent to the server's
+    /// `PLACEMENT_PACKAGE_INVALID` pricing refusal.
+    const CODE: &'static str = "blueprint_package_invalid";
+
+    fn detail(&self) -> String {
+        match self {
+            Self::InvalidPrice(error) => format!("{}: {error}", error.code()),
+            Self::Unpriced(unpriced) => format!(
+                "blueprint material cost cannot be derived from the live content registry: \
+                 unpriced {unpriced}"
+            ),
+        }
+    }
+
+    fn message_for(&self, blueprint: &Blueprint) -> String {
+        format!(
+            "blueprint package {} cannot be priced: {}",
+            blueprint.metadata.content_hash,
+            self.detail()
+        )
+    }
+}
+
+/// Build the live pack's numeric material price table.
+///
+/// Mirrors the authoritative server (`ServerWorld::live_material_prices`):
+/// numeric material id `0` is air and `index + 1` maps to the runtime
+/// palette in ascending content-id order. A missing live slot or an empty
+/// palette returns `None`, preserving base-only authored pricing exactly.
+fn live_material_price_table(
+    live: Option<&LiveContent>,
+) -> Result<Option<MaterialPriceTable>, MaterialPriceError> {
+    let Some(live) = live else {
+        return Ok(None);
+    };
+    let palette = material_palette_prices(&live.content)?;
+    if palette.is_empty() {
+        return Ok(None);
+    }
+    let mut table = MaterialPriceTable::new();
+    for (index, (id, unit)) in palette.into_iter().enumerate() {
+        let Some(material) = MaterialId::try_from(index + 1).ok() else {
+            break;
+        };
+        table.insert(material, MaterialPrice { id, unit });
+    }
+    Ok(Some(table))
+}
+
+/// Effective placement material cost for the bridge's active live slot.
+///
+/// With no live pack (or an empty live palette), returns the base-only
+/// authored cost unchanged. With a live pack, counts the blueprint's voxel
+/// materials and derives the total from validated `cost_per_litre` values;
+/// any invalid price or unpriced counted material is refused, never replaced
+/// by the package's authored number.
+fn effective_material_cost(
+    blueprint: &Blueprint,
+    live: Option<&LiveContent>,
+) -> Result<EffectiveMaterialCost, PlacementPricingError> {
+    let Some(prices) =
+        live_material_price_table(live).map_err(PlacementPricingError::InvalidPrice)?
+    else {
+        return Ok(EffectiveMaterialCost {
+            cost: bridge_base_material_cost(blueprint),
+            source: MaterialPricingSource::Authored,
+        });
+    };
+    let estimate = estimate_material_cost(blueprint, Some(&prices));
+    let derived = estimate.derived.ok_or_else(|| {
+        let unpriced = estimate
+            .per_material
+            .iter()
+            .filter(|line| line.unit.is_none())
+            .map(|line| line.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        PlacementPricingError::Unpriced(unpriced)
+    })?;
+    Ok(EffectiveMaterialCost {
+        cost: derived,
+        source: MaterialPricingSource::Live,
+    })
 }
 
 /// Ground area covered by at least one solid voxel, in square metres.
@@ -2195,11 +2333,11 @@ impl TownsmithCore {
     /// Returns `{ ok, center, foundation_m, footprint, rotation_deg,
     /// blueprint_hash, bounds }` on success and `{ ok: false, error,
     /// error_code }` on failure.
-    fn world_seed_error(&self, seed: u64) -> Option<VarDictionary> {
+    fn world_seed_failure(&self, seed: u64) -> Option<BridgePlacementError> {
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(store) = world.as_ref() {
             if store.seed != seed {
-                return Some(placement_simple_error(
+                return Some(BridgePlacementError::simple(
                     "seed_mismatch",
                     "the placement store belongs to a different seed",
                 ));
@@ -2208,13 +2346,18 @@ impl TownsmithCore {
         None
     }
 
-    fn research_seed_error(&self, seed: u64) -> Option<VarDictionary> {
+    fn world_seed_error(&self, seed: u64) -> Option<VarDictionary> {
+        self.world_seed_failure(seed)
+            .map(|error| error.to_dictionary())
+    }
+
+    fn research_seed_failure(&self, seed: u64) -> Option<BridgePlacementError> {
         let research = self
             .research
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if research.as_ref().is_some_and(|store| store.seed != seed) {
-            return Some(placement_simple_error(
+            return Some(BridgePlacementError::simple(
                 "seed_mismatch",
                 "the research pool belongs to a different seed",
             ));
@@ -2236,6 +2379,61 @@ impl TownsmithCore {
         z: f64,
         rotation: i64,
     ) -> VarDictionary {
+        match self.validate_placement_report(seed, &path.to_string(), x, z, rotation) {
+            Ok(report) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set(
+                    "center",
+                    &PackedFloat32Array::from(report.center.to_vec()).to_variant(),
+                );
+                result.set("foundation_m", f64::from(report.foundation_m));
+                result.set(
+                    "footprint",
+                    &PackedFloat32Array::from(report.footprint_m.to_vec()).to_variant(),
+                );
+                result.set("rotation_deg", i64::from(report.rotation_deg));
+                result.set(
+                    "blueprint_hash",
+                    &GString::from(report.blueprint_hash.as_str()),
+                );
+                result.set(
+                    "bounds",
+                    &PackedFloat32Array::from(report.bounds_m.to_vec()).to_variant(),
+                );
+                result.set(
+                    "structure",
+                    &report
+                        .structure
+                        .as_ref()
+                        .map_or_else(VarDictionary::new, structure_payload)
+                        .to_variant(),
+                );
+                result.set("material_cost", report.material_cost);
+                result.set(
+                    "pricing_source",
+                    &GString::from(report.pricing_source.as_str()),
+                );
+                result
+            }
+            Err(error) => error.to_dictionary(),
+        }
+    }
+
+    /// Engine-free body of [`Self::world_validate_placement`].
+    ///
+    /// Keeps the ghost preview on the same live-pack pricing rule as
+    /// placement: a valid preview returns the effective `material_cost` and
+    /// its source, while a live pack that cannot price a counted material
+    /// refuses before any store, treasury, or world mutation.
+    fn validate_placement_report(
+        &self,
+        seed: i64,
+        path: &str,
+        x: f64,
+        z: f64,
+        rotation: i64,
+    ) -> Result<PlacementValidationReport, BridgePlacementError> {
         let active_ids = {
             let content = self
                 .content
@@ -2244,33 +2442,34 @@ impl TownsmithCore {
             DependencyView::from_content(&content).ids
         };
         let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
-        let (seed, request) =
-            match world_placement_request(seed, &path.to_string(), x, z, rotation, &active_refs) {
-                Ok(value) => value,
-                Err(error) => return error,
-            };
+        let (seed, request, pricing_source) = {
+            let live = self
+                .live_content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            world_placement_request(seed, path, x, z, rotation, &active_refs, live.as_ref())?
+        };
         {
             let policies = self
                 .policies
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if let Some(error) = placement_policy_error(
+            if let Some((code, message)) = placement_policy_failure(
                 policies.as_ref(),
                 seed,
                 [request.center_x, request.center_z],
                 &request.blueprint_id,
             ) {
-                return error;
+                return Err(BridgePlacementError::simple(code, message));
             }
         }
-        if let Some(error) = self.world_seed_error(seed) {
-            return error;
+        if let Some(error) = self.world_seed_failure(seed) {
+            return Err(error);
         }
-        let current_age =
-            AgeState::from_population(variant_u64(&self.city_summary(), "population")).age;
+        let current_age = AgeState::from_population(self.zone_growth_city_summary().population).age;
         if let Some(structure) = request.structure.as_ref() {
             if let Some((code, error)) = structure_age_error(structure, current_age) {
-                return placement_simple_error(code, error);
+                return Err(BridgePlacementError::simple(code, error));
             }
         }
         let height_at =
@@ -2278,41 +2477,67 @@ impl TownsmithCore {
         let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(store) = guard.as_ref() {
             if store.seed != seed {
-                return placement_simple_error(
+                return Err(BridgePlacementError::simple(
                     "seed_mismatch",
                     "the placement store belongs to a different seed",
-                );
+                ));
             }
         }
         let result = match guard.as_ref() {
             Some(store) => store.validate(&request, height_at),
             None => PlacementStore::new(seed).validate(&request, height_at),
         };
-        match result {
-            Ok(plan) => {
+        let plan = result.map_err(|error| BridgePlacementError::from_placement(&error))?;
+        Ok(PlacementValidationReport {
+            center: plan.center,
+            foundation_m: plan.foundation_m,
+            footprint_m: plan.footprint_m,
+            rotation_deg: plan.rotation_deg,
+            blueprint_hash: request.blueprint_hash,
+            bounds_m: request.bounds_m,
+            structure: request.structure,
+            material_cost: request.material_cost,
+            pricing_source,
+        })
+    }
+
+    /// Return metadata for a saved blueprint without touching the world.
+    ///
+    /// The scene uses this to size the placement ghost and show the blueprint
+    /// name, cost, and room count before the first placement. With a live
+    /// content pack active, `material_cost` is recomputed from counted voxels
+    /// through the pack's `materials.json` `cost_per_litre`; `pricing_source`
+    /// reports `"live"` or `"authored"`. An unpriced counted material or
+    /// invalid price refuses with `blueprint_package_invalid`.
+    #[func]
+    fn world_blueprint_info(&self, path: GString) -> VarDictionary {
+        let path = match blueprint_path_from_arg(&path.to_string()) {
+            Ok(path) => path,
+            Err(error) => return placement_simple_error("invalid_blueprint_path", error),
+        };
+        match self.blueprint_info_report(&path) {
+            Ok(info) => {
                 let mut result = VarDictionary::new();
                 result.set("ok", true);
-                result.set(
-                    "center",
-                    &PackedFloat32Array::from(plan.center.to_vec()).to_variant(),
-                );
-                result.set("foundation_m", f64::from(plan.foundation_m));
-                result.set(
-                    "footprint",
-                    &PackedFloat32Array::from(plan.footprint_m.to_vec()).to_variant(),
-                );
-                result.set("rotation_deg", i64::from(plan.rotation_deg));
-                result.set(
-                    "blueprint_hash",
-                    &GString::from(request.blueprint_hash.as_str()),
-                );
+                result.set("id", &GString::from(info.id.as_str()));
+                result.set("name", &GString::from(info.name.as_str()));
+                result.set("hash", &GString::from(info.hash.as_str()));
                 result.set(
                     "bounds",
-                    &PackedFloat32Array::from(request.bounds_m.to_vec()).to_variant(),
+                    &PackedFloat32Array::from(info.bounds_m.to_vec()).to_variant(),
+                );
+                result.set("solid_voxels", info.solid_voxels as i64);
+                result.set("rooms", info.rooms as i64);
+                result.set("resident_capacity", i64::from(info.resident_capacity));
+                result.set("job_slots", i64::from(info.job_slots));
+                result.set("material_cost", info.material_cost);
+                result.set(
+                    "pricing_source",
+                    &GString::from(info.pricing_source.as_str()),
                 );
                 result.set(
                     "structure",
-                    &request
+                    &info
                         .structure
                         .as_ref()
                         .map_or_else(VarDictionary::new, structure_payload)
@@ -2320,66 +2545,46 @@ impl TownsmithCore {
                 );
                 result
             }
-            Err(error) => placement_error_result(&error),
+            Err(error) => error.to_dictionary(),
         }
     }
 
-    /// Return metadata for a saved blueprint without touching the world.
-    ///
-    /// The scene uses this to size the placement ghost and show the blueprint
-    /// name, cost, and room count before the first placement.
-    #[func]
-    fn world_blueprint_info(&self, path: GString) -> VarDictionary {
-        let path = match blueprint_path_from_arg(&path.to_string()) {
-            Ok(path) => path,
-            Err(error) => return placement_simple_error("invalid_blueprint_path", error),
-        };
-        let blueprint = match load_tsbp(&path) {
-            Ok(blueprint) => blueprint,
-            Err(error) => {
-                return placement_simple_error(
-                    blueprint_error_code(&error),
-                    format!("{}: {error}", path.display()),
+    /// Engine-free body of [`Self::world_blueprint_info`].
+    fn blueprint_info_report(
+        &self,
+        path: &Path,
+    ) -> Result<BlueprintInfoReport, BridgePlacementError> {
+        let blueprint = load_tsbp(path).map_err(|error| {
+            BridgePlacementError::simple(
+                blueprint_error_code(&error),
+                format!("{}: {error}", path.display()),
+            )
+        })?;
+        let pricing = {
+            let live = self
+                .live_content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            effective_material_cost(&blueprint, live.as_ref()).map_err(|error| {
+                BridgePlacementError::simple(
+                    PlacementPricingError::CODE,
+                    error.message_for(&blueprint),
                 )
-            }
+            })?
         };
-        let (materials, _) = count_materials(&blueprint.volume);
-        let computed_cost = slice_material_cost(&materials);
-        let stored_cost = blueprint.metadata.stats.material_cost;
-        let material_cost = if stored_cost.is_finite() && stored_cost > 0.0 {
-            stored_cost
-        } else {
-            computed_cost
-        };
-        let mut result = VarDictionary::new();
-        result.set("ok", true);
-        result.set("id", &GString::from(blueprint.metadata.id.as_str()));
-        result.set("name", &GString::from(blueprint.metadata.name.as_str()));
-        result.set(
-            "hash",
-            &GString::from(blueprint.metadata.content_hash.as_str()),
-        );
-        result.set(
-            "bounds",
-            &PackedFloat32Array::from(blueprint.metadata.bounds_m.to_vec()).to_variant(),
-        );
-        result.set("solid_voxels", blueprint.metadata.solid_voxels as i64);
-        result.set("rooms", blueprint.metadata.rooms.len() as i64);
-        result.set(
-            "resident_capacity",
-            i64::from(blueprint.metadata.stats.resident_capacity),
-        );
-        result.set("job_slots", i64::from(blueprint.metadata.stats.job_slots));
-        result.set("material_cost", material_cost);
-        let structure = structure_spec_for_blueprint(&blueprint);
-        result.set(
-            "structure",
-            &structure
-                .as_ref()
-                .map_or_else(VarDictionary::new, structure_payload)
-                .to_variant(),
-        );
-        result
+        Ok(BlueprintInfoReport {
+            id: blueprint.metadata.id.clone(),
+            name: blueprint.metadata.name.clone(),
+            hash: blueprint.metadata.content_hash.clone(),
+            bounds_m: blueprint.metadata.bounds_m,
+            solid_voxels: blueprint.metadata.solid_voxels,
+            rooms: blueprint.metadata.rooms.len(),
+            resident_capacity: blueprint.metadata.stats.resident_capacity,
+            job_slots: blueprint.metadata.stats.job_slots,
+            material_cost: pricing.cost,
+            pricing_source: pricing.source,
+            structure: structure_spec_for_blueprint(&blueprint),
+        })
     }
 
     /// Summarize a local content-addressed blueprint library.
@@ -2631,6 +2836,9 @@ impl TownsmithCore {
     /// Place a `.tsbp` blueprint in the world after validation.
     ///
     /// Returns `{ ok, seed, count, checksum, placement }` on success.
+    /// Live-pack pricing applies to the placement charge, construction site
+    /// total, first installment, and saved placement record exactly as on the
+    /// authoritative server; a base-only world keeps the authored cost.
     #[func]
     fn world_place_blueprint(
         &self,
@@ -2640,8 +2848,42 @@ impl TownsmithCore {
         z: f64,
         rotation: i64,
     ) -> VarDictionary {
-        if let Some(error) = self.refuse_content_read_only() {
-            return error;
+        match self.place_blueprint_report(seed, &path.to_string(), x, z, rotation) {
+            Ok(report) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", report.seed as i64);
+                result.set("count", report.count as i64);
+                result.set(
+                    "checksum",
+                    &GString::from(&format!("{:016x}", report.checksum)),
+                );
+                result.set(
+                    "placement",
+                    &placement_to_dictionary(&report.placement).to_variant(),
+                );
+                result
+            }
+            Err(error) => error.to_dictionary(),
+        }
+    }
+
+    /// Engine-free body of [`Self::world_place_blueprint`].
+    ///
+    /// Keeps the four new variables and the world lock order identical to the
+    /// public call while letting Rust tests verify live pricing, charging,
+    /// construction totals, and refusal atomicity without Godot containers.
+    fn place_blueprint_report(
+        &self,
+        seed: i64,
+        path: &str,
+        x: f64,
+        z: f64,
+        rotation: i64,
+    ) -> Result<PlacedBlueprintReport, BridgePlacementError> {
+        if self.content_is_read_only() {
+            let error = content_read_only_error();
+            return Err(BridgePlacementError::simple(error.code, error.message));
         }
         let active_ids = {
             let content = self
@@ -2651,36 +2893,37 @@ impl TownsmithCore {
             DependencyView::from_content(&content).ids
         };
         let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
-        let (seed, request) =
-            match world_placement_request(seed, &path.to_string(), x, z, rotation, &active_refs) {
-                Ok(value) => value,
-                Err(error) => return error,
-            };
+        let (seed, request, _pricing_source) = {
+            let live = self
+                .live_content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            world_placement_request(seed, path, x, z, rotation, &active_refs, live.as_ref())?
+        };
         {
             let policies = self
                 .policies
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if let Some(error) = placement_policy_error(
+            if let Some((code, message)) = placement_policy_failure(
                 policies.as_ref(),
                 seed,
                 [request.center_x, request.center_z],
                 &request.blueprint_id,
             ) {
-                return error;
+                return Err(BridgePlacementError::simple(code, message));
             }
         }
-        if let Some(error) = self.world_seed_error(seed) {
-            return error;
+        if let Some(error) = self.world_seed_failure(seed) {
+            return Err(error);
         }
-        if let Some(error) = self.research_seed_error(seed) {
-            return error;
+        if let Some(error) = self.research_seed_failure(seed) {
+            return Err(error);
         }
-        let current_age =
-            AgeState::from_population(variant_u64(&self.city_summary(), "population")).age;
+        let current_age = AgeState::from_population(self.zone_growth_city_summary().population).age;
         if let Some(structure) = request.structure.as_ref() {
             if let Some((code, error)) = structure_age_error(structure, current_age) {
-                return placement_simple_error(code, error);
+                return Err(BridgePlacementError::simple(code, error));
             }
         }
         let height_at =
@@ -2688,10 +2931,10 @@ impl TownsmithCore {
         let mut guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(store) = guard.as_ref() {
             if store.seed != seed {
-                return placement_simple_error(
+                return Err(BridgePlacementError::simple(
                     "seed_mismatch",
                     "the placement store belongs to a different seed",
-                );
+                ));
             }
         }
         {
@@ -2700,36 +2943,36 @@ impl TownsmithCore {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             if economy.as_ref().is_some_and(|economy| economy.seed != seed) {
-                return placement_simple_error(
+                return Err(BridgePlacementError::simple(
                     "seed_mismatch",
                     "the treasury belongs to a different seed",
-                );
+                ));
             }
             let first_installment = first_construction_payment(request.material_cost);
             if let Some(economy) = economy.as_ref() {
                 if economy.bankrupt {
-                    return placement_simple_error(
+                    return Err(BridgePlacementError::simple(
                         "bankrupt",
                         "the city is bankrupt and cannot start new construction",
-                    );
+                    ));
                 }
                 if !economy.can_afford(first_installment) {
-                    return placement_simple_error(
+                    return Err(BridgePlacementError::simple(
                         "insufficient_funds",
                         format!(
                             "the first construction installment needs {:.0} but the treasury has {:.0}",
                             first_installment, economy.balance
                         ),
-                    );
+                    ));
                 }
             } else if first_installment > STARTING_BALANCE {
-                return placement_simple_error(
+                return Err(BridgePlacementError::simple(
                     "insufficient_funds",
                     format!(
                         "the first construction installment needs {:.0} but a new treasury has {:.0}",
                         first_installment, STARTING_BALANCE
                     ),
-                );
+                ));
             }
         }
         let created = guard.is_none();
@@ -2743,74 +2986,64 @@ impl TownsmithCore {
             // would fail with `seed_mismatch`.
             *guard = None;
         }
-        match placed {
-            Ok(placement) => {
-                let (count, checksum) = {
-                    let store = guard.as_ref().expect("a successful place keeps a store");
-                    (store.placements.len(), store.checksum())
-                };
-                let construction_result = self
-                    .construction
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .add_priced_site(placement.id, request.solid_voxels, request.material_cost)
-                    .map(|_| ());
-                if let Err(error) = construction_result {
-                    if let Some(store) = guard.as_mut() {
-                        store.remove(placement.id);
-                    }
-                    if created {
-                        *guard = None;
-                    }
-                    return placement_simple_error("construction_failed", error.to_string());
-                }
-                let first_installment = first_construction_payment(request.material_cost);
-                let marked_paid = {
-                    let mut economy = self
-                        .economy
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    let economy = economy.get_or_insert_with(|| Economy::new(seed));
-                    let mut construction = self
-                        .construction
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    settle_first_installment(
-                        economy,
-                        &mut construction,
-                        placement.id,
-                        first_installment,
-                    )
-                };
-                if !marked_paid {
-                    if let Some(store) = guard.as_mut() {
-                        store.remove(placement.id);
-                    }
-                    self.construction
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .remove_site(placement.id);
-                    if created {
-                        *guard = None;
-                    }
-                    return placement_simple_error(
-                        "insufficient_funds",
-                        "the treasury changed while placing; construction was cancelled",
-                    );
-                }
-                let mut result = VarDictionary::new();
-                result.set("ok", true);
-                result.set("seed", seed as i64);
-                result.set("count", count as i64);
-                result.set("checksum", &GString::from(&format!("{checksum:016x}")));
-                result.set(
-                    "placement",
-                    &placement_to_dictionary(&placement).to_variant(),
-                );
-                result
+        let placement = placed.map_err(|error| BridgePlacementError::from_placement(&error))?;
+        let (count, checksum) = {
+            let store = guard.as_ref().expect("a successful place keeps a store");
+            (store.placements.len(), store.checksum())
+        };
+        let construction_result = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .add_priced_site(placement.id, request.solid_voxels, request.material_cost)
+            .map(|_| ());
+        if let Err(error) = construction_result {
+            if let Some(store) = guard.as_mut() {
+                store.remove(placement.id);
             }
-            Err(error) => placement_error_result(&error),
+            if created {
+                *guard = None;
+            }
+            return Err(BridgePlacementError::simple(
+                "construction_failed",
+                error.to_string(),
+            ));
         }
+        let first_installment = first_construction_payment(request.material_cost);
+        let marked_paid = {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let economy = economy.get_or_insert_with(|| Economy::new(seed));
+            let mut construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            settle_first_installment(economy, &mut construction, placement.id, first_installment)
+        };
+        if !marked_paid {
+            if let Some(store) = guard.as_mut() {
+                store.remove(placement.id);
+            }
+            self.construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove_site(placement.id);
+            if created {
+                *guard = None;
+            }
+            return Err(BridgePlacementError::simple(
+                "insufficient_funds",
+                "the treasury changed while placing; construction was cancelled",
+            ));
+        }
+        Ok(PlacedBlueprintReport {
+            seed,
+            count,
+            checksum,
+            placement,
+        })
     }
 
     /// Validate relocating one completed placement, without touching the world.
@@ -2873,10 +3106,13 @@ impl TownsmithCore {
             DependencyView::from_content(&content).ids
         };
         let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
-        let (seed, request) =
-            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs) {
+        // Relocation is cost-neutral and keeps the stored placement cost, so
+        // it validates package geometry/policy without re-deriving live prices
+        // (matching the authoritative `move_building` rule).
+        let (seed, request, _) =
+            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs, None) {
                 Ok(value) => value,
-                Err(error) => return move_error_result(error),
+                Err(error) => return move_error_result(error.to_dictionary()),
             };
         if let Some(error) = self.placement_policy_check(seed, &request) {
             return move_error_result(error);
@@ -2981,10 +3217,12 @@ impl TownsmithCore {
             DependencyView::from_content(&content).ids
         };
         let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
-        let (seed, request) =
-            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs) {
+        // Relocation never charges or rewrites `material_cost`; use the base
+        // package request like the authoritative move path.
+        let (seed, request, _) =
+            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs, None) {
                 Ok(value) => value,
-                Err(error) => return move_error_result(error),
+                Err(error) => return move_error_result(error.to_dictionary()),
             };
         if let Some(error) = self.placement_policy_check(seed, &request) {
             return move_error_result(error);
@@ -9650,24 +9888,33 @@ impl TownsmithCore {
         }
 
         let mut templates: BTreeMap<String, PlacementRequest> = BTreeMap::new();
-        for blueprint in &blueprints {
-            let Some(building) = starter(&blueprint.starter_id) else {
-                return Err((
-                    "unknown_starter",
-                    format!("unknown starter {}", blueprint.starter_id),
-                ));
-            };
-            let built =
-                build_starter_blueprint(building).map_err(|error| ("starter_failed", error))?;
-            let path = starter_package_path_planned(building);
-            let mut request = placement_request_from_blueprint(&built, &path, 0.0, 0.0, 0);
-            if request.blueprint_hash.is_empty() {
-                // The saved package gets its real content hash on write; the
-                // in-memory plan only needs a non-empty placeholder so the
-                // shared placement validator accepts the request fields.
-                request.blueprint_hash = format!("blake3:starter:{}", blueprint.starter_id);
+        {
+            let live = self
+                .live_content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for blueprint in &blueprints {
+                let Some(building) = starter(&blueprint.starter_id) else {
+                    return Err((
+                        "unknown_starter",
+                        format!("unknown starter {}", blueprint.starter_id),
+                    ));
+                };
+                let built =
+                    build_starter_blueprint(building).map_err(|error| ("starter_failed", error))?;
+                let pricing = effective_material_cost(&built, live.as_ref())
+                    .map_err(|error| (PlacementPricingError::CODE, error.message_for(&built)))?;
+                let path = starter_package_path_planned(building);
+                let mut request =
+                    placement_request_from_blueprint(&built, &path, 0.0, 0.0, 0, pricing.cost);
+                if request.blueprint_hash.is_empty() {
+                    // The saved package gets its real content hash on write; the
+                    // in-memory plan only needs a non-empty placeholder so the
+                    // shared placement validator accepts the request fields.
+                    request.blueprint_hash = format!("blake3:starter:{}", blueprint.starter_id);
+                }
+                templates.insert(blueprint.starter_id.clone(), request);
             }
-            templates.insert(blueprint.starter_id.clone(), request);
         }
 
         let world_guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
@@ -22514,9 +22761,9 @@ fn move_plan_payload(request: &PlacementRequest, id: u64) -> VarDictionary {
 fn placement_dependency_error(
     path: &Path,
     error: core_blueprint::BlueprintDependencyError,
-) -> VarDictionary {
+) -> BridgePlacementError {
     if error.issues.is_empty() {
-        return placement_simple_error(
+        return BridgePlacementError::simple(
             "blueprint_load_failed",
             format!("{}: {}", path.display(), error.error),
         );
@@ -22526,7 +22773,7 @@ fn placement_dependency_error(
     let mut missing_resource_packs = Vec::new();
     let mut checksum = 0xcbf2_9ce4_8422_2325_u64;
     for issue in &error.issues {
-        let id = GString::from(issue.id.as_str());
+        let id = issue.id.clone();
         missing.push(id.clone());
         fnv1a_push(&mut checksum, issue.id.as_bytes());
         match issue.reason {
@@ -22542,28 +22789,20 @@ fn placement_dependency_error(
         fnv1a_push(&mut checksum, &[0x1f]);
     }
     let names: Vec<&str> = error.issues.iter().map(|issue| issue.id.as_str()).collect();
-    let mut result = placement_simple_error(
-        "blueprint.missing_dependency",
-        format!(
+    BridgePlacementError {
+        code: "blueprint.missing_dependency",
+        message: format!(
             "{} requires unavailable content: {}",
             path.display(),
             names.join(", ")
         ),
-    );
-    result.set(
-        "missing",
-        &PackedStringArray::from(missing.as_slice()).to_variant(),
-    );
-    result.set(
-        "missing_mods",
-        &PackedStringArray::from(missing_mods.as_slice()).to_variant(),
-    );
-    result.set(
-        "missing_resource_packs",
-        &PackedStringArray::from(missing_resource_packs.as_slice()).to_variant(),
-    );
-    result.set("dependency_checksum", format!("{checksum:016x}"));
-    result
+        dependency: Some(Box::new(DependencyFailurePayload {
+            missing,
+            missing_mods,
+            missing_resource_packs,
+            dependency_checksum: format!("{checksum:016x}"),
+        })),
+    }
 }
 
 /// Map a D-034 content-identity failure to the usual bridge error shape.
@@ -23157,6 +23396,80 @@ fn placement_error_result(error: &PlacementError) -> VarDictionary {
     placement_simple_error(error.code(), error.to_string())
 }
 
+/// Structured dependency refusal fields returned by a placement request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DependencyFailurePayload {
+    missing: Vec<String>,
+    missing_mods: Vec<String>,
+    missing_resource_packs: Vec<String>,
+    dependency_checksum: String,
+}
+
+/// Engine-free bridge placement refusal.
+///
+/// The `#[func]` wrappers convert this to the usual
+/// `{ ok: false, error_code, error }` dictionary (plus dependency arrays when
+/// present), while Rust unit tests can assert stable codes, messages, and
+/// no-mutation behavior without Godot container types.
+#[derive(Debug, Clone, PartialEq)]
+struct BridgePlacementError {
+    code: &'static str,
+    message: String,
+    dependency: Option<Box<DependencyFailurePayload>>,
+}
+
+impl BridgePlacementError {
+    fn simple(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            dependency: None,
+        }
+    }
+
+    fn from_placement(error: &PlacementError) -> Self {
+        Self::simple(error.code(), error.to_string())
+    }
+
+    fn to_dictionary(&self) -> VarDictionary {
+        let mut result = placement_simple_error(self.code, self.message.clone());
+        if let Some(dependency) = &self.dependency {
+            let missing: Vec<GString> = dependency
+                .missing
+                .iter()
+                .map(|id| GString::from(id.as_str()))
+                .collect();
+            let missing_mods: Vec<GString> = dependency
+                .missing_mods
+                .iter()
+                .map(|id| GString::from(id.as_str()))
+                .collect();
+            let missing_packs: Vec<GString> = dependency
+                .missing_resource_packs
+                .iter()
+                .map(|id| GString::from(id.as_str()))
+                .collect();
+            result.set(
+                "missing",
+                &PackedStringArray::from(missing.as_slice()).to_variant(),
+            );
+            result.set(
+                "missing_mods",
+                &PackedStringArray::from(missing_mods.as_slice()).to_variant(),
+            );
+            result.set(
+                "missing_resource_packs",
+                &PackedStringArray::from(missing_packs.as_slice()).to_variant(),
+            );
+            result.set(
+                "dependency_checksum",
+                &GString::from(dependency.dependency_checksum.as_str()),
+            );
+        }
+        result
+    }
+}
+
 fn placement_to_dictionary(placement: &Placement) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("id", placement.id as i64);
@@ -23566,6 +23879,45 @@ fn construction_site_to_dictionary(
     result
 }
 
+/// Engine-free metadata payload behind `world_blueprint_info`.
+#[derive(Debug, Clone, PartialEq)]
+struct BlueprintInfoReport {
+    id: String,
+    name: String,
+    hash: String,
+    bounds_m: [f32; 3],
+    solid_voxels: u64,
+    rooms: usize,
+    resident_capacity: u32,
+    job_slots: u32,
+    material_cost: f64,
+    pricing_source: MaterialPricingSource,
+    structure: Option<StructureSpec>,
+}
+
+/// Engine-free payload behind `world_validate_placement`.
+#[derive(Debug, Clone, PartialEq)]
+struct PlacementValidationReport {
+    center: [f32; 3],
+    foundation_m: f32,
+    footprint_m: [f32; 2],
+    rotation_deg: u16,
+    blueprint_hash: String,
+    bounds_m: [f32; 3],
+    structure: Option<StructureSpec>,
+    material_cost: f64,
+    pricing_source: MaterialPricingSource,
+}
+
+/// Engine-free payload behind `world_place_blueprint`.
+#[derive(Debug, Clone, PartialEq)]
+struct PlacedBlueprintReport {
+    seed: u64,
+    count: usize,
+    checksum: u64,
+    placement: Placement,
+}
+
 fn world_placement_request(
     seed: i64,
     path: &str,
@@ -23573,16 +23925,29 @@ fn world_placement_request(
     z: f64,
     rotation: i64,
     active_content_ids: &[&str],
-) -> Result<(u64, PlacementRequest), VarDictionary> {
-    let seed = u64::try_from(seed)
-        .map_err(|_| placement_simple_error("invalid_seed", "world seed must be non-negative"))?;
-    let rotation = normalize_rotation(rotation).map_err(|error| placement_error_result(&error))?;
+    live: Option<&LiveContent>,
+) -> Result<(u64, PlacementRequest, MaterialPricingSource), BridgePlacementError> {
+    let seed = u64::try_from(seed).map_err(|_| {
+        BridgePlacementError::simple("invalid_seed", "world seed must be non-negative")
+    })?;
+    let rotation = normalize_rotation(rotation)
+        .map_err(|error| BridgePlacementError::from_placement(&error))?;
     let path = blueprint_path_from_arg(path)
-        .map_err(|error| placement_simple_error("invalid_blueprint_path", error))?;
+        .map_err(|error| BridgePlacementError::simple("invalid_blueprint_path", error))?;
     let blueprint = load_tsbp_with_dependency_issues(&path, active_content_ids)
         .map_err(|error| placement_dependency_error(&path, error))?;
-    let request = placement_request_from_blueprint(&blueprint, &path, x as f32, z as f32, rotation);
-    Ok((seed, request))
+    let pricing = effective_material_cost(&blueprint, live).map_err(|error| {
+        BridgePlacementError::simple(PlacementPricingError::CODE, error.message_for(&blueprint))
+    })?;
+    let request = placement_request_from_blueprint(
+        &blueprint,
+        &path,
+        x as f32,
+        z as f32,
+        rotation,
+        pricing.cost,
+    );
+    Ok((seed, request, pricing.source))
 }
 
 fn placement_request_from_blueprint(
@@ -23591,15 +23956,8 @@ fn placement_request_from_blueprint(
     center_x: f32,
     center_z: f32,
     rotation_deg: u16,
+    material_cost: f64,
 ) -> PlacementRequest {
-    let (materials, _) = count_materials(&blueprint.volume);
-    let computed_cost = slice_material_cost(&materials);
-    let stored_cost = blueprint.metadata.stats.material_cost;
-    let material_cost = if stored_cost.is_finite() && stored_cost > 0.0 {
-        stored_cost
-    } else {
-        computed_cost
-    };
     PlacementRequest {
         blueprint_id: blueprint.metadata.id.clone(),
         blueprint_hash: blueprint.metadata.content_hash.clone(),
@@ -38061,10 +38419,10 @@ mod tests {
         write_bridge_package_with_dependencies(&path, "townsmith:deps", &["mymod"], &[]);
         let path = path.to_string_lossy().into_owned();
 
-        let (_, request) = world_placement_request(7, &path, 1.0, 1.0, 0, &["mymod:pack"])
+        let (_, request, _) = world_placement_request(7, &path, 1.0, 1.0, 0, &["mymod:pack"], None)
             .expect("namespace match accepts mymod:pack");
         assert_eq!(request.blueprint_id, "townsmith:deps");
-        let (_, request) = world_placement_request(7, &path, 1.0, 1.0, 0, &["mymod"])
+        let (_, request, _) = world_placement_request(7, &path, 1.0, 1.0, 0, &["mymod"], None)
             .expect("exact id accepts mymod");
         assert_eq!(request.blueprint_id, "townsmith:deps");
     }
@@ -38370,6 +38728,433 @@ mod tests {
 
     fn real_content_mods_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
+    }
+
+    /// Write one live-pack fixture under `root/<pack-subdir>` with an explicit
+    /// material price list. Document order may differ from palette id order.
+    fn write_pricing_pack(root: &Path, pack_id: &str, materials: &[(&str, f64)]) -> PathBuf {
+        let pack_dir = root.join("pricing-pack");
+        std::fs::create_dir_all(&pack_dir).expect("create pricing pack directory");
+        write_content_file(
+            &pack_dir,
+            "mod.json",
+            serde_json::json!({
+                "format_version": 1,
+                "id": pack_id,
+                "version": "0.1.0"
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let definitions: Vec<serde_json::Value> = materials
+            .iter()
+            .map(|(id, cost)| {
+                serde_json::json!({
+                    "id": id,
+                    "name_key": "content.material.pricing_test",
+                    "category": "metal",
+                    "density_kg_m3": 8000,
+                    "color": [0.5, 0.5, 0.5],
+                    "cost_per_litre": cost,
+                    "tags": ["test"]
+                })
+            })
+            .collect();
+        let document = serde_json::json!({
+            "format_version": 1,
+            "materials": definitions
+        });
+        write_content_file(&pack_dir, "materials.json", document.to_string().as_bytes());
+        write_content_file(
+            &pack_dir,
+            "rooms.json",
+            br#"{"format_version":1,"rooms":[]}"#,
+        );
+        write_content_file(
+            &pack_dir,
+            "props.json",
+            br#"{"format_version":1,"props":[]}"#,
+        );
+        pack_dir
+    }
+
+    /// Write one deterministic pricing package with `litres` solid voxels of
+    /// numeric `material` and the supplied authored `stats.material_cost`.
+    fn write_pricing_blueprint(
+        dir: &TempBlueprintLibrary,
+        name: &str,
+        material: MaterialId,
+        litres: u32,
+        authored: f64,
+    ) -> (PathBuf, String) {
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
+        let mut written = 0_u32;
+        'fill: for z in 0..32 {
+            for y in 0..32 {
+                for x in 0..32 {
+                    if written == litres {
+                        break 'fill;
+                    }
+                    volume
+                        .set_voxel(VolumePos::new(x, y, z), material)
+                        .expect("voxel");
+                    written += 1;
+                }
+            }
+        }
+        let mut metadata = BlueprintMetadata::new("pricing:house", "Pricing House");
+        metadata.stats.material_cost = authored;
+        metadata.stats.resident_capacity = 2;
+        metadata.stats.job_slots = 1;
+        let package = dir.package(name);
+        let hash = save_tsbp_with_hash(&package, &Blueprint::new(metadata, volume))
+            .expect("save pricing package");
+        (package, hash)
+    }
+
+    fn saved_world_cost_snapshot(core: &TownsmithCore) -> (f64, f64, f64, usize) {
+        let world = core.world.lock().expect("world");
+        let (placement_cost, count) = world.as_ref().map_or((0.0, 0), |store| {
+            let cost = store
+                .placements
+                .first()
+                .map_or(0.0, |placement| placement.material_cost);
+            (cost, store.placements.len())
+        });
+        let construction = core.construction.lock().expect("construction");
+        let site_cost = construction.site(1).map_or(0.0, |site| site.cost_total);
+        let paid = construction.site(1).map_or(0.0, |site| site.cost_paid);
+        (placement_cost, site_cost, paid, count)
+    }
+
+    #[test]
+    fn live_pack_pricing_matches_server_and_previews_and_saves() {
+        let pack_root = TempContentDir::new("pricing-live-pack");
+        // Document order is zeta first, but the runtime palette sorts by id:
+        // index 1 is pricing:alpha (0.5), index 2 is pricing:zeta (2.0).
+        let _pack_dir = write_pricing_pack(
+            pack_root.path(),
+            "pricing:test",
+            &[("pricing:zeta", 2.0), ("pricing:alpha", 0.5)],
+        );
+        let existing = TempBlueprintLibrary::new("pricing-existing");
+        let (existing_path, _) =
+            write_pricing_blueprint(&existing, "existing.tsbp", 1, 100, 1_000.0);
+        let target = TempBlueprintLibrary::new("pricing-target");
+        let (package, hash) =
+            write_pricing_blueprint(&target, "pricing_house.tsbp", 1, 100, 1_000.0);
+        let path = package.to_string_lossy().into_owned();
+
+        // Base-only worlds keep the authored cost exactly everywhere.
+        let base_core = TownsmithCore::default();
+        let base_info = base_core
+            .blueprint_info_report(&package)
+            .expect("base info");
+        assert_eq!(base_info.material_cost, 1_000.0);
+        assert_eq!(base_info.pricing_source, MaterialPricingSource::Authored);
+        let base_validate = base_core
+            .validate_placement_report(2026, &path, 169.0, 125.0, 0)
+            .expect("base validate");
+        assert_eq!(base_validate.material_cost, 1_000.0);
+        assert_eq!(
+            base_validate.pricing_source,
+            MaterialPricingSource::Authored
+        );
+        let base_place = base_core
+            .place_blueprint_report(2026, &path, 169.0, 125.0, 0)
+            .expect("base place");
+        assert_eq!(base_place.placement.material_cost, 1_000.0);
+        assert_eq!(base_place.placement.blueprint_hash, hash);
+        let base_snapshot = saved_world_cost_snapshot(&base_core);
+        assert_eq!(base_snapshot, (1_000.0, 1_000.0, 30.0, 1));
+        let base_treasury = base_core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .expect("treasury")
+            .clone();
+        assert!((base_treasury.balance - (STARTING_BALANCE - 30.0)).abs() < 1e-9);
+
+        // Live pack: authored 1,000 is ignored and the derived cost is
+        // 100 litres × index-1 material `pricing:alpha` (0.5) = 50.
+        let core = TownsmithCore::default();
+        let configured: serde_json::Value = serde_json::from_str(&core.load_live_content(
+            pack_root.path().to_string_lossy().into_owned(),
+            "pricing:test".to_string(),
+        ))
+        .expect("load live pack json");
+        assert_eq!(configured["status"], "ok", "{configured}");
+        assert_eq!(configured["pack_id"], "pricing:test");
+
+        let live_info = core.blueprint_info_report(&package).expect("live info");
+        assert_eq!(live_info.material_cost, 50.0);
+        assert_eq!(live_info.pricing_source, MaterialPricingSource::Live);
+        assert_ne!(live_info.material_cost, 1_000.0);
+
+        // Cross-check the derivation against the shared core pricing helpers.
+        let loaded = load_tsbp(&package).expect("load package");
+        let expected = {
+            let live = core.live_content.lock().expect("live content");
+            let palette = material_palette_prices(&live.as_ref().expect("live pack").content)
+                .expect("palette");
+            assert_eq!(
+                palette,
+                vec![
+                    ("pricing:alpha".to_string(), 0.5),
+                    ("pricing:zeta".to_string(), 2.0)
+                ]
+            );
+            let mut table = MaterialPriceTable::new();
+            for (index, (id, unit)) in palette.into_iter().enumerate() {
+                table.insert(
+                    MaterialId::try_from(index + 1).expect("material id"),
+                    MaterialPrice { id, unit },
+                );
+            }
+            estimate_material_cost(&loaded, Some(&table))
+                .derived
+                .expect("derived cost")
+        };
+        assert_eq!(expected, live_info.material_cost);
+
+        let live_validate = core
+            .validate_placement_report(2026, &path, 169.0, 125.0, 0)
+            .expect("live validate");
+        assert_eq!(live_validate.material_cost, 50.0);
+        assert_eq!(live_validate.pricing_source, MaterialPricingSource::Live);
+
+        let live_place = core
+            .place_blueprint_report(2026, &path, 169.0, 125.0, 0)
+            .expect("live place");
+        assert_eq!(live_place.placement.material_cost, 50.0);
+        assert_eq!(live_place.placement.blueprint_hash, hash);
+        assert_eq!(live_place.count, 1);
+
+        // First installment, construction site total, saved placement, and
+        // saved construction all carry the derived live price.
+        let live_snapshot = saved_world_cost_snapshot(&core);
+        assert_eq!(live_snapshot, (50.0, 50.0, 1.5, 1));
+        let live_treasury = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .expect("treasury")
+            .clone();
+        assert!((live_treasury.balance - (STARTING_BALANCE - 1.5)).abs() < 1e-9);
+        assert!((live_treasury.construction_spent - 1.5).abs() < 1e-9);
+
+        let placement_json = core
+            .world
+            .lock()
+            .expect("world")
+            .as_ref()
+            .expect("world")
+            .to_json_pretty()
+            .expect("placement json");
+        let reloaded_world = PlacementStore::from_json(&placement_json).expect("reload save");
+        assert_eq!(reloaded_world.placements[0].material_cost, 50.0);
+        let construction_store = core.construction.lock().expect("construction").clone();
+        let construction_json =
+            attach_construction(&placement_json, &construction_store).expect("attach construction");
+        let reloaded_sites = construction_from_world_json(&construction_json)
+            .expect("parse construction")
+            .expect("construction store");
+        let reloaded_site = reloaded_sites.site(1).expect("construction site");
+        assert_eq!(reloaded_site.cost_total, 50.0);
+        assert_eq!(reloaded_site.cost_paid, 1.5);
+
+        // A forged low authored cost is never used while the pack is live.
+        let forged_dir = TempBlueprintLibrary::new("pricing-forged");
+        let (forged_path, _) = write_pricing_blueprint(&forged_dir, "forged.tsbp", 1, 100, 0.001);
+        let forged_path = forged_path.to_string_lossy().into_owned();
+        let forged_info = core
+            .blueprint_info_report(Path::new(&forged_path))
+            .expect("forged info");
+        assert_eq!(forged_info.material_cost, 50.0);
+        let forged_place = core
+            .place_blueprint_report(2026, &forged_path, 185.0, 125.0, 0)
+            .expect("forged place");
+        assert_eq!(forged_place.placement.material_cost, 50.0);
+        let forged_site = core
+            .construction
+            .lock()
+            .expect("construction")
+            .site(forged_place.placement.id)
+            .expect("forged site")
+            .clone();
+        assert_eq!(forged_site.cost_total, 50.0);
+        assert_eq!(forged_site.cost_paid, 1.5);
+
+        // Clearing the live slot restores base-only authored pricing.
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        let cleared_info = core
+            .blueprint_info_report(&existing_path)
+            .expect("cleared info");
+        assert_eq!(cleared_info.material_cost, 1_000.0);
+        assert_eq!(cleared_info.pricing_source, MaterialPricingSource::Authored);
+        let cleared_validate = core
+            .validate_placement_report(2026, &existing_path.to_string_lossy(), 201.0, 125.0, 0)
+            .expect("cleared validate");
+        assert_eq!(cleared_validate.material_cost, 1_000.0);
+        assert_eq!(
+            cleared_validate.pricing_source,
+            MaterialPricingSource::Authored
+        );
+        let cleared_place = core
+            .place_blueprint_report(2026, &existing_path.to_string_lossy(), 201.0, 125.0, 0)
+            .expect("cleared place");
+        assert_eq!(cleared_place.placement.material_cost, 1_000.0);
+        let cleared_site = core
+            .construction
+            .lock()
+            .expect("construction")
+            .site(cleared_place.placement.id)
+            .expect("cleared site")
+            .clone();
+        assert_eq!(cleared_site.cost_total, 1_000.0);
+        assert_eq!(cleared_site.cost_paid, 30.0);
+    }
+
+    #[test]
+    fn live_pack_pricing_refuses_unpriced_material_without_mutation() {
+        let pack_root = TempContentDir::new("pricing-unpriced-pack");
+        let _pack_dir = write_pricing_pack(
+            pack_root.path(),
+            "pricing:only_one",
+            &[("pricing:alpha", 0.5)],
+        );
+        let existing = TempBlueprintLibrary::new("pricing-unpriced-existing");
+        let (existing_path, _) =
+            write_pricing_blueprint(&existing, "existing.tsbp", 1, 100, 1_000.0);
+        let unpriced = TempBlueprintLibrary::new("pricing-unpriced-target");
+        let (unpriced_path, hash) =
+            write_pricing_blueprint(&unpriced, "unpriced.tsbp", 2, 100, 1_000.0);
+        let path = unpriced_path.to_string_lossy().into_owned();
+
+        let core = TownsmithCore::default();
+        // Establish one base placement and treasury before activating the pack
+        // so refusal snapshots prove no existing state or charge changes.
+        core.place_blueprint_report(2026, &existing_path.to_string_lossy(), 169.0, 125.0, 0)
+            .expect("base place");
+        let configured: serde_json::Value = serde_json::from_str(&core.load_live_content(
+            pack_root.path().to_string_lossy().into_owned(),
+            "pricing:only_one".to_string(),
+        ))
+        .expect("load live pack json");
+        assert_eq!(configured["status"], "ok", "{configured}");
+
+        let world_before = core
+            .world
+            .lock()
+            .expect("world")
+            .as_ref()
+            .expect("world")
+            .checksum();
+        let construction_before = core.construction.lock().expect("construction").checksum();
+        let treasury_before = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .expect("treasury")
+            .clone();
+        let placements_before = core.world_placement_count();
+
+        let expected_message = format!(
+            "blueprint package {hash} cannot be priced: \
+             blueprint material cost cannot be derived from the live content registry: \
+             unpriced material:2"
+        );
+        let info_error = core
+            .blueprint_info_report(&unpriced_path)
+            .expect_err("unpriced info");
+        assert_eq!(info_error.code, "blueprint_package_invalid");
+        assert_eq!(info_error.message, expected_message);
+        let validate_error = core
+            .validate_placement_report(2026, &path, 185.0, 125.0, 0)
+            .expect_err("unpriced validate");
+        assert_eq!(validate_error.code, "blueprint_package_invalid");
+        assert_eq!(validate_error.message, expected_message);
+        let place_error = core
+            .place_blueprint_report(2026, &path, 185.0, 125.0, 0)
+            .expect_err("unpriced place");
+        assert_eq!(place_error.code, "blueprint_package_invalid");
+        assert_eq!(place_error.message, expected_message);
+
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .expect("world")
+                .checksum(),
+            world_before
+        );
+        assert_eq!(
+            core.construction.lock().expect("construction").checksum(),
+            construction_before
+        );
+        assert_eq!(core.world_placement_count(), placements_before);
+        let treasury_after = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .expect("treasury")
+            .clone();
+        assert_eq!(treasury_after, treasury_before);
+        assert!(core
+            .live_content
+            .lock()
+            .expect("live content")
+            .as_ref()
+            .is_some());
+    }
+
+    #[test]
+    fn live_pack_pricing_survives_a_poisoned_live_lock() {
+        let pack_root = TempContentDir::new("pricing-poison-pack");
+        let _pack_dir = write_pricing_pack(
+            pack_root.path(),
+            "pricing:poison",
+            &[("pricing:alpha", 0.5)],
+        );
+        let package_dir = TempBlueprintLibrary::new("pricing-poison-package");
+        let (package, _) = write_pricing_blueprint(&package_dir, "house.tsbp", 1, 100, 1_000.0);
+        let core = TownsmithCore::default();
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = core.live_content.lock().expect("unpoisoned live lock");
+            panic!("poison the live content lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(core.live_content.is_poisoned());
+
+        let base = core
+            .blueprint_info_report(&package)
+            .expect("poisoned base info");
+        assert_eq!(base.material_cost, 1_000.0);
+        let loaded: serde_json::Value = serde_json::from_str(&core.load_live_content(
+            pack_root.path().to_string_lossy().into_owned(),
+            "pricing:poison".to_string(),
+        ))
+        .expect("load live pack json");
+        assert_eq!(loaded["status"], "ok", "{loaded}");
+        let live = core
+            .blueprint_info_report(&package)
+            .expect("poisoned live info");
+        assert_eq!(live.material_cost, 50.0);
+        assert_eq!(live.pricing_source, MaterialPricingSource::Live);
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        let restored = core.blueprint_info_report(&package).expect("restored info");
+        assert_eq!(restored.material_cost, 1_000.0);
+        assert!(core.live_content.is_poisoned());
     }
 
     #[test]

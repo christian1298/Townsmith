@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - modding
@@ -21,7 +21,7 @@ Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Ques
 
 | Item | State |
 |---|---|
-| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, typed content documents, document merge/reference validation, resource-pack loader plus a Godot texture-override preview, validator CLI, bridge pack list, and read-only mod-manager panel exist. The merged documents are resolved in core and identified in save v3, but placement and simulation do not consult them yet; the panel has no enable/disable or reorder UI, the bridge has no live mirror, and migration fixtures and the sandbox remain deferred. |
+| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, typed content documents, document merge/reference validation, resource-pack loader plus a Godot texture-override preview, validator CLI, bridge pack list, and read-only mod-manager panel exist. The merged documents are resolved in core and identified in save v3, and content definitions, dependency resolution, and placement pricing consume them on both server and bridge; footprints, prop/room/building costs, production, and simulation do not yet. The panel has no enable/disable or reorder UI, and migration fixtures and the sandbox remain deferred. |
 | Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-035 (missing-pack inspection, 2026-12-03), D-042 registry modes, D-043 save freeze. D-036/D-037 (compatibility and content-ID migration) and D-044 (WASM sandbox) remain **Proposed** with explicit gates. |
 | Open questions | Q-033 (Lua vs WASM vs both) has a **proposed** D-044 answer; Q-035 (simulation API surface), Q-036 (auto-download), Q-037 (native mods), and Q-038 (shader support) remain open. |
 | Exit evidence | Two of four [[08 - Roadmap]] criteria are met: the Copper Age example pack (#645) and a server rejecting mismatched content (D-034/D-035). A texture/UI pack application and the mod-manager surface are still missing. |
@@ -174,7 +174,7 @@ Done in wave 50: the Copper Age pack now ships a recipe, building, and tech node
 
 ## 10. Live content and save identity (proposed, 2026-12-04)
 
-D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server world, a new outer save version 3 carrying `content { pack_id, pack_version, documents_checksum }`, and a fail-closed load matrix. The implementation contract, matrix, operator flags, and test plan are in [[93 - Live Content and Save Identity]]. Implementation order: core runtime resolution, server `--live-pack` startup, v3 envelope and load matrix, bridge mirror, mod-manager selection. Core resolution (#671), the v3 envelope and load matrix (#672), startup resolution (#673), and the CLI resolve (#674) have landed; placement/simulation resolution, the bridge mirror, and mod-manager selection remain. The server still runs base content for placement, and `--content-packs` without `--live-pack` remains a non-binding check. Adoption and switching are Q-130.
+D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server world, a new outer save version 3 carrying `content { pack_id, pack_version, documents_checksum }`, and a fail-closed load matrix. The implementation contract, matrix, operator flags, and test plan are in [[93 - Live Content and Save Identity]]. Implementation order: core runtime resolution, server `--live-pack` startup, v3 envelope and load matrix, bridge mirror, mod-manager selection. Core resolution (#671), the v3 envelope and load matrix (#672), startup resolution (#673), the CLI resolve (#674), server placement pricing, and bridge live content/pricing have landed; footprints, production, simulation resolution, and mod-manager selection remain. `--content-packs` without `--live-pack` remains a non-binding check. Adoption and switching are Q-130.
 
 ## 11. Wave 52 reconciliation (2026-12-04)
 
@@ -185,12 +185,14 @@ D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server w
 - The bridge mirrors the same read surface with `load_live_content`, `live_content_json`, `clear_live_content`, and `content_definition_json`; the slot is process configuration and survives world load/clear (#680).
 - `crates/bench/src/bin/runtime_content.rs` measures 1,000 packs × 6 definitions: build median 4.6–5.4 ms, 5.1–6.8M lookups/s, canonical checksum pinned (#679).
 
+**Bridge live pricing (Wave 104, 2026-12-25).** `world_blueprint_info`, `world_validate_placement`, `zone_growth_plan`, and `world_place_blueprint` now mirror the server's D-049 live-pack pricing: counted voxel materials map to `RuntimeContent::material_palette()` order and `core_city::pricing`, info/validation report additive `pricing_source` (and validation `material_cost`), placement charges/saves the derived cost, and unpriced/invalid live pricing refuses with `blueprint_package_invalid` before mutation or charging. Base-only worlds keep authored costs and byte-identical saves.
+
 **Still open.**
 
-1. Placement material cost now uses live material `cost_per_litre` values; footprints, production, prop/room/building costs, and simulation still do not. The next behavioral slice needs a decision on which other base values a live definition may override.
-2. Live-pack placement save/load roundtrip beyond the existing v3 identity matrix (a placed live building through save → load → placement checksum); the derived material cost itself round-trips.
+1. Placement material cost now uses live material `cost_per_litre` values on the authoritative server and in the Godot bridge (info/validation/zone-growth preview/placement; base-only worlds keep authored costs and byte-identical saves). Footprints, production, prop/room/building costs, and simulation still do not; the next behavioral slice needs a decision on which other base values a live definition may override.
+2. Live-pack placement save/load roundtrip beyond the existing v3 identity matrix (a placed live building through save → load → placement checksum); the derived material cost itself round-trips, and the bridge unit tests cover saved placement/construction cost snapshots.
 3. Mod-manager single-live-pack selection UI, its a11y/gamepad path, and EN/DE strings.
-4. CI live-placement smoke: `scripts/smoke_live_pack_pricing.sh` covers the pricing path; a placed-live-building save/load smoke is still open.
+4. CI live-placement smoke: `scripts/smoke_live_pack_pricing.sh` covers the server pricing path; bridge coverage lives in `cargo test -p godot_ext live_pack_pricing`; a placed-live-building save/load smoke is still open.
 5. D-036 compatibility and D-037 migration fixtures stay Proposed; D-044 sandbox stays Proposed.
 
 The live base layer is deliberately empty because built-in content is not expressed as documents; the runtime checksum covers the live pack only.
