@@ -2333,7 +2333,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	# The bus line editor is modal: it owns keys while open and never lets a
 	# game hotkey, placement, or simulation tick fall through.
 	if bus_line_editor != null and bus_line_editor.is_open():
-		if event is InputEventKey and event.pressed and not event.echo:
+		if event is InputEventKey and event.pressed and not event.echo \
+				and not text_input_focused:
 			bus_line_editor.handle_key(
 				event.physical_keycode,
 				event.shift_pressed,

@@ -800,10 +800,11 @@ func focus_filter_field() -> void:
 # --- input -----------------------------------------------------------------
 
 ## Keyboard path for the smoke and `_input`. Esc clears a non-empty filter
-## first and closes on the next press; F12 closes; Shift+/ toggles the help
-## when the filter is not focused; `/` focuses the filter; Ctrl+F focuses the
-## filter from anywhere. While the filter field owns focus, printable keys and
-## editing keys return false so the LineEdit receives them.
+## first and closes on the next press; F12 closes when the filter is not
+## focused; Shift+/ toggles the help when the filter is not focused; `/`
+## focuses the filter; Ctrl+F focuses the filter from anywhere. While the
+## filter field owns focus, printable keys, editing keys and F12 return false
+## so the LineEdit receives them.
 func handle_key(code: int, shift := false, ctrl := false) -> bool:
 	if not _open:
 		return false
@@ -848,6 +849,8 @@ func handle_key(code: int, shift := false, ctrl := false) -> bool:
 			_handle_escape()
 			return true
 		KEY_F12:
+			if filter_has_focus():
+				return false
 			close()
 			return true
 		KEY_SLASH:
