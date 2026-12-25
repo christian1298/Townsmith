@@ -184,6 +184,8 @@ func _run() -> void:
 						if icon_image.get_pixel(ix, iy).a > 0.0:
 							opaque_pixels += 1
 		_check(opaque_pixels > 0, "icon_pixels.%s" % bname)
+	var icon_host = get_node_or_null("/root/UiTheme")
+	_check(icon_host != null and icon_host._icon_cache.size() >= compact_buttons.size(), "icon_cache.autoload")
 	var compact_bottom: float = _world.hud_panel.offset_bottom
 	_check(not _world.hud_stats_scroll.visible, "details.hidden")
 	_world._toggle_hud_details()
