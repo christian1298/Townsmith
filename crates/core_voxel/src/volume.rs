@@ -409,6 +409,90 @@ impl VoxelVolume {
             .and_then(|index| self.chunks[index].as_mut())
     }
 
+    /// Iterate over allocated chunks in slot order (X fastest, then Y, then Z).
+    ///
+    /// Allocated chunks can become empty after their last solid voxel is
+    /// cleared; callers that only need solid content should check
+    /// [`VoxelChunk::is_empty`] and skip them. Unallocated chunks are never
+    /// yielded.
+    pub fn iter_allocated_chunks(&self) -> impl Iterator<Item = (ChunkPos, &VoxelChunk)> + '_ {
+        let chunks_x = self.config.chunks_x as usize;
+        let chunks_y = self.config.chunks_y as usize;
+        self.chunks
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, slot)| {
+                let chunk = slot.as_ref()?;
+                let x = index % chunks_x;
+                let yz = index / chunks_x;
+                let y = yz % chunks_y;
+                let z = yz / chunks_y;
+                Some((ChunkPos::new(x as u32, y as u32, z as u32), chunk))
+            })
+    }
+
+    /// Topmost non-air voxel for every occupied X/Z column.
+    ///
+    /// Only allocated, non-empty chunks are scanned, so a sparse large volume
+    /// costs O(allocated chunks) instead of the whole bounding box. Columns are
+    /// returned in ascending X then Z order; the Y coordinate is the highest
+    /// solid voxel in that column and the material is its id.
+    #[must_use]
+    pub fn topmost_columns(&self) -> Vec<(VolumePos, MaterialId)> {
+        let [voxels_x, voxels_y, voxels_z] = self.config.voxels();
+        if voxels_x == 0 || voxels_y == 0 || voxels_z == 0 {
+            return Vec::new();
+        }
+        let column_count = voxels_x.saturating_mul(voxels_z);
+        let mut tops: Vec<Option<(u32, MaterialId)>> = vec![None; column_count];
+        let mut occupied: Vec<usize> = Vec::new();
+        for (chunk_pos, chunk) in self.iter_allocated_chunks() {
+            if chunk.is_empty() {
+                continue;
+            }
+            let origin = chunk_pos.origin_voxels();
+            let slice = chunk.as_slice();
+            for local_z in 0..CHUNK_SIZE {
+                let z = origin[2] as usize + local_z;
+                for local_y in 0..CHUNK_SIZE {
+                    let y = origin[1] + local_y as u32;
+                    let row = local_z * CHUNK_SIZE * CHUNK_SIZE + local_y * CHUNK_SIZE;
+                    for local_x in 0..CHUNK_SIZE {
+                        let material = slice[row + local_x];
+                        if material == AIR {
+                            continue;
+                        }
+                        let x = origin[0] as usize + local_x;
+                        let column = z * voxels_x + x;
+                        if column < tops.len() {
+                            match tops[column] {
+                                None => {
+                                    occupied.push(column);
+                                    tops[column] = Some((y, material));
+                                }
+                                Some((top_y, _)) if y > top_y => {
+                                    tops[column] = Some((y, material));
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        occupied.sort_unstable_by_key(|&column| (column % voxels_x, column / voxels_x));
+        occupied
+            .into_iter()
+            .filter_map(|column| {
+                let (y, material) = tops[column]?;
+                let x = column % voxels_x;
+                let z = column / voxels_x;
+                Some((VolumePos::new(x as u32, y, z as u32), material))
+            })
+            .collect()
+    }
+
     /// Remove one chunk, returning it when it was allocated.
     pub fn clear_chunk(&mut self, chunk: ChunkPos) -> Option<VoxelChunk> {
         self.chunk_index(chunk)
@@ -1043,6 +1127,52 @@ mod tests {
         );
         assert_eq!(volume.chunks_allocated(), 1);
         assert_eq!(volume.solid_count(), 1);
+    }
+
+    #[test]
+    fn allocated_chunk_iteration_and_topmost_columns_skip_unwritten_chunks() {
+        let mut volume = large_volume();
+        assert_eq!(volume.iter_allocated_chunks().count(), 0);
+        assert!(volume.topmost_columns().is_empty());
+
+        for (pos, material) in [
+            (VolumePos::new(0, 0, 0), 1),
+            (VolumePos::new(0, 20, 0), 2),
+            (VolumePos::new(0, 5, 40), 6),
+            (VolumePos::new(32, 0, 0), 3),
+            (VolumePos::new(256, 128, 256), 4),
+            (VolumePos::new(511, 255, 511), 5),
+        ] {
+            volume.set_voxel(pos, material).expect("in bounds");
+        }
+        // Allocate an otherwise empty chunk: iteration still reports it, but
+        // the projection must ignore it.
+        volume
+            .set_voxel(VolumePos::new(165, 70, 165), 7)
+            .expect("allocate");
+        volume
+            .set_voxel(VolumePos::new(165, 70, 165), AIR)
+            .expect("clear");
+        assert_eq!(volume.chunks_allocated(), 6);
+
+        let allocated: Vec<(ChunkPos, bool)> = volume
+            .iter_allocated_chunks()
+            .map(|(pos, chunk)| (pos, chunk.is_empty()))
+            .collect();
+        assert_eq!(allocated.len(), 6);
+        assert!(allocated.contains(&(ChunkPos::new(5, 2, 5), true)));
+        assert_eq!(allocated.iter().filter(|(_, empty)| !empty).count(), 5);
+
+        assert_eq!(
+            volume.topmost_columns(),
+            vec![
+                (VolumePos::new(0, 20, 0), 2),
+                (VolumePos::new(0, 5, 40), 6),
+                (VolumePos::new(32, 0, 0), 3),
+                (VolumePos::new(256, 128, 256), 4),
+                (VolumePos::new(511, 255, 511), 5),
+            ]
+        );
     }
 
     #[test]

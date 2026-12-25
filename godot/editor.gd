@@ -283,6 +283,7 @@ var _layer_by_rgba: Dictionary = {}
 var _mesh_quads_total := 0
 var _dirty_chunks: Dictionary = {}
 var _chunk_rebuilds := 0
+var _chunk_mesh_skips := 0
 var _camera
 var _palette_label: Label
 ## Grid snap is an editor preference, not a blueprint property: it only
@@ -594,6 +595,7 @@ func _ready() -> void:
 		_run_blueprint_smoke()
 		return
 	if _is_large_volume_smoke():
+		_build_shell()
 		_run_large_volume_smoke()
 		return
 	if _is_acceptance_smoke():
@@ -3752,6 +3754,18 @@ func _on_edit_applied(message: String) -> void:
 	_refresh_stats_label()
 	_set_status(message)
 
+## Non-empty allocated chunk coordinates from the core, in deterministic
+## X/Y/Z order. Unallocated and emptied chunks are omitted so a full remesh
+## never pays for the configured bounding box of a sparse large volume.
+func _allocated_chunks() -> Array:
+	var chunks: Array = []
+	var flat: PackedInt32Array = _core.editor_allocated_chunks()
+	var index := 0
+	while index + 2 < flat.size():
+		chunks.append(Vector3i(flat[index], flat[index + 1], flat[index + 2]))
+		index += 3
+	return chunks
+
 func _rebuild_volume_mesh() -> void:
 	_remesh_pending = false
 	_dirty_chunks.clear()
@@ -3760,10 +3774,15 @@ func _rebuild_volume_mesh() -> void:
 	var started_usec := Time.get_ticks_usec()
 	_chunk_quads.clear()
 	_mesh_quads_total = 0
-	for x in _volume_chunks.x:
-		for y in _volume_chunks.y:
-			for z in _volume_chunks.z:
-				_assign_chunk_mesh(Vector3i(x, y, z))
+	var allocated := {}
+	for chunk in _allocated_chunks():
+		allocated[chunk] = true
+		_assign_chunk_mesh(chunk)
+	# Full rebuilds also clear stale nodes for chunks that were removed or
+	# emptied since the last build.
+	for chunk in _chunk_meshes.keys():
+		if not allocated.has(chunk):
+			_clear_chunk_mesh(chunk)
 	var wall_ms := float(Time.get_ticks_usec() - started_usec) / 1000.0
 	_refresh_stats_label(wall_ms)
 	if _room_overlay_on:
@@ -3806,15 +3825,31 @@ func _chunk_in_range(chunk: Vector3i) -> bool:
 		and chunk.x < _volume_chunks.x and chunk.y < _volume_chunks.y \
 		and chunk.z < _volume_chunks.z
 
+## Hide a chunk node and remove its quads from the running total while
+## keeping the node entry for reuse if the chunk becomes solid again.
+func _clear_chunk_mesh(chunk: Vector3i) -> void:
+	var node: MeshInstance3D = _chunk_meshes.get(chunk)
+	var previous_quads := int(_chunk_quads.get(chunk, 0))
+	_mesh_quads_total -= previous_quads
+	_chunk_quads[chunk] = 0
+	if node != null:
+		node.mesh = null
+		node.visible = false
+
 func _assign_chunk_mesh(chunk: Vector3i) -> void:
 	if _volume_root == null:
 		return
 	_chunk_rebuilds += 1
+	if _core.editor_chunk_is_empty(chunk.x, chunk.y, chunk.z):
+		_chunk_mesh_skips += 1
+		_clear_chunk_mesh(chunk)
+		return
 	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
 	_apply_voxel_surface(mesh)
 	var node: MeshInstance3D = _chunk_meshes.get(chunk)
 	var previous_quads := int(_chunk_quads.get(chunk, 0))
 	if mesh.get_surface_count() == 0:
+		_chunk_mesh_skips += 1
 		_mesh_quads_total -= previous_quads
 		_chunk_quads[chunk] = 0
 		if node != null:
@@ -7778,6 +7813,34 @@ func _run_large_volume_smoke() -> void:
 	if status == "ok" and int(stats.get("solid_voxels", -1)) != writes.size():
 		status = "solid"
 
+	# Sparse full remesh: only the four touched chunks get mesh builds even
+	# though the configured grid has 2,048 chunks.
+	checks += 1
+	if status == "ok" and _volume_root == null:
+		status = "mesh_root"
+	var rebuilds_before := _chunk_rebuilds
+	var skips_before := _chunk_mesh_skips
+	var bridge_builds_before := int(stats.get("mesh_builds", -1))
+	_rebuild_volume_mesh()
+	var remesh_stats: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and _chunk_rebuilds - rebuilds_before != writes.size():
+		status = "remesh_sparse"
+	checks += 1
+	if status == "ok" and _chunk_mesh_skips - skips_before != 0:
+		status = "remesh_skips"
+	checks += 1
+	if status == "ok" and (
+			int(remesh_stats.get("mesh_builds", -1)) - bridge_builds_before
+			!= writes.size()):
+		status = "bridge_builds"
+	checks += 1
+	if status == "ok" and _chunk_meshes.size() != writes.size():
+		status = "mesh_nodes"
+	checks += 1
+	if status == "ok" and _mesh_quads_total <= 0:
+		status = "mesh_quads"
+
 	var path := ProjectSettings.globalize_path("user://large_volume_smoke.tsbp")
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
@@ -7807,6 +7870,29 @@ func _run_large_volume_smoke() -> void:
 	checks += 1
 	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != 0:
 		status = "clear_solid"
+	# A full rebuild after clearing must hide every stale chunk node and skip
+	# all 2,048 configured chunks.
+	var clear_rebuilds := _chunk_rebuilds
+	var clear_skips := _chunk_mesh_skips
+	var clear_bridge_builds := int(
+		_core.editor_volume_stats().get("mesh_builds", -1))
+	_rebuild_volume_mesh()
+	checks += 1
+	if status == "ok" and _chunk_rebuilds != clear_rebuilds:
+		status = "clear_rebuilds"
+	checks += 1
+	if status == "ok" and _chunk_mesh_skips != clear_skips:
+		status = "clear_skips"
+	checks += 1
+	if status == "ok" and int(
+			_core.editor_volume_stats().get("mesh_builds", -1)) != clear_bridge_builds:
+		status = "clear_bridge_builds"
+	checks += 1
+	if status == "ok" and (_mesh_quads_total != 0 or _chunk_meshes.size() != writes.size()):
+		status = "clear_nodes"
+	for node in _chunk_meshes.values():
+		if status == "ok" and (node == null or node.visible or node.mesh != null):
+			status = "clear_node_visible"
 
 	var loaded: Dictionary = _core.editor_load_blueprint(path)
 	checks += 1
@@ -7826,6 +7912,23 @@ func _run_large_volume_smoke() -> void:
 	if status == "ok" and loaded_size.get(
 			"voxels", PackedInt32Array()) != PackedInt32Array([512, 256, 512]):
 		status = "load_config"
+	var load_rebuilds := _chunk_rebuilds
+	_rebuild_volume_mesh()
+	checks += 1
+	if status == "ok" and _chunk_rebuilds - load_rebuilds != writes.size():
+		status = "load_rebuilds"
+	checks += 1
+	if status == "ok" and _mesh_quads_total <= 0:
+		status = "load_quads"
+	var thumb: PackedByteArray = _core.editor_thumbnail_rgba(32)
+	checks += 1
+	if status == "ok" and thumb.size() != 32 * 32 * 4:
+		status = "thumbnail"
+	checks += 1
+	if status == "ok" and thumb == _core.editor_thumbnail_rgba(32):
+		pass
+	elif status == "ok":
+		status = "thumbnail_deterministic"
 	DirAccess.remove_absolute(path)
 
 	if status == "ok":
@@ -9413,6 +9516,50 @@ func _run_chunk_mesh_smoke() -> void:
 		status = "missing_root_guard"
 	_volume_root = saved_root
 	_dirty_chunks.clear()
+
+	# Removing the last voxel from an allocated chunk must hide its node and
+	# skip the bridge mesh build while preserving processed-chunk counting.
+	var empty_chunk := Vector3i(2, 0, 0)
+	checks += 1
+	if not _core.editor_set_voxel(70, 5, 10, 1):
+		status = "clear_set_failed"
+	_mark_dirty_chunks([Vector3i(70, 5, 10)])
+	_flush_dirty_chunks()
+	var clear_node: MeshInstance3D = _chunk_meshes.get(empty_chunk)
+	var cleared_quads := int(_chunk_quads.get(empty_chunk, 0))
+	checks += 1
+	if status == "ok" and (clear_node == null or not clear_node.visible
+			or clear_node.mesh == null or cleared_quads <= 0):
+		status = "clear_mesh_built"
+	checks += 1
+	if not _core.editor_set_voxel(70, 5, 10, 0):
+		status = "clear_unset_failed"
+	var before_clear := _chunk_rebuilds
+	var skips_before_clear := _chunk_mesh_skips
+	var bridge_before_clear := int(_core.editor_volume_stats().get("mesh_builds", -1))
+	var total_before_clear := _mesh_quads_total
+	_mark_dirty_chunks([Vector3i(70, 5, 10)])
+	_flush_dirty_chunks()
+	checks += 1
+	if _chunk_rebuilds - before_clear != 1:
+		status = "empty_rebuild_count"
+	checks += 1
+	if _chunk_mesh_skips - skips_before_clear != 1:
+		status = "empty_skip_count"
+	checks += 1
+	if int(_core.editor_volume_stats().get("mesh_builds", -1)) != bridge_before_clear:
+		status = "empty_bridge_build"
+	checks += 1
+	if clear_node == null or clear_node.mesh != null or clear_node.visible \
+			or int(_chunk_quads.get(empty_chunk, -1)) != 0 \
+			or _mesh_quads_total != total_before_clear - cleared_quads:
+		status = "empty_hidden"
+	var allocated_flat: PackedInt32Array = _core.editor_allocated_chunks()
+	checks += 1
+	var allocated_chunks := _allocated_chunks()
+	if allocated_flat.size() != allocated_chunks.size() * 3 \
+			or allocated_chunks.has(empty_chunk):
+		status = "allocated_chunks"
 	if status == "ok":
 		print("EDITOR_CHUNK_MESH status=ok checks=%d dirty=1 neighbour=2 chunks=%d" % [checks, _chunk_meshes.size()])
 		get_tree().quit(0)

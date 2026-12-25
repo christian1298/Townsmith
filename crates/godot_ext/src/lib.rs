@@ -127,6 +127,7 @@ use core_voxel::mesh::{greedy_mesh, MeshBuffers};
 use core_voxel::volume::{
     ChunkPos, VolumeConfig, VolumePos, VoxelVolume, MAX_CHUNKS, MAX_CHUNKS_PER_AXIS,
 };
+use core_voxel::VoxelChunk;
 use core_world::{
     terrain_mesh_lod_with_sampler_and_skirt, DeltaStore, TerrainMesh, TerrainPos, WorldChunkCoord,
     WorldGenerator, DEFAULT_SKIRT_DEPTH_M, MAX_HEIGHT_M, WORLD_CHUNK_CELLS, WORLD_CHUNK_METERS,
@@ -19237,6 +19238,70 @@ impl TownsmithCore {
         true
     }
 
+    /// Allocated chunks that contain at least one solid voxel.
+    ///
+    /// Returns a flattened `PackedInt32Array` of `[x, y, z, ...]` chunk
+    /// coordinates in deterministic X/Y/Z order. Emptied chunks and
+    /// unallocated slots are omitted, so a full editor remesh only builds
+    /// chunks that can produce a mesh. Without a volume it returns an empty
+    /// array.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_allocated_chunks(&self) -> PackedInt32Array {
+        let guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_ref() else {
+            return PackedInt32Array::new();
+        };
+        let mut chunks: Vec<ChunkPos> = state
+            .volume
+            .iter_allocated_chunks()
+            .filter(|(_, chunk)| !chunk.is_empty())
+            .map(|(pos, _)| pos)
+            .collect();
+        chunks.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        let mut flat = Vec::with_capacity(chunks.len() * 3);
+        for pos in chunks {
+            flat.push(pos.x as i32);
+            flat.push(pos.y as i32);
+            flat.push(pos.z as i32);
+        }
+        PackedInt32Array::from(flat)
+    }
+
+    /// Whether an editor chunk has no solid voxels.
+    ///
+    /// Returns `true` without a volume, for chunk coordinates outside the
+    /// configured grid, and for unallocated or emptied chunks. Used by the
+    /// editor's partial remesh to skip bridge mesh builds while still clearing
+    /// stale mesh nodes.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_chunk_is_empty(&self, chunk_x: i64, chunk_y: i64, chunk_z: i64) -> bool {
+        let (Ok(x), Ok(y), Ok(z)) = (
+            u32::try_from(chunk_x),
+            u32::try_from(chunk_y),
+            u32::try_from(chunk_z),
+        ) else {
+            return true;
+        };
+        let guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_ref() else {
+            return true;
+        };
+        state
+            .volume
+            .chunk_at(ChunkPos::new(x, y, z))
+            .is_none_or(VoxelChunk::is_empty)
+    }
+
     /// Read one 10 cm voxel from the editor volume.
     ///
     /// Returns the material id, or `-1` when there is no volume, the
@@ -28981,10 +29046,12 @@ fn voxel_material_color(material: MaterialId) -> [f32; 3] {
 
 /// Deterministic top-down preview of an editor volume as RGBA8 pixels.
 ///
-/// Each column is projected to the thumbnail; the topmost non-air material
-/// supplies the colour, shaded by height so relief stays readable. Used when
-/// the viewport cannot be captured (headless/dummy renderer) and by the smoke
-/// so the PNG contract is testable without a GPU.
+/// Each occupied X/Z column is projected to the thumbnail; the topmost
+/// non-air material supplies the colour, shaded by height so relief stays
+/// readable. Only allocated chunks are scanned, so a sparse large volume does
+/// not pay for its full bounding box. Used when the viewport cannot be
+/// captured (headless/dummy renderer) and by the smoke so the PNG contract is
+/// testable without a GPU.
 fn editor_thumbnail_rgba_from_volume(volume: &VoxelVolume, resolution: i64) -> Vec<u8> {
     let side = resolution.clamp(8, 512) as usize;
     let mut pixels = vec![0u8; side * side * 4];
@@ -28997,41 +29064,31 @@ fn editor_thumbnail_rgba_from_volume(volume: &VoxelVolume, resolution: i64) -> V
         return pixels;
     }
 
-    for x in 0..dims[0] {
-        for z in 0..dims[2] {
-            let mut top: Option<(usize, MaterialId)> = None;
-            for y in (0..dims[1]).rev() {
-                let pos = VolumePos::new(x as u32, y as u32, z as u32);
-                if let Ok(material) = volume.get_voxel(pos) {
-                    if material != AIR {
-                        top = Some((y, material));
-                        break;
-                    }
-                }
-            }
-            let Some((y, material)) = top else {
-                continue;
-            };
+    // Columns arrive in ascending X then Z order, matching the original
+    // bounding-box scan so overlapping low-resolution pixels paint identically.
+    for (pos, material) in volume.topmost_columns() {
+        let x = pos.x as usize;
+        let y = pos.y as usize;
+        let z = pos.z as usize;
 
-            let height = (y + 1) as f32 / dims[1] as f32;
-            let shade = 0.42 + 0.58 * height;
-            let color = voxel_material_color(material);
-            let rgba = [
-                (color[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                (color[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                (color[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                0xff,
-            ];
+        let height = (y + 1) as f32 / dims[1] as f32;
+        let shade = 0.42 + 0.58 * height;
+        let color = voxel_material_color(material);
+        let rgba = [
+            (color[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            0xff,
+        ];
 
-            let px0 = x * side / dims[0];
-            let px1 = ((x + 1) * side / dims[0]).max(px0 + 1).min(side);
-            let pz0 = z * side / dims[2];
-            let pz1 = ((z + 1) * side / dims[2]).max(pz0 + 1).min(side);
-            for py in pz0..pz1 {
-                for px in px0..px1 {
-                    let index = (py * side + px) * 4;
-                    pixels[index..index + 4].copy_from_slice(&rgba);
-                }
+        let px0 = x * side / dims[0];
+        let px1 = ((x + 1) * side / dims[0]).max(px0 + 1).min(side);
+        let pz0 = z * side / dims[2];
+        let pz1 = ((z + 1) * side / dims[2]).max(pz0 + 1).min(side);
+        for py in pz0..pz1 {
+            for px in px0..px1 {
+                let index = (py * side + px) * 4;
+                pixels[index..index + 4].copy_from_slice(&rgba);
             }
         }
     }
@@ -33116,6 +33173,160 @@ mod tests {
             editor_thumbnail_rgba_from_volume(&volume, 1).len(),
             8 * 8 * 4
         );
+    }
+
+    /// The pre-optimization bounding-box scan, kept in tests as the exact
+    /// pixel oracle for the sparse chunk projection.
+    fn editor_thumbnail_rgba_reference(volume: &VoxelVolume, resolution: i64) -> Vec<u8> {
+        let side = resolution.clamp(8, 512) as usize;
+        let mut pixels = vec![0u8; side * side * 4];
+        for index in (0..pixels.len()).step_by(4) {
+            pixels[index..index + 4].copy_from_slice(&[0x1e, 0x22, 0x2a, 0xff]);
+        }
+        let dims = volume.config().voxels();
+        if dims[0] == 0 || dims[1] == 0 || dims[2] == 0 {
+            return pixels;
+        }
+        for x in 0..dims[0] {
+            for z in 0..dims[2] {
+                let mut top: Option<(usize, MaterialId)> = None;
+                for y in (0..dims[1]).rev() {
+                    let pos = VolumePos::new(x as u32, y as u32, z as u32);
+                    if let Ok(material) = volume.get_voxel(pos) {
+                        if material != AIR {
+                            top = Some((y, material));
+                            break;
+                        }
+                    }
+                }
+                let Some((y, material)) = top else {
+                    continue;
+                };
+                let height = (y + 1) as f32 / dims[1] as f32;
+                let shade = 0.42 + 0.58 * height;
+                let color = voxel_material_color(material);
+                let rgba = [
+                    (color[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (color[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (color[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                    0xff,
+                ];
+                let px0 = x * side / dims[0];
+                let px1 = ((x + 1) * side / dims[0]).max(px0 + 1).min(side);
+                let pz0 = z * side / dims[2];
+                let pz1 = ((z + 1) * side / dims[2]).max(pz0 + 1).min(side);
+                for py in pz0..pz1 {
+                    for px in px0..px1 {
+                        let index = (py * side + px) * 4;
+                        pixels[index..index + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
+    fn thumbnail_pixel(pixels: &[u8], side: usize, x: usize, y: usize) -> [u8; 4] {
+        let index = (y * side + x) * 4;
+        [
+            pixels[index],
+            pixels[index + 1],
+            pixels[index + 2],
+            pixels[index + 3],
+        ]
+    }
+
+    fn expected_pixel(material: MaterialId, y: usize, dims_y: usize) -> [u8; 4] {
+        let height = (y + 1) as f32 / dims_y as f32;
+        let shade = 0.42 + 0.58 * height;
+        let color = voxel_material_color(material);
+        [
+            (color[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+            0xff,
+        ]
+    }
+
+    #[test]
+    fn editor_thumbnail_sparse_matches_the_bounding_box_reference_exactly() {
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(4, 2, 4).expect("config")).expect("volume");
+        volume
+            .fill_box(
+                VolumePos::new(0, 0, 0),
+                VolumePos::new(20, 3, 12),
+                EDITOR_FLOOR,
+            )
+            .expect("floor");
+        volume
+            .fill_box(
+                VolumePos::new(30, 10, 20),
+                VolumePos::new(44, 30, 40),
+                EDITOR_WALL,
+            )
+            .expect("wall");
+        volume
+            .set_voxel(VolumePos::new(60, 50, 90), EDITOR_WINDOW)
+            .expect("window");
+        volume
+            .set_voxel(VolumePos::new(60, 5, 90), EDITOR_DOOR)
+            .expect("lower in same column");
+        volume
+            .set_voxel(VolumePos::new(120, 1, 125), EDITOR_CEILING)
+            .expect("far corner");
+
+        // Low resolutions overlap projected columns, so painting order matters.
+        for resolution in [8, 17, 32, 128] {
+            assert_eq!(
+                editor_thumbnail_rgba_from_volume(&volume, resolution),
+                editor_thumbnail_rgba_reference(&volume, resolution),
+                "resolution {resolution}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_large_sparse_thumbnail_projects_only_occupied_columns() {
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(16, 8, 16).expect("config")).expect("large volume");
+        for (pos, material) in [
+            (VolumePos::new(0, 0, 0), EDITOR_FLOOR),
+            (VolumePos::new(32, 0, 0), EDITOR_WALL),
+            (VolumePos::new(256, 128, 256), EDITOR_CEILING),
+            (VolumePos::new(511, 255, 511), EDITOR_DOOR),
+        ] {
+            volume.set_voxel(pos, material).expect("set");
+        }
+        assert_eq!(volume.chunks_allocated(), 4);
+        assert_eq!(volume.topmost_columns().len(), 4);
+
+        let side = 128usize;
+        let pixels = editor_thumbnail_rgba_from_volume(&volume, side as i64);
+        assert_eq!(pixels.len(), side * side * 4);
+        let background = [0x1e, 0x22, 0x2a, 0xff];
+        assert_eq!(
+            thumbnail_pixel(&pixels, side, 0, 0),
+            expected_pixel(EDITOR_FLOOR, 0, 256)
+        );
+        assert_eq!(
+            thumbnail_pixel(&pixels, side, 8, 0),
+            expected_pixel(EDITOR_WALL, 0, 256)
+        );
+        assert_eq!(
+            thumbnail_pixel(&pixels, side, 64, 64),
+            expected_pixel(EDITOR_CEILING, 128, 256)
+        );
+        assert_eq!(
+            thumbnail_pixel(&pixels, side, 127, 127),
+            expected_pixel(EDITOR_DOOR, 255, 256)
+        );
+        let colored = (0..side * side)
+            .filter(|index| {
+                thumbnail_pixel(&pixels, side, index % side, index / side) != background
+            })
+            .count();
+        assert_eq!(colored, 4);
     }
 
     #[test]
