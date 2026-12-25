@@ -65,6 +65,7 @@ pub mod named;
 pub mod pack;
 pub mod pedestrian;
 pub mod placement;
+pub mod placement_query;
 pub mod placement_rule;
 pub mod player;
 pub mod policy;
@@ -257,6 +258,10 @@ pub use placement::{
     PlacementIndex, PlacementPlan, PlacementRequest, PlacementStore, MAX_BUILDING_HEIGHT_M,
     MAX_FOOTPRINT_M, MAX_SLOPE_M, MAX_WORLD_COORD_M, PLACEMENT_GAP_M, PLACEMENT_INDEX_CELL_M,
     WATER_LEVEL_M, WORLD_SAVE_FORMAT_VERSION,
+};
+pub use placement_query::{
+    plan_compact_linear, plan_near_linear, PlacementCompactPlan, PlacementNearPlan,
+    PlacementQueryBounds, PlacementQueryIndex, PLACEMENT_QUERY_CELL_M,
 };
 pub use placement_rule::{structure_age_error, structure_required_age};
 pub use player::{

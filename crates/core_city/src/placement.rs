@@ -7,9 +7,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 use core_structure::{StructureError, StructureSpec};
 use serde::{Deserialize, Serialize};
+
+use crate::placement_query::PlacementQueryIndex;
 
 /// Current world-save placement format.
 pub const WORLD_SAVE_FORMAT_VERSION: u16 = 1;
@@ -853,7 +856,7 @@ fn overlaps_bounds(center_x: f32, center_z: f32, footprint: [f32; 2], other: &In
 }
 
 /// Placements plus the world seed and id counter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlacementStore {
     /// Save format version.
     pub format_version: u16,
@@ -863,6 +866,20 @@ pub struct PlacementStore {
     pub next_id: u64,
     /// Placements in insertion order.
     pub placements: Vec<Placement>,
+    /// Lazily built query index over placement centres. Derived bridge state:
+    /// skipped by serde, excluded from [`PartialEq`], and never part of a
+    /// save, checksum, or golden.
+    #[serde(skip)]
+    query_index: OnceLock<PlacementQueryIndex>,
+}
+
+impl PartialEq for PlacementStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.format_version == other.format_version
+            && self.seed == other.seed
+            && self.next_id == other.next_id
+            && self.placements == other.placements
+    }
 }
 
 impl PlacementStore {
@@ -874,6 +891,36 @@ impl PlacementStore {
             seed,
             next_id: 1,
             placements: Vec::new(),
+            query_index: OnceLock::new(),
+        }
+    }
+
+    /// Cached spatial index over placement centres, built on first use.
+    ///
+    /// The index is updated by [`Self::place`], [`Self::place_indexed`],
+    /// [`Self::relocate`], [`Self::remove`], [`Self::remove_indexed`], and
+    /// [`Self::clear`]. Direct edits to [`Self::placements`] must call
+    /// [`Self::invalidate_query_index`] or [`Self::rebuild_query_index`]
+    /// afterwards.
+    #[must_use]
+    pub fn query_index(&self) -> &PlacementQueryIndex {
+        self.query_index
+            .get_or_init(|| PlacementQueryIndex::rebuild(&self.placements))
+    }
+
+    /// Drop the cached query index after a direct `placements` mutation.
+    pub fn invalidate_query_index(&mut self) {
+        self.query_index.take();
+    }
+
+    /// Rebuild the cached query index from the current placements.
+    pub fn rebuild_query_index(&mut self) {
+        self.query_index = OnceLock::from(PlacementQueryIndex::rebuild(&self.placements));
+    }
+
+    fn note_query_insert(&mut self, position: usize) {
+        if let Some(index) = self.query_index.get_mut() {
+            index.insert(position, &self.placements[position]);
         }
     }
 
@@ -918,6 +965,7 @@ impl PlacementStore {
         self.next_id = id.checked_add(1).ok_or(PlacementError::IdExhausted)?;
         let placement = Placement::from_request(id, request, plan);
         self.placements.push(placement.clone());
+        self.note_query_insert(self.placements.len() - 1);
         Ok(placement)
     }
 
@@ -937,6 +985,7 @@ impl PlacementStore {
         let placement = Placement::from_request(id, request, plan);
         index.insert(&placement);
         self.placements.push(placement.clone());
+        self.note_query_insert(self.placements.len() - 1);
         Ok(placement)
     }
 
@@ -996,19 +1045,26 @@ impl PlacementStore {
         height_at: impl Fn(i64, i64) -> u16,
     ) -> Result<Placement, PlacementError> {
         let plan = self.plan_relocation(id, request, height_at)?;
-        let placement = self
+        let position = self
             .placements
-            .iter_mut()
-            .find(|placement| placement.id == id)
+            .iter()
+            .position(|placement| placement.id == id)
             .ok_or(PlacementError::InvalidRecord {
                 id,
                 reason: "unknown placement",
             })?;
-        let previous = placement.clone();
-        placement.center = plan.center;
-        placement.rotation_deg = plan.rotation_deg;
-        placement.footprint_m = plan.footprint_m;
-        placement.foundation_m = plan.foundation_m;
+        let previous = {
+            let placement = &mut self.placements[position];
+            let previous = placement.clone();
+            placement.center = plan.center;
+            placement.rotation_deg = plan.rotation_deg;
+            placement.footprint_m = plan.footprint_m;
+            placement.foundation_m = plan.foundation_m;
+            previous
+        };
+        if let Some(index) = self.query_index.get_mut() {
+            index.update(position, &previous, &self.placements[position]);
+        }
         Ok(previous)
     }
 
@@ -1016,7 +1072,11 @@ impl PlacementStore {
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.placements.len();
         self.placements.retain(|placement| placement.id != id);
-        self.placements.len() != before
+        let removed = self.placements.len() != before;
+        if removed {
+            self.query_index.take();
+        }
+        removed
     }
 
     /// Repair one placement's structure at `now_s`.
@@ -1063,6 +1123,7 @@ impl PlacementStore {
     pub fn clear(&mut self) {
         self.placements.clear();
         self.next_id = 1;
+        self.query_index.take();
     }
 
     /// Serialize the save as pretty JSON.

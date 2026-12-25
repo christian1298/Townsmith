@@ -57,6 +57,7 @@ use core_city::happiness::{
     RECONCILE_TOLERANCE as HAPPINESS_RECONCILE_TOLERANCE,
 };
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
+use core_city::placement_query::{PlacementCompactPlan, PlacementNearPlan, PlacementQueryBounds};
 use core_city::pricing::{material_palette_prices, MaterialPriceError};
 use core_city::production::{
     production_overview as derive_production_overview, ProductionInput, ProductionOverview,
@@ -7486,11 +7487,16 @@ impl TownsmithCore {
                 "no_world".to_string(),
                 "no world placement store is open".to_string(),
             ))?;
+            let mut restored = false;
             for (index, placement) in &snapshot.placements {
                 if !store.placements.iter().any(|item| item.id == placement.id) {
                     let at = (*index).min(store.placements.len());
                     store.placements.insert(at, placement.clone());
+                    restored = true;
                 }
+            }
+            if restored {
+                store.invalidate_query_index();
             }
         }
         {
@@ -24620,63 +24626,23 @@ fn validate_world_placements_near(
     Ok(limit.min(WORLD_PLACEMENTS_NEAR_MAX_LIMIT) as usize)
 }
 
-/// Pure result of one near-placement query: counts plus store indices in
-/// deterministic nearest-first, placement-id-tie-break order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WorldPlacementsNearPlan {
-    total: usize,
-    matched_count: usize,
-    selected_indices: Vec<usize>,
-    limit: usize,
-}
+/// Pure result of one near-placement query: counts, selected store indices
+/// in deterministic nearest-first, placement-id-tie-break order, and the
+/// deterministic candidate/cell counters used by parity and benchmark tests.
+type WorldPlacementsNearPlan = PlacementNearPlan;
 
-impl WorldPlacementsNearPlan {
-    fn is_truncated(&self) -> bool {
-        self.matched_count > self.selected_indices.len()
-    }
-
-    fn culled_count(&self) -> usize {
-        self.total - self.matched_count
-    }
-}
-
-/// Filter and cap placements using the squared world-XZ distance predicate
-/// (`dx² + dz² <= radius_m²`), including the exact boundary.
+/// Filter and cap placements using the cached spatial index with the exact
+/// squared world-XZ distance predicate (`dx² + dz² <= radius_m²`), including
+/// the exact boundary.
 fn plan_world_placements_near(
     store: &PlacementStore,
     center: [f32; 3],
     radius_m: f64,
     effective_limit: usize,
 ) -> WorldPlacementsNearPlan {
-    let radius_sq = radius_m * radius_m;
-    let mut matched: Vec<(usize, f64)> = Vec::new();
-    for (index, placement) in store.placements.iter().enumerate() {
-        let dx = f64::from(placement.center[0]) - f64::from(center[0]);
-        let dz = f64::from(placement.center[2]) - f64::from(center[2]);
-        let distance_sq = dx * dx + dz * dz;
-        if distance_sq.is_finite() && distance_sq <= radius_sq {
-            matched.push((index, distance_sq));
-        }
-    }
-    matched.sort_by(|left, right| {
-        left.1.total_cmp(&right.1).then_with(|| {
-            store.placements[left.0]
-                .id
-                .cmp(&store.placements[right.0].id)
-        })
-    });
-    let matched_count = matched.len();
-    let selected_indices = matched
-        .into_iter()
-        .take(effective_limit)
-        .map(|(index, _distance_sq)| index)
-        .collect();
-    WorldPlacementsNearPlan {
-        total: store.placements.len(),
-        matched_count,
-        selected_indices,
-        limit: effective_limit,
-    }
+    store
+        .query_index()
+        .plan_near(store.placements.len(), center, radius_m, effective_limit)
 }
 
 /// Live age-decayed condition fields shared by `world_placements` and
@@ -24774,30 +24740,7 @@ impl WorldPlacementsCompactError {
 }
 
 /// Inclusive world-XZ rectangle for `world_placements_compact`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct WorldPlacementsCompactBounds {
-    min_x: f64,
-    min_z: f64,
-    max_x: f64,
-    max_z: f64,
-}
-
-impl WorldPlacementsCompactBounds {
-    fn contains(self, center: [f32; 3]) -> bool {
-        let x = f64::from(center[0]);
-        let z = f64::from(center[2]);
-        x.is_finite()
-            && z.is_finite()
-            && x >= self.min_x
-            && x <= self.max_x
-            && z >= self.min_z
-            && z <= self.max_z
-    }
-
-    fn as_array(self) -> [f64; 4] {
-        [self.min_x, self.min_z, self.max_x, self.max_z]
-    }
-}
+type WorldPlacementsCompactBounds = PlacementQueryBounds;
 
 /// Validate and clamp one compact-placement query.
 fn validate_world_placements_compact(
@@ -24888,7 +24831,9 @@ impl WorldPlacementsCompactResult {
 }
 
 /// Select up to `effective_limit` placements in store order, applying the
-/// optional inclusive world-XZ bounds before the cap.
+/// optional inclusive world-XZ bounds before the cap. Uses the store's cached
+/// spatial index so a bounded query inspects only cells intersecting the
+/// bounds; unbounded queries select store-order prefixes directly.
 fn build_world_placements_compact(
     store: Option<&PlacementStore>,
     bounds: Option<WorldPlacementsCompactBounds>,
@@ -24907,22 +24852,21 @@ fn build_world_placements_compact(
             checksum: 0,
         };
     };
-    let mut matched_count = 0usize;
-    let mut selected = Vec::with_capacity(effective_limit.min(store.placements.len()));
-    for placement in &store.placements {
-        if bounds.is_none_or(|bounds| bounds.contains(placement.center)) {
-            matched_count += 1;
-            if selected.len() < effective_limit {
-                selected.push(PlacementCompactRecord::from_placement(placement));
-            }
-        }
-    }
+    let plan: PlacementCompactPlan =
+        store
+            .query_index()
+            .plan_compact(store.placements.len(), bounds, effective_limit);
+    let selected: Vec<PlacementCompactRecord> = plan
+        .selected_indices
+        .iter()
+        .map(|&index| PlacementCompactRecord::from_placement(&store.placements[index]))
+        .collect();
     WorldPlacementsCompactResult {
         open: true,
         seed: store.seed,
         next_id: store.next_id,
         total: store.placements.len(),
-        matched_count,
+        matched_count: plan.matched_count,
         selected,
         limit: effective_limit,
         bounds,
@@ -34795,6 +34739,7 @@ mod tests {
 
         // Compact order follows the full store's insertion order exactly.
         store.placements.reverse();
+        store.invalidate_query_index();
         let reversed_full_ids: Vec<i64> = store.placements.iter().map(|p| p.id as i64).collect();
         let reversed_compact = build_world_placements_compact(Some(&store), None, 2);
         assert_eq!(
@@ -34992,6 +34937,343 @@ mod tests {
             clamped_ids.last(),
             Some(&WORLD_PLACEMENTS_COMPACT_MAX_LIMIT)
         );
+    }
+
+    fn query_test_store(seed: u64, points: &[(f32, f32)]) -> PlacementStore {
+        let mut store = PlacementStore::new(seed);
+        for (index, &(x, z)) in points.iter().enumerate() {
+            let request = PlacementRequest {
+                blueprint_id: format!("base:q{index}"),
+                blueprint_hash: format!("blake3:q{index}"),
+                blueprint_path: format!("/tmp/q{index}.tsbp"),
+                name: format!("Q{index}"),
+                bounds_m: [2.0, 6.0, 2.0],
+                center_x: x,
+                center_z: z,
+                rotation_deg: 0,
+                material_cost: 100.0,
+                resident_capacity: 2,
+                job_slots: 0,
+                solid_voxels: 100,
+                structure: None,
+            };
+            store.place(&request, |_, _| 40).expect("query fixture");
+        }
+        store
+    }
+
+    fn assert_query_matches_oracle(
+        store: &PlacementStore,
+        center: [f32; 3],
+        radius_m: f64,
+        limit: usize,
+        bounds: Option<WorldPlacementsCompactBounds>,
+        compact_limit: usize,
+    ) {
+        let near = plan_world_placements_near(store, center, radius_m, limit);
+        let linear = core_city::placement_query::plan_near_linear(
+            &store.placements,
+            center,
+            radius_m,
+            limit,
+        );
+        assert_eq!(near.selected_indices, linear.selected_indices);
+        assert_eq!(near.matched_count, linear.matched_count);
+        assert_eq!(near.total, linear.total);
+        assert_eq!(near.limit, linear.limit);
+        assert_eq!(near.is_truncated(), linear.is_truncated());
+        assert_eq!(near.culled_count(), linear.culled_count());
+        assert!(near.candidates_scanned <= store.placements.len());
+
+        let compact = build_world_placements_compact(Some(store), bounds, compact_limit);
+        let linear_compact = core_city::placement_query::plan_compact_linear(
+            &store.placements,
+            bounds,
+            compact_limit,
+        );
+        assert_eq!(
+            compact_selected_ids(&compact),
+            linear_compact
+                .selected_indices
+                .iter()
+                .map(|&index| store.placements[index].id as i64)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(compact.matched_count, linear_compact.matched_count);
+        assert_eq!(compact.total, store.placements.len());
+        assert_eq!(compact.limit, compact_limit);
+        assert_eq!(
+            compact.is_truncated(),
+            linear_compact.matched_count > linear_compact.selected_indices.len()
+        );
+        assert_eq!(compact.checksum, store.checksum());
+    }
+
+    fn query_test_mutating_with(core: &TownsmithCore, mutate: impl FnOnce(&mut PlacementStore)) {
+        {
+            let mut world = core.world.lock().expect("world");
+            let store = world.as_mut().expect("store");
+            mutate(store);
+        }
+        let world = core.world.lock().expect("world");
+        let store = world.as_ref().expect("store");
+        let bounds = Some(WorldPlacementsCompactBounds {
+            min_x: -50.0,
+            min_z: -50.0,
+            max_x: 120.0,
+            max_z: 50.0,
+        });
+        assert_query_matches_oracle(store, [40.0, 0.0, 0.0], 75.0, 256, bounds, 2);
+        assert_query_matches_oracle(store, [0.0, 0.0, 0.0], 1_000.0, 4, None, 3);
+    }
+
+    #[test]
+    fn placement_query_cache_refreshes_on_place_remove_move_load_clear_and_direct_edits() {
+        let core = TownsmithCore::default();
+        let store = query_test_store(2026, &[(0.0, 0.0), (40.0, 0.0), (80.0, 0.0)]);
+        // Populate the lazy index before every mutation path below.
+        assert_eq!(
+            plan_world_placements_near(&store, [40.0, 0.0, 0.0], 75.0, 256).matched_count,
+            3
+        );
+        let _ = build_world_placements_compact(
+            Some(&store),
+            Some(WorldPlacementsCompactBounds {
+                min_x: -50.0,
+                min_z: -50.0,
+                max_x: 120.0,
+                max_z: 50.0,
+            }),
+            2,
+        );
+        *core.world.lock().expect("world") = Some(store);
+
+        // Place a fourth building through the placement store API.
+        let request = PlacementRequest {
+            blueprint_id: "base:q-new".to_string(),
+            blueprint_hash: "blake3:q-new".to_string(),
+            blueprint_path: "/tmp/q_new.tsbp".to_string(),
+            name: "QNew".to_string(),
+            bounds_m: [2.0, 6.0, 2.0],
+            center_x: 10.0,
+            center_z: 0.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        query_test_mutating_with(&core, |store| {
+            store.place(&request, |_, _| 40).expect("place");
+        });
+
+        // Move one building: old position stops matching, new position matches.
+        query_test_mutating_with(&core, |store| {
+            let moved = PlacementRequest {
+                center_x: 60.0,
+                center_z: 12.0,
+                ..request.clone()
+            };
+            store.relocate(4, &moved, |_, _| 40).expect("relocate");
+        });
+
+        // Remove through the bridge remove path used by bulldoze cleanup.
+        assert!(core.world_remove_placement(2));
+        query_test_mutating_with(&core, |_| {});
+
+        // Save/load replaces the whole store; the loaded store rebuilds its
+        // own index and cannot inherit the previous world's cache.
+        let json = {
+            let world = core.world.lock().expect("world");
+            world
+                .as_ref()
+                .expect("store")
+                .to_json_pretty()
+                .expect("json")
+        };
+        let loaded = PlacementStore::from_json(&json).expect("load");
+        *core.world.lock().expect("world") = Some(loaded);
+        query_test_mutating_with(&core, |_| {});
+
+        // Re-insert at the end like a restored record, then verify the
+        // invalidation hook keeps the cache aligned with store order.
+        query_test_mutating_with(&core, |store| {
+            let record = store.placements[0].clone();
+            let mut restored = record;
+            restored.id = store.next_id;
+            store.next_id += 1;
+            store.placements.push(restored);
+            store.invalidate_query_index();
+        });
+
+        // Clear through the bridge path and confirm the cache is empty.
+        assert!(core.world_clear_placements());
+        query_test_mutating_with(&core, |_| {});
+        {
+            let world = core.world.lock().expect("world");
+            let store = world.as_ref().expect("store");
+            assert!(store.placements.is_empty());
+            assert_eq!(store.query_index().len(), 0);
+        }
+
+        // Direct store mutation on an empty/never-indexed store is picked up
+        // on first query; a later direct edit uses invalidate/rebuild.
+        let mut direct = query_test_store(77, &[(0.0, 0.0)]);
+        let mut extra = direct.placements[0].clone();
+        extra.id = direct.next_id;
+        extra.center = [16.0, 40.0, 0.0];
+        direct.placements.push(extra);
+        direct.next_id += 1;
+        assert_query_matches_oracle(
+            &direct,
+            [16.0, 0.0, 0.0],
+            1.0,
+            10,
+            Some(WorldPlacementsCompactBounds {
+                min_x: 15.0,
+                min_z: -1.0,
+                max_x: 17.0,
+                max_z: 1.0,
+            }),
+            10,
+        );
+        direct.placements.reverse();
+        direct.invalidate_query_index();
+        assert_query_matches_oracle(&direct, [0.0, 0.0, 0.0], 20.0, 10, None, 5);
+        direct.placements[0].center = [24.0, 40.0, 0.0];
+        direct.rebuild_query_index();
+        assert_query_matches_oracle(
+            &direct,
+            [24.0, 0.0, 0.0],
+            1.0,
+            10,
+            Some(WorldPlacementsCompactBounds {
+                min_x: 23.0,
+                min_z: -1.0,
+                max_x: 26.0,
+                max_z: 1.0,
+            }),
+            10,
+        );
+    }
+
+    #[test]
+    fn placement_query_cache_candidates_stay_sublinear_for_sparse_queries() {
+        let core = TownsmithCore::default();
+        let mut store = PlacementStore::new(2026);
+        let template = Placement {
+            id: 1,
+            blueprint_id: "base:grid".to_string(),
+            blueprint_hash: "blake3:grid".to_string(),
+            blueprint_path: "/tmp/grid.tsbp".to_string(),
+            blueprint_ref: None,
+            name: "Grid".to_string(),
+            center: [0.0, 40.0, 0.0],
+            rotation_deg: 0,
+            footprint_m: [2.0, 2.0],
+            bounds_m: [2.0, 6.0, 2.0],
+            foundation_m: 0.0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+            condition: FULL_CONDITION,
+            condition_at_s: None,
+            upgrade_tier: 0,
+        };
+        for index in 0..4_096usize {
+            let mut placement = template.clone();
+            placement.id = index as u64 + 1;
+            placement.center = [(index % 64) as f32 * 16.0, 40.0, (index / 64) as f32 * 16.0];
+            store.placements.push(placement);
+        }
+        store.next_id = 4_097;
+        store.invalidate_query_index();
+        *core.world.lock().expect("world") = Some(store);
+
+        let world = core.world.lock().expect("world");
+        let store = world.as_ref().expect("store");
+        let near = plan_world_placements_near(store, [512.0, 0.0, 512.0], 32.0, 256);
+        assert_eq!(near.total, 4_096);
+        assert!(near.candidates_scanned < 64, "{}", near.candidates_scanned);
+        let bounds = Some(WorldPlacementsCompactBounds {
+            min_x: 500.0,
+            min_z: 500.0,
+            max_x: 560.0,
+            max_z: 560.0,
+        });
+        let raw_plan = store
+            .query_index()
+            .plan_compact(store.placements.len(), bounds, 4096);
+        assert!(
+            raw_plan.candidates_scanned < 128,
+            "{}",
+            raw_plan.candidates_scanned
+        );
+        let compact = build_world_placements_compact(Some(store), bounds, 4096);
+        assert_eq!(compact.matched_count, raw_plan.matched_count);
+        assert!(compact.selected.len() > 4);
+    }
+
+    #[test]
+    fn placement_query_cache_refreshes_after_bulldoze_and_undo() {
+        let core = bulldoze_batch_harness();
+        {
+            let world = core.world.lock().expect("world");
+            let store = world.as_ref().expect("store");
+            assert_eq!(
+                plan_world_placements_near(store, [20.0, 0.0, 100.0], 100.0, 100).matched_count,
+                2
+            );
+        }
+        assert_eq!(
+            core.bulldoze_batch_impl(7, &[1, 2], &[1])
+                .expect("bulldoze batch")
+                .placements,
+            2
+        );
+        {
+            let world = core.world.lock().expect("world");
+            let store = world.as_ref().expect("store");
+            assert_eq!(
+                plan_world_placements_near(store, [20.0, 0.0, 100.0], 100.0, 100).matched_count,
+                0
+            );
+            assert_eq!(
+                build_world_placements_compact(
+                    Some(store),
+                    Some(WorldPlacementsCompactBounds {
+                        min_x: 0.0,
+                        min_z: 95.0,
+                        max_x: 40.0,
+                        max_z: 105.0,
+                    }),
+                    100
+                )
+                .matched_count,
+                0
+            );
+        }
+        assert_eq!(core.bulldoze_undo_impl(7).expect("undo").placements, 2);
+        {
+            let world = core.world.lock().expect("world");
+            let store = world.as_ref().expect("store");
+            assert_query_matches_oracle(
+                store,
+                [20.0, 0.0, 100.0],
+                100.0,
+                100,
+                Some(WorldPlacementsCompactBounds {
+                    min_x: 0.0,
+                    min_z: 95.0,
+                    max_x: 40.0,
+                    max_z: 105.0,
+                }),
+                100,
+            );
+        }
     }
 
     #[test]
@@ -41101,18 +41383,14 @@ mod tests {
             200.0,
         );
         std::fs::remove_file(&package).expect("remove source");
-        let only_reference = PlacementStore {
-            format_version: store.format_version,
-            seed: store.seed,
-            next_id: store.placements[0].id + 1,
-            placements: vec![store.placements[0].clone()],
-        };
-        let only_legacy_path = PlacementStore {
-            format_version: store.format_version,
-            seed: store.seed,
-            next_id: store.placements[1].id + 1,
-            placements: vec![store.placements[1].clone()],
-        };
+        let mut only_reference = PlacementStore::new(store.seed);
+        only_reference.format_version = store.format_version;
+        only_reference.next_id = store.placements[0].id + 1;
+        only_reference.placements = vec![store.placements[0].clone()];
+        let mut only_legacy_path = PlacementStore::new(store.seed);
+        only_legacy_path.format_version = store.format_version;
+        only_legacy_path.next_id = store.placements[1].id + 1;
+        only_legacy_path.placements = vec![store.placements[1].clone()];
 
         let LoadedWorldPlacements {
             resolved_references,
