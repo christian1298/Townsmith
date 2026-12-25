@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - performance
@@ -80,7 +80,7 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > - **Self-test.** `./scripts/frame_gate.sh --self-test` runs the comparator self-test plus deterministic JSON cases over frame-probe fixtures and a fake Godot (pass, fail, insufficient data, the probe path, and strict flags) without launching real Godot or writing `benchmarks/results`; it prints `FRAME_GATE_JSON_SELFTEST cases=<n> status=ok`.
 
 > [!info] Phase 3 traffic microbenchmark
-> `cargo run --release -p townsmith-bench --bin traffic` builds a deterministic 64 × 64 road grid (128 roads, 4,096 nodes, 8,064 edges, 129,024 m). On the current developer machine: graph build ~1.9 ms, 1,000 pair queries ~449 ms, 1,000 flow queries ~4.8 ms, and 64 goal fields ~60 ms. This is a microbenchmark, not the 1M/60 FPS gate.
+> `cargo run --release -p townsmith-bench --bin traffic` builds a deterministic 64 × 64 road grid (128 roads, 4,096 nodes, 8,064 edges, 129,024 m). On the current developer machine: graph build ~1.9 ms, 1,000 pair queries ~449 ms, 1,000 flow queries ~4.8 ms, and 64 goal fields ~60 ms. The JSON also reports `congestion` (v0, checksum `f66838cce3f64c57`, same-run ~1.49 s for 1,000 flows) and `congestion_aware` (4 iterations, 1,000 re-routes each, ~10.44 s, 7,680 edges, average/peak factor 1.013/1.059, checksum `e9b4f02ae50e4ba7`); bounds and tests are in [[56 - Traffic]] §2/§6. This is a microbenchmark, not the 1M/60 FPS gate.
 
 > [!info] WAN jitter simulation
 > `cargo run --release -p townsmith-bench --bin net_jitter` simulates one-way latency, jitter, and per-direction loss for the authoritative command/reply path and reports delivery, goodput, RTT p50/p95/p99, and retransmits. It is deterministic per `--seed` (`--smoke` pins 100% delivery) and opens no socket; real WAN numbers remain external evidence. Default/high-loss observed rows, model assumptions, and D-021/D-038 implications are in [[90 - Network Jitter Benchmarks]].
