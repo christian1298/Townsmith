@@ -270,6 +270,7 @@ SMOKES=(
   smoke_reduced_motion_audit
   smoke_theme_matrix
   smoke_content_read_only_freeze
+  smoke_input_isolation
 )
 
 # --- shared helpers --------------------------------------------------------

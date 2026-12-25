@@ -1,5 +1,7 @@
 extends Control
 
+const UiFocus = preload("res://ui_focus.gd")
+
 ## Standalone read-only browser for a content-addressed blueprint library.
 ##
 ## This page is deliberately outside the world scene and the in-game dashboard:
@@ -2652,12 +2654,16 @@ func _on_list_selected(index: int) -> void:
 func _input(event: InputEvent) -> void:
 	if smoke_mode or dependency_smoke_mode or test_mode:
 		return
+	if UiFocus.has_text_input_focus(self):
+		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if smoke_mode or dependency_smoke_mode or test_mode:
+		return
+	if UiFocus.has_text_input_focus(self):
 		return
 	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()

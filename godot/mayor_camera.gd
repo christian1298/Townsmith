@@ -2,6 +2,7 @@ extends Camera3D
 
 const InputBindings = preload("res://input_bindings.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const UiFocus = preload("res://ui_focus.gd")
 
 ## RTS-style Mayor Mode camera.
 ##
@@ -324,6 +325,8 @@ func zoom_at_pointer(steps: int, pointer: Vector2) -> Variant:
 
 func _process(delta: float) -> void:
 	if not current or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		return
+	if UiFocus.has_text_input_focus(self):
 		return
 	var yaw := deg_to_rad(yaw_deg)
 	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))

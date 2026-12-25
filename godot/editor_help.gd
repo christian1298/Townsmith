@@ -815,21 +815,33 @@ func handle_key(code: int, shift := false, ctrl := false) -> bool:
 			_cycle_focus(-1 if shift else 1)
 			return true
 		KEY_UP:
+			if filter_has_focus():
+				return false
 			_scroll_by(-SCROLL_STEP)
 			return true
 		KEY_DOWN:
+			if filter_has_focus():
+				return false
 			_scroll_by(SCROLL_STEP)
 			return true
 		KEY_PAGEUP:
+			if filter_has_focus():
+				return false
 			_scroll_by(-SCROLL_PAGE)
 			return true
 		KEY_PAGEDOWN:
+			if filter_has_focus():
+				return false
 			_scroll_by(SCROLL_PAGE)
 			return true
 		KEY_HOME:
+			if filter_has_focus():
+				return false
 			_scroll.scroll_vertical = 0
 			return true
 		KEY_END:
+			if filter_has_focus():
+				return false
 			_scroll.scroll_vertical = scroll_limit()
 			return true
 		KEY_ESCAPE:
