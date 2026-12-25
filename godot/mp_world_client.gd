@@ -88,6 +88,20 @@ extends Node3D
 ## nudge 1 m, R rotates 90°, Enter places, Esc cancels. Esc/q cancels. Without
 ## `--place-ui` none of this code runs.
 ##
+## The placement UI also offers a scripted completed-building move path:
+## `select_building:<id>` selects a placement tracked from an authoritative
+## `place_blueprint_result`, and `move_building:<x>,<z>[,<rotation>]` sends the
+## exact `move_building { placement_id, x, z, rotation }` command. Non-completed
+## (construction-site/unowned interest-view) and unknown records refuse locally
+## with `MOVE_NOT_COMPLETED`/`MOVE_UNKNOWN_PLACEMENT` without touching the wire.
+## Nothing moves locally before `move_building_result`; an accepted result
+## updates the tracked placement, renders it, and refreshes with `set_interest`,
+## while a server reject (`PLACEMENT_OVERLAP`, etc.) records the code with
+## unchanged local state. Selection is cleared after every result or refusal;
+## the extra `MP_PLACE_UI_SELECT*`, `MP_PLACE_UI_MOVE*`, and
+## `MP_PLACE_UI_MOVE_DONE` lines are printed only when move tokens run, so
+## existing placement scripts, markers, and frame counts are unchanged.
+##
 ## Resource packs are a presentation-only opt-in: `--resource-packs <dir>`
 ## discovers pack roots (`resource_pack.json` in the directory itself or its
 ## immediate children), loads the stack through `godot/resource_packs.gd`, and
@@ -192,6 +206,11 @@ extends Node3D
 ## retained-lock block reconnects with a fresh hello under the same display
 ## name and asserts the `MP_PLACE_UI_LOCKS_RETAINED` marker (same stable player
 ## id, same hash/owner/lease) before unlocking the retained hash.
+## `scripts/smoke_mp_placement_move.sh` drives `--place-ui` with
+## `select_building`/`move_building`: non-completed/unknown selections, two
+## placements, an occupied-target refusal with unchanged checksums, an accepted
+## moved-and-rotated building with refreshed interest view, an idempotent repeat,
+## and identical markers across two fresh runs.
 ##
 ## `scripts/smoke_mp_world_tls.sh` mints a development certificate with
 ## `scripts/gen_dev_tls.sh`, starts a TLS listener, and runs this scene twice
@@ -220,6 +239,7 @@ enum Phase {
 	UI_SNAPSHOT_SENT,
 	UI_VIEW_WAIT,
 	UI_PLACE_WAIT,
+	UI_MOVE_WAIT,
 	UI_LOCK_WAIT,
 	UI_UNLOCK_WAIT,
 	UI_LOCKS_WAIT,
@@ -624,6 +644,21 @@ var _ui_last_error := ""
 var _ui_pending_hash := ""
 var _ui_pending_center := Vector2.ZERO
 var _ui_pending_rotation := 0
+# Completed-building move tool (`--place-ui` script actions only). Selection
+# is an authoritative placement id recorded from place_blueprint_result; it is
+# cleared after every move result or refusal. Pending values never mutate the
+# tracked placement before the server accepts.
+var _ui_selected_building := 0
+var _ui_move_pending_id := 0
+var _ui_move_pending_x := 0
+var _ui_move_pending_z := 0
+var _ui_move_pending_rotation := 0
+var _ui_move_tokens_run := 0
+var _ui_moves_accepted := 0
+var _ui_moves_refused := 0
+var _ui_move_view_id := 0
+var _ui_move_view_center := Vector2.ZERO
+var _ui_move_view_rotation := 0
 # Advisory blueprint locks (`blueprint_locks` once after welcome). The map is
 # hash -> {player_id, player, tick, expires_tick}; `_ui_own_locks` marks hashes
 # this session locked, so the HUD can say "LOCKED you" without trusting a
@@ -2402,6 +2437,8 @@ func _on_interest_view(message: Dictionary) -> void:
 	if _phase == Phase.UI_VIEW_WAIT:
 		if not _assert_ui_view():
 			return
+		if not _assert_ui_move_view():
+			return
 		_set_status("Placement refresh rendered; placement mode active.")
 		_phase = Phase.UI_ACTIVE
 		_ui_next_action()
@@ -2594,6 +2631,9 @@ func _send_move() -> void:
 ## refresh the interest view before printing the deterministic move marker.
 ## The client never predicts the move or mutates local state before this.
 func _on_move_building_result(message: Dictionary) -> void:
+	if _place_ui:
+		_on_ui_move_result(message)
+		return
 	if _phase != Phase.MOVE_SENT:
 		_fail("move_result_in_%s" % _phase_name())
 		return
@@ -2715,6 +2755,7 @@ func _on_reject(message: Dictionary) -> void:
 		return
 	if _place_ui and (
 		_phase == Phase.UI_PLACE_WAIT
+		or _phase == Phase.UI_MOVE_WAIT
 		or _phase == Phase.UI_LOCK_WAIT
 		or _phase == Phase.UI_UNLOCK_WAIT
 	):
@@ -3302,6 +3343,14 @@ func _ui_next_action() -> void:
 			_ui_rotate(int(action.get("rotation", 0)))
 		"place":
 			_ui_place()
+		"select_building":
+			_ui_select_building(int(action.get("id", 0)))
+		"move_building":
+			_ui_move_building(
+				int(action.get("x", 0)),
+				int(action.get("z", 0)),
+				int(action.get("rotation", 0))
+			)
 		"lock":
 			_ui_lock_action(action)
 		"unlock":
@@ -3407,6 +3456,7 @@ func _on_ui_place_result(message: Dictionary) -> void:
 		"id": placement_id,
 		"hash": _ui_pending_hash,
 		"center": placed_center,
+		"rotation": _ui_pending_rotation,
 		"footprint": Vector2(float(footprint[0]), float(footprint[1])),
 		"bounds": Vector3(float(bounds[0]), float(bounds[1]), float(bounds[2])),
 		"checksum": placement_checksum,
@@ -3445,6 +3495,291 @@ func _on_ui_place_result(message: Dictionary) -> void:
 		return
 	_phase = Phase.UI_SNAPSHOT_SENT
 	_arm_deadline(_timeout_ms)
+
+## Find a tracked authoritative placement by id, or -1.
+func _ui_placement_index(placement_id: int) -> int:
+	for index in range(_ui_placements.size()):
+		var placement: Dictionary = _ui_placements[index]
+		if int(placement.get("id", 0)) == placement_id:
+			return index
+	return -1
+
+## Whether the current interest view reports an id. A record the client has not
+## accepted through an authoritative result is not a completed placement for
+## this tool, so it cannot be selected for moving.
+func _ui_saw_building(placement_id: int) -> bool:
+	for building in _buildings:
+		if int(building.get("id", 0)) == placement_id:
+			return true
+	return false
+
+func _ui_placement_checksum_for(placement_id: int) -> String:
+	var index := _ui_placement_index(placement_id)
+	if index < 0:
+		return "-"
+	return str(_ui_placements[index].get("checksum", "-"))
+
+## Select one completed authoritative building by id. Non-completed or unknown
+## records refuse locally without touching the wire or tracked placements.
+func _ui_select_building(building_id: int) -> void:
+	_ui_move_tokens_run += 1
+	_ui_selected_building = 0
+	if building_id < 1 or building_id > PlacementUI.MAX_BUILDING_ID:
+		_ui_select_refused(building_id, "MOVE_UNKNOWN_PLACEMENT")
+		return
+	var index := _ui_placement_index(building_id)
+	if index < 0:
+		var code := (
+			"MOVE_NOT_COMPLETED"
+			if _ui_saw_building(building_id)
+			else "MOVE_UNKNOWN_PLACEMENT"
+		)
+		_ui_select_refused(building_id, code)
+		return
+	var placement: Dictionary = _ui_placements[index]
+	_ui_selected_building = building_id
+	var center: Vector2 = placement.get("center", Vector2.ZERO)
+	print("MP_PLACE_UI_SELECT status=ok id=%d center=%.1f,%.1f rotation=%d" % [
+		building_id, center.x, center.y, int(placement.get("rotation", 0))
+	])
+	_set_status("Selected building #%d for move." % building_id)
+	_refresh_hud()
+	_ui_next_action()
+
+func _ui_select_refused(building_id: int, code: String) -> void:
+	_ui_selected_building = 0
+	_ui_moves_refused += 1
+	_ui_rejected += 1
+	_ui_last_error = code
+	print("MP_PLACE_UI_SELECT_REFUSED status=ok id=%d code=%s" % [building_id, code])
+	_set_status("Move selection refused: %s" % code)
+	_refresh_hud()
+	_ui_next_action()
+
+## Send the authoritative `move_building` command for the selected completed
+## placement. Nothing local moves before `move_building_result`; a refusal
+## leaves the tracked placement byte-for-byte unchanged and clears selection.
+func _ui_move_building(x: int, z: int, rotation_deg: int) -> void:
+	_ui_move_tokens_run += 1
+	var rotation := PlacementUI.canonical_rotation(rotation_deg)
+	if rotation < 0:
+		_fail("place_ui_move_rotation")
+		return
+	if _ui_selected_building < 1:
+		_ui_move_local_reject(0, x, z, rotation, "MOVE_NO_SELECTION")
+		return
+	var placement_id := _ui_selected_building
+	var index := _ui_placement_index(placement_id)
+	if index < 0:
+		_ui_selected_building = 0
+		_ui_move_local_reject(placement_id, x, z, rotation, "MOVE_UNKNOWN_PLACEMENT")
+		return
+	_ui_move_pending_id = placement_id
+	_ui_move_pending_x = x
+	_ui_move_pending_z = z
+	_ui_move_pending_rotation = rotation
+	_set_status("Moving building #%d to %d, %d." % [placement_id, x, z])
+	if not _send({
+		"type": "move_building",
+		"placement_id": placement_id,
+		"x": float(x),
+		"z": float(z),
+		"rotation": rotation,
+	}):
+		return
+	_phase = Phase.UI_MOVE_WAIT
+	_arm_deadline(_timeout_ms)
+
+func _ui_move_local_reject(
+	placement_id: int, x: int, z: int, rotation: int, code: String
+) -> void:
+	_ui_selected_building = 0
+	_ui_move_pending_id = 0
+	_ui_moves_refused += 1
+	_ui_rejected += 1
+	_ui_last_error = code
+	print(_ui_move_reject_marker_text(placement_id, x, z, rotation, code))
+	_set_status("Move rejected: %s" % code)
+	_refresh_hud()
+	_ui_next_action()
+
+func _ui_move_reject_marker_text(
+	placement_id: int, x: int, z: int, rotation: int, code: String
+) -> String:
+	var world_checksum := _last_checksum if not _last_checksum.is_empty() else "-"
+	return (
+		"MP_PLACE_UI_MOVE_REJECT status=ok id=%d x=%.1f z=%.1f rotation=%d"
+		+ " moved=0 readonly=1 prediction=0 code=%s tick=%d"
+		+ " placement_checksum=%s world_checksum=%s"
+	) % [
+		placement_id,
+		float(x),
+		float(z),
+		rotation,
+		code,
+		_last_tick,
+		_ui_placement_checksum_for(placement_id),
+		world_checksum,
+	]
+
+## Apply one authoritative `move_building_result` and refresh with set_interest.
+## Selection is cleared before the refresh so a failure or success never leaves
+## a stale arm state behind.
+func _on_ui_move_result(message: Dictionary) -> void:
+	if _phase != Phase.UI_MOVE_WAIT:
+		_fail("move_result_in_%s" % _phase_name())
+		return
+	var placement_id := _ui_move_pending_id
+	var tick := int(message.get("tick", -1))
+	if tick != _last_tick and tick != _last_tick + 1:
+		_fail("place_ui_move_tick_%d_after_%d" % [tick, _last_tick])
+		return
+	var echoed_id := int(message.get("placement_id", 0))
+	if echoed_id != placement_id:
+		_fail("place_ui_move_id_%d" % echoed_id)
+		return
+	var blueprint_hash := str(message.get("blueprint_hash", ""))
+	if PlacementUI.canonical_hash(blueprint_hash) != blueprint_hash:
+		_fail("place_ui_move_hash")
+		return
+	var index := _ui_placement_index(placement_id)
+	if index < 0:
+		_fail("place_ui_move_unknown")
+		return
+	var placement: Dictionary = _ui_placements[index]
+	if str(placement.get("hash", "")) != blueprint_hash:
+		_fail("place_ui_move_hash_mismatch")
+		return
+	var placement_checksum := str(message.get("placement_checksum", ""))
+	var world_checksum := str(message.get("world_checksum", ""))
+	if not _is_hex16(placement_checksum) or not _is_hex16(world_checksum):
+		_fail("place_ui_move_checksums")
+		return
+	var charge_raw: Variant = message.get("charge", null)
+	if typeof(charge_raw) != TYPE_INT and typeof(charge_raw) != TYPE_FLOAT:
+		_fail("place_ui_move_charge")
+		return
+	var charge := float(charge_raw)
+	if not is_finite(charge) or absf(charge) > 0.0001:
+		_fail("place_ui_move_charge")
+		return
+	var view_raw: Variant = message.get("placement", null)
+	if typeof(view_raw) != TYPE_DICTIONARY:
+		_fail("place_ui_move_view")
+		return
+	var view: Dictionary = view_raw
+	if int(view.get("id", 0)) != placement_id:
+		_fail("place_ui_move_view_id")
+		return
+	if str(view.get("blueprint_hash", "")) != blueprint_hash:
+		_fail("place_ui_move_view_hash")
+		return
+	var center := _finite_array(view.get("center", null), 3)
+	var footprint := _finite_array(view.get("footprint_m", null), 2)
+	var bounds := _finite_array(view.get("bounds_m", null), 3)
+	if center.is_empty() or footprint.is_empty() or bounds.is_empty():
+		_fail("place_ui_move_geometry")
+		return
+	if float(footprint[0]) <= 0.0 or float(footprint[1]) <= 0.0 or float(bounds[1]) <= 0.0:
+		_fail("place_ui_move_geometry_size")
+		return
+	var rotation_raw: Variant = view.get("rotation_deg", null)
+	if typeof(rotation_raw) != TYPE_INT and typeof(rotation_raw) != TYPE_FLOAT:
+		_fail("place_ui_move_rotation")
+		return
+	var rotation_value := float(rotation_raw)
+	if not is_finite(rotation_value) or rotation_value != floorf(rotation_value):
+		_fail("place_ui_move_rotation")
+		return
+	var rotation_deg := int(rotation_value)
+	if rotation_deg < 0 or rotation_deg > 270 or rotation_deg % 90 != 0:
+		_fail("place_ui_move_rotation")
+		return
+	var moved_center := Vector2(float(center[0]), float(center[2]))
+	if not moved_center.is_equal_approx(Vector2(_ui_move_pending_x, _ui_move_pending_z)):
+		_fail("place_ui_move_center")
+		return
+	if rotation_deg != _ui_move_pending_rotation:
+		_fail("place_ui_move_rotation_echo")
+		return
+	placement["center"] = moved_center
+	placement["rotation"] = rotation_deg
+	placement["footprint"] = Vector2(float(footprint[0]), float(footprint[1]))
+	placement["bounds"] = Vector3(float(bounds[0]), float(bounds[1]), float(bounds[2]))
+	placement["checksum"] = placement_checksum
+	placement["world_checksum"] = world_checksum
+	placement["tick"] = tick
+	_ui_placements[index] = placement
+	_ui_moves_accepted += 1
+	_ui_last_error = ""
+	_ui_selected_building = 0
+	_ui_move_view_id = placement_id
+	_ui_move_view_center = moved_center
+	_ui_move_view_rotation = rotation_deg
+	_ui_move_pending_id = 0
+	_store_snapshot(tick, _last_population, _last_balance, world_checksum)
+	_ui_checksum_stale = false
+	_ui_render_authoritative()
+	print((
+		"MP_PLACE_UI_MOVE status=ok id=%d x=%.1f z=%.1f rotation=%d"
+		+ " moved=1 readonly=0 prediction=0 charge=0 code=none"
+		+ " placement_checksum=%s world_checksum=%s tick=%d placements=%d"
+	) % [
+		placement_id,
+		moved_center.x,
+		moved_center.y,
+		rotation_deg,
+		placement_checksum,
+		world_checksum,
+		tick,
+		_ui_placements.size(),
+	])
+	_set_status("Move accepted; refreshing the authoritative view.")
+	if not _send({
+		"type": "set_interest",
+		"center_x": _ui_center.x,
+		"center_z": _ui_center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.UI_SNAPSHOT_SENT
+	_arm_deadline(_timeout_ms)
+
+## Verify the post-move interest refresh reports the moved placement at the
+## authoritative centre when it falls inside the viewport. Cleared on every
+## refresh, so non-move flows keep their previous assertions unchanged.
+func _assert_ui_move_view() -> bool:
+	if _ui_move_view_id == 0:
+		return true
+	var placement_id := _ui_move_view_id
+	var expected_center := _ui_move_view_center
+	var expected_rotation := _ui_move_view_rotation
+	_ui_move_view_id = 0
+	var index := _ui_placement_index(placement_id)
+	if index < 0:
+		_fail("assert_ui_move_tracked")
+		return false
+	var placement: Dictionary = _ui_placements[index]
+	var tracked_center: Vector2 = placement.get("center", Vector2.ZERO)
+	if not tracked_center.is_equal_approx(expected_center):
+		_fail("assert_ui_move_tracked_center")
+		return false
+	if int(placement.get("rotation", 0)) != expected_rotation:
+		_fail("assert_ui_move_tracked_rotation")
+		return false
+	if expected_center.distance_to(_ui_center) > _radius_m + 0.0001:
+		return true
+	var found := false
+	for building in _buildings:
+		if int(building.get("id", -1)) != placement_id:
+			continue
+		var center: Vector2 = building.get("center", Vector2.ZERO)
+		if center.is_equal_approx(expected_center):
+			found = true
+	if not found:
+		_fail("assert_ui_move_view")
+		return false
+	return true
 
 ## Send `blueprint_locks` once after a successful welcome. The reply may arrive
 ## in any phase: it is read-only, never advances the tick, and does not change
@@ -3873,12 +4208,29 @@ func _ui_send_unlock(hash: String) -> bool:
 
 func _on_ui_reject(message: Dictionary) -> void:
 	var code := str(message.get("code", "missing"))
+	if _phase == Phase.UI_MOVE_WAIT:
+		var placement_id := _ui_move_pending_id
+		var x := _ui_move_pending_x
+		var z := _ui_move_pending_z
+		var rotation := _ui_move_pending_rotation
+		_ui_move_pending_id = 0
+		_ui_selected_building = 0
+		_ui_moves_refused += 1
+		_ui_rejected += 1
+		_ui_last_error = code
+		print(_ui_move_reject_marker_text(placement_id, x, z, rotation, code))
+		_set_status("Move rejected: %s" % code)
+		_refresh_hud()
+		_phase = Phase.UI_ACTIVE
+		_arm_deadline(_timeout_ms)
+		_ui_next_action()
+		return
 	var lock_pending := not _ui_lock_pending_hash.is_empty()
 	_ui_rejected += 1
 	_ui_last_error = code
 	if lock_pending:
 		_ui_lock_error = code
-	_ui_lock_pending_hash = ""
+		_ui_lock_pending_hash = ""
 	print("MP_PLACE_UI_REJECT status=ok index=%d code=%s" % [_ui_selected, code])
 	_set_status("Rejected: %s" % code)
 	_phase = Phase.UI_ACTIVE
@@ -3891,6 +4243,19 @@ func _ui_finish() -> void:
 		return
 	if _smoke and not _run_lock_a11y_checks():
 		return
+	if _ui_move_tokens_run > 0:
+		var move_world_checksum := _last_checksum if not _last_checksum.is_empty() else "-"
+		print((
+			"MP_PLACE_UI_MOVE_DONE status=ok tokens=%d moved=%d refused=%d"
+			+ " selected=%d tick=%d world_checksum=%s"
+		) % [
+			_ui_move_tokens_run,
+			_ui_moves_accepted,
+			_ui_moves_refused,
+			_ui_selected_building,
+			_last_tick,
+			move_world_checksum,
+		])
 	print((
 		"MP_PLACE_UI_DONE status=ok mode=ui actions=%d accepted=%d rejected=%d"
 		+ " placements=%d selected=%d error=%s locks=%d unlocks=%d"
@@ -6629,6 +6994,8 @@ func _phase_name() -> String:
 			return "ui_view_wait"
 		Phase.UI_PLACE_WAIT:
 			return "ui_place_wait"
+		Phase.UI_MOVE_WAIT:
+			return "ui_move_wait"
 		Phase.UI_LOCK_WAIT:
 			return "ui_lock_wait"
 		Phase.UI_UNLOCK_WAIT:
