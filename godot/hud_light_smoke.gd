@@ -171,9 +171,19 @@ func _run() -> void:
 		_world.time_controls._vote_button,
 	]
 	for button in compact_buttons:
-		_check(button != null and button.icon != null, "icon.%s" % str(button.name if button != null else "null"))
-		_check(button != null and not str(button.tooltip_text).strip_edges().is_empty(), "tooltip.%s" % str(button.name if button != null else "null"))
-		_check(button != null and str(button.text) == "", "icon_only.%s" % str(button.name if button != null else "null"))
+		var bname: String = str(button.name) if button != null else "null"
+		_check(button != null and button.icon != null, "icon.%s" % bname)
+		_check(button != null and not str(button.tooltip_text).strip_edges().is_empty(), "tooltip.%s" % bname)
+		_check(button != null and str(button.text) == "", "icon_only.%s" % bname)
+		var opaque_pixels := 0
+		if button != null and button.icon != null:
+			var icon_image: Image = button.icon.get_image()
+			if icon_image != null and not icon_image.is_empty():
+				for iy in range(0, icon_image.get_height(), 4):
+					for ix in range(0, icon_image.get_width(), 4):
+						if icon_image.get_pixel(ix, iy).a > 0.0:
+							opaque_pixels += 1
+		_check(opaque_pixels > 0, "icon_pixels.%s" % bname)
 	var compact_bottom: float = _world.hud_panel.offset_bottom
 	_check(not _world.hud_stats_scroll.visible, "details.hidden")
 	_world._toggle_hud_details()

@@ -4971,7 +4971,10 @@ func _sync_hud_stats_bounds() -> void:
 		var summary_height := 20.0
 		if hud_summary_label != null and is_instance_valid(hud_summary_label):
 			summary_height = maxf(20.0, hud_summary_label.get_combined_minimum_size().y)
-		height = minf(available, maxf(48.0, 52.0 + summary_height))
+		var modal_extra := 0.0
+		if modal_label != null and is_instance_valid(modal_label) and modal_label.visible:
+			modal_extra = 18.0
+		height = minf(available, maxf(48.0, 52.0 + summary_height + modal_extra))
 		hud_panel.offset_bottom = hud_panel.offset_top + height
 	_sync_hud_stats_width()
 	_sync_hud_instructions_height()
@@ -5210,10 +5213,13 @@ func _setup_ui() -> void:
 	hud_root.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	# `_set_modal` swaps between danger (error) and success (hint).
+	# The compact card keeps notices to one caption line; full text remains on
+	# the label (and tooltip) for screen readers/tests without stretching it.
+	modal_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	modal_label.clip_text = true
+	modal_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
-	modal_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	modal_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	modal_label.visible = false
 	hud_outer.add_child(modal_label)
 	_setup_road_width_ui(hud_outer)
@@ -27033,6 +27039,8 @@ func _set_modal(message: String, is_error: bool) -> void:
 	if modal_label == null:
 		return
 	modal_label.text = message
+	modal_label.tooltip_text = message
+	modal_label.accessibility_description = _a11y_clip(message)
 	modal_label.visible = message != ""
 	_modal_tone = "danger" if is_error else "success"
 	modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
