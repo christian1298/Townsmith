@@ -275,6 +275,8 @@ func _init() -> void:
 	_live = Label.new()
 	_live.name = "ConstructionQueueA11y"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.clip_text = true
+	_live.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live.focus_mode = Control.FOCUS_NONE

@@ -393,6 +393,8 @@ func _init() -> void:
 	_a11y = Label.new()
 	_a11y.name = "ProductionA11y"
 	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.clip_text = true
+	_a11y.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_a11y.focus_mode = Control.FOCUS_NONE
@@ -3425,6 +3427,8 @@ func _make_row_button(button_name: String) -> Button:
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.custom_minimum_size = Vector2(0.0, 22.0)
+	button.clip_text = true
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	button.add_theme_font_size_override("font_size", 13)
 	button.text_direction = Control.TEXT_DIRECTION_LTR
 	Design.set_color_role(button, &"font_color", TEXT_ROLE)

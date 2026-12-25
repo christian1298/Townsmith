@@ -189,6 +189,7 @@ A construction site must read as **work in progress**, not a missing building.
   §7.1, and the five colour modes and UI scale layer on top of the active theme.
 - **Colorblind-safe overlays:** use patterns, icons, and labels, not just red/green.
 - **Scalable text:** 100–200% UI scale; no fixed pixel fonts.
+- **F1 dashboard at 200%:** all sixteen newer F1 panels are audited in the real dashboard scroll column at 960x540 logical in EN/DE/pseudo, including populated rows, actions, search/filter/sort controls, and confirm/borrow footers; long dynamic row labels and zero-alpha live regions clip/ellipsis instead of widening the column, and every focusable control and the bottom hint stay reachable (`LAYOUT_200_PANELS status=ok panels=16 checks=<n> en=1 de=1 pseudo=1 scroll=1 focus=1 actions=1 footers=1 restore=1 overflow=0`; docs/102, `scripts/smoke_layout_200.sh`).
 - **Icons:** simple, consistent, 2 px strokes; material icons match the palette.
 - **Blueprint cards:** thumbnail, name, age, capacity, cost, class, tags.
 - **Build tool:** ghost preview, green/red validity, cost tooltip, rotation gizmo.

@@ -180,6 +180,8 @@ func _init() -> void:
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
+		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.add_theme_font_size_override("font_size", 13)
 		Design.set_color_role(button, &"font_color", TEXT_ROLE)
 		Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
@@ -241,6 +243,8 @@ func _init() -> void:
 	_live = Label.new()
 	_live.name = "SeasonPanelLive"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.clip_text = true
+	_live.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live.focus_mode = Control.FOCUS_NONE
