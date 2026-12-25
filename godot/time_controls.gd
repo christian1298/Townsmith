@@ -263,19 +263,19 @@ func accessibility_snapshot() -> Dictionary:
 
 
 func _build_ui() -> void:
-	custom_minimum_size = Vector2(360.0, 0.0)
+	custom_minimum_size = Vector2(300.0, 0.0)
 
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
-	margin.add_theme_constant_override("margin_left", Design.SPACE_M)
-	margin.add_theme_constant_override("margin_top", Design.SPACE_XS)
-	margin.add_theme_constant_override("margin_right", Design.SPACE_M)
-	margin.add_theme_constant_override("margin_bottom", Design.SPACE_XS)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_S)
+	margin.add_theme_constant_override("margin_top", 2)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_S)
+	margin.add_theme_constant_override("margin_bottom", 2)
 	add_child(margin)
 
 	_box = VBoxContainer.new()
 	_box.name = "TimeBox"
-	_box.add_theme_constant_override("separation", Design.SPACE_XS)
+	_box.add_theme_constant_override("separation", 2)
 	margin.add_child(_box)
 
 	_top_row = HBoxContainer.new()
@@ -284,14 +284,16 @@ func _build_ui() -> void:
 	_box.add_child(_top_row)
 	_clock_label = Label.new()
 	_clock_label.name = "Clock"
-	_clock_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_clock_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_top_row.add_child(_clock_label)
 	_paused_banner = Label.new()
 	_paused_banner.name = "PausedBanner"
 	# Warning state: the design system has no separate warning hue, so the
 	# paused banner uses the brand accent on a tinted chip instead of an
 	# outlined floating label.
-	_paused_banner.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_paused_banner.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
+	_paused_banner.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_paused_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_top_row.add_child(_paused_banner)
 	_authority_label = Label.new()
 	_authority_label.name = "Authority"
@@ -301,17 +303,18 @@ func _build_ui() -> void:
 
 	_button_row = HBoxContainer.new()
 	_button_row.name = "Buttons"
-	_button_row.add_theme_constant_override("separation", Design.SPACE_XS)
+	_button_row.add_theme_constant_override("separation", 2)
 	_box.add_child(_button_row)
-	_pause_button = _add_button("Pause", func() -> void: press_pause())
+	_pause_button = _add_button("pause", "Pause", func() -> void: press_pause())
 	for value in RATES:
-		var button := _add_button("%d×" % value, func() -> void: press_rate(value))
+		var button := _add_button("speed_%d" % value, "%d×" % value, func() -> void: press_rate(value))
 		_rate_buttons[value] = button
-	_vote_button = _add_button("Vote", func() -> void: press_vote())
+	_vote_button = _add_button("vote", "Vote", func() -> void: press_vote())
 
 	_live_label = Label.new()
 	_live_label.name = "A11yAnnouncement"
 	_live_label.custom_minimum_size = Vector2(1.0, 1.0)
+	_live_label.add_theme_font_size_override("font_size", 1)
 	_live_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live_label.focus_mode = Control.FOCUS_NONE
@@ -322,11 +325,12 @@ func _build_ui() -> void:
 ## Shared toggle button: ghost resting state, accent while the option is
 ## active (Pause pressed / current speed), and the design system's disabled
 ## and 2 px focus ring states.
-func _add_button(text: String, callback: Callable) -> Button:
+func _add_button(icon_name: String, label: String, callback: Callable) -> Button:
 	var button := Button.new()
-	button.text = text
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	Design.set_icon_button(button, icon_name, label, label, label, Design.ICON_SIZE_BODY)
+	button.custom_minimum_size = Vector2(28.0, 26.0)
 	_style_toggle_button(button)
 	button.pressed.connect(callback)
 	_button_row.add_child(button)
@@ -352,7 +356,7 @@ func apply_theme(force := false) -> void:
 	_theme_mode = mode
 	if _box == null:
 		return
-	add_theme_stylebox_override("panel", Design.card())
+	add_theme_stylebox_override("panel", Design.compact_panel_style())
 	_clock_label.add_theme_color_override("font_color", Design.text())
 	_paused_banner.add_theme_color_override("font_color", Design.accent())
 	_paused_banner.add_theme_stylebox_override(
@@ -393,6 +397,11 @@ func _style_toggle_button(button: Button) -> void:
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.apply_icon_button_colors(button, Design.BUTTON_GHOST)
+	button.add_theme_color_override("icon_pressed_color", Design.on_accent())
+	button.add_theme_color_override("icon_hover_pressed_color", Design.on_accent())
+	button.add_theme_constant_override("icon_max_width", Design.ICON_SIZE_BODY)
+	button.add_theme_constant_override("h_separation", 0)
 
 
 func _apply_state(paused: bool, rate: int, reason: String) -> void:
@@ -424,7 +433,11 @@ func _render() -> void:
 	_paused_banner.visible = _paused
 	_authority_label.text = _authority_text()
 	_authority_label.visible = _authority_text() != ""
-	_pause_button.text = _pause_text()
+	var pause_label := _pause_text()
+	Design.set_icon_button(
+		_pause_button, "play" if _paused else "pause", pause_label, pause_label,
+		pause_label, Design.ICON_SIZE_BODY
+	)
 	_pause_button.toggle_mode = true
 	_pause_button.button_pressed = _paused
 	_pause_button.disabled = not _can_control
@@ -432,12 +445,19 @@ func _render() -> void:
 		var button: Button = _rate_buttons.get(value)
 		if button == null:
 			continue
-		button.text = _rate_text(value)
+		var rate_label := _rate_text(value)
+		Design.set_icon_button(
+			button, "speed_%d" % value, rate_label, rate_label, rate_label,
+			Design.ICON_SIZE_BODY
+		)
 		button.toggle_mode = true
 		button.button_pressed = _rate == value and not _paused
 		button.disabled = not _can_control
 	_vote_button.visible = _vote_visible()
-	_vote_button.text = _vote_text()
+	var vote_label := _vote_text()
+	Design.set_icon_button(
+		_vote_button, "vote", vote_label, vote_label, vote_label, Design.ICON_SIZE_BODY
+	)
 	_vote_button.disabled = not _vote_visible()
 	_announce_state_change()
 	_refresh_accessibility()
@@ -626,7 +646,7 @@ func _button_enabled(button: Button) -> bool:
 
 
 func _button_text(button: Button) -> String:
-	return "" if button == null else button.text
+	return "" if button == null else Design.button_label(button)
 
 
 func _normalize_rate(value: int) -> int:

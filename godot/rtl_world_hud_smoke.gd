@@ -407,7 +407,7 @@ func _run() -> void:
 	_check(_mirrored_x(_baseline["time_controls"], _rect(rtl_controls["time_controls"])), "rtl.time_mirrored")
 	_check(_sym_x(_rect(rtl_controls["time_controls"])), "rtl.time_centered")
 	_check(_mirrored_x(_baseline["build_pad"], _rect(rtl_controls["build_pad"])), "rtl.build_pad_mirrored")
-	_check(_sym_x(_rect(rtl_controls["build_pad"])), "rtl.build_pad_centered")
+	_check(_rect(rtl_controls["build_pad"]).position.x > SCREEN_W * 0.5, "rtl.build_pad_right")
 	for key in ["bulldoze_button", "stamp_button", "bus_button", "bus_markers_button",
 			"catalog_button", "research_button", "land_value_button",
 			"land_value_mode_button", "stamp_chip", "stalled_chip", "move_chip",
@@ -740,8 +740,9 @@ func _check_open_panel(
 
 func _no_representative_overlaps(controls: Dictionary, phase: String) -> bool:
 	var ok := true
-	# The bottom-centre build strip and time cluster must stay column-centred.
-	var centres := [_rect(controls["build_pad"]), _rect(controls["time_controls"])]
+	# The compact time cluster must stay column-centred; the icon action rows
+	# are edge-anchored and mirror under RTL.
+	var centres := [_rect(controls["time_controls"])]
 	for centre in centres:
 		ok = _check(_inside_horizontal(centre) and _sym_x(centre), "%s.centre_%s" % [phase, str(centre)]) and ok
 	# Bottom strip buttons (active primary controls) never overlap each other.
@@ -858,6 +859,8 @@ func _check_chip_time_clearance() -> bool:
 func _check_large_scale_hud() -> bool:
 	var ok := true
 	var original_scale := float(get_window().content_scale_factor)
+	if not _world.hud_details_open:
+		_world._toggle_hud_details()
 	for percent in [100, 150, 200]:
 		MenuSettings.apply_ui_scale(percent / 100.0)
 		await _frames(3)
@@ -871,7 +874,7 @@ func _check_large_scale_hud() -> bool:
 		ok = _check(not _overlaps(panel_rect, _visible_rect(_world.campaign_panel)),
 			"%s.settlement_clear" % phase) and ok
 		if percent == 100:
-			ok = _check(absf(panel_rect.size.x - 620.0) <= 0.5,
+			ok = _check(absf(panel_rect.size.x - _world.HUD_STATS_NATURAL_WIDTH) <= 0.5,
 				"%s.natural_width" % phase) and ok
 		var instruction: Label = _world.hud
 		ok = _check(instruction.autowrap_mode != TextServer.AUTOWRAP_OFF,
@@ -923,6 +926,9 @@ func _check_large_scale_hud() -> bool:
 			await _frames(2)
 	MenuSettings.apply_ui_scale(original_scale)
 	await _frames(3)
+	if _world.hud_details_open:
+		_world._toggle_hud_details()
+	await _frames(2)
 	return ok
 
 

@@ -238,9 +238,21 @@ const TYPE_DISPLAY := 28
 const BUTTON_MARGINS := Vector4(SPACE_M, SPACE_S, SPACE_M, SPACE_S)
 const INPUT_MARGINS := Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS)
 const CARD_MARGINS := Vector4(SPACE_L, SPACE_M, SPACE_L, SPACE_M)
+const COMPACT_CARD_MARGINS := Vector4(SPACE_M, SPACE_S, SPACE_M, SPACE_S)
 const TOOLTIP_MARGINS := Vector4(SPACE_S, SPACE_XS, SPACE_S, SPACE_XS)
 const CHECK_MARGINS := Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)
 const ROW_MARGINS := Vector4(SPACE_XS, SPACE_XS, SPACE_XS, SPACE_XS)
+
+# --- Icon helpers ----------------------------------------------------------
+## Built-in line icons (docs/13 "Icons"): 24-unit grid, 2 px strokes, rendered
+## from 48 px SVG textures so they stay sharp at 200% UI scale. Icons are
+## monochrome white and tinted through Button icon colors / theme mode.
+const ICON_DIR := "res://icons/"
+const ICON_SIZE_SMALL := 14
+const ICON_SIZE_BODY := 18
+const ICON_SIZE_TILE := 24
+const ICON_BUTTON_SIZE := 34
+const COMPACT_ICON_BUTTON_SIZE := 26
 
 # --- Button kinds ----------------------------------------------------------
 const BUTTON_PRIMARY := "primary"
@@ -718,6 +730,97 @@ static func _panel_body_style_for(tokens: Dictionary) -> StyleBoxFlat:
 	return box(tokens["surface"], tokens["border"], 1, RADIUS_CARD, CARD_MARGINS)
 
 
+## Compact card surface for dense, icon-led HUD surfaces: same tokens and
+## radius as `panel_body_style()` with half the padding, leaving more room for
+## the world without shrinking text. Records a "panel" style role when applied
+## to a Control so live theme switching keeps the surface.
+static func compact_panel_style() -> StyleBoxFlat:
+	return box(palette()["surface"], palette()["border"], 1, RADIUS_CARD, COMPACT_CARD_MARGINS)
+
+
+## Load a built-in icon by name. Returns null (and warns once) when missing so
+## a missing asset never crashes a scene.
+static func icon(icon_name: String) -> Texture2D:
+	var path := ICON_DIR + icon_name + ".svg"
+	if not ResourceLoader.exists(path):
+		push_warning("UiTheme.icon: missing icon %s" % icon_name)
+		return null
+	return load(path) as Texture2D
+
+
+## Apply an icon-only button label while preserving the localized text for
+## tooltips, accessibility, and legacy metadata. `label` stays exactly what the
+## text button used to say; `tooltip` defaults to it. This is the single helper
+## for dense UI actions so every icon has a matching hover tooltip.
+static func set_icon_button(
+	button: Button,
+	icon_name: String,
+	label: String,
+	tooltip: String = "",
+	description: String = "",
+	icon_size: int = ICON_SIZE_BODY
+) -> void:
+	if button == null:
+		return
+	var texture := icon(icon_name)
+	if texture != null:
+		button.icon = texture
+	button.text = ""
+	button.expand_icon = false
+	button.add_theme_constant_override("icon_max_width", icon_size)
+	button.add_theme_constant_override("h_separation", 2)
+	button.tooltip_text = label if tooltip.is_empty() else tooltip
+	button.set_meta("ui_label", label)
+	button.set_meta("ui_icon", icon_name)
+	button.accessibility_name = label
+	if not description.is_empty():
+		button.accessibility_description = description
+
+
+## Legacy label for an icon-only button (or the normal text button label).
+static func button_label(button: BaseButton) -> String:
+	if button == null:
+		return ""
+	if button.has_meta("ui_label"):
+		return str(button.get_meta("ui_label"))
+	return button.text
+
+
+## Tint the icon states of a button to match its preset and optional semantic
+## tone. Used by hand-styled HUD/main-menu controls, which live outside the
+## root theme's normal propagation or override its button kind.
+static func apply_icon_button_colors(
+	button: Button,
+	kind: String = BUTTON_SECONDARY,
+	tone: Color = Color.TRANSPARENT,
+	toggle: bool = false
+) -> void:
+	if button == null:
+		return
+	var colors := _button_colors_for(palette(), kind)
+	var normal: Color = colors["font_color"]
+	var hover: Color = colors["font_hover_color"]
+	var pressed: Color = colors["font_pressed_color"]
+	var hover_pressed: Color = colors["font_hover_pressed_color"]
+	var focus: Color = colors["font_focus_color"]
+	if tone.a > 0.0:
+		var hover_tone := tone.lightened(0.15) if mode() == MODE_DARK else tone.darkened(0.15)
+		normal = tone
+		hover = hover_tone
+		pressed = tone
+		hover_pressed = hover_tone
+		focus = tone
+	if toggle:
+		pressed = palette()["on_accent"]
+		hover_pressed = palette()["on_accent"]
+	button.add_theme_color_override("icon_normal_color", normal)
+	button.add_theme_color_override("icon_hover_color", hover)
+	button.add_theme_color_override("icon_pressed_color", pressed)
+	button.add_theme_color_override("icon_hover_pressed_color", hover_pressed)
+	button.add_theme_color_override("icon_focus_color", focus)
+	button.add_theme_color_override("icon_disabled_color", palette()["text_faint"])
+
+
 ## List-row surface for one interaction state. Unknown states fall back to the
 ## resting row, and "pressed" maps to the selected row so Button state names can
 ## be passed straight through. Rows add horizontal breathing room only, so a
@@ -933,6 +1036,14 @@ static func _apply_buttons(theme: Theme, tokens: Dictionary) -> void:
 	var colors := _button_colors_for(tokens, BUTTON_SECONDARY)
 	for item in colors:
 		theme.set_color(item, "Button", colors[item])
+	theme.set_color("icon_normal_color", "Button", tokens["text_muted"])
+	theme.set_color("icon_hover_color", "Button", tokens["text"])
+	theme.set_color("icon_pressed_color", "Button", tokens["text"])
+	theme.set_color("icon_hover_pressed_color", "Button", tokens["text"])
+	theme.set_color("icon_focus_color", "Button", tokens["text"])
+	theme.set_color("icon_disabled_color", "Button", tokens["text_faint"])
+	theme.set_constant("icon_max_width", "Button", ICON_SIZE_BODY)
+	theme.set_constant("h_separation", "Button", 4)
 	theme.set_font_size("font_size", "Button", TYPE_BODY)
 
 

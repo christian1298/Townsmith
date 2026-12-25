@@ -10,6 +10,7 @@ extends Node
 const WorldScene = preload("res://world_placement.tscn")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SEED := 2026
 const EXPORT_DIR := "user://campaign_objectives_export_smoke"
@@ -723,8 +724,8 @@ func _run() -> void:
 	panel.refresh(full_tutorial, 4)
 	await get_tree().process_frame
 	i18n_ok = _check(
-		panel.copy_button().text == "Kopieren"
-			and panel.export_button().text == "TSV exportieren"
+		Design.button_label(panel.copy_button()) == "Kopieren"
+			and Design.button_label(panel.export_button()) == "TSV exportieren"
 			and panel.export_text() == _de_expected()
 			and panel.export_columns()[0] == "Reihenfolge",
 		"i18n.de_export") and i18n_ok
@@ -758,9 +759,9 @@ func _run() -> void:
 	var pseudo_export: Dictionary = panel.export_campaign_objectives()
 	var pseudo_text: String = panel.export_text()
 	i18n_ok = _check(
-		panel.copy_button().text.contains("«") and panel.export_button().text.contains("«")
-			and panel.copy_button().text.length() <= A11Y_NAME_LIMIT
-			and panel.export_button().text.length() <= A11Y_NAME_LIMIT
+		Design.button_label(panel.copy_button()).contains("«") and Design.button_label(panel.export_button()).contains("«")
+			and Design.button_label(panel.copy_button()).length() <= A11Y_NAME_LIMIT
+			and Design.button_label(panel.export_button()).length() <= A11Y_NAME_LIMIT
 			and pseudo_status.length() <= STATUS_LIMIT
 			and panel.last_announcement().length() <= LIVE_LIMIT
 			and panel.live_region().text.length() <= LIVE_LIMIT

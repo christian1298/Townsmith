@@ -670,6 +670,11 @@ const TABLES := {
 		# HUD body.
 		"base.ui.hud.mayor.title": "Townsmith — Mayor Mode  (seed {seed})",
 		"base.ui.hud.architect.title": "Townsmith — Architect View (read-only)  (seed {seed})",
+		"base.ui.hud.compact.mayor": "Mayor · seed {seed}",
+		"base.ui.hud.compact.architect": "Architect · seed {seed}",
+		"base.ui.hud.compact.city": "{population} pop · {jobs} jobs · {happiness}",
+		"base.ui.hud.details.show": "Show HUD details",
+		"base.ui.hud.details.hide": "Hide HUD details",
 		"base.ui.hud.blueprint": "Blueprint: {name}",
 		"base.ui.hud.blueprint_mayor": "Blueprint: {name}  ·  {rooms} rooms  ·  capacity {capacity}",
 		"base.ui.hud.structure": "Structure: —",
@@ -8466,6 +8471,11 @@ const TABLES := {
 		# HUD-Körper.
 		"base.ui.hud.mayor.title": "Townsmith — Bürgermeistermodus  (Seed {seed})",
 		"base.ui.hud.architect.title": "Townsmith — Architektenansicht (schreibgeschützt)  (Seed {seed})",
+		"base.ui.hud.compact.mayor": "Bürgermeister · Seed {seed}",
+		"base.ui.hud.compact.architect": "Architekt · Seed {seed}",
+		"base.ui.hud.compact.city": "{population} Einw. · {jobs} Arbeitsplätze · {happiness}",
+		"base.ui.hud.details.show": "HUD-Details anzeigen",
+		"base.ui.hud.details.hide": "HUD-Details ausblenden",
 		"base.ui.hud.blueprint": "Bauplan: {name}",
 		"base.ui.hud.blueprint_mayor": "Bauplan: {name}  ·  {rooms} Räume  ·  Kapazität {capacity}",
 		"base.ui.hud.structure": "Tragwerk: —",

@@ -24,6 +24,7 @@ extends Node
 const WorldScene = preload("res://world_placement.tscn")
 const LandValueOverlay = preload("res://land_value_overlay.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SEED := 2026
 const A11Y_LIMIT := 120
@@ -115,7 +116,7 @@ func _run() -> void:
 	_check(overlay.last_announcement_kind() == "opened", "empty.announce_open")
 	_check(overlay.legend_text().contains("Low: —"), "empty.legend_text")
 	_check(not overlay.legend_text().contains("!base.ui."), "empty.no_raw_key")
-	_check(_world.land_value_overlay_button.text == "Land values ON", "empty.button_text")
+	_check(Design.button_label(_world.land_value_overlay_button) == "Land values ON", "empty.button_text")
 	_check(_world.land_value_overlay_mode_button.visible, "empty.mode_button_visible")
 	_world._smoke_press_key(KEY_ESCAPE)
 	_check(not _world.land_value_overlay_visible, "empty.esc_close")
@@ -124,7 +125,7 @@ func _run() -> void:
 	_check(not _world.land_value_overlay_mode_button.visible, "empty.esc_mode_button_hidden")
 	_check(_world._focus_owner_ok(), "empty.esc_focus_valid")
 	_check(
-		_world.land_value_overlay_button.text == "Land values",
+		Design.button_label(_world.land_value_overlay_button) == "Land values",
 		"empty.button_text_off"
 	)
 
@@ -209,7 +210,7 @@ func _run() -> void:
 	_check(LandValueOverlay.band_for_value(1.5) == "high", "band.class_high")
 	_world.land_value_overlay_mode_button.pressed.emit()
 	_check(overlay.mode() == LandValueOverlay.MODE_RENT, "rent.mode")
-	_check(_world.land_value_overlay_mode_button.text == "Show land value", "rent.mode_button_text")
+	_check(Design.button_label(_world.land_value_overlay_mode_button) == "Show land value", "rent.mode_button_text")
 	var rent_state: Dictionary = overlay.state()
 	_check(str(rent_state.get("mode", "")) == "rent", "rent.state_mode")
 	_check(overlay.summary_text().contains("average rent"), "rent.summary")
@@ -237,7 +238,7 @@ func _run() -> void:
 	_world.land_value_overlay_mode_button.pressed.emit()
 	_check(overlay.mode() == LandValueOverlay.MODE_BAND, "bands.mode_back")
 	_check(overlay.last_announcement_kind() == "mode_band", "bands.mode_announce")
-	_check(_world.land_value_overlay_mode_button.text == "Show rent", "bands.mode_button_text")
+	_check(Design.button_label(_world.land_value_overlay_mode_button) == "Show rent", "bands.mode_button_text")
 
 	# --- 0.5 s refresh cadence and deterministic geometry -------------------
 	_world.land_value_overlay_refresh_accum = 0.0
@@ -333,8 +334,8 @@ func _run() -> void:
 	var en_summary: String = overlay.summary_text()
 	var en_low: String = overlay.row_text("low")
 	var en_hint: String = overlay.hint_text()
-	var en_button: String = _world.land_value_overlay_button.text
-	var en_mode_button: String = _world.land_value_overlay_mode_button.text
+	var en_button: String = Design.button_label(_world.land_value_overlay_button)
+	var en_mode_button: String = Design.button_label(_world.land_value_overlay_mode_button)
 	var en_live: String = overlay.last_announcement()
 	var i18n_ok := true
 	_world.i18n.set_locale("de")
@@ -343,8 +344,8 @@ func _run() -> void:
 	var de_summary: String = overlay.summary_text()
 	var de_low: String = overlay.row_text("low")
 	var de_hint: String = overlay.hint_text()
-	var de_button: String = _world.land_value_overlay_button.text
-	var de_mode_button: String = _world.land_value_overlay_mode_button.text
+	var de_button: String = Design.button_label(_world.land_value_overlay_button)
+	var de_mode_button: String = Design.button_label(_world.land_value_overlay_mode_button)
 	var de_legend: String = overlay.legend_text()
 	i18n_ok = _check(de_title == "Grundstückswert-Overlay" and de_title != en_title, "i18n.de_title") and i18n_ok
 	i18n_ok = _check(de_summary != en_summary and de_summary.contains("Gebäude") and de_summary.contains("Schnitt"), "i18n.de_summary") and i18n_ok

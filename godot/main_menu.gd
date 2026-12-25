@@ -324,9 +324,28 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## string never turns into a wall of speech.
 const A11Y_DESCRIPTION_MAX := 160
 
-const BUTTON_WIDTH := 460.0
-const BUTTON_HEIGHT := 46.0
+const BUTTON_WIDTH := 288.0
+const BUTTON_HEIGHT := 44.0
+const TILE_WIDTH := 88.0
+const TILE_HEIGHT := 62.0
+const TILE_COLUMNS := 3
 const SETTINGS_WIDTH := 440.0
+## Built-in menu action icons (docs/13 "Icons"). Text stays in the tooltip,
+## accessibility name, and metadata so icon-only tiles remain discoverable by
+## pointer, keyboard, gamepad, and screen readers.
+const MENU_ICONS := {
+	"continue": "play",
+	"load_game": "load",
+	"new_city": "city",
+	"blueprints": "blueprints",
+	"blueprint_editor": "editor",
+	"terrain_preview": "terrain",
+	"multiplayer": "multiplayer",
+	"settings": "settings",
+	"profile": "profile",
+	"quit": "quit",
+	"backup": "backup",
+}
 ## Every row in the Settings column, in focus order. The 150% long-text pass
 ## checks all of them, not only the display/input subset.
 const LAYOUT_150_ROWS := [
@@ -395,6 +414,7 @@ var _menu_panel: PanelContainer
 var _menu_scroll: ScrollContainer
 var _menu_column: VBoxContainer
 var _buttons_box: VBoxContainer
+var _tiles_grid: GridContainer
 var _buttons: Array[Button] = []
 var _ids := PackedStringArray()
 
@@ -2431,10 +2451,10 @@ func _build_ui() -> void:
 	_menu_panel = panel
 
 	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", Design.SPACE_XXL)
-	margin.add_theme_constant_override("margin_top", Design.SPACE_XL)
-	margin.add_theme_constant_override("margin_right", Design.SPACE_XXL)
-	margin.add_theme_constant_override("margin_bottom", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_left", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_top", Design.SPACE_L)
+	margin.add_theme_constant_override("margin_right", Design.SPACE_XL)
+	margin.add_theme_constant_override("margin_bottom", Design.SPACE_M)
 	panel.add_child(margin)
 
 	# The column scrolls instead of being clipped: at 200% UI scale the
@@ -2452,27 +2472,23 @@ func _build_ui() -> void:
 	scroll.get_v_scroll_bar().value_changed.connect(_on_menu_scroll_changed)
 
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", Design.SPACE_M)
+	column.add_theme_constant_override("separation", Design.SPACE_S)
 	scroll.add_child(column)
 	_menu_column = column
 
 	_title_label = Label.new()
 	_title_label.name = "Title"
-	_title_label.add_theme_font_size_override("font_size", Design.TYPE_DISPLAY)
+	_title_label.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
 	Design.set_color_role(_title_label, "font_color", "text")
 	_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(_title_label)
 
 	_subtitle_label = Label.new()
 	_subtitle_label.name = "Subtitle"
-	_subtitle_label.add_theme_font_size_override("font_size", Design.TYPE_BODY)
+	_subtitle_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	Design.set_color_role(_subtitle_label, "font_color", "text_muted")
 	_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(_subtitle_label)
-
-	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, Design.SPACE_L)
-	column.add_child(gap)
 
 	var buttons_box := VBoxContainer.new()
 	buttons_box.name = "Buttons"
@@ -2491,15 +2507,23 @@ func _build_ui() -> void:
 	_slot_summary_label.visible = false
 	_buttons_box.add_child(_slot_summary_label)
 
+	_tiles_grid = GridContainer.new()
+	_tiles_grid.name = "ActionTiles"
+	_tiles_grid.columns = TILE_COLUMNS
+	_tiles_grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_tiles_grid.add_theme_constant_override("h_separation", Design.SPACE_S)
+	_tiles_grid.add_theme_constant_override("v_separation", Design.SPACE_S)
+	_buttons_box.add_child(_tiles_grid)
+
 	_build_profile_button()
 
 	var hint_gap := Control.new()
-	hint_gap.custom_minimum_size = Vector2(0, Design.SPACE_M)
+	hint_gap.custom_minimum_size = Vector2(0, Design.SPACE_XS)
 	column.add_child(hint_gap)
 
 	_hint_label = Label.new()
 	_hint_label.name = "Hint"
-	_hint_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 36)
+	_hint_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 0)
 	_hint_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	Design.set_color_role(_hint_label, "font_color", "text_muted")
 	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2508,8 +2532,8 @@ func _build_ui() -> void:
 
 	_footer_label = Label.new()
 	_footer_label.name = "Footer"
-	_footer_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 20)
-	_footer_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_footer_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 0)
+	_footer_label.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
 	Design.set_color_role(_footer_label, "font_color", "text_muted")
 	_footer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_footer_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2540,7 +2564,7 @@ func _update_menu_scroll_limits() -> void:
 		return
 	var viewport := get_viewport_rect().size
 	var natural := _menu_column.get_combined_minimum_size()
-	var chrome := Vector2(Design.SPACE_XXL * 2, Design.SPACE_XL * 2)
+	var chrome := Vector2(Design.SPACE_XL * 2, Design.SPACE_L + Design.SPACE_M)
 	var panel_style := _menu_panel.get_theme_stylebox("panel")
 	if panel_style != null:
 		chrome += panel_style.get_minimum_size()
@@ -2578,11 +2602,13 @@ func _on_menu_scroll_changed(_value: float) -> void:
 ## entry and conditional Load Game entry always match the same list the hints,
 ## focus ring, accessibility snapshot, and smoke read.
 func _build_menu_buttons() -> void:
-	if _buttons_box == null:
+	if _buttons_box == null or _tiles_grid == null:
 		return
 	for button in _buttons:
 		if is_instance_valid(button):
-			_buttons_box.remove_child(button)
+			var parent := button.get_parent()
+			if parent != null:
+				parent.remove_child(button)
 			button.queue_free()
 	_buttons.clear()
 	_ids = PackedStringArray()
@@ -2601,54 +2627,56 @@ func _build_menu_buttons() -> void:
 
 	for index in _items.size():
 		var item: Dictionary = _items[index]
+		var item_id := str(item["id"])
 		var button := Button.new()
-		button.name = "Item_" + str(item["id"])
-		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
-		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.name = "Item_" + item_id
 		button.focus_mode = Control.FOCUS_ALL
 		var disabled := bool(item.get("disabled", false))
 		button.disabled = disabled
 		if disabled:
 			# A disabled Continue is skipped by Up/Down, the D-pad, and Tab.
 			button.focus_mode = Control.FOCUS_NONE
-		button.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 		# The external ring panel draws focus, so the button's own ring stays
 		# empty rather than drawing a second one inside it.
 		button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		_apply_button_kind(
 			button,
-			Design.BUTTON_PRIMARY if str(item["id"]) == primary_id else Design.BUTTON_GHOST
+			Design.BUTTON_PRIMARY if item_id == primary_id else Design.BUTTON_GHOST
 		)
-		button.set_meta("menu_id", str(item["id"]))
+		button.set_meta("menu_id", item_id)
+		_configure_menu_button(button, item_id, index)
 		button.focus_entered.connect(_on_button_focus.bind(index))
-		button.pressed.connect(_on_button_pressed.bind(str(item["id"])))
-		_buttons_box.add_child(button)
+		button.pressed.connect(_on_button_pressed.bind(item_id))
+		if item_id == "continue":
+			_buttons_box.add_child(button)
+			_buttons_box.move_child(button, 0)
+		else:
+			_tiles_grid.add_child(button)
 		_buttons.append(button)
-		_ids.append(str(item["id"]))
+		_ids.append(item_id)
 
 	if _buttons.is_empty():
 		return
-	# The Continue summary sits directly under Continue, not under the column.
+	# The Continue summary sits directly under Continue, then the compact icon
+	# grid. The profile picker is a standalone tile placed just before Settings.
+	# It is not in ITEMS so the base button list/checksum stay pinned; it does
+	# join the keyboard/D-pad focus chain.
 	if _slot_summary_label != null and _slot_summary_label.get_parent() == _buttons_box:
 		_buttons_box.move_child(_slot_summary_label, mini(1, _buttons_box.get_child_count() - 1))
-	# The profile picker row is a standalone main-menu control placed just
-	# before Settings. It is not in ITEMS so the base button list/checksum
-	# stay pinned; it does join the keyboard/D-pad focus chain.
-	if _profile_button != null and _buttons_box != null:
-		_buttons_box.move_child(_profile_button, 0)
+	if _profile_button != null and _tiles_grid != null:
+		if _profile_button.get_parent() != _tiles_grid:
+			var old_parent := _profile_button.get_parent()
+			if old_parent != null:
+				old_parent.remove_child(_profile_button)
+			_tiles_grid.add_child(_profile_button)
 		var settings_index := _index_of("settings")
 		if settings_index >= 0 and settings_index < _buttons.size():
 			var settings_child: Control = _buttons[settings_index]
-			_buttons_box.move_child(
+			_tiles_grid.move_child(
 				_profile_button, maxi(0, settings_child.get_index() - 1)
 			)
-		# Keep the Continue summary directly under Continue after the profile
-		# row is placed above Settings.
-		if _slot_summary_label != null:
-			_buttons_box.move_child(
-				_slot_summary_label,
-				mini(1, _buttons_box.get_child_count() - 1)
-			)
+	if _tiles_grid.get_parent() == _buttons_box:
+		_buttons_box.move_child(_tiles_grid, _buttons_box.get_child_count() - 1)
 	# Vertical focus wraps over enabled buttons plus the profile row; the
 	# engine's ui_up/ui_down navigation uses these, so a disabled Continue is
 	# never a focus stop.
@@ -2678,15 +2706,85 @@ func _build_menu_buttons() -> void:
 func _build_profile_button() -> void:
 	_profile_button = Button.new()
 	_profile_button.name = "ProfileButton"
-	_profile_button.custom_minimum_size = Vector2(BUTTON_WIDTH, 38)
+	_profile_button.custom_minimum_size = Vector2(TILE_WIDTH, TILE_HEIGHT)
 	_profile_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_profile_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_profile_button.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
 	_profile_button.focus_mode = Control.FOCUS_ALL
-	_profile_button.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
 	_profile_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	_apply_button_kind(_profile_button, Design.BUTTON_GHOST)
 	_profile_button.focus_entered.connect(_on_profile_focus)
 	_profile_button.pressed.connect(_on_profile_pressed)
-	_buttons_box.add_child(_profile_button)
+	_tiles_grid.add_child(_profile_button)
+
+
+## Configure one main-menu action: Continue stays a labelled primary row, while
+## every other action is a compact icon tile with a hover tooltip. The legacy
+## label is always kept in `ui_label` metadata so checksums, accessibility, and
+## tests keep the same stable text.
+func _configure_menu_button(button: Button, item_id: String, index: int) -> void:
+	var item: Dictionary = _items[index]
+	var label: String = str(_i18n.t(str(item["label"]))) if _i18n != null else str(item["label"])
+	var hint: String = _item_hint(item) if _i18n != null else ""
+	var icon_name := str(MENU_ICONS.get(item_id, "chevron_right"))
+	if item_id == "continue":
+		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
+		var texture := Design.icon(icon_name)
+		if texture != null:
+			button.icon = texture
+		button.text = label
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.expand_icon = false
+		button.add_theme_constant_override("icon_max_width", Design.ICON_SIZE_BODY)
+		button.add_theme_constant_override("h_separation", Design.SPACE_S)
+		button.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+		button.tooltip_text = hint
+		button.set_meta("ui_label", label)
+		button.set_meta("ui_icon", icon_name)
+		button.accessibility_name = label
+		button.accessibility_description = hint
+	else:
+		button.custom_minimum_size = Vector2(TILE_WIDTH, TILE_HEIGHT)
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
+		Design.set_icon_button(
+			button,
+			icon_name,
+			label,
+			"%s\n%s" % [label, hint] if not hint.is_empty() else label,
+			hint,
+			Design.ICON_SIZE_TILE
+		)
+
+
+## Re-localize every menu action in place after a locale switch.
+func _refresh_menu_button_labels() -> void:
+	if _i18n == null:
+		return
+	for index in _buttons.size():
+		if index >= _items.size() or not is_instance_valid(_buttons[index]):
+			continue
+		var item: Dictionary = _items[index]
+		var button := _buttons[index]
+		var label: String = str(_i18n.t(str(item["label"])))
+		var hint: String = _item_hint(item)
+		if str(item["id"]) == "continue":
+			button.text = label
+			button.tooltip_text = hint
+			button.set_meta("ui_label", label)
+			button.set_meta("ui_icon", str(MENU_ICONS.get("continue", "play")))
+			button.accessibility_name = label
+			button.accessibility_description = hint
+		else:
+			Design.set_icon_button(
+				button,
+				str(MENU_ICONS.get(str(item["id"]), "chevron_right")),
+				label,
+				"%s\n%s" % [label, hint] if not hint.is_empty() else label,
+				hint,
+				Design.ICON_SIZE_TILE
+			)
 
 
 func _build_profile_overlay() -> void:
@@ -3110,8 +3208,16 @@ func _render_profile_status() -> void:
 func _refresh_profile_locale() -> void:
 	if _profile_button == null or _i18n == null:
 		return
-	_profile_button.text = _i18n.t(
+	var profile_label: String = str(_i18n.t(
 		"base.ui.menu.profile", {"name": _profile_active_id}
+	))
+	Design.set_icon_button(
+		_profile_button,
+		"profile",
+		profile_label,
+		profile_label + "\n" + _profile_hint_text(),
+		_profile_hint_text(),
+		Design.ICON_SIZE_TILE
 	)
 	if _profile_title != null:
 		_profile_title.text = _i18n.t("base.ui.menu.profile.title")
@@ -6412,6 +6518,7 @@ func _render_button_kind(button: Button, kind: String) -> void:
 	var colors := Design.button_colors(kind)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+	Design.apply_icon_button_colors(button, kind)
 
 
 # --- Live theme roles ------------------------------------------------------
@@ -6482,8 +6589,7 @@ func _apply_locale(locale: String) -> String:
 	_title_label.text = _i18n.t("base.ui.menu.title")
 	_apply_display_font()
 	_subtitle_label.text = _i18n.t("base.ui.menu.subtitle")
-	for index in _buttons.size():
-		_buttons[index].text = _i18n.t(str(_items[index]["label"]))
+	_refresh_menu_button_labels()
 	_settings_title.text = _i18n.t("base.ui.menu.settings.title")
 	_settings_body.text = _i18n.t("base.ui.menu.settings.body")
 	_settings_volume_label.text = _i18n.t("base.ui.menu.settings.volume")
@@ -6778,7 +6884,7 @@ func _refresh_accessibility() -> void:
 		var item: Dictionary = _items[index]
 		_a11y_set(
 			_buttons[index],
-			_buttons[index].text,
+			Design.button_label(_buttons[index]),
 			_item_hint(item)
 		)
 	if _profile_button != null:
@@ -15272,10 +15378,9 @@ func _menu_layout_problem(scale: float) -> String:
 	var scroll_rect := _menu_scroll.get_global_rect()
 	if scroll_rect.size.x <= 0.0 or scroll_rect.size.y <= 0.0:
 		return "menu_scroll_size"
-	if scale >= 2.0:
-		var bar := _menu_scroll.get_v_scroll_bar()
-		if bar.max_value - bar.page <= 0.5:
-			return "menu_not_scrollable"
+	# The compact 3-column tile grid fits at 200% without scrolling. The scroll
+	# container remains a bounded fallback for long translated labels or
+	# unusual font sizes, so only reachability is required here.
 	for button in _buttons:
 		var rect := button.get_global_rect()
 		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
@@ -16249,7 +16354,7 @@ func _run_menu_settings_smoke() -> void:
 	var settings_index := _index_of("settings")
 	checks += _smoke_check(
 		settings_index >= 0
-		and _buttons[settings_index].text == _i18n.t("base.ui.menu.settings")
+		and Design.button_label(_buttons[settings_index]) == _i18n.t("base.ui.menu.settings")
 		and _buttons[settings_index].focus_mode == Control.FOCUS_ALL,
 		"button",
 		failures
@@ -16295,7 +16400,7 @@ func _run_menu_settings_smoke() -> void:
 		and _muted != before_muted
 		and _window_mode == "fullscreen"
 		and _language == "de"
-		and _buttons[_index_of("new_city")].text
+		and Design.button_label(_buttons[_index_of("new_city")])
 			== WorldI18n.new("de").t("base.ui.menu.new_city"),
 		"preview",
 		failures
@@ -16310,7 +16415,7 @@ func _run_menu_settings_smoke() -> void:
 		and _muted == before_muted
 		and _window_mode == before_window
 		and _language == before_language
-		and _buttons[_index_of("new_city")].text == _i18n.t("base.ui.menu.new_city")
+		and Design.button_label(_buttons[_index_of("new_city")]) == _i18n.t("base.ui.menu.new_city")
 		and _focus_index == _index_of("settings"),
 		"cancel",
 		failures
@@ -16349,7 +16454,7 @@ func _run_menu_settings_smoke() -> void:
 	checks += _smoke_check(
 		_language == "en"
 		and _i18n.locale() == "en"
-		and _buttons[_index_of("new_city")].text == _i18n.t("base.ui.menu.new_city"),
+		and Design.button_label(_buttons[_index_of("new_city")]) == _i18n.t("base.ui.menu.new_city"),
 		"language_live",
 		failures
 	)
@@ -16357,7 +16462,7 @@ func _run_menu_settings_smoke() -> void:
 	checks += _smoke_check(
 		_language == "de"
 		and _i18n.locale() == "de"
-		and _buttons[_index_of("new_city")].text
+		and Design.button_label(_buttons[_index_of("new_city")])
 			== WorldI18n.new("de").t("base.ui.menu.new_city"),
 		"language_cancel",
 		failures
@@ -16582,16 +16687,16 @@ func _run_smoke() -> void:
 	]
 	var labels_ok := true
 	for index in expected_labels.size():
-		if _buttons[index].text != expected_labels[index]:
+		if Design.button_label(_buttons[index]) != expected_labels[index]:
 			labels_ok = false
 	checks += _smoke_check(labels_ok, "en_labels", failures)
 	checks += _smoke_check(_title_label.text == "Townsmith", "en_title", failures)
 
 	_apply_locale("de")
 	checks += _smoke_check(
-		_buttons[0].text == "Fortsetzen"
-		and _buttons[1].text == "Neue Stadt"
-		and _buttons[7].text == "Beenden",
+		Design.button_label(_buttons[0]) == "Fortsetzen"
+		and Design.button_label(_buttons[1]) == "Neue Stadt"
+		and Design.button_label(_buttons[7]) == "Beenden",
 		"de_labels",
 		failures
 	)
@@ -16970,7 +17075,7 @@ func _run_smoke() -> void:
 	for index in _items.size():
 		parts.append("%s:%s:%s" % [
 			_ids[index],
-			_buttons[index].text,
+			Design.button_label(_buttons[index]),
 			_target_scene(_ids[index]),
 		])
 	var checksum := _fnv1a32("|".join(parts))

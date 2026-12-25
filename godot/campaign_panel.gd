@@ -22,7 +22,7 @@ const STEPS := ["lumber_camp", "farm", "well", "house", "school"]
 const FOUNDED_POPULATION := CampaignBalance.FOUNDED_POPULATION
 const A11Y_DESCRIPTION_LIMIT := 160
 const A11Y_NAME_LIMIT := 80
-const PANEL_WIDTH := 360.0
+const PANEL_WIDTH := 300.0
 const NOT_AVAILABLE := "—"
 const EXPORT_DIR := "user://exports"
 const EXPORT_FILENAME := "campaign_objectives.tsv"
@@ -88,36 +88,48 @@ func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
 	accessibility_live = 1
 
-	Design.set_style_role(self, "panel", func() -> StyleBox: return Design.panel_body_style())
+	Design.set_style_role(self, "panel", func() -> StyleBox: return Design.compact_panel_style())
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", Design.SPACE_XS)
 	add_child(box)
 
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", Design.SPACE_S)
+	box.add_child(header)
 	_title = Label.new()
 	_title.text = "First Settlement"
-	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
+	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title.add_theme_font_size_override("font_size", Design.TYPE_HEADING)
 	Design.set_color_role(_title, "font_color", "text")
-	box.add_child(_title)
+	header.add_child(_title)
 
 	_progress = Label.new()
 	_progress.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	Design.set_color_role(_progress, "font_color", "text_muted")
 	_progress.accessibility_name = "Step progress"
-	box.add_child(_progress)
+	header.add_child(_progress)
 
+	var steps_grid := GridContainer.new()
+	steps_grid.name = "CampaignSteps"
+	steps_grid.columns = 2
+	steps_grid.add_theme_constant_override("h_separation", Design.SPACE_S)
+	steps_grid.add_theme_constant_override("v_separation", Design.SPACE_XS)
+	box.add_child(steps_grid)
 	for step in STEPS:
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", Design.SPACE_S)
+		row.add_theme_constant_override("separation", Design.SPACE_XS)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var mark := Label.new()
-		mark.custom_minimum_size = Vector2(18.0, 0.0)
+		mark.custom_minimum_size = Vector2(12.0, 0.0)
 		mark.text = "•"
 		row.add_child(mark)
 		var text := Label.new()
 		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(text)
-		box.add_child(row)
+		steps_grid.add_child(row)
 		_rows.append(text)
 		_row_marks.append(mark)
 
@@ -697,12 +709,13 @@ func _wire_action_focus_ring() -> void:
 func _make_action_button(fallback: String, node_name: String, which: String) -> Button:
 	var button := Button.new()
 	button.name = node_name
-	button.text = fallback
 	button.focus_mode = Control.FOCUS_NONE
 	button.disabled = true
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	button.custom_minimum_size = Vector2(112.0, 28.0)
-	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	button.custom_minimum_size = Vector2(28.0, 26.0)
+	Design.set_icon_button(
+		button, which, fallback, fallback, fallback, Design.ICON_SIZE_BODY
+	)
 	Design.set_refresh_role(button, "campaign_action", _render_action_button.bind(button))
 	_render_action_button(button)
 	button.accessibility_name = fallback
@@ -720,21 +733,28 @@ func _render_action_button(button: Button) -> void:
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
+	Design.apply_icon_button_colors(button, Design.BUTTON_SECONDARY)
+	button.add_theme_constant_override("icon_max_width", Design.ICON_SIZE_BODY)
 
 
 func _refresh_action_labels() -> void:
 	if _copy_button != null:
-		_copy_button.text = _t("base.ui.campaign.copy", "Copy")
-		_copy_button.accessibility_name = _bounded_action_name(_copy_button.text)
-		_copy_button.accessibility_description = _bounded_action_desc(
-			_t("base.ui.campaign.copy_desc", "Copy all objective rows as TSV.")
+		var copy_label := _t("base.ui.campaign.copy", "Copy")
+		var copy_desc := _t("base.ui.campaign.copy_desc", "Copy all objective rows as TSV.")
+		Design.set_icon_button(
+			_copy_button, "copy", copy_label, copy_label, copy_desc, Design.ICON_SIZE_BODY
 		)
+		_copy_button.accessibility_name = _bounded_action_name(copy_label)
+		_copy_button.accessibility_description = _bounded_action_desc(copy_desc)
 	if _export_button != null:
-		_export_button.text = _t("base.ui.campaign.export", "Export TSV")
-		_export_button.accessibility_name = _bounded_action_name(_export_button.text)
-		_export_button.accessibility_description = _bounded_action_desc(
-			_t("base.ui.campaign.export_desc", "Save all objective rows as a TSV file.")
+		var export_label := _t("base.ui.campaign.export", "Export TSV")
+		var export_desc := _t("base.ui.campaign.export_desc", "Save all objective rows as a TSV file.")
+		Design.set_icon_button(
+			_export_button, "export", export_label, export_label, export_desc,
+			Design.ICON_SIZE_BODY
 		)
+		_export_button.accessibility_name = _bounded_action_name(export_label)
+		_export_button.accessibility_description = _bounded_action_desc(export_desc)
 	if _status != null:
 		var status_label := _status_text if not _status_text.is_empty() \
 			else _t("base.ui.campaign.status", "Objective status")

@@ -25,6 +25,7 @@ extends Node
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
 const BusMarkers = preload("res://bus_markers.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SEED := 2026
 const STOP_A_M := Vector2i(184, 125)
@@ -274,7 +275,7 @@ func _run() -> void:
 	pad_ok = _check(overlay.is_enabled() and overlay.marker_count() == 3, "pad.restored") and pad_ok
 	pad_ok = _check(_world.bus_markers_chip.visible, "pad.chip_visible") and pad_ok
 	pad_ok = _check(
-		_world.bus_markers_button.text == _world.i18n.t("base.ui.bus_markers.active"),
+		Design.button_label(_world.bus_markers_button) == _world.i18n.t("base.ui.bus_markers.active"),
 		"pad.button_text"
 	) and pad_ok
 	# Focusable HUD button toggles the same read-only layer.
@@ -286,7 +287,7 @@ func _run() -> void:
 	_world.bus_markers_button.pressed.emit()
 	pad_ok = _check(
 		not overlay.is_enabled()
-		and _world.bus_markers_button.text == _world.i18n.t("base.ui.bus_markers.button"),
+		and Design.button_label(_world.bus_markers_button) == _world.i18n.t("base.ui.bus_markers.button"),
 		"pad.button_toggle_off"
 	) and pad_ok
 	_world.bus_markers_button.pressed.emit()
