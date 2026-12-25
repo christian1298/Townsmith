@@ -738,14 +738,31 @@ static func compact_panel_style() -> StyleBoxFlat:
 	return box(palette()["surface"], palette()["border"], 1, RADIUS_CARD, COMPACT_CARD_MARGINS)
 
 
-## Load a built-in icon by name. Returns null (and warns once) when missing so
-## a missing asset never crashes a scene.
+## Runtime cache for built-in icons (source SVG or fallback raster).
+static var _icon_cache: Dictionary = {}
+
+## Load a built-in icon by name. Uses the imported texture when available and
+## falls back to rasterizing the source SVG at runtime, so freshly added icons
+## never render as blank buttons before Godot's import cache is rebuilt.
+## Returns null (and warns once) when missing.
 static func icon(icon_name: String) -> Texture2D:
+	if _icon_cache.has(icon_name):
+		return _icon_cache[icon_name]
 	var path := ICON_DIR + icon_name + ".svg"
-	if not ResourceLoader.exists(path):
+	var texture: Texture2D = null
+	if FileAccess.file_exists(path):
+		var source := FileAccess.get_file_as_string(path)
+		if not source.is_empty():
+			var image := Image.new()
+			if image.load_svg_from_string(source, 2.0) == OK:
+				texture = ImageTexture.create_from_image(image)
+	if texture == null and ResourceLoader.exists(path):
+		texture = load(path) as Texture2D
+	if texture == null:
 		push_warning("UiTheme.icon: missing icon %s" % icon_name)
 		return null
-	return load(path) as Texture2D
+	_icon_cache[icon_name] = texture
+	return texture
 
 
 ## Apply an icon-only button label while preserving the localized text for
