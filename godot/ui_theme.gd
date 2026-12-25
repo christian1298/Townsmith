@@ -738,16 +738,28 @@ static func compact_panel_style() -> StyleBoxFlat:
 	return box(palette()["surface"], palette()["border"], 1, RADIUS_CARD, COMPACT_CARD_MARGINS)
 
 
-## Runtime cache for built-in icons (source SVG or fallback raster).
-static var _icon_cache: Dictionary = {}
+## Runtime icon texture cache, owned by this autoload node rather than a
+## GDScript static variable. Static Resource references can outlive the
+## renderer during shutdown and crash C++ cleanup; `_exit_tree()` clears this
+## dictionary while the rendering server is still alive.
+var _icon_cache: Dictionary = {}
 
-## Load a built-in icon by name. Uses the imported texture when available and
-## falls back to rasterizing the source SVG at runtime, so freshly added icons
-## never render as blank buttons before Godot's import cache is rebuilt.
-## Returns null (and warns once) when missing.
-static func icon(icon_name: String) -> Texture2D:
+
+func _exit_tree() -> void:
+	_icon_cache.clear()
+
+
+## Cache one runtime-rasterized icon on the autoload. Called through `icon()`.
+func _cached_icon(icon_name: String) -> Texture2D:
 	if _icon_cache.has(icon_name):
 		return _icon_cache[icon_name]
+	var texture := _rasterize_icon(icon_name)
+	if texture != null:
+		_icon_cache[icon_name] = texture
+	return texture
+
+
+static func _rasterize_icon(icon_name: String) -> Texture2D:
 	var path := ICON_DIR + icon_name + ".svg"
 	var texture: Texture2D = null
 	if FileAccess.file_exists(path):
@@ -760,9 +772,20 @@ static func icon(icon_name: String) -> Texture2D:
 		texture = load(path) as Texture2D
 	if texture == null:
 		push_warning("UiTheme.icon: missing icon %s" % icon_name)
-		return null
-	_icon_cache[icon_name] = texture
 	return texture
+
+
+## Load a built-in icon by name. Uses the imported texture when available and
+## falls back to rasterizing the source SVG at runtime, so freshly added icons
+## never render as blank buttons before Godot's import cache is rebuilt.
+## Returns null (and warns once) when missing.
+static func icon(icon_name: String) -> Texture2D:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and tree.root != null:
+		var host := tree.root.get_node_or_null("UiTheme")
+		if host != null and host.has_method("_cached_icon"):
+			return host.call("_cached_icon", icon_name)
+	return _rasterize_icon(icon_name)
 
 
 ## Apply an icon-only button label while preserving the localized text for
