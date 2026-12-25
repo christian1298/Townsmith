@@ -169,6 +169,12 @@ The read surface is shipped on both sides: the authoritative world exposes `cont
 
 Live material prices are consumed by authoritative placement costs (base-only saves stay byte-identical) and the bridge mirrors the same pricing in info/validation/zone-growth previews/placement (`live_pack_pricing*` Rust unit tests); footprints, production, prop/room/building costs, and simulation are not. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
 
+## World-scene live pack opt-in (2026-12-25)
+
+`world_placement.tscn` accepts `--live-pack-dir <abs> --live-pack-id <id>` (both required together, no aliases) and calls the bridge's `load_live_content` before world/UI/ghost setup. Success prints `WORLD_LIVE_PACK status=ok pack=<id> version=<v> definitions=<n> pricing_source=live`; missing/invalid arguments fail fast with `WORLD_LIVE_PACK status=error code=invalid_live_pack_args reason=<reason>`, and an unknown/bad pack exits nonzero with the bridge `content.*` code and `reason=load_failed` without creating world/UI state. Absent flags are a base-only no-op.
+
+The HUD shows the localized active live-pack identity, the armed placement-preview cost row appends the localized live-pack price tag when `pricing_source == "live"`, and an unpriced/invalid material clears the ghost/preview card and surfaces the full bridge `blueprint_package_invalid` refusal in the placement modal while blocking placement (no store or treasury mutation). Runtime `load_live_pack`/`clear_live_pack` refresh cached info, ghost, card, and HUD so switching/clearing never leaves a stale authored or live cost. `scripts/smoke_world_live_pack.sh` drives the real scene twice (same marker/output/checksum), checks live preview/UI/charge/site/treasury, forged authored override, unpriced refusal, clear/revert, EN/DE strings and fail-fast CLI errors, and is registered in the standalone UI smoke list (`WORLD_LIVE_PACK_SMOKE status=ok checks=<n> loaded=1 identity=1 ghost=1 ui=1 charge=1 forged=1 unpriced=1 cleared=1 revert=1 i18n=1 readonly=1 checksum=<16 hex>`).
+
 ## Offline save/content identity check (2026-12-29)
 
 `townsmith-content save inspect <save.json> --content-dir <dir>` validates a save's recorded live content identity against an on-disk directory without loading a world or modifying the save. Without `--content-dir`, `save inspect` output is unchanged (text and `--json`).

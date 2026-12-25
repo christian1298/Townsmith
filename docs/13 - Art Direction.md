@@ -382,7 +382,7 @@ scripts once.
 |---|---|
 | Main menu, Settings, and language packs | `main_menu.gd` |
 | Save slots | `save_slots.gd` |
-| HUD, build strip, clock, F1 dashboard shell, and sections index | `world_placement.gd`, `time_controls.gd`, `dashboard_index.gd` |
+| HUD, build strip, clock, F1 dashboard shell, and sections index | `world_placement.gd`, `time_controls.gd`, `dashboard_index.gd` (the opt-in live-pack status line uses the existing HUD muted text role; the placement-preview live price tag uses the existing card value role) |
 | Performance HUD and debug stats column | `perf_hud.gd`, `world_placement.gd` |
 | Pause menu (including Save As and quit confirm) | `pause_menu.gd` |
 | Mod manager | `mod_manager.gd` |

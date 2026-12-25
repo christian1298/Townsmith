@@ -751,6 +751,10 @@ Wave 101 adds the Dark/Light theme strings (`base.ui.menu.settings.theme*` and t
 
 Wave 102-103 adds the High contrast theme label and its accessibility hint, plus strings for the pack theme, light-mode surface fixes and theme matrix, with EN/DE parity and pseudo-locale 120/240 bounds. Editor keys grew with the objective-card migration (editor stays **399**) and content stays at 34. The world table holds **7562** keys; Wave 102-103 floors are `editor=399`, `world=7562`, `content=34`.
 
+### Wave 104 localization additions (2026-12-25)
+
+Wave 104 adds EN/DE strings for the world live-pack HUD status and the placement-preview live price tag (`base.ui.hud.live_pack`, `base.ui.placement_stats.live_price`), with EN/DE parity and pseudo-locale 120/240 bounds. The live-pack refusal modal reuses `base.ui.modal.cannot_place` with the bridge's raw refusal message. No editor keys were added (editor stays **399**) and content stays at 34. The world table holds **7564** keys; Wave 104 floors are `editor=399`, `world=7564`, `content=34`.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.

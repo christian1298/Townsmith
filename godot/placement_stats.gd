@@ -537,18 +537,24 @@ func _row_text(field: String) -> String:
 			var total := float(_state.get("material_cost", 0.0))
 			if not is_finite(total) or total < 0.0:
 				return NOT_AVAILABLE
+			var cost_text := ""
 			if _state.has("first_payment"):
 				var first := float(_state.get("first_payment", 0.0))
 				if not is_finite(first) or first < 0.0:
 					first = 0.0
-				return _t(
+				cost_text = _t(
 					"base.ui.placement_stats.cost_value",
 					"{total} total · {first} first payment",
 					{"total": _float(total, 0), "first": _float(first, 2)})
-			return _t(
-				"base.ui.placement_stats.cost_total_only",
-				"{total} total",
-				{"total": _float(total, 0)})
+			else:
+				cost_text = _t(
+					"base.ui.placement_stats.cost_total_only",
+					"{total} total",
+					{"total": _float(total, 0)})
+			if str(_state.get("pricing_source", "")) == "live":
+				cost_text += " · " + _t(
+					"base.ui.placement_stats.live_price", "Live pack price")
+			return cost_text
 		"materials":
 			if not _state.has("solid_voxels"):
 				return NOT_AVAILABLE
