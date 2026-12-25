@@ -1274,6 +1274,31 @@ fn content_pack_list_json<T: serde::Serialize>(value: &T) -> String {
     })
 }
 
+/// Build one validated [`LiveContent`] from an already-discovered pack.
+///
+/// The base layer is empty in this slice, matching the server's
+/// `--live-pack` resolution: the pack's documents are merged, validated, and
+/// checksummed as a standalone layer. The returned value owns the runtime
+/// definitions; no bridge state is changed here.
+fn build_live_content(pack: &LoaderPack) -> Result<LiveContent, (&'static str, String)> {
+    let merged = merge_content_documents(std::slice::from_ref(pack))
+        .map_err(|e| (e.code(), e.to_string()))?;
+    let content = CoreRuntimeContent::build(
+        &ContentDocuments::empty(),
+        Some(&merged.content_documents()),
+    )
+    .map_err(|e| (e.code(), e.to_string()))?;
+    let definitions = content.definition_counts().total();
+    let checksum = content.documents_checksum().to_string();
+    Ok(LiveContent {
+        pack_id: pack.id.clone(),
+        pack_version: pack.version.clone(),
+        definitions,
+        checksum,
+        content,
+    })
+}
+
 /// Resolve exactly one pack into a validated [`LiveContent`].
 ///
 /// The base layer is empty in this slice, matching the server's
@@ -1286,22 +1311,7 @@ fn resolve_live_content(dir: &str, pack_id: &str) -> Result<LiveContent, (&'stat
         "content.live_pack_missing",
         format!("no content pack `{pack_id}` in {dir}"),
     ))?;
-    let version = pack.version.clone();
-    let merged = merge_content_documents(&[pack]).map_err(|e| (e.code(), e.to_string()))?;
-    let content = CoreRuntimeContent::build(
-        &ContentDocuments::empty(),
-        Some(&merged.content_documents()),
-    )
-    .map_err(|e| (e.code(), e.to_string()))?;
-    let definitions = content.definition_counts().total();
-    let checksum = content.documents_checksum().to_string();
-    Ok(LiveContent {
-        pack_id: pack_id.to_string(),
-        pack_version: version,
-        definitions,
-        checksum,
-        content,
-    })
+    build_live_content(&pack)
 }
 
 /// Discover packs under `dir` and report them in resolved load order.
@@ -1349,6 +1359,426 @@ fn content_pack_list_error_json(error: &LoadError) -> String {
         status: "error",
         code: error.code(),
         message: error.to_string(),
+    })
+}
+
+/// Maximum pack entries returned by `content_live_packs_json`.
+const MAX_LIVE_PACK_CATALOG_ENTRIES: usize = 256;
+/// Maximum UTF-8 bytes kept for one catalog entry path.
+const MAX_LIVE_PACK_CATALOG_PATH_BYTES: usize = 512;
+/// Maximum UTF-8 bytes kept for one catalog error message.
+const MAX_LIVE_PACK_CATALOG_MESSAGE_BYTES: usize = 512;
+/// Maximum UTF-8 bytes kept for one top-level catalog error line.
+const MAX_LIVE_PACK_CATALOG_ERROR_BYTES: usize = 768;
+
+/// Truncate diagnostic text on a UTF-8 boundary so bridge responses stay bounded.
+fn bounded_catalog_text(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &input[..end])
+}
+
+/// Per-kind definition counts for one valid catalog pack.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct LivePackDefinitionCounts {
+    materials: usize,
+    props: usize,
+    rooms: usize,
+    recipes: usize,
+    buildings: usize,
+    tech: usize,
+}
+
+fn live_pack_counts(content: &CoreRuntimeContent) -> LivePackDefinitionCounts {
+    let counts = content.definition_counts();
+    LivePackDefinitionCounts {
+        materials: counts.materials,
+        props: counts.props,
+        rooms: counts.rooms,
+        recipes: counts.recipes,
+        buildings: counts.buildings,
+        tech: counts.tech,
+    }
+}
+
+/// One candidate pack in the read-only live-pack catalog.
+#[derive(serde::Serialize)]
+struct LivePackCatalogEntry {
+    id: Option<String>,
+    version: Option<String>,
+    namespace: Option<String>,
+    path: String,
+    status: &'static str,
+    valid: bool,
+    definitions: usize,
+    counts: LivePackDefinitionCounts,
+    checksum: Option<String>,
+    code: Option<&'static str>,
+    message: Option<String>,
+}
+
+impl LivePackCatalogEntry {
+    fn error(
+        path: &Path,
+        id: Option<String>,
+        version: Option<String>,
+        namespace: Option<String>,
+        code: &'static str,
+        message: String,
+    ) -> Self {
+        Self {
+            id,
+            version,
+            namespace,
+            path: bounded_catalog_text(&path.to_string_lossy(), MAX_LIVE_PACK_CATALOG_PATH_BYTES),
+            status: "error",
+            valid: false,
+            definitions: 0,
+            counts: LivePackDefinitionCounts::default(),
+            checksum: None,
+            code: Some(code),
+            message: Some(bounded_catalog_text(
+                &message,
+                MAX_LIVE_PACK_CATALOG_MESSAGE_BYTES,
+            )),
+        }
+    }
+}
+
+/// Success payload for `content_live_packs_json`.
+#[derive(serde::Serialize)]
+struct LivePackCatalog {
+    status: &'static str,
+    format_version: u32,
+    count: usize,
+    valid: usize,
+    invalid: usize,
+    truncated: bool,
+    omitted: usize,
+    entries: Vec<LivePackCatalogEntry>,
+    errors: Vec<String>,
+}
+
+fn catalog_error_json(code: &'static str, message: String) -> String {
+    content_pack_list_json(&ContentPackListError {
+        status: "error",
+        code,
+        message: bounded_catalog_text(&message, MAX_LIVE_PACK_CATALOG_MESSAGE_BYTES),
+    })
+}
+
+/// Refuse pack files whose canonical target escapes the pack directory.
+///
+/// `ContentDocuments::from_pack_dir` reads the six fixed document names and
+/// the loader reads `mod.json`/`*.mod.json`; checking confinement before
+/// either call keeps a symlink from pulling bytes from outside the pack. A
+/// missing file is allowed here because the document layer treats it as empty
+/// and the loader reports its own missing-manifest error.
+fn validate_live_pack_file_confinement(pack_root: &Path) -> Result<(), (&'static str, String)> {
+    let mut names: Vec<String> = [
+        "mod.json",
+        "materials.json",
+        "props.json",
+        "rooms.json",
+        "recipes.json",
+        "buildings.json",
+        "tech.json",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let entries = std::fs::read_dir(pack_root).map_err(|source| {
+        (
+            "content.io",
+            format!("content I/O at {}: {source}", pack_root.to_string_lossy()),
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| {
+            (
+                "content.io",
+                format!("content I/O at {}: {source}", pack_root.to_string_lossy()),
+            )
+        })?;
+        if let Some(name) = entry.file_name().to_str() {
+            if name.ends_with(".mod.json") && !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    for name in names {
+        let candidate = pack_root.join(&name);
+        match std::fs::symlink_metadata(&candidate) {
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err((
+                    "content.io",
+                    format!("content I/O at {}: {source}", candidate.to_string_lossy()),
+                ));
+            }
+            Ok(_) => {
+                let resolved = std::fs::canonicalize(&candidate).map_err(|source| {
+                    (
+                        "content.io",
+                        format!("content I/O at {}: {source}", candidate.to_string_lossy()),
+                    )
+                })?;
+                if !resolved.starts_with(pack_root) {
+                    return Err((
+                        "content.path_escape",
+                        format!(
+                            "pack file {name} in {} escapes the pack directory",
+                            pack_root.to_string_lossy()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate and resolve one immediate pack directory without wall-clock or bridge state.
+fn scan_live_pack_candidate(canonical_root: &Path, candidate: &Path) -> LivePackCatalogEntry {
+    let canonical_pack = match std::fs::canonicalize(candidate) {
+        Ok(path) => path,
+        Err(source) => {
+            return LivePackCatalogEntry::error(
+                candidate,
+                None,
+                None,
+                None,
+                "content.io",
+                format!("content I/O at {}: {source}", candidate.to_string_lossy()),
+            );
+        }
+    };
+    if canonical_pack == canonical_root || !canonical_pack.starts_with(canonical_root) {
+        return LivePackCatalogEntry::error(
+            candidate,
+            None,
+            None,
+            None,
+            "content.path_escape",
+            format!(
+                "pack directory {} escapes the mods root",
+                candidate.to_string_lossy()
+            ),
+        );
+    }
+    if let Err((code, message)) = validate_live_pack_file_confinement(&canonical_pack) {
+        return LivePackCatalogEntry::error(candidate, None, None, None, code, message);
+    }
+    let pack = match LoaderPack::from_dir(candidate) {
+        Ok(pack) => pack,
+        Err(error) => {
+            return LivePackCatalogEntry::error(
+                candidate,
+                None,
+                None,
+                None,
+                error.code(),
+                error.to_string(),
+            );
+        }
+    };
+    let id = pack.id.clone();
+    let version = pack.version.clone();
+    let namespace = pack.namespace.clone();
+    match build_live_content(&pack) {
+        Ok(live) => LivePackCatalogEntry {
+            id: Some(id),
+            version: Some(version),
+            namespace: Some(namespace),
+            path: bounded_catalog_text(
+                &candidate.to_string_lossy(),
+                MAX_LIVE_PACK_CATALOG_PATH_BYTES,
+            ),
+            status: "ok",
+            valid: true,
+            definitions: live.definitions,
+            counts: live_pack_counts(&live.content),
+            checksum: Some(live.checksum),
+            code: None,
+            message: None,
+        },
+        Err((code, message)) => LivePackCatalogEntry::error(
+            candidate,
+            Some(id),
+            Some(version),
+            Some(namespace),
+            code,
+            message,
+        ),
+    }
+}
+
+/// Discover live-pack candidates under `dir` without activating any pack.
+///
+/// The root must be an absolute local directory without `..`. Immediate child
+/// directories are read in sorted path order; files are skipped and symlinked
+/// directories are resolved only after verifying they stay under the canonical
+/// root. Each candidate is parsed with the core loader and built through the
+/// shared live-content path, so checksums and definitions match
+/// `load_live_content`. Duplicate parsed IDs fail closed as
+/// `content.duplicate_id` for the otherwise-valid entries. Results are sorted
+/// by pack ID (unknown-ID errors after known IDs, by path), capped at
+/// [`MAX_LIVE_PACK_CATALOG_ENTRIES`], and bounded in path/message length.
+/// Read-only: it never locks or mutates the bridge's live/content slots, world,
+/// industry, saves, or checksums, and survives poisoned locks.
+fn content_live_packs_json_for_dir(raw: &str) -> String {
+    let dir = match content_dir_from_arg(raw) {
+        Ok(dir) => dir,
+        Err(error) => return catalog_error_json(error.code, error.message),
+    };
+    let metadata = match std::fs::metadata(&dir) {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return catalog_error_json(
+                "content.directory_missing",
+                format!("content directory {} does not exist", dir.to_string_lossy()),
+            );
+        }
+        Err(source) => {
+            return catalog_error_json(
+                "content.io",
+                format!("content I/O at {}: {source}", dir.to_string_lossy()),
+            );
+        }
+    };
+    if !metadata.is_dir() {
+        return catalog_error_json(
+            "content.not_a_directory",
+            format!("{} is not a directory", dir.to_string_lossy()),
+        );
+    }
+    let canonical_root = match std::fs::canonicalize(&dir) {
+        Ok(path) => path,
+        Err(source) => {
+            return catalog_error_json(
+                "content.io",
+                format!("content I/O at {}: {source}", dir.to_string_lossy()),
+            );
+        }
+    };
+    let read_dir = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(source) => {
+            return catalog_error_json(
+                "content.io",
+                format!("content I/O at {}: {source}", dir.to_string_lossy()),
+            );
+        }
+    };
+    let mut candidates = Vec::new();
+    for entry in read_dir {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(source) => {
+                return catalog_error_json(
+                    "content.io",
+                    format!("content I/O at {}: {source}", dir.to_string_lossy()),
+                );
+            }
+        };
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(source) => {
+                return catalog_error_json(
+                    "content.io",
+                    format!("content I/O at {}: {source}", path.to_string_lossy()),
+                );
+            }
+        };
+        if file_type.is_dir() {
+            candidates.push(path);
+        } else if file_type.is_symlink()
+            && std::fs::metadata(&path).is_ok_and(|target| target.is_dir())
+        {
+            // Keep the link as a candidate only so confinement can report an
+            // escape deterministically; the target is never read before that.
+            candidates.push(path);
+        }
+    }
+    candidates.sort();
+    let total_candidates = candidates.len();
+    let truncated = total_candidates > MAX_LIVE_PACK_CATALOG_ENTRIES;
+    let omitted = total_candidates.saturating_sub(MAX_LIVE_PACK_CATALOG_ENTRIES);
+    candidates.truncate(MAX_LIVE_PACK_CATALOG_ENTRIES);
+
+    let mut entries: Vec<LivePackCatalogEntry> = candidates
+        .iter()
+        .map(|candidate| scan_live_pack_candidate(&canonical_root, candidate))
+        .collect();
+
+    let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &entries {
+        if let Some(id) = entry.id.as_deref() {
+            *id_counts.entry(id.to_owned()).or_default() += 1;
+        }
+    }
+    for entry in &mut entries {
+        if !entry.valid {
+            continue;
+        }
+        let Some(id) = entry.id.as_deref() else {
+            continue;
+        };
+        let count = id_counts.get(id).copied().unwrap_or(0);
+        if count > 1 {
+            entry.status = "error";
+            entry.valid = false;
+            entry.definitions = 0;
+            entry.counts = LivePackDefinitionCounts::default();
+            entry.checksum = None;
+            entry.code = Some("content.duplicate_id");
+            entry.message = Some(format!(
+                "duplicate pack id `{id}` is declared by {count} directories"
+            ));
+        }
+    }
+
+    entries.sort_by(|left, right| {
+        let left_known = left.id.is_some();
+        let right_known = right.id.is_some();
+        (!left_known)
+            .cmp(&(!right_known))
+            .then_with(|| left.id.cmp(&right.id))
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.code.cmp(&right.code))
+            .then_with(|| left.message.cmp(&right.message))
+    });
+
+    let valid = entries.iter().filter(|entry| entry.valid).count();
+    let errors: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            let code = entry.code?;
+            let message = entry.message.as_deref().unwrap_or("");
+            let id = entry.id.as_deref().unwrap_or("-");
+            Some(bounded_catalog_text(
+                &format!("id={id} path={} code={code} message={message}", entry.path),
+                MAX_LIVE_PACK_CATALOG_ERROR_BYTES,
+            ))
+        })
+        .collect();
+    let count = entries.len();
+    content_pack_list_json(&LivePackCatalog {
+        status: "ok",
+        format_version: 1,
+        count,
+        valid,
+        invalid: count.saturating_sub(valid),
+        truncated,
+        omitted,
+        entries,
+        errors,
     })
 }
 
@@ -1935,6 +2365,46 @@ impl TownsmithCore {
     #[func]
     fn content_packs_json(&self, dir: String) -> String {
         content_packs_json_for_dir(&dir)
+    }
+
+    /// Read-only live-pack catalog for the mod manager and pack picker.
+    ///
+    /// `dir` must be an absolute local mods directory without `..`. The bridge
+    /// reads immediate child directories in sorted path order, validates each
+    /// candidate through the core loader and `RuntimeContent::build`, and
+    /// never activates, holds, or mutates the current `live_content` slot,
+    /// world, industry, saves, or checksums. Symlinked pack directories or
+    /// pack files that escape the root are refused; unreadable or missing
+    /// roots return a root error. Poisoned locks are irrelevant because this
+    /// function takes none.
+    ///
+    /// On success, returns one JSON object:
+    ///
+    /// ```json
+    /// {"status":"ok","format_version":1,"count":1,"valid":1,"invalid":0,
+    ///  "truncated":false,"omitted":0,
+    ///  "entries":[{"id":"copper:age","version":"0.1.0",
+    ///              "namespace":"copper","path":"/abs/mods/copper-age",
+    ///              "status":"ok","valid":true,"definitions":11,
+    ///              "counts":{"materials":3,"props":3,"rooms":2,
+    ///                        "recipes":1,"buildings":1,"tech":1},
+    ///              "checksum":"blake3:...","code":null,"message":null}],
+    ///  "errors":[]}
+    /// ```
+    ///
+    /// Entries sort by pack ID, then bounded path; entries whose manifest
+    /// cannot provide an ID sort after known IDs by path. Invalid candidates
+    /// stay in `entries` with `status:"error"`, `valid:false`, zero counts,
+    /// `checksum:null`, and `code`/`message`; each also contributes one
+    /// bounded string to top-level `errors`. Duplicate parsed IDs fail closed
+    /// as `content.duplicate_id`. At most 256 entries are built
+    /// (`truncated`/`omitted` report the cap). On a root failure, returns
+    /// `{"status":"error","code":"...","message":"..."}` (`invalid_content_path`
+    /// for an empty/relative/`..` path, `content.directory_missing`,
+    /// `content.not_a_directory`, or `content.io`).
+    #[func]
+    fn content_live_packs_json(&self, dir: String) -> String {
+        content_live_packs_json_for_dir(&dir)
     }
 
     /// Resolve and hold one D-045 live content pack from a mods directory.
@@ -40226,7 +40696,10 @@ mod tests {
     }
 
     fn real_content_mods_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../content/mods")
+            .canonicalize()
+            .expect("canonical content/mods")
     }
 
     /// Write one live-pack fixture under `root/<pack-subdir>` with an explicit
@@ -41117,6 +41590,452 @@ mod tests {
         assert_eq!(
             first,
             TownsmithCore::default().content_packs_json(dir.to_string_lossy().into_owned())
+        );
+    }
+
+    fn loader_manifest(id: &str) -> String {
+        serde_json::json!({
+            "format_version": 1,
+            "id": id,
+            "version": "0.1.0"
+        })
+        .to_string()
+    }
+
+    fn write_catalog_pack(root: &Path, subdir: &str, id: &str, material: &str) -> PathBuf {
+        let pack = root.join(subdir);
+        write_content_file(&pack, "mod.json", loader_manifest(id).as_bytes());
+        write_content_file(
+            &pack,
+            "materials.json",
+            material_document(material).as_bytes(),
+        );
+        pack
+    }
+
+    fn parse_live_pack_catalog(json: &str) -> serde_json::Value {
+        serde_json::from_str(json).expect("live pack catalog is valid JSON")
+    }
+
+    #[test]
+    fn content_live_packs_json_matches_runtime_and_real_packs() {
+        let dir = real_content_mods_dir()
+            .canonicalize()
+            .expect("canonical content/mods");
+        let raw_dir = dir.to_string_lossy().into_owned();
+        let core = TownsmithCore::default();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(raw_dir.clone(), "copper:age".to_string()),
+        )
+        .expect("load live copper json");
+        assert_eq!(loaded["status"], "ok");
+        let live_before = core.live_content_json();
+        let summary_before = core
+            .content
+            .lock()
+            .expect("content")
+            .summary()
+            .expect("base summary");
+        let catalog_raw = core.content_live_packs_json(raw_dir.clone());
+        assert!(!catalog_raw.contains("NaN"));
+        let catalog = parse_live_pack_catalog(&catalog_raw);
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["format_version"], 1);
+        assert_eq!(catalog["count"], 2);
+        assert_eq!(catalog["valid"], 2);
+        assert_eq!(catalog["invalid"], 0);
+        assert_eq!(catalog["truncated"], false);
+        assert_eq!(catalog["omitted"], 0);
+        assert_eq!(catalog["errors"], serde_json::json!([]));
+        let entries = catalog["entries"].as_array().expect("entries array");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["id"], "copper:age");
+        assert_eq!(entries[1]["id"], "example:copper_age");
+
+        let copper = &entries[0];
+        assert_eq!(copper["version"], "0.1.0");
+        assert_eq!(copper["namespace"], "copper");
+        assert_eq!(
+            copper["path"],
+            dir.join("copper-age").to_string_lossy().into_owned()
+        );
+        assert_eq!(copper["status"], "ok");
+        assert_eq!(copper["valid"], true);
+        assert_eq!(copper["definitions"], 11);
+        assert_eq!(
+            copper["counts"],
+            serde_json::json!({
+                "materials": 3,
+                "props": 3,
+                "rooms": 2,
+                "recipes": 1,
+                "buildings": 1,
+                "tech": 1
+            })
+        );
+        assert_eq!(copper["checksum"], loaded["checksum"]);
+        assert!(copper["code"].is_null());
+        assert!(copper["message"].is_null());
+
+        // Every entry agrees with the single-pack load response and core build.
+        for entry in entries {
+            let id = entry["id"].as_str().expect("entry id");
+            let resolved = resolve_live_content(&raw_dir, id).expect("resolved live pack");
+            assert_eq!(entry["version"], resolved.pack_version);
+            assert_eq!(entry["definitions"], resolved.definitions);
+            assert_eq!(
+                entry["checksum"], resolved.checksum,
+                "checksum parity for {id}"
+            );
+            let mut counts = LivePackDefinitionCounts::default();
+            let core_counts = resolved.content.definition_counts();
+            counts.materials = core_counts.materials;
+            counts.props = core_counts.props;
+            counts.rooms = core_counts.rooms;
+            counts.recipes = core_counts.recipes;
+            counts.buildings = core_counts.buildings;
+            counts.tech = core_counts.tech;
+            assert_eq!(
+                entry["counts"],
+                serde_json::to_value(counts).expect("counts json")
+            );
+        }
+
+        // Catalog reads leave the held live pack and registry identity intact.
+        assert_eq!(core.live_content_json(), live_before);
+        let summary_after = core
+            .content
+            .lock()
+            .expect("content")
+            .summary()
+            .expect("summary after catalog");
+        assert_eq!(summary_after, summary_before);
+        assert_eq!(core.content_live_packs_json(raw_dir.clone()), catalog_raw);
+        assert_eq!(
+            catalog_raw,
+            TownsmithCore::default().content_live_packs_json(raw_dir)
+        );
+
+        let tutorial_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/mod")
+            .canonicalize()
+            .expect("examples/mod");
+        let tutorial = parse_live_pack_catalog(
+            &TownsmithCore::default()
+                .content_live_packs_json(tutorial_root.to_string_lossy().into_owned()),
+        );
+        assert_eq!(tutorial["status"], "ok");
+        assert_eq!(tutorial["count"], 1);
+        assert_eq!(tutorial["valid"], 1);
+        assert_eq!(tutorial["entries"][0]["id"], "tutorial:town");
+        assert_eq!(tutorial["entries"][0]["definitions"], 3);
+        assert!(tutorial["entries"][0]["checksum"]
+            .as_str()
+            .expect("tutorial checksum")
+            .starts_with("blake3:"));
+    }
+
+    #[test]
+    fn content_live_packs_json_reports_invalid_candidates_per_entry() {
+        let root = TempContentDir::new("catalog-invalid");
+        let valid = write_catalog_pack(root.path(), "valid", "catalog:valid", "catalog:wood");
+        let _ = valid;
+        let invalid_manifest = root.path().join("broken-manifest");
+        write_content_file(&invalid_manifest, "mod.json", b"{ not json");
+        let missing_manifest = root.path().join("missing-manifest");
+        std::fs::create_dir_all(&missing_manifest).expect("missing manifest dir");
+        let bad_doc =
+            write_catalog_pack(root.path(), "bad-doc", "catalog:bad_doc", "catalog:ignored");
+        write_content_file(&bad_doc, "materials.json", b"{ not json");
+
+        let core = TownsmithCore::default();
+        let raw = core.content_live_packs_json(root.as_str().to_owned());
+        let catalog = parse_live_pack_catalog(&raw);
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["count"], 4);
+        assert_eq!(catalog["valid"], 1);
+        assert_eq!(catalog["invalid"], 3);
+        assert_eq!(catalog["truncated"], false);
+        assert_eq!(catalog["omitted"], 0);
+        let entries = catalog["entries"].as_array().expect("entries");
+        let ids: Vec<Option<&str>> = entries.iter().map(|entry| entry["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![Some("catalog:bad_doc"), Some("catalog:valid"), None, None]
+        );
+
+        let bad_doc_entry = &entries[0];
+        assert_eq!(bad_doc_entry["version"], "0.1.0");
+        assert_eq!(bad_doc_entry["namespace"], "catalog");
+        assert_eq!(bad_doc_entry["status"], "error");
+        assert_eq!(bad_doc_entry["valid"], false);
+        assert_eq!(bad_doc_entry["definitions"], 0);
+        assert_eq!(
+            bad_doc_entry["counts"],
+            serde_json::json!({
+                "materials": 0, "props": 0, "rooms": 0,
+                "recipes": 0, "buildings": 0, "tech": 0
+            })
+        );
+        assert!(bad_doc_entry["checksum"].is_null());
+        assert_eq!(bad_doc_entry["code"], "docs.invalid_json");
+        assert!(bad_doc_entry["message"]
+            .as_str()
+            .expect("bad doc message")
+            .contains("invalid content document"));
+
+        let valid_entry = &entries[1];
+        assert_eq!(valid_entry["status"], "ok");
+        assert_eq!(valid_entry["valid"], true);
+        assert_eq!(valid_entry["definitions"], 1);
+        assert_eq!(valid_entry["counts"]["materials"], 1);
+        assert_eq!(valid_entry["counts"]["props"], 0);
+        assert!(valid_entry["checksum"]
+            .as_str()
+            .expect("valid checksum")
+            .starts_with("blake3:"));
+        assert!(valid_entry["code"].is_null());
+        assert!(valid_entry["message"].is_null());
+
+        // Unknown-ID errors sort by path after known IDs.
+        assert_eq!(
+            entries[2]["path"],
+            invalid_manifest.to_string_lossy().into_owned()
+        );
+        assert_eq!(entries[2]["code"], "content.invalid_manifest");
+        assert_eq!(
+            entries[3]["path"],
+            missing_manifest.to_string_lossy().into_owned()
+        );
+        assert_eq!(entries[3]["code"], "content.manifest_missing");
+        for entry in [&entries[2], &entries[3]] {
+            assert_eq!(entry["status"], "error");
+            assert_eq!(entry["valid"], false);
+            assert_eq!(entry["definitions"], 0);
+            assert!(entry["checksum"].is_null());
+            assert!(entry["message"].is_string());
+        }
+        assert_eq!(catalog["errors"].as_array().expect("errors").len(), 3);
+        assert_eq!(core.content_live_packs_json(root.as_str().to_owned()), raw);
+    }
+
+    #[test]
+    fn content_live_packs_json_handles_empty_missing_and_unsafe_roots() {
+        let empty = TempContentDir::new("catalog-empty");
+        write_content_file(empty.path(), "stray.mod.json", b"{}");
+        let catalog = parse_live_pack_catalog(
+            &TownsmithCore::default().content_live_packs_json(empty.as_str().to_owned()),
+        );
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["format_version"], 1);
+        assert_eq!(catalog["count"], 0);
+        assert_eq!(catalog["valid"], 0);
+        assert_eq!(catalog["invalid"], 0);
+        assert_eq!(catalog["entries"], serde_json::json!([]));
+        assert_eq!(catalog["errors"], serde_json::json!([]));
+
+        let missing = content_pack_fixture_dir("catalog-missing");
+        let _ = std::fs::remove_dir_all(&missing);
+        let missing_json = TownsmithCore::default()
+            .content_live_packs_json(missing.to_string_lossy().into_owned());
+        let missing_value = parse_live_pack_catalog(&missing_json);
+        assert_eq!(missing_value["status"], "error");
+        assert_eq!(missing_value["code"], "content.directory_missing");
+        assert!(missing_value.get("entries").is_none());
+
+        let file_root = content_pack_fixture_dir("catalog-file");
+        std::fs::create_dir_all(file_root.parent().expect("temp parent")).expect("temp parent");
+        std::fs::write(&file_root, b"not a directory").expect("write file root");
+        let file_json = TownsmithCore::default()
+            .content_live_packs_json(file_root.to_string_lossy().into_owned());
+        let file_value = parse_live_pack_catalog(&file_json);
+        assert_eq!(file_value["status"], "error");
+        assert_eq!(file_value["code"], "content.not_a_directory");
+        let _ = std::fs::remove_file(&file_root);
+
+        for (label, raw) in [
+            ("blank", "   ".to_string()),
+            ("relative", "content/mods".to_string()),
+            ("parent", "/tmp/../content/mods".to_string()),
+        ] {
+            let json = TownsmithCore::default().content_live_packs_json(raw);
+            let value = parse_live_pack_catalog(&json);
+            assert_eq!(value["status"], "error", "{label}");
+            assert_eq!(value["code"], "invalid_content_path", "{label}");
+            assert!(value["message"].as_str().expect("message").len() <= 512);
+        }
+    }
+
+    #[test]
+    fn content_live_packs_json_fails_closed_on_duplicate_ids() {
+        let root = TempContentDir::new("catalog-duplicate");
+        let first = write_catalog_pack(root.path(), "a-first", "dup:pack", "dup:first");
+        let second = write_catalog_pack(root.path(), "b-second", "dup:pack", "dup:second");
+        let raw = TownsmithCore::default().content_live_packs_json(root.as_str().to_owned());
+        let catalog = parse_live_pack_catalog(&raw);
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["count"], 2);
+        assert_eq!(catalog["valid"], 0);
+        assert_eq!(catalog["invalid"], 2);
+        let entries = catalog["entries"].as_array().expect("entries");
+        assert_eq!(entries[0]["path"], first.to_string_lossy().into_owned());
+        assert_eq!(entries[1]["path"], second.to_string_lossy().into_owned());
+        for entry in entries {
+            assert_eq!(entry["id"], "dup:pack");
+            assert_eq!(entry["status"], "error");
+            assert_eq!(entry["valid"], false);
+            assert_eq!(entry["code"], "content.duplicate_id");
+            assert_eq!(entry["definitions"], 0);
+            assert!(entry["checksum"].is_null());
+            assert!(entry["message"]
+                .as_str()
+                .expect("duplicate message")
+                .contains("dup:pack"));
+        }
+        assert_eq!(catalog["errors"].as_array().expect("errors").len(), 2);
+        assert_eq!(
+            TownsmithCore::default().content_live_packs_json(root.as_str().to_owned()),
+            raw
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_live_packs_json_refuses_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let outside = TempContentDir::new("catalog-outside");
+        let outside_pack = write_catalog_pack(outside.path(), "pack", "escape:pack", "escape:wood");
+        let root = TempContentDir::new("catalog-symlink");
+        symlink(&outside_pack, root.path().join("linked")).expect("symlink pack dir");
+        let inside = write_catalog_pack(root.path(), "inside", "inside:pack", "inside:wood");
+        let outside_doc = outside.path().join("outside-materials.json");
+        write_content_file(
+            outside.path(),
+            "outside-materials.json",
+            material_document("escape:doc").as_bytes(),
+        );
+        std::fs::remove_file(inside.join("materials.json")).expect("remove regular doc");
+        symlink(&outside_doc, inside.join("materials.json")).expect("symlink document");
+
+        let raw = TownsmithCore::default().content_live_packs_json(root.as_str().to_owned());
+        let catalog = parse_live_pack_catalog(&raw);
+        let serialized = catalog.to_string();
+        assert!(!serialized.contains("escape:pack"));
+        assert!(!serialized.contains("escape:doc"));
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["valid"], 0);
+        assert_eq!(catalog["invalid"], 2);
+        for entry in catalog["entries"].as_array().expect("entries") {
+            assert_eq!(entry["code"], "content.path_escape");
+            assert_eq!(entry["status"], "error");
+            assert_eq!(entry["valid"], false);
+            assert!(entry["checksum"].is_null());
+        }
+    }
+
+    #[test]
+    fn content_live_packs_json_survives_poisoned_locks_and_never_mutates_state() {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir()
+            .canonicalize()
+            .expect("canonical content/mods");
+        let raw_dir = dir.to_string_lossy().into_owned();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(raw_dir.clone(), "copper:age".to_string()),
+        )
+        .expect("load live copper");
+        assert_eq!(loaded["status"], "ok");
+        let live_before = core.live_content_json();
+        let content_before = core
+            .content
+            .lock()
+            .expect("content lock")
+            .summary()
+            .expect("content summary");
+        let world_before = core.world_placement_count();
+        let construction_before = core.construction.lock().expect("construction").checksum();
+        let economy_state_before = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map(|e| e.balance);
+        let industry_state_before = core.industry.lock().expect("industry").is_some();
+
+        for lock in ["live", "content"] {
+            let poisoned = catch_unwind(AssertUnwindSafe(|| {
+                if lock == "live" {
+                    let _guard = core.live_content.lock().expect("unpoisoned live lock");
+                    panic!("poison live content lock");
+                } else {
+                    let _guard = core.content.lock().expect("unpoisoned content lock");
+                    panic!("poison content lock");
+                }
+            }));
+            assert!(poisoned.is_err(), "{lock} lock poisoned");
+        }
+        assert!(core.live_content.is_poisoned());
+        assert!(core.content.is_poisoned());
+
+        let raw = core.content_live_packs_json(raw_dir);
+        let catalog = parse_live_pack_catalog(&raw);
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["valid"], 2);
+        assert_eq!(catalog["entries"][0]["checksum"], loaded["checksum"]);
+
+        assert_eq!(core.live_content_json(), live_before);
+        let content_after = core
+            .content
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .summary()
+            .expect("content summary");
+        assert_eq!(content_after, content_before);
+        assert_eq!(core.world_placement_count(), world_before);
+        assert_eq!(
+            core.construction.lock().expect("construction").checksum(),
+            construction_before
+        );
+        assert_eq!(
+            core.economy
+                .lock()
+                .expect("economy")
+                .as_ref()
+                .map(|e| e.balance),
+            economy_state_before
+        );
+        assert_eq!(
+            core.industry.lock().expect("industry").is_some(),
+            industry_state_before
+        );
+        assert!(core.live_content.is_poisoned());
+        assert!(core.content.is_poisoned());
+    }
+
+    #[test]
+    fn content_live_packs_json_caps_entries_deterministically() {
+        let root = TempContentDir::new("catalog-cap");
+        let total = MAX_LIVE_PACK_CATALOG_ENTRIES + 2;
+        for index in 0..total {
+            std::fs::create_dir_all(root.path().join(format!("pack-{index:03}")))
+                .expect("create candidate dir");
+        }
+        let raw = TownsmithCore::default().content_live_packs_json(root.as_str().to_owned());
+        let catalog = parse_live_pack_catalog(&raw);
+        assert_eq!(catalog["status"], "ok");
+        assert_eq!(catalog["count"], MAX_LIVE_PACK_CATALOG_ENTRIES);
+        assert_eq!(catalog["valid"], 0);
+        assert_eq!(catalog["invalid"], MAX_LIVE_PACK_CATALOG_ENTRIES);
+        assert_eq!(catalog["truncated"], true);
+        assert_eq!(catalog["omitted"], 2);
+        assert_eq!(
+            catalog["entries"].as_array().expect("entries").len(),
+            MAX_LIVE_PACK_CATALOG_ENTRIES
+        );
+        assert_eq!(
+            TownsmithCore::default().content_live_packs_json(root.as_str().to_owned()),
+            raw
         );
     }
 

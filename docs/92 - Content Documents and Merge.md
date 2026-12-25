@@ -117,6 +117,10 @@ The authoritative server's `content_definition` returns its summary (`kind`, `id
 
 The bridge headless smoke `scripts/smoke_content_definitions.sh` exercises all six kinds, missing IDs, unknown kinds, empty/cleared state, determinism, and read-only identity twice (`CONTENT_DEFINITIONS status=ok checks=488 kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 deterministic=1`); Rust tests cover the shared core helpers and server/bridge parity.
 
+### Live-pack catalog discovery
+
+The read-only bridge `content_live_packs_json(dir)` discovers immediate pack directories under an absolute mods root and validates each candidate through the same loader → `merge_content_documents` → `RuntimeContent::build` path as `load_live_content`/`resolve_live_content`, without activating any pack or touching the held `live_content` slot. Each entry reports `id`, `version`, `namespace`, bounded `path`, `status`/`valid`, total `definitions` plus per-kind `counts`, canonical `blake3:` `checksum`, and per-entry `code`/`message` for invalid manifests or content (for example `content.invalid_manifest`, `content.manifest_missing`, `content.path_escape`, `content.duplicate_id`, `docs.invalid_json`). Entries sort by pack ID then path (unknown-ID errors after known IDs), duplicates fail closed, and the response caps at 256 entries with `truncated`/`omitted`. Valid entries match `load_live_content`'s definitions and checksum exactly; root failures return `invalid_content_path`, `content.directory_missing`, `content.not_a_directory`, or `content.io`. Rust coverage is `cargo test -p godot_ext content_live_packs`; the twice-run bridge smoke is `scripts/smoke_live_pack_catalog.sh` (`LIVE_PACK_CATALOG status=ok checks=79 packs=2 valid=2 invalid=0 parity=1 errors=1 empty=1 readonly=1 deterministic=1`).
+
 ## 4. Tests
 
 `crates/core_city/src/content_docs.rs` covers the real example and Copper Age packs, missing files, partial packs, malformed JSON, unknown fields, negative numbers, non-UTF-8, versions 0 and 2, duplicate IDs, cross-kind IDs, malformed ID forms, the 4 MiB and 4,096-entry bounds, and directory errors.

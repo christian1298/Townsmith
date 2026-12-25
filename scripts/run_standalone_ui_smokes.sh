@@ -273,6 +273,7 @@ SMOKES=(
   smoke_content_read_only_freeze
   smoke_input_isolation
   smoke_content_definitions
+  smoke_live_pack_catalog
   smoke_world_live_pack
 )
 
