@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -236,6 +236,15 @@ The editor authoring contracts are separate from this M0 list. The same
 `thumbnail`, `metrics`, `playtest_session`, `doors`, `shapes`, `grid`,
 `selection`, `help`, `surface`, `chunk_mesh`); no editor contract is
 local-only. [[99 - Editor Roadmap]] §2 lists the set and its 33 s runtime.
+
+The standalone UI smoke registry has its own drift guard,
+`scripts/check_ui_smoke_registry.sh`: every tracked `scripts/smoke_*.sh` must
+be in `scripts/run_standalone_ui_smokes.sh`, the canonical M0 list, a CI job,
+or `scripts/ui_smoke_registry_allowlist.txt` with an explicit category and
+reason. It also validates registry uniqueness, executable scripts, and stale
+allowlist rows (`UI_SMOKE_REGISTRY status=ok scripts=427 registered=227
+m0=17 ci=134 allowlisted=59 missing=0 duplicate=0 unregistered=0 stale=0
+malformed=0`).
 
 ## 10. M0 playtest capture (2026-12-05)
 

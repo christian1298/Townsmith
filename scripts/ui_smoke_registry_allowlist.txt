@@ -1,0 +1,72 @@
+# Standalone smoke allowlist for scripts/check_ui_smoke_registry.sh.
+#
+# Every tracked scripts/smoke_*.sh must be accounted for by exactly one of:
+#   - scripts/run_standalone_ui_smokes.sh (the standalone UI smoke registry),
+#   - scripts/m0_smoke_list.sh (the canonical M0 smoke list),
+#   - .github/workflows/ci.yml (run directly by a CI job),
+#   - this file (an explicit, reason-bearing exception).
+#
+# Format: <smoke-script-basename-without-.sh> TAB <category> TAB <reason>
+# Categories: tooling, bench, server, editor, manual-ui.
+# A stale entry (missing or already covered elsewhere) fails the guard.
+# Prefer registering a new standalone UI smoke in
+# scripts/run_standalone_ui_smokes.sh over adding an exception here.
+smoke_1m_dryrun	tooling	bench 1m dry-run wrapper smoke; no Godot
+smoke_autosave_hitch	bench	evidence-only autosave hitch probe; not a gate
+smoke_ban_expiry	server	server operator ban-expiry CLI smoke
+smoke_bench_live	bench	interactive benchmark-screen live run; manual evidence
+smoke_bench_screen	bench	benchmark-screen fixture smoke; manual evidence
+smoke_bus_ui	manual-ui	Mayor bus-line UI smoke; manual outside the standalone registry
+smoke_campaign_perf	bench	campaign frame-time evidence probe; not a gate
+smoke_campaign_skip	manual-ui	tutorial skip/replay UI smoke; manual outside the standalone registry
+smoke_campaign_starter	manual-ui	M0 campaign starter UI smoke; manual outside the standalone registry
+smoke_cidr_bans	server	server operator CIDR ban CLI smoke
+smoke_crash_report	tooling	crash_report.sh self-test wrapper; no Godot
+smoke_dep_activation	server	authoritative server blueprint dependency smoke
+smoke_editor_back	editor	editor stats readout contract; not in the CI editor list
+smoke_editor_clipboard	editor	editor copy/paste contract; not in the CI editor list
+smoke_editor_door_config	editor	editor door configuration contract; not in the CI editor list
+smoke_editor_new	editor	editor new-blueprint reset contract; not in the CI editor list
+smoke_editor_remesh_atlas	tooling	headless cargo remesh bench smoke; no UI
+smoke_editor_warnings	editor	editor live-stats warning contract; not in the CI editor list
+smoke_education	manual-ui	dashboard education UI smoke; manual outside the standalone registry
+smoke_frame_gate	tooling	frame comparator self-test; no Godot
+smoke_frame_probe	tooling	frame_probe.sh --smoke wrapper; benchmark tooling
+smoke_full_playtest_session	manual-ui	combined world+editor playtest wrapper smoke; manual playtest tooling
+smoke_interest_preview	manual-ui	3D interest-view debug preview smoke; manual harness
+smoke_land_value	manual-ui	land-value panel UI smoke; manual outside the standalone registry
+smoke_language_pack	manual-ui	community language-pack UI smoke; manual outside the standalone registry
+smoke_live_pack_pricing	server	authoritative server live-pack pricing smoke
+smoke_m0	tooling	aggregate wrapper over scripts/m0_smoke_list.sh, not a leaf smoke
+smoke_main_menu_slots_copy	manual-ui	save-slot copy UI smoke; manual outside the standalone registry
+smoke_memory_probe	tooling	memory_probe.sh wrapper smoke; benchmark evidence
+smoke_metropolis_render	bench	metropolis render gate harness; evidence-only
+smoke_metropolis_voxel_gate	bench	metropolis voxel gate harness; evidence-only
+smoke_mod_manager	manual-ui	mod/pack manager panel UI smoke; manual outside the standalone registry
+smoke_movement_stress	bench	2,000-agent MultiMesh marker stress harness; not the 1M gate
+smoke_mp_settlement_ui	server	loopback server + connected settlement readout smoke
+smoke_package_build	tooling	package_build.sh --check wrapper; packaging tooling
+smoke_pedestrian_overlay	manual-ui	pedestrian overlay UI smoke; manual outside the standalone registry
+smoke_playtest_m0	manual-ui	M0 playtest capture profile smoke; manual playtest tooling
+smoke_playtest_probe	manual-ui	Q-101 telemetry probe smoke; manual playtest tooling
+smoke_playtest_triage	tooling	playtest triage summary smoke; no Godot
+smoke_reconnect_stress	server	server four-client reconnect stress smoke
+smoke_resource_apply	manual-ui	resource-pack texture fixture smoke; manual outside the standalone registry
+smoke_resource_world	server	loopback server + world resource-pack presentation smoke
+smoke_rollback_check	tooling	rollback_check.sh stub smoke; no Godot
+smoke_save_recovery	manual-ui	corrupt-save backup recovery UI smoke; manual outside the standalone registry
+smoke_served_bans	server	served loopback ban smoke
+smoke_server_status_panel	server	loopback server + status panel smoke
+smoke_settlement_embed	manual-ui	embedded settlement screen smoke; manual outside the standalone registry
+smoke_settlement_mp_probe	server	loopback server + settlement probe smoke
+smoke_settlement_screen	manual-ui	standalone settlement screen smoke; manual outside the standalone registry
+smoke_settlement_screen_connected	server	loopback server + connected settlement screen smoke
+smoke_settlement_screen_net	server	deterministic settlement network failure matrix
+smoke_settlement_screen_rejections	server	settlement rejection matrix with authoritative server smoke
+smoke_soak_24h	server	loopback server + Godot four-player soak smoke
+smoke_stream_order	manual-ui	headless streaming-order smoke; engine/manual, not UI registry
+smoke_terrain_cells	manual-ui	headless terrain chunk-cell border smoke; engine/manual, not UI registry
+smoke_tourism_markers	manual-ui	tourism markers UI smoke; manual outside the standalone registry
+smoke_tutorial_tools	manual-ui	tutorial next-steps guide UI smoke; manual outside the standalone registry
+smoke_ui_perf	bench	UI refresh throttling/perf guard; manual performance probe
+smoke_zone_mix	manual-ui	dashboard zone-mix UI smoke; manual outside the standalone registry
