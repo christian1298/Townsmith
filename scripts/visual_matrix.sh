@@ -32,10 +32,24 @@
 #   ./scripts/visual_matrix.sh --themes dark,light
 #   ./scripts/visual_matrix.sh --scales 100,200
 #   ./scripts/visual_matrix.sh --views hud,dashboard
+#   ./scripts/visual_matrix.sh --themes dark --json
 #   ./scripts/visual_matrix.sh --self-test           # fake capture, no Godot
 #
-# Options: --themes LIST, --scales LIST, --views LIST, --out DIR, --self-test.
-# Environment: GODOT, VISUAL_MATRIX_DIR, VISUAL_MATRIX_TIMEOUT.
+# Options: --themes LIST, --scales LIST, --views LIST, --out DIR, --json,
+# --self-test. Environment: GODOT, VISUAL_MATRIX_DIR, VISUAL_MATRIX_TIMEOUT.
+#
+# --json replaces the text markers on stdout with exactly one compact strict
+# JSON object. Capture child output stays in the work log (never stdout):
+#   success:  {"status":"ok","combos":N,"images":N,"out":"<out>"}
+#   failure:  {"status":"error","code":"<stable code>","message":"<bounded>"}
+#   self-test: {"status":"ok","cases":N}
+# `combos` counts the theme x scale captures and `images` the current run's
+# published PNGs, matching the text marker semantics. Every numeric field is a
+# validated non-negative integer serialized with JSON NaN/Infinity rejection;
+# messages are collapsed to one line and bounded to 512 characters. Errors keep
+# the text mode exit code. Strict arguments reject duplicate flags,
+# --json=VALUE, missing option values, unknown options, and stray positionals;
+# usage failures exit 2 with code invalid_arguments.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,14 +59,96 @@ CAPTURE_TIMEOUT="${VISUAL_MATRIX_TIMEOUT:-1800}"
 THEMES=""
 SCALES=""
 VIEWS=""
+THEMES_SET=0
+SCALES_SET=0
+VIEWS_SET=0
 SELF_TEST=0
 OUT_SET=0
+HELP=0
+JSON=0
+JSON_HINT=0
+
+for arg in "$@"; do
+	case "$arg" in
+		--json | --json=*) JSON_HINT=1 ;;
+	esac
+done
 
 MATRIX_THEMES=(dark light high_contrast)
 MATRIX_SCALES=(100 125 150 200)
 DEFAULT_THEMES="dark,light,high_contrast"
 DEFAULT_SCALES="100,150,200"
 DEFAULT_VIEWS="main_menu,settings,hud,dashboard,build_catalog,district_panel"
+
+# Collapse a diagnostic into one bounded single line.
+bounded_text() {
+	local text="$1" limit="${2:-512}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if (( ${#text} > limit )); then
+		text="${text:0:limit-3}..."
+	fi
+	printf '%s' "$text"
+}
+
+emit_error_json() {
+	local code="$1" message
+	message="$(bounded_text "$2" 512)"
+	python3 - "$code" "$message" <<'PY'
+import json
+import sys
+
+code, message = sys.argv[1], sys.argv[2]
+doc = {"status": "error", "code": code, "message": message}
+print(json.dumps(doc, separators=(",", ":"), ensure_ascii=True, allow_nan=False))
+PY
+}
+
+emit_success_json() {
+	local combos="$1" images="$2" out
+	out="$(bounded_text "$3" 512)"
+	python3 - "$combos" "$images" "$out" <<'PY'
+import json
+import sys
+
+
+def non_negative(name, raw):
+    if not raw.isdigit():
+        raise SystemExit(f"invalid {name}: {raw!r}")
+    return int(raw, 10)
+
+
+combos = non_negative("combos", sys.argv[1])
+images = non_negative("images", sys.argv[2])
+out = sys.argv[3]
+doc = {"status": "ok", "combos": combos, "images": images, "out": out}
+print(json.dumps(doc, separators=(",", ":"), ensure_ascii=True, allow_nan=False))
+PY
+}
+
+emit_selftest_json() {
+	local cases
+	cases="$(bounded_text "$1" 32)"
+	python3 - "$cases" <<'PY'
+import json
+import sys
+
+raw = sys.argv[1]
+if not raw.isdigit():
+    raise SystemExit(f"invalid cases: {raw!r}")
+doc = {"status": "ok", "cases": int(raw, 10)}
+print(json.dumps(doc, separators=(",", ":"), ensure_ascii=True, allow_nan=False))
+PY
+}
+
+json_fail() {
+	local code="$1" exit_code="$2" message
+	message="$(bounded_text "$3" 512)"
+	printf 'visual_matrix: %s: %s\n' "$code" "$message" >&2
+	emit_error_json "$code" "$message"
+	exit "$exit_code"
+}
 
 usage() {
 	cat <<'USAGE'
@@ -62,7 +158,9 @@ Usage: scripts/visual_matrix.sh [options]
   --scales LIST   Comma-separated UI scales (100,125,150,200; default 100,150,200)
   --views LIST    Comma-separated UI states (default all six)
   --out DIR       Output root (default: /tmp/opencode/ui-matrix)
-  --self-test     Run fake-capture regression cases (no Godot or display)
+  --json          Print exactly one compact strict-JSON object on stdout
+  --self-test     Run fake-capture regression cases (no Godot or display;
+                  combine with --json for {"status":"ok","cases":N})
   -h, --help      Show this help
 
 Writes <out>/<theme>/<scale>/<view>.png at 1920x1080 and never commits PNGs.
@@ -92,6 +190,19 @@ list_values() {
 	done
 }
 
+usage_error() {
+	local message="$1" show_usage="${2:-0}" bounded_message
+	bounded_message="$(bounded_text "$message" 240)"
+	printf 'visual_matrix: %s\n' "$bounded_message" >&2
+	if [ "$show_usage" -eq 1 ] && [ "$JSON_HINT" -eq 0 ]; then
+		usage >&2
+	fi
+	if [ "$JSON_HINT" -eq 1 ]; then
+		emit_error_json invalid_arguments "$(bounded_text "$message" 512)"
+	fi
+	exit 2
+}
+
 # validate_axis LABEL RAW FALLBACK ALLOWED...
 validate_axis() {
 	local label="$1" raw="$2" fallback="$3"
@@ -109,14 +220,12 @@ validate_axis() {
 			fi
 		done
 		if [ "$ok" -ne 1 ]; then
-			echo "visual_matrix: unknown $label: $item" >&2
-			exit 2
+			usage_error "unknown $label: $item" 0
 		fi
 		count=$((count + 1))
 	done
 	if [ "$count" -eq 0 ]; then
-		echo "visual_matrix: $label selected no value" >&2
-		exit 2
+		usage_error "$label selected no value" 0
 	fi
 }
 
@@ -129,6 +238,9 @@ clean_matrix_outputs() {
 	for theme in "${MATRIX_THEMES[@]}"; do
 		theme_dir="$OUT_DIR/$theme"
 		if [ -L "$theme_dir" ]; then
+			if [ "$JSON_HINT" -eq 1 ]; then
+				json_fail out_path_symlink 1 "matrix theme path is a symlink: $theme"
+			fi
 			echo "VISUAL_MATRIX status=error code=out_path_symlink path=$theme out=$OUT_DIR" >&2
 			exit 1
 		fi
@@ -136,6 +248,9 @@ clean_matrix_outputs() {
 		for scale in "${MATRIX_SCALES[@]}"; do
 			dir="$theme_dir/$scale"
 			if [ -L "$dir" ]; then
+				if [ "$JSON_HINT" -eq 1 ]; then
+					json_fail out_path_symlink 1 "matrix scale path is a symlink: $theme/$scale"
+				fi
 				echo "VISUAL_MATRIX status=error code=out_path_symlink path=$theme/$scale out=$OUT_DIR" >&2
 				exit 1
 			fi
@@ -225,6 +340,9 @@ FAKE
 		if [ "$rc" -ne "$expected_rc" ]; then
 			echo "VISUAL_MATRIX_SELFTEST case=$name status=fail reason=exit_$rc" >&2
 			cat "$log" "$err" >&2
+			if [ "$JSON" -eq 1 ]; then
+				emit_error_json selftest_failed "self-test case $name failed: exit $rc (expected $expected_rc)"
+			fi
 			exit 1
 		fi
 	}
@@ -234,8 +352,99 @@ FAKE
 		shift
 		if ! "$@"; then
 			echo "VISUAL_MATRIX_SELFTEST case=$name status=fail" >&2
+			if [ "$JSON" -eq 1 ]; then
+				emit_error_json selftest_failed "self-test case $name failed"
+			fi
 			exit 1
 		fi
+	}
+
+	# Strict JSON validator: exactly one trailing-newline-terminated line,
+	# parseable with NaN/Infinity constants rejected, canonical compact encoding.
+	json_check() {
+		python3 - "$@" <<'PY'
+import json
+import math
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+raw = open(path, "rb").read()
+if raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+    raise SystemExit("expected exactly one trailing-newline-terminated line")
+text = raw.decode("utf-8")
+
+
+def reject_constant(token):
+    raise ValueError(f"non_finite_constant={token}")
+
+
+def finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non_finite_number={token[:32]}")
+    return value
+
+
+doc = json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
+if not isinstance(doc, dict):
+    raise SystemExit("JSON document is not an object")
+
+
+def expected_count(name, raw_count):
+    if not raw_count.isdigit():
+        raise SystemExit(f"invalid expected {name}: {raw_count!r}")
+    return int(raw_count, 10)
+
+
+if mode == "ok":
+    out = sys.argv[3]
+    combos = expected_count("combos", sys.argv[4])
+    images = expected_count("images", sys.argv[5])
+    if list(doc) != ["status", "combos", "images", "out"]:
+        raise SystemExit(f"unexpected success keys: {list(doc)}")
+    if (
+        doc["status"] != "ok"
+        or type(doc["combos"]) is not int
+        or doc["combos"] != combos
+        or type(doc["images"]) is not int
+        or doc["images"] != images
+        or doc["out"] != out
+    ):
+        raise SystemExit(f"unexpected success object: {doc!r}")
+elif mode == "error":
+    code = sys.argv[3]
+    if list(doc) != ["status", "code", "message"]:
+        raise SystemExit(f"unexpected error keys: {list(doc)}")
+    message = doc["message"]
+    if (
+        doc["status"] != "error"
+        or doc["code"] != code
+        or not isinstance(message, str)
+        or not message
+        or len(message) > 512
+        or "\n" in message
+        or "\r" in message
+    ):
+        raise SystemExit(f"unexpected error object: {doc!r}")
+elif mode == "selftest":
+    if list(doc) != ["status", "cases"]:
+        raise SystemExit(f"unexpected selftest keys: {list(doc)}")
+    if (
+        doc["status"] != "ok"
+        or type(doc["cases"]) is not int
+        or doc["cases"] <= 0
+    ):
+        raise SystemExit(f"unexpected selftest object: {doc!r}")
+else:
+    raise SystemExit(f"unknown mode: {mode}")
+
+canonical = (
+    json.dumps(doc, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    + "\n"
+)
+if text != canonical:
+    raise SystemExit("not canonical compact JSON")
+PY
 	}
 
 	# 1. Stale matrix PNGs are removed and not counted; unrelated files stay.
@@ -294,80 +503,199 @@ FAKE
 	require symlink test "$(cat "$outside5/100/hud.png")" = outside
 	cases=$((cases + 1))
 
-	echo "VISUAL_MATRIX_SELFTEST cases=$cases status=ok"
+	# 6. --json success: one compact strict JSON object with canonical key order,
+	#    run-scoped counts, empty stderr, and deterministic repeated output.
+	local out6="$tmp/out-json-ok" saved6="$tmp/json-ok-first.json"
+	run_matrix json-ok 0 "$out6" --json --themes dark,light --scales 100,150 --views hud,dashboard
+	require json-ok test ! -s "$LAST_ERR"
+	require json-ok json_check "$LAST_OUT" ok "$out6" 4 8
+	require json-ok test "$(find "$out6" -name '*.png' -type f | wc -l | tr -d ' ')" -eq 8
+	cp "$LAST_OUT" "$saved6"
+	run_matrix json-ok-repeat 0 "$out6" --json --themes dark,light --scales 100,150 --views hud,dashboard
+	require json-ok-repeat test ! -s "$LAST_ERR"
+	require json-ok-repeat cmp "$saved6" "$LAST_OUT"
+	require json-ok-repeat json_check "$LAST_OUT" ok "$out6" 4 8
+	cases=$((cases + 1))
+
+	# 7. --self-test --json emits one strict JSON self-test object (nested child
+	#    skips this case so the recursion terminates deterministically).
+	if [ -z "${VISUAL_MATRIX_SELFTEST_CHILD:-}" ]; then
+		local child7_out="$tmp/selftest-json.out" child7_err="$tmp/selftest-json.err"
+		local child7_rc=0
+		set +e
+		VISUAL_MATRIX_SELFTEST_CHILD=1 bash "$ROOT/scripts/visual_matrix.sh" --self-test --json \
+			>"$child7_out" 2>"$child7_err"
+		child7_rc=$?
+		set -e
+		if [ "$child7_rc" -ne 0 ]; then
+			echo "VISUAL_MATRIX_SELFTEST case=json-selftest status=fail reason=exit_$child7_rc" >&2
+			cat "$child7_out" "$child7_err" >&2
+			if [ "$JSON" -eq 1 ]; then
+				emit_error_json selftest_failed "json selftest child exited $child7_rc"
+			fi
+			exit 1
+		fi
+		require json-selftest test ! -s "$child7_err"
+		require json-selftest json_check "$child7_out" selftest
+		cases=$((cases + 1))
+	fi
+
+	# 8. --json error paths stay one strict error object on stdout with the
+	#    same exit code and unchanged publish behavior.
+	local out8="$tmp/out-json-missing"
+	FAKE_MATRIX_MODE=missing FAKE_MATRIX_SKIP=dark/100/hud \
+		run_matrix json-missing 1 "$out8" --json --themes dark --scales 100 --views hud
+	require json-missing json_check "$LAST_OUT" error missing_output
+	require json-missing test -s "$LAST_ERR"
+	require json-missing test ! -e "$out8/dark/100/hud.png"
+	cases=$((cases + 1))
+
+	local out9="$tmp/out-json-unexpected"
+	FAKE_MATRIX_MODE=unexpected \
+		run_matrix json-unexpected 1 "$out9" --json --themes dark --scales 100 --views hud
+	require json-unexpected json_check "$LAST_OUT" error unexpected_output
+	require json-unexpected test -s "$LAST_ERR"
+	require json-unexpected test ! -e "$out9/dark/100/extra.png"
+	cases=$((cases + 1))
+
+	local out10="$tmp/out-json-symlink" outside10="$tmp/outside-json-symlink"
+	mkdir -p "$out10" "$outside10/100"
+	printf 'outside' > "$outside10/100/hud.png"
+	ln -s "$outside10" "$out10/dark"
+	run_matrix json-symlink 1 "$out10" --json --themes dark --scales 100 --views hud
+	require json-symlink json_check "$LAST_OUT" error out_path_symlink
+	require json-symlink test "$(cat "$outside10/100/hud.png")" = outside
+	cases=$((cases + 1))
+
+	# 9. Strict arguments remain strict with --json and emit parseable errors.
+	local out11="$tmp/out-json-args"
+	run_matrix json-dup 2 "$out11" --json --json --themes dark --scales 100 --views hud
+	require json-dup json_check "$LAST_OUT" error invalid_arguments
+	run_matrix json-eq 2 "$out11" --json=1 --themes dark --scales 100 --views hud
+	require json-eq json_check "$LAST_OUT" error invalid_arguments
+	run_matrix json-unknown 2 "$out11" --json --bogus
+	require json-unknown json_check "$LAST_OUT" error invalid_arguments
+	run_matrix json-axis 2 "$out11" --json --themes bogus --scales 100 --views hud
+	require json-axis json_check "$LAST_OUT" error invalid_arguments
+	run_matrix json-value 2 "$out11" --json --themes dark --scales 100 --views
+	require json-value json_check "$LAST_OUT" error invalid_arguments
+	run_matrix json-selftest-combo 2 "$out11" --json --self-test --views hud
+	require json-selftest-combo json_check "$LAST_OUT" error invalid_arguments
+	require json-value test ! -e "$out11"
+	cases=$((cases + 1))
+
+	if [ "$JSON" -eq 1 ]; then
+		emit_selftest_json "$cases"
+	else
+		echo "VISUAL_MATRIX_SELFTEST cases=$cases status=ok"
+	fi
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--themes)
-			shift
-			[ $# -gt 0 ] || { echo "visual_matrix: --themes needs a value" >&2; exit 2; }
-			THEMES="$1"
+			[ "$THEMES_SET" -eq 0 ] || usage_error "duplicate argument: --themes"
+			[ $# -ge 2 ] && [ "${2#-}" = "$2" ] || usage_error "--themes needs a value"
+			THEMES="$2"
+			THEMES_SET=1
+			shift 2
 			;;
 		--scales)
-			shift
-			[ $# -gt 0 ] || { echo "visual_matrix: --scales needs a value" >&2; exit 2; }
-			SCALES="$1"
+			[ "$SCALES_SET" -eq 0 ] || usage_error "duplicate argument: --scales"
+			[ $# -ge 2 ] && [ "${2#-}" = "$2" ] || usage_error "--scales needs a value"
+			SCALES="$2"
+			SCALES_SET=1
+			shift 2
 			;;
 		--views)
-			shift
-			[ $# -gt 0 ] || { echo "visual_matrix: --views needs a value" >&2; exit 2; }
-			VIEWS="$1"
+			[ "$VIEWS_SET" -eq 0 ] || usage_error "duplicate argument: --views"
+			[ $# -ge 2 ] && [ "${2#-}" = "$2" ] || usage_error "--views needs a value"
+			VIEWS="$2"
+			VIEWS_SET=1
+			shift 2
 			;;
 		--out)
-			shift
-			[ $# -gt 0 ] || { echo "visual_matrix: --out needs a value" >&2; exit 2; }
-			OUT_DIR="$1"
+			[ "$OUT_SET" -eq 0 ] || usage_error "duplicate argument: --out"
+			[ $# -ge 2 ] && [ "${2#-}" = "$2" ] || usage_error "--out needs a value"
+			OUT_DIR="$2"
 			OUT_SET=1
+			shift 2
+			;;
+		--json)
+			[ "$JSON" -eq 0 ] || usage_error "duplicate argument: --json"
+			JSON=1
+			shift
+			;;
+		--json=*)
+			usage_error "invalid argument: $1"
 			;;
 		--self-test)
-			[ "$SELF_TEST" -eq 0 ] || { echo "visual_matrix: duplicate --self-test" >&2; exit 2; }
+			[ "$SELF_TEST" -eq 0 ] || usage_error "duplicate --self-test"
 			SELF_TEST=1
+			shift
 			;;
-		-h|--help) usage; exit 0 ;;
+		--self-test=*)
+			usage_error "invalid argument: $1"
+			;;
+		-h|--help)
+			[ "$HELP" -eq 0 ] || usage_error "duplicate argument: $1"
+			HELP=1
+			shift
+			;;
+		-*)
+			usage_error "unknown option: $1" 1
+			;;
 		*)
-			echo "visual_matrix: unknown option: $1" >&2
-			usage >&2
-			exit 2
+			usage_error "unknown option: $1" 1
 			;;
 	esac
-	shift
 done
 
+if [ "$HELP" -eq 1 ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		usage_error "--help cannot be combined with --json" 0
+	fi
+	usage
+	exit 0
+fi
+
 if [ "$SELF_TEST" -eq 1 ]; then
-	if [ -n "$THEMES" ] || [ -n "$SCALES" ] || [ -n "$VIEWS" ] || [ "$OUT_SET" -eq 1 ]; then
-		echo "visual_matrix: --self-test cannot be combined with other options" >&2
-		exit 2
+	if [ "$THEMES_SET" -ne 0 ] || [ "$SCALES_SET" -ne 0 ] || [ "$VIEWS_SET" -ne 0 ] || [ "$OUT_SET" -ne 0 ]; then
+		usage_error "--self-test cannot be combined with other options" 0
 	fi
 	self_test
 	exit 0
 fi
 
 if [ -z "$OUT_DIR" ]; then
-	echo "visual_matrix: --out must not be empty" >&2
-	exit 2
+	usage_error "--out must not be empty" 0
 fi
 while [ "$OUT_DIR" != "/" ] && [ "${OUT_DIR%/}" != "$OUT_DIR" ]; do
 	OUT_DIR="${OUT_DIR%/}"
 done
 if [ "$OUT_DIR" = "/" ]; then
-	echo "visual_matrix: refusing to use / as --out" >&2
-	exit 2
-fi
-
-if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
-	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
-	exit 2
-fi
-if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-	echo "VISUAL_MATRIX status=error code=no_display (set DISPLAY or WAYLAND_DISPLAY, or run under xvfb-run)" >&2
-	exit 2
+	usage_error "refusing to use / as --out" 0
 fi
 
 validate_axis theme "$THEMES" "$DEFAULT_THEMES" "${MATRIX_THEMES[@]}"
 validate_axis scale "$SCALES" "$DEFAULT_SCALES" "${MATRIX_SCALES[@]}"
 validate_axis view "$VIEWS" "$DEFAULT_VIEWS" \
 	main_menu settings hud dashboard build_catalog district_panel
+
+if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail godot_missing 2 "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)"
+	fi
+	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
+	exit 2
+fi
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail no_display 2 "DISPLAY or WAYLAND_DISPLAY is not set (or run under xvfb-run)"
+	fi
+	echo "VISUAL_MATRIX status=error code=no_display (set DISPLAY or WAYLAND_DISPLAY, or run under xvfb-run)" >&2
+	exit 2
+fi
 
 mapfile -t theme_values < <(list_values "$THEMES" "$DEFAULT_THEMES")
 mapfile -t scale_values < <(list_values "$SCALES" "$DEFAULT_SCALES")
@@ -385,16 +713,24 @@ EXPECTED_REL=()
 mapfile -t EXPECTED_REL < <(printf '%s\n' "${expected_all[@]}" | LC_ALL=C sort -u)
 
 if ! mkdir -p "$OUT_DIR" 2>/dev/null || [ ! -d "$OUT_DIR" ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail out_dir 1 "cannot create output directory"
+	fi
 	echo "VISUAL_MATRIX status=error code=out_dir out=$OUT_DIR" >&2
 	exit 1
 fi
 
 WORK_DIR="${VISUAL_MATRIX_WORK_DIR:-/tmp/opencode/townsmith-visual-matrix/work}"
 SHARED_HOME="$WORK_DIR/home"
-rm -rf "$WORK_DIR"
-mkdir -p "$SHARED_HOME/data" "$SHARED_HOME/config" "$SHARED_HOME/cache"
 CAPTURE_DIR="$WORK_DIR/out"
-mkdir -p "$CAPTURE_DIR"
+if ! rm -rf "$WORK_DIR" 2>/dev/null \
+	|| ! mkdir -p "$SHARED_HOME/data" "$SHARED_HOME/config" "$SHARED_HOME/cache" "$CAPTURE_DIR" 2>/dev/null; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail work_dir 1 "cannot prepare capture work directory"
+	fi
+	echo "VISUAL_MATRIX status=error code=work_dir work=$WORK_DIR" >&2
+	exit 1
+fi
 LOG="$WORK_DIR/capture.log"
 
 extra_args=(--matrix)
@@ -421,16 +757,25 @@ XDG_DATA_HOME="$SHARED_HOME/data" \
 status=$?
 set -e
 if [ $status -ne 0 ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail capture_failed 1 "capture process failed with exit=$status"
+	fi
 	echo "VISUAL_MATRIX status=error code=capture_failed exit=$status log=$LOG" >&2
 	tail -n 20 "$LOG" >&2 || true
 	exit 1
 fi
 if ! grep -q '^VISUAL_CAPTURE status=ok ' "$LOG"; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail capture_marker 1 "capture log lacks a VISUAL_CAPTURE status=ok marker"
+	fi
 	echo "VISUAL_MATRIX status=error code=capture_marker log=$LOG" >&2
 	tail -n 20 "$LOG" >&2 || true
 	exit 1
 fi
 if grep -q '^VISUAL_CAPTURE_COMBO .* status=error' "$LOG"; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail capture_combo 1 "capture reported a failed combo"
+	fi
 	echo "VISUAL_MATRIX status=error code=capture_combo log=$LOG" >&2
 	grep '^VISUAL_CAPTURE_COMBO .* status=error' "$LOG" >&2 || true
 	exit 1
@@ -443,6 +788,9 @@ for rel in "${EXPECTED_REL[@]}"; do
 	fi
 done
 if [ "${#missing[@]}" -gt 0 ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail missing_output 1 "missing matrix outputs: count=${#missing[@]}"
+	fi
 	echo "VISUAL_MATRIX status=error code=missing_output count=${#missing[@]} log=$LOG" >&2
 	printf 'missing=%s\n' "${missing[@]}" >&2
 	exit 1
@@ -466,6 +814,9 @@ for theme in "${MATRIX_THEMES[@]}"; do
 	done
 done
 if [ "${#unexpected[@]}" -gt 0 ]; then
+	if [ "$JSON_HINT" -eq 1 ]; then
+		json_fail unexpected_output 1 "unexpected matrix outputs: count=${#unexpected[@]}"
+	fi
 	echo "VISUAL_MATRIX status=error code=unexpected_output count=${#unexpected[@]} log=$LOG" >&2
 	printf 'unexpected=%s\n' "${unexpected[@]}" >&2
 	exit 1
@@ -474,11 +825,20 @@ fi
 clean_matrix_outputs
 for rel in "${EXPECTED_REL[@]}"; do
 	dest="$OUT_DIR/$rel"
-	mkdir -p "$(dirname "$dest")"
-	cp -- "$CAPTURE_DIR/$rel" "$dest"
+	if ! mkdir -p "$(dirname "$dest")" || ! cp -- "$CAPTURE_DIR/$rel" "$dest"; then
+		if [ "$JSON_HINT" -eq 1 ]; then
+			json_fail publish_failed 1 "cannot publish matrix output: $rel"
+		fi
+		echo "VISUAL_MATRIX status=error code=publish_failed path=$rel out=$OUT_DIR" >&2
+		exit 1
+	fi
 done
 
 IMAGES="${#EXPECTED_REL[@]}"
 COMBOS="$(grep -c '^VISUAL_CAPTURE_COMBO ' "$LOG" || true)"
-grep '^VISUAL_CAPTURE_COMBO ' "$LOG" || true
-echo "VISUAL_MATRIX status=ok combos=$COMBOS images=$IMAGES out=$OUT_DIR log=$LOG"
+if [ "$JSON_HINT" -eq 1 ]; then
+	emit_success_json "$COMBOS" "$IMAGES" "$OUT_DIR"
+else
+	grep '^VISUAL_CAPTURE_COMBO ' "$LOG" || true
+	echo "VISUAL_MATRIX status=ok combos=$COMBOS images=$IMAGES out=$OUT_DIR log=$LOG"
+fi

@@ -551,6 +551,9 @@ matrix: every theme at every UI scale, 54 PNGs at 1920x1080.
 ./scripts/visual_matrix.sh                       # full 3 x 3 x 6 matrix
 ./scripts/visual_matrix.sh --themes dark,light
 ./scripts/visual_matrix.sh --scales 100,200 --views hud,dashboard
+./scripts/visual_matrix.sh --themes dark,light --json
+./scripts/visual_matrix.sh --self-test           # fake capture, no Godot
+./scripts/visual_matrix.sh --self-test --json
 ```
 
 - Output: `/tmp/opencode/ui-matrix/<theme>/<scale>/<view>.png`
@@ -561,7 +564,27 @@ matrix: every theme at every UI scale, 54 PNGs at 1920x1080.
   other files under `<out>` are left untouched, and `images=` counts only the
   files produced by this run. Missing or unexpected matrix PNGs fail the run.
   `./scripts/visual_matrix.sh --self-test` checks this with a fake capture and
-  needs neither Godot nor a display.
+  needs neither Godot nor a display; `--self-test --json` prints one strict
+  self-test object `{"status":"ok","cases":N}`.
+- `--json` replaces the text markers on stdout with exactly one compact strict
+  JSON object: success is
+  `{"status":"ok","combos":N,"images":N,"out":"<out>"}` and a failure is
+  `{"status":"error","code":"<stable code>","message":"<bounded>"}` with the
+  text mode exit code (`capture_failed`, `capture_marker`, `capture_combo`,
+  `missing_output`, `unexpected_output`, `out_path_symlink`, `out_dir`,
+  `work_dir`, `publish_failed`, `godot_missing`, `no_display`,
+  `selftest_failed`, or `invalid_arguments` for usage). `combos` counts the
+  theme × scale captures and `images` the current run's published PNGs,
+  matching text mode. Capture
+  child output stays in the work log and never appears on stdout; key order is
+  fixed, messages are bounded to 512 characters, and every numeric field is a
+  validated non-negative integer serialized with NaN/Infinity rejection.
+  Arguments are strict: duplicate flags, `--json=VALUE`, missing option values,
+  unknown options, and stray positionals exit 2 (with a JSON error object when
+  `--json` was requested); `--self-test` combines only with `--json`.
+- The self-test also validates strict JSON parsing (rejecting `NaN`/`Infinity`
+  constants and non-finite floats) and single-line canonical output for the
+  JSON success, failure, and self-test paths.
 - The three matrix themes are the three Settings **Theme** modes
   (`dark`, `light`, `high_contrast`, §7.1), each applied through
   `UiTheme.apply_mode()`. The separate `high_contrast` **color mode**
