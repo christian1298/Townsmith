@@ -363,9 +363,10 @@ pub use tourism::{
 };
 pub use trades::{Trade, TradeError, TradePool};
 pub use traffic::{
-    edge_daily_capacity, travel_time_seconds, travel_time_seconds_congested, CommuteFlow,
-    CongestionEdge, CongestionReport, FlowField, FlowFieldCache, RoadGraph, RoadNode, TrafficError,
-    TrafficStats, CONGESTION_TOP_EDGES, DEFAULT_EDGE_DAILY_CAPACITY, DEFAULT_TRAVEL_SPEED_MPS,
+    edge_daily_capacity, edge_daily_capacity_width, travel_time_seconds,
+    travel_time_seconds_congested, CommuteFlow, CongestionEdge, CongestionReport, FlowField,
+    FlowFieldCache, RoadGraph, RoadNode, TrafficError, TrafficStats, CONGESTION_TOP_EDGES,
+    DEFAULT_EDGE_DAILY_CAPACITY, DEFAULT_EDGE_WIDTH_M, DEFAULT_TRAVEL_SPEED_MPS,
     MAX_CONGESTION_EDGES, MAX_CONGESTION_FACTOR, MAX_CONGESTION_FLOWS,
     MAX_CONGESTION_TRIPS_PER_FLOW, MAX_TRAFFIC_NODES, MAX_TRAFFIC_ROADS,
 };
