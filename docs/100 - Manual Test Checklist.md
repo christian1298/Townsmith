@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - qa
@@ -772,8 +772,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | E-62 | Run `GODOT=/path/to/godot bash scripts/smoke_focus_audit.sh` and `smoke_theme_matrix.sh`. | Every focusable control in 20 scenes is reachable and each ring is closed (`FOCUS_AUDIT status=ok scenes=20 controls=412 rings=1 orphans=0`); the theme matrix resolves 10 surfaces in 3 modes with AA contrast (`THEME_MATRIX status=ok modes=3 surfaces=10 checks=72 contrast=1`). |
 | E-63 | Run `CARGO_TARGET_DIR=... cargo test -p core_blueprint -p core_world --test property_roundtrip --test property_delta` and `bash scripts/bench_ui_theme.sh`. | Seeded property tests (240 + 300 cases) prove byte-identical save/world-delta roundtrips and corruption rejection; `UI_THEME_BENCH ... status=ok` guards theme builds at ~0.24 ms against a 5 ms budget. |
 
-> [!warning] The vote UI is not wired into the shipped client
-> The 3D client displays authoritative pause state and can host a developer time-vote panel in a smoke, but it sends no vote command. The same client is a short-lived deterministic exchange and does not mount the HUD time cluster. The cluster's `MODE_SERVER` contract — read-only unless `time.control`, vote affordance only when the host reports one is possible, and admin signal → existing `time_control` command — is covered by `TIME_CONTROLS` and the protocol/vote harnesses. Wiring the cluster into a long-lived multiplayer gameplay client remains a known scope gap, not an E-route blocker.
+> [!warning] The vote UI is not wired into the long-lived gameplay client
+> The debug 3D client displays authoritative pause state and, with the opt-in `--time-vote` path, drives real `time_vote` commands through the developer panel (`scripts/smoke_mp_time_vote.sh`); without the flag it sends no vote command. The same client is a short-lived deterministic exchange and does not mount the HUD time cluster. The cluster's `MODE_SERVER` contract — read-only unless `time.control`, vote affordance only when the host reports one is possible, and admin signal → existing `time_control` command — is covered by `TIME_CONTROLS` and the protocol/vote harnesses. Wiring the cluster into a long-lived multiplayer gameplay client remains a known scope gap, not an E-route blocker.
 
 **Pass / Fail / Notes:**
 

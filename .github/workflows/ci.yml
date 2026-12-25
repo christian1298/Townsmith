@@ -332,7 +332,8 @@ jobs:
             smoke_mp_world_client \
             smoke_mp_placement \
             smoke_mp_placement_ui \
-            smoke_mp_move; do
+            smoke_mp_move \
+            smoke_mp_time_vote; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
