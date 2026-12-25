@@ -33,9 +33,13 @@ empty when nothing was compared. No paths or timestamps are included.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import math
 import statistics
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,9 +70,16 @@ def metric(report: dict[str, Any], name: str) -> float:
     if not isinstance(results, dict):
         raise SystemExit(error_exit("missing_results"))
     value = results.get(name)
-    if not isinstance(value, (int, float)) or value != value or value <= 0:
+    # bool is a subclass of int in Python; a JSON true/false is not a metric.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SystemExit(error_exit(f"invalid_metric name={name}"))
-    return float(value)
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        raise SystemExit(error_exit(f"invalid_metric name={name}"))
+    if not math.isfinite(number) or number <= 0:
+        raise SystemExit(error_exit(f"invalid_metric name={name}"))
+    return number
 
 
 def route_id(report: dict[str, Any]) -> str:
@@ -155,6 +166,11 @@ def compare(
 
     fps_delta = pct_change(base_fps, cand_fps)
     p95_delta = pct_change(base_p95, cand_p95)
+    # Finite positive inputs can still overflow a ratio (for example a tiny
+    # baseline and a huge candidate); never let an infinite delta reach a
+    # comparison or JSON output.
+    if not math.isfinite(fps_delta) or not math.isfinite(p95_delta):
+        raise SystemExit(error_exit("non_finite_delta"))
     fields: dict[str, float | str] = {
         "baseline_fps": round(base_fps, 1),
         "candidate_fps": round(cand_fps, 1),
@@ -204,6 +220,7 @@ def emit(evaluation: Evaluation, as_json: bool) -> int:
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=True,
+                allow_nan=False,
             )
         )
     elif evaluation.passed:
@@ -253,6 +270,178 @@ def self_test() -> int:
     # Median of an odd sample is what a 3-run summary already reports; assert
     # the helper keeps the arithmetic stable for the smoke fixture.
     check(statistics.median([59.0, 60.0, 61.0]) == 60.0, "median")
+
+    def run_cli(argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = main(argv)
+            except SystemExit as error:
+                code = error.code if isinstance(error.code, int) else 2
+        return code, out.getvalue(), err.getvalue()
+
+    def strict_loads(text: str) -> Any:
+        def reject(token: str) -> Any:
+            raise ValueError(f"non_finite_json token={token}")
+
+        return json.loads(text, parse_constant=reject)
+
+    def report_text(
+        fps: str | None = "60.0",
+        p95: str | None = "16.0",
+        mode: str = "windowed",
+    ) -> str:
+        results = []
+        if fps is not None:
+            results.append(f'"fps_avg":{fps}')
+        if p95 is not None:
+            results.append(f'"frametime_ms_p95":{p95}')
+        headless = "true" if mode == "headless" else "false"
+        return (
+            '{"headless":' + headless + ',"mode":"' + mode + '",'
+            '"results":{' + ",".join(results) + '},'
+            '"route":{"id":"phase0_city_late"},"suite":"frame_probe"}'
+        )
+
+    with tempfile.TemporaryDirectory(prefix="townsmith-frame-compare-") as raw:
+        tmpdir = Path(raw)
+        baseline_path = tmpdir / "baseline.json"
+        candidate_path = tmpdir / "candidate.json"
+
+        # --json pass and regression reports are strict JSON with finite metrics.
+        baseline_path.write_text(report_text(), encoding="utf-8")
+        candidate_path.write_text(report_text("60.4", "15.9"), encoding="utf-8")
+        code, out, err = run_cli(
+            [
+                "--baseline",
+                str(baseline_path),
+                "--candidate",
+                str(candidate_path),
+                "--json",
+            ]
+        )
+        try:
+            payload = strict_loads(out)
+        except (ValueError, json.JSONDecodeError):
+            payload = None
+        check(
+            code == 0
+            and not err
+            and isinstance(payload, dict)
+            and payload.get("status") == "ok"
+            and payload.get("reason") == "ok"
+            and out.count("\n") == 1
+            and isinstance(payload.get("metrics"), dict)
+            and all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in payload["metrics"].values()
+            ),
+            "json_pass_strict",
+        )
+
+        candidate_path.write_text(report_text("54.0", "16.0"), encoding="utf-8")
+        code, out, err = run_cli(
+            [
+                "--baseline",
+                str(baseline_path),
+                "--candidate",
+                str(candidate_path),
+                "--json",
+            ]
+        )
+        try:
+            payload = strict_loads(out)
+        except (ValueError, json.JSONDecodeError):
+            payload = None
+        check(
+            code == 1
+            and not err
+            and isinstance(payload, dict)
+            and payload.get("status") == "error"
+            and payload.get("reason") == "fps_regression"
+            and out.count("\n") == 1,
+            "json_fail_strict",
+        )
+
+        # Every invalid metric shape is rejected with exit 2 and the stable
+        # error marker, for both metrics and both reports.
+        invalid_values: list[tuple[str, str | None, bool]] = [
+            ("1e309", "1e309", True),
+            ("Infinity", "Infinity", True),
+            ("-Infinity", "-Infinity", True),
+            ("inf", "inf", False),
+            ("-inf", "-inf", False),
+            ("NaN", "NaN", True),
+            ("true", "true", True),
+            ("false", "false", True),
+            ("string", '"60.0"', True),
+            ("array", "[60.0]", True),
+            ("object", '{"value":60.0}', True),
+            ("null", "null", True),
+            ("zero", "0", True),
+            ("negative", "-1.0", True),
+            ("missing", None, True),
+        ]
+        original = report_text()
+        for token_label, token, expects_invalid_metric in invalid_values:
+            for metric_name in ("fps_avg", "frametime_ms_p95"):
+                for side in ("baseline", "candidate"):
+                    if metric_name == "fps_avg":
+                        text = report_text(fps=token)
+                    else:
+                        text = report_text(p95=token)
+                    if side == "baseline":
+                        baseline_path.write_text(text, encoding="utf-8")
+                        candidate_path.write_text(original, encoding="utf-8")
+                    else:
+                        baseline_path.write_text(original, encoding="utf-8")
+                        candidate_path.write_text(text, encoding="utf-8")
+                    code, out, err = run_cli(
+                        [
+                            "--baseline",
+                            str(baseline_path),
+                            "--candidate",
+                            str(candidate_path),
+                            "--json",
+                        ]
+                    )
+                    expected_detail = (
+                        f"invalid_metric name={metric_name}"
+                        if expects_invalid_metric
+                        else "invalid_json"
+                    )
+                    check(
+                        code == 2
+                        and out == ""
+                        and err.startswith(f"{MARKER} status=error ")
+                        and expected_detail in err,
+                        f"invalid_{token_label}_{metric_name}_{side}",
+                    )
+
+        # Finite positive inputs can still produce an infinite percent delta;
+        # it must be rejected rather than compared or serialized.
+        baseline_path.write_text(report_text("5e-324", "16.0"), encoding="utf-8")
+        candidate_path.write_text(report_text("1e308", "16.0"), encoding="utf-8")
+        code, out, err = run_cli(
+            [
+                "--baseline",
+                str(baseline_path),
+                "--candidate",
+                str(candidate_path),
+                "--json",
+            ]
+        )
+        check(
+            code == 2
+            and out == ""
+            and err.startswith(f"{MARKER} status=error ")
+            and "non_finite_delta" in err,
+            "non_finite_delta",
+        )
+
     print(f"FRAME_COMPARE_SELFTEST status=ok cases={cases}")
     return 0
 

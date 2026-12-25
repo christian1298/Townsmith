@@ -114,6 +114,7 @@ print(json.dumps(
     sort_keys=True,
     separators=(",", ":"),
     ensure_ascii=True,
+    allow_nan=False,
 ))
 PY
 }
@@ -252,7 +253,13 @@ error = os.environ.get("GATE_ERROR", "")
 if error:
     document["error"] = " ".join(error.split())[:240]
 
-print(json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+print(json.dumps(
+    document,
+    sort_keys=True,
+    separators=(",", ":"),
+    ensure_ascii=True,
+    allow_nan=False,
+))
 PY
 }
 
