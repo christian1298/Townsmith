@@ -2,19 +2,22 @@
 # Headless three-mode theme matrix for the key UI surfaces (docs/13 §7,
 # docs/102 §4).
 #
-# Builds the main menu, Settings overlay, HUD, F1 dashboard, build catalog,
-# district overview, pause menu, controls help, mod manager, and save picker
-# once in Dark, switches the live theme through Dark / Light / High contrast,
-# and requires every surface to resolve to the active palette (or to be an
-# unchanged pure Dark capture, which is printed as a follow-up), every
-# text/surface pair to clear WCAG AA, and every resolved surface to differ
-# across the three modes.
+# Builds the main menu, Settings overlay, HUD, F1 dashboard shell and its
+# sixteen sub-panels (sections index, demand, budget breakdown, happiness
+# breakdown, production, zone mix, zone growth, district budgets, events
+# summary, construction queue, service staffing, age roadmap, season, loans,
+# maintenance, advisor), build catalog, district overview, pause menu, controls
+# help, mod manager, and save picker once in Dark, switches the live theme
+# through Dark / Light / High contrast, and requires every surface to resolve
+# to the active palette (or to be an unchanged pure Dark capture, which is
+# printed as a follow-up), every text/surface pair to clear WCAG AA, and every
+# resolved surface to differ across the three modes.
 #
 # Imports once (with the usual single retry for a clean worktree), then runs
 # `godot/theme_matrix_smoke.tscn` twice under isolated XDG directories. Both
 # runs must print the same deterministic markers:
 #
-#   THEME_MATRIX status=ok modes=3 surfaces=10 checks=<n> contrast=1
+#   THEME_MATRIX status=ok modes=3 surfaces=26 checks=<n> contrast=1
 #
 # Captured (build-time-colour) surfaces, when any, are printed separately as
 # `THEME_MATRIX_CAPTURED` lines for the PR follow-up list. No display or human

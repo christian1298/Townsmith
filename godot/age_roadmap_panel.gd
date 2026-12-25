@@ -88,13 +88,13 @@ const STATUS_SORT_RANK := {
 
 ## Semantic row tones from the design system: current is the accent, next is
 ## informational, reached is success, and locked/unavailable recede to muted.
-const TEXT_COLOR := Design.TEXT
-const DETAIL_COLOR := Design.TEXT_MUTED
-const CURRENT_COLOR := Design.ACCENT
-const NEXT_COLOR := Design.INFO
-const REACHED_COLOR := Design.SUCCESS
-const LOCKED_COLOR := Design.TEXT_MUTED
-const REASON_COLOR := Design.ACCENT
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const CURRENT_ROLE := "accent"
+const NEXT_ROLE := "info"
+const REACHED_ROLE := "success"
+const LOCKED_ROLE := "text_muted"
+const REASON_ROLE := "accent"
 
 var _i18n
 var _title: Label
@@ -143,7 +143,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "AgeRoadmapTitle"
 	_title.add_theme_font_size_override("font_size", Design.TYPE_TITLE)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -152,7 +152,7 @@ func _init() -> void:
 	_summary.name = "AgeRoadmapSummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_summary.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_summary, &"font_color", TEXT_ROLE)
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
 	add_child(_summary)
@@ -161,7 +161,7 @@ func _init() -> void:
 	_reason.name = "AgeRoadmapReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reason.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
-	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason, &"font_color", REASON_ROLE)
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
 	_reason.visible = false
@@ -181,13 +181,13 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
 		button.add_theme_font_size_override("font_size", Design.TYPE_BODY)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-		button.add_theme_stylebox_override("normal", Design.row_style(Design.ROW_NORMAL))
-		button.add_theme_stylebox_override("hover", Design.row_style(Design.ROW_HOVER))
-		button.add_theme_stylebox_override("pressed", Design.row_style(Design.ROW_SELECTED))
-		button.add_theme_stylebox_override("focus", Design.row_style(Design.ROW_FOCUS))
+		Design.set_color_role(button, &"font_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
+		Design.set_style_role(button, &"normal", func() -> StyleBox: return Design.row_style(Design.ROW_NORMAL))
+		Design.set_style_role(button, &"hover", func() -> StyleBox: return Design.row_style(Design.ROW_HOVER))
+		Design.set_style_role(button, &"pressed", func() -> StyleBox: return Design.row_style(Design.ROW_SELECTED))
+		Design.set_style_role(button, &"focus", func() -> StyleBox: return Design.row_style(Design.ROW_FOCUS))
 		button.set_meta("age_roadmap_age", age)
 		button.pressed.connect(_on_row_pressed.bind(age))
 		block.add_child(button)
@@ -196,7 +196,7 @@ func _init() -> void:
 		detail.name = "%sDetail" % age.capitalize()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(detail, &"font_color", DETAIL_ROLE)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
 		block.add_child(detail)
@@ -232,7 +232,7 @@ func _init() -> void:
 	_status.name = "AgeRoadmapStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", Design.TYPE_CAPTION)
-	_status.add_theme_color_override("font_color", CURRENT_COLOR)
+	Design.set_color_role(_status, &"font_color", CURRENT_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -252,8 +252,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_update_action_availability()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func _notification(what: int) -> void:
@@ -1024,21 +1033,21 @@ func _set_row(
 	button.text = header
 	detail_label.text = detail
 	detail_label.visible = true
-	var color := DETAIL_COLOR
+	var role := DETAIL_ROLE
 	match status:
 		"current":
-			color = CURRENT_COLOR
+			role = CURRENT_ROLE
 		"next":
-			color = NEXT_COLOR
+			role = NEXT_ROLE
 		"reached":
-			color = REACHED_COLOR
+			role = REACHED_ROLE
 		"locked":
-			color = LOCKED_COLOR
+			role = LOCKED_ROLE
 		"unavailable":
-			color = REASON_COLOR
+			role = REASON_ROLE
 		_:
-			color = DETAIL_COLOR
-	button.add_theme_color_override("font_color", color)
+			role = DETAIL_ROLE
+	Design.set_color_role(button, &"font_color", role)
 	_texts[age] = header
 	_details[age] = detail
 	_a11y_names[age] = _clip(a11y_name, A11Y_NAME_LIMIT)
@@ -2488,6 +2497,14 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	Design.set_refresh_role(button, "panel_action", _render_action_button.bind(button))
+	_render_action_button(button)
+	button.accessibility_name = fallback
+	button.accessibility_description = fallback
+	return button
+
+
+func _render_action_button(button: Button) -> void:
 	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
 	for state in styles:
 		var style: StyleBoxFlat = styles[state]
@@ -2500,9 +2517,6 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
 	for item in colors:
 		button.add_theme_color_override(item, colors[item])
-	button.accessibility_name = fallback
-	button.accessibility_description = fallback
-	return button
 
 
 func _wire_focus_ring() -> void:

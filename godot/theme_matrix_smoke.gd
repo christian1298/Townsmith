@@ -18,15 +18,19 @@ extends Control
 ## - every text/surface pair clears WCAG AA in every mode (the ratio is
 ##   printed per surface and mode).
 ##
-## Surfaces: main menu, settings overlay, HUD, F1 dashboard, build catalog,
-## district overview, pause menu, controls help, mod manager, save picker.
+## Surfaces: main menu, settings overlay, HUD, F1 dashboard shell, the sixteen
+## F1 dashboard sub-panels (index, demand, budget breakdown, happiness
+## breakdown, production, zone mix, zone growth, district budgets, events
+## summary, construction queue, service staffing, age roadmap, season, loans,
+## maintenance, advisor), build catalog, district overview, pause menu,
+## controls help, mod manager, save picker.
 ##
 ## Run with:
 ##   godot --headless --fixed-fps 60 --path godot res://theme_matrix_smoke.tscn
 ##
 ## `scripts/smoke_theme_matrix.sh` runs it twice under isolated XDG
 ## directories and requires identical markers:
-##   THEME_MATRIX status=ok modes=3 surfaces=10 checks=<n> contrast=1
+##   THEME_MATRIX status=ok modes=3 surfaces=26 checks=<n> contrast=1
 
 const MainMenuScene = preload("res://main_menu.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
@@ -196,6 +200,14 @@ func _add_style_text(
 	})
 
 
+## F1 dashboard sub-panel: transparent section on the shared dashboard card,
+## sampled by its primary title text.
+func _add_dashboard_panel(id: String, panel) -> void:
+	_add_style_text(
+		id, _world.dashboard_panel, "panel", panel._title, "surface", "text"
+	)
+
+
 ## A surface whose background is a ColorRect fill.
 func _add_color_text(
 	id: String,
@@ -249,6 +261,25 @@ func _register_surfaces() -> void:
 		"f1_dashboard", _world.dashboard_panel, "panel",
 		_world.dashboard_title, "surface", "text"
 	)
+	# Sub-panels are transparent VBox sections hosted on the dashboard card.
+	# Their primary text is the panel title; the surface token is the card fill
+	# each section sits on, exactly as the shell check above resolves it.
+	_add_dashboard_panel("f1_dashboard_index", _world.dashboard_index)
+	_add_dashboard_panel("f1_demand", _world.demand_panel)
+	_add_dashboard_panel("f1_budget_breakdown", _world.budget_panel)
+	_add_dashboard_panel("f1_happiness_breakdown", _world.happiness_panel)
+	_add_dashboard_panel("f1_production", _world.production_panel)
+	_add_dashboard_panel("f1_zone_mix", _world.zone_mix_panel)
+	_add_dashboard_panel("f1_zone_growth", _world.zone_growth_panel)
+	_add_dashboard_panel("f1_district_budget", _world.district_budget_panel)
+	_add_dashboard_panel("f1_events_summary", _world.events_summary_panel)
+	_add_dashboard_panel("f1_construction_queue", _world.construction_queue_panel)
+	_add_dashboard_panel("f1_service_staffing", _world.service_staffing_panel)
+	_add_dashboard_panel("f1_age_roadmap", _world.age_roadmap_panel)
+	_add_dashboard_panel("f1_season", _world.season_panel)
+	_add_dashboard_panel("f1_loans", _world.loans_panel)
+	_add_dashboard_panel("f1_maintenance", _world.maintenance_panel)
+	_add_dashboard_panel("f1_advisor", _world.advisor_panel)
 	_add_style_text(
 		"build_catalog", _catalog._panel, "panel",
 		_catalog._title, "surface_alt", "text"

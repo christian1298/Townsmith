@@ -28,10 +28,9 @@ const ZONE_ORDER: Array[String] = [
 	"residential", "commercial", "industrial", "park",
 ]
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const Design = preload("res://ui_theme.gd")
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
 
 var _i18n
 var _title: Label
@@ -75,7 +74,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "ZoneMixTitle"
 	_title.add_theme_font_size_override("font_size", 15)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -84,7 +83,7 @@ func _init() -> void:
 	_scope.name = "ZoneMixScope"
 	_scope.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_scope.add_theme_font_size_override("font_size", 12)
-	_scope.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_scope, &"font_color", DETAIL_ROLE)
 	_scope.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scope.focus_mode = Control.FOCUS_NONE
 	add_child(_scope)
@@ -98,13 +97,13 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
 		button.add_theme_font_size_override("font_size", 13)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		Design.set_color_role(button, &"font_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
 		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		Design.set_style_role(button, &"focus", func() -> StyleBox: return _make_focus_ring())
 		button.set_meta("zone_mix_key", key)
 		button.pressed.connect(_on_row_pressed.bind(key))
 		add_child(button)
@@ -116,7 +115,7 @@ func _init() -> void:
 	_total = Label.new()
 	_total.name = "ZoneMixTotal"
 	_total.add_theme_font_size_override("font_size", 13)
-	_total.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_total, &"font_color", TEXT_ROLE)
 	_total.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_total.focus_mode = Control.FOCUS_NONE
 	add_child(_total)
@@ -125,7 +124,7 @@ func _init() -> void:
 	_mix.name = "ZoneMixContext"
 	_mix.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mix.add_theme_font_size_override("font_size", 11)
-	_mix.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_mix, &"font_color", DETAIL_ROLE)
 	_mix.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_mix.focus_mode = Control.FOCUS_NONE
 	add_child(_mix)
@@ -134,7 +133,7 @@ func _init() -> void:
 	_empty.name = "ZoneMixEmpty"
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty.add_theme_font_size_override("font_size", 12)
-	_empty.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_empty, &"font_color", DETAIL_ROLE)
 	_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_empty.focus_mode = Control.FOCUS_NONE
 	_empty.visible = false
@@ -158,7 +157,7 @@ func _init() -> void:
 	_status.name = "ZoneMixStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_status, &"font_color", DETAIL_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -177,7 +176,16 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -459,7 +467,7 @@ func _render_state(state: Dictionary) -> void:
 			})
 		var button: Button = _rows[index]
 		button.text = row_text_value
-		button.add_theme_color_override("font_color", TEXT_COLOR if has_rows else DETAIL_COLOR)
+		Design.set_color_role(button, &"font_color", TEXT_ROLE if has_rows else DETAIL_ROLE)
 		_a11y_names[key] = _clip(a11y_name_text, A11Y_NAME_LIMIT)
 		_a11y_descriptions[key] = _scope_a11y
 		button.accessibility_name = _a11y_names[key]
@@ -598,12 +606,7 @@ func _wire_action_neighbors() -> void:
 
 
 func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+	return Design.box(Color(Design.accent(), 0.14), Design.focus(), 2, 5, Vector4.ZERO)
 
 
 # --- copy / export ---------------------------------------------------------
@@ -1406,26 +1409,30 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_refresh_role(button, "panel_action", _render_action_button.bind(button))
+	_render_action_button(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
+
+
+func _render_action_button(button: Button) -> void:
+	var normal := Design.box(
+		Color(Design.surface_alt(), 0.72),
+		Color(Design.border_strong(), 0.8),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := Design.box(
+		Color(Design.surface_raised(), 0.85),
+		Color(Design.accent(), 0.7),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	for item in ["font_color", "font_focus_color", "font_hover_color", "font_pressed_color"]:
+		button.add_theme_color_override(item, Design.text())
 
 
 func _parse_counts(source) -> Dictionary:

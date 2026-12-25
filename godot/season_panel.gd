@@ -38,6 +38,7 @@ extends VBoxContainer
 
 const Weather = preload("res://weather.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const REVEAL_SECONDS := 0.10
 const A11Y_NAME_LIMIT := 120
@@ -96,12 +97,10 @@ const WIND_FALLBACK := {
 	"s": "S", "sw": "SW", "w": "W", "nw": "NW",
 }
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const REASON_COLOR := Color(0.94, 0.78, 0.58)
-const STATUS_COLOR := Color(0.62, 0.86, 0.66)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const REASON_ROLE := "accent"
+const STATUS_ROLE := "success"
 
 var _i18n
 var _title: Label
@@ -154,7 +153,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "SeasonTitle"
 	_title.add_theme_font_size_override("font_size", 15)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -163,7 +162,7 @@ func _init() -> void:
 	_reason.name = "SeasonReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reason.add_theme_font_size_override("font_size", 12)
-	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason, &"font_color", REASON_ROLE)
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
 	_reason.visible = false
@@ -182,13 +181,13 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
 		button.add_theme_font_size_override("font_size", 13)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		Design.set_color_role(button, &"font_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
 		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		Design.set_style_role(button, &"focus", func() -> StyleBox: return _make_focus_ring())
 		button.set_meta("season_key", key)
 		button.pressed.connect(_on_row_pressed.bind(key))
 		block.add_child(button)
@@ -197,7 +196,7 @@ func _init() -> void:
 		detail.name = "%sDetail" % key.capitalize()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail.add_theme_font_size_override("font_size", 12)
-		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(detail, &"font_color", DETAIL_ROLE)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
 		block.add_child(detail)
@@ -233,7 +232,7 @@ func _init() -> void:
 	_status.name = "SeasonStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", STATUS_COLOR)
+	Design.set_color_role(_status, &"font_color", STATUS_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -254,9 +253,18 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_wire_action_neighbors()
 	_sync_actions()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -1611,23 +1619,8 @@ func _make_action_button(label: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_refresh_role(button, "panel_action", _render_action_button.bind(button))
+	_render_action_button(button)
 	button.accessibility_name = label
 	button.accessibility_description = label
 	return button
@@ -2158,12 +2151,27 @@ func _wire_action_neighbors() -> void:
 
 
 func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+	return Design.box(Color(Design.accent(), 0.14), Design.focus(), 2, 5, Vector4.ZERO)
+
+
+
+func _render_action_button(button: Button) -> void:
+	var normal := Design.box(
+		Color(Design.surface_alt(), 0.72),
+		Color(Design.border_strong(), 0.8),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := Design.box(
+		Color(Design.surface_raised(), 0.85),
+		Color(Design.accent(), 0.7),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	for item in ["font_color", "font_focus_color", "font_hover_color", "font_pressed_color"]:
+		button.add_theme_color_override(item, Design.text())
 
 
 func _row_label(key: String) -> String:

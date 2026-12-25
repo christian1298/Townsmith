@@ -29,6 +29,7 @@ signal auto_grow_toggled(enabled: bool)
 
 const ContentI18n = preload("res://content_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const REVEAL_SECONDS := 0.10
 const EXPORT_DIR := "user://exports"
@@ -79,12 +80,10 @@ const A11Y_STATUS_LIMIT := 160
 const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const REASON_COLOR := Color(0.94, 0.78, 0.58)
-const CONFIRM_COLOR := Color(0.98, 0.88, 0.55)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const REASON_ROLE := "accent"
+const CONFIRM_ROLE := "accent"
 
 var _i18n
 var _title: Label
@@ -143,7 +142,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "ZoneGrowthTitle"
 	_title.add_theme_font_size_override("font_size", 15)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -152,7 +151,7 @@ func _init() -> void:
 	_summary.name = "ZoneGrowthSummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.add_theme_font_size_override("font_size", 13)
-	_summary.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_summary, &"font_color", TEXT_ROLE)
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
 	add_child(_summary)
@@ -161,18 +160,18 @@ func _init() -> void:
 	_reasons.name = "ZoneGrowthReasons"
 	_reasons.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reasons.add_theme_font_size_override("font_size", 12)
-	_reasons.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_reasons, &"font_color", DETAIL_ROLE)
 	_reasons.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reasons.focus_mode = Control.FOCUS_NONE
 	add_child(_reasons)
 
 	_candidate_label = _make_detail_label("ZoneGrowthCandidate")
-	_candidate_label.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_candidate_label, &"font_color", TEXT_ROLE)
 	_candidate_label.visible = false
 	add_child(_candidate_label)
 
 	_reason_label = _make_detail_label("ZoneGrowthPlanReason")
-	_reason_label.add_theme_color_override("font_color", REASON_COLOR)
+	Design.set_color_role(_reason_label, &"font_color", REASON_ROLE)
 	_reason_label.visible = false
 	add_child(_reason_label)
 
@@ -184,15 +183,15 @@ func _init() -> void:
 	_grow_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_grow_button.custom_minimum_size = Vector2(0.0, 28.0)
 	_grow_button.add_theme_font_size_override("font_size", 13)
-	_grow_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_grow_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	_grow_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	_grow_button.add_theme_color_override("font_disabled_color", DETAIL_COLOR)
+	Design.set_color_role(_grow_button, &"font_color", TEXT_ROLE)
+	Design.set_color_role(_grow_button, &"font_focus_color", TEXT_ROLE)
+	Design.set_color_role(_grow_button, &"font_hover_color", TEXT_ROLE)
+	Design.set_color_role(_grow_button, &"font_disabled_color", DETAIL_ROLE)
 	_grow_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	_grow_button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 	_grow_button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
 	_grow_button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
-	_grow_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_style_role(_grow_button, &"focus", func() -> StyleBox: return _make_focus_ring())
 	_grow_button.pressed.connect(_on_grow_pressed)
 	add_child(_grow_button)
 
@@ -204,15 +203,15 @@ func _init() -> void:
 	_auto_grow_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_auto_grow_button.custom_minimum_size = Vector2(0.0, 28.0)
 	_auto_grow_button.add_theme_font_size_override("font_size", 13)
-	_auto_grow_button.add_theme_color_override("font_color", TEXT_COLOR)
-	_auto_grow_button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	_auto_grow_button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	_auto_grow_button.add_theme_color_override("font_disabled_color", DETAIL_COLOR)
+	Design.set_color_role(_auto_grow_button, &"font_color", TEXT_ROLE)
+	Design.set_color_role(_auto_grow_button, &"font_focus_color", TEXT_ROLE)
+	Design.set_color_role(_auto_grow_button, &"font_hover_color", TEXT_ROLE)
+	Design.set_color_role(_auto_grow_button, &"font_disabled_color", DETAIL_ROLE)
 	_auto_grow_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	_auto_grow_button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 	_auto_grow_button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
 	_auto_grow_button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
-	_auto_grow_button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_style_role(_auto_grow_button, &"focus", func() -> StyleBox: return _make_focus_ring())
 	_auto_grow_button.pressed.connect(_on_auto_grow_pressed)
 	add_child(_auto_grow_button)
 
@@ -234,7 +233,7 @@ func _init() -> void:
 	_status.name = "ZoneGrowthStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_status, &"font_color", DETAIL_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -260,7 +259,7 @@ func _init() -> void:
 	_confirm_label.name = "ConfirmLabel"
 	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_label.add_theme_font_size_override("font_size", 12)
-	_confirm_label.add_theme_color_override("font_color", CONFIRM_COLOR)
+	Design.set_color_role(_confirm_label, &"font_color", CONFIRM_ROLE)
 	_confirm_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_confirm_label.focus_mode = Control.FOCUS_NONE
 	_confirm_box.add_child(_confirm_label)
@@ -284,8 +283,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
 	_sync_actions()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -2231,7 +2239,7 @@ func _make_detail_label(node_name: String) -> Label:
 	label.name = node_name
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("font_size", 12)
-	label.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(label, &"font_color", DETAIL_ROLE)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
 	return label
@@ -2244,7 +2252,7 @@ func _make_confirm_button(node_name: String) -> Button:
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size = Vector2(0.0, 30.0)
 	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_style_role(button, &"focus", func() -> StyleBox: return _make_focus_ring())
 	return button
 
 
@@ -2257,23 +2265,8 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_refresh_role(button, "panel_action", _render_action_button.bind(button))
+	_render_action_button(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -2374,12 +2367,27 @@ func _wire_action_neighbors() -> void:
 
 
 func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+	return Design.box(Color(Design.accent(), 0.14), Design.focus(), 2, 5, Vector4.ZERO)
+
+
+
+func _render_action_button(button: Button) -> void:
+	var normal := Design.box(
+		Color(Design.surface_alt(), 0.72),
+		Color(Design.border_strong(), 0.8),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := Design.box(
+		Color(Design.surface_raised(), 0.85),
+		Color(Design.accent(), 0.7),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	for item in ["font_color", "font_focus_color", "font_hover_color", "font_pressed_color"]:
+		button.add_theme_color_override(item, Design.text())
 
 
 func _reveal_settle_confirm() -> void:

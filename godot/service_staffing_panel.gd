@@ -26,6 +26,7 @@ extends VBoxContainer
 ##     filter result changes announce through a zero-alpha polite live region.
 
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -47,13 +48,11 @@ const MAX_EXPORT_ROWS := 1024
 const MAX_EXPORT_BYTES := 1_048_576
 const A11Y_STATUS_LIMIT := 160
 
-const TEXT_COLOR := Color(0.88, 0.91, 0.95)
-const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
-const STAFFED_COLOR := Color(0.58, 0.82, 0.62)
-const SHORT_COLOR := Color(0.96, 0.78, 0.45)
-const EMPTY_COLOR := Color(0.95, 0.52, 0.46)
-const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
-const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+const TEXT_ROLE := "text"
+const DETAIL_ROLE := "text_muted"
+const STAFFED_ROLE := "success"
+const SHORT_ROLE := "accent"
+const EMPTY_ROLE := "danger"
 
 var _i18n
 var _title: Label
@@ -107,7 +106,7 @@ func _init() -> void:
 	_title = Label.new()
 	_title.name = "ServiceStaffingTitle"
 	_title.add_theme_font_size_override("font_size", 15)
-	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_title, &"font_color", TEXT_ROLE)
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	add_child(_title)
@@ -116,7 +115,7 @@ func _init() -> void:
 	_summary.name = "ServiceStaffingSummary"
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.add_theme_font_size_override("font_size", 13)
-	_summary.add_theme_color_override("font_color", TEXT_COLOR)
+	Design.set_color_role(_summary, &"font_color", TEXT_ROLE)
 	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary.focus_mode = Control.FOCUS_NONE
 	add_child(_summary)
@@ -131,7 +130,7 @@ func _init() -> void:
 	_filter_label = Label.new()
 	_filter_label.name = "ServiceStaffingFilterLabel"
 	_filter_label.add_theme_font_size_override("font_size", 12)
-	_filter_label.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_filter_label, &"font_color", DETAIL_ROLE)
 	_filter_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_filter_label.focus_mode = Control.FOCUS_NONE
 	_filter_bar.add_child(_filter_label)
@@ -154,7 +153,7 @@ func _init() -> void:
 	_reason.name = "ServiceStaffingReason"
 	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reason.add_theme_font_size_override("font_size", 12)
-	_reason.add_theme_color_override("font_color", DETAIL_COLOR)
+	Design.set_color_role(_reason, &"font_color", DETAIL_ROLE)
 	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reason.focus_mode = Control.FOCUS_NONE
 	add_child(_reason)
@@ -163,7 +162,7 @@ func _init() -> void:
 	_filter_note.name = "ServiceStaffingNoMatch"
 	_filter_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_filter_note.add_theme_font_size_override("font_size", 12)
-	_filter_note.add_theme_color_override("font_color", SHORT_COLOR)
+	Design.set_color_role(_filter_note, &"font_color", SHORT_ROLE)
 	_filter_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_filter_note.focus_mode = Control.FOCUS_NONE
 	_filter_note.visible = false
@@ -184,13 +183,13 @@ func _init() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.custom_minimum_size = Vector2(0.0, 22.0)
 		button.add_theme_font_size_override("font_size", 13)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		Design.set_color_role(button, &"font_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
+		Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
 		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("focus", _make_focus_ring())
+		Design.set_style_role(button, &"focus", func() -> StyleBox: return _make_focus_ring())
 		button.set_meta("service_staffing_kind", kind)
 		button.pressed.connect(_on_row_pressed.bind(kind))
 		row.add_child(button)
@@ -199,7 +198,7 @@ func _init() -> void:
 		detail.name = "%sSites" % kind.capitalize()
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail.add_theme_font_size_override("font_size", 11)
-		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		Design.set_color_role(detail, &"font_color", DETAIL_ROLE)
 		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		detail.focus_mode = Control.FOCUS_NONE
 		row.add_child(detail)
@@ -229,7 +228,7 @@ func _init() -> void:
 	_status.name = "ServiceStaffingStatus"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_font_size_override("font_size", 11)
-	_status.add_theme_color_override("font_color", STAFFED_COLOR)
+	Design.set_color_role(_status, &"font_color", STAFFED_ROLE)
 	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.focus_mode = Control.FOCUS_NONE
 	_status.visible = false
@@ -250,8 +249,18 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if not get_tree().root.theme_changed.is_connected(apply_theme):
+		get_tree().root.theme_changed.connect(apply_theme)
 	_wire_focus_ring()
+	_wire_action_neighbors()
 	_sync_actions()
+
+
+## Re-resolve every recorded semantic role from the active theme mode. The
+## dashboard panels live under the HUD CanvasLayer, outside the root theme's
+## reach; visual only and safe to call repeatedly.
+func apply_theme() -> void:
+	Design.replay_roles(self)
 
 
 func configure(i18n) -> void:
@@ -1462,23 +1471,8 @@ func _make_action_button(fallback: String, node_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.custom_minimum_size = Vector2(112.0, 28.0)
 	button.add_theme_font_size_override("font_size", 12)
-	button.add_theme_color_override("font_color", TEXT_COLOR)
-	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
-	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
-	button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.1, 0.13, 0.17, 0.72)
-	normal.border_color = Color(0.35, 0.42, 0.5, 0.8)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(4)
-	normal.set_content_margin_all(4)
-	button.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.16, 0.2, 0.25, 0.85)
-	hover.border_color = Color(0.98, 0.78, 0.25, 0.7)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", hover)
-	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_refresh_role(button, "panel_action", _render_action_button.bind(button))
+	_render_action_button(button)
 	button.accessibility_name = fallback
 	button.accessibility_description = fallback
 	return button
@@ -1801,19 +1795,19 @@ func _set_row(
 	button.text = header
 	label.text = detail
 	label.visible = not detail.is_empty()
-	var color := DETAIL_COLOR
+	var role := DETAIL_ROLE
 	match status:
 		"staffed":
-			color = STAFFED_COLOR
+			role = STAFFED_ROLE
 		"short":
-			color = SHORT_COLOR
+			role = SHORT_ROLE
 		"empty":
-			color = EMPTY_COLOR
+			role = EMPTY_ROLE
 		"incomplete":
-			color = SHORT_COLOR
+			role = SHORT_ROLE
 		_:
-			color = DETAIL_COLOR
-	button.add_theme_color_override("font_color", color)
+			role = DETAIL_ROLE
+	Design.set_color_role(button, &"font_color", role)
 	_a11y_names[kind] = _clip(a11y_name, A11Y_NAME_LIMIT)
 	var description := a11y_description
 	if not reason.is_empty() and status != "staffed" and status != "unavailable":
@@ -2158,35 +2152,26 @@ func _filter_a11y_description(mode: String) -> String:
 
 
 func _style_filter_chip(chip: Button, selected: bool) -> void:
-	chip.add_theme_color_override(
-		"font_color",
-		Color(0.98, 0.86, 0.50) if selected else TEXT_COLOR
-	)
-	chip.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
-	chip.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
-	chip.add_theme_color_override(
-		"font_pressed_color", Color(0.98, 0.86, 0.50) if selected else TEXT_COLOR
-	)
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.18, 0.16, 0.11, 0.96) if selected \
-		else Color(0.09, 0.12, 0.16, 0.92)
-	normal.border_color = FOCUS_BORDER if selected else Color(0.30, 0.36, 0.44, 0.7)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(5)
-	normal.content_margin_left = 6.0
-	normal.content_margin_right = 6.0
-	normal.content_margin_top = 2.0
-	normal.content_margin_bottom = 2.0
-	chip.add_theme_stylebox_override("normal", normal)
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.15, 0.18, 0.22, 0.96)
-	hover.border_color = FOCUS_BORDER
-	chip.add_theme_stylebox_override("hover", hover)
-	var pressed := normal.duplicate() as StyleBoxFlat
-	pressed.bg_color = Color(0.18, 0.16, 0.11, 0.96)
-	pressed.border_color = Color(0.98, 0.78, 0.25, 0.9)
-	chip.add_theme_stylebox_override("pressed", pressed)
-	chip.add_theme_stylebox_override("focus", _make_focus_ring())
+	Design.set_color_role(chip, &"font_color", "accent" if selected else TEXT_ROLE)
+	Design.set_color_role(chip, &"font_focus_color", TEXT_ROLE)
+	Design.set_color_role(chip, &"font_hover_color", TEXT_ROLE)
+	Design.set_color_role(chip, &"font_pressed_color", "accent" if selected else TEXT_ROLE)
+	Design.set_style_role(chip, &"normal", func() -> StyleBox: return _make_chip_box(selected, false))
+	Design.set_style_role(chip, &"hover", func() -> StyleBox: return _make_chip_box(false, true))
+	Design.set_style_role(chip, &"pressed", func() -> StyleBox: return _make_chip_box(selected, false))
+	Design.set_style_role(chip, &"focus", func() -> StyleBox: return _make_focus_ring())
+
+
+func _make_chip_box(selected: bool, hover: bool) -> StyleBoxFlat:
+	var fill: Color = Design.surface_alt()
+	var border: Color = Color(Design.border_strong(), 0.7)
+	if hover:
+		fill = Design.surface_raised()
+		border = Design.accent()
+	elif selected:
+		fill = Color(Design.accent(), 0.18)
+		border = Design.accent()
+	return Design.box(fill, border, 1, 5, Vector4(6, 2, 6, 2))
 
 
 func _announce_filter_result() -> void:
@@ -2336,12 +2321,27 @@ func _wire_action_neighbors() -> void:
 
 
 func _make_focus_ring() -> StyleBoxFlat:
-	var ring := StyleBoxFlat.new()
-	ring.bg_color = FOCUS_FILL
-	ring.border_color = FOCUS_BORDER
-	ring.set_border_width_all(2)
-	ring.set_corner_radius_all(5)
-	return ring
+	return Design.box(Color(Design.accent(), 0.14), Design.focus(), 2, 5, Vector4.ZERO)
+
+
+
+func _render_action_button(button: Button) -> void:
+	var normal := Design.box(
+		Color(Design.surface_alt(), 0.72),
+		Color(Design.border_strong(), 0.8),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := Design.box(
+		Color(Design.surface_raised(), 0.85),
+		Color(Design.accent(), 0.7),
+		1, 4, Vector4(4, 4, 4, 4)
+	)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	for item in ["font_color", "font_focus_color", "font_hover_color", "font_pressed_color"]:
+		button.add_theme_color_override(item, Design.text())
 
 
 func _int_or_zero(value) -> int:
