@@ -34,7 +34,17 @@ extends Node3D
 ## additive `paused` field on every `snapshot` (missing means `false`; a non-bool
 ## value fails with the stable `snapshot_paused_type` code). A time-vote panel,
 ## when one is attached, receives the same value through `set_paused`, so the
-## panel and the HUD cannot disagree; this client adds no vote command path.
+## panel and the HUD cannot disagree.
+##
+## Time vote is an opt-in path: `--time-vote [--time-vote-script "..."]` runs
+## authoritative `time_vote` commands after the main view (or after welcome with
+## `--time-vote-peer`, for a second quorum session), feeds every server
+## `time_vote_status` into the real `godot/time_vote_panel.tscn`, records
+## `reject` replies without predicting or mutating server state, and refreshes
+## the authoritative snapshot before printing `MP_TIME_VOTE ...` and the normal
+## done marker. Script tokens are `call_pause`, `call_resume`, `yes`, `no`,
+## `cancel`, and `wait:<path>` (bounded trigger wait; sends nothing). Without
+## `--time-vote` neither the panel nor any vote command is created or sent.
 ##
 ## Screen-reader semantics: every persistent HUD field (status/error, session,
 ## tick/population/balance, pause state, interest viewport, counts, rendered
@@ -194,6 +204,7 @@ extends Node3D
 const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
 const ChatScene = preload("res://chat_panel.tscn")
+const TimeVoteScene = preload("res://time_vote_panel.tscn")
 const ResourcePacks = preload("res://resource_packs.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const UiDirection = preload("res://ui_direction.gd")
@@ -229,6 +240,10 @@ enum Phase {
 	SETTLEMENT_LIST_WAIT,
 	SETTLEMENT_AT_WAIT,
 	SETTLEMENT_UPDATE_WAIT,
+	TIME_VOTE_WAIT_FILE,
+	TIME_VOTE_REPLY_WAIT,
+	TIME_VOTE_SNAPSHOT_SENT,
+	TIME_VOTE_VIEW_WAIT,
 	DISCONNECT_SENT,
 }
 
@@ -424,6 +439,15 @@ const SETTLEMENT_LAYER := 1
 const SETTLEMENT_MARGIN := 12.0
 const SETTLEMENT_PANEL_WIDTH := 420.0
 
+# Opt-in authoritative time-vote path (`--time-vote`). `;`/`|`-separated
+# actions are `call_pause`, `call_resume`, `yes`, `no`, `cancel`, or
+# `wait:<path>` (a bounded trigger-file wait that sends no wire command).
+const DEFAULT_TIME_VOTE_SCRIPT := "call_pause;yes"
+const TIME_VOTE_MAX_ACTIONS := 64
+const TIME_VOTE_SCRIPT_ACTIONS := [
+	"call_pause", "call_resume", "yes", "no", "cancel"
+]
+
 var _peer: StreamPeerTCP
 var _tls: StreamPeerTLS
 var _tls_enabled := false
@@ -492,10 +516,27 @@ var _a11y_placement: Label
 var _a11y_lock_badge: Label
 var _a11y_lock_list: Label
 var _a11y_lock_error: Label
-# Optional developer time-vote panel. It is never created or mounted by this
-# client: an owning scene may attach one, and every accepted snapshot then
-# pushes the authoritative `paused` value into it. No vote command is sent.
+# Optional developer time-vote panel. In `--time-vote` runs this client
+# instantiates `time_vote_panel.tscn`, feeds every `time_vote_status`/`reject`
+# reply into it, and mirrors the authoritative snapshot `paused` value. Without
+# the flag no panel is created and no vote command is sent.
 var _time_vote_panel = null
+var _time_vote_enabled := false
+var _time_vote_peer := false
+var _time_vote_script := DEFAULT_TIME_VOTE_SCRIPT
+var _time_vote_actions: Array = []
+var _time_vote_action_index := 0
+var _time_vote_actions_run := 0
+var _time_vote_current_action := ""
+var _time_vote_current_index := -1
+var _time_vote_wait_path := ""
+var _time_vote_transcript: Array = []
+var _time_vote_accepted := 0
+var _time_vote_rejected := 0
+var _time_vote_has_status := false
+var _time_vote_last_server_checksum := ""
+var _time_vote_marker := ""
+var _time_vote_args_error := ""
 var _camera: Camera3D
 var _road_multimesh: MultiMesh
 var _building_multimesh: MultiMesh
@@ -735,6 +776,11 @@ func _ready() -> void:
 	_reuse_world = args.has("--reuse-world")
 	_settlement_script = _arg(args, "--settlement-script", DEFAULT_SETTLEMENT_SCRIPT)
 
+	_time_vote_peer = args.has("--time-vote-peer")
+	_time_vote_enabled = args.has("--time-vote") or _time_vote_peer
+	_time_vote_script = _arg(args, "--time-vote-script", DEFAULT_TIME_VOTE_SCRIPT)
+	_time_vote_args_error = _check_time_vote_args(args)
+
 	_container = Node3D.new()
 	_container.name = "WorldClientRoot"
 	add_child(_container)
@@ -746,6 +792,9 @@ func _ready() -> void:
 	if _i18n != null and not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
 	_apply_ui_direction()
+	if not _time_vote_args_error.is_empty():
+		_fail(_time_vote_args_error)
+		return
 	if _rtl_smoke_mode:
 		_phase = Phase.UI_ACTIVE
 		_finished = true
@@ -768,6 +817,8 @@ func _ready() -> void:
 		return
 	if _smoke and _chat_enabled:
 		_assert_chat_reject_feedback()
+	if _time_vote_enabled and not _prepare_time_vote():
+		return
 
 	var port_text := _arg(args, "--port", str(DEFAULT_PORT))
 	if not port_text.is_valid_int():
@@ -1305,9 +1356,457 @@ func _parse_settlement_role(text: String) -> String:
 		return role
 	return ""
 
+## Strict argument check for the opt-in time-vote flags. Unknown `--time-vote*`
+## flags, duplicate flags, missing script values, and a script without the
+## enabling flag fail before any socket is opened.
+func _check_time_vote_args(args: PackedStringArray) -> String:
+	var seen: Dictionary = {}
+	for index in range(args.size()):
+		var arg := str(args[index])
+		if not arg.begins_with("--time-vote"):
+			continue
+		if arg == "--time-vote" or arg == "--time-vote-peer":
+			if seen.has(arg):
+				return "time_vote_flag_duplicate"
+			seen[arg] = true
+			continue
+		if arg == "--time-vote-script":
+			if seen.has(arg):
+				return "time_vote_flag_duplicate"
+			if index + 1 >= args.size() or str(args[index + 1]).begins_with("--"):
+				return "time_vote_script_missing"
+			seen[arg] = true
+			continue
+		return "time_vote_unknown_flag"
+	if seen.has("--time-vote-script") and not seen.has("--time-vote") and not seen.has("--time-vote-peer"):
+		return "time_vote_flag_missing"
+	return ""
+
+## Validate the time-vote script and create the real developer panel model
+## before the socket opens. Any conflict with the other opt-in flows fails
+## fast with a stable code.
+func _prepare_time_vote() -> bool:
+	if (
+		_place_ui
+		or not _place_hash.is_empty()
+		or _chat_enabled
+		or _settlement_ui
+		or _move_enabled
+	):
+		_fail("time_vote_conflict")
+		return false
+	var parsed := _parse_time_vote_script(_time_vote_script)
+	if not bool(parsed.get("ok", false)):
+		_fail("time_vote_script_%s" % str(parsed.get("error", "invalid")))
+		return false
+	_time_vote_actions = parsed.get("actions", [])
+	_time_vote_panel = TimeVoteScene.instantiate()
+	_time_vote_panel.name = "WorldClientTimeVotePanel"
+	_time_vote_panel.visible = false
+	_hud_layer.add_child(_time_vote_panel)
+	_time_vote_panel.command_issued.connect(_on_time_vote_panel_command)
+	attach_time_vote_panel(_time_vote_panel)
+	return true
+
+## Parse and strictly validate `call_pause;yes;wait:<path>;...`. Both `;` and
+## `|` are accepted as separators; empty segments and any unknown action reject
+## the whole script before connect.
+func _parse_time_vote_script(text: String) -> Dictionary:
+	var actions: Array = []
+	if text.strip_edges().is_empty():
+		return {"ok": false, "error": "empty", "actions": actions}
+	var normalized := text.replace("|", ";")
+	for raw in normalized.split(";", true):
+		var token := str(raw).strip_edges()
+		if token.is_empty():
+			return {"ok": false, "error": "empty_action", "actions": actions}
+		if token in TIME_VOTE_SCRIPT_ACTIONS:
+			match token:
+				"call_pause":
+					actions.append({
+						"kind": "time_vote",
+						"label": "call_pause",
+						"command": {"type": "time_vote", "action": "call", "time": "pause"},
+					})
+				"call_resume":
+					actions.append({
+						"kind": "time_vote",
+						"label": "call_resume",
+						"command": {"type": "time_vote", "action": "call", "time": "resume"},
+					})
+				"yes":
+					actions.append({
+						"kind": "time_vote",
+						"label": "yes",
+						"command": {"type": "time_vote", "action": "yes", "time": null},
+					})
+				"no":
+					actions.append({
+						"kind": "time_vote",
+						"label": "no",
+						"command": {"type": "time_vote", "action": "no", "time": null},
+					})
+				"cancel":
+					actions.append({
+						"kind": "time_vote",
+						"label": "cancel",
+						"command": {"type": "time_vote", "action": "cancel", "time": null},
+					})
+			continue
+		if token.begins_with("wait:"):
+			var path := token.substr(5).strip_edges()
+			if path.is_empty():
+				return {"ok": false, "error": "wait_path_invalid", "actions": actions}
+			for char_index in range(path.length()):
+				var codepoint := path.unicode_at(char_index)
+				if codepoint < 32 or codepoint == 127:
+					return {"ok": false, "error": "wait_path_invalid", "actions": actions}
+			actions.append({"kind": "wait", "path": path})
+			continue
+		return {"ok": false, "error": "action_invalid", "actions": actions}
+	if actions.is_empty() or actions.size() > TIME_VOTE_MAX_ACTIONS:
+		return {"ok": false, "error": "too_long", "actions": actions}
+	return {"ok": true, "error": "", "actions": actions}
+
+func _time_vote_begin() -> void:
+	_time_vote_action_index = 0
+	_time_vote_actions_run = 0
+	_time_vote_accepted = 0
+	_time_vote_rejected = 0
+	_time_vote_has_status = false
+	_time_vote_last_server_checksum = ""
+	_time_vote_current_action = ""
+	_time_vote_current_index = -1
+	_time_vote_wait_path = ""
+	_time_vote_transcript.clear()
+	if _time_vote_panel != null:
+		_time_vote_panel.clear_error()
+	_set_status("Time-vote script starting.")
+	_time_vote_advance()
+
+## Dispatch the next scripted action. `wait:<path>` is a bounded local trigger
+## wait and sends nothing; every other token goes over the socket as one
+## authoritative `time_vote` command and waits for `time_vote_status`/`reject`.
+func _time_vote_advance() -> void:
+	while _time_vote_action_index < _time_vote_actions.size():
+		var action: Dictionary = _time_vote_actions[_time_vote_action_index]
+		var kind := str(action.get("kind", ""))
+		if kind == "wait":
+			var path := str(action.get("path", ""))
+			if FileAccess.file_exists(path):
+				_time_vote_action_index += 1
+				continue
+			_time_vote_wait_path = path
+			_phase = Phase.TIME_VOTE_WAIT_FILE
+			_set_status("Time-vote trigger wait: %s." % path)
+			_arm_deadline(_timeout_ms)
+			return
+		if kind != "time_vote":
+			_fail("time_vote_script_invalid")
+			return
+		var command: Dictionary = action.get("command", {})
+		_time_vote_current_action = str(action.get("label", ""))
+		_time_vote_current_index = _time_vote_actions_run
+		_time_vote_actions_run += 1
+		_time_vote_action_index += 1
+		if not _send(command.duplicate(true)):
+			return
+		_phase = Phase.TIME_VOTE_REPLY_WAIT
+		_set_status("Time-vote action: %s." % _time_vote_current_action)
+		_arm_deadline(_timeout_ms)
+		return
+	_time_vote_begin_refresh()
+
+## Ask for a fresh authoritative view/snapshot after the script. Vote results
+## never mutate local pause state; the snapshot `paused` field is the only
+## source the HUD and panel mirror.
+func _time_vote_begin_refresh() -> void:
+	_set_status("Time-vote script complete; refreshing the authoritative snapshot.")
+	if not _send({
+		"type": "set_interest",
+		"center_x": _center.x,
+		"center_z": _center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.TIME_VOTE_SNAPSHOT_SENT
+	_arm_deadline(_timeout_ms)
+
+func _on_time_vote_panel_command(command: Dictionary) -> void:
+	if not _time_vote_enabled or _finished:
+		return
+	if str(command.get("type", "")) != "time_vote":
+		return
+	if _phase == Phase.DISCONNECT_SENT or _phase == Phase.TIME_VOTE_WAIT_FILE:
+		return
+	if not _send(command):
+		return
+	_time_vote_current_action = "panel:%s" % str(command.get("action", "?"))
+	_time_vote_current_index = _time_vote_actions_run
+	_time_vote_actions_run += 1
+	_phase = Phase.TIME_VOTE_REPLY_WAIT
+	_arm_deadline(_timeout_ms)
+
+func _time_vote_integral(value: Variant) -> bool:
+	if typeof(value) == TYPE_INT:
+		return true
+	if typeof(value) == TYPE_FLOAT:
+		return is_finite(value) and value == floorf(value)
+	return false
+
+## Parse and validate one protocol `TimeVoteStatus` dictionary. JSON numbers
+## decode as floats in Godot, so only integral non-negative numbers pass.
+func _read_time_vote_status(message: Dictionary) -> Dictionary:
+	for key in [
+		"vote_id", "yes", "no", "online", "started_tick", "ends_tick",
+		"cooldown_until", "clock"
+	]:
+		var raw: Variant = message.get(key, null)
+		if not _time_vote_integral(raw) or int(raw) < 0:
+			return {"ok": false, "error": "time_vote_status_invalid"}
+	var state := str(message.get("state", ""))
+	if not state in ["idle", "open", "passed", "failed", "cancelled"]:
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	var action_raw: Variant = message.get("action", null)
+	if action_raw != null and typeof(action_raw) != TYPE_STRING:
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	var action := "" if action_raw == null else str(action_raw)
+	if action != "" and action != "pause" and action != "resume":
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	if typeof(message.get("initiator", null)) != TYPE_STRING:
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	if typeof(message.get("paused", null)) != TYPE_BOOL:
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	var checksum := str(message.get("checksum", ""))
+	if not _is_hex16(checksum):
+		return {"ok": false, "error": "time_vote_status_invalid"}
+	return {
+		"ok": true,
+		"error": "",
+		"vote_id": int(message.get("vote_id", 0)),
+		"state": state,
+		"action": action,
+		"initiator": str(message.get("initiator", "")),
+		"yes": int(message.get("yes", 0)),
+		"no": int(message.get("no", 0)),
+		"online": int(message.get("online", 0)),
+		"started_tick": int(message.get("started_tick", 0)),
+		"ends_tick": int(message.get("ends_tick", 0)),
+		"cooldown_until": int(message.get("cooldown_until", 0)),
+		"paused": bool(message.get("paused", false)),
+		"clock": int(message.get("clock", 0)),
+		"checksum": checksum,
+	}
+
+## Confirm the real panel's rendered snapshot matches the authoritative status
+## fields the client just fed it, including derived window/cooldown values.
+func _verify_time_vote_panel(parsed: Dictionary) -> String:
+	var snapshot: Dictionary = _time_vote_panel.snapshot()
+	if int(snapshot.get("vote_id", -1)) != int(parsed.get("vote_id", -1)):
+		return "time_vote_panel_vote_id"
+	if str(snapshot.get("state", "")) != str(parsed.get("state", "")):
+		return "time_vote_panel_state"
+	if str(snapshot.get("target", "")) != str(parsed.get("action", "")):
+		return "time_vote_panel_action"
+	if str(snapshot.get("initiator", "")) != str(parsed.get("initiator", "")):
+		return "time_vote_panel_initiator"
+	if int(snapshot.get("yes", -1)) != int(parsed.get("yes", -1)):
+		return "time_vote_panel_yes"
+	if int(snapshot.get("no", -1)) != int(parsed.get("no", -1)):
+		return "time_vote_panel_no"
+	if int(snapshot.get("online", -1)) != int(parsed.get("online", -1)):
+		return "time_vote_panel_online"
+	if int(snapshot.get("clock", -1)) != int(parsed.get("clock", -1)):
+		return "time_vote_panel_clock"
+	if bool(snapshot.get("paused", not bool(parsed.get("paused", false)))) != bool(parsed.get("paused", false)):
+		return "time_vote_panel_paused"
+	if str(snapshot.get("server_checksum", "")) != str(parsed.get("checksum", "")):
+		return "time_vote_panel_checksum"
+	var clock := int(parsed.get("clock", 0))
+	var expected_end := 0
+	if str(parsed.get("state", "")) == "open":
+		expected_end = maxi(int(parsed.get("ends_tick", 0)) - clock, 0)
+	if int(snapshot.get("ticks_to_end", -1)) != expected_end:
+		return "time_vote_panel_window"
+	var expected_cooldown := maxi(int(parsed.get("cooldown_until", 0)) - clock, 0)
+	if int(snapshot.get("cooldown_remaining", -1)) != expected_cooldown:
+		return "time_vote_panel_cooldown"
+	return ""
+
+func _on_time_vote_status(message: Dictionary) -> void:
+	if not _time_vote_enabled:
+		_fail("unexpected_message_time_vote_status")
+		return
+	if _phase != Phase.TIME_VOTE_REPLY_WAIT:
+		_fail("time_vote_status_in_%s" % _phase_name())
+		return
+	if _time_vote_panel == null:
+		_fail("time_vote_panel_missing")
+		return
+	var parsed := _read_time_vote_status(message)
+	if not bool(parsed.get("ok", false)):
+		_fail(str(parsed.get("error", "time_vote_status_invalid")))
+		return
+	_time_vote_panel.clear_error()
+	_time_vote_panel.set_status(message)
+	var mismatch := _verify_time_vote_panel(parsed)
+	if not mismatch.is_empty():
+		_fail(mismatch)
+		return
+	_time_vote_accepted += 1
+	_time_vote_has_status = true
+	_time_vote_last_server_checksum = str(parsed.get("checksum", ""))
+	var target := str(parsed.get("action", ""))
+	if target.is_empty():
+		target = "none"
+	var state := str(parsed.get("state", ""))
+	var paused_text := "true" if bool(parsed.get("paused", false)) else "false"
+	print(
+		"MP_TIME_VOTE_STEP index=%d action=%s ok=1 vote_id=%d state=%s target=%s yes=%d no=%d online=%d paused=%s server_checksum=%s"
+		% [
+			_time_vote_current_index,
+			_time_vote_current_action,
+			int(parsed.get("vote_id", 0)),
+			state,
+			target,
+			int(parsed.get("yes", 0)),
+			int(parsed.get("no", 0)),
+			int(parsed.get("online", 0)),
+			paused_text,
+			str(parsed.get("checksum", "")),
+		]
+	)
+	_time_vote_transcript.append(
+		"status|action=%s|vote_id=%d|state=%s|target=%s|initiator=%s|yes=%d|no=%d|online=%d|paused=%s|server_checksum=%s"
+		% [
+			_time_vote_current_action,
+			int(parsed.get("vote_id", 0)),
+			state,
+			target,
+			str(parsed.get("initiator", "")),
+			int(parsed.get("yes", 0)),
+			int(parsed.get("no", 0)),
+			int(parsed.get("online", 0)),
+			paused_text,
+			str(parsed.get("checksum", "")),
+		]
+	)
+	_set_status("Time-vote status: %s." % state)
+	_time_vote_advance()
+
+## Record a server refusal deterministically: no vote state is invented, the
+## panel shows the stable code-keyed error line, and the script advances.
+func _on_time_vote_reject(message: Dictionary) -> void:
+	if _phase != Phase.TIME_VOTE_REPLY_WAIT:
+		_fail("time_vote_reject_in_%s" % _phase_name())
+		return
+	if _time_vote_panel == null:
+		_fail("time_vote_panel_missing")
+		return
+	var code := str(message.get("code", ""))
+	if code.is_empty():
+		_fail("time_vote_reject_code")
+		return
+	_time_vote_panel.set_error(code, str(message.get("message", "")))
+	var snapshot: Dictionary = _time_vote_panel.snapshot()
+	if str(snapshot.get("error_code", "")) != code:
+		_fail("time_vote_panel_error_mismatch")
+		return
+	_time_vote_rejected += 1
+	print(
+		"MP_TIME_VOTE_REJECT index=%d action=%s code=%s"
+		% [_time_vote_current_index, _time_vote_current_action, code]
+	)
+	_time_vote_transcript.append(
+		"reject|action=%s|code=%s" % [_time_vote_current_action, code]
+	)
+	_set_status("Time-vote rejected: %s." % code)
+	_time_vote_advance()
+
+func _time_vote_digest() -> String:
+	var lines: Array = _time_vote_transcript.duplicate()
+	lines.append(
+		"snapshot|paused=%s|tick=%d|world_checksum=%s"
+		% [
+			"true" if _last_paused else "false",
+			_last_tick,
+			_last_checksum,
+		]
+	)
+	return "\n".join(lines).sha256_text().substr(0, 16)
+
+func _time_vote_marker_text() -> String:
+	var state := "none"
+	var target := "none"
+	var initiator := "none"
+	var vote_id := 0
+	var yes := 0
+	var no := 0
+	var online := 0
+	if _time_vote_has_status and _time_vote_panel != null:
+		var snapshot: Dictionary = _time_vote_panel.snapshot()
+		state = str(snapshot.get("state", ""))
+		if state.is_empty():
+			state = "none"
+		target = str(snapshot.get("target", ""))
+		if target.is_empty():
+			target = "none"
+		initiator = str(snapshot.get("initiator", ""))
+		if initiator.is_empty():
+			initiator = "none"
+		vote_id = int(snapshot.get("vote_id", 0))
+		yes = int(snapshot.get("yes", 0))
+		no = int(snapshot.get("no", 0))
+		online = int(snapshot.get("online", 0))
+	var server_checksum := _time_vote_last_server_checksum
+	if server_checksum.is_empty():
+		server_checksum = "none"
+	return (
+		"MP_TIME_VOTE status=ok mode=%s actions=%d accepted=%d rejected=%d vote_id=%d state=%s action=%s initiator=%s yes=%d no=%d online=%d paused=%s server_checksum=%s checksum=%s"
+		% [
+			"peer" if _time_vote_peer else "main",
+			_time_vote_actions_run,
+			_time_vote_accepted,
+			_time_vote_rejected,
+			vote_id,
+			state,
+			target,
+			initiator,
+			yes,
+			no,
+			online,
+			"true" if _last_paused else "false",
+			server_checksum,
+			_time_vote_digest(),
+		]
+	)
+
+## Print the additive marker after the authoritative snapshot refresh, then
+## let the normal clean disconnect/goodbye path print `MP_WORLD_CLIENT_DONE`.
+func _time_vote_finish() -> void:
+	if _time_vote_panel == null:
+		_fail("time_vote_panel_missing")
+		return
+	if bool(_time_vote_panel.snapshot().get("paused", not _last_paused)) != _last_paused:
+		_fail("time_vote_panel_paused_mismatch")
+		return
+	_time_vote_marker = _time_vote_marker_text()
+	print(_time_vote_marker)
+	_set_status("Time-vote exchange complete; disconnecting.")
+	if not _send({"type": "disconnect"}):
+		return
+	_phase = Phase.DISCONNECT_SENT
+	_arm_deadline(_timeout_ms)
+
 func _process(_delta: float) -> void:
 	if _finished:
 		return
+	if _phase == Phase.TIME_VOTE_WAIT_FILE:
+		if FileAccess.file_exists(_time_vote_wait_path):
+			_time_vote_wait_path = ""
+			_time_vote_advance()
+			if _finished:
+				return
 	if Time.get_ticks_msec() > _deadline_ms:
 		# Interactive placement mode has no scripted clock; keep the session
 		# alive while the player moves the ghost. Scripted/network waits still
@@ -1573,6 +2072,8 @@ func _handle_message(message: Dictionary) -> void:
 			_on_settlement_at(message)
 		"settlement_updated":
 			_on_settlement_updated(message)
+		"time_vote_status":
+			_on_time_vote_status(message)
 		"reject":
 			_on_reject(message)
 		"goodbye":
@@ -1606,6 +2107,11 @@ func _on_welcome(message: Dictionary) -> void:
 	_last_tick = tick
 	if _chat_enabled:
 		_chat_panel.set_identity(0, _player_name)
+	if _time_vote_peer:
+		print("MP_TIME_VOTE_READY status=ready mode=peer player=%s" % _player_name)
+		_set_status("Time-vote peer ready.")
+		_time_vote_begin()
+		return
 	if _chat_listen:
 		print("MP_CHAT_LISTEN status=ready player=%s" % _player_name)
 		_phase = Phase.CHAT_LISTEN
@@ -1771,6 +2277,31 @@ func _on_snapshot(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 
+	if _phase == Phase.TIME_VOTE_SNAPSHOT_SENT:
+		if _time_vote_peer and _last_checksum.is_empty():
+			# The peer skips the deterministic road setup, so other sessions
+			# may have advanced the tick and seeded the world checksum between
+			# its welcome and this first authoritative snapshot.
+			if tick < _last_tick:
+				_fail("time_vote_snapshot_tick_%d_after_%d" % [tick, _last_tick])
+				return
+			if not _is_pair_close(message.get("interest_center", null), _center, 0.001):
+				_fail("interest_center")
+				return
+			var peer_radius := float(message.get("interest_radius_m", -1.0))
+			if absf(peer_radius - _radius_m) > 0.001:
+				_fail("interest_radius_%.3f" % peer_radius)
+				return
+		elif not _check_view_snapshot(message, tick, checksum, _center, _radius_m):
+			return
+		_visible_roads = int(message.get("visible_roads", -1))
+		_store_snapshot(tick, population, balance, checksum, paused)
+		_set_status("Time-vote refresh snapshot received; awaiting the detail view.")
+		_refresh_hud()
+		_phase = Phase.TIME_VOTE_VIEW_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+
 	_fail("snapshot_in_%s" % _phase_name())
 
 ## Shared checks for a set_interest snapshot: the viewport is view-only, so the
@@ -1809,6 +2340,7 @@ func _on_interest_view(message: Dictionary) -> void:
 		and _phase != Phase.ZERO_VIEW_WAIT
 		and _phase != Phase.UI_VIEW_WAIT
 		and _phase != Phase.MOVE_VIEW_WAIT
+		and _phase != Phase.TIME_VOTE_VIEW_WAIT
 	):
 		_fail("interest_view_in_%s" % _phase_name())
 		return
@@ -1863,6 +2395,10 @@ func _on_interest_view(message: Dictionary) -> void:
 		return
 	_request_placement_deltas()
 
+	if _phase == Phase.TIME_VOTE_VIEW_WAIT:
+		_time_vote_finish()
+		return
+
 	if _phase == Phase.UI_VIEW_WAIT:
 		if not _assert_ui_view():
 			return
@@ -1908,6 +2444,9 @@ func _on_interest_view(message: Dictionary) -> void:
 				_chat_reconnect_begin()
 			else:
 				_chat_begin()
+			return
+		if _time_vote_enabled:
+			_time_vote_begin()
 			return
 		if _smoke:
 			if not _run_interest_revision_checks():
@@ -2158,6 +2697,9 @@ func _on_reject(message: Dictionary) -> void:
 	):
 		# The delta request is advisory on a transport-only server; the view and
 		# every other marker stay valid.
+		return
+	if _phase == Phase.TIME_VOTE_REPLY_WAIT:
+		_on_time_vote_reject(message)
 		return
 	if _phase == Phase.SETTLEMENT_UPDATE_WAIT:
 		var code := str(message.get("code", "missing"))
@@ -6127,6 +6669,14 @@ func _phase_name() -> String:
 			return "settlement_at_wait"
 		Phase.SETTLEMENT_UPDATE_WAIT:
 			return "settlement_update_wait"
+		Phase.TIME_VOTE_WAIT_FILE:
+			return "time_vote_wait_file"
+		Phase.TIME_VOTE_REPLY_WAIT:
+			return "time_vote_reply_wait"
+		Phase.TIME_VOTE_SNAPSHOT_SENT:
+			return "time_vote_snapshot_sent"
+		Phase.TIME_VOTE_VIEW_WAIT:
+			return "time_vote_view_wait"
 		Phase.DISCONNECT_SENT:
 			return "disconnect_sent"
 		_:

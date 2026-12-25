@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - settings
@@ -1043,7 +1043,7 @@ unchanged live bindings.
 ## 6. What is not shipped yet
 
 - Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, two camera preset slots, and the four D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Non-movement gamepad buttons (`pad_build`, `pad_rotate`, `pad_delete`, `pad_snap`, `pad_library`, `pad_detail`, `pad_guide`, `pad_time_focus`, `pad_save`) are rebindable from **Rebind gamepad buttons** under `[pad_actions]` in the same file; the world and editor read them live. Menu/modal keys, debug F-keys, reserved B/D-pad/L3, and world/tool/overlay/dashboard/photo/save hotkeys are catalogue rows so captures can surface and refuse/name collisions; time/zone and pad_detail/heatmap_metric default shares remain explicit allowed pairs.
-- The server-mode time cluster is a complete host contract (read-only non-admin, vote affordance, admin `time_control` signals), but the shipped multiplayer debug client is a short-lived deterministic exchange and does not mount the cluster yet. A long-lived multiplayer gameplay client still needs to attach `time_controls.gd` and feed it `snapshot.paused`, the online roster, and `time_vote_status`.
+- The server-mode time cluster is a complete host contract (read-only non-admin, vote affordance, admin `time_control` signals), but the shipped multiplayer debug client is a short-lived deterministic exchange and does not mount the cluster yet. Its opt-in `--time-vote` path drives real `time_vote` commands through the developer panel and reads `snapshot.paused` (`scripts/smoke_mp_time_vote.sh`). A long-lived multiplayer gameplay client still needs to attach `time_controls.gd` and feed it `snapshot.paused`, the online roster, and `time_vote_status`.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, the quit-to-main-menu confirmation, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`; `QUIT_CONFIRM ... instant=1`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
