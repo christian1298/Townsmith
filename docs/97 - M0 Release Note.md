@@ -609,3 +609,12 @@ Two further integration trains merged the UI hardening slices; details stay in [
 - **Theme completeness** — High contrast became a third theme, the editor and the pause/controls/mod surfaces now follow every mode, resource packs can supply validated theme overrides, and the 1.05:1 light-start pause case is fixed (14.12:1).
 - **Large-scale layout** — 200% UI scale is fully reachable: HUD instructions wrap, the catalog footer stays on-screen, the district overview stacks, and the main menu scrolls to Quit.
 - **Tooling and tests** — docs validator, visual capture matrix and regression harness, focus-ring audit (0 orphans), theme matrix smoke, theme build benchmark, seeded save property tests, and content-CLI theme validation on one shared schema.
+
+### Wave 104 integration wave (2026-12-25)
+
+Twenty further slices merged (#1325–#1344); details, markers, and open follow-ups stay in [[101 - Phase 8 Release Readiness]], manual routes B-325–B-329 in [[100 - Manual Test Checklist]], and the read-only open-finding record in [[110 - Bug Hunt Findings]].
+
+- **UI, accessibility, and layout** — 26-surface theme matrix across Dark/Light/High contrast, 44-scene/636-control focus audit (0 orphans), all 16 newer F1 panels mirrored under RTL (`RTL_PANELS checks=4915`), 200% layout audit for those panels (`LAYOUT_200_PANELS checks=2484`) with clipping fixes, text-input/hotkey isolation (`INPUT_ISOLATION checks=458`), and a standalone UI smoke registry drift guard.
+- **Content, pricing, and industry** — bridge-wide Q-129 read-only freeze across 107 mutators, live-pack material pricing in bridge info/validation/placement, world CLI live-pack opt-in with localized live cost UI, structured live definitions for all six kinds, and workshop recipe switching from the F1 Production panel (`PRODUCTION_RECIPE checks=104`).
+- **Performance, traffic, and overlays** — width-scaled road capacity, near-camera placement query for construction/condition/night-light overlays, compact bounded placement query for minimap/coverage/utility overlays, sparse large-editor remesh/thumbnail skip (2,048 → 4 chunk builds on the sparse fixture), and editor remesh null guards.
+- **Multiplayer and tooling** — opt-in world-client time-vote/time-control path (`smoke_mp_time_vote`), completed-building `move_building` through the MP placement tool (`smoke_mp_placement_move`), and docs/97/100/101/16 reconciliation plus the docs/110 bug-hunt findings (7 confirmed: 2 P2, 5 P3).
