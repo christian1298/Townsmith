@@ -157,6 +157,8 @@ const PEDESTRIAN_COST_PER_METRE: f64 = 40.0;
 
 /// Share of the build charge refunded when a path is removed.
 const PEDESTRIAN_REFUND_SHARE: f64 = 0.5;
+/// Hard cap on placements returned by one `world_placements_near` query.
+const WORLD_PLACEMENTS_NEAR_MAX_LIMIT: i64 = 8192;
 
 /// Cost of a path of `length_m` metres.
 fn pedestrian_cost(length_m: i64) -> f64 {
@@ -3083,7 +3085,7 @@ impl TownsmithCore {
                     .as_ref()
                     .filter(|economy| economy.seed == store.seed)
                     .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
-                let mut live_condition: Vec<(f32, bool)> =
+                let mut live_condition: Vec<PlacementLiveFields> =
                     Vec::with_capacity(store.placements.len());
                 {
                     let construction = self
@@ -3091,37 +3093,13 @@ impl TownsmithCore {
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     for placement in &store.placements {
-                        let site = construction.site(placement.id);
-                        let completed_at_s = site.and_then(|site| site.completed_at_s);
-                        let complete = site.is_none_or(|site| site.is_complete());
-                        live_condition
-                            .push((placement.condition_at(completed_at_s, now_s), complete));
+                        live_condition.push(placement_live_fields(placement, &construction, now_s));
                     }
                 }
                 let mut placements: Array<VarDictionary> = Array::new();
-                for (placement, (condition, complete)) in
-                    store.placements.iter().zip(live_condition)
-                {
-                    let mut item = placement_to_dictionary_with_resolved(
-                        placement,
-                        resolved.path_for(placement),
-                    );
-                    let efficiency = condition_factor(condition);
-                    item.set("condition", f64::from(condition));
-                    item.set("condition_factor", f64::from(efficiency));
-                    item.set("efficiency", f64::from(efficiency));
-                    if complete {
-                        item.set("condition_warning", condition_warning_due(condition));
-                    } else {
-                        item.set("condition_warning", false);
-                    }
-                    if let Some(structure) = item.get("structure") {
-                        if let Ok(mut structure) = structure.try_to::<VarDictionary>() {
-                            structure.set("condition", f64::from(condition));
-                            structure.set("condition_factor", f64::from(efficiency));
-                            item.set("structure", &structure.to_variant());
-                        }
-                    }
+                for (placement, fields) in store.placements.iter().zip(live_condition) {
+                    let item =
+                        placement_live_payload(placement, fields, resolved.path_for(placement));
                     placements.push(&item);
                 }
                 result.set("seed", store.seed as i64);
@@ -3138,6 +3116,97 @@ impl TownsmithCore {
                 result.set("seed", 0);
                 result.set("next_id", 1);
                 result.set("count", 0);
+                result.set("checksum", &GString::from("0000000000000000"));
+                result.set("placements", &Array::<VarDictionary>::new().to_variant());
+            }
+        }
+        result
+    }
+
+    /// Read-only bounded radius query over the active placement store.
+    ///
+    /// Returns only placement dictionaries whose centre is within `radius_m`
+    /// metres of `center` in the world XZ plane (`dx² + dz² <= radius_m²`),
+    /// ordered nearest first then placement id ascending, capped at `limit`
+    /// and at [`WORLD_PLACEMENTS_NEAR_MAX_LIMIT`]. Each item is built by the
+    /// same live-condition payload builder as [`Self::world_placements`], so
+    /// every field matches the full list exactly.
+    ///
+    /// Response: `ok`, `open`, `seed`, `next_id`, `count` (all placements),
+    /// `total` (alias of `count`), `matched` (placements within radius before
+    /// the cap), `returned`, `truncated`, `culled` (`total - matched`),
+    /// `limit` (effective clamped limit), `radius_m`, `center`, `checksum`,
+    /// and `placements`. Invalid inputs (non-finite center, non-finite or
+    /// negative radius, negative limit) return `ok=false` with
+    /// `error_code`/`error` and never panic. The query never mutates state.
+    #[func]
+    fn world_placements_near(&self, center: Vector3, radius_m: f64, limit: i64) -> VarDictionary {
+        let center_xyz = [center.x, center.y, center.z];
+        let effective_limit = match validate_world_placements_near(center_xyz, radius_m, limit) {
+            Ok(limit) => limit,
+            Err(error) => return world_placements_near_error(error.code(), error.message()),
+        };
+        let center_values = PackedFloat32Array::from(center_xyz.to_vec());
+        let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let resolved = self
+            .resolved_blueprint_paths
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("center", &center_values.to_variant());
+        result.set("radius_m", radius_m);
+        result.set("limit", effective_limit as i64);
+        match guard.as_ref() {
+            Some(store) => {
+                result.set("open", true);
+                let plan = plan_world_placements_near(store, center_xyz, radius_m, effective_limit);
+                // Live condition needs the treasury clock and the completion
+                // timestamp, exactly like `world_placements` and `repair_quote`.
+                let now_s = self
+                    .economy
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .as_ref()
+                    .filter(|economy| economy.seed == store.seed)
+                    .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                let construction = self
+                    .construction
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let mut placements: Array<VarDictionary> = Array::new();
+                for &index in &plan.selected_indices {
+                    let placement = &store.placements[index];
+                    let fields = placement_live_fields(placement, &construction, now_s);
+                    let item =
+                        placement_live_payload(placement, fields, resolved.path_for(placement));
+                    placements.push(&item);
+                }
+                let total = plan.total;
+                result.set("seed", store.seed as i64);
+                result.set("next_id", store.next_id as i64);
+                result.set("count", total as i64);
+                result.set("total", total as i64);
+                result.set("matched", plan.matched_count as i64);
+                result.set("returned", plan.selected_indices.len() as i64);
+                result.set("truncated", plan.is_truncated());
+                result.set("culled", plan.culled_count() as i64);
+                result.set(
+                    "checksum",
+                    &GString::from(&format!("{:016x}", store.checksum())),
+                );
+                result.set("placements", &placements.to_variant());
+            }
+            None => {
+                result.set("open", false);
+                result.set("seed", 0);
+                result.set("next_id", 1);
+                result.set("count", 0);
+                result.set("total", 0);
+                result.set("matched", 0);
+                result.set("returned", 0);
+                result.set("truncated", false);
+                result.set("culled", 0);
                 result.set("checksum", &GString::from("0000000000000000"));
                 result.set("placements", &Array::<VarDictionary>::new().to_variant());
             }
@@ -23230,6 +23299,180 @@ fn placement_to_dictionary_with_resolved(
     result
 }
 
+/// Deterministic refusal codes for `world_placements_near`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorldPlacementsNearError {
+    Center,
+    Radius,
+    Limit,
+}
+
+impl WorldPlacementsNearError {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Center => "invalid_center",
+            Self::Radius => "invalid_radius",
+            Self::Limit => "invalid_limit",
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::Center => "placement query center must be finite",
+            Self::Radius => "placement query radius must be finite and non-negative",
+            Self::Limit => "placement query limit must be non-negative",
+        }
+    }
+}
+
+/// Validate and clamp one near-placement query, returning the effective limit.
+fn validate_world_placements_near(
+    center: [f32; 3],
+    radius_m: f64,
+    limit: i64,
+) -> Result<usize, WorldPlacementsNearError> {
+    if !center.iter().all(|value| value.is_finite()) {
+        return Err(WorldPlacementsNearError::Center);
+    }
+    if !radius_m.is_finite() || radius_m < 0.0 {
+        return Err(WorldPlacementsNearError::Radius);
+    }
+    if limit < 0 {
+        return Err(WorldPlacementsNearError::Limit);
+    }
+    Ok(limit.min(WORLD_PLACEMENTS_NEAR_MAX_LIMIT) as usize)
+}
+
+/// Pure result of one near-placement query: counts plus store indices in
+/// deterministic nearest-first, placement-id-tie-break order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorldPlacementsNearPlan {
+    total: usize,
+    matched_count: usize,
+    selected_indices: Vec<usize>,
+    limit: usize,
+}
+
+impl WorldPlacementsNearPlan {
+    fn is_truncated(&self) -> bool {
+        self.matched_count > self.selected_indices.len()
+    }
+
+    fn culled_count(&self) -> usize {
+        self.total - self.matched_count
+    }
+}
+
+/// Filter and cap placements using the squared world-XZ distance predicate
+/// (`dx² + dz² <= radius_m²`), including the exact boundary.
+fn plan_world_placements_near(
+    store: &PlacementStore,
+    center: [f32; 3],
+    radius_m: f64,
+    effective_limit: usize,
+) -> WorldPlacementsNearPlan {
+    let radius_sq = radius_m * radius_m;
+    let mut matched: Vec<(usize, f64)> = Vec::new();
+    for (index, placement) in store.placements.iter().enumerate() {
+        let dx = f64::from(placement.center[0]) - f64::from(center[0]);
+        let dz = f64::from(placement.center[2]) - f64::from(center[2]);
+        let distance_sq = dx * dx + dz * dz;
+        if distance_sq.is_finite() && distance_sq <= radius_sq {
+            matched.push((index, distance_sq));
+        }
+    }
+    matched.sort_by(|left, right| {
+        left.1.total_cmp(&right.1).then_with(|| {
+            store.placements[left.0]
+                .id
+                .cmp(&store.placements[right.0].id)
+        })
+    });
+    let matched_count = matched.len();
+    let selected_indices = matched
+        .into_iter()
+        .take(effective_limit)
+        .map(|(index, _distance_sq)| index)
+        .collect();
+    WorldPlacementsNearPlan {
+        total: store.placements.len(),
+        matched_count,
+        selected_indices,
+        limit: effective_limit,
+    }
+}
+
+/// Live age-decayed condition fields shared by `world_placements` and
+/// `world_placements_near`. Pure Rust so bridge unit tests cover the exact
+/// values both payload builders write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlacementLiveFields {
+    condition: f32,
+    condition_factor: f32,
+    efficiency: f32,
+    complete: bool,
+    condition_warning: bool,
+}
+
+/// Compute [`PlacementLiveFields`] for one placement.
+fn placement_live_fields(
+    placement: &Placement,
+    construction: &ConstructionStore,
+    now_s: f64,
+) -> PlacementLiveFields {
+    let site = construction.site(placement.id);
+    let completed_at_s = site.and_then(|site| site.completed_at_s);
+    let complete = site.is_none_or(|site| site.is_complete());
+    let condition = placement.condition_at(completed_at_s, now_s);
+    let efficiency = condition_factor(condition);
+    PlacementLiveFields {
+        condition,
+        condition_factor: efficiency,
+        efficiency,
+        complete,
+        condition_warning: complete && condition_warning_due(condition),
+    }
+}
+
+/// Placement dictionary with the live age-decayed condition fields shared by
+/// `world_placements` and `world_placements_near`.
+fn placement_live_payload(
+    placement: &Placement,
+    fields: PlacementLiveFields,
+    resolved: Option<&str>,
+) -> VarDictionary {
+    let mut item = placement_to_dictionary_with_resolved(placement, resolved);
+    item.set("condition", f64::from(fields.condition));
+    item.set("condition_factor", f64::from(fields.condition_factor));
+    item.set("efficiency", f64::from(fields.efficiency));
+    item.set("condition_warning", fields.condition_warning);
+    if let Some(structure) = item.get("structure") {
+        if let Ok(mut structure) = structure.try_to::<VarDictionary>() {
+            structure.set("condition", f64::from(fields.condition));
+            structure.set("condition_factor", f64::from(fields.condition_factor));
+            item.set("structure", &structure.to_variant());
+        }
+    }
+    item
+}
+
+/// Deterministic refusal payload for `world_placements_near`.
+fn world_placements_near_error(code: &str, message: &str) -> VarDictionary {
+    let mut result = placement_simple_error(code, message);
+    result.set("open", false);
+    result.set("seed", 0i64);
+    result.set("next_id", 1i64);
+    result.set("count", 0i64);
+    result.set("total", 0i64);
+    result.set("matched", 0i64);
+    result.set("returned", 0i64);
+    result.set("truncated", false);
+    result.set("culled", 0i64);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result.set("placements", &Array::<VarDictionary>::new().to_variant());
+    result
+}
+
 /// Lead time assigned to a new utility or civic site under a construction clock.
 ///
 /// Developer mode keeps the legacy immediate behavior; campaign mode assigns
@@ -32358,6 +32601,286 @@ mod tests {
         *core.world.lock().expect("world") = Some(store);
         *core.construction.lock().expect("construction") = construction;
         core
+    }
+
+    fn near_query_harness(seed: u64, specs: &[(f32, f32, f32, bool)]) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut store = PlacementStore::new(seed);
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        for (index, &(x, z, condition, complete)) in specs.iter().enumerate() {
+            let request = PlacementRequest {
+                blueprint_id: format!("base:near-{index}"),
+                blueprint_hash: format!("blake3:near-{index}"),
+                blueprint_path: format!("/tmp/near_{index}.tsbp"),
+                name: format!("Near {index}"),
+                bounds_m: [2.0, 6.0, 2.0],
+                center_x: x,
+                center_z: z,
+                rotation_deg: 0,
+                material_cost: 100.0,
+                resident_capacity: 2,
+                job_slots: 0,
+                solid_voxels: 100,
+                structure: Some(StructureSpec::new(
+                    StructuralSystem::TimberFrame,
+                    2,
+                    6.0,
+                    6.0,
+                )),
+            };
+            let placement = store.place(&request, |_, _| 40).expect("placement");
+            let record = store
+                .placements
+                .iter_mut()
+                .find(|item| item.id == placement.id)
+                .expect("record");
+            record.condition = condition;
+            record.condition_at_s = Some(0.0);
+            construction.add_site(placement.id, 100).expect("site");
+            let site = construction.site_mut(placement.id).expect("site");
+            site.completed_at_s = Some(0.0);
+            if complete {
+                site.phase = core_city::ConstructionPhase::Complete;
+            }
+        }
+        *core.world.lock().expect("world") = Some(store);
+        *core.construction.lock().expect("construction") = construction;
+        core
+    }
+
+    fn near_plan(
+        core: &TownsmithCore,
+        center: [f32; 3],
+        radius_m: f64,
+        limit: i64,
+    ) -> Result<WorldPlacementsNearPlan, WorldPlacementsNearError> {
+        let effective_limit = validate_world_placements_near(center, radius_m, limit)?;
+        let world = core.world.lock().expect("world");
+        let store = world.as_ref().expect("store");
+        Ok(plan_world_placements_near(
+            store,
+            center,
+            radius_m,
+            effective_limit,
+        ))
+    }
+
+    fn near_plan_ids(core: &TownsmithCore, plan: &WorldPlacementsNearPlan) -> Vec<u64> {
+        let world = core.world.lock().expect("world");
+        let store = world.as_ref().expect("store");
+        plan.selected_indices
+            .iter()
+            .map(|&index| store.placements[index].id)
+            .collect()
+    }
+
+    #[test]
+    fn world_placements_near_filters_radius_and_boundary() {
+        let core = near_query_harness(
+            2026,
+            &[
+                (0.0, 0.0, 0.5, true),
+                (10.0, 0.0, 0.5, true),
+                (20.0, 0.0, 0.5, true),
+                (0.0, -20.0, 0.5, true),
+                (15.0, 15.0, 0.5, true),
+                (30.0, 0.0, 0.5, true),
+            ],
+        );
+        // Y is ignored: the query uses the world XZ plane. The exact boundary
+        // (XZ squared distance == radius_m²) is included.
+        let plan = near_plan(&core, [0.0, 123.0, 0.0], 20.0, 100).expect("plan");
+        assert_eq!(near_plan_ids(&core, &plan), vec![1, 2, 3, 4]);
+        assert_eq!(plan.total, 6);
+        assert_eq!(plan.matched_count, 4);
+        assert_eq!(plan.selected_indices.len(), 4);
+        assert_eq!(plan.limit, 100);
+        assert!(!plan.is_truncated());
+        assert_eq!(plan.culled_count(), 2);
+
+        // Radius zero includes only a placement exactly on the query centre.
+        let zero = near_plan(&core, [20.0, -50.0, 0.0], 0.0, 100).expect("zero");
+        assert_eq!(near_plan_ids(&core, &zero), vec![3]);
+        assert_eq!(zero.matched_count, 1);
+        assert_eq!(zero.culled_count(), 5);
+    }
+
+    #[test]
+    fn world_placements_near_caps_and_reports_truncation() {
+        let core = near_query_harness(
+            2026,
+            &[
+                (0.0, 0.0, 0.5, true),
+                (10.0, 0.0, 0.5, true),
+                (20.0, 0.0, 0.5, true),
+                (0.0, -20.0, 0.5, true),
+                (15.0, 15.0, 0.5, true),
+                (30.0, 0.0, 0.5, true),
+            ],
+        );
+        let capped = near_plan(&core, [0.0, 0.0, 0.0], 20.0, 2).expect("capped");
+        assert_eq!(near_plan_ids(&core, &capped), vec![1, 2]);
+        assert_eq!(capped.total, 6);
+        assert_eq!(capped.matched_count, 4);
+        assert_eq!(capped.selected_indices.len(), 2);
+        assert_eq!(capped.culled_count(), 2);
+        assert_eq!(capped.limit, 2);
+        assert!(capped.is_truncated());
+
+        let zero_limit = near_plan(&core, [0.0, 0.0, 0.0], 20.0, 0).expect("zero limit");
+        assert!(near_plan_ids(&core, &zero_limit).is_empty());
+        assert_eq!(zero_limit.matched_count, 4);
+        assert_eq!(zero_limit.selected_indices.len(), 0);
+        assert!(zero_limit.is_truncated());
+
+        let huge = near_plan(&core, [0.0, 0.0, 0.0], 20.0, 1_000_000).expect("huge");
+        assert_eq!(near_plan_ids(&core, &huge), vec![1, 2, 3, 4]);
+        assert_eq!(huge.limit, WORLD_PLACEMENTS_NEAR_MAX_LIMIT as usize);
+        assert_eq!(huge.selected_indices.len(), 4);
+        assert!(!huge.is_truncated());
+
+        let empty_store = PlacementStore::new(2026);
+        let empty = plan_world_placements_near(&empty_store, [0.0, 0.0, 0.0], 10.0, 10);
+        assert!(empty.selected_indices.is_empty());
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.matched_count, 0);
+        assert!(!empty.is_truncated());
+    }
+
+    #[test]
+    fn world_placements_near_rejects_invalid_arguments() {
+        for center in [
+            [f32::NAN, 0.0, 0.0],
+            [0.0, f32::INFINITY, 0.0],
+            [0.0, 0.0, f32::NEG_INFINITY],
+        ] {
+            assert_eq!(
+                validate_world_placements_near(center, 10.0, 10),
+                Err(WorldPlacementsNearError::Center)
+            );
+        }
+        for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.001] {
+            assert_eq!(
+                validate_world_placements_near([0.0, 0.0, 0.0], radius, 10),
+                Err(WorldPlacementsNearError::Radius)
+            );
+        }
+        for limit in [-1, i64::MIN] {
+            assert_eq!(
+                validate_world_placements_near([0.0, 0.0, 0.0], 10.0, limit),
+                Err(WorldPlacementsNearError::Limit)
+            );
+        }
+        assert_eq!(WorldPlacementsNearError::Center.code(), "invalid_center");
+        assert_eq!(WorldPlacementsNearError::Radius.code(), "invalid_radius");
+        assert_eq!(WorldPlacementsNearError::Limit.code(), "invalid_limit");
+    }
+
+    #[test]
+    fn world_placements_near_orders_nearest_then_id_deterministically() {
+        let core = near_query_harness(
+            2026,
+            &[
+                (10.0, 0.0, 0.5, true),
+                (-10.0, 0.0, 0.5, true),
+                (5.0, 0.0, 0.5, true),
+                (-5.0, 0.0, 0.5, true),
+                (100.0, 0.0, 0.5, true),
+            ],
+        );
+        // Make the store order differ from both nearest order and id order.
+        core.world
+            .lock()
+            .expect("world")
+            .as_mut()
+            .expect("store")
+            .placements
+            .reverse();
+        {
+            let world = core.world.lock().expect("world");
+            let full_ids: Vec<u64> = world
+                .as_ref()
+                .expect("store")
+                .placements
+                .iter()
+                .map(|placement| placement.id)
+                .collect();
+            assert_eq!(full_ids, vec![5, 4, 3, 2, 1]);
+        }
+
+        let first = near_plan(&core, [0.0, 0.0, 0.0], 10.0, 100).expect("first");
+        assert_eq!(near_plan_ids(&core, &first), vec![3, 4, 1, 2]);
+        assert_eq!(first.matched_count, 4);
+        assert_eq!(first.total, 5);
+        assert_eq!(first.culled_count(), 1);
+        let second = near_plan(&core, [0.0, 0.0, 0.0], 10.0, 100).expect("second");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn world_placements_near_matches_world_placements_fields() {
+        let core = near_query_harness(
+            2026,
+            &[
+                (0.0, 0.0, 0.3, true),
+                (12.0, 0.0, 0.3, false),
+                (-4.0, 8.0, 0.95, true),
+            ],
+        );
+        let world = core.world.lock().expect("world");
+        let store = world.as_ref().expect("store");
+        let construction = core.construction.lock().expect("construction");
+        let now_s = 0.0;
+        let full_fields: BTreeMap<u64, PlacementLiveFields> = store
+            .placements
+            .iter()
+            .map(|placement| {
+                (
+                    placement.id,
+                    placement_live_fields(placement, &construction, now_s),
+                )
+            })
+            .collect();
+        let effective_limit =
+            validate_world_placements_near([0.0, 0.0, 0.0], 100.0, 100).expect("valid");
+        let plan = plan_world_placements_near(store, [0.0, 0.0, 0.0], 100.0, effective_limit);
+        assert_eq!(plan.total, 3);
+        assert_eq!(plan.matched_count, 3);
+        assert_eq!(plan.selected_indices.len(), 3);
+        for &index in &plan.selected_indices {
+            let placement = &store.placements[index];
+            let near_fields = placement_live_fields(placement, &construction, now_s);
+            let full = full_fields.get(&placement.id).expect("full fields");
+            assert_eq!(near_fields, *full);
+            assert_eq!(
+                near_fields.condition_factor,
+                condition_factor(near_fields.condition)
+            );
+            assert_eq!(near_fields.efficiency, near_fields.condition_factor);
+            assert_eq!(
+                near_fields.condition_warning,
+                near_fields.complete && condition_warning_due(near_fields.condition)
+            );
+            // Both bridge reads share `placement_live_payload` for every field;
+            // each selected index maps to the exact same placement record as
+            // the full list entry with that id.
+            let full_placement = store
+                .placements
+                .iter()
+                .find(|item| item.id == placement.id)
+                .expect("full placement");
+            assert_eq!(placement, full_placement);
+            assert_eq!(placement.blueprint_id, full_placement.blueprint_id);
+            assert_eq!(placement.center, full_placement.center);
+            assert_eq!(placement.bounds_m, full_placement.bounds_m);
+            assert_eq!(placement.structure, full_placement.structure);
+        }
+        let damaged = full_fields.get(&1).expect("damaged");
+        assert!(damaged.complete);
+        assert!(damaged.condition_warning);
+        let incomplete = full_fields.get(&2).expect("incomplete");
+        assert!(!incomplete.complete);
+        assert!(!incomplete.condition_warning);
     }
 
     #[test]

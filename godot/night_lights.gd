@@ -5,10 +5,11 @@ extends Node3D
 ## One pooled `MultiMeshInstance3D` of small unshaded quads draws lit windows
 ## on completed residential, commercial/workplace, civic/service/public, and
 ## industrial buildings. The overlay reads the bridge, never writes it, and
-## adds no save field or checksum: every `refresh()` rebuilds the pool from
-## `world_placements`, `construction_sites`, and `population_state`; `update()`
-## only dims the shared material and toggles visibility from the simulated
-## clock.
+## adds no save field or checksum: every `refresh()` rebuilds the pool from the
+## near-camera `world_placements_near` query, `construction_sites`, and
+## `population_state`; `update()` only dims the shared material and toggles
+## visibility from the simulated clock. Placements beyond `visible_distance_m`
+## (default 240 m, matching the weather and other world overlays) stay dark.
 ##
 ## Classification precedence is stable and uses placement payload fields only
 ## (`resident_capacity`, `job_slots`, plus whole-word tokens from `blueprint_id`,
@@ -31,11 +32,11 @@ extends Node3D
 ## using the same day fraction as `day_night.gd`; `day_night = false` turns the
 ## overlay fully off; rain and snow dim the shared material by type/intensity.
 ##
-## Caps stay bounded by `MAX_BUILDINGS` and `MAX_WINDOWS`. Eligible buildings
-## are sorted deterministically by kind priority (residential, commercial,
-## civic, industrial) then placement id, so overflow is stable across refreshes
-## and never thrashes. The default caps are unchanged; `set_caps()` only exists
-## for the headless contract.
+## Caps stay bounded by `MAX_BUILDINGS` and `MAX_WINDOWS`. Eligible near
+## buildings are sorted deterministically by kind priority (residential,
+## commercial, civic, industrial) then placement id, so overflow is stable
+## across refreshes and never thrashes. The default caps are unchanged;
+## `set_caps()` only exists for the headless contract.
 ##
 ## The overlay is a world node, not a HUD item, so photo-mode filters still
 ## render it and simply tint it with the rest of the frame.
@@ -58,6 +59,12 @@ const MAX_BUILDINGS := 4096
 const MAX_WINDOWS := MAX_BUILDINGS * WINDOWS_PER_BUILDING
 const WINDOW_OFFSET_M := 0.06
 const MIN_LEVEL := 0.0001
+## Default near-camera radius in metres, matching the construction/condition
+## overlays and the weather layer visibility cutoff.
+const DEFAULT_VISIBLE_DISTANCE_M := 240.0
+## Bridge-side cap on one near-placement query (must cover eligible buildings
+## plus ineligible near buildings before the MAX_BUILDINGS cap applies).
+const NEAR_QUERY_LIMIT := 8192
 
 const PARK_ROAD_TOKENS := [
 	"park", "garden", "green", "playground", "plaza", "square", "parking",
@@ -94,6 +101,8 @@ var enabled := true
 ## exercise overflow deterministically without allocating thousands of rows.
 var max_buildings := MAX_BUILDINGS
 var max_windows := MAX_WINDOWS
+var visible_distance_m := DEFAULT_VISIBLE_DISTANCE_M
+var _camera: Node3D
 
 var _window_count := 0
 var _lit := false
@@ -135,6 +144,24 @@ func _init() -> void:
 ## Attach the bridge object. Does not read or draw until `refresh()`.
 func bind(source) -> void:
 	core = source
+
+
+## Attach the active world camera. A null or freed camera leaves the origin at
+## `Vector3.ZERO` (or at an explicit `refresh(origin)` override).
+func bind_camera(value) -> void:
+	if value is Node3D:
+		_camera = value as Node3D
+	else:
+		_camera = null
+
+
+## Set the camera-distance cull radius in metres. Non-finite values fall back to
+## the default; below zero clamps to zero.
+func set_visible_distance_m(value: float) -> void:
+	if not is_finite(value):
+		visible_distance_m = DEFAULT_VISIBLE_DISTANCE_M
+		return
+	visible_distance_m = maxf(0.0, value)
 
 
 ## Override the deterministic pool caps for tests. Normal gameplay keeps
@@ -247,14 +274,21 @@ static func weather_dim(weather_type, intensity) -> float:
 
 ## Rebuild the window pool from authoritative bridge state. Returns
 ## `snapshot()`. Missing bridge clears the overlay. Never writes the bridge.
-func refresh() -> Dictionary:
+func refresh(origin_override = null) -> Dictionary:
 	_clear_windows()
 	if core == null:
 		return snapshot()
 
+	var query_origin := _resolve_origin(origin_override)
+	var radius := maxf(0.0, visible_distance_m)
+	var placement_state = core.world_placements_near(
+		query_origin, radius, NEAR_QUERY_LIMIT
+	)
+	if typeof(placement_state) != TYPE_DICTIONARY \
+			or not bool(placement_state.get("ok", false)):
+		return snapshot()
 	var placements: Array = []
-	var placement_state = core.world_placements()
-	if typeof(placement_state) == TYPE_DICTIONARY:
+	if typeof(placement_state.get("placements", [])) == TYPE_ARRAY:
 		placements = placement_state.get("placements", [])
 	var sites := {}
 	var site_state = core.construction_sites()
@@ -362,6 +396,20 @@ func refresh() -> Dictionary:
 		multimesh.custom_aabb = AABB()
 	_apply_strength()
 	return snapshot()
+
+
+func _resolve_origin(origin_override) -> Vector3:
+	if origin_override is Vector3:
+		return origin_override
+	if origin_override is Node3D:
+		var node := origin_override as Node3D
+		if is_instance_valid(node):
+			return node.global_position
+	if _camera != null:
+		if is_instance_valid(_camera):
+			return _camera.global_position
+		_camera = null
+	return Vector3.ZERO
 
 
 func _candidate_before(left: Dictionary, right: Dictionary) -> bool:

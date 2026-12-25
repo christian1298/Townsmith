@@ -44,9 +44,60 @@ class FakeCore:
 	var placements: Array = []
 	var sites: Array = []
 	var households: Array = []
+	var near_reads := 0
+	var full_reads := 0
 
 	func world_placements() -> Dictionary:
+		full_reads += 1
 		return {"placements": placements}
+
+	func world_placements_near(
+		center: Vector3, radius_m: float, limit: int
+	) -> Dictionary:
+		near_reads += 1
+		var radius := maxf(0.0, radius_m)
+		var radius_sq := radius * radius
+		var matched: Array = []
+		for placement in placements:
+			var values: PackedFloat32Array = placement.get(
+				"center", PackedFloat32Array()
+			)
+			if values.size() != 3:
+				continue
+			var dx := center.x - float(values[0])
+			var dz := center.z - float(values[2])
+			var distance_sq := dx * dx + dz * dz
+			if not is_finite(distance_sq) or distance_sq > radius_sq:
+				continue
+			matched.append({
+				"id": int(placement.get("id", 0)),
+				"distance_sq": distance_sq,
+				"placement": placement,
+			})
+		matched.sort_custom(_near_before)
+		var cap := clampi(limit, 0, 8192)
+		var items: Array = []
+		for index in mini(cap, matched.size()):
+			items.append(matched[index]["placement"])
+		return {
+			"ok": true,
+			"open": true,
+			"count": placements.size(),
+			"total": placements.size(),
+			"matched": matched.size(),
+			"returned": items.size(),
+			"truncated": matched.size() > items.size(),
+			"limit": cap,
+			"radius_m": radius,
+			"placements": items,
+		}
+
+	func _near_before(a: Dictionary, b: Dictionary) -> bool:
+		var da := float(a.get("distance_sq", 0.0))
+		var db := float(b.get("distance_sq", 0.0))
+		if da != db:
+			return da < db
+		return int(a.get("id", 0)) < int(b.get("id", 0))
 
 	func construction_sites() -> Dictionary:
 		return {"sites": sites}
@@ -63,10 +114,15 @@ var failures: Array[String] = []
 
 func _ready() -> void:
 	core = TownsmithCore.new()
+	var smoke_camera := Node3D.new()
+	smoke_camera.name = "NightLightsSmokeCamera"
+	add_child(smoke_camera)
+	smoke_camera.position = Vector3(185.0, 41.0, 135.0)
 	lights = NightLights.new()
 	lights.name = "NightLightsExpandedSmoke"
 	add_child(lights)
 	lights.bind(core)
+	lights.bind_camera(smoke_camera)
 
 	var real_ok := _run_real_bridge_phase()
 	var fake_flags := _run_fake_bridge_phase()
@@ -516,6 +572,7 @@ func _run_fake_bridge_phase() -> Dictionary:
 		not controller.has_method("save")
 		and not controller.has_method("load")
 		and not controller.has_method("checksum")
+		and fake.near_reads > 0 and fake.full_reads == 0
 	) and flags["readonly"]
 
 	# --- Caps / overflow determinism -------------------------------------

@@ -3,11 +3,11 @@ extends Node3D
 ## Procedural in-world construction phase visuals (D-023).
 ##
 ## Presentation only. Every `refresh()` recomputes the scene from the
-## authoritative bridge state (`construction_sites` + `world_placements`), so a
-## pause, a reload, or a save/load round trip cannot desync the overlay from the
-## simulation: there is no stored ghost geometry to restore. The module never
-## writes to the bridge, so it cannot change a site, placement, treasury,
-## population, world checksum, or save.
+## authoritative bridge state (`construction_sites` + the near-camera
+## `world_placements_near` query), so a pause, a reload, or a save/load round
+## trip cannot desync the overlay from the simulation: there is no stored ghost
+## geometry to restore. The module never writes to the bridge, so it cannot
+## change a site, placement, treasury, population, world checksum, or save.
 ##
 ## Phase coverage: `survey` draws nothing; `foundation` through `inspection` add
 ## a foundation slab, a rising shell, material piles, a scaffold frame, and a
@@ -21,9 +21,11 @@ extends Node3D
 ## progress-scaled blueprint mesh to avoid z-fighting with it.
 ##
 ## Two presentation-only bounds keep a late-game city cheap:
-## - Distance cull: only sites whose placement centre is within
-##   `visible_distance_m` (default 240 m, matching the weather layer's
-##   `MAX_VISIBLE_DISTANCE_M`) of the active camera position are drawn.
+## - Distance cull: the bridge near query returns only placements whose centre
+##   is within `visible_distance_m` (default 240 m, matching the weather
+##   layer's `MAX_VISIBLE_DISTANCE_M`) of the active camera position in the
+##   world XZ plane, so a 250k-placement city no longer crosses the full
+##   placement payload into GDScript.
 ## - Site budget: at most `site_budget` (default 256) in-range sites are drawn,
 ##   nearest first; equal distances break ties by placement id ascending. Only
 ##   selected sites build/keep nodes; the rest are counted, never silently
@@ -55,6 +57,9 @@ const DEFAULT_VISIBLE_DISTANCE_M := 240.0
 ## Default cap on simultaneously drawn active sites. Nearest in-range sites win
 ## so a dense city keeps the sites the player can actually read.
 const DEFAULT_SITE_BUDGET := 256
+## Bridge-side cap on one near-placement query. Large enough that overlays can
+## still apply their own smaller budgets after filtering active/degraded sites.
+const NEAR_QUERY_LIMIT := 8192
 
 var core
 var visible_distance_m := DEFAULT_VISIBLE_DISTANCE_M
@@ -166,7 +171,6 @@ func refresh(origin_override = null) -> Dictionary:
 		clear()
 		return _result(false)
 
-	var placement_state = core.world_placements()
 	var site_state = core.construction_sites()
 	var active_sites := {}
 	if typeof(site_state) == TYPE_DICTIONARY:
@@ -182,32 +186,44 @@ func refresh(origin_override = null) -> Dictionary:
 	var origin := _resolve_origin(origin_override)
 	var radius := maxf(0.0, visible_distance_m)
 	var radius_sq := radius * radius
-	var total := 0
-	var culled := 0
+	var placement_state = core.world_placements_near(origin, radius, NEAR_QUERY_LIMIT)
+	if typeof(placement_state) != TYPE_DICTIONARY \
+			or not bool(placement_state.get("ok", false)):
+		clear()
+		return _result(false)
+
+	# Total tracks every active site; the bridge already removed placements
+	# beyond the radius, so the remainder is counted as culled below.
+	var total := active_sites.size()
 	var candidates: Array = []
-	if not active_sites.is_empty() and typeof(placement_state) == TYPE_DICTIONARY:
-		for placement in placement_state.get("placements", []):
-			var id := int(placement.get("id", -1))
-			if not active_sites.has(id):
-				continue
-			var site: Dictionary = active_sites[id]
-			var phase := str(site.get("phase", "survey"))
-			total += 1
-			var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
-			var center_pos := Vector3.ZERO
-			if center.size() == 3:
-				center_pos = Vector3(center[0], center[1], center[2])
-			var distance_sq := origin.distance_squared_to(center_pos)
-			if not is_finite(distance_sq) or distance_sq > radius_sq:
-				culled += 1
-				continue
-			candidates.append({
-				"id": id,
-				"distance_sq": distance_sq,
-				"site": site,
-				"placement": placement,
-				"phase": phase,
-			})
+	if not active_sites.is_empty():
+		var placements = placement_state.get("placements", [])
+		if typeof(placements) == TYPE_ARRAY:
+			for placement in placements:
+				if typeof(placement) != TYPE_DICTIONARY:
+					continue
+				var id := int(placement.get("id", -1))
+				if not active_sites.has(id):
+					continue
+				var site: Dictionary = active_sites[id]
+				var phase := str(site.get("phase", "survey"))
+				var center: PackedFloat32Array = placement.get(
+					"center", PackedFloat32Array()
+				)
+				var center_pos := Vector3.ZERO
+				if center.size() == 3:
+					center_pos = Vector3(center[0], center[1], center[2])
+				var distance_sq := _xz_distance_sq(origin, center_pos)
+				if not is_finite(distance_sq) or distance_sq > radius_sq:
+					continue
+				candidates.append({
+					"id": id,
+					"distance_sq": distance_sq,
+					"site": site,
+					"placement": placement,
+					"phase": phase,
+				})
+	var culled := maxi(0, total - candidates.size())
 
 	# Deterministic nearest-first ordering: squared distance, then placement id.
 	# Only the in-range candidates are ordered; sites outside the radius were
@@ -294,6 +310,11 @@ func _result(ok: bool, meshes := 0) -> Dictionary:
 		"radius_m": float(_state.get("radius_m", visible_distance_m)),
 		"budget": int(_state.get("budget", site_budget)),
 	}
+
+static func _xz_distance_sq(origin: Vector3, center: Vector3) -> float:
+	var dx := origin.x - center.x
+	var dz := origin.z - center.z
+	return dx * dx + dz * dz
 
 func _resolve_origin(origin_override) -> Vector3:
 	if origin_override is Vector3:
