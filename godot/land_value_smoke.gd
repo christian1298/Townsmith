@@ -110,6 +110,10 @@ func _run() -> void:
 	if not _ensure_fixture():
 		return _report()
 
+	# 3b. Read-only per-cell query contract (parity with cached rows/overlay).
+	if not _check(_land_value_cell_contract(), "cells.contract"):
+		return _report()
+
 	# 4. Ctrl+V opens the panel with one row per settlement.
 	_key(KEY_V, true)
 	_check(panel.is_open(), "open.ctrl_v")
@@ -356,6 +360,177 @@ func _run() -> void:
 	_check(panel.visible, "photo.restored")
 	_world.queue_free()
 	_report()
+
+
+func _is_hex16(text: String) -> bool:
+	if text.length() != 16:
+		return false
+	for index in text.length():
+		if not "0123456789abcdef".contains(text[index]):
+			return false
+	return true
+
+
+func _land_value_cell_checksums() -> Dictionary:
+	var land_value: Dictionary = _world.core.land_value_state()
+	return {
+		"placements": str(_world.core.world_placement_checksum()),
+		"roads": str(_world.core.road_checksum()),
+		"construction": str(_world.core.construction_checksum()),
+		"economy": str(_world.core.economy_checksum()),
+		"population": str(_world.core.population_checksum()),
+		"services": str(_world.core.services_checksum()),
+		"utilities": str(_world.core.utilities_checksum()),
+		"zones": str(_world.core.zone_state(SEED).get("checksum", "")),
+		"settlements": str(_world.core.settlement_checksum()),
+		"land_value": str(land_value.get("checksum", "")),
+	}
+
+
+func _land_value_cell_contract() -> bool:
+	_world._refresh_land_value_state(true)
+	var core = _world.core
+	var land_state: Dictionary = core.land_value_state()
+	if not _check(bool(land_state.get("open", false)), "cells.cache_open"):
+		return false
+	var placements: Dictionary = core.world_placements()
+	var placement_by_id := {}
+	for placement in placements.get("placements", []):
+		if placement is Dictionary:
+			placement_by_id[int((placement as Dictionary).get("id", -1))] = placement
+	var checksums_before := _land_value_cell_checksums()
+	var rows = land_state.get("placements", [])
+	if not _check(rows is Array and (rows as Array).size() == 5, "cells.rows"):
+		return false
+	var good_id := _placement_id_at(GOOD_HOME)
+	var bad_id := _placement_id_at(BAD_HOME)
+	var good_score := -1.0
+	var bad_score := -1.0
+	for raw_row in rows:
+		if not (raw_row is Dictionary):
+			continue
+		var row: Dictionary = raw_row
+		var placement_id := int(row.get("placement_id", -1))
+		var placement = placement_by_id.get(placement_id, null)
+		if not _check(placement is Dictionary, "cells.placement.%d" % placement_id):
+			return false
+		var center = (placement as Dictionary).get("center", null)
+		if not _check(center is PackedFloat32Array or center is Array, "cells.center.%d" % placement_id):
+			return false
+		var cx := roundf(float(center[0]))
+		var cz := roundf(float(center[2]))
+		var cell: Dictionary = core.land_value_cell(SEED, cx, cz)
+		if not _check(
+			bool(cell.get("ok", false))
+				and bool(cell.get("available", false))
+				and int(cell.get("seed", -1)) == SEED
+				and int(cell.get("placement_id", -1)) == placement_id
+				and int(cell.get("cell_x", 999999)) == int(cx)
+				and int(cell.get("cell_z", 999999)) == int(cz)
+				and is_equal_approx(float(cell.get("cell_m", 0.0)), 1.0)
+				and str(cell.get("reason", "x")) == ""
+				and bool(cell.get("land_values_open", false)),
+			"cells.shape.%d" % placement_id
+		):
+			return false
+		var row_value := float(row.get("value", -1.0))
+		if not _check(
+			float(cell.get("score", -2.0)) == row_value
+				and float(cell.get("value", -2.0)) == row_value
+				and float(cell.get("rent_factor", -2.0)) == row_value,
+			"cells.score.%d" % placement_id
+		):
+			return false
+		if not _check(
+			is_equal_approx(float(cell.get("rent_residential_per_m2_month", 0.0)), row_value * 12.0)
+				and is_equal_approx(float(cell.get("rent_business_per_m2_month", 0.0)), row_value * 20.0),
+			"cells.rent.%d" % placement_id
+		):
+			return false
+		var row_signals: Dictionary = row.get("signals", {})
+		var cell_signals: Dictionary = cell.get("signals", {})
+		if not _check(
+			cell_signals.size() == 11 and cell_signals.size() == row_signals.size(),
+			"cells.signal_count.%d" % placement_id
+		):
+			return false
+		for key in row_signals.keys():
+			if not _check(
+				float(cell_signals.get(key, -1.0)) == float(row_signals.get(key, -2.0)),
+				"cells.signal.%d.%s" % [placement_id, str(key)]
+			):
+				return false
+		var cell_checksum := str(cell.get("checksum", ""))
+		var repeat: Dictionary = core.land_value_cell(SEED, cx, cz)
+		if not _check(
+			_is_hex16(cell_checksum)
+				and str(repeat.get("checksum", "")) == cell_checksum
+				and float(repeat.get("score", -2.0)) == row_value,
+			"cells.deterministic.%d" % placement_id
+		):
+			return false
+		if placement_id == good_id:
+			good_score = row_value
+		if placement_id == bad_id:
+			bad_score = row_value
+	if not _check(good_score > bad_score and good_score > 1.25 and bad_score < 0.85, "cells.high_low"):
+		return false
+
+	var neutral: Dictionary = core.land_value_cell(SEED, 900.0, 900.0)
+	if not _check(
+		bool(neutral.get("ok", false))
+			and bool(neutral.get("available", false))
+			and int(neutral.get("placement_id", 0)) == -1
+			and float(neutral.get("score", -1.0)) == 1.0
+			and is_equal_approx(float(neutral.get("rent_residential_per_m2_month", 0.0)), 12.0)
+			and is_equal_approx(float(neutral.get("rent_business_per_m2_month", 0.0)), 20.0),
+		"cells.neutral"
+	):
+		return false
+	var neutral_signals: Dictionary = neutral.get("signals", {})
+	if not _check(
+		is_equal_approx(float(neutral_signals.get("condition", 0.0)), 1.0)
+			and float(neutral_signals.get("school_coverage", 1.0)) == 0.0
+			and float(neutral_signals.get("road_noise", 1.0)) == 0.0
+			and float(neutral_signals.get("industry_proximity", 1.0)) == 0.0,
+		"cells.neutral_signals"
+	):
+		return false
+
+	for entry in [
+		[SEED, 1.5, 0.0, "invalid_coordinate"],
+		[SEED, NAN, 0.0, "invalid_coordinate"],
+		[SEED, INF, 0.0, "invalid_coordinate"],
+		[SEED, 1000001.0, 0.0, "coordinate_out_of_range"],
+		[-1, 0.0, 0.0, "invalid_seed"],
+		[SEED + 1, 0.0, 0.0, "seed_mismatch"],
+	]:
+		var rejected: Dictionary = core.land_value_cell(int(entry[0]), float(entry[1]), float(entry[2]))
+		if not _check(
+			not bool(rejected.get("ok", true))
+				and str(rejected.get("error_code", "")) == str(entry[3]),
+			"cells.reject.%s" % str(entry[3])
+		):
+			return false
+	var neutral_core = TownsmithCore.new()
+	var unloaded: Dictionary = neutral_core.land_value_cell(SEED, 0.0, 0.0)
+	if not _check(
+		bool(unloaded.get("ok", false))
+			and not bool(unloaded.get("available", true))
+			and str(unloaded.get("reason", "")) == "no_world"
+			and unloaded.get("score", 0.0) == null,
+		"cells.unloaded"
+	):
+		return false
+
+	if not _check(_land_value_cell_checksums() == checksums_before, "cells.readonly"):
+		return false
+	if not _check(
+		str(core.land_value_state().get("checksum", "")) == str(land_state.get("checksum", "")),
+		"cells.cache_checksum"
+	):
+		return false
+	return true
 
 
 func _ensure_fixture() -> bool:

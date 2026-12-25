@@ -309,6 +309,7 @@ func _init() -> void:
 		reader.budget_breakdown(SEED),
 		reader.district_policies_state(SEED),
 		reader.zone_state(SEED),
+		reader.land_value_cell(SEED, 169.0, 125.0),
 		reader.terraform_undo_state(),
 	]
 	for result in reads:
