@@ -22,7 +22,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -32,6 +34,7 @@ MARKER = "VISUAL"
 MANIFEST_SCHEMA = 1
 MANIFEST_SUITE = "ui_visual"
 DEFAULT_THRESHOLD = 0.5
+MAX_THRESHOLD = 100.0
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -188,21 +191,56 @@ def mean_absolute_difference(
 # --- Manifest and comparison ----------------------------------------------
 
 
+def validate_threshold(value: object, name: str = "threshold") -> float:
+    """Return a finite threshold percentage in 0..100 or fail closed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise VisualError(f"invalid_threshold name={name} reason=not_a_number")
+    threshold = float(value)
+    if not math.isfinite(threshold):
+        raise VisualError(f"invalid_threshold name={name} reason=non_finite")
+    if threshold < 0.0 or threshold > MAX_THRESHOLD:
+        raise VisualError(
+            f"invalid_threshold name={name} value={threshold:g} "
+            f"range=0..{MAX_THRESHOLD:g}"
+        )
+    return threshold
+
+
+def strict_json_loads(raw: str) -> object:
+    """Parse JSON while rejecting NaN/Infinity literals and overflow floats."""
+
+    def reject_constant(token: str) -> object:
+        raise ValueError(f"non_finite_constant={token}")
+
+    def finite_float(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f"non_finite_number={token[:32]}")
+        return value
+
+    return json.loads(raw, parse_constant=reject_constant, parse_float=finite_float)
+
+
 def load_manifest(path: Path) -> dict:
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = strict_json_loads(path.read_text(encoding="utf-8"))
     except OSError as error:
         raise VisualError(f"unreadable_manifest path={path.name} reason={error.strerror}")
     except json.JSONDecodeError as error:
         raise VisualError(f"invalid_manifest path={path.name} reason={error.msg}")
+    except ValueError as error:
+        raise VisualError(f"invalid_manifest path={path.name} reason={error}")
     if not isinstance(manifest, dict) or manifest.get("suite") != MANIFEST_SUITE:
         raise VisualError(f"not_a_ui_manifest path={path.name}")
     if not isinstance(manifest.get("images"), list):
         raise VisualError(f"manifest_images path={path.name}")
+    if "threshold_percent" in manifest:
+        validate_threshold(manifest["threshold_percent"], "threshold_percent")
     return manifest
 
 
 def build_manifest(directory: Path, threshold: float, godot: str) -> dict:
+    threshold = validate_threshold(threshold, "threshold")
     pngs = sorted(directory.glob("*.png"))
     if not pngs:
         raise VisualError(f"no_pngs dir={directory}")
@@ -231,10 +269,14 @@ def build_manifest(directory: Path, threshold: float, godot: str) -> dict:
 
 
 def write_manifest(path: Path, manifest: dict) -> None:
+    if "threshold_percent" in manifest:
+        validate_threshold(manifest["threshold_percent"], "threshold_percent")
+    try:
+        encoded = json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise VisualError(f"invalid_manifest_json reason={error}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    path.write_text(encoded + "\n", encoding="utf-8")
 
 
 def compare(
@@ -243,6 +285,7 @@ def compare(
     current_dir: Path,
     threshold: float,
 ) -> dict:
+    threshold = validate_threshold(threshold, "threshold")
     entries = {
         str(entry.get("name", "")): entry
         for entry in manifest.get("images", [])
@@ -315,7 +358,15 @@ def summary_text(report: dict) -> str:
 
 def emit(payload: dict, as_json: bool, exit_code: int) -> int:
     if as_json:
-        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        try:
+            encoded = json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+        except (TypeError, ValueError) as error:
+            return error_exit(
+                "visual_emit", f"invalid_json reason={error}", as_json
+            )
+        print(encoded)
     else:
         print(summary_text(payload))
     return exit_code
@@ -324,7 +375,11 @@ def emit(payload: dict, as_json: bool, exit_code: int) -> int:
 def error_exit(code: str, detail: str, as_json: bool) -> int:
     if as_json:
         print(
-            json.dumps({"code": code, "error": detail, "status": "error"}, sort_keys=True),
+            json.dumps(
+                {"code": code, "error": detail, "status": "error"},
+                sort_keys=True,
+                allow_nan=False,
+            ),
             file=sys.stderr,
         )
     else:
@@ -333,13 +388,20 @@ def error_exit(code: str, detail: str, as_json: bool) -> int:
 
 
 def run_compare(args: argparse.Namespace) -> int:
+    if args.threshold is not None:
+        try:
+            threshold = validate_threshold(args.threshold, "threshold")
+        except VisualError as error:
+            return error_exit("usage", str(error), args.json)
+    else:
+        threshold = None
     try:
         manifest = load_manifest(Path(args.manifest))
-        threshold = (
-            float(args.threshold)
-            if args.threshold is not None
-            else float(manifest.get("threshold_percent", DEFAULT_THRESHOLD))
-        )
+        if threshold is None:
+            threshold = validate_threshold(
+                manifest.get("threshold_percent", DEFAULT_THRESHOLD),
+                "threshold_percent",
+            )
         report = compare(
             manifest, Path(args.baseline_dir), Path(args.current_dir), threshold
         )
@@ -350,7 +412,11 @@ def run_compare(args: argparse.Namespace) -> int:
 
 def run_manifest(args: argparse.Namespace) -> int:
     try:
-        manifest = build_manifest(Path(args.dir), float(args.threshold), args.godot)
+        threshold = validate_threshold(args.threshold, "threshold")
+    except VisualError as error:
+        return error_exit("usage", str(error), args.json)
+    try:
+        manifest = build_manifest(Path(args.dir), threshold, args.godot)
         write_manifest(Path(args.out), manifest)
     except (VisualError, ValueError) as error:
         return error_exit("visual_manifest", str(error), args.json)
@@ -362,7 +428,11 @@ def run_manifest(args: argparse.Namespace) -> int:
         "changed": 0,
     }
     if args.json:
-        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        print(
+            json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+        )
     else:
         print(
             "VISUAL_MANIFEST status=ok images=%d threshold=%s path=%s"
@@ -459,9 +529,249 @@ def run_self_test(args: argparse.Namespace) -> int:
         loaded = load_manifest(manifest_path)
         if loaded["images"][0]["name"] != "view":
             raise SystemExit("self-test manifest round-trip failed")
+
+        # Non-finite or out-of-range thresholds must fail closed in compare().
+        for label, value in (
+            ("compare_nan", float("nan")),
+            ("compare_inf", float("inf")),
+            ("compare_neg_inf", float("-inf")),
+            ("compare_negative", -1.0),
+            ("compare_too_large", MAX_THRESHOLD + 1.0),
+        ):
+            cases += 1
+            try:
+                compare(manifest, baseline_dir, current_dir, value)
+            except VisualError:
+                pass
+            else:
+                raise SystemExit(
+                    f"self-test case {label!r} failed: non-finite threshold accepted"
+                )
+
+        # Manifest building and writing refuse invalid or non-finite values.
+        cases += 1
+        try:
+            build_manifest(baseline_dir, float("nan"), "test")
+        except VisualError:
+            pass
+        else:
+            raise SystemExit("self-test build_manifest accepted a NaN threshold")
+
+        cases += 1
+        try:
+            write_manifest(
+                directory / "bad_threshold.json",
+                {
+                    **manifest,
+                    "threshold_percent": float("nan"),
+                    "images": [{"name": "view", "sha256": "x"}],
+                },
+            )
+        except VisualError:
+            pass
+        else:
+            raise SystemExit("self-test write_manifest accepted a NaN threshold")
+
+        cases += 1
+        try:
+            write_manifest(
+                directory / "bad_value.json",
+                {
+                    **manifest,
+                    "threshold_percent": DEFAULT_THRESHOLD,
+                    "images": [{"name": "view", "sha256": "x", "mean_luma": float("inf")}],
+                },
+            )
+        except VisualError:
+            pass
+        else:
+            raise SystemExit("self-test write_manifest emitted a non-finite value")
+
+        # Strict JSON CLI probes: errors stay non-ok with parseable JSON and
+        # changed images still fail under a valid threshold.
+        changed_dir = directory / "changed"
+        changed_dir.mkdir()
+        write_png(changed_dir / "view.png", width, height, bytes(loud))
+        unchanged_dir = directory / "unchanged"
+        unchanged_dir.mkdir()
+        (unchanged_dir / "view.png").write_bytes(base_png.read_bytes())
+        strict_manifest_path = directory / "strict_manifest.json"
+        write_manifest(
+            strict_manifest_path,
+            build_manifest(baseline_dir, DEFAULT_THRESHOLD, "test"),
+        )
+        strict_manifest_text = strict_manifest_path.read_text(encoding="utf-8")
+
+        def run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), *cli_args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        def check_error_json(
+            label: str, process: subprocess.CompletedProcess[str], code: str
+        ) -> None:
+            nonlocal cases
+            cases += 1
+            if process.returncode == 0:
+                raise SystemExit(f"self-test case {label!r} failed: exit 0")
+            if process.stdout.strip():
+                raise SystemExit(
+                    f"self-test case {label!r} failed: unexpected stdout {process.stdout!r}"
+                )
+            try:
+                document = strict_json_loads(process.stderr)
+            except (ValueError, json.JSONDecodeError) as error:
+                raise SystemExit(
+                    f"self-test case {label!r} failed: invalid strict JSON {error}"
+                )
+            if (
+                not isinstance(document, dict)
+                or document.get("status") != "error"
+                or document.get("code") != code
+            ):
+                raise SystemExit(
+                    f"self-test case {label!r} failed: unexpected JSON {document!r}"
+                )
+
+        for label, token in (
+            ("cli_nan", "nan"),
+            ("cli_inf", "inf"),
+            ("cli_neg_inf", "-inf"),
+            ("cli_negative", "-1.0"),
+        ):
+            process = run_cli(
+                "compare",
+                "--manifest",
+                str(strict_manifest_path),
+                "--baseline-dir",
+                str(baseline_dir),
+                "--current-dir",
+                str(changed_dir),
+                "--threshold",
+                token,
+                "--json",
+            )
+            check_error_json(label, process, "usage")
+            if process.returncode != 2:
+                raise SystemExit(
+                    f"self-test case {label!r} failed: expected exit 2, "
+                    f"got {process.returncode}"
+                )
+
+        for label, token in (
+            ("manifest_nan", "NaN"),
+            ("manifest_inf", "Infinity"),
+            ("manifest_neg_inf", "-Infinity"),
+            ("manifest_negative", "-1.0"),
+            ("manifest_overflow", "1e999"),
+        ):
+            cases += 1
+            needle = f'"threshold_percent": {DEFAULT_THRESHOLD}'
+            if needle not in strict_manifest_text:
+                raise SystemExit("self-test manifest threshold fixture missing")
+            bad_manifest_path = directory / f"{label}.json"
+            bad_manifest_path.write_text(
+                strict_manifest_text.replace(
+                    needle, f'"threshold_percent": {token}', 1
+                ),
+                encoding="utf-8",
+            )
+            process = run_cli(
+                "compare",
+                "--manifest",
+                str(bad_manifest_path),
+                "--baseline-dir",
+                str(baseline_dir),
+                "--current-dir",
+                str(changed_dir),
+                "--json",
+            )
+            check_error_json(label, process, "visual_compare")
+
+        for label, token in (
+            ("manifest_cli_nan", "nan"),
+            ("manifest_cli_inf", "inf"),
+            ("manifest_cli_neg_inf", "-inf"),
+            ("manifest_cli_negative", "-1.0"),
+        ):
+            out_path = directory / f"{label}_out.json"
+            process = run_cli(
+                "manifest",
+                "--dir",
+                str(baseline_dir),
+                "--out",
+                str(out_path),
+                "--threshold",
+                token,
+                "--json",
+            )
+            check_error_json(label, process, "usage")
+            if process.returncode != 2 or out_path.exists():
+                raise SystemExit(
+                    f"self-test case {label!r} failed: rc={process.returncode} "
+                    f"wrote={out_path.exists()}"
+                )
+
+        cases += 1
+        valid_compare = run_cli(
+            "compare",
+            "--manifest",
+            str(strict_manifest_path),
+            "--baseline-dir",
+            str(baseline_dir),
+            "--current-dir",
+            str(changed_dir),
+            "--threshold",
+            "0.5",
+            "--json",
+        )
+        if valid_compare.returncode != 1:
+            raise SystemExit(
+                "self-test valid changed compare failed: expected exit 1, "
+                f"got {valid_compare.returncode}"
+            )
+        report = strict_json_loads(valid_compare.stdout)
+        if (
+            not isinstance(report, dict)
+            or report.get("status") != "error"
+            or report.get("changed") != 1
+            or report.get("names") != ["view"]
+        ):
+            raise SystemExit(
+                f"self-test valid changed compare failed: {report!r}"
+            )
+
+        cases += 1
+        ok_compare = run_cli(
+            "compare",
+            "--manifest",
+            str(strict_manifest_path),
+            "--baseline-dir",
+            str(baseline_dir),
+            "--current-dir",
+            str(unchanged_dir),
+            "--threshold",
+            "0.5",
+            "--json",
+        )
+        if ok_compare.returncode != 0:
+            raise SystemExit(
+                "self-test identical compare failed: expected exit 0, "
+                f"got {ok_compare.returncode}"
+            )
+        report = strict_json_loads(ok_compare.stdout)
+        if not isinstance(report, dict) or report.get("status") != "ok":
+            raise SystemExit(f"self-test identical compare failed: {report!r}")
     payload = {"cases": cases, "status": "ok"}
     if args.json:
-        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        print(
+            json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+        )
     else:
         print(f"VISUAL_SELFTEST cases={cases} status=ok")
     return 0
@@ -493,7 +803,24 @@ def main(argv: list[str]) -> int:
     self_parser.add_argument("--json", action="store_true")
     self_parser.set_defaults(func=run_self_test)
 
-    args = parser.parse_args(argv)
+    # argparse treats values like -inf as options; fold spaced threshold
+    # values into --threshold=<value> so validation can report strict JSON.
+    normalized: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if (
+            token == "--threshold"
+            and index + 1 < len(argv)
+            and argv[index + 1].startswith("-")
+            and not argv[index + 1].startswith("--")
+        ):
+            normalized.append(f"--threshold={argv[index + 1]}")
+            index += 2
+            continue
+        normalized.append(token)
+        index += 1
+    args = parser.parse_args(normalized)
     return args.func(args)
 
 
