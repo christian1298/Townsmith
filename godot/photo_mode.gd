@@ -58,6 +58,7 @@ extends RefCounted
 ## because the framebuffer is not readable there.
 
 const UiMotion = preload("res://ui_motion.gd")
+const Design = preload("res://ui_theme.gd")
 
 const HINT_SECONDS := 3.0
 const HINT_FADE_SECONDS := 0.4
@@ -221,6 +222,12 @@ var _last_export_path := ""
 var _last_export_result: Dictionary = {}
 
 
+## Re-resolve recorded theme roles after a live Dark/Light/High contrast switch.
+func apply_theme() -> void:
+	if _root != null:
+		Design.replay_roles(_root)
+
+
 ## Build the hint and live region. `hud_items` and `world_items` are any nodes
 ## with a `visible` property (Controls, CanvasLayers, MeshInstance3D). Both are
 ## recorded on entry, not here, so a second session restores the new state.
@@ -247,6 +254,9 @@ func setup(
 	_root.name = "PhotoMode"
 	_root.layer = LAYER
 	host.add_child(_root)
+	var tree := host.get_tree()
+	if tree != null and not tree.root.theme_changed.is_connected(apply_theme):
+		tree.root.theme_changed.connect(apply_theme)
 
 	# First child: the filter pass draws under everything else this module owns.
 	_filter_rect = ColorRect.new()
@@ -1477,6 +1487,15 @@ func _on_export_focus_entered() -> void:
 	_focus_area = "export"
 
 
+func _render_export_button(button: Button) -> void:
+	var styles := Design.button_styles(Design.BUTTON_SECONDARY)
+	for state in styles:
+		button.add_theme_stylebox_override(state, styles[state])
+	var colors := Design.button_colors(Design.BUTTON_SECONDARY)
+	for item in colors:
+		button.add_theme_color_override(item, colors[item])
+
+
 func _make_export_button(
 	node_name: String,
 	label_key: String,
@@ -1493,12 +1512,8 @@ func _make_export_button(
 	button.focus_mode = Control.FOCUS_ALL
 	button.custom_minimum_size = Vector2(150.0, 36.0)
 	button.add_theme_font_size_override("font_size", 14)
-	var focus_box := StyleBoxFlat.new()
-	focus_box.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	focus_box.border_color = Color(0.95, 0.78, 0.25, 0.95)
-	focus_box.set_border_width_all(2)
-	focus_box.set_corner_radius_all(4)
-	button.add_theme_stylebox_override("focus", focus_box)
+	Design.set_refresh_role(button, "photo_export_button", _render_export_button.bind(button))
+	_render_export_button(button)
 	button.accessibility_name = _bounded(_t(a11y_key, a11y_fallback))
 	button.accessibility_description = _bounded_desc(_t(desc_key, desc_fallback))
 	return button

@@ -144,6 +144,7 @@ var _open := false
 
 var _root: Control
 var _panel: PanelContainer
+var _focus_ring: Panel
 var _title: Label
 var _hint: Label
 var _scroll: ScrollContainer
@@ -270,6 +271,19 @@ func _build_ui() -> void:
 		Vector4(Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL, Design.SPACE_XL)
 	))
 	center.add_child(_panel)
+
+	_focus_ring = Panel.new()
+	_focus_ring.name = "FocusRing"
+	_focus_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_focus_ring.z_index = 20
+	_focus_ring.visible = false
+	_theme_style(_focus_ring, &"panel", func() -> StyleBox: return Design.focus_ring(Design.RADIUS_MODAL))
+	_root.add_child(_focus_ring)
+	_root.focus_entered.connect(_update_focus_ring)
+	_root.focus_exited.connect(_update_focus_ring)
+	_root.resized.connect(_update_focus_ring)
+	_root.visibility_changed.connect(_update_focus_ring)
+	_panel.resized.connect(_update_focus_ring)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
@@ -638,6 +652,20 @@ func _focus_target(target: String) -> void:
 			_export_button.grab_focus()
 		_:
 			_root.grab_focus()
+	call_deferred("_update_focus_ring")
+
+
+func _update_focus_ring() -> void:
+	if _focus_ring == null or _root == null or _panel == null:
+		return
+	var shown := _root.is_visible_in_tree() and _root.has_focus()
+	_focus_ring.visible = shown
+	if not shown:
+		return
+	var rect := _panel.get_global_rect()
+	var origin := _root.get_global_rect().position
+	_focus_ring.position = rect.position - origin - Vector2(2.0, 2.0)
+	_focus_ring.size = rect.size + Vector2(4.0, 4.0)
 
 
 func focus_copy() -> bool:

@@ -2230,7 +2230,9 @@ func _build_ui() -> void:
 	_root.name = "DataTableRoot"
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
-	_root.focus_mode = Control.FOCUS_ALL
+	# The modal keeps focus inside its own explicit ring; the backdrop itself
+	# is not a tab stop, so it must not be focusable without a visible ring.
+	_root.focus_mode = Control.FOCUS_NONE
 	_root.visible = false
 	_layer.add_child(_root)
 

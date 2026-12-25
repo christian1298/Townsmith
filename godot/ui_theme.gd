@@ -1127,6 +1127,7 @@ static func _apply_sliders(theme: Theme, tokens: Dictionary) -> void:
 		theme.set_stylebox("slider", type, box(tokens["surface_alt"], tokens["border"], 1, RADIUS_SMALL, margins))
 		theme.set_stylebox("grabber_area", type, box(tokens["accent"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
 		theme.set_stylebox("grabber_area_highlight", type, box(tokens["accent_hover"], Color.TRANSPARENT, 0, RADIUS_SMALL, margins))
+		theme.set_stylebox("focus", type, _focus_ring_for(tokens))
 
 
 static func _apply_scroll(theme: Theme, tokens: Dictionary) -> void:

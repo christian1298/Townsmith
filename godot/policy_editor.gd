@@ -34,6 +34,7 @@ extends Control
 const WorldI18n = preload("res://world_i18n.gd")
 const Profile = preload("res://profile.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const Design = preload("res://ui_theme.gd")
 
 const SUITE := "policy_editor"
 const DEFAULT_SEED := 2026
@@ -3315,6 +3316,7 @@ func _build_list_panel() -> Control:
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_list.item_selected.connect(_on_list_selected)
+	_list.add_theme_stylebox_override("focus", _dark_focus_ring())
 	box.add_child(_list)
 
 	var export_row := HBoxContainer.new()
@@ -3408,6 +3410,7 @@ func _build_form_panel() -> Control:
 	_construction = CheckBox.new()
 	_construction.text = "Allowed inside the circle"
 	_construction.button_pressed = true
+	_construction.add_theme_stylebox_override("focus", _dark_focus_ring())
 	grid.add_child(_construction)
 	_tax.value_changed.connect(_on_form_field_changed)
 	_funding.value_changed.connect(_on_form_field_changed)
@@ -3512,6 +3515,7 @@ func _add_saved_presets_row(box: VBoxContainer) -> void:
 	_saved_preset_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_saved_preset_list.item_selected.connect(_on_saved_preset_selected)
 	_saved_preset_list.item_activated.connect(_on_saved_preset_item_activated)
+	_saved_preset_list.add_theme_stylebox_override("focus", _dark_focus_ring())
 	section.add_child(_saved_preset_list)
 
 	_saved_preset_empty_label = Label.new()
@@ -3714,6 +3718,15 @@ func _add_zone_rate_rows(box: VBoxContainer) -> void:
 	_rate_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	section.add_child(_rate_message_label)
 	_set_rate_state(_default_zone_rates(), _default_zone_rates())
+
+
+## The standalone developer editor keeps its shipped dark surfaces in every
+## theme mode, so built-in controls over those panels need the dark-theme gold
+## focus ring instead of inheriting the light theme's low-contrast ring.
+func _dark_focus_ring() -> StyleBoxFlat:
+	return Design.box(
+		Color.TRANSPARENT, Design.FOCUS, 2, Design.RADIUS_SMALL, Vector4.ZERO
+	)
 
 
 func _panel_style() -> StyleBoxFlat:

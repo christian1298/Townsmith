@@ -4,7 +4,10 @@
 # Runs `godot/focus_audit.tscn`, which instantiates the fixed panel/scene list
 # from the real scenes and scripts, collects every focusable Control, and
 # asserts explicit focus neighbours resolve to real focus stops plus a closed
-# focus_next/focus_previous ring with no unreachable controls.
+# focus_next/focus_previous ring with no unreachable controls. It also checks a
+# visible non-zero focus style clearing 3:1 contrast in Dark/Light/High contrast,
+# rejects focusables behind invisible/disabled containers, and
+# checks standalone fixtures free every node they add.
 #
 # Prints the deterministic contract:
 #   FOCUS_AUDIT status=ok scenes=<n> controls=<n> rings=1 orphans=0

@@ -359,6 +359,18 @@ overrides still win.
 `scripts/smoke_contrast_audit.sh` evaluates it in all five colour modes and all
 three theme modes.
 
+The **focus-ring audit** (`godot/focus_audit.gd`,
+`scripts/smoke_focus_audit.sh`) enforces the focus component rule across 44
+scenes and 636 focusable controls, including the newer standalone and F1
+dashboard panels. Every focus style must be visible and non-zero and clear the
+3:1 non-text contrast floor in Dark, Light, and High contrast (stylebox,
+external focus-ring overlay, or custom-drawn indicator); controls behind
+invisible or disabled containers and standalone node leaks fail
+the run. Focus roles replay through `UiTheme.set_style_role`/`replay_roles`
+(advisor, age roadmap, loans, maintenance, minimap, photo-mode actions, and the
+controls-help root ring), with `UiTheme` slider focus rings and the standalone
+policy editor's dark-surface focus fallback keeping every mode readable.
+
 ### 7.2 Migrated surfaces
 
 The migration is visual only: control structure, focus order, text, and
