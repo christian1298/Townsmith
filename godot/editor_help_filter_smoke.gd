@@ -349,6 +349,43 @@ func _run() -> void:
 		"scroll.clamp_after_filter")
 	_help.clear_filter(false)
 
+	# --- filter-focused navigation keys stay with the LineEdit (UI-01) -----
+	_help._root.grab_focus()
+	await _frames(2)
+	_check(_help.handle_key(KEY_PAGEDOWN) and _help.scroll_offset() > 0,
+		"filterkeys.scroll_seed")
+	var held_scroll: int = _help.scroll_offset()
+	_help.focus_filter_field()
+	await _frames(1)
+	for key in [KEY_HOME, KEY_END, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN]:
+		_check(not _help.handle_key(key), "filterkeys.handle_%d" % key)
+	_check(_help.scroll_offset() == held_scroll, "filterkeys.handle_scroll_unchanged")
+	_check(_help.filter_has_focus(), "filterkeys.focus_kept")
+	_help.set_filter_text("wasd", true)
+	_help.focus_filter_field()
+	await _frames(1)
+	field.caret_column = 2
+	var caret_scroll: int = _help.scroll_offset()
+	var home_event := InputEventKey.new()
+	home_event.keycode = KEY_HOME
+	home_event.physical_keycode = KEY_HOME
+	home_event.pressed = true
+	get_viewport().push_input(home_event)
+	await _frames(1)
+	_check(field.caret_column == 0, "filterkeys.home_caret")
+	_check(_help.scroll_offset() == caret_scroll, "filterkeys.home_scroll")
+	_check(_help.filter_text() == "wasd", "filterkeys.home_filter_unchanged")
+	var end_event := InputEventKey.new()
+	end_event.keycode = KEY_END
+	end_event.physical_keycode = KEY_END
+	end_event.pressed = true
+	get_viewport().push_input(end_event)
+	await _frames(1)
+	_check(field.caret_column == 4, "filterkeys.end_caret")
+	_check(_help.scroll_offset() == caret_scroll, "filterkeys.end_scroll")
+	_check(_help.filter_text() == "wasd", "filterkeys.end_filter_unchanged")
+	_help.clear_filter(false)
+
 	# --- typed keys edit the filter, never close or trigger editor hotkeys --
 	_help.focus_filter_field()
 	await _frames(1)

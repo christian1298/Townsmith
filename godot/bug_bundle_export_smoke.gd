@@ -381,6 +381,7 @@ func _copy_contract() -> bool:
 	var en := WorldI18n.new("en")
 	var plan := _plan(_save_path, "always", true, true)
 	var text := BugBundle.export_text(en, plan)
+	var plan_before := JSON.stringify(plan, "", true)
 	var copy: Dictionary = BugBundle.copy_bundle(en, plan, Callable(self, "_record_clipboard"))
 	_check(bool(copy["ok"]), "copy.ok")
 	_check(bool(copy["clipboard"]), "copy.clipboard")
@@ -393,10 +394,12 @@ func _copy_contract() -> bool:
 	_clipboard_accept = false
 	var refused: Dictionary = BugBundle.copy_bundle(en, plan, Callable(self, "_record_clipboard"))
 	_check(not bool(refused["written"]), "copy.refused_written")
+	_check(not bool(refused["clipboard"]), "copy.refused_clipboard")
 	_check(str(refused["status"]) == "unavailable", "copy.refused_status")
 	_check(str(refused["reason"]) == "refused", "copy.refused_reason")
 	_check(str(refused["text"]) == text, "copy.refused_text")
 	_check(_clipboard.size() == 2, "copy.refused_recorded")
+	_check(JSON.stringify(plan, "", true) == plan_before, "copy.refused_no_mutation")
 	_clipboard_accept = true
 	var plain: Dictionary = BugBundle.copy_bundle(en, plan)
 	if DisplayServer.get_name() == "headless":

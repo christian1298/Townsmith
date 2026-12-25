@@ -1585,10 +1585,11 @@ static func copy_palette(
 	var written := false
 	var reason := ""
 	if clipboard_seam.is_valid():
-		result["clipboard"] = true
 		var accepted = clipboard_seam.call(text)
 		written = bool(accepted) if accepted is bool else true
-		if not written:
+		if written:
+			result["clipboard"] = true
+		else:
 			reason = "refused"
 	else:
 		var headless := DisplayServer.get_name() == "headless"
