@@ -508,7 +508,10 @@ func _apply_focus_style() -> void:
 		return
 	# The focus tone follows the active colour mode's palette (docs/102); the
 	# fill, ring width, radius, and padding come from the design tokens.
-	var focus: Color = _palette["focus"]
+	# The default (off) overlay colour mode follows the active theme's focus
+	# token so Light and High contrast keep the 3:1 non-text contrast floor;
+	# the other palette modes keep their explicit map focus tones.
+	var focus: Color = Design.focus() if _palette_mode == "off" else _palette["focus"]
 	for button in _control_buttons():
 		if button == null:
 			continue

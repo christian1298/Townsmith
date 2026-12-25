@@ -3206,6 +3206,7 @@ func _build_detail_panel() -> Control:
 	_errors_list.focus_mode = Control.FOCUS_ALL
 	_errors_list.custom_minimum_size = Vector2(0.0, 140.0)
 	_errors_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Design.set_style_role(_errors_list, &"focus", func() -> StyleBox: return Design.focus_ring())
 	box.add_child(_errors_list)
 
 	var hint := Label.new()
