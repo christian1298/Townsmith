@@ -10,7 +10,8 @@
 use std::time::Instant;
 
 use core_city::{
-    CommuteFlow, FlowField, FlowFieldCache, RoadGraph, RoadSegment, MAX_CONGESTION_FLOWS,
+    CommuteFlow, FlowField, FlowFieldCache, RoadGraph, RoadSegment, DEFAULT_CONGESTION_ITERATIONS,
+    MAX_CONGESTION_FLOWS,
 };
 
 const DEFAULT_GRID: usize = 64;
@@ -353,6 +354,51 @@ fn main() {
         })
         .collect();
 
+    // Congestion-aware assignment over the same flows: fixed iteration count,
+    // bounded congestion factors, final loads from the assigned routes.
+    let congestion_aware_start = Instant::now();
+    let congestion_aware = graph
+        .congestion_aware(&congestion_flows, MAX_CONGESTION_FLOWS)
+        .expect("congestion-aware report");
+    let congestion_aware_ms = congestion_aware_start.elapsed().as_secs_f64() * 1_000.0;
+    let congestion_aware_repeat = graph
+        .congestion_aware(&congestion_flows, MAX_CONGESTION_FLOWS)
+        .expect("repeat congestion-aware report");
+    assert_eq!(
+        congestion_aware.checksum(),
+        congestion_aware_repeat.checksum(),
+        "congestion-aware report is not deterministic"
+    );
+    assert_eq!(
+        congestion_aware.top_edges, congestion_aware_repeat.top_edges,
+        "congestion-aware top edges are not deterministic"
+    );
+    assert_eq!(congestion_aware.routed_flows, congestion_flows.len());
+
+    let aware_peak_edge_json = congestion_aware.peak_edge.map(|edge| {
+        serde_json::json!({
+            "from": edge.from,
+            "to": edge.to,
+            "length_m": edge.length_m,
+            "load": edge.load,
+            "capacity": edge.capacity,
+            "factor": edge.factor,
+        })
+    });
+    let aware_top_edges_json: Vec<serde_json::Value> = congestion_aware
+        .top_edges
+        .iter()
+        .map(|edge| {
+            serde_json::json!({
+                "from": edge.from,
+                "to": edge.to,
+                "length_m": edge.length_m,
+                "load": edge.load,
+                "factor": edge.factor,
+            })
+        })
+        .collect();
+
     let result = serde_json::json!({
         "scene": "traffic",
         "grid": grid,
@@ -429,6 +475,23 @@ fn main() {
             "total_route_length_m": congestion.total_route_length_m,
             "top_edges": top_edges_json,
             "checksum": format!("{:016x}", congestion.checksum()),
+        },
+        "congestion_aware": {
+            "flows": congestion_flows.len(),
+            "routed_flows": congestion_aware.routed_flows,
+            "skipped_flows": congestion_aware.skipped_flows,
+            "trips": congestion_aware.total_trips,
+            "iterations": DEFAULT_CONGESTION_ITERATIONS,
+            "route_ms": congestion_aware_ms,
+            "edges": congestion_aware.edges,
+            "overloaded_edges": congestion_aware.overloaded_edges,
+            "average_factor": congestion_aware.average_factor,
+            "peak_factor": congestion_aware.peak_factor,
+            "peak_load": congestion_aware.peak_load,
+            "peak_edge": aware_peak_edge_json,
+            "total_route_length_m": congestion_aware.total_route_length_m,
+            "top_edges": aware_top_edges_json,
+            "checksum": format!("{:016x}", congestion_aware.checksum()),
         },
         "checksum": format!("{:016x}", graph.checksum()),
     });

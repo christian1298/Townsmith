@@ -4156,6 +4156,47 @@ impl TownsmithCore {
         radius_m: f64,
         max_flows: i64,
     ) -> VarDictionary {
+        self.traffic_congestion_impl(seed, center_x, center_z, radius_m, max_flows, None)
+    }
+
+    /// Opt-in congestion-aware congestion report.
+    ///
+    /// Same live graph, flowed commute set, lock order, read-only guarantees,
+    /// and payload shape as `traffic_congestion`, but routes each flow with
+    /// [`core_city::RoadGraph::congestion_with_routing`] over tier/width
+    /// free-flow costs scaled by the bounded congestion factor from the other
+    /// flows' current routes. `iterations` must be non-negative and is clamped
+    /// by the core to its deterministic iteration bound. Existing
+    /// `traffic_congestion` remains the free-flow-routed v0 diagnostic.
+    #[func]
+    fn traffic_congestion_aware(
+        &self,
+        seed: i64,
+        center_x: f64,
+        center_z: f64,
+        radius_m: f64,
+        max_flows: i64,
+        iterations: i64,
+    ) -> VarDictionary {
+        self.traffic_congestion_impl(
+            seed,
+            center_x,
+            center_z,
+            radius_m,
+            max_flows,
+            Some(iterations),
+        )
+    }
+
+    fn traffic_congestion_impl(
+        &self,
+        seed: i64,
+        center_x: f64,
+        center_z: f64,
+        radius_m: f64,
+        max_flows: i64,
+        iterations: Option<i64>,
+    ) -> VarDictionary {
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "congestion seed must be non-negative");
         };
@@ -4174,6 +4215,12 @@ impl TownsmithCore {
             return placement_simple_error(
                 "invalid_flow_limit",
                 "congestion flow limit must be non-negative",
+            );
+        }
+        if iterations.is_some_and(|value| value < 0) {
+            return placement_simple_error(
+                "invalid_iterations",
+                "congestion iterations must be non-negative",
             );
         }
         let flow_limit = (max_flows as usize).min(core_city::MAX_CONGESTION_FLOWS);
@@ -4230,7 +4277,15 @@ impl TownsmithCore {
             None => Vec::new(),
         };
         let flows = runtime.commute_flows(&workplaces);
-        let report = match graph.congestion(&flows, flow_limit) {
+        let report = match iterations {
+            None => graph.congestion(&flows, flow_limit),
+            Some(iterations) => graph.congestion_with_routing(
+                &flows,
+                flow_limit,
+                usize::try_from(iterations).unwrap_or(usize::MAX),
+            ),
+        };
+        let report = match report {
             Ok(report) => report,
             Err(error) => {
                 return placement_simple_error("congestion_failed", error.to_string());
@@ -31466,6 +31521,57 @@ mod tests {
         assert!(empty.edges.is_empty());
         assert_eq!(empty.peak_load, 0);
         assert_eq!(empty.peak_factor, 1.0);
+
+        let parallel_roads = [
+            RoadSegment {
+                id: 1,
+                start: [0, 0],
+                end: [40, 0],
+                width_m: 8,
+                one_way: false,
+                tier: core_city::RoadTier::Dirt,
+            },
+            RoadSegment {
+                id: 2,
+                start: [0, 0],
+                end: [0, 10],
+                width_m: 8,
+                one_way: false,
+                tier: core_city::RoadTier::Dirt,
+            },
+            RoadSegment {
+                id: 3,
+                start: [0, 10],
+                end: [40, 10],
+                width_m: 8,
+                one_way: false,
+                tier: core_city::RoadTier::Dirt,
+            },
+            RoadSegment {
+                id: 4,
+                start: [40, 10],
+                end: [40, 0],
+                width_m: 8,
+                one_way: false,
+                tier: core_city::RoadTier::Dirt,
+            },
+        ];
+        let parallel = RoadGraph::build(&parallel_roads).expect("parallel graph");
+        let shared_flows: Vec<core_city::CommuteFlow> = (0..10)
+            .map(|_| core_city::CommuteFlow::new([0.0, 0.0], [40.0, 0.0], 150))
+            .collect();
+        let aware = parallel
+            .congestion_aware(&shared_flows, core_city::MAX_CONGESTION_FLOWS)
+            .expect("aware report");
+        assert_eq!(aware.edges, 4);
+        let payload = traffic_congestion_payload(7, &aware, &shared_flows, [20.0, 5.0], 100.0);
+        assert_eq!(payload.edges.len(), 4);
+        assert_eq!(payload.report.checksum(), aware.checksum());
+        assert!(payload.peak_load < 1_500);
+        assert_eq!(
+            traffic_congestion_payload(7, &aware, &shared_flows, [20.0, 5.0], 100.0),
+            payload
+        );
     }
 
     fn district_policy_request(name: &str) -> DistrictPolicyRequest {

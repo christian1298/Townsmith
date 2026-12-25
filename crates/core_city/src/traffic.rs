@@ -144,6 +144,27 @@ pub const MAX_CONGESTION_FACTOR: f32 = 4.0;
 /// Highest-load edges retained by a [`CongestionReport`].
 pub const CONGESTION_TOP_EDGES: usize = 8;
 
+/// Default iteration count for congestion-aware assignment.
+///
+/// Each iteration re-routes every accepted flow against the edge loads from
+/// the other flows' current routes, so a few passes are enough for parallel
+/// routes to settle into a deterministic split.
+pub const DEFAULT_CONGESTION_ITERATIONS: usize = 4;
+
+/// Upper bound for congestion-aware assignment iterations.
+///
+/// Requests above this are clamped deterministically so one report stays a
+/// bounded amount of work.
+pub const MAX_CONGESTION_ITERATIONS: usize = 16;
+
+/// Fixed-point scale for congestion-aware edge costs.
+///
+/// One free-flow unit is scaled by this factor before applying the congestion
+/// multiplier, keeping [`route_points_with_weight`] integer-only and avoiding
+/// non-finite floating-point comparisons. A factor of exactly `1.0` yields
+/// `CONGESTION_COST_SCALE` and leaves the free-flow edge ordering unchanged.
+const CONGESTION_COST_SCALE: u64 = 1_000_000;
+
 /// Maximum graph nodes accepted by one traffic graph.
 pub const MAX_TRAFFIC_NODES: usize = 20_000;
 
@@ -358,6 +379,22 @@ fn congestion_factor(load: u64, capacity: u64) -> f32 {
     (1.0 + ratio).min(f64::from(MAX_CONGESTION_FACTOR)) as f32
 }
 
+/// Integer fixed-point congestion factor for pathfinding, bounded to
+/// `1.0..=MAX_CONGESTION_FACTOR` and never non-finite.
+fn congestion_factor_units(load: u64, capacity: u64) -> u64 {
+    let factor = congestion_factor(load, capacity);
+    let factor = if factor.is_finite() {
+        factor.clamp(1.0, MAX_CONGESTION_FACTOR)
+    } else {
+        MAX_CONGESTION_FACTOR
+    };
+    let lower = CONGESTION_COST_SCALE;
+    let upper = (f64::from(MAX_CONGESTION_FACTOR) * CONGESTION_COST_SCALE as f64) as u64;
+    (f64::from(factor) * CONGESTION_COST_SCALE as f64)
+        .round()
+        .clamp(lower as f64, upper as f64) as u64
+}
+
 /// Rank order for [`CongestionEdge`] lists: load descending, then canonical
 /// node order ascending. Both keys are deterministic, so ties never depend on
 /// map iteration or insertion order.
@@ -398,6 +435,92 @@ fn polyline_length_m(points: &[[f32; 2]]) -> f64 {
             (dx * dx + dz * dz).sqrt()
         })
         .sum()
+}
+
+/// One flow's assigned route inside congestion-aware assignment.
+#[derive(Debug, Clone, PartialEq)]
+struct AssignedRoute {
+    /// Canonical undirected road edges traversed by the route.
+    edges: Vec<[RoadNode; 2]>,
+    /// Full polyline length in metres, including walking legs.
+    length_m: f64,
+}
+
+fn normalized_flow_point(point: [f32; 2]) -> [f32; 2] {
+    let normalize = |value: f32| if value == 0.0 { 0.0 } else { value };
+    [normalize(point[0]), normalize(point[1])]
+}
+
+fn flow_point_order(left: [f32; 2], right: [f32; 2]) -> std::cmp::Ordering {
+    left[0]
+        .total_cmp(&right[0])
+        .then_with(|| left[1].total_cmp(&right[1]))
+}
+
+/// Canonical sort key for accepted flows.
+///
+/// The undirected endpoint pair sorts first so reversing every flow on a
+/// two-way graph preserves the assignment order; the direction then breaks
+/// ties totally, so input permutation can never affect the result.
+fn flow_sort_key(flow: &CommuteFlow) -> ([f32; 2], [f32; 2], u32, [f32; 2], [f32; 2]) {
+    let from = normalized_flow_point(flow.from);
+    let to = normalized_flow_point(flow.to);
+    let (low, high) = if flow_point_order(from, to).is_le() {
+        (from, to)
+    } else {
+        (to, from)
+    };
+    (low, high, flow.trips, from, to)
+}
+
+fn compare_flow_order(left: &CommuteFlow, right: &CommuteFlow) -> std::cmp::Ordering {
+    let left_key = flow_sort_key(left);
+    let right_key = flow_sort_key(right);
+    flow_point_order(left_key.0, right_key.0)
+        .then_with(|| flow_point_order(left_key.1, right_key.1))
+        .then_with(|| left_key.2.cmp(&right_key.2))
+        .then_with(|| flow_point_order(left_key.3, right_key.3))
+        .then_with(|| flow_point_order(left_key.4, right_key.4))
+}
+
+fn charge_congestion_edges(
+    edges: &[[RoadNode; 2]],
+    trips: u64,
+    loads: &mut BTreeMap<[RoadNode; 2], u64>,
+    max_edges: usize,
+) -> Result<(), TrafficError> {
+    for &key in edges {
+        match loads.get_mut(&key) {
+            Some(load) => *load = load.saturating_add(trips),
+            None => {
+                if loads.len() >= max_edges {
+                    return Err(TrafficError::TooManyCongestionEdges(
+                        loads.len().saturating_add(1),
+                    ));
+                }
+                loads.insert(key, trips);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn uncharge_congestion_edges(
+    edges: &[[RoadNode; 2]],
+    trips: u64,
+    loads: &mut BTreeMap<[RoadNode; 2], u64>,
+) {
+    for &key in edges {
+        let remove = if let Some(load) = loads.get_mut(&key) {
+            *load = load.saturating_sub(trips);
+            *load == 0
+        } else {
+            false
+        };
+        if remove {
+            loads.remove(&key);
+        }
+    }
 }
 
 fn build_congestion_report(
@@ -1801,6 +1924,89 @@ impl RoadGraph {
         Some(points)
     }
 
+    /// Polyline from `from` to `to` minimizing caller-supplied edge weights.
+    ///
+    /// This is the edge-weight shortest-path helper behind congestion-aware
+    /// routing. `edge_weight(from, to, length_m)` is called for each directed
+    /// arc the search examines; it should be pure and deterministic, and a
+    /// returned weight of `0` is clamped to `1` so every edge has positive
+    /// cost. Weights saturate on addition and never use floating-point
+    /// ordering inside the search.
+    ///
+    /// Endpoint snapping, walking legs, degenerate coincident results, invalid
+    /// input rejection, and deterministic equal-weight tie-breaking match
+    /// [`Self::route_points`]: the lexicographically smallest predecessor node
+    /// wins. One-way arcs are honored because only legal directed adjacency is
+    /// relaxed.
+    #[must_use]
+    pub fn route_points_with_weight<F>(
+        &self,
+        from: [f32; 2],
+        to: [f32; 2],
+        mut edge_weight: F,
+    ) -> Option<Vec<[f32; 2]>>
+    where
+        F: FnMut(RoadNode, RoadNode, u32) -> u64,
+    {
+        if !from.iter().chain(to.iter()).all(|value| value.is_finite()) {
+            return None;
+        }
+        let dx = to[0] - from[0];
+        let dz = to[1] - from[1];
+        if dx * dx + dz * dz <= 0.000_1 {
+            return Some(vec![from, to]);
+        }
+        let (start, _) = self.nearest_node(from)?;
+        let (goal, _) = self.nearest_node(to)?;
+        let nodes = self.path_nodes_with_weight(start, goal, &mut edge_weight)?;
+
+        let mut points = Vec::with_capacity(nodes.len() + 2);
+        push_unique_point(&mut points, from);
+        for node in nodes {
+            push_unique_point(&mut points, [node[0] as f32, node[1] as f32]);
+        }
+        push_unique_point(&mut points, to);
+        Some(points)
+    }
+
+    /// Fixed-point cost of one directed edge under a given load.
+    ///
+    /// The cost is free-flow travel time in quarter-metre units (edge length
+    /// scaled by [`RoadTier::travel_time_multiplier`]) multiplied by the
+    /// bounded [`congestion_factor`] for `load` and the edge's width/tier
+    /// capacity, all scaled by `1_000_000` so pathfinding can stay integer.
+    /// Returns `None` when the directed arc `from -> to` does not exist, so a
+    /// one-way reverse arc is rejected. Loads above capacity saturate at
+    /// [`MAX_CONGESTION_FACTOR`] and the result stays finite.
+    #[must_use]
+    pub fn congestion_edge_cost_units(
+        &self,
+        from: RoadNode,
+        to: RoadNode,
+        load: u64,
+    ) -> Option<u64> {
+        let neighbors = self.adjacency.get(&from)?;
+        let index = neighbors
+            .binary_search_by_key(&to, |&(node, _)| node)
+            .ok()?;
+        let (_, length) = neighbors[index];
+        Some(self.congestion_route_weight(from, to, length, load))
+    }
+
+    fn congestion_route_weight(
+        &self,
+        from: RoadNode,
+        to: RoadNode,
+        length_m: u32,
+        load: u64,
+    ) -> u64 {
+        let tier = self.edge_tier_or_dirt(from, to);
+        let width_m = self.edge_width_or_default(from, to);
+        let capacity = edge_daily_capacity_width(tier, width_m);
+        let free_flow_units = u64::from(length_m).saturating_mul(travel_time_quarter_units(tier));
+        free_flow_units.saturating_mul(congestion_factor_units(load, capacity))
+    }
+
     /// Aggregate commute routes into an undirected edge-load report.
     ///
     /// Every accepted flow is routed with [`Self::route_points`] and its trips
@@ -1909,6 +2115,174 @@ impl RoadGraph {
             }
         }
         Ok(())
+    }
+
+    /// Aggregate commute routes with deterministic congestion-aware assignment.
+    ///
+    /// Same accepted-flow rules, caps, saturation, walking-leg handling, and
+    /// [`CongestionReport`] shape as [`Self::congestion`], but each flow is
+    /// routed over edge weights that combine tier/width free-flow travel time
+    /// with the bounded congestion factor (`1 + load/capacity`, capped at
+    /// [`MAX_CONGESTION_FACTOR`]) from the other flows' current routes. The
+    /// default runs [`DEFAULT_CONGESTION_ITERATIONS`] passes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrafficError::TooManyCongestionEdges`] when the accepted
+    /// routes touch more than [`MAX_CONGESTION_EDGES`] distinct edges.
+    pub fn congestion_aware(
+        &self,
+        flows: &[CommuteFlow],
+        max_flows: usize,
+    ) -> Result<CongestionReport, TrafficError> {
+        self.congestion_with_routing(flows, max_flows, DEFAULT_CONGESTION_ITERATIONS)
+    }
+
+    /// Congestion-aware assignment with an explicit iteration bound.
+    ///
+    /// Each iteration visits accepted flows in a canonical undirected-endpoint
+    /// order and re-routes one flow at a time, removing its previous route
+    /// load, choosing the cheapest route under the other flows' current loads,
+    /// and charging the new route immediately. Flows that share a short and a
+    /// longer parallel route therefore shift deterministically onto the longer
+    /// route as the short edge saturates, while every final load and factor is
+    /// the sum of the routes actually assigned in the report. Iteration
+    /// `0` is treated as `1`; values above [`MAX_CONGESTION_ITERATIONS`] are
+    /// clamped, and the loop stops early when an iteration changes no route
+    /// (a deterministic fixed-point convergence bound, no wall clock or
+    /// randomness).
+    ///
+    /// One-way direction, width/tier capacity, trip saturation, invalid or
+    /// unreachable flow skipping, and walking legs match [`Self::congestion`].
+    /// On a default all-dirt single-route network the report is identical to
+    /// [`Self::congestion`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrafficError::TooManyCongestionEdges`] when the accepted
+    /// routes touch more than [`MAX_CONGESTION_EDGES`] distinct edges.
+    pub fn congestion_with_routing(
+        &self,
+        flows: &[CommuteFlow],
+        max_flows: usize,
+        iterations: usize,
+    ) -> Result<CongestionReport, TrafficError> {
+        self.congestion_with_routing_and_edge_cap(
+            flows,
+            max_flows,
+            iterations,
+            MAX_CONGESTION_EDGES,
+        )
+    }
+
+    fn congestion_with_routing_and_edge_cap(
+        &self,
+        flows: &[CommuteFlow],
+        max_flows: usize,
+        iterations: usize,
+        max_edges: usize,
+    ) -> Result<CongestionReport, TrafficError> {
+        let flow_limit = max_flows.min(MAX_CONGESTION_FLOWS);
+        let iteration_limit = iterations.clamp(1, MAX_CONGESTION_ITERATIONS);
+        let mut accepted: Vec<&CommuteFlow> = flows
+            .iter()
+            .take(flow_limit)
+            .filter(|flow| {
+                flow.trips != 0
+                    && flow
+                        .from
+                        .iter()
+                        .chain(flow.to.iter())
+                        .all(|value| value.is_finite())
+            })
+            .collect();
+        accepted.sort_by(|left, right| compare_flow_order(left, right));
+        let trips: Vec<u64> = accepted
+            .iter()
+            .map(|flow| u64::from(flow.trips.min(MAX_CONGESTION_TRIPS_PER_FLOW)))
+            .collect();
+        let mut states: Vec<Option<AssignedRoute>> = vec![None; accepted.len()];
+        let mut unreachable = vec![false; accepted.len()];
+        let mut loads: BTreeMap<[RoadNode; 2], u64> = BTreeMap::new();
+
+        for iteration in 0..iteration_limit {
+            let mut changed = false;
+            for index in 0..accepted.len() {
+                if unreachable[index] {
+                    continue;
+                }
+                let flow = accepted[index];
+                let old = states[index].take();
+                if let Some(route) = old.as_ref() {
+                    uncharge_congestion_edges(&route.edges, trips[index], &mut loads);
+                }
+                let points = self.route_points_with_weight(
+                    flow.from,
+                    flow.to,
+                    |from_node, to_node, length| {
+                        let key = canonical_edge(from_node, to_node);
+                        let load = loads.get(&key).copied().unwrap_or(0);
+                        self.congestion_route_weight(from_node, to_node, length, load)
+                    },
+                );
+                let Some(points) = points else {
+                    if let Some(route) = old {
+                        charge_congestion_edges(&route.edges, trips[index], &mut loads, max_edges)?;
+                        states[index] = Some(route);
+                    } else {
+                        unreachable[index] = true;
+                    }
+                    continue;
+                };
+                let edges = self.congestion_route_edges(&points);
+                charge_congestion_edges(&edges, trips[index], &mut loads, max_edges)?;
+                let length_m = polyline_length_m(&points);
+                if old.as_ref().is_none_or(|route| route.edges != edges) {
+                    changed = true;
+                }
+                states[index] = Some(AssignedRoute { edges, length_m });
+            }
+            if iteration > 0 && !changed {
+                break;
+            }
+        }
+
+        let mut routed_flows = 0_usize;
+        let mut total_trips = 0_u64;
+        let mut route_lengths: Vec<f64> = Vec::new();
+        for (index, state) in states.iter().enumerate() {
+            if let Some(route) = state {
+                routed_flows += 1;
+                total_trips = total_trips.saturating_add(trips[index]);
+                route_lengths.push(route.length_m);
+            }
+        }
+        route_lengths.sort_by(f64::total_cmp);
+        let total_route_length_m = route_lengths.into_iter().sum();
+        Ok(build_congestion_report(
+            &loads,
+            &self.edge_tiers,
+            &self.edge_widths,
+            routed_flows,
+            flows.len().saturating_sub(routed_flows),
+            total_trips,
+            total_route_length_m,
+        ))
+    }
+
+    fn congestion_route_edges(&self, points: &[[f32; 2]]) -> Vec<[RoadNode; 2]> {
+        let mut edges = Vec::new();
+        for pair in points.windows(2) {
+            let (Some(from), Some(to)) = (point_as_road_node(pair[0]), point_as_road_node(pair[1]))
+            else {
+                continue;
+            };
+            if from == to || !self.has_edge(from, to) {
+                continue;
+            }
+            edges.push(canonical_edge(from, to));
+        }
+        edges
     }
 
     /// Build a flow field from the goal to every node that can reach it.
@@ -2227,6 +2601,59 @@ impl RoadGraph {
         }
         path.reverse();
         Some((total, path))
+    }
+
+    /// Weighted shortest-path node sequence with the same deterministic
+    /// predecessor tie-break as [`Self::path_nodes`].
+    fn path_nodes_with_weight<F>(
+        &self,
+        start: RoadNode,
+        goal: RoadNode,
+        edge_weight: &mut F,
+    ) -> Option<Vec<RoadNode>>
+    where
+        F: FnMut(RoadNode, RoadNode, u32) -> u64,
+    {
+        if start == goal {
+            return Some(vec![start]);
+        }
+        let mut distances: BTreeMap<RoadNode, u64> = BTreeMap::new();
+        let mut previous: BTreeMap<RoadNode, RoadNode> = BTreeMap::new();
+        distances.insert(start, 0);
+        let mut heap: BinaryHeap<Reverse<(u64, RoadNode)>> = BinaryHeap::new();
+        heap.push(Reverse((0, start)));
+        while let Some(Reverse((distance, node))) = heap.pop() {
+            if distances.get(&node).is_some_and(|&known| distance > known) {
+                continue;
+            }
+            let Some(neighbors) = self.adjacency.get(&node) else {
+                continue;
+            };
+            for &(next, length) in neighbors {
+                let weight = edge_weight(node, next, length).max(1);
+                let candidate = distance.saturating_add(weight);
+                let known = distances.get(&next).copied();
+                let shorter = known.is_none_or(|value| candidate < value);
+                let tie =
+                    known == Some(candidate) && previous.get(&next).is_none_or(|&pred| node < pred);
+                if shorter || tie {
+                    distances.insert(next, candidate);
+                    previous.insert(next, node);
+                    heap.push(Reverse((candidate, next)));
+                }
+            }
+        }
+        if !distances.contains_key(&goal) {
+            return None;
+        }
+        let mut path = vec![goal];
+        let mut cursor = goal;
+        while cursor != start {
+            cursor = *previous.get(&cursor)?;
+            path.push(cursor);
+        }
+        path.reverse();
+        Some(path)
     }
 }
 
@@ -4110,5 +4537,386 @@ mod tests {
                 .expect("fresh")
                 .checksum()
         );
+    }
+
+    fn parallel_routes(short_width: u8, long_width: u8) -> Vec<RoadSegment> {
+        vec![
+            width_road(1, [0, 0], [40, 0], short_width),
+            width_road(2, [0, 0], [0, 10], long_width),
+            width_road(3, [0, 10], [40, 10], long_width),
+            width_road(4, [40, 10], [40, 0], long_width),
+        ]
+    }
+
+    fn shared_parallel_flows(count: usize, trips: u32) -> Vec<CommuteFlow> {
+        (0..count)
+            .map(|_| CommuteFlow::new([0.0, 0.0], [40.0, 0.0], trips))
+            .collect()
+    }
+
+    fn report_edge_load(report: &CongestionReport, from: RoadNode, to: RoadNode) -> u64 {
+        let key = canonical_edge(from, to);
+        report
+            .all_edges
+            .iter()
+            .find(|edge| [edge.from, edge.to] == key)
+            .map_or(0, |edge| edge.load)
+    }
+
+    #[test]
+    fn congestion_aware_matches_v0_on_free_flow_tree() {
+        let roads = [
+            road(1, [0, 0], [20, 0]),
+            road(2, [20, 0], [20, 10]),
+            road(3, [20, 0], [40, 0]),
+            road(4, [50, 50], [60, 50]),
+        ];
+        let graph = RoadGraph::build(&roads).expect("build");
+        let flows = [
+            CommuteFlow::new([0.0, 0.0], [40.0, 0.0], 3),
+            CommuteFlow::new([-2.0, 4.0], [25.0, 15.0], 5),
+            CommuteFlow::new([0.0, 0.0], [50.0, 50.0], 4),
+            CommuteFlow::new([0.0, 0.0], [40.0, 0.0], 0),
+            CommuteFlow::new([f32::NAN, 0.0], [0.0, 0.0], 2),
+        ];
+        let v0 = graph.congestion(&flows, 4).expect("v0 report");
+        let aware = graph.congestion_aware(&flows, 4).expect("aware report");
+        assert_eq!(aware, v0);
+        assert_eq!(aware.checksum(), v0.checksum());
+        assert_eq!(aware.routed_flows, 2);
+        assert_eq!(aware.skipped_flows, 3);
+
+        let empty_v0 = graph.congestion(&[], 4).expect("empty v0");
+        let empty_aware = graph.congestion_aware(&[], 4).expect("empty aware");
+        assert_eq!(empty_aware, empty_v0);
+        assert_eq!(empty_aware.checksum(), empty_v0.checksum());
+    }
+
+    #[test]
+    fn congestion_aware_shifts_flows_off_a_saturated_short_route() {
+        let graph = RoadGraph::build(&parallel_routes(8, 8)).expect("build");
+        let flows = shared_parallel_flows(10, 150);
+        let v0 = graph.congestion(&flows, 16).expect("v0 report");
+        assert_eq!(v0.edges, 1);
+        assert_eq!(report_edge_load(&v0, [0, 0], [40, 0]), 1_500);
+        assert_eq!(report_edge_load(&v0, [0, 10], [40, 10]), 0);
+
+        let aware = graph.congestion_aware(&flows, 16).expect("aware report");
+        assert_eq!(aware.routed_flows, 10);
+        assert_eq!(aware.total_trips, 1_500);
+        let short_load = report_edge_load(&aware, [0, 0], [40, 0]);
+        let long_load = report_edge_load(&aware, [0, 10], [40, 10]);
+        assert!(long_load > 0, "some flows must shift to the longer route");
+        assert!(
+            short_load > 0,
+            "the short route keeps flow below saturation"
+        );
+        assert_eq!(short_load + long_load, 1_500);
+        assert!(short_load > long_load);
+        assert_eq!(report_edge_load(&aware, [0, 0], [0, 10]), long_load);
+        assert_eq!(report_edge_load(&aware, [40, 10], [40, 0]), long_load);
+        assert_eq!(aware.edges, 4);
+        // Final report loads and factors match the charged routes.
+        let short_edge = aware
+            .all_edges
+            .iter()
+            .find(|edge| [edge.from, edge.to] == [[0, 0], [40, 0]])
+            .expect("short edge");
+        assert_eq!(short_edge.load, short_load);
+        assert!(
+            (short_edge.factor - (1.0 + short_load as f32 / 1_000.0)).abs() < 1e-4,
+            "factor must reflect final assigned load"
+        );
+    }
+
+    #[test]
+    fn wider_short_route_keeps_more_flow_than_narrow_short_route() {
+        let flows = shared_parallel_flows(10, 150);
+        let narrow = RoadGraph::build(&parallel_routes(8, 8)).expect("narrow build");
+        let wide = RoadGraph::build(&parallel_routes(16, 8)).expect("wide build");
+        let narrow_report = narrow
+            .congestion_with_routing(&flows, 16, 8)
+            .expect("narrow report");
+        let wide_report = wide
+            .congestion_with_routing(&flows, 16, 8)
+            .expect("wide report");
+        let narrow_short = report_edge_load(&narrow_report, [0, 0], [40, 0]);
+        let wide_short = report_edge_load(&wide_report, [0, 0], [40, 0]);
+        let narrow_long = report_edge_load(&narrow_report, [0, 10], [40, 10]);
+        let wide_long = report_edge_load(&wide_report, [0, 10], [40, 10]);
+        assert!(narrow_short > 0 && wide_short > 0);
+        assert!(narrow_long > 0 && wide_long > 0);
+        assert_eq!(narrow_short + narrow_long, 1_500);
+        assert_eq!(wide_short + wide_long, 1_500);
+        assert!(
+            wide_short > narrow_short,
+            "the wider short road has more capacity: {wide_short} vs {narrow_short}"
+        );
+        assert!(
+            wide_long < narrow_long,
+            "the wider short road diverts fewer trips: {wide_long} vs {narrow_long}"
+        );
+        let wide_edge = wide_report
+            .all_edges
+            .iter()
+            .find(|edge| [edge.from, edge.to] == [[0, 0], [40, 0]])
+            .expect("wide short edge");
+        assert_eq!(wide_edge.capacity, 2_000);
+    }
+
+    #[test]
+    fn congestion_aware_is_permutation_and_direction_independent() {
+        let graph = RoadGraph::build(&grid_roads(4, 10, [0, 0])).expect("build");
+        let flows = [
+            CommuteFlow::new([0.0, 0.0], [30.0, 30.0], 400),
+            CommuteFlow::new([30.0, 0.0], [0.0, 30.0], 350),
+            CommuteFlow::new([10.0, 10.0], [20.0, 20.0], 300),
+            CommuteFlow::new([0.0, 30.0], [30.0, 0.0], 250),
+            CommuteFlow::new([20.0, 0.0], [10.0, 30.0], 200),
+        ];
+        let forward = graph
+            .congestion_with_routing(&flows, 16, 4)
+            .expect("forward");
+        let permuted_flows = [flows[4], flows[1], flows[3], flows[0], flows[2]];
+        let permuted = graph
+            .congestion_with_routing(&permuted_flows, 16, 4)
+            .expect("permuted");
+        assert_eq!(forward, permuted);
+        assert_eq!(forward.checksum(), permuted.checksum());
+
+        let reversed_flows: Vec<CommuteFlow> = flows
+            .iter()
+            .rev()
+            .map(|flow| CommuteFlow::new(flow.to, flow.from, flow.trips))
+            .collect();
+        let reversed = graph
+            .congestion_with_routing(&reversed_flows, 16, 4)
+            .expect("reversed");
+        assert_eq!(forward, reversed);
+        assert_eq!(forward.checksum(), reversed.checksum());
+        assert!(forward.edges > 0);
+    }
+
+    #[test]
+    fn weighted_route_helper_ties_and_zero_weights_are_deterministic() {
+        let roads = [
+            road(1, [0, 0], [10, 0]),
+            road(2, [10, 0], [10, 10]),
+            road(3, [0, 0], [0, 10]),
+            road(4, [0, 10], [10, 10]),
+        ];
+        let first = RoadGraph::build(&roads).expect("build");
+        let mut reversed_roads = roads.to_vec();
+        reversed_roads.reverse();
+        let second = RoadGraph::build(&reversed_roads).expect("build");
+        let expected = vec![[0.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
+        assert_eq!(
+            first.route_points_with_weight([0.0, 0.0], [10.0, 10.0], |_, _, length| {
+                u64::from(length)
+            }),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            second.route_points_with_weight([0.0, 0.0], [10.0, 10.0], |_, _, length| {
+                u64::from(length)
+            }),
+            Some(expected)
+        );
+        // Zero weights clamp to one and still terminate with a deterministic path.
+        assert_eq!(
+            first.route_points_with_weight([0.0, 0.0], [10.0, 10.0], |_, _, _| 0),
+            Some(vec![[0.0, 0.0], [0.0, 10.0], [10.0, 10.0]])
+        );
+        assert_eq!(
+            first.route_points_with_weight([f32::NAN, 0.0], [0.0, 0.0], |_, _, _| 1),
+            None
+        );
+        assert_eq!(
+            RoadGraph::build(&[])
+                .expect("empty")
+                .route_points_with_weight([5.0, 5.0], [5.0, 5.0], |_, _, _| 1),
+            Some(vec![[5.0, 5.0], [5.0, 5.0]])
+        );
+
+        // A custom weight can prefer the longer geometric route.
+        let graph = RoadGraph::build(&parallel_routes(8, 8)).expect("parallel");
+        let points = graph
+            .route_points_with_weight([0.0, 0.0], [40.0, 0.0], |from, to, length| {
+                if from == [0, 0] && to == [40, 0] {
+                    1_000
+                } else {
+                    u64::from(length)
+                }
+            })
+            .expect("weighted route");
+        assert!(points.contains(&[0.0, 10.0]));
+        assert!(points.contains(&[40.0, 10.0]));
+    }
+
+    #[test]
+    fn congestion_aware_honors_one_way_direction() {
+        let mut direct = road(1, [0, 0], [40, 0]);
+        direct.one_way = true;
+        let roads = [
+            direct.clone(),
+            road(2, [0, 0], [0, 10]),
+            road(3, [0, 10], [40, 10]),
+            road(4, [40, 10], [40, 0]),
+        ];
+        let graph = RoadGraph::build(&roads).expect("build");
+        let flows = [
+            CommuteFlow::new([0.0, 0.0], [40.0, 0.0], 100),
+            CommuteFlow::new([40.0, 0.0], [0.0, 0.0], 20),
+        ];
+        let report = graph.congestion_aware(&flows, 8).expect("report");
+        assert_eq!(report.routed_flows, 2);
+        assert_eq!(report.skipped_flows, 0);
+        assert_eq!(report_edge_load(&report, [0, 0], [40, 0]), 100);
+        assert_eq!(report_edge_load(&report, [0, 0], [0, 10]), 20);
+        assert_eq!(report_edge_load(&report, [40, 10], [40, 0]), 20);
+        assert!(graph
+            .congestion_edge_cost_units([0, 0], [40, 0], 0)
+            .is_some());
+        assert_eq!(graph.congestion_edge_cost_units([40, 0], [0, 0], 0), None);
+        let reverse_points = graph
+            .route_points_with_weight([40.0, 0.0], [0.0, 0.0], |_, _, length| u64::from(length))
+            .expect("reverse detour");
+        assert!(reverse_points.contains(&[40.0, 10.0]));
+        assert!(reverse_points.contains(&[0.0, 10.0]));
+
+        // With only the one-way direct road, the reverse commute is skipped.
+        let one_way = RoadGraph::build(std::slice::from_ref(&direct)).expect("one-way build");
+        let reverse_only = [CommuteFlow::new([40.0, 0.0], [0.0, 0.0], 20)];
+        let skipped = one_way
+            .congestion_aware(&reverse_only, 8)
+            .expect("skipped report");
+        assert_eq!(skipped.routed_flows, 0);
+        assert_eq!(skipped.skipped_flows, 1);
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn congestion_aware_uses_tier_weighted_free_flow() {
+        let roads = [
+            tiered_road(1, [0, 0], [40, 0], RoadTier::Dirt),
+            tiered_road(2, [0, 0], [0, 10], RoadTier::Avenue),
+            tiered_road(3, [0, 10], [40, 10], RoadTier::Avenue),
+            tiered_road(4, [40, 10], [40, 0], RoadTier::Avenue),
+        ];
+        let graph = RoadGraph::build(&roads).expect("build");
+        let flows = [CommuteFlow::new([0.0, 0.0], [40.0, 0.0], 10)];
+        let v0 = graph.congestion(&flows, 8).expect("v0");
+        assert_eq!(v0.edges, 1);
+        assert_eq!(report_edge_load(&v0, [0, 0], [40, 0]), 10);
+        let aware = graph.congestion_aware(&flows, 8).expect("aware");
+        assert_eq!(aware.edges, 3);
+        assert_eq!(report_edge_load(&aware, [0, 0], [40, 0]), 0);
+        assert!(aware
+            .all_edges
+            .iter()
+            .all(|edge| edge.tier == RoadTier::Avenue));
+    }
+
+    #[test]
+    fn congestion_aware_walking_legs_add_length_but_not_edge_load() {
+        let graph = RoadGraph::build(&[road(1, [0, 0], [20, 0])]).expect("build");
+        let flows = [CommuteFlow::new([-3.0, 4.0], [23.0, 4.0], 5)];
+        let report = graph.congestion_aware(&flows, 4).expect("report");
+        assert_eq!(report.routed_flows, 1);
+        assert_eq!(report.edges, 1);
+        assert_eq!(report.peak_load, 5);
+        assert!((report.total_route_length_m - 30.0).abs() < 0.001);
+        assert_eq!(
+            report.checksum(),
+            graph.congestion(&flows, 4).expect("v0").checksum()
+        );
+    }
+
+    #[test]
+    fn congestion_aware_caps_flows_trips_and_iterations() {
+        let graph = RoadGraph::build(&parallel_routes(8, 8)).expect("build");
+        let flows = shared_parallel_flows(3, 100);
+        let all = graph.congestion_aware(&flows, 8).expect("all");
+        assert_eq!(all.routed_flows, 3);
+        assert_eq!(all.skipped_flows, 0);
+        let capped = graph.congestion_aware(&flows, 2).expect("capped");
+        assert_eq!(capped.routed_flows, 2);
+        assert_eq!(capped.skipped_flows, 1);
+        assert_eq!(capped.total_trips, 200);
+        let none = graph.congestion_aware(&flows, 0).expect("none");
+        assert!(none.is_empty());
+        assert_eq!(none.skipped_flows, 3);
+
+        let zero_iterations = graph
+            .congestion_with_routing(&flows, 8, 0)
+            .expect("zero iterations");
+        let one_iteration = graph
+            .congestion_with_routing(&flows, 8, 1)
+            .expect("one iteration");
+        assert_eq!(zero_iterations, one_iteration);
+        let clamped_max = graph
+            .congestion_with_routing(&flows, 8, MAX_CONGESTION_ITERATIONS)
+            .expect("max iterations");
+        let huge = graph
+            .congestion_with_routing(&flows, 8, usize::MAX)
+            .expect("huge iterations");
+        assert_eq!(huge, clamped_max);
+        assert_eq!(
+            huge.checksum(),
+            graph
+                .congestion_with_routing(&flows, 8, MAX_CONGESTION_ITERATIONS)
+                .expect("repeat")
+                .checksum()
+        );
+        assert_eq!(
+            graph
+                .congestion_aware(&flows, 8)
+                .expect("default")
+                .checksum(),
+            graph
+                .congestion_with_routing(&flows, 8, DEFAULT_CONGESTION_ITERATIONS)
+                .expect("explicit default")
+                .checksum()
+        );
+
+        let single = RoadGraph::build(&[width_road(1, [0, 0], [40, 0], 8)]).expect("single");
+        let saturated = [CommuteFlow::new(
+            [0.0, 0.0],
+            [40.0, 0.0],
+            MAX_CONGESTION_TRIPS_PER_FLOW.saturating_add(100),
+        )];
+        let report = single.congestion_aware(&saturated, 4).expect("saturated");
+        assert_eq!(report.total_trips, u64::from(MAX_CONGESTION_TRIPS_PER_FLOW));
+        assert_eq!(report.peak_factor, MAX_CONGESTION_FACTOR);
+        assert_eq!(report.overloaded_edges, 1);
+        assert_eq!(
+            report.travel_time_seconds(40.0, DEFAULT_TRAVEL_SPEED_MPS),
+            Some(20.0)
+        );
+        let free_cost = single
+            .congestion_edge_cost_units([0, 0], [40, 0], 0)
+            .expect("free cost");
+        let max_cost = single
+            .congestion_edge_cost_units([0, 0], [40, 0], u64::MAX)
+            .expect("max cost");
+        assert_eq!(free_cost, 40 * 5 * CONGESTION_COST_SCALE);
+        assert_eq!(
+            max_cost,
+            free_cost.saturating_mul(u64::from(MAX_CONGESTION_FACTOR as u32))
+        );
+    }
+
+    #[test]
+    fn congestion_aware_edge_cap_is_a_work_bound() {
+        let graph = RoadGraph::build(&[road(1, [0, 0], [20, 0])]).expect("build");
+        let flows = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 1)];
+        assert!(matches!(
+            graph.congestion_with_routing_and_edge_cap(&flows, 4, 4, 0),
+            Err(TrafficError::TooManyCongestionEdges(1))
+        ));
+        let report = graph
+            .congestion_with_routing_and_edge_cap(&flows, 4, 4, 1)
+            .expect("report");
+        assert_eq!(report.edges, 1);
     }
 }
