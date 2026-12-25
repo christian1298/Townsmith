@@ -89,6 +89,7 @@ const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiFocus = preload("res://ui_focus.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const ConditionVisuals = preload("res://condition_visuals.gd")
@@ -2292,6 +2293,7 @@ func _process(delta: float) -> void:
 		_refresh_bus_ghost()
 
 func _unhandled_input(event: InputEvent) -> void:
+	var text_input_focused := UiFocus.has_text_input_focus(self)
 	if _local_content_mismatch_open():
 		return
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -2326,7 +2328,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if research_panel != null and research_panel.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
-					and event.physical_keycode == KEY_R:
+					and event.physical_keycode == KEY_R \
+					and not text_input_focused:
 				_toggle_research_panel()
 			else:
 				research_panel.handle_key(
@@ -2342,7 +2345,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if build_catalog != null and build_catalog.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
-					and event.physical_keycode == KEY_B:
+					and event.physical_keycode == KEY_B \
+					and not text_input_focused:
 				_toggle_build_catalog()
 			else:
 				build_catalog.handle_key(
@@ -2356,7 +2360,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if locate_panel != null and locate_panel.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
-					and event.physical_keycode == KEY_F:
+					and event.physical_keycode == KEY_F \
+					and not text_input_focused:
 				_toggle_locate_panel()
 			else:
 				locate_panel.handle_key(
@@ -2384,7 +2389,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if data_table != null and data_table.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.ctrl_pressed and not event.shift_pressed \
-					and event.physical_keycode == KEY_T:
+					and event.physical_keycode == KEY_T \
+					and not text_input_focused:
 				_toggle_data_table()
 			else:
 				data_table.handle_key(
@@ -2396,6 +2402,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo \
 			and event.ctrl_pressed and not event.shift_pressed \
 			and event.physical_keycode == KEY_T \
+			and not text_input_focused \
 			and not settlement_screen_visible and not settlement_rename_visible:
 		_toggle_data_table()
 		return
@@ -2720,6 +2727,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		# photo mode is handled above.
 		if event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed \
 				and event.physical_keycode == KEY_R \
+				and not text_input_focused \
 				and not _library_picker_open:
 			_toggle_research_panel()
 			return
@@ -2727,6 +2735,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		# cycle and Shift+B stays the blueprint stamp, so the chord is free.
 		if event.ctrl_pressed and not event.shift_pressed \
 				and event.physical_keycode == KEY_B \
+				and not text_input_focused \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
 			return
@@ -2736,6 +2745,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.ctrl_pressed and not event.shift_pressed \
 				and not event.alt_pressed \
 				and event.physical_keycode == KEY_F \
+				and not text_input_focused \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_locate_panel()
 			return
@@ -2744,13 +2754,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		# world catalog (plain H is lot mode); focus_notification returns to
 		# Mayor when needed. Photo mode owns keys above and never reaches here.
 		if event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed \
-				and event.physical_keycode == KEY_H and not _library_picker_open:
+				and event.physical_keycode == KEY_H \
+				and not text_input_focused and not _library_picker_open:
 			_activate_stalled_site()
 			return
 		# Ctrl+E opens the events calendar modal. It is free in the world (E is
 		# only the Architect "back to Mayor" key in that mode).
 		if event.ctrl_pressed and not event.shift_pressed \
 				and event.physical_keycode == KEY_E \
+				and not text_input_focused \
 				and not _library_picker_open:
 			_toggle_events_panel()
 			return
@@ -2796,12 +2808,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 		# Ctrl+1..4 / Shift+1..4 save and recall the four Mayor views. Checked
 		# before the hotkey match so a preset wins over the plain lot-zone keys.
-		if _handle_camera_preset_key(event):
+		if not text_input_focused and _handle_camera_preset_key(event):
 			return
 		# `?` (Shift+/) and F12 open the controls reference in either mode. F1
 		# stays the dashboard toggle and H stays lot mode, so neither is taken.
-		if event.physical_keycode == KEY_F12 \
-			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
+		if not text_input_focused and (event.physical_keycode == KEY_F12 \
+				or (event.shift_pressed and event.physical_keycode == KEY_SLASH)):
 			_toggle_controls_help()
 			return
 		# F1 City events summary Copy/Export controls: Ctrl+C copies while the
@@ -3038,7 +3050,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		# Borrow, confirmation, and Esc/B semantics stay unchanged.
 		if dashboard_visible and loans_panel != null \
 				and loans_panel.has_control_focus():
-			if event.ctrl_pressed and not event.shift_pressed \
+			if not text_input_focused \
+					and event.ctrl_pressed and not event.shift_pressed \
 					and not event.alt_pressed \
 					and event.physical_keycode == KEY_C:
 				loans_panel.copy_loans()
@@ -3246,6 +3259,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
 		if _handle_time_control_key(event):
+			return
+		# Any remaining world shortcut (F11, photo mode, settlement chords,
+		# tool/build/overlay hotkeys, escape fallback) is inert while a text
+		# input owns the keyboard. Escape keeps its panel/dashboard path.
+		if text_input_focused and event.physical_keycode != KEY_ESCAPE:
 			return
 		# F11 focuses the first-hour card. It is deliberately not a modal
 		# toggle: the card stays visible and the world keeps running.
@@ -5264,6 +5282,7 @@ func _setup_ui() -> void:
 	production_panel = ProductionPanel.new()
 	production_panel.name = "ProductionPanel"
 	production_panel.configure(i18n)
+	production_panel.escape_requested.connect(_toggle_dashboard)
 	dashboard_box.add_child(production_panel)
 	zone_mix_panel = ZoneMixPanel.new()
 	zone_mix_panel.name = "ZoneMixPanel"

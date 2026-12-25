@@ -94,6 +94,7 @@ const InputBindings = preload("res://input_bindings.gd")
 ## tokens and component presets explicitly.
 const Design = preload("res://ui_theme.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const UiFocus = preload("res://ui_focus.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
 const ControlsOverlay = preload("res://controls_overlay.gd")
@@ -6236,6 +6237,22 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+		if UiFocus.has_text_input_focus(self):
+			if _notifications_open and _notification_focus_id() == "notifications_search":
+				# Editing shortcuts (Ctrl+C included) and caret keys stay with
+				# the LineEdit; Esc/Tab/Up/Down/Enter keep the panel ring.
+				if code in [KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_KP_ENTER]:
+					if handle_key(code, event.shift_pressed, event.ctrl_pressed):
+						get_viewport().set_input_as_handled()
+				return
+			if _controls != null and _controls.is_open() \
+					and _controls.filter_has_focus():
+				# Esc/Tab keep the overlay convention; Ctrl+C and caret keys
+				# belong to the filter LineEdit (not the reference copy).
+				if code in [KEY_ESCAPE, KEY_TAB]:
+					if handle_key(code, event.shift_pressed, event.ctrl_pressed):
+						get_viewport().set_input_as_handled()
+				return
 		if handle_key(code, event.shift_pressed, event.ctrl_pressed):
 			get_viewport().set_input_as_handled()
 		return

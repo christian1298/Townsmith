@@ -1,5 +1,7 @@
 extends Node3D
 
+const UiFocus = preload("res://ui_focus.gd")
+
 ## First-person voxel editor shell for the Townsmith vertical slice.
 ##
 ## This is the first playable editor: a default 5 x 3 x 5 chunk volume on a
@@ -1314,6 +1316,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _help != null and _help.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			_help.handle_key(_event_key(event), event.shift_pressed, event.ctrl_pressed)
+		return
+	if event is InputEventKey and UiFocus.has_text_input_focus(self):
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var popup_key := _event_key(event)

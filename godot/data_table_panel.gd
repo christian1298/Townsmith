@@ -1248,6 +1248,25 @@ func export_table(path: String = "") -> Dictionary:
 
 # --- input -----------------------------------------------------------------
 
+## Modal navigation keys claimed by handle_key while the filter field owns
+## focus. LineEdit consumes Escape/Up/Down/Enter before unhandled input, so
+## the field forwards only those keys; text/caret keys stay with the LineEdit.
+func _on_filter_gui_input(event: InputEvent) -> void:
+	if not _open or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.keycode if key.keycode != 0 else key.physical_keycode
+	if not (code in [
+		KEY_ESCAPE, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN,
+		KEY_ENTER, KEY_KP_ENTER,
+	]):
+		return
+	if handle_key(code, key.shift_pressed, key.ctrl_pressed) and _root != null:
+		_root.get_viewport().set_input_as_handled()
+
+
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not _open:
 		return false
@@ -2383,6 +2402,7 @@ func _build_filter_bar(column: VBoxContainer) -> void:
 	_filter_edit.add_theme_stylebox_override("focus", Design.input_focus())
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	_filter_edit.focus_entered.connect(_on_filter_focus_entered)
+	_filter_edit.gui_input.connect(_on_filter_gui_input)
 	_filter_bar.add_child(_filter_edit)
 
 	_clear_filter_button = Button.new()

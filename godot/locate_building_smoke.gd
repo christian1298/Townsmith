@@ -433,10 +433,13 @@ func _run() -> void:
 	_check(not panel.is_open(), "b.close")
 	_check(not (_world.pause_menu != null and _world.pause_menu.is_open()), "b.no_pause")
 	_check(_world.get_viewport().gui_get_focus_owner() == _world._build_pad, "b.focus_return")
-	# Toggle chord while open also closes.
+	# Toggle chord while open is ignored while the search field owns focus.
 	_smoke_key(KEY_F, true)
 	_check(panel.is_open(), "toggle.open")
 	_smoke_key(KEY_F, true)
+	_check(panel.is_open(), "toggle.search_focus_keeps_open")
+	_check(panel.focused_kind() == "search", "toggle.search_focus_kept")
+	_smoke_key(KEY_ESCAPE)
 	_check(not panel.is_open(), "toggle.close")
 	_check(_world.get_viewport().gui_get_focus_owner() == _world._build_pad, "toggle.focus")
 

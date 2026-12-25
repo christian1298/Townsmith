@@ -20,6 +20,7 @@ const InputBindings = preload("res://input_bindings.gd")
 
 const CameraLook = preload("res://camera_look.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const UiFocus = preload("res://ui_focus.gd")
 
 ## The volume is only 16 m across; 6 m/s crossed it in under three seconds.
 @export var move_speed_mps := 2.0
@@ -64,6 +65,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	if not current or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		return
+	if UiFocus.has_text_input_focus(self):
 		return
 
 	var forward := Vector3(-sin(_yaw), 0.0, -cos(_yaw))

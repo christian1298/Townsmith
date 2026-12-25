@@ -2238,7 +2238,7 @@ func _on_search_gui_input(event: InputEvent) -> void:
 	var code := key.keycode if key.keycode != 0 else key.physical_keycode
 	if not (code in [
 		KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN,
-		KEY_ENTER, KEY_KP_ENTER, KEY_C,
+		KEY_ENTER, KEY_KP_ENTER,
 	]):
 		return
 	if handle_key(code, key.shift_pressed, key.ctrl_pressed):

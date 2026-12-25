@@ -1,5 +1,7 @@
 extends VBoxContainer
 
+signal escape_requested
+
 ## Read-only "Resources & production" section for the F1 city dashboard.
 ##
 ## Consumes one deterministic `production_state(seed)` payload from the bridge:
@@ -212,6 +214,7 @@ func _init() -> void:
 	Design.set_style_role(_search_edit, &"focus", func() -> StyleBox: return _make_field_box(true))
 	_search_edit.text_changed.connect(_on_search_text_changed)
 	_search_edit.text_submitted.connect(_on_search_submitted)
+	_search_edit.gui_input.connect(_on_search_gui_input)
 	_filter_bar.add_child(_search_edit)
 
 	_clear_button = Button.new()
@@ -2275,6 +2278,21 @@ func _on_search_text_changed(new_text: String) -> void:
 func _on_search_submitted(_text: String) -> void:
 	if not _rows.is_empty():
 		_rows[0].grab_focus()
+
+
+## Esc inside the search field asks the host to close the dashboard, matching
+## the panel's keyboard contract even though LineEdit consumes Escape before
+## unhandled input.
+func _on_search_gui_input(event: InputEvent) -> void:
+	if not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.keycode if key.keycode != 0 else key.physical_keycode
+	if code == KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		escape_requested.emit()
 
 
 func _on_clear_pressed() -> void:

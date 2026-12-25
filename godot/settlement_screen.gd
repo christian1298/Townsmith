@@ -1336,6 +1336,11 @@ func _handle_modal_key(key: InputEventKey) -> bool:
 		KEY_TAB:
 			_cycle_modal_focus(-1 if key.shift_pressed else 1)
 			return true
+	if _modal_focus == MODAL_EDIT and _line_edit_has_focus():
+		# The field owns text, caret navigation (Home/End/arrows), and Enter;
+		# text_submitted saves.
+		return false
+	match key.keycode:
 		KEY_HOME:
 			_set_modal_focus(MODAL_EDIT)
 			return true
