@@ -14,7 +14,7 @@ tags:
 # 93 — Live Content and Save Identity
 
 > [!abstract] What this note is
-> The implementation contract behind **D-045 (Accepted 2026-12-04)**: how one content pack becomes live in a server world and how that identity travels with the save. The contract is fixed; the implementation slices are tracked in [[91 - Phase 7 Modding Plan]]. It does not change the current base-only server until the startup flag lands, and it does not replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
+> The implementation contract behind **D-045 (Accepted 2026-12-04)**: how one content pack becomes live in a server world and how that identity travels with the save. The contract is fixed; the implementation slices are tracked in [[91 - Phase 7 Modding Plan]]. The base-only server remains the default unless the opt-in `--content-packs`/`--live-pack` flags are supplied; this note does not replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
 
 ### CI gate (2026-12-04)
 
@@ -22,26 +22,28 @@ The `Content validation` CI job resolves the merged pack set (`townsmith-content
 
 ### Implementation status (2026-12-04)
 
-Merged: `RuntimeContent` base+live resolution with `runtime.base_override` / `runtime.duplicate_definition` / `runtime.invalid_documents` and a canonical `blake3` `documents_checksum` (#671); outer save v3 `content` identity with `save.invalid_content_identity`, `save.content_identity_missing`, `save.content_missing`, `save.content_mismatch` (#672); `--content-packs DIR --live-pack ID` startup resolution printing `SERVER_CONTENT_LIVE` and refusing to open a mismatched save (#673); `townsmith-content resolve` for the merged runtime checksum (#674); CI gates for both resolve paths (#675). The live pack is consumed for content-definition reads, dependency resolution, and placement pricing on both server and bridge (server updates landed earlier; bridge live pricing in Wave 104). The placed-live-building save/load roundtrip, mod-manager live-pack selection/world activation, and bounded definition listing landed in Wave 105 (below). Still open: footprints, production, prop/room/building costs, simulation lookups from `RuntimeContent`, broader bridge v3 header mirroring, and Q-130 adoption/switching.
+Merged: `RuntimeContent` base+live resolution with `runtime.base_override` / `runtime.duplicate_definition` / `runtime.invalid_documents` and a canonical `blake3` `documents_checksum` (#671); outer save v3 `content` identity with `save.invalid_content_identity`, `save.content_identity_missing`, `save.content_missing`, `save.content_mismatch` (#672); `--content-packs DIR --live-pack ID` startup resolution printing `SERVER_CONTENT_LIVE` and refusing to open a mismatched save (#673); `townsmith-content resolve` for the merged runtime checksum (#674); CI gates for both resolve paths (#675). The live pack is consumed for content-definition reads, dependency resolution, and placement pricing on both server and bridge (server updates landed earlier; bridge live pricing in Wave 104). The placed-live-building save/load roundtrip, mod-manager live-pack selection/world activation, and bounded definition listing landed in Wave 105 (below). Still open: footprints, production, prop/room/building costs, simulation lookups from `RuntimeContent`, broader bridge v3 header mirroring, Q-130 adoption/switching/rebinding (D-056 proposed), multi-pack live selection, and migration fixtures (D-036/D-037 proposed).
 
 ## 1. Current state
 
-The server still runs the built-in registry. `--content-packs <dir>` is a **non-binding** startup check: it discovers, orders, merges, and prints `SERVER_CONTENT_PACKS`, but the world never consumes a pack. The core pieces are merged:
+Base-only worlds still run the built-in registry. Opt-in `--content-packs <dir> --live-pack <id>` resolves one live pack through `RuntimeContent`, writes outer-v3 `content` identity, fails closed on missing/mismatched saves, and serves content-definition reads, dependency resolution, and placement pricing on both server and bridge. The core and surface pieces merged:
 
 - typed documents and reference validation (`content_docs.rs`),
 - deterministic discovery/order (`content_loader.rs`),
 - fail-closed document merge (`content_merge.rs`),
-- `townsmith-content validate`,
-- a bridge pack list (`content_packs_json`),
-- a mod manager with local pack selection and a profile-local single live-pack selection, plus a resource-pack preview.
+- `townsmith-content validate` and `townsmith-content definitions` (#1361),
+- `townsmith-content save inspect --content-dir` and `save diff`,
+- a bridge pack list (`content_packs_json`), live catalog (`content_live_packs_json`, #1355), structured and batch definition reads (`content_definition_json`, `content_definitions_json`, #1362/#1363),
+- the authoritative server read-only `content_definition` command and debug MP client query path (#1362),
+- a mod manager with local pack selection and a profile-local single live-pack selection/world activation (#1364), plus resource-pack overrides (including tile roughness/emissive, #1356).
 
-What is missing is the runtime application and the persistence contract.
+What is missing is live consumption of the remaining definition fields (footprints, production, non-placement costs, simulation) and the Q-130 adoption/switching/migration path; multi-pack live merge remains out of scope.
 
 ## 2. Why the save must carry the identity
 
 A world built with a pack contains IDs and placement semantics that the base registry does not define. Loading it without the pack would either drop buildings or reinterpret IDs. The save therefore records the pack identity, and load fails closed instead of guessing. This is the same reasoning as D-034 for the bridge content envelope, but the server cannot reuse outer v2: that version is reserved for the bridge.
 
-## 3. Proposed save shape (outer v3)
+## 3. Save shape (outer v3)
 
 ```json
 {
