@@ -243,6 +243,25 @@ impl RuntimeContent {
         ids.into_iter().cloned().collect()
     }
 
+    /// Sorted IDs resolved for one read-surface kind.
+    ///
+    /// `kind` uses the plural labels in [`DEFINITION_KINDS`]; an unknown kind
+    /// returns an empty list. IDs come from the [`BTreeMap`] keys, so the
+    /// order is deterministic and matches [`Self::definition_ids`] within the
+    /// kind.
+    #[must_use]
+    pub fn definition_ids_for_kind(&self, kind: &str) -> Vec<&str> {
+        match kind {
+            "materials" => self.materials.keys().map(String::as_str).collect(),
+            "props" => self.props.keys().map(String::as_str).collect(),
+            "rooms" => self.rooms.keys().map(String::as_str).collect(),
+            "recipes" => self.recipes.keys().map(String::as_str).collect(),
+            "buildings" => self.buildings.keys().map(String::as_str).collect(),
+            "tech" => self.tech.keys().map(String::as_str).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Localization key of one resolved definition, if present.
     ///
     /// `kind` uses the plural read-surface labels in [`DEFINITION_KINDS`];
@@ -959,6 +978,7 @@ mod tests {
             ("tech", "base:carpentry", "content.tech.test"),
         ];
         for (kind, id, name_key) in cases {
+            assert_eq!(content.definition_ids_for_kind(kind), vec![id]);
             assert_eq!(content.definition_name_key(kind, id), Some(name_key));
             let value = content
                 .definition_value(kind, id)

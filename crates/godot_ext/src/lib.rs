@@ -63,7 +63,9 @@ use core_city::production::{
     production_overview as derive_production_overview, ProductionInput, ProductionOverview,
     ProductionWaste, RecipeFlow, RecipeSiteStatus, RecipeStatusRow,
 };
-use core_city::runtime_content::{is_definition_kind, RuntimeContent as CoreRuntimeContent};
+use core_city::runtime_content::{
+    is_definition_kind, RuntimeContent as CoreRuntimeContent, DEFINITION_KINDS,
+};
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers, ZoneCell};
 use core_city::zone_growth::{
@@ -1783,6 +1785,236 @@ fn content_live_packs_json_for_dir(raw: &str) -> String {
     })
 }
 
+/// Default batch page size for `content_definitions_json`.
+const DEFAULT_DEFINITION_LIST_LIMIT: usize = 50;
+/// Largest batch page size accepted by `content_definitions_json`.
+const MAX_DEFINITION_LIST_LIMIT: usize = 200;
+/// Maximum UTF-8 bytes accepted for the namespace/pack-id filter.
+const MAX_DEFINITION_NAMESPACE_BYTES: usize = 128;
+/// Maximum UTF-8 bytes accepted for the pagination cursor.
+const MAX_DEFINITION_CURSOR_BYTES: usize = 256;
+
+fn definition_error_json(code: &'static str, message: &str) -> String {
+    serde_json::json!({
+        "status": "error",
+        "code": code,
+        "message": message,
+    })
+    .to_string()
+}
+
+/// Build one structured definition read entry from the held live pack.
+///
+/// This is the single entry builder shared by `content_definition_json` and
+/// `content_definitions_json`, so batch entries match single reads exactly.
+fn definition_entry_json(live: Option<&LiveContent>, kind: &str, id: &str) -> serde_json::Value {
+    let resolved = live.and_then(|live| {
+        let name = live.content.definition_name_key(kind, id)?;
+        let definition = live.content.definition_value(kind, id)?;
+        Some((
+            name.to_string(),
+            definition,
+            live.pack_id.clone(),
+            live.pack_version.clone(),
+        ))
+    });
+    let (name, definition, source, pack_id, pack_version) = match resolved {
+        Some((name, definition, pack_id, pack_version)) => (
+            Some(name),
+            Some(definition),
+            Some("live"),
+            Some(pack_id),
+            Some(pack_version),
+        ),
+        None => (None, None, None, None, None),
+    };
+    let found = definition.is_some();
+    serde_json::json!({
+        "status": "ok",
+        "kind": kind,
+        "id": id,
+        "found": found,
+        "name": name,
+        "source": source,
+        "pack_id": pack_id,
+        "pack_version": pack_version,
+        "definition": definition,
+    })
+}
+
+fn parse_definition_cursor(cursor: &str) -> Result<Option<(usize, &str)>, String> {
+    if cursor.is_empty() {
+        return Ok(None);
+    }
+    if cursor.len() > MAX_DEFINITION_CURSOR_BYTES || cursor.chars().any(char::is_control) {
+        return Err(
+            "cursor must be at most 256 bytes and contain no control characters".to_owned(),
+        );
+    }
+    let Some((kind, id)) = cursor.split_once(':') else {
+        return Err("cursor must be '<kind>:<id>'".to_owned());
+    };
+    if !is_definition_kind(kind) {
+        return Err(
+            "cursor kind must be materials, props, rooms, recipes, buildings, or tech".to_owned(),
+        );
+    }
+    if id.is_empty() {
+        return Err("cursor id must not be empty".to_owned());
+    }
+    let kind_index = DEFINITION_KINDS
+        .iter()
+        .position(|candidate| *candidate == kind)
+        .expect("validated definition kind is in DEFINITION_KINDS");
+    Ok(Some((kind_index, id)))
+}
+
+fn definition_namespace_matches(live: &LiveContent, filter: &str, id: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let pack_namespace = live.pack_id.split(':').next().unwrap_or("");
+    live.pack_id == filter
+        || live.pack_id.starts_with(filter)
+        || pack_namespace == filter
+        || id == filter
+        || id.starts_with(filter)
+}
+
+/// Read-only bounded batch listing of the held live content definitions.
+///
+/// Validates `kind`, `namespace`, `after`, and `limit` before reading the
+/// slot. An empty `kind` selects all six kinds in canonical order
+/// (`materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`); otherwise
+/// only that kind is listed. `namespace` matches the active pack id/namespace
+/// or a definition-id prefix; empty disables the filter. `after` is an
+/// exclusive `<kind>:<id>` cursor in the deterministic `(kind, id)` order.
+/// `limit` 0 uses the default 50 and values above 200 clamp to 200; negative
+/// limits are rejected. Entries share [`definition_entry_json`] with
+/// `content_definition_json`. The returned object is strict bounded JSON and
+/// never mutates the live slot, world, or checksum.
+fn content_definitions_json_for(
+    live: Option<&LiveContent>,
+    kind: &str,
+    namespace: &str,
+    after: &str,
+    limit: i64,
+) -> String {
+    if !kind.is_empty() && !is_definition_kind(kind) {
+        return definition_error_json(
+            "content.definition_kind",
+            "kind must be materials, props, rooms, recipes, buildings, or tech",
+        );
+    }
+    if limit < 0 {
+        return definition_error_json(
+            "content.definition_limit",
+            "limit must be 0 (default 50) or a positive integer up to 200",
+        );
+    }
+    let effective_limit = if limit == 0 {
+        DEFAULT_DEFINITION_LIST_LIMIT
+    } else {
+        usize::try_from(limit)
+            .unwrap_or(MAX_DEFINITION_LIST_LIMIT)
+            .min(MAX_DEFINITION_LIST_LIMIT)
+    };
+    if namespace.len() > MAX_DEFINITION_NAMESPACE_BYTES || namespace.chars().any(char::is_control) {
+        return definition_error_json(
+            "content.definition_namespace",
+            "namespace filter must be at most 128 bytes and contain no control characters",
+        );
+    }
+    let cursor = match parse_definition_cursor(after) {
+        Ok(cursor) => cursor,
+        Err(message) => return definition_error_json("content.definition_cursor", &message),
+    };
+
+    let selected_kinds: Vec<(usize, &str)> = if kind.is_empty() {
+        DEFINITION_KINDS
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| (index, *candidate))
+            .collect()
+    } else {
+        let index = DEFINITION_KINDS
+            .iter()
+            .position(|candidate| *candidate == kind)
+            .expect("validated definition kind is in DEFINITION_KINDS");
+        vec![(index, kind)]
+    };
+
+    let mut matching: Vec<(usize, &str, String)> = Vec::new();
+    if let Some(live) = live {
+        for &(kind_index, selected_kind) in &selected_kinds {
+            for id in live.content.definition_ids_for_kind(selected_kind) {
+                if definition_namespace_matches(live, namespace, id) {
+                    matching.push((kind_index, selected_kind, id.to_owned()));
+                }
+            }
+        }
+    }
+    let total = matching.len();
+    let start = match cursor {
+        None => 0,
+        Some((cursor_kind, cursor_id)) => matching
+            .iter()
+            .position(|(kind_index, _, id)| (*kind_index, id.as_str()) > (cursor_kind, cursor_id))
+            .unwrap_or(total),
+    };
+    let end = start.saturating_add(effective_limit).min(total);
+    let page = &matching[start..end];
+    let truncated = end < total;
+    let next_after = if truncated {
+        page.last()
+            .map(|(_, page_kind, page_id)| format!("{page_kind}:{page_id}"))
+    } else {
+        None
+    };
+    let entries: Vec<serde_json::Value> = page
+        .iter()
+        .map(|(_, entry_kind, entry_id)| definition_entry_json(live, entry_kind, entry_id))
+        .collect();
+
+    let kind_filter = if kind.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(kind.to_owned())
+    };
+    let namespace_filter = if namespace.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(namespace.to_owned())
+    };
+    let after_cursor = if after.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(after.to_owned())
+    };
+    let kinds: Vec<&str> = selected_kinds
+        .iter()
+        .map(|(_, selected_kind)| *selected_kind)
+        .collect();
+    serde_json::json!({
+        "status": "ok",
+        "format_version": 1,
+        "kind": kind_filter,
+        "namespace": namespace_filter,
+        "kinds": kinds,
+        "pack_id": live.map(|live| live.pack_id.as_str()),
+        "pack_version": live.map(|live| live.pack_version.as_str()),
+        "checksum": live.map(|live| live.checksum.as_str()),
+        "total": total,
+        "count": entries.len(),
+        "limit": effective_limit,
+        "after": after_cursor,
+        "truncated": truncated,
+        "next_after": next_after,
+        "entries": entries,
+    })
+    .to_string()
+}
+
 /// Bridge-only content hash → package path map from the last portable load.
 ///
 /// The map is populated only when `world_load_with_library` had to use a
@@ -2484,50 +2716,51 @@ impl TownsmithCore {
     #[func]
     fn content_definition_json(&self, kind: String, id: String) -> String {
         if !is_definition_kind(&kind) {
-            return serde_json::json!({
-                "status": "error",
-                "code": "content.definition_kind",
-                "message": "kind must be materials, props, rooms, recipes, buildings, or tech",
-            })
-            .to_string();
+            return definition_error_json(
+                "content.definition_kind",
+                "kind must be materials, props, rooms, recipes, buildings, or tech",
+            );
         }
         let guard = self
             .live_content
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let resolved = guard.as_ref().and_then(|live| {
-            let name = live.content.definition_name_key(&kind, &id)?;
-            let definition = live.content.definition_value(&kind, &id)?;
-            Some((
-                name.to_string(),
-                definition,
-                live.pack_id.clone(),
-                live.pack_version.clone(),
-            ))
-        });
-        let (name, definition, source, pack_id, pack_version) = match resolved {
-            Some((name, definition, pack_id, pack_version)) => (
-                Some(name),
-                Some(definition),
-                Some("live"),
-                Some(pack_id),
-                Some(pack_version),
-            ),
-            None => (None, None, None, None, None),
-        };
-        let found = definition.is_some();
-        serde_json::json!({
-            "status": "ok",
-            "kind": kind,
-            "id": id,
-            "found": found,
-            "name": name,
-            "source": source,
-            "pack_id": pack_id,
-            "pack_version": pack_version,
-            "definition": definition,
-        })
-        .to_string()
+        definition_entry_json(guard.as_ref(), &kind, &id).to_string()
+    }
+
+    /// Read a bounded page of structured definitions from the held live pack.
+    ///
+    /// `kind` is empty for all six kinds in canonical order (`materials`,
+    /// `props`, `rooms`, `recipes`, `buildings`, `tech`) or one of those
+    /// labels. `namespace` is an optional pack-id/namespace or definition-id
+    /// prefix filter; empty disables it. `after` is an exclusive
+    /// `"<kind>:<id>"` cursor returned as `next_after`. `limit` 0 uses the
+    /// default 50; values above 200 clamp to 200. Negative limits, unknown
+    /// kinds, over-long/control-containing filters, and malformed or unknown
+    /// cursors return stable `content.definition_*` error JSON.
+    ///
+    /// On success the strict JSON object has `status:"ok"`, `format_version`,
+    /// `kind`, `namespace`, `kinds`, `pack_id`, `pack_version`, `checksum`,
+    /// `total` (matching definitions before pagination), `count`, `limit`,
+    /// `after`, `truncated`, `next_after`, and `entries`. Each entry is built
+    /// by the same helper as `content_definition_json` and carries the same
+    /// `status/kind/id/found/name/source/pack_id/pack_version/definition`
+    /// fields. With no held pack the result is `status:"ok"` with null pack
+    /// fields and zero entries. Read-only: never mutates the slot, world, or
+    /// checksum, and survives a poisoned lock.
+    #[func]
+    fn content_definitions_json(
+        &self,
+        kind: String,
+        namespace: String,
+        after: String,
+        limit: i64,
+    ) -> String {
+        let guard = self
+            .live_content
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        content_definitions_json_for(guard.as_ref(), &kind, &namespace, &after, limit)
     }
 
     /// Read-only report of one D-042 content-registry manifest file.
@@ -42532,6 +42765,441 @@ mod tests {
             .expect("after clear json");
         assert_eq!(after_clear["found"], false);
         assert!(after_clear["definition"].is_null());
+        assert!(core.live_content.is_poisoned());
+    }
+
+    fn copper_age_batch_core() -> (TownsmithCore, serde_json::Value) {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(dir.to_string_lossy().into_owned(), "copper:age".to_string()),
+        )
+        .expect("load json");
+        assert_eq!(loaded["status"], "ok");
+        (core, loaded)
+    }
+
+    fn batch_definitions(
+        core: &TownsmithCore,
+        kind: &str,
+        namespace: &str,
+        after: &str,
+        limit: i64,
+    ) -> (String, serde_json::Value) {
+        let raw = core.content_definitions_json(
+            kind.to_string(),
+            namespace.to_string(),
+            after.to_string(),
+            limit,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("batch json");
+        assert!(!raw.contains("NaN"), "{raw}");
+        assert!(!raw.contains("Infinity"), "{raw}");
+        (raw, parsed)
+    }
+
+    #[test]
+    fn content_definitions_lists_all_six_kinds_with_single_read_parity() {
+        let (core, loaded) = copper_age_batch_core();
+        let identity_before = core.live_content_json();
+        let (raw, page) = batch_definitions(&core, "", "", "", 0);
+
+        assert_eq!(page["status"], "ok");
+        assert_eq!(page["format_version"], 1);
+        assert!(page["kind"].is_null());
+        assert!(page["namespace"].is_null());
+        assert!(page["after"].is_null());
+        assert_eq!(
+            page["kinds"],
+            serde_json::json!([
+                "materials",
+                "props",
+                "rooms",
+                "recipes",
+                "buildings",
+                "tech"
+            ])
+        );
+        assert_eq!(page["pack_id"], "copper:age");
+        assert_eq!(page["pack_version"], "0.1.0");
+        assert_eq!(page["checksum"], loaded["checksum"]);
+        assert_eq!(page["total"], 11);
+        assert_eq!(page["count"], 11);
+        assert_eq!(page["limit"], DEFAULT_DEFINITION_LIST_LIMIT);
+        assert_eq!(page["truncated"], false);
+        assert!(page["next_after"].is_null());
+
+        let entries = page["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 11);
+
+        // Deterministic canonical order and exact parity with core helpers.
+        let mut expected_entries = Vec::new();
+        let mut per_kind: BTreeMap<&str, usize> = BTreeMap::new();
+        {
+            let guard = core.live_content.lock().expect("live content lock");
+            let live = guard.as_ref().expect("live pack");
+            for kind in DEFINITION_KINDS {
+                for id in live.content.definition_ids_for_kind(kind) {
+                    let entry = definition_entry_json(Some(live), kind, id);
+                    assert_eq!(
+                        entry["name"],
+                        live.content.definition_name_key(kind, id).unwrap()
+                    );
+                    assert_eq!(
+                        entry["definition"],
+                        live.content.definition_value(kind, id).unwrap()
+                    );
+                    expected_entries.push(entry);
+                    *per_kind.entry(kind).or_default() += 1;
+                }
+            }
+        }
+        assert_eq!(entries, &expected_entries);
+        assert_eq!(per_kind["materials"], 3);
+        assert_eq!(per_kind["props"], 3);
+        assert_eq!(per_kind["rooms"], 2);
+        assert_eq!(per_kind["recipes"], 1);
+        assert_eq!(per_kind["buildings"], 1);
+        assert_eq!(per_kind["tech"], 1);
+
+        for entry in entries {
+            let kind = entry["kind"].as_str().expect("kind");
+            let id = entry["id"].as_str().expect("id");
+            let single_raw = core.content_definition_json(kind.to_string(), id.to_string());
+            let single: serde_json::Value =
+                serde_json::from_str(&single_raw).expect("single definition json");
+            assert_eq!(entry, &single, "batch/single parity for {kind}/{id}");
+            assert_eq!(entry["status"], "ok");
+            assert_eq!(entry["found"], true);
+            assert_eq!(entry["source"], "live");
+            assert_eq!(entry["pack_id"], "copper:age");
+            assert_eq!(entry["pack_version"], "0.1.0");
+            assert!(entry["name"].is_string());
+            assert!(entry["definition"].is_object());
+        }
+        for (kind, id, name, definition) in live_definition_cases() {
+            let entry = entries
+                .iter()
+                .find(|entry| entry["kind"] == kind && entry["id"] == id)
+                .expect("fixture definition listed");
+            assert_eq!(entry["name"], name);
+            assert_eq!(entry["definition"], definition);
+        }
+
+        let (second_raw, _) = batch_definitions(&core, "", "", "", 0);
+        assert_eq!(raw, second_raw, "deterministic batch listing");
+        assert_eq!(core.live_content_json(), identity_before, "read-only");
+    }
+
+    #[test]
+    fn content_definitions_filters_kind_and_namespace() {
+        let (core, _) = copper_age_batch_core();
+        let counts = [
+            ("materials", 3),
+            ("props", 3),
+            ("rooms", 2),
+            ("recipes", 1),
+            ("buildings", 1),
+            ("tech", 1),
+        ];
+        for (kind, expected) in counts {
+            let (_, page) = batch_definitions(&core, kind, "", "", 0);
+            assert_eq!(page["status"], "ok", "{kind}");
+            assert_eq!(page["kind"], kind);
+            assert_eq!(page["kinds"], serde_json::json!([kind]));
+            assert_eq!(page["total"], expected, "{kind}");
+            assert_eq!(page["count"], expected, "{kind}");
+            let entries = page["entries"].as_array().expect("entries");
+            assert_eq!(entries.len(), expected);
+            for entry in entries {
+                assert_eq!(entry["kind"], kind);
+                assert_eq!(entry["found"], true);
+            }
+        }
+
+        for namespace in ["copper", "copper:age"] {
+            let (_, page) = batch_definitions(&core, "", namespace, "", 0);
+            assert_eq!(page["status"], "ok");
+            assert_eq!(page["namespace"], namespace);
+            assert_eq!(page["total"], 11, "{namespace}");
+            assert_eq!(page["count"], 11, "{namespace}");
+        }
+
+        let (_, prefix) = batch_definitions(&core, "", "copper:smel", "", 0);
+        assert_eq!(prefix["status"], "ok");
+        assert_eq!(prefix["namespace"], "copper:smel");
+        assert_eq!(prefix["total"], 4);
+        let prefix_entries = prefix["entries"].as_array().expect("prefix entries");
+        assert_eq!(prefix_entries.len(), 4);
+        for entry in prefix_entries {
+            assert!(
+                entry["id"].as_str().expect("id").starts_with("copper:smel"),
+                "{entry}"
+            );
+        }
+
+        let (_, absent) = batch_definitions(&core, "", "other", "", 0);
+        assert_eq!(absent["status"], "ok");
+        assert_eq!(absent["pack_id"], "copper:age");
+        assert_eq!(absent["namespace"], "other");
+        assert_eq!(absent["total"], 0);
+        assert_eq!(absent["count"], 0);
+        assert_eq!(absent["truncated"], false);
+        assert!(absent["next_after"].is_null());
+        assert!(absent["entries"]
+            .as_array()
+            .expect("empty entries")
+            .is_empty());
+
+        let (_, combined) = batch_definitions(&core, "materials", "copper", "", 0);
+        assert_eq!(combined["total"], 3);
+        assert_eq!(combined["kinds"], serde_json::json!(["materials"]));
+        let (_, combined_absent) = batch_definitions(&core, "materials", "other", "", 0);
+        assert_eq!(combined_absent["total"], 0);
+    }
+
+    #[test]
+    fn content_definitions_paginates_deterministically_without_duplicates() {
+        let (core, _) = copper_age_batch_core();
+        let (_, full) = batch_definitions(&core, "", "", "", 0);
+        let full_entries = full["entries"].as_array().expect("full entries").clone();
+
+        let mut collected: Vec<serde_json::Value> = Vec::new();
+        let mut unique: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut cursor = String::new();
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            assert!(pages <= 20, "pagination must terminate");
+            let (_, page) = batch_definitions(&core, "", "", &cursor, 2);
+            assert_eq!(page["status"], "ok");
+            assert_eq!(page["total"], 11);
+            let entries = page["entries"].as_array().expect("page entries");
+            assert!(!entries.is_empty());
+            assert!(entries.len() <= 2);
+            assert_eq!(page["count"], entries.len());
+            assert_eq!(page["limit"], 2);
+            if cursor.is_empty() {
+                assert!(page["after"].is_null());
+            } else {
+                assert_eq!(page["after"], cursor);
+            }
+            let next = page["next_after"].as_str().map(str::to_owned);
+            assert_eq!(page["truncated"], next.is_some());
+            for entry in entries {
+                let key = (
+                    entry["kind"].as_str().expect("kind").to_owned(),
+                    entry["id"].as_str().expect("id").to_owned(),
+                );
+                assert!(unique.insert(key), "duplicate entry across pages");
+                collected.push(entry.clone());
+            }
+            match next {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        assert_eq!(pages, 6);
+        assert_eq!(collected, full_entries, "pages concatenate to full listing");
+        assert_eq!(unique.len(), 11);
+
+        // A cursor at or beyond the final position returns an empty page.
+        let (_, beyond) = batch_definitions(&core, "", "", "tech:zzzz", 0);
+        assert_eq!(beyond["status"], "ok");
+        assert_eq!(beyond["total"], 11);
+        assert_eq!(beyond["count"], 0);
+        assert_eq!(beyond["truncated"], false);
+        assert!(beyond["next_after"].is_null());
+        assert!(beyond["entries"].as_array().expect("entries").is_empty());
+
+        // An exact page is not truncated and has no next cursor.
+        let (_, exact) = batch_definitions(&core, "", "", "", 11);
+        assert_eq!(exact["count"], 11);
+        assert_eq!(exact["truncated"], false);
+        assert!(exact["next_after"].is_null());
+    }
+
+    #[test]
+    fn content_definitions_enforces_limit_bounds_and_rejects_invalid_arguments() {
+        let (core, _) = copper_age_batch_core();
+
+        let (_, one) = batch_definitions(&core, "", "", "", 1);
+        assert_eq!(one["count"], 1);
+        assert_eq!(one["truncated"], true);
+        assert_eq!(one["next_after"], "materials:copper:copper_ingot");
+
+        for (limit, expected_limit) in [
+            (0, DEFAULT_DEFINITION_LIST_LIMIT),
+            (200, 200),
+            (201, MAX_DEFINITION_LIST_LIMIT),
+            (100_000, MAX_DEFINITION_LIST_LIMIT),
+        ] {
+            let (_, page) = batch_definitions(&core, "", "", "", limit);
+            assert_eq!(page["status"], "ok", "limit {limit}");
+            assert_eq!(page["limit"], expected_limit, "limit {limit}");
+            assert_eq!(page["count"], 11, "limit {limit}");
+            assert_eq!(page["truncated"], false, "limit {limit}");
+        }
+
+        let errors = [
+            ("unknown", "", "", 0, "content.definition_kind"),
+            ("material", "", "", 0, "content.definition_kind"),
+            ("", "", "", -1, "content.definition_limit"),
+            ("", "", "", i64::MIN, "content.definition_limit"),
+            ("", "", "badcursor", 0, "content.definition_cursor"),
+            ("", "", "unknown:x", 0, "content.definition_cursor"),
+            ("", "", "materials:", 0, "content.definition_cursor"),
+            (
+                "",
+                "",
+                ":copper:copper_ingot",
+                0,
+                "content.definition_cursor",
+            ),
+            (
+                "",
+                "",
+                "materials:copper:x\ny",
+                0,
+                "content.definition_cursor",
+            ),
+        ];
+        for (kind, namespace, after, limit, code) in errors {
+            let (first, page) = batch_definitions(&core, kind, namespace, after, limit);
+            assert_eq!(page["status"], "error", "{kind}/{after}/{limit}");
+            assert_eq!(page["code"], code, "{kind}/{after}/{limit}");
+            assert!(page["message"].is_string(), "{kind}/{after}/{limit}");
+            let (second, _) = batch_definitions(&core, kind, namespace, after, limit);
+            assert_eq!(first, second, "stable error JSON");
+        }
+
+        let long_cursor = format!("materials:{}", "a".repeat(MAX_DEFINITION_CURSOR_BYTES));
+        let (_, cursor_error) = batch_definitions(&core, "", "", &long_cursor, 0);
+        assert_eq!(cursor_error["status"], "error");
+        assert_eq!(cursor_error["code"], "content.definition_cursor");
+
+        let long_namespace = "a".repeat(MAX_DEFINITION_NAMESPACE_BYTES + 1);
+        let (_, namespace_error) = batch_definitions(&core, "", &long_namespace, "", 0);
+        assert_eq!(namespace_error["status"], "error");
+        assert_eq!(namespace_error["code"], "content.definition_namespace");
+
+        let (_, control_error) = batch_definitions(&core, "", "copper\nage", "", 0);
+        assert_eq!(control_error["status"], "error");
+        assert_eq!(control_error["code"], "content.definition_namespace");
+    }
+
+    #[test]
+    fn content_definitions_without_live_content_is_empty_and_clears() {
+        let core = TownsmithCore::default();
+        let (raw, page) = batch_definitions(&core, "", "", "", 0);
+        assert_eq!(page["status"], "ok");
+        assert_eq!(
+            page["kinds"],
+            serde_json::json!([
+                "materials",
+                "props",
+                "rooms",
+                "recipes",
+                "buildings",
+                "tech"
+            ])
+        );
+        assert!(page["kind"].is_null());
+        assert!(page["namespace"].is_null());
+        assert!(page["pack_id"].is_null());
+        assert!(page["pack_version"].is_null());
+        assert!(page["checksum"].is_null());
+        assert_eq!(page["total"], 0);
+        assert_eq!(page["count"], 0);
+        assert_eq!(page["limit"], DEFAULT_DEFINITION_LIST_LIMIT);
+        assert_eq!(page["truncated"], false);
+        assert!(page["next_after"].is_null());
+        assert!(page["entries"].as_array().expect("entries").is_empty());
+        assert_eq!(batch_definitions(&core, "", "", "", 0).0, raw);
+
+        let (_, filtered) = batch_definitions(&core, "materials", "copper", "", 0);
+        assert_eq!(filtered["status"], "ok");
+        assert_eq!(filtered["kind"], "materials");
+        assert_eq!(filtered["kinds"], serde_json::json!(["materials"]));
+        assert_eq!(filtered["total"], 0);
+        assert!(filtered["entries"].as_array().expect("entries").is_empty());
+
+        let (_, bad_kind) = batch_definitions(&core, "unknown", "", "", 0);
+        assert_eq!(bad_kind["code"], "content.definition_kind");
+        let (_, bad_limit) = batch_definitions(&core, "", "", "", -1);
+        assert_eq!(bad_limit["code"], "content.definition_limit");
+        let (_, bad_cursor) = batch_definitions(&core, "", "", "bad", 0);
+        assert_eq!(bad_cursor["code"], "content.definition_cursor");
+
+        let (core, _) = copper_age_batch_core();
+        let (_, loaded) = batch_definitions(&core, "", "", "", 0);
+        assert_eq!(loaded["total"], 11);
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        let (_, after_clear) = batch_definitions(&core, "", "", "", 0);
+        assert_eq!(after_clear["status"], "ok");
+        assert!(after_clear["pack_id"].is_null());
+        assert!(after_clear["checksum"].is_null());
+        assert_eq!(after_clear["total"], 0);
+        assert!(after_clear["entries"]
+            .as_array()
+            .expect("entries")
+            .is_empty());
+    }
+
+    #[test]
+    fn content_definitions_survive_a_poisoned_lock_and_are_read_only() {
+        let (core, loaded) = copper_age_batch_core();
+        let identity_before = core.live_content_json();
+        let registry_summary_before = core
+            .content
+            .lock()
+            .expect("content registry")
+            .summary()
+            .expect("content summary");
+        let world_checksum_before = core
+            .world
+            .lock()
+            .expect("world")
+            .as_ref()
+            .map(|world| world.checksum());
+        let (baseline_raw, _) = batch_definitions(&core, "", "", "", 0);
+
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = core.live_content.lock().expect("unpoisoned live lock");
+            panic!("poison the live content lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(core.live_content.is_poisoned());
+
+        let (raw, page) = batch_definitions(&core, "", "", "", 0);
+        assert_eq!(raw, baseline_raw);
+        assert_eq!(page["status"], "ok");
+        assert_eq!(page["pack_id"], "copper:age");
+        assert_eq!(page["checksum"], loaded["checksum"]);
+        assert_eq!(page["total"], 11);
+        assert_eq!(page["count"], 11);
+        assert_eq!(page["entries"].as_array().expect("entries").len(), 11);
+        assert_eq!(batch_definitions(&core, "", "", "", 0).0, baseline_raw);
+
+        assert_eq!(core.live_content_json(), identity_before);
+        assert_eq!(
+            core.content
+                .lock()
+                .expect("content registry")
+                .summary()
+                .expect("content summary"),
+            registry_summary_before
+        );
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map(|world| world.checksum()),
+            world_checksum_before
+        );
         assert!(core.live_content.is_poisoned());
     }
 
