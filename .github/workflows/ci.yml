@@ -127,6 +127,8 @@ jobs:
           grep -q '^JOURNAL_SUMMARY_SMOKE status=ok header=1 entries=1 floor=1 missing=1 empty=1 malformed=1 corrupt=1 truncated=1 future=1 oversized=1 json=1 human=1 read_only=1 usage=1 journal_check=1$' "$RUNNER_TEMP/journal-summary.txt"
       - name: Server move smoke
         run: bash scripts/smoke_server_move.sh
+      - name: Live pack roundtrip smoke
+        run: bash scripts/smoke_live_pack_roundtrip.sh
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
       - name: Tool self-tests
