@@ -245,6 +245,8 @@ func _init() -> void:
 		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		header.custom_minimum_size = Vector2(0.0, 22.0)
+		header.clip_text = true
+		header.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		Design.set_color_role(header, &"font_color", "text")
 		Design.set_color_role(header, &"font_focus_color", "text")
@@ -340,6 +342,8 @@ func _build_actions() -> void:
 	_live = Label.new()
 	_live.name = "DemandLive"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.clip_text = true
+	_live.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live.focus_mode = Control.FOCUS_NONE
@@ -399,6 +403,8 @@ func _build_tourism_section() -> void:
 	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.custom_minimum_size = Vector2(0.0, 22.0)
+	header.clip_text = true
+	header.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	Design.set_color_role(header, &"font_color", "text")
 	Design.set_color_role(header, &"font_focus_color", "text")
@@ -451,6 +457,8 @@ func _build_hints_section() -> void:
 	_hints_header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_hints_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hints_header.custom_minimum_size = Vector2(0.0, 22.0)
+	_hints_header.clip_text = true
+	_hints_header.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hints_header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 	Design.set_color_role(_hints_header, &"font_color", "text")
 	Design.set_color_role(_hints_header, &"font_focus_color", "text")
@@ -519,6 +527,8 @@ func _build_waste_section() -> void:
 		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		header.custom_minimum_size = Vector2(0.0, 22.0)
+		header.clip_text = true
+		header.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		header.add_theme_font_size_override("font_size", Design.TYPE_BODY)
 		Design.set_color_role(header, &"font_color", "text")
 		Design.set_color_role(header, &"font_focus_color", "text")

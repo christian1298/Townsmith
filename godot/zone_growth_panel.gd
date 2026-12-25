@@ -182,6 +182,8 @@ func _init() -> void:
 	_grow_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_grow_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_grow_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_grow_button.clip_text = true
+	_grow_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_grow_button.add_theme_font_size_override("font_size", 13)
 	Design.set_color_role(_grow_button, &"font_color", TEXT_ROLE)
 	Design.set_color_role(_grow_button, &"font_focus_color", TEXT_ROLE)
@@ -202,6 +204,8 @@ func _init() -> void:
 	_auto_grow_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_auto_grow_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_auto_grow_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_auto_grow_button.clip_text = true
+	_auto_grow_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_auto_grow_button.add_theme_font_size_override("font_size", 13)
 	Design.set_color_role(_auto_grow_button, &"font_color", TEXT_ROLE)
 	Design.set_color_role(_auto_grow_button, &"font_focus_color", TEXT_ROLE)
@@ -242,6 +246,8 @@ func _init() -> void:
 	_live = Label.new()
 	_live.name = "ZoneGrowthLive"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.clip_text = true
+	_live.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live.focus_mode = Control.FOCUS_NONE

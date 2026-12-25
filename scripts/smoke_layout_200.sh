@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # 200% UI-scale layout contract (docs/13, docs/102).
 #
-# Forward-compat probe: the shipped UI-scale setting caps at 150%, so both
-# runs set the root window factor directly (nothing is persisted).
+# The shipped UI-scale setting includes 200%; nothing is persisted by the
+# probe. Both runs apply 2.0 before auditing.
 #   1. Main menu: reuses the 150% Settings-overlay contract and asserts
 #      EN/DE/pseudo labels fit, no control leaves the scroll's horizontal
 #      extent, and the action buttons stay reachable.
 #   2. World: boots the real world scene at 1920x1080 (960x540 logical) and
-#      asserts the HUD, F1 dashboard, and pause overlay stay inside the
-#      viewport with no clipped text in EN/DE/pseudo. It then boots the real
-#      main menu at the same scale and asserts every menu button is reachable
-#      inside the menu scroll and focus can reach Quit.
+#      asserts the HUD, F1 dashboard, pause overlay, and all 16 newer F1
+#      dashboard panels (live, populated, sorted, filtered, copied, and
+#      confirm/borrow footers) fit or scroll inside the viewport in
+#      EN/DE/pseudo, with every focusable control and the bottom hint reachable.
+#      It then boots the real main menu at the same scale and asserts every
+#      menu button is reachable inside the menu scroll and focus can reach Quit.
 #
 # Success:
 #   LAYOUT_200_SMOKE status=ok
@@ -85,6 +87,13 @@ fi
 MENU_LINE="$(grep "LAYOUT_200_MENU " <<<"$WORLD_OUTPUT" | tail -1 || true)"
 if [[ ! "$MENU_LINE" =~ ^LAYOUT_200_MENU\ status=ok\ buttons=[0-9]+\ focus=quit\ scroll=1$ ]]; then
 	echo "200% main-menu reachability contract mismatch: ${MENU_LINE:-no marker}" >&2
+	exit 1
+fi
+
+# --- 2b. Newer F1 dashboard panels at 200% --------------------------------
+PANEL_LINE="$(grep "LAYOUT_200_PANELS " <<<"$WORLD_OUTPUT" | tail -1 || true)"
+if [[ ! "$PANEL_LINE" =~ ^LAYOUT_200_PANELS\ status=ok\ panels=16\ checks=[0-9]+\ en=1\ de=1\ pseudo=1\ scroll=1\ focus=1\ actions=1\ footers=1\ restore=1\ overflow=0$ ]]; then
+	echo "200% F1 panel layout contract mismatch: ${PANEL_LINE:-no marker}" >&2
 	exit 1
 fi
 

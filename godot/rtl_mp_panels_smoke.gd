@@ -34,6 +34,7 @@ extends Node
 const TimeVoteScene = preload("res://time_vote_panel.tscn")
 const PlacementStats = preload("res://placement_stats.gd")
 const WorldClientScene = preload("res://mp_world_client.tscn")
+const WorldClientScript = preload("res://mp_world_client.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 
 const PACK_DIR_NAME := "rtl_mp_panels_packs"
@@ -461,7 +462,7 @@ func _mp_seed_state() -> void:
 	_mp_hash_a = "blake3:" + "a".repeat(64)
 	_mp_hash_b = "blake3:" + "b".repeat(64)
 	_mp._place_ui = true
-	_mp._phase = 13
+	_mp._phase = WorldClientScript.Phase.UI_ACTIVE
 	_mp._finished = true
 	_mp._ui_entries = [
 		{
@@ -1106,7 +1107,7 @@ func _check_mp_keyboard_actions() -> void:
 	_mp._unhandled_input(_key_event(KEY_ENTER))
 	_check(_mp._ui_accepted == accepted_before and _mp._ui_rejected == rejected_before
 		and _mp._ui_placements.size() == placements_before, "mp.key_enter_no_mutation")
-	_check(_mp._phase == 13, "mp.key_enter_stays_active")
+	_check(_mp._phase == WorldClientScript.Phase.UI_ACTIVE, "mp.key_enter_stays_active")
 	# Escape calls finish, but the deterministic test hook leaves the panel up.
 	_mp._unhandled_input(_key_event(KEY_ESCAPE))
 	_check(_mp._hud_panel.visible, "mp.key_escape_panel_present")

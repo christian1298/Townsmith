@@ -135,6 +135,8 @@ func _init() -> void:
 	_repair_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_repair_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_repair_button.custom_minimum_size = Vector2(0.0, 28.0)
+	_repair_button.clip_text = true
+	_repair_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_repair_button.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_apply_button_chrome(_repair_button, Design.BUTTON_GHOST)
 	_repair_button.pressed.connect(_on_repair_pressed)
@@ -172,6 +174,8 @@ func _init() -> void:
 	_live = Label.new()
 	_live.name = "MaintenanceA11y"
 	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.clip_text = true
+	_live.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live.focus_mode = Control.FOCUS_NONE
