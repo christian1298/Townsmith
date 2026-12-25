@@ -22,6 +22,11 @@ extends RefCounted
 ##   move:<dx>,<dz>     relative integer metre offset, snapped to the 1 m grid
 ##   rotate:<deg>       multiple of 90, normalized to 0/90/180/270
 ##   place              send `place_blueprint` for the selected entry
+##   select_building:<id>
+##                      select a completed authoritative placement by id
+##   move_building:<x>,<z>[,<rotation>]
+##                      send `move_building` for the selected building; the
+##                      optional rotation defaults to 0
 ##   cancel             leave placement mode and disconnect
 ## Unknown or malformed actions return a stable `error` code and no actions.
 
@@ -29,6 +34,7 @@ const BLUEPRINT_HASH_PREFIX := "blake3:"
 const MAX_SCRIPT_ACTIONS := 256
 const MAX_SCRIPT_INDEX := 4096
 const MAX_MOVE_M := 1000000
+const MAX_BUILDING_ID := 1000000000000
 const VALID_ROTATIONS := [0, 90, 180, 270]
 
 ## Canonicalize a content hash: `blake3:` + 64 lowercase hex, or bare 64
@@ -359,6 +365,44 @@ static func _parse_action(token: String) -> Dictionary:
 		if rotation < 0:
 			return {"ok": false, "error": "rotate_multiple"}
 		return {"ok": true, "action": {"kind": "rotate", "rotation": rotation}}
+	if token.begins_with("select_building:"):
+		var raw := token.substr("select_building:".length())
+		if not raw.is_valid_int():
+			return {"ok": false, "error": "select_building_value"}
+		var building_id := raw.to_int()
+		if building_id < 1 or building_id > MAX_BUILDING_ID:
+			return {"ok": false, "error": "select_building_range"}
+		return {
+			"ok": true,
+			"action": {"kind": "select_building", "id": building_id},
+		}
+	if token.begins_with("move_building:"):
+		var raw := token.substr("move_building:".length())
+		var parts := raw.split(",", false)
+		if parts.size() < 2 or parts.size() > 3:
+			return {"ok": false, "error": "move_building_parts"}
+		for part_index in range(2):
+			if not parts[part_index].is_valid_int():
+				return {"ok": false, "error": "move_building_value"}
+			var value := parts[part_index].to_int()
+			if value < -MAX_MOVE_M or value > MAX_MOVE_M:
+				return {"ok": false, "error": "move_building_range"}
+		var move_rotation := 0
+		if parts.size() == 3:
+			if not parts[2].is_valid_int():
+				return {"ok": false, "error": "move_building_rotation_value"}
+			move_rotation = canonical_rotation(parts[2].to_int())
+			if move_rotation < 0:
+				return {"ok": false, "error": "move_building_rotation_multiple"}
+		return {
+			"ok": true,
+			"action": {
+				"kind": "move_building",
+				"x": parts[0].to_int(),
+				"z": parts[1].to_int(),
+				"rotation": move_rotation,
+			},
+		}
 	return {"ok": false, "error": "unknown_action"}
 
 static func _catalog_error(code: String) -> Dictionary:
