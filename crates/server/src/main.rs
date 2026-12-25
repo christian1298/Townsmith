@@ -41,6 +41,7 @@ use townsmith_server::placement::{
 };
 use townsmith_server::pricing_smoke::run_live_pack_pricing_smoke;
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
+use townsmith_server::road_width_smoke::run_road_width_smoke;
 use townsmith_server::save::{content_load_mode, ContentIdentity, ContentLoadMode, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
 use townsmith_server::status::{self, BuildIdentity};
@@ -3273,7 +3274,7 @@ fn print_usage() {
             "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --bans-smoke | --live-pricing-smoke |\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --road-width-smoke | --bans-smoke | --live-pricing-smoke |\n",
             "                 --live-roundtrip-smoke | --dep-activation-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
@@ -3791,6 +3792,28 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_MOVE status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--road-width-smoke") {
+        match run_road_width_smoke() {
+            Ok(report) => println!(
+                "SERVER_ROAD_WIDTH status=ok placed={} updated={} idempotent={} refused={} paused={} unauthorized={} save={} reload={} checksum={}",
+                u8::from(report.placed),
+                u8::from(report.updated),
+                u8::from(report.idempotent),
+                u8::from(report.refused),
+                u8::from(report.paused),
+                u8::from(report.unauthorized),
+                u8::from(report.save),
+                u8::from(report.reload),
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("SERVER_ROAD_WIDTH status=error error={error}");
                 std::process::exit(1);
             }
         }

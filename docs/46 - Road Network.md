@@ -58,6 +58,12 @@ The bridge exposes `road_set_one_way(seed, id, one_way)` and `road_reverse_one_w
 
 Deterministic coverage: core tests in `road`, `traffic`, `route_cache`, and `population` pin forward/reverse blocking, in-place reversal checksums/conflicts, flow/route cache rebuilds, and cached-vs-uncached commute distances; bridge tests pin graph/route cache invalidation; `scripts/smoke_one_way_recalc.sh` drives a live city and prints `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` ([[100 - Manual Test Checklist]] B-133).
 
+### Authoritative road-width mutation
+
+`RoadStore::set_width(id, width_m)` changes one existing segment's width in place while preserving its id, endpoints, `one_way` flag, surface tier, and every other field. Widths outside `2..=24` m are rejected with `invalid_width` and an unknown id with `unknown_id`; validation runs before the lookup and neither failure mutates the store. Re-setting the current width is a deterministic no-op that leaves the JSON bytes and checksum unchanged, and unchanged/default-width segments keep their exact serialization (no new fields were added).
+
+The authoritative server exposes the additive protocol command `set_road_width { road_id, width_m }`, requiring the **Mayor** role (Admin inherits it) and allowed while paused because editing continues under D-021. Payload validation rejects `road_id = 0` with `road.invalid_id` and widths outside `2..=24` m with `road.invalid_width`; a missing segment rejects `road.unknown_id`. A successful change advances the tick once, refreshes the road and world checksums, and returns `set_road_width_result { tick, road_id, width_m, changed, road_checksum, world_checksum, road }` where `road` is the updated `RoadView`; the interest view reads the same store so subsequent snapshots report the new width. Repeating the current width returns `changed = false` with the same tick and checksums. Rejections mutate nothing and reuse the shared role, token-bucket, audit, and content-read-only freeze guards; the transport-only `protocol::Session` rejects the command with `road.width_unavailable`. Width survives save/load and reload matches checksums, and the per-width traffic capacity metadata in [[56 - Traffic]] rebuilds from the road-store checksum on the next query. The local bridge draw-width selector (§5) remains session-only tool state for new runs; existing-segment resizing is authoritative server-only in this slice. Evidence: `SERVER_ROAD_WIDTH status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 save=1 reload=1 checksum=…` (`townsmith-server --road-width-smoke`, `scripts/smoke_server_road_width.sh`).
+
 ## 2. Data model
 
 `core_city::road`:
@@ -199,7 +205,8 @@ ROAD_WIDTH_SMOKE status=ok
 
 ## 8. Tests
 
-- `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear, one-way persistence/toggles, and in-place reversal checksum/conflict rules.
+- `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear, one-way persistence/toggles, in-place reversal checksum/conflict rules, and `set_width` field preservation, save roundtrip, legacy-byte stability, idempotency, and invalid-width/unknown-id refusal.
+- `townsmith-server` protocol/world: strict `set_road_width` decode/payload validation, role matrix (Viewer refused; Mayor/Admin allowed), paused editing, unknown/invalid refusals without mutation, idempotent `changed=false` repeat, content-read-only freeze, save/reload checksum stability, updated interest view, and transport-only rejection.
 - `core_city::economy`: road charge/refund leaves `construction_spent` alone and refuses an unaffordable or bankrupt city.
 - `core_city::traffic` / `route_cache` / `population`: one-way forward/reverse blocking, direction-flip flow-field rebuild, route-cache clear after reversal, and cached-vs-uncached commute recalculation.
 - Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`; `ROAD_WIDTH ... status=ok ... default=8 min=2 max=24 ...`; `ONE_WAY_ROADS ...`; new smoke `ONE_WAY_RECALC status=ok checks=<n> forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).

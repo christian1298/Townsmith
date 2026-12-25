@@ -27,6 +27,7 @@ mod protocol_auth_faults;
 mod protocol_command_faults;
 #[cfg(test)]
 mod protocol_edit_faults;
+pub mod road_width_smoke;
 pub mod save;
 #[cfg(test)]
 mod save_crash;

@@ -194,6 +194,13 @@ fn accept_missing_content_loads_read_only_and_refuses_save_and_mutations() {
         ServerMessage::Reject { code, .. } => assert_eq!(code, "content_read_only"),
         other => panic!("expected content_read_only rejection, got {other:?}"),
     }
+    match loaded.apply(&ClientCommand::SetRoadWidth {
+        road_id: 1,
+        width_m: 12,
+    }) {
+        ServerMessage::Reject { code, .. } => assert_eq!(code, "content_read_only"),
+        other => panic!("expected content_read_only rejection, got {other:?}"),
+    }
     assert_eq!(loaded.checksum(), checksum_before);
     assert_eq!(loaded.tick, tick_before);
     let _ = loaded.apply(&ClientCommand::Ping { nonce: 9 });
