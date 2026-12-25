@@ -23458,6 +23458,7 @@ fn traffic_congestion_payload_to_dictionary(payload: &TrafficCongestionPayload) 
         );
         item.set("to", &PackedInt32Array::from(vec![edge.to[0], edge.to[1]]));
         item.set("length_m", edge.length_m as i64);
+        item.set("width_m", i64::from(edge.width_m));
         item.set("load", edge.load as i64);
         item.set("capacity", edge.capacity as i64);
         item.set("factor", f64::from(edge.factor));
@@ -29415,6 +29416,7 @@ mod tests {
         assert_eq!(near.flows, 2);
         assert_eq!(near.edges.len(), 1);
         assert_eq!(near.edges[0].from, [0, 0]);
+        assert_eq!(near.edges[0].width_m, 8);
         assert_eq!(near.peak_load, 400);
         assert!((near.peak_factor - 1.4).abs() < 0.000_1);
         assert_eq!(near.overloaded_edges, 0);
@@ -32728,6 +32730,14 @@ mod tests {
         });
         let after_edit = cached_road_graph(&mut cache, 2026, Some(&store)).expect("edited");
         assert!(!Arc::ptr_eq(&before_edit, &after_edit));
+        let cached_after_edit = Arc::clone(&cache.as_ref().expect("cache").graph);
+        let before_width_edit = Arc::clone(&cached_after_edit);
+        store.roads[0].width_m = 16;
+        let after_width_edit =
+            cached_road_graph(&mut cache, 2026, Some(&store)).expect("width edit rebuilds graph");
+        assert!(!Arc::ptr_eq(&before_width_edit, &after_width_edit));
+        assert_ne!(before_width_edit.checksum(), after_width_edit.checksum());
+        assert_eq!(after_width_edit.edge_width_m([0, 0], [10, 0]), Some(16));
         let cached_after_edit = Arc::clone(&cache.as_ref().expect("cache").graph);
         assert_eq!(
             cached_road_graph(&mut cache, 2027, Some(&store))

@@ -2,7 +2,7 @@
 title: Traffic
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-25
 tags:
   - townsmith
   - phase-3
@@ -31,6 +31,7 @@ In:
 - World-scene smoke coverage, marker `traffic=ok`.
 - A 32 × 32 road-grid microbenchmark comparing pair queries with flow fields.
 - A 30-day runner with a road grid, five workplaces, and non-zero commute.
+- Read-only congestion diagnostics (`RoadGraph::congestion`, bridge `traffic_congestion`, F7 **Congestion**) with tier- and road-width-scaled edge capacity.
 
 Out:
 
@@ -60,6 +61,8 @@ pub struct FlowField {
 ```
 
 `RoadGraph::add_segment(&RoadSegment)` appends one validated segment to an existing graph: it splits existing edges at new endpoints/crossings, inserts the new nodes/edges in sorted order, and updates the nearest-node grid incrementally. `extend_segments(&[RoadSegment])` appends a batch and stops on the first error. The result is checksum-, node-, route-, and nearest-node-identical to a fresh `build` over the combined segment list. Removals and geometry changes still require a rebuild.
+
+Each graph edge also carries its surface tier and road width from the contributing segment (default `Dirt` / 8 m). Non-default values live in sparse maps keyed by canonical undirected endpoints; default 8 m edges keep no width entry, so default-width graph checksums, statistics, and memory shape stay identical. Splits and one-way arcs preserve both metadata fields. `add_segment` rebuilds when an existing id keeps geometry but changes direction, tier, or width, and the bridge graph cache keys on the road-store checksum (which includes width), so add/remove/tier/width changes rebuild on the next query.
 
 `RoadGraph::change_version()` is a cheap deterministic token over the graph's construction lineage: a fresh build captures its content checksum, and each effective append advances the token. `FlowFieldCache` entries store `(field, graph_version)`; `get_or_build` reuses only when the version matches, otherwise it rebuilds in place. `get_for` is the version-checked read; raw `get` is the unchecked display path. `invalidate()` drops fields but keeps cumulative hit/miss counters.
 
@@ -130,7 +133,7 @@ The bridge-owned LRU is keyed by `(seed, graph checksum)`, so a road edit invali
 
 The graph is derived state and is not saved. `population_tick` rebuilds it from the live road store and passes it into the household tick, using a per-seed `FlowFieldCache` whose entries are graph-version-checked: replacing, adding, removing, or reversing one-way roads invalidates the old fields deterministically and the next tick recomputes stored commute distances and times. `traffic_congestion` reuses the same live graph and remembered commute flows, so a direction change reroutes the diagnostic jam on the next query even before the following tick reassigns households. `scripts/smoke_one_way_recalc.sh` pins forward/reverse blocking, immediate cache invalidation, live congestion and commute recalculation, save/load persistence, and read-only checksum stability (`ONE_WAY_RECALC status=ok checks=12 forward=1 reverse=1 invalidate=1 live=1 persist=1 readonly=1`; `ONE_WAY_RECALC_SMOKE OK`).
 
-`traffic_congestion(seed, center_x, center_z, radius_m, max_flows)` exposes the diagnostic congestion model to the UI. It calls `CityRuntime::commute_flows` (one flow per household with an assigned workplace and workers), charges the graph with `RoadGraph::congestion`, and returns the report counters plus one `road_edges[]` record (`from`, `to`, `length_m`, `load`, `capacity`, `factor`) per loaded edge whose midpoint lies inside the radius. `max_flows` clamps to `MAX_CONGESTION_FLOWS`; because v0 routes one Dijkstra per flow, the F7 overlay requests a bounded deterministic sample (256 flows). The bridge call changes no save field, checksum, routing, job assignment, or stored travel time.
+`traffic_congestion(seed, center_x, center_z, radius_m, max_flows)` exposes the diagnostic congestion model to the UI. It calls `CityRuntime::commute_flows` (one flow per household with an assigned workplace and workers), charges the graph with `RoadGraph::congestion`, and returns the report counters plus one `road_edges[]` record (`from`, `to`, `length_m`, `width_m`, `load`, `capacity`, `factor`) per loaded edge whose midpoint lies inside the radius. Edge capacity is `edge_daily_capacity_width(tier, width_m)`: the tier capacity at 8 m (`Dirt` 1,000, `Paved` 2,000, `Avenue` 4,000) scaled linearly by `width_m / 8`, with width clamped to the road-store range 2–24 m (0.25×–3×). `edge_daily_capacity(tier)` remains the exact 8 m baseline, and default-width reports keep their checksums. `max_flows` clamps to `MAX_CONGESTION_FLOWS`; because v0 routes one Dijkstra per flow, the F7 overlay requests a bounded deterministic sample (256 flows). The bridge call changes no save field, checksum, routing, job assignment, or stored travel time.
 
 `road_access_state(seed)` exposes the read-only road-access diagnostic. Core `classify_road_access` borrows the placement store, optional road store, and cached road graph and returns:
 
@@ -243,7 +246,7 @@ The pair-query path runs Dijkstra per call and snaps endpoints through the unifo
 
 The flow-cache edit fixture reports base field `289dab005fcdfbac` (3 reachable nodes), edited/refreshed field `76d0cd9e5a5916ca` (5 nodes, equal to a fresh build), one rebuild, a second-query hit, and ~0.001 ms rebuild time. It is included in the `traffic` bench JSON as `flow_cache_graph_edits`.
 
-Congestion v0 routes each accepted flow with Dijkstra, charges undirected edges, and reports load-weighted factors. On the hub fixture (1,000 origins, 16 hubs, 1–3 trips) nothing overloads: average factor 1.040, peak 1.120, 6,753 edges touched. It is diagnostic only and does not feed job allocation or stored commute time. These are microbenchmarks on one machine, not the 1M/60 FPS gate.
+Congestion v0 routes each accepted flow with Dijkstra, charges undirected edges, and reports load-weighted factors. On the hub fixture (1,000 origins, 16 hubs, 1–3 trips; all 8 m roads) nothing overloads: average factor 1.040, peak 1.120, 6,753 edges touched, and the checksum stays `f66838cce3f64c57`. Width-scaled capacity leaves this default-width fixture unchanged. It is diagnostic only and does not feed job allocation or stored commute time. These are microbenchmarks on one machine, not the 1M/60 FPS gate.
 
 ### 6.1 Movement cache and 2k marker stress (PRs #211, #217, #225)
 
@@ -253,9 +256,9 @@ The world scene draws routed citizens through two pooled `MultiMeshInstance3D` n
 
 ## 7. Tests
 
-- `core_city::traffic`: 58 tests — graph construction, flow fields, route polylines, walking legs, invalid/disconnected pairs, deterministic turn tie-break, one-way forward/reverse blocking and direction-flip flow-cache rebuild, 9 nearest-node index-vs-linear equivalence cases, 10 incremental append/extend cases, 6 graph-version/flow-cache invalidation cases, and 10 congestion cases.
+- `core_city::traffic`: 76 tests — graph construction, flow fields, route polylines, walking legs, invalid/disconnected pairs, deterministic turn tie-break, one-way forward/reverse blocking and direction-flip flow-cache rebuild, 9 nearest-node index-vs-linear equivalence cases, 10 incremental append/extend cases, 6 graph-version/flow-cache invalidation cases, 10 congestion cases, and 5 road-width capacity tests (8 m baseline exact, wider/narrower scaling and clamp, default checksum/stats isolation, split/one-way metadata preservation, and width-change append rebuild).
 - `core_city::road_access`: 6 tests — empty/no-store honesty, connected/no-road/isolated classification, main vs detached frontage preference, gap-boundary parity with `RoadStore::has_frontage`, bounded/truncated rows, deterministic id order/checksum, and structural one-way connectivity.
-- Godot: `ROAD_ACCESS ...` (`scripts/smoke_road_access.sh`), `TRAFFIC_OVERLAY ... checks=72 ...` (`scripts/smoke_traffic_overlay.sh`), `ONE_WAY_ROADS ...` (`scripts/smoke_one_way_roads.sh`), and `ONE_WAY_RECALC ...` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).
+- Godot: `ROAD_ACCESS ...` (`scripts/smoke_road_access.sh`), `TRAFFIC_OVERLAY ... checks=75 ...` (`scripts/smoke_traffic_overlay.sh`), `ONE_WAY_ROADS ...` (`scripts/smoke_one_way_roads.sh`), `ROAD_WIDTH ... checks=111 ...` (`scripts/smoke_road_width.sh`), and `ONE_WAY_RECALC ...` + `ONE_WAY_RECALC_SMOKE OK` (`scripts/smoke_one_way_recalc.sh`).
 - `core_city::route_cache`: 6 tests — hit/reuse, LRU eviction, disconnected/invalid pairs not cached, checksums, capacity bounds, and direction reversal after an explicit cache clear.
 - `core_city::population`: road commute, disconnected fallback, and cached flow-field rebuild after a one-way direction reversal.
 - `townsmith-bench`: 9 city-loop tests (small city and a multi-row commute) and 4 traffic-grid tests.
@@ -266,16 +269,16 @@ The world scene draws routed citizens through two pooled `MultiMeshInstance3D` n
 
 - Graph build scans each segment's integer span; a 512 m segment is 512 lookups. The cap is 10,000 roads / 20,000 nodes.
 - Nearest-node lookup uses a deterministic 32 m uniform grid with an expanding-ring proof and a linear fallback for out-of-bounds or pathological queries. Appends update that grid in place; a removal or geometry change still rebuilds the whole graph and index. The bridge caches the derived graph by `(seed, road-store checksum)`, so repeated route/path calls reuse it until a road edit.
-- Width, lanes, and variable speed are ignored for routing; one-way direction is honored by the directed adjacency and flow fields. Travel time uses one flat 8 m/s speed; congestion v0 adds a diagnostic factor but does not change allocation or persisted `commute_time_s`.
+- Width, lanes, and variable speed are ignored for routing; one-way direction is honored by the directed adjacency and flow fields. Travel time uses one flat 8 m/s speed; congestion v0 scales daily edge capacity by tier and road width and adds a diagnostic factor, but does not change allocation or persisted `commute_time_s`.
 - The bridge caches one `Arc<RoadGraph>` by `(seed, road-store checksum)` and explicitly drops it plus the route-preview cache on one-way direction edits; a road edit still rebuilds that bridge graph from the full store. The core city runtime keeps a long-lived `FlowFieldCache`: `tick_with_supplies_and_roads_cached` calls `ensure_capacity` (grow-only), refreshes one version-checked field per workplace with `get_or_build`, and reads them back with `get_for`, so only a graph change rebuilds (including a one-way direction reversal). `city_loop` keeps one cache sized to its job sites and builds its graph once. On the small benchmark scenes the measured city-loop win is ~4–15% (matrix 6.915 s → 6.221 s, one release run); first ticks and post-edit ticks still build every field, and there is no worker-thread time slicing.
 - Visual cars are decorative and not tied to actual commute flows.
 - The runner's road grid is a benchmark fixture, not a terrain-validated player layout.
-- Congestion v0 uses one fixed 1,000-trip daily edge capacity, ignores edge length/width/lanes/signals, caps the factor at 4×, and is rendered only as the diagnostic F7 **Congestion** heatmap. No transit, sidewalks, parking, accidents, or congestion-aware routing.
+- Congestion v0 scales its base 1,000-trip daily edge capacity by `RoadTier::capacity_multiplier` and road width relative to the default 8 m (clamped 2–24 m / 0.25×–3×), ignores edge length, lanes, and signals, caps the factor at 4×, and is rendered only as the diagnostic F7 **Congestion** heatmap. No transit, sidewalks, parking, accidents, or congestion-aware routing.
 - Road-access diagnostics classify the whole city and cap returned rows (2,048 roads / 4,096 buildings) rather than radius-filtering; detached-road detection is structural (one-way arcs count as connected) and no per-building road id is persisted.
 
 ## 9. Next
 
-1. Consider congestion-aware routing and width/lane-scaled capacity; the current report is derived and not persisted.
+1. Consider congestion-aware routing and lane-scaled capacity on top of the road-width scaling; the current report is derived and not persisted.
 2. Wire the core append API into the bridge graph cache so road additions update the cached graph instead of rebuilding it; removals still rebuild. Add a change-versioned flow-field cache once that path is live.
 3. Feed actual commute flows into visual car density and variable-speed congestion.
 4. Consider time-based happiness once congestion exists; distance remains the allocation input.

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::placement::MAX_WORLD_COORD_M;
-use crate::road::{RoadSegment, RoadTier};
+use crate::road::{RoadSegment, RoadTier, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M};
 
 /// Maximum road segments accepted by one traffic graph.
 pub const MAX_TRAFFIC_ROADS: usize = 10_000;
@@ -92,15 +92,42 @@ pub const MAX_CONGESTION_EDGES: usize = 65_536;
 
 /// Base daily capacity of one road-graph edge, in one-way commute trips.
 ///
-/// This is the capacity of a dirt-tier link. Paved and avenue edges scale it by
-/// [`RoadTier::capacity_multiplier`]. It is a diagnostic constant for the
-/// `1 + load / capacity` factor, not an economic or routing input.
+/// This is the capacity of a dirt-tier link at the default 8 m width. Paved and
+/// avenue edges scale it by [`RoadTier::capacity_multiplier`], and wider or
+/// narrower edges scale it through [`edge_daily_capacity_width`]. It is a
+/// diagnostic constant for the `1 + load / capacity` factor, not an economic or
+/// routing input.
 pub const DEFAULT_EDGE_DAILY_CAPACITY: u64 = 1_000;
 
-/// Daily capacity of one road-graph edge at `tier`.
+/// Default edge width used as the capacity scaling baseline, in metres.
+pub const DEFAULT_EDGE_WIDTH_M: u8 = 8;
+
+/// Daily capacity of one road-graph edge at `tier` and the default 8 m width.
+///
+/// This stays exact for every existing default-width segment; use
+/// [`edge_daily_capacity_width`] when a saved road width is available.
 #[must_use]
 pub const fn edge_daily_capacity(tier: RoadTier) -> u64 {
     DEFAULT_EDGE_DAILY_CAPACITY * tier.capacity_multiplier()
+}
+
+/// Daily capacity of one road-graph edge at `tier` and `width_m`.
+///
+/// Capacity scales linearly with road width relative to the 8 m default and
+/// clamps the width to the road-store range ([`MIN_ROAD_WIDTH_M`]..=
+/// [`MAX_ROAD_WIDTH_M`], 0.25×..=3× the default). An 8 m edge returns the exact
+/// [`edge_daily_capacity`] value, so default-width fixtures, saves, and
+/// congestion reports stay bit-identical.
+#[must_use]
+pub const fn edge_daily_capacity_width(tier: RoadTier, width_m: u8) -> u64 {
+    let width = if width_m < MIN_ROAD_WIDTH_M {
+        MIN_ROAD_WIDTH_M
+    } else if width_m > MAX_ROAD_WIDTH_M {
+        MAX_ROAD_WIDTH_M
+    } else {
+        width_m
+    };
+    edge_daily_capacity(tier) * width as u64 / DEFAULT_EDGE_WIDTH_M as u64
 }
 
 /// Largest trip count one [`CommuteFlow`] can charge to the graph.
@@ -237,6 +264,8 @@ pub struct CongestionEdge {
     pub length_m: u32,
     /// Surface tier of the edge.
     pub tier: RoadTier,
+    /// Road width carried by the edge in metres (8 m when unset).
+    pub width_m: u8,
     /// One-way commute trips routed through this edge per day.
     pub load: u64,
     /// Daily capacity used for the factor.
@@ -283,8 +312,7 @@ pub struct CongestionReport {
     pub peak_load: u64,
     /// Highest-load edge, if any.
     pub peak_edge: Option<CongestionEdge>,
-    /// Edges whose load exceeds [`DEFAULT_EDGE_DAILY_CAPACITY`] (factor above
-    /// `2.0`).
+    /// Edges whose load exceeds their own daily capacity (factor above `2.0`).
     pub overloaded_edges: usize,
     /// Up to [`CONGESTION_TOP_EDGES`] highest-load edges, ranked by load
     /// descending and then canonical node order.
@@ -375,6 +403,7 @@ fn polyline_length_m(points: &[[f32; 2]]) -> f64 {
 fn build_congestion_report(
     loads: &BTreeMap<[RoadNode; 2], u64>,
     edge_tiers: &BTreeMap<[RoadNode; 2], RoadTier>,
+    edge_widths: &BTreeMap<[RoadNode; 2], u8>,
     routed_flows: usize,
     skipped_flows: usize,
     total_trips: u64,
@@ -401,12 +430,17 @@ fn build_congestion_report(
             .get(&[from, to])
             .copied()
             .unwrap_or(RoadTier::Dirt);
-        let capacity = edge_daily_capacity(tier);
+        let width_m = edge_widths
+            .get(&[from, to])
+            .copied()
+            .unwrap_or(DEFAULT_EDGE_WIDTH_M);
+        let capacity = edge_daily_capacity_width(tier, width_m);
         let edge = CongestionEdge {
             from,
             to,
             length_m: edge_length(from, to),
             tier,
+            width_m,
             load,
             capacity,
             factor: congestion_factor(load, capacity),
@@ -427,6 +461,10 @@ fn build_congestion_report(
             for byte in tier.as_str().bytes() {
                 fnv1a_feed(&mut hash, u64::from(byte));
             }
+        }
+        if width_m != DEFAULT_EDGE_WIDTH_M {
+            // Keep default 8 m report checksums byte-identical.
+            fnv1a_feed(&mut hash, u64::from(width_m));
         }
 
         if load > capacity {
@@ -732,6 +770,11 @@ pub struct RoadGraph {
     /// Dirt edges keep no entry, so legacy dirt-only graphs retain their
     /// original checksum and memory shape.
     edge_tiers: BTreeMap<[RoadNode; 2], RoadTier>,
+    /// Non-default edge widths keyed by canonical undirected endpoints.
+    ///
+    /// Default 8 m edges keep no entry, so default-width graphs retain their
+    /// original checksum and memory shape.
+    edge_widths: BTreeMap<[RoadNode; 2], u8>,
     /// Graph nodes keyed by row (`z`) for constant-time split-point scans.
     row_nodes: BTreeMap<i32, BTreeSet<i32>>,
     /// Graph nodes keyed by column (`x`) for constant-time split-point scans.
@@ -752,6 +795,7 @@ impl Default for RoadGraph {
             grid: NodeGrid::default(),
             roads: BTreeMap::new(),
             edge_tiers: BTreeMap::new(),
+            edge_widths: BTreeMap::new(),
             row_nodes: BTreeMap::new(),
             column_nodes: BTreeMap::new(),
             road_count: 0,
@@ -1146,7 +1190,7 @@ impl RoadGraph {
             });
             points.dedup();
             let direction = road.one_way.then(|| segment_direction(road));
-            graph.connect_points(&points, direction, road.tier);
+            graph.connect_points(&points, direction, road.tier, road.width_m);
         }
 
         if graph.adjacency.len() > MAX_TRAFFIC_NODES {
@@ -1173,9 +1217,12 @@ impl RoadGraph {
     ///
     /// Only appends are incremental. Removing a road, changing its geometry,
     /// or re-adding an existing id with different coordinates needs a full
-    /// rebuild. An append that inserts no node or edge (a duplicate id and
-    /// geometry, or already covered geometry) is a no-op and leaves
-    /// [`Self::change_version`] unchanged.
+    /// rebuild. Re-adding an existing id with the same geometry but a different
+    /// direction, surface tier, or width also rebuilds in place so edge
+    /// metadata stays exact and [`Self::change_version`] advances. An append
+    /// that inserts no node or edge (a duplicate id and geometry, or already
+    /// covered geometry) is a no-op and leaves [`Self::change_version`]
+    /// unchanged.
     ///
     /// # Errors
     ///
@@ -1193,12 +1240,13 @@ impl RoadGraph {
             }
             let metadata_change = existing.start == road.start
                 && existing.end == road.end
-                && existing.width_m == road.width_m
-                && (existing.one_way != road.one_way || existing.tier != road.tier);
+                && (existing.one_way != road.one_way
+                    || existing.tier != road.tier
+                    || existing.width_m != road.width_m);
             if metadata_change {
-                // A direction flip or tier change alters existing arcs or edge
-                // metadata, which an append cannot express. Rebuilding from the
-                // recorded list keeps the graph exact and advances
+                // A direction flip or tier/width change alters existing arcs or
+                // edge metadata, which an append cannot express. Rebuilding
+                // from the recorded list keeps the graph exact and advances
                 // `change_version` for caches.
                 let mut roads: Vec<RoadSegment> = self.roads.values().cloned().collect();
                 let entry = roads
@@ -1229,7 +1277,7 @@ impl RoadGraph {
             self.split_at(point);
         }
         let direction = road.one_way.then(|| segment_direction(road));
-        let changed = self.connect_points(&points, direction, road.tier);
+        let changed = self.connect_points(&points, direction, road.tier, road.width_m);
         self.roads.insert(road.id, road.clone());
         self.road_count += 1;
         if changed {
@@ -1397,19 +1445,22 @@ impl RoadGraph {
     /// them undirected would silently turn a one-way road two-way, so each
     /// present arc is split along its own orientation.
     fn split_edge(&mut self, lower: RoadNode, upper: RoadNode, point: RoadNode) {
+        let key = canonical_edge(lower, upper);
         let tier = self.edge_tier_or_dirt(lower, upper);
+        let width_m = self.edge_width_or_default(lower, upper);
         let forward = self.has_edge(lower, upper);
         let reverse = self.has_edge(upper, lower);
-        self.edge_tiers.remove(&canonical_edge(lower, upper));
+        self.edge_tiers.remove(&key);
+        self.edge_widths.remove(&key);
         if forward {
             self.remove_arc(lower, upper);
-            self.insert_arc(lower, point, tier);
-            self.insert_arc(point, upper, tier);
+            self.insert_arc(lower, point, tier, width_m);
+            self.insert_arc(point, upper, tier, width_m);
         }
         if reverse {
             self.remove_arc(upper, lower);
-            self.insert_arc(upper, point, tier);
-            self.insert_arc(point, lower, tier);
+            self.insert_arc(upper, point, tier, width_m);
+            self.insert_arc(point, lower, tier, width_m);
         }
     }
 
@@ -1431,17 +1482,18 @@ impl RoadGraph {
     ///
     /// Returns whether any arc was new. The length is fixed by the endpoint
     /// geometry, so an existing duplicate keeps its value.
-    fn insert_edge(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier) -> bool {
-        let forward = self.insert_arc(a, b, tier);
-        let reverse = self.insert_arc(b, a, tier);
+    fn insert_edge(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier, width_m: u8) -> bool {
+        let forward = self.insert_arc(a, b, tier, width_m);
+        let reverse = self.insert_arc(b, a, tier, width_m);
         forward || reverse
     }
 
     /// Add one directed arc, keeping neighbor lists sorted by node.
     ///
     /// The arc lives in `adjacency` at its tail and in `reverse_adjacency` at
-    /// its head. Returns whether the arc was new or its tier changed.
-    fn insert_arc(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier) -> bool {
+    /// its head. Returns whether the arc was new or its tier/width metadata
+    /// changed.
+    fn insert_arc(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier, width_m: u8) -> bool {
         self.ensure_node(a);
         self.ensure_node(b);
         let length = edge_length(a, b);
@@ -1456,7 +1508,15 @@ impl RoadGraph {
             self.edge_tiers.insert(key, tier);
             true
         };
-        inserted || tier_changed
+        let width_changed = if width_m == DEFAULT_EDGE_WIDTH_M {
+            self.edge_widths.remove(&key).is_some()
+        } else if self.edge_widths.get(&key) == Some(&width_m) {
+            false
+        } else {
+            self.edge_widths.insert(key, width_m);
+            true
+        };
+        inserted || tier_changed || width_changed
     }
 
     /// Ensure a node exists in the adjacency, sorted node list, grid, and
@@ -1487,6 +1547,7 @@ impl RoadGraph {
         points: &[RoadNode],
         direction: Option<i64>,
         tier: RoadTier,
+        width_m: u8,
     ) -> bool {
         let Some(&first) = points.first() else {
             return false;
@@ -1497,9 +1558,9 @@ impl RoadGraph {
                 // `points` is sorted ascending along the running axis, so a
                 // positive direction runs low to high and a negative one runs
                 // high to low.
-                Some(value) if value >= 0 => self.insert_arc(pair[0], pair[1], tier),
-                Some(_) => self.insert_arc(pair[1], pair[0], tier),
-                None => self.insert_edge(pair[0], pair[1], tier),
+                Some(value) if value >= 0 => self.insert_arc(pair[0], pair[1], tier, width_m),
+                Some(_) => self.insert_arc(pair[1], pair[0], tier, width_m),
+                None => self.insert_edge(pair[0], pair[1], tier, width_m),
             };
         }
         changed
@@ -1519,6 +1580,23 @@ impl RoadGraph {
             .get(&canonical_edge(a, b))
             .copied()
             .unwrap_or(RoadTier::Dirt)
+    }
+
+    /// Road width of the edge between `a` and `b`, if that edge exists.
+    ///
+    /// Edges default to [`DEFAULT_EDGE_WIDTH_M`] (8 m) when no non-default
+    /// width is stored.
+    #[must_use]
+    pub fn edge_width_m(&self, a: RoadNode, b: RoadNode) -> Option<u8> {
+        self.has_any_edge(a, b)
+            .then_some(self.edge_width_or_default(a, b))
+    }
+
+    fn edge_width_or_default(&self, a: RoadNode, b: RoadNode) -> u8 {
+        self.edge_widths
+            .get(&canonical_edge(a, b))
+            .copied()
+            .unwrap_or(DEFAULT_EDGE_WIDTH_M)
     }
 
     /// Derived graph statistics.
@@ -1794,6 +1872,7 @@ impl RoadGraph {
         Ok(build_congestion_report(
             &loads,
             &self.edge_tiers,
+            &self.edge_widths,
             routed_flows,
             flows.len().saturating_sub(routed_flows),
             total_trips,
@@ -1926,6 +2005,13 @@ impl RoadGraph {
             for byte in tier.as_str().bytes() {
                 fnv1a_feed(&mut hash, u64::from(byte));
             }
+        }
+        for (edge, &width_m) in &self.edge_widths {
+            fnv1a_feed(&mut hash, edge[0][0] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[0][1] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[1][0] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[1][1] as u32 as u64);
+            fnv1a_feed(&mut hash, u64::from(width_m));
         }
         hash
     }
@@ -3327,7 +3413,7 @@ mod tests {
                 left[0].cmp(&right[0]).then(left[1].cmp(&right[1]))
             });
             points.dedup();
-            graph.connect_points(&points, None, RoadTier::Dirt);
+            graph.connect_points(&points, None, RoadTier::Dirt, DEFAULT_EDGE_WIDTH_M);
         }
         graph.base_version = graph.checksum();
         graph
@@ -3802,6 +3888,162 @@ mod tests {
             let report = graph.congestion(&heavy, 8).expect("report");
             assert_eq!(report.overloaded_edges, expected_overloaded, "{tier}");
         }
+    }
+
+    fn width_road(id: u64, start: [i32; 2], end: [i32; 2], width_m: u8) -> RoadSegment {
+        let mut segment = road(id, start, end);
+        segment.width_m = width_m;
+        segment
+    }
+
+    #[test]
+    fn width_scaled_capacity_scales_from_the_eight_metre_default() {
+        assert_eq!(DEFAULT_EDGE_WIDTH_M, 8);
+        for tier in RoadTier::ALL {
+            let base = edge_daily_capacity(tier);
+            assert_eq!(edge_daily_capacity_width(tier, 8), base);
+            assert_eq!(edge_daily_capacity_width(tier, 16), base * 2);
+            assert_eq!(edge_daily_capacity_width(tier, 4), base / 2);
+            assert_eq!(edge_daily_capacity_width(tier, 2), base / 4);
+            assert_eq!(edge_daily_capacity_width(tier, 24), base * 3);
+            // Widths outside the road-store range clamp to its narrowest and
+            // widest values instead of producing zero or unbounded capacity.
+            assert_eq!(
+                edge_daily_capacity_width(tier, 0),
+                edge_daily_capacity_width(tier, MIN_ROAD_WIDTH_M)
+            );
+            assert_eq!(
+                edge_daily_capacity_width(tier, u8::MAX),
+                edge_daily_capacity_width(tier, MAX_ROAD_WIDTH_M)
+            );
+            assert!(edge_daily_capacity_width(tier, 16) > edge_daily_capacity_width(tier, 8));
+            assert!(edge_daily_capacity_width(tier, 4) < edge_daily_capacity_width(tier, 8));
+        }
+    }
+
+    #[test]
+    fn edge_width_scales_congestion_capacity_and_reduces_factor() {
+        let flows = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 400)];
+        let mut factors = Vec::new();
+        let mut checksums = Vec::new();
+        for (width, expected_capacity, expected_factor) in
+            [(8_u8, 1_000_u64, 1.4_f32), (16, 2_000, 1.2), (4, 500, 1.8)]
+        {
+            let segment = width_road(1, [0, 0], [20, 0], width);
+            let graph = RoadGraph::build(std::slice::from_ref(&segment)).expect("build");
+            assert_eq!(graph.edge_width_m([0, 0], [20, 0]), Some(width));
+            assert_eq!(graph.edge_width_m([0, 0], [0, 20]), None);
+            if width == 8 {
+                // Default width stays out of the metadata map so legacy graphs
+                // retain their checksum and memory shape.
+                assert!(graph.edge_widths.is_empty());
+            }
+            let report = graph.congestion(&flows, 8).expect("report");
+            let edge = report.peak_edge.expect("peak edge");
+            assert_eq!(edge.width_m, width);
+            assert_eq!(edge.tier, RoadTier::Dirt);
+            assert_eq!(edge.capacity, expected_capacity);
+            assert_eq!(
+                edge.capacity,
+                edge_daily_capacity_width(RoadTier::Dirt, width)
+            );
+            assert!(
+                (edge.factor - expected_factor).abs() < 0.000_1,
+                "{width} m: {} vs {expected_factor}",
+                edge.factor
+            );
+            assert_eq!(report.overloaded_edges, 0);
+            factors.push(edge.factor);
+            checksums.push(report.checksum());
+        }
+        // 4 m > 8 m > 16 m in congestion factor; wider edges carry more capacity.
+        assert!(factors[2] > factors[0]);
+        assert!(factors[0] > factors[1]);
+        assert_ne!(checksums[0], checksums[1]);
+        assert_ne!(checksums[0], checksums[2]);
+    }
+
+    #[test]
+    fn graph_checksum_and_stats_ignore_default_width_metadata() {
+        let default = width_road(1, [0, 0], [20, 0], 8);
+        let graph = RoadGraph::build(std::slice::from_ref(&default)).expect("build");
+        assert!(graph.edge_widths.is_empty());
+        assert_eq!(graph.stats().nodes, 2);
+        assert_eq!(graph.stats().edges, 1);
+        assert_eq!(graph.stats().total_length_m, 20.0);
+
+        let wide = width_road(1, [0, 0], [20, 0], 16);
+        let wide_graph = RoadGraph::build(std::slice::from_ref(&wide)).expect("build");
+        // Geometry/stats are unchanged; width is additive graph metadata.
+        assert_eq!(wide_graph.stats(), graph.stats());
+        assert_ne!(wide_graph.checksum(), graph.checksum());
+    }
+
+    #[test]
+    fn split_edges_and_one_way_preserve_width() {
+        let mut directed = width_road(1, [0, 0], [20, 0], 16);
+        directed.one_way = true;
+        let crossing = road(2, [10, -10], [10, 10]);
+        let graph = RoadGraph::build(&[directed, crossing]).expect("build");
+        assert_eq!(graph.edge_width_m([0, 0], [10, 0]), Some(16));
+        assert_eq!(graph.edge_width_m([10, 0], [20, 0]), Some(16));
+        assert_eq!(graph.edge_width_m([10, 0], [10, 10]), Some(8));
+        assert_eq!(graph.edge_tier([0, 0], [10, 0]), Some(RoadTier::Dirt));
+        assert_eq!(graph.distance_m([20.0, 0.0], [0.0, 0.0]), None);
+
+        let flows = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 400)];
+        let report = graph.congestion(&flows, 8).expect("report");
+        assert_eq!(report.edges, 2);
+        for edge in &report.all_edges {
+            if edge.from[1] == 0 && edge.to[1] == 0 {
+                assert_eq!(edge.width_m, 16);
+                assert_eq!(edge.capacity, edge_daily_capacity_width(RoadTier::Dirt, 16));
+                assert!((edge.factor - 1.2).abs() < 0.000_1);
+            }
+        }
+    }
+
+    #[test]
+    fn width_change_append_rebuilds_and_updates_congestion() {
+        let narrow = width_road(1, [0, 0], [20, 0], 4);
+        let mut graph = RoadGraph::build(std::slice::from_ref(&narrow)).expect("build");
+        let flows = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 400)];
+        assert_eq!(
+            graph
+                .congestion(&flows, 8)
+                .expect("report")
+                .peak_edge
+                .expect("edge")
+                .capacity,
+            500
+        );
+
+        let wide = width_road(1, [0, 0], [20, 0], 16);
+        assert!(graph.add_segment(&wide).expect("width update"));
+        assert_eq!(graph.edge_width_m([0, 0], [20, 0]), Some(16));
+        assert_eq!(
+            graph.checksum(),
+            RoadGraph::build(std::slice::from_ref(&wide))
+                .expect("fresh")
+                .checksum()
+        );
+        let report = graph.congestion(&flows, 8).expect("report");
+        let edge = report.peak_edge.expect("edge");
+        assert_eq!(edge.width_m, 16);
+        assert_eq!(edge.capacity, 2_000);
+        assert!((edge.factor - 1.2).abs() < 0.000_1);
+
+        // Returning to the default 8 m width clears the override again.
+        let default = width_road(1, [0, 0], [20, 0], 8);
+        assert!(graph.add_segment(&default).expect("default width update"));
+        assert_eq!(graph.edge_width_m([0, 0], [20, 0]), Some(8));
+        assert!(graph.edge_widths.is_empty());
+        assert_eq!(
+            graph.checksum(),
+            RoadGraph::build(std::slice::from_ref(&default))
+                .expect("fresh default")
+                .checksum()
+        );
     }
 
     #[test]
