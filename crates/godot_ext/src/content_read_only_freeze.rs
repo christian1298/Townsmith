@@ -334,6 +334,16 @@ fn read_only_refuses_bool_and_voxel_mutators_without_state_change() {
         assert_eq!(snapshot(&core), before, "{label} mutated read-only state");
     }
 
+    let recipe = core
+        .world_set_workshop_recipe_report(SEED, placement_id, "clothing")
+        .expect_err("read-only recipe refusal");
+    assert_eq!(recipe.0, "content_read_only");
+    assert_eq!(
+        snapshot(&core),
+        before,
+        "workshop recipe mutation mutated read-only state"
+    );
+
     let json = core.edit_placement_voxels(
         placement_id.to_string(),
         r#"[{"pos":[1,1,1],"material":1}]"#.to_string(),

@@ -12562,6 +12562,141 @@ impl TownsmithCore {
         result
     }
 
+    /// Switch one workshop industry site to another built-in recipe.
+    ///
+    /// Validates the seed, placement, industry site kind, and recipe before
+    /// mutating. Refusals leave every store and checksum unchanged and return
+    /// a stable `error_code`: `invalid_seed`, `invalid_placement`,
+    /// `unknown_recipe`, `recipe_not_workshop`, `no_world`, `seed_mismatch`,
+    /// `unknown_placement`, `no_jobs`, `industry_closed`, `unknown_site`,
+    /// `not_workshop`, `same_recipe`, or `industry_failed`.
+    #[func]
+    fn world_set_workshop_recipe(
+        &self,
+        seed: i64,
+        placement_id: i64,
+        recipe_id: GString,
+    ) -> VarDictionary {
+        if let Some(error) = self.refuse_content_read_only() {
+            return error;
+        }
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(placement_id) = u64::try_from(placement_id) else {
+            return placement_simple_error(
+                "invalid_placement",
+                "placement id must be non-negative",
+            );
+        };
+        match self.world_set_workshop_recipe_report(seed, placement_id, &recipe_id.to_string()) {
+            Ok(report) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", seed as i64);
+                result.set("placement_id", report.placement_id as i64);
+                result.set("recipe_id", &GString::from(report.recipe_id));
+                result.set("recipe_name", &GString::from(report.recipe_name));
+                result.set("site_count", report.site_count as i64);
+                result.set("workshop_sites", report.workshop_sites as i64);
+                result.set(
+                    "checksum",
+                    &GString::from(&format!("{:016x}", report.checksum)),
+                );
+                result
+            }
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Pure-Rust workshop recipe mutation behind [`Self::world_set_workshop_recipe`].
+    fn world_set_workshop_recipe_report(
+        &self,
+        seed: u64,
+        placement_id: u64,
+        recipe_id: &str,
+    ) -> Result<WorkshopRecipeReport, (&'static str, String)> {
+        if self.content_is_read_only() {
+            let error = content_read_only_error();
+            return Err((error.code, error.message));
+        }
+        let Some(recipe) = core_city::Recipe::by_id(recipe_id) else {
+            return Err(("unknown_recipe", "unknown workshop recipe".to_string()));
+        };
+        if !recipe.workshop {
+            return Err((
+                "recipe_not_workshop",
+                "recipe does not need a workshop".to_string(),
+            ));
+        }
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_ref() else {
+                return Err(("no_world", "no world placement store is open".to_string()));
+            };
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed".to_string(),
+                ));
+            }
+            let Some(placement) = store.placements.iter().find(|item| item.id == placement_id)
+            else {
+                return Err(("unknown_placement", "no placement has that id".to_string()));
+            };
+            if placement.job_slots == 0 {
+                return Err((
+                    "no_jobs",
+                    "an industry site needs at least one job slot".to_string(),
+                ));
+            }
+        }
+        let mut guard = self
+            .industry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(industry) = guard.as_mut() else {
+            return Err(("industry_closed", "no industry store is open".to_string()));
+        };
+        if industry.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the industry store belongs to a different seed".to_string(),
+            ));
+        }
+        let Some(site) = industry.site(placement_id) else {
+            return Err((
+                "unknown_site",
+                "no industry site has that placement id".to_string(),
+            ));
+        };
+        if !site.kind.is_workshop() {
+            return Err(("not_workshop", "site is not a workshop".to_string()));
+        }
+        if site.recipe.as_deref() == Some(recipe.id) {
+            return Err((
+                "same_recipe",
+                "workshop site already uses that recipe".to_string(),
+            ));
+        }
+        if let Err(error) = industry.set_recipe(placement_id, recipe.id) {
+            return Err(("industry_failed", error.to_string()));
+        }
+        let workshop_sites = industry
+            .sites
+            .values()
+            .filter(|site| site.kind.is_workshop())
+            .count();
+        Ok(WorkshopRecipeReport {
+            placement_id,
+            recipe_id: recipe.id,
+            recipe_name: recipe.name,
+            site_count: industry.site_count(),
+            workshop_sites,
+            checksum: industry.checksum(),
+        })
+    }
+
     /// Remove one industry site.
     #[func]
     fn industry_remove_site(&self, placement_id: i64) -> bool {
@@ -29462,6 +29597,17 @@ fn production_flow_dictionary(stock: core_city::Stockpile) -> VarDictionary {
     result
 }
 
+/// Result summary for one accepted workshop recipe switch.
+#[derive(Debug)]
+struct WorkshopRecipeReport {
+    placement_id: u64,
+    recipe_id: &'static str,
+    recipe_name: &'static str,
+    site_count: usize,
+    workshop_sites: usize,
+    checksum: u64,
+}
+
 fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary {
     let mut stockpile: Array<VarDictionary> = Array::new();
     for row in &overview.stockpile {
@@ -29591,9 +29737,18 @@ fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary
     } else {
         result.set("materials_stock", &Variant::nil());
     }
+    let mut available_recipes: Array<VarDictionary> = Array::new();
+    for recipe in core_city::Recipe::ALL {
+        let mut item = VarDictionary::new();
+        item.set("id", &GString::from(recipe.id));
+        item.set("name", &GString::from(recipe.name));
+        item.set("workshop", recipe.workshop);
+        available_recipes.push(&item);
+    }
     result.set("stockpile", &stockpile.to_variant());
     result.set("sites", &sites.to_variant());
     result.set("recipes", &recipes.to_variant());
+    result.set("available_recipes", &available_recipes.to_variant());
     result.set("supplies", &supplies);
     result.set(
         "waste",
@@ -36261,6 +36416,144 @@ mod tests {
                 .stalled_reason,
             Some("missing_inputs")
         );
+    }
+
+    fn workshop_recipe_code(
+        result: &Result<WorkshopRecipeReport, (&'static str, String)>,
+    ) -> &'static str {
+        match result {
+            Ok(_) => "",
+            Err((code, _)) => code,
+        }
+    }
+
+    fn workshop_recipe_harness(seed: u64) -> TownsmithCore {
+        let core = production_harness(seed);
+        core.industry
+            .lock()
+            .expect("industry")
+            .as_mut()
+            .expect("industry")
+            .add_workshop_site(1, "planks")
+            .expect("workshop site");
+        core
+    }
+
+    #[test]
+    fn world_set_workshop_recipe_switches_and_refuses_without_partial_mutation() {
+        let core = workshop_recipe_harness(2026);
+        let before = production_checksums(&core);
+        let switched = core
+            .world_set_workshop_recipe_report(2026, 1, "clothing")
+            .expect("switch");
+        assert_eq!(switched.placement_id, 1);
+        assert_eq!(switched.recipe_id, "clothing");
+        assert_eq!(switched.recipe_name, "Clothing");
+        assert_eq!(switched.site_count, 3);
+        assert_eq!(switched.workshop_sites, 1);
+        let after = production_checksums(&core);
+        assert_ne!(before[3], after[3], "industry checksum changes with recipe");
+        assert_eq!(before[0], after[0], "placement checksum unchanged");
+        assert_eq!(before[1], after[1], "construction checksum unchanged");
+        assert_eq!(before[2], after[2], "population checksum unchanged");
+        assert_eq!(before[4], after[4], "utility checksum unchanged");
+        assert_eq!(before[5], after[5], "waste checksum unchanged");
+        assert_eq!(switched.checksum, after[3]);
+        let overview = core.production_overview_report(2026).expect("overview");
+        let site = overview
+            .sites
+            .iter()
+            .find(|site| site.placement_id == 1)
+            .expect("workshop");
+        assert_eq!(site.recipe.as_ref().expect("recipe").id, "clothing");
+        assert!(overview.recipes.iter().any(|row| row.id == "clothing"));
+        assert!(!overview.recipes.iter().any(|row| row.id == "planks"));
+
+        let refused_before = production_checksums(&core);
+        let cases: Vec<(u64, u64, &str, &str)> = vec![
+            (2026, 1, "nope", "unknown_recipe"),
+            (2026, 2, "planks", "not_workshop"),
+            (2026, 999, "planks", "unknown_placement"),
+            (2027, 1, "planks", "seed_mismatch"),
+            (2026, 1, "clothing", "same_recipe"),
+        ];
+        for (seed, placement_id, recipe_id, code) in cases {
+            let result = core.world_set_workshop_recipe_report(seed, placement_id, recipe_id);
+            assert_eq!(workshop_recipe_code(&result), code, "{recipe_id}");
+            let (_, message) = result.expect_err("refusal");
+            assert!(!message.is_empty());
+            assert_eq!(
+                production_checksums(&core),
+                refused_before,
+                "refusal {code} must not mutate any store"
+            );
+        }
+        let recipe = core
+            .industry
+            .lock()
+            .expect("industry")
+            .as_ref()
+            .expect("industry")
+            .site(1)
+            .and_then(|site| site.recipe())
+            .expect("recipe");
+        assert_eq!(recipe, core_city::Recipe::CLOTHING);
+    }
+
+    #[test]
+    fn world_set_workshop_recipe_refuses_read_only_and_closed_stores() {
+        let core = workshop_recipe_harness(2026);
+        let before = production_checksums(&core);
+        *core.world_content_read_only.lock().expect("read only") = true;
+        let refused = core.world_set_workshop_recipe_report(2026, 1, "planks");
+        assert_eq!(workshop_recipe_code(&refused), "content_read_only");
+        assert_eq!(production_checksums(&core), before);
+        *core.world_content_read_only.lock().expect("read only") = false;
+
+        let closed = production_harness(2026);
+        *closed.industry.lock().expect("industry") = None;
+        let no_industry = closed.world_set_workshop_recipe_report(2026, 1, "planks");
+        assert_eq!(workshop_recipe_code(&no_industry), "industry_closed");
+        assert!(closed.industry.lock().expect("industry").is_none());
+
+        let empty = TownsmithCore::default();
+        let no_world = empty.world_set_workshop_recipe_report(2026, 1, "planks");
+        assert_eq!(workshop_recipe_code(&no_world), "no_world");
+        assert!(empty.industry.lock().expect("industry").is_none());
+    }
+
+    #[test]
+    fn world_set_workshop_recipe_persists_through_save_load() {
+        let core = workshop_recipe_harness(2026);
+        let report = core
+            .world_set_workshop_recipe_report(2026, 1, "clothing")
+            .expect("switch");
+        let first_json = {
+            let guard = core.industry.lock().expect("industry");
+            let store = guard.as_ref().expect("industry");
+            attach_industry("{}", store).expect("attach industry")
+        };
+        let decoded = industry_from_world_json(&first_json)
+            .expect("parse industry")
+            .expect("industry present");
+        assert_eq!(decoded.seed, 2026);
+        assert_eq!(decoded.checksum(), report.checksum);
+        assert_eq!(
+            decoded.site(1).and_then(|site| site.recipe()),
+            Some(core_city::Recipe::CLOTHING)
+        );
+        let second_json = attach_industry("{}", &decoded).expect("reattach industry");
+        assert_eq!(first_json, second_json, "recipe save is deterministic");
+        let reloaded = production_harness(2026);
+        *reloaded.industry.lock().expect("industry") = Some(decoded);
+        let overview = reloaded.production_overview_report(2026).expect("overview");
+        let site = overview
+            .sites
+            .iter()
+            .find(|site| site.placement_id == 1)
+            .expect("workshop");
+        assert_eq!(site.recipe.as_ref().expect("recipe").id, "clothing");
+        assert!(overview.recipes.iter().any(|row| row.id == "clothing"));
     }
 
     #[test]

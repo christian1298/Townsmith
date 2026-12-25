@@ -1078,6 +1078,8 @@ var _last_construction_queue_jump: Dictionary = {}
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
 var last_repair_all_result: Dictionary = {}
+var _production_recipe_calls := 0
+var last_production_recipe_result: Dictionary = {}
 ## Zone growth commit handler call counter for the headless contract. Process
 ## state only; it proves one confirmation reaches the placement bridge once.
 var _zone_grow_calls := 0
@@ -5301,6 +5303,9 @@ func _setup_ui() -> void:
 	production_panel.name = "ProductionPanel"
 	production_panel.configure(i18n)
 	production_panel.escape_requested.connect(_toggle_dashboard)
+	production_panel.recipe_switch_requested.connect(
+		_on_production_recipe_switch_requested
+	)
 	dashboard_box.add_child(production_panel)
 	zone_mix_panel = ZoneMixPanel.new()
 	zone_mix_panel.name = "ZoneMixPanel"
@@ -17117,6 +17122,23 @@ func _on_repair_all_requested() -> void:
 	_update_hud()
 	_update_building_detail()
 	_refresh_first_hour_guide()
+
+
+## Switch one workshop site's recipe from the F1 Resources & production
+## Recipe action. The bridge validates and mutates atomically; the shell only
+## feeds the result back into the panel status/live region and refreshes the
+## dashboard/HUD/building card from authoritative bridge state.
+func _on_production_recipe_switch_requested(placement_id: int, recipe_id: String) -> void:
+	if _editing_blocked():
+		return
+	_production_recipe_calls += 1
+	var result: Dictionary = core.world_set_workshop_recipe(SEED, placement_id, recipe_id)
+	last_production_recipe_result = result
+	if production_panel != null:
+		production_panel.apply_recipe_result(result)
+	_update_dashboard()
+	_update_hud()
+	_update_building_detail()
 
 
 ## Grow the next ready painted zone cell from the F1 Zone growth inline

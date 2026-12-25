@@ -236,6 +236,9 @@ impl IndustryStore {
     pub fn set_recipe(&mut self, placement_id: u64, recipe_id: &str) -> Result<(), IndustryError> {
         let recipe =
             Recipe::by_id(recipe_id).ok_or(IndustryError::Invalid("unknown workshop recipe"))?;
+        if !recipe.workshop {
+            return Err(IndustryError::Invalid("recipe does not need a workshop"));
+        }
         let Some(site) = self.sites.get_mut(&placement_id) else {
             return Err(IndustryError::Invalid("workshop site is missing"));
         };
