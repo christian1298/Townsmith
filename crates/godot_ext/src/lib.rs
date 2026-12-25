@@ -62,7 +62,7 @@ use core_city::production::{
     production_overview as derive_production_overview, ProductionInput, ProductionOverview,
     ProductionWaste, RecipeFlow, RecipeSiteStatus, RecipeStatusRow,
 };
-use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
+use core_city::runtime_content::{is_definition_kind, RuntimeContent as CoreRuntimeContent};
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers, ZoneCell};
 use core_city::zone_growth::{
@@ -1992,13 +1992,27 @@ impl TownsmithCore {
         serde_json::json!({"status": "ok", "live": null}).to_string()
     }
 
-    /// Read one definition from the held live content pack.
+    /// Read one structured definition from the held live content pack.
+    ///
+    /// `kind` is `materials`, `props`, `rooms`, `recipes`, `buildings`, or
+    /// `tech`. Returns:
+    ///
+    /// - `status`: `"ok"`
+    /// - `kind`, `id`: the requested key
+    /// - `found`: whether the held live pack defines the id
+    /// - `name`: the definition localization key, or `null`
+    /// - `source`: `"live"` when found, otherwise `null`
+    /// - `pack_id`, `pack_version`: the defining live pack when found, else
+    ///   `null`
+    /// - `definition`: the full authored definition serialized from its
+    ///   core struct with canonical sorted object keys, or `null`
+    ///
+    /// An unknown kind returns `{"status":"error","code":
+    /// "content.definition_kind","message":"..."}`. Read-only: never mutates
+    /// the slot, world, or checksum, and survives a poisoned lock.
     #[func]
     fn content_definition_json(&self, kind: String, id: String) -> String {
-        if !matches!(
-            kind.as_str(),
-            "materials" | "props" | "rooms" | "recipes" | "buildings" | "tech"
-        ) {
+        if !is_definition_kind(&kind) {
             return serde_json::json!({
                 "status": "error",
                 "code": "content.definition_kind",
@@ -2010,24 +2024,37 @@ impl TownsmithCore {
             .live_content
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let name = guard.as_ref().and_then(|live| {
-            let content = &live.content;
-            let def = match kind.as_str() {
-                "materials" => content.material(&id).map(|def| def.name_key.as_str()),
-                "props" => content.prop(&id).map(|def| def.name_key.as_str()),
-                "rooms" => content.room(&id).map(|def| def.name_key.as_str()),
-                "recipes" => content.recipe(&id).map(|def| def.name_key.as_str()),
-                "buildings" => content.building(&id).map(|def| def.name_key.as_str()),
-                _ => content.tech(&id).map(|def| def.name_key.as_str()),
-            };
-            def.map(str::to_string)
+        let resolved = guard.as_ref().and_then(|live| {
+            let name = live.content.definition_name_key(&kind, &id)?;
+            let definition = live.content.definition_value(&kind, &id)?;
+            Some((
+                name.to_string(),
+                definition,
+                live.pack_id.clone(),
+                live.pack_version.clone(),
+            ))
         });
+        let (name, definition, source, pack_id, pack_version) = match resolved {
+            Some((name, definition, pack_id, pack_version)) => (
+                Some(name),
+                Some(definition),
+                Some("live"),
+                Some(pack_id),
+                Some(pack_version),
+            ),
+            None => (None, None, None, None, None),
+        };
+        let found = definition.is_some();
         serde_json::json!({
             "status": "ok",
             "kind": kind,
             "id": id,
-            "found": name.is_some(),
+            "found": found,
             "name": name,
+            "source": source,
+            "pack_id": pack_id,
+            "pack_version": pack_version,
+            "definition": definition,
         })
         .to_string()
     }
@@ -40381,6 +40408,259 @@ mod tests {
         let cleared: serde_json::Value =
             serde_json::from_str(&core.clear_live_content()).expect("clear json");
         assert!(cleared["live"].is_null());
+    }
+
+    fn live_definition_cases() -> [(&'static str, &'static str, &'static str, serde_json::Value); 6]
+    {
+        [
+            (
+                "materials",
+                "copper:copper_ingot",
+                "content.material.copper_ingot",
+                serde_json::json!({
+                    "id": "copper:copper_ingot",
+                    "name_key": "content.material.copper_ingot",
+                    "category": "metal",
+                    "density_kg_m3": 8960.0,
+                    "color": [0.72, 0.42, 0.24],
+                    "cost_per_litre": 0.3,
+                    "tags": ["metal", "copper", "ingot", "conductive"],
+                    "draft": true,
+                }),
+            ),
+            (
+                "props",
+                "copper:smelting_furnace",
+                "content.prop.smelting_furnace",
+                serde_json::json!({
+                    "id": "copper:smelting_furnace",
+                    "name_key": "content.prop.smelting_furnace",
+                    "footprint_m": [2.0, 2.0],
+                    "height_m": 2.4,
+                    "cost": 800.0,
+                    "allowed_rooms": ["copper:smelter_floor"],
+                    "tags": ["craft", "heat", "copper"],
+                    "draft": true,
+                }),
+            ),
+            (
+                "rooms",
+                "copper:smelter_floor",
+                "content.room.smelter_floor",
+                serde_json::json!({
+                    "id": "copper:smelter_floor",
+                    "name_key": "content.room.smelter_floor",
+                    "category": "work",
+                    "min_area_m2": 30.0,
+                    "required_tags": ["smelter"],
+                    "draft": true,
+                }),
+            ),
+            (
+                "recipes",
+                "copper:smelt_copper_ingot",
+                "content.recipe.smelt_copper_ingot",
+                serde_json::json!({
+                    "id": "copper:smelt_copper_ingot",
+                    "name_key": "content.recipe.smelt_copper_ingot",
+                    "inputs": [{"material": "copper:copper_ore", "quantity": 4}],
+                    "outputs": [{"material": "copper:copper_ingot", "quantity": 1}],
+                    "seconds": 45,
+                }),
+            ),
+            (
+                "buildings",
+                "copper:smelter_house",
+                "content.building.smelter_house",
+                serde_json::json!({
+                    "id": "copper:smelter_house",
+                    "name_key": "content.building.smelter_house",
+                    "footprint": [3, 4],
+                    "stories": 1,
+                    "rooms": ["copper:smelter_floor", "copper:ingot_store"],
+                    "materials": [
+                        {"material": "copper:copper_ingot", "quantity": 40},
+                        {"material": "copper:patinated_copper_roof", "quantity": 16},
+                    ],
+                }),
+            ),
+            (
+                "tech",
+                "copper:copper_smelting",
+                "content.tech.copper_smelting",
+                serde_json::json!({
+                    "id": "copper:copper_smelting",
+                    "name_key": "content.tech.copper_smelting",
+                    "cost": 1200,
+                    "requires": [],
+                    "unlocks": ["copper:smelter_house"],
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn content_definition_without_live_content_is_not_found() {
+        let core = TownsmithCore::default();
+        for (kind, id, _, _) in live_definition_cases() {
+            let response: serde_json::Value = serde_json::from_str(
+                &core.content_definition_json(kind.to_string(), id.to_string()),
+            )
+            .expect("no-live json");
+            assert_eq!(response["status"], "ok", "{kind}");
+            assert_eq!(response["kind"], kind);
+            assert_eq!(response["id"], id);
+            assert_eq!(response["found"], false, "{kind}");
+            assert!(response["name"].is_null(), "{kind}");
+            assert!(response["source"].is_null(), "{kind}");
+            assert!(response["pack_id"].is_null(), "{kind}");
+            assert!(response["pack_version"].is_null(), "{kind}");
+            assert!(response["definition"].is_null(), "{kind}");
+        }
+        let bad_kind: serde_json::Value = serde_json::from_str(
+            &core
+                .content_definition_json("unknown".to_string(), "copper:smelter_house".to_string()),
+        )
+        .expect("kind json");
+        assert_eq!(bad_kind["status"], "error");
+        assert_eq!(bad_kind["code"], "content.definition_kind");
+    }
+
+    #[test]
+    fn live_content_definition_exposes_all_six_kinds() {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(dir.to_string_lossy().into_owned(), "copper:age".to_string()),
+        )
+        .expect("load json");
+        assert_eq!(loaded["status"], "ok");
+        let identity_before = core.live_content_json();
+        let checksum_before = loaded["checksum"].clone();
+
+        for (kind, id, name, expected_definition) in live_definition_cases() {
+            let raw = core.content_definition_json(kind.to_string(), id.to_string());
+            let response: serde_json::Value = serde_json::from_str(&raw).expect("found json");
+            assert_eq!(response["status"], "ok", "{kind}");
+            assert_eq!(response["kind"], kind, "{kind}");
+            assert_eq!(response["id"], id, "{kind}");
+            assert_eq!(response["found"], true, "{kind}");
+            assert_eq!(response["name"], name, "{kind}");
+            assert_eq!(response["source"], "live", "{kind}");
+            assert_eq!(response["pack_id"], "copper:age", "{kind}");
+            assert_eq!(response["pack_version"], "0.1.0", "{kind}");
+            assert_eq!(response["definition"], expected_definition, "{kind}");
+            assert_eq!(
+                core.content_definition_json(kind.to_string(), id.to_string()),
+                raw,
+                "deterministic serialization for {kind}"
+            );
+
+            // The definition object is exactly the core struct serialization
+            // (the same schema server-side content documents use).
+            let guard = core.live_content.lock().expect("live content lock");
+            let live = guard.as_ref().expect("live pack");
+            assert_eq!(
+                response["definition"],
+                live.content
+                    .definition_value(kind, id)
+                    .expect("core definition value")
+            );
+            assert_eq!(
+                response["name"].as_str(),
+                live.content.definition_name_key(kind, id)
+            );
+        }
+
+        for (kind, _, _, _) in live_definition_cases() {
+            let raw = core.content_definition_json(kind.to_string(), "copper:absent".to_string());
+            let missing: serde_json::Value = serde_json::from_str(&raw).expect("missing json");
+            assert_eq!(missing["status"], "ok", "{kind}");
+            assert_eq!(missing["kind"], kind, "{kind}");
+            assert_eq!(missing["id"], "copper:absent", "{kind}");
+            assert_eq!(missing["found"], false, "{kind}");
+            assert!(missing["name"].is_null(), "{kind}");
+            assert!(missing["source"].is_null(), "{kind}");
+            assert!(missing["pack_id"].is_null(), "{kind}");
+            assert!(missing["pack_version"].is_null(), "{kind}");
+            assert!(missing["definition"].is_null(), "{kind}");
+        }
+
+        let bad_kind: serde_json::Value = serde_json::from_str(
+            &core
+                .content_definition_json("unknown".to_string(), "copper:smelter_house".to_string()),
+        )
+        .expect("kind json");
+        assert_eq!(bad_kind["code"], "content.definition_kind");
+
+        // Reads do not mutate the held pack or its checksum.
+        assert_eq!(core.live_content_json(), identity_before);
+        let still_loaded: serde_json::Value =
+            serde_json::from_str(&core.live_content_json()).expect("identity json");
+        assert_eq!(still_loaded["live"]["checksum"], checksum_before);
+
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        for (kind, id, _, _) in live_definition_cases() {
+            let cleared_response: serde_json::Value = serde_json::from_str(
+                &core.content_definition_json(kind.to_string(), id.to_string()),
+            )
+            .expect("cleared json");
+            assert_eq!(cleared_response["found"], false, "{kind}");
+            assert!(cleared_response["name"].is_null(), "{kind}");
+            assert!(cleared_response["source"].is_null(), "{kind}");
+            assert!(cleared_response["definition"].is_null(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn live_content_definition_survives_a_poisoned_lock() {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(dir.to_string_lossy().into_owned(), "copper:age".to_string()),
+        )
+        .expect("load json");
+        assert_eq!(loaded["status"], "ok");
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = core.live_content.lock().expect("unpoisoned live lock");
+            panic!("poison the live content lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(core.live_content.is_poisoned());
+
+        let found: serde_json::Value =
+            serde_json::from_str(&core.content_definition_json(
+                "buildings".to_string(),
+                "copper:smelter_house".to_string(),
+            ))
+            .expect("poisoned found json");
+        assert_eq!(found["status"], "ok");
+        assert_eq!(found["found"], true);
+        assert_eq!(found["source"], "live");
+        assert_eq!(found["definition"]["footprint"], serde_json::json!([3, 4]));
+        assert_eq!(found["definition"]["stories"], 1);
+
+        let missing: serde_json::Value = serde_json::from_str(
+            &core.content_definition_json("buildings".to_string(), "copper:absent".to_string()),
+        )
+        .expect("poisoned missing json");
+        assert_eq!(missing["found"], false);
+        assert!(missing["definition"].is_null());
+
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        let after_clear: serde_json::Value =
+            serde_json::from_str(&core.content_definition_json(
+                "buildings".to_string(),
+                "copper:smelter_house".to_string(),
+            ))
+            .expect("after clear json");
+        assert_eq!(after_clear["found"], false);
+        assert!(after_clear["definition"].is_null());
+        assert!(core.live_content.is_poisoned());
     }
 
     #[test]

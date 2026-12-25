@@ -271,6 +271,7 @@ SMOKES=(
   smoke_theme_matrix
   smoke_content_read_only_freeze
   smoke_input_isolation
+  smoke_content_definitions
 )
 
 # --- shared helpers --------------------------------------------------------

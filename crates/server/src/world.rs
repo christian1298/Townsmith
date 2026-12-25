@@ -3130,25 +3130,16 @@ impl ServerWorld {
                 role,
             } => self.apply_audit_log(*limit, tag.as_deref(), *accepted, role.as_deref()),
             ClientCommand::ContentDefinition { kind, id } => {
-                let name = match kind.as_str() {
-                    "materials" | "props" | "rooms" | "recipes" | "buildings" | "tech" => self
-                        .runtime_content
-                        .as_deref()
-                        .and_then(|runtime| match kind.as_str() {
-                            "materials" => runtime.material(id).map(|def| def.name_key.as_str()),
-                            "props" => runtime.prop(id).map(|def| def.name_key.as_str()),
-                            "rooms" => runtime.room(id).map(|def| def.name_key.as_str()),
-                            "recipes" => runtime.recipe(id).map(|def| def.name_key.as_str()),
-                            "buildings" => runtime.building(id).map(|def| def.name_key.as_str()),
-                            _ => runtime.tech(id).map(|def| def.name_key.as_str()),
-                        }),
-                    _ => {
-                        return reject_with(
-                            crate::protocol::codes::CONTENT_DEFINITION_KIND,
-                            "kind must be materials, props, rooms, recipes, buildings, or tech",
-                        )
-                    }
-                };
+                if !core_city::runtime_content::is_definition_kind(kind) {
+                    return reject_with(
+                        crate::protocol::codes::CONTENT_DEFINITION_KIND,
+                        "kind must be materials, props, rooms, recipes, buildings, or tech",
+                    );
+                }
+                let name = self
+                    .runtime_content
+                    .as_deref()
+                    .and_then(|runtime| runtime.definition_name_key(kind, id));
                 accepted(ServerMessage::ContentDefinition {
                     kind: kind.clone(),
                     id: id.clone(),
@@ -11208,6 +11199,98 @@ mod tests {
             }
             other => panic!("expected reject, got {other:?}"),
         }
+        assert_eq!(world.tick, tick);
+        assert_eq!(world.checksum(), before);
+    }
+
+    #[test]
+    fn content_definition_summaries_agree_with_core_helpers_for_all_six_kinds() {
+        let mut world = ServerWorld::new(SEED);
+        assert!(matches!(
+            world.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        let core = live_runtime_content();
+        let cases = [
+            (
+                "materials",
+                "copper:copper_ingot",
+                "content.material.copper_ingot",
+            ),
+            (
+                "props",
+                "copper:smelting_furnace",
+                "content.prop.smelting_furnace",
+            ),
+            (
+                "rooms",
+                "copper:smelter_floor",
+                "content.room.smelter_floor",
+            ),
+            (
+                "recipes",
+                "copper:smelt_copper_ingot",
+                "content.recipe.smelt_copper_ingot",
+            ),
+            (
+                "buildings",
+                "copper:smelter_house",
+                "content.building.smelter_house",
+            ),
+            (
+                "tech",
+                "copper:copper_smelting",
+                "content.tech.copper_smelting",
+            ),
+        ];
+        world.set_runtime_content(Some(std::sync::Arc::clone(&core)));
+        let before = world.checksum();
+        let tick = world.tick;
+        for (kind, id, name_key) in cases {
+            assert_eq!(core.definition_name_key(kind, id), Some(name_key));
+            let value = core.definition_value(kind, id).expect("core definition");
+            assert_eq!(value["id"], id);
+            assert_eq!(value["name_key"], name_key);
+            match world.apply(&ClientCommand::ContentDefinition {
+                kind: kind.to_string(),
+                id: id.to_string(),
+            }) {
+                ServerMessage::ContentDefinition {
+                    kind: got_kind,
+                    id: got_id,
+                    found,
+                    source,
+                    name,
+                } => {
+                    assert_eq!(got_kind, kind);
+                    assert_eq!(got_id, id);
+                    assert!(found);
+                    assert_eq!(source.as_deref(), Some("live"));
+                    assert_eq!(name.as_deref(), Some(name_key));
+                }
+                other => panic!("expected content_definition, got {other:?}"),
+            }
+            match world.apply(&ClientCommand::ContentDefinition {
+                kind: kind.to_string(),
+                id: "copper:absent".to_string(),
+            }) {
+                ServerMessage::ContentDefinition {
+                    found,
+                    source,
+                    name,
+                    ..
+                } => {
+                    assert!(!found);
+                    assert!(source.is_none());
+                    assert!(name.is_none());
+                }
+                other => panic!("expected missing content_definition, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            core.definition_value("unknown", "copper:smelter_house"),
+            None
+        );
         assert_eq!(world.tick, tick);
         assert_eq!(world.checksum(), before);
     }

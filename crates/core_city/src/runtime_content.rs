@@ -78,6 +78,25 @@ const SOURCE_BASE: &str = "base";
 /// Source label for the optional live pack.
 const SOURCE_LIVE: &str = "live";
 
+/// Plural kind labels accepted by read surfaces (server and bridge).
+pub const DEFINITION_KINDS: [&str; 6] = [
+    "materials",
+    "props",
+    "rooms",
+    "recipes",
+    "buildings",
+    "tech",
+];
+
+/// Whether `kind` is one of the six [`DEFINITION_KINDS`].
+#[must_use]
+pub fn is_definition_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "materials" | "props" | "rooms" | "recipes" | "buildings" | "tech"
+    )
+}
+
 /// Per-kind definition counts of a [`RuntimeContent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefinitionCounts {
@@ -222,6 +241,49 @@ impl RuntimeContent {
         ids.extend(self.buildings.keys());
         ids.extend(self.tech.keys());
         ids.into_iter().cloned().collect()
+    }
+
+    /// Localization key of one resolved definition, if present.
+    ///
+    /// `kind` uses the plural read-surface labels in [`DEFINITION_KINDS`];
+    /// any other value returns `None`.
+    #[must_use]
+    pub fn definition_name_key(&self, kind: &str, id: &str) -> Option<&str> {
+        match kind {
+            "materials" => self
+                .material(id)
+                .map(|definition| definition.name_key.as_str()),
+            "props" => self.prop(id).map(|definition| definition.name_key.as_str()),
+            "rooms" => self.room(id).map(|definition| definition.name_key.as_str()),
+            "recipes" => self
+                .recipe(id)
+                .map(|definition| definition.name_key.as_str()),
+            "buildings" => self
+                .building(id)
+                .map(|definition| definition.name_key.as_str()),
+            "tech" => self.tech(id).map(|definition| definition.name_key.as_str()),
+            _ => None,
+        }
+    }
+
+    /// One resolved definition as its authored JSON object.
+    ///
+    /// Field names and value shapes match the validated content-document
+    /// structs (for example a building keeps `footprint`, `stories`, `rooms`,
+    /// and `materials`), so read surfaces never maintain a second schema.
+    /// `serde_json::Value` objects sort their keys, so serialization is
+    /// deterministic. Returns `None` for a missing ID or an unknown kind.
+    #[must_use]
+    pub fn definition_value(&self, kind: &str, id: &str) -> Option<Value> {
+        match kind {
+            "materials" => self.material(id).map(definition_json_value),
+            "props" => self.prop(id).map(definition_json_value),
+            "rooms" => self.room(id).map(definition_json_value),
+            "recipes" => self.recipe(id).map(definition_json_value),
+            "buildings" => self.building(id).map(definition_json_value),
+            "tech" => self.tech(id).map(definition_json_value),
+            _ => None,
+        }
     }
 
     /// Material with `id`, from either source.
@@ -422,6 +484,11 @@ impl_definition!(RecipeDef, Recipe);
 impl_definition!(BuildingDef, Building);
 impl_definition!(TechDef, Tech);
 
+/// Serialize one validated definition to its canonical authored JSON value.
+fn definition_json_value<T: Serialize>(definition: &T) -> Value {
+    serde_json::to_value(definition).expect("a validated content definition serializes")
+}
+
 /// Hash one kind's definitions in map (ID) order.
 fn hash_definitions<T: Definition + Serialize>(
     hasher: &mut blake3::Hasher,
@@ -432,8 +499,7 @@ fn hash_definitions<T: Definition + Serialize>(
     for (id, definition) in entries {
         hasher.update(id.as_bytes());
         hasher.update(&[0]);
-        let value =
-            serde_json::to_value(definition).expect("a validated content definition serializes");
+        let value = definition_json_value(definition);
         let mut canonical = String::new();
         write_canonical_json(&value, &mut canonical);
         hasher.update(canonical.as_bytes());
@@ -872,5 +938,64 @@ mod tests {
             updated.definition_counts(),
             "a value change must not change counts"
         );
+    }
+
+    #[test]
+    fn definition_read_helpers_cover_all_six_kinds() {
+        let content = RuntimeContent::build(&base_documents(), None).expect("base resolves");
+        assert_eq!(DEFINITION_KINDS.len(), 6);
+        for kind in DEFINITION_KINDS {
+            assert!(is_definition_kind(kind), "{kind}");
+        }
+        assert!(!is_definition_kind("material"));
+        assert!(!is_definition_kind("unknown"));
+
+        let cases = [
+            ("materials", "base:steel", "content.material.test"),
+            ("props", "base:bed", "content.prop.test"),
+            ("rooms", "base:bedroom", "content.room.test"),
+            ("recipes", "base:beam", "content.recipe.test"),
+            ("buildings", "base:cottage", "content.building.test"),
+            ("tech", "base:carpentry", "content.tech.test"),
+        ];
+        for (kind, id, name_key) in cases {
+            assert_eq!(content.definition_name_key(kind, id), Some(name_key));
+            let value = content
+                .definition_value(kind, id)
+                .expect("resolved definition serializes");
+            assert_eq!(value["id"], id);
+            assert_eq!(value["name_key"], name_key);
+        }
+
+        let recipe = content
+            .definition_value("recipes", "base:beam")
+            .expect("recipe value");
+        assert_eq!(recipe["outputs"][0]["material"], "base:steel");
+        assert_eq!(recipe["outputs"][0]["quantity"], 1);
+        assert_eq!(recipe["seconds"], 10);
+
+        let building = content
+            .definition_value("buildings", "base:cottage")
+            .expect("building value");
+        assert_eq!(building["footprint"], serde_json::json!([2, 2]));
+        assert_eq!(building["stories"], 1);
+        assert_eq!(building["rooms"], serde_json::json!(["base:bedroom"]));
+        assert_eq!(building["materials"], serde_json::json!([]));
+
+        let tech = content
+            .definition_value("tech", "base:carpentry")
+            .expect("tech value");
+        assert_eq!(tech["cost"], 10);
+        assert_eq!(tech["requires"], serde_json::json!([]));
+        assert_eq!(tech["unlocks"], serde_json::json!(["base:cottage"]));
+
+        assert!(content
+            .definition_name_key("materials", "base:missing")
+            .is_none());
+        assert!(content
+            .definition_value("materials", "base:missing")
+            .is_none());
+        assert!(content.definition_name_key("bogus", "base:steel").is_none());
+        assert!(content.definition_value("bogus", "base:steel").is_none());
     }
 }
