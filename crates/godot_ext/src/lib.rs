@@ -14283,6 +14283,211 @@ impl TownsmithCore {
         }
     }
 
+    /// Read-only derived land value assessment for one integer world cell.
+    ///
+    /// `cell_x` and `cell_z` are whole-metre world XZ coordinates on the 1 m
+    /// terrain grid (the same coordinate space as placement centres and
+    /// `TerrainPos`). Non-finite, fractional, or out-of-bounds inputs are
+    /// rejected with `invalid_coordinate` / `coordinate_out_of_range`; a
+    /// non-negative seed is required and mismatched open stores report
+    /// `seed_mismatch`. With no world loaded the result is `ok = true`,
+    /// `available = false`, `reason = "no_world"` and no fabricated score.
+    ///
+    /// When available, `score` / `value` mirror `core_city::land_value` over
+    /// the exact signal helpers used by [`Self::refresh_land_values`]:
+    /// operational service and utility coverage, park zone share in the 64 m
+    /// neighborhood, crime safety equal to police coverage, nearest completed
+    /// industry proximity, road noise, and the live condition of a completed
+    /// placement whose footprint contains the point (pristine `1.0` on open
+    /// ground). At a completed placement's centre the score matches that
+    /// placement's cached `land_value_state()` row. `rent_factor` is the
+    /// clamped multiplier and the two per-m² rents use `core_city::monthly_rent`.
+    /// This is a derived read: it never ticks, writes a store, opens the
+    /// optional cache, or changes a save/checksum, including under D-035
+    /// read-only inspection.
+    #[func]
+    fn land_value_cell(&self, seed: i64, cell_x: f64, cell_z: f64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let (cell_x, cell_z) = match land_value_cell_coordinates(cell_x, cell_z) {
+            Ok(cells) => cells,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        match self.land_value_cell_report(seed, cell_x, cell_z) {
+            Ok(report) => land_value_cell_payload(&report),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Engine-free assessment behind [`Self::land_value_cell`].
+    fn land_value_cell_report(
+        &self,
+        seed: u64,
+        cell_x: i64,
+        cell_z: i64,
+    ) -> Result<LandValueCellReport, (&'static str, String)> {
+        let point = [cell_x as f32, cell_z as f32];
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if world.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now_s = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if services
+            .as_ref()
+            .is_some_and(|services| services.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the services store belongs to a different seed".to_string(),
+            ));
+        }
+        let utilities = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if utilities
+            .as_ref()
+            .is_some_and(|utilities| utilities.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the utilities store belongs to a different seed".to_string(),
+            ));
+        }
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        if zones.as_ref().is_some_and(|zones| zones.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "zones belong to a different seed".to_string(),
+            ));
+        }
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the road store belongs to a different seed".to_string(),
+            ));
+        }
+        let land_values = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if land_values.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the land value store belongs to a different seed".to_string(),
+            ));
+        }
+        let land_values_open = land_values.as_ref().is_some_and(|store| store.seed == seed);
+        let Some(placements) = world.as_ref() else {
+            return Ok(LandValueCellReport {
+                seed,
+                cell_x,
+                cell_z,
+                placement_id: None,
+                input: None,
+                score: None,
+                land_values_open,
+                reason: "no_world",
+            });
+        };
+
+        let mut industry_centers: Vec<(u64, [f32; 2])> = Vec::new();
+        let mut occupying: Option<(u64, f32)> = None;
+        for placement in &placements.placements {
+            let Some(site) = construction.site(placement.id) else {
+                continue;
+            };
+            if !site.is_complete() {
+                continue;
+            }
+            let center = [placement.center[0], placement.center[2]];
+            if placement_is_industry(placement, services.as_ref(), utilities.as_ref()) {
+                industry_centers.push((placement.id, center));
+            }
+            let half_x = if placement.footprint_m[0].is_finite() {
+                (placement.footprint_m[0] * 0.5).max(0.0)
+            } else {
+                0.0
+            };
+            let half_z = if placement.footprint_m[1].is_finite() {
+                (placement.footprint_m[1] * 0.5).max(0.0)
+            } else {
+                0.0
+            };
+            let contains =
+                (center[0] - point[0]).abs() <= half_x && (center[1] - point[1]).abs() <= half_z;
+            if contains && occupying.is_none_or(|(current_id, _)| placement.id < current_id) {
+                occupying = Some((
+                    placement.id,
+                    placement.condition_at(site.completed_at_s, now_s),
+                ));
+            }
+        }
+        let (placement_id, condition) = match occupying {
+            Some((id, condition)) => (Some(id), condition),
+            None => (None, 1.0),
+        };
+        let school_coverage =
+            service_coverage_at(services.as_ref(), seed, point, ServiceKind::School);
+        let clinic_coverage =
+            service_coverage_at(services.as_ref(), seed, point, ServiceKind::Clinic);
+        let fire_coverage = service_coverage_at(services.as_ref(), seed, point, ServiceKind::Fire);
+        let police_coverage =
+            service_coverage_at(services.as_ref(), seed, point, ServiceKind::Police);
+        let water_coverage =
+            utility_coverage_at(utilities.as_ref(), seed, point, UtilityKind::Water);
+        let power_coverage =
+            utility_coverage_at(utilities.as_ref(), seed, point, UtilityKind::Power);
+        let park_share = park_share_at(zones.as_ref(), seed, point);
+        let industry_proximity =
+            industry_proximity_at(&industry_centers, placement_id.unwrap_or(u64::MAX), point);
+        let road_noise = road_noise_at(roads.as_ref(), seed, point);
+        let input = LandValueInput {
+            school_coverage,
+            clinic_coverage,
+            fire_coverage,
+            police_coverage,
+            water_coverage,
+            power_coverage,
+            park_share,
+            crime_safety: police_coverage,
+            industry_proximity,
+            road_noise,
+            condition,
+        }
+        .sanitized();
+        let score = core_city::land_value(&input);
+        Ok(LandValueCellReport {
+            seed,
+            cell_x,
+            cell_z,
+            placement_id,
+            input: Some(input),
+            score: Some(score),
+            land_values_open,
+            reason: "",
+        })
+    }
+
     /// Refresh cached land values and rents for every completed placement.
     ///
     /// Signals come from operational service and utility sites, park zone
@@ -26084,6 +26289,140 @@ fn land_value_row_payload(placement_id: u64, entry: &LandValueEntry) -> VarDicti
     row
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct LandValueCellReport {
+    seed: u64,
+    cell_x: i64,
+    cell_z: i64,
+    placement_id: Option<u64>,
+    input: Option<LandValueInput>,
+    score: Option<f32>,
+    land_values_open: bool,
+    reason: &'static str,
+}
+
+fn land_value_cell_coordinates(
+    cell_x: f64,
+    cell_z: f64,
+) -> Result<(i64, i64), (&'static str, &'static str)> {
+    for value in [cell_x, cell_z] {
+        if !value.is_finite() || value.fract() != 0.0 {
+            return Err((
+                "invalid_coordinate",
+                "land value cell coordinates must be finite whole metres",
+            ));
+        }
+        if value.abs() > f64::from(MAX_WORLD_COORD_M) {
+            return Err((
+                "coordinate_out_of_range",
+                "land value cell coordinates must be within ±1,000,000 m",
+            ));
+        }
+    }
+    Ok((cell_x as i64, cell_z as i64))
+}
+
+fn land_value_cell_checksum(
+    seed: u64,
+    cell_x: i64,
+    cell_z: i64,
+    placement_id: Option<u64>,
+    input: Option<&LandValueInput>,
+    score: Option<f32>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    fnv1a_push(&mut hash, &seed.to_le_bytes());
+    fnv1a_push(&mut hash, &cell_x.to_le_bytes());
+    fnv1a_push(&mut hash, &cell_z.to_le_bytes());
+    match placement_id {
+        Some(id) => {
+            fnv1a_push(&mut hash, &[1]);
+            fnv1a_push(&mut hash, &id.to_le_bytes());
+        }
+        None => fnv1a_push(&mut hash, &[0]),
+    }
+    match (input, score) {
+        (Some(input), Some(score)) => {
+            fnv1a_push(&mut hash, &[1]);
+            fnv1a_push(&mut hash, &score.to_bits().to_le_bytes());
+            for value in [
+                input.school_coverage,
+                input.clinic_coverage,
+                input.fire_coverage,
+                input.police_coverage,
+                input.water_coverage,
+                input.power_coverage,
+                input.park_share,
+                input.crime_safety,
+                input.industry_proximity,
+                input.road_noise,
+                input.condition,
+            ] {
+                fnv1a_push(&mut hash, &value.to_bits().to_le_bytes());
+            }
+        }
+        _ => fnv1a_push(&mut hash, &[0]),
+    }
+    hash
+}
+
+fn land_value_cell_payload(report: &LandValueCellReport) -> VarDictionary {
+    let available = report.input.is_some() && report.score.is_some();
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("available", available);
+    result.set("reason", &GString::from(report.reason));
+    result.set("seed", report.seed as i64);
+    result.set("cell_x", report.cell_x);
+    result.set("cell_z", report.cell_z);
+    result.set("cell_m", 1.0);
+    result.set(
+        "center",
+        &PackedFloat32Array::from(vec![report.cell_x as f32, report.cell_z as f32]),
+    );
+    result.set(
+        "placement_id",
+        report.placement_id.map_or(-1, |id| id as i64),
+    );
+    result.set("land_values_open", report.land_values_open);
+    result.set(
+        "checksum",
+        &GString::from(&format!(
+            "{:016x}",
+            land_value_cell_checksum(
+                report.seed,
+                report.cell_x,
+                report.cell_z,
+                report.placement_id,
+                report.input.as_ref(),
+                report.score,
+            )
+        )),
+    );
+    if let (Some(input), Some(score)) = (report.input.as_ref(), report.score) {
+        result.set("score", f64::from(score));
+        result.set("value", f64::from(score));
+        result.set("rent_factor", f64::from(score));
+        result.set(
+            "rent_residential_per_m2_month",
+            core_city::monthly_rent(1.0, score, RentKind::Residential),
+        );
+        result.set(
+            "rent_business_per_m2_month",
+            core_city::monthly_rent(1.0, score, RentKind::Business),
+        );
+        result.set("signals", &land_value_signals_payload(input).to_variant());
+    } else {
+        result.set("score", &Variant::nil());
+        result.set("value", &Variant::nil());
+        result.set("rent_factor", &Variant::nil());
+        result.set("rent_residential_per_m2_month", &Variant::nil());
+        result.set("rent_business_per_m2_month", &Variant::nil());
+        result.set("signals", &VarDictionary::new().to_variant());
+    }
+    result
+}
+
 fn land_value_closed_payload() -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -34221,6 +34560,389 @@ mod tests {
         assert!(core.land_values.lock().expect("land values").is_some());
         assert!(core.world_clear_placements());
         assert!(core.land_values.lock().expect("land values").is_none());
+    }
+
+    fn land_value_cell_harness(seed: u64) -> TownsmithCore {
+        let core = land_value_harness(
+            seed,
+            &[
+                (20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage"),
+                (140.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage"),
+                (156.0, 20.0, 10.0, 8.0, 0, 8, "base:workshop"),
+                (500.0, 500.0, 10.0, 8.0, 4, 0, "base:cottage"),
+            ],
+        );
+        {
+            let mut world = core.world.lock().expect("world");
+            let store = world.as_mut().expect("world store");
+            let worn = store
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == 2)
+                .expect("second home");
+            worn.condition = 0.4;
+        }
+        let mut services = ServiceStore::new(seed);
+        for (id, kind) in [
+            (90, ServiceKind::School),
+            (91, ServiceKind::Clinic),
+            (92, ServiceKind::Fire),
+            (93, ServiceKind::Police),
+        ] {
+            services
+                .add_site(id, kind, ServiceTier::Basic, [20.0, 0.0, 20.0])
+                .expect("service site");
+        }
+        *core.services.lock().expect("services") = Some(services);
+        let mut utilities = UtilityStore::new(seed);
+        for (id, kind) in [(94, UtilityKind::Water), (95, UtilityKind::Power)] {
+            utilities
+                .add_site(id, kind, [20.0, 0.0, 20.0])
+                .expect("utility site");
+        }
+        *core.utilities.lock().expect("utilities") = Some(utilities);
+        let mut zones = ZoneStore::new(seed);
+        zones
+            .paint(&[[4, 4], [5, 4], [4, 5]], ZoneKind::Park)
+            .expect("park cells");
+        zones
+            .paint(&[[5, 5]], ZoneKind::Residential)
+            .expect("residential cell");
+        *core.zones.lock().expect("zones") = Some(zones);
+        let mut roads = RoadStore::new(seed);
+        for (start, end) in [([130, 20], [150, 20]), ([300, 20], [320, 20])] {
+            roads
+                .add(
+                    &RoadRequest {
+                        start,
+                        end,
+                        width_m: 8,
+                        one_way: false,
+                    },
+                    |_, _| 40,
+                )
+                .expect("road");
+        }
+        *core.roads.lock().expect("roads") = Some(roads);
+        core
+    }
+
+    fn land_value_cell_snapshot(
+        core: &TownsmithCore,
+    ) -> (u64, u64, u64, u64, u64, u64, bool, usize, u64) {
+        let world = core.world.lock().expect("world");
+        let construction = core.construction.lock().expect("construction");
+        let services = core.services.lock().expect("services");
+        let utilities = core.utilities.lock().expect("utilities");
+        let zones = core.zones.lock().expect("zones");
+        let roads = core.roads.lock().expect("roads");
+        let land_values = core.land_values.lock().expect("land values");
+        (
+            world.as_ref().map_or(0, PlacementStore::checksum),
+            construction.checksum(),
+            services.as_ref().map_or(0, ServiceStore::checksum),
+            utilities.as_ref().map_or(0, UtilityStore::checksum),
+            zones.as_ref().map_or(0, ZoneStore::checksum),
+            roads.as_ref().map_or(0, RoadStore::checksum),
+            land_values.is_some(),
+            land_values.as_ref().map_or(0, LandValueStore::count),
+            land_values.as_ref().map_or(0, LandValueStore::checksum),
+        )
+    }
+
+    fn land_value_cell_for_test(
+        core: &TownsmithCore,
+        seed: i64,
+        cell_x: f64,
+        cell_z: f64,
+    ) -> Result<LandValueCellReport, String> {
+        let seed = u64::try_from(seed).map_err(|_| "invalid_seed".to_string())?;
+        let (cell_x, cell_z) =
+            land_value_cell_coordinates(cell_x, cell_z).map_err(|(code, _)| code.to_string())?;
+        core.land_value_cell_report(seed, cell_x, cell_z)
+            .map_err(|(code, _)| code.to_string())
+    }
+
+    fn report_signal(report: &LandValueCellReport) -> &LandValueInput {
+        report.input.as_ref().expect("available input")
+    }
+
+    fn report_checksum(report: &LandValueCellReport) -> u64 {
+        land_value_cell_checksum(
+            report.seed,
+            report.cell_x,
+            report.cell_z,
+            report.placement_id,
+            report.input.as_ref(),
+            report.score,
+        )
+    }
+
+    #[test]
+    fn land_value_cell_matches_cached_land_value_rows_and_representative_cells() {
+        let seed = 2026;
+        let core = land_value_cell_harness(seed);
+        core.refresh_land_values(seed).expect("refresh cache");
+        let store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        let centers: Vec<(u64, f64, f64)> = {
+            let world = core.world.lock().expect("world");
+            world
+                .as_ref()
+                .expect("world")
+                .placements
+                .iter()
+                .map(|placement| {
+                    (
+                        placement.id,
+                        f64::from(placement.center[0]),
+                        f64::from(placement.center[2]),
+                    )
+                })
+                .collect()
+        };
+        // `land_value_state()` renders exactly these cached entries and their
+        // cached signals; compare the derived cell report against that oracle.
+        for (id, x, z) in &centers {
+            let report = land_value_cell_for_test(&core, seed as i64, *x, *z).expect("report");
+            assert_eq!(report.seed, seed);
+            assert_eq!(report.cell_x, *x as i64);
+            assert_eq!(report.cell_z, *z as i64);
+            assert_eq!(report.placement_id, Some(*id));
+            assert!(report.land_values_open);
+            assert_eq!(report.reason, "");
+            let entry = store.entry(*id).expect("cached placement");
+            assert_eq!(report.input, Some(entry.input));
+            let score = report.score.expect("score");
+            assert_eq!(
+                score.to_bits(),
+                entry.value.to_bits(),
+                "exact score parity for {id}"
+            );
+            assert_eq!(
+                core_city::monthly_rent(1.0, score, RentKind::Residential),
+                core_city::monthly_rent(1.0, entry.value, RentKind::Residential)
+            );
+            assert_eq!(
+                core_city::monthly_rent(1.0, score, RentKind::Business),
+                core_city::monthly_rent(1.0, entry.value, RentKind::Business)
+            );
+            let first = report_checksum(&report);
+            let repeat = land_value_cell_for_test(&core, seed as i64, *x, *z).expect("repeat");
+            assert_eq!(first, report_checksum(&repeat));
+        }
+
+        // Good serviced/park home: all services/utilities, park share 0.75.
+        let good = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("good");
+        assert!((good.score.expect("score") - 2.925).abs() < 1e-5);
+        let input = report_signal(&good);
+        assert_eq!(input.school_coverage, 1.0);
+        assert_eq!(input.clinic_coverage, 1.0);
+        assert_eq!(input.fire_coverage, 1.0);
+        assert_eq!(input.police_coverage, 1.0);
+        assert_eq!(input.water_coverage, 1.0);
+        assert_eq!(input.power_coverage, 1.0);
+        assert_eq!(input.crime_safety, 1.0);
+        assert_eq!(input.condition, 1.0);
+        assert!((input.park_share - 0.75).abs() < 1e-6);
+        assert_eq!(input.industry_proximity, 0.0);
+        assert_eq!(input.road_noise, 0.0);
+        assert_eq!(input.crime_safety, input.police_coverage);
+
+        // Park cell inside the same home footprint uses the same live signals.
+        let park = land_value_cell_for_test(&core, seed as i64, 18.0, 18.0).expect("park");
+        assert_eq!(park.placement_id, Some(1));
+        assert!((report_signal(&park).park_share - 0.75).abs() < 1e-6);
+        assert_eq!(
+            park.score.expect("score").to_bits(),
+            good.score.unwrap().to_bits()
+        );
+
+        // Worn home beside completed industry and a road.
+        let noisy = land_value_cell_for_test(&core, seed as i64, 140.0, 20.0).expect("noisy");
+        assert_eq!(noisy.placement_id, Some(2));
+        let input = report_signal(&noisy);
+        assert!((input.industry_proximity - 0.75).abs() < 1e-6);
+        assert_eq!(input.road_noise, 1.0);
+        assert!((input.condition - 0.4).abs() < 1e-6);
+        assert!(noisy.score.expect("score") < good.score.expect("score"));
+        assert_eq!(input.crime_safety, input.police_coverage);
+
+        // Partial coverage: school/clinic/fire/police cover 170 m, utilities do
+        // not; at exactly 150 m the inclusive utilities still cover.
+        let partial = land_value_cell_for_test(&core, seed as i64, 20.0, 190.0).expect("partial");
+        assert_eq!(partial.placement_id, None);
+        let input = report_signal(&partial);
+        assert_eq!(input.school_coverage, 1.0);
+        assert_eq!(input.clinic_coverage, 1.0);
+        assert_eq!(input.fire_coverage, 1.0);
+        assert_eq!(input.police_coverage, 1.0);
+        assert_eq!(input.water_coverage, 0.0);
+        assert_eq!(input.power_coverage, 0.0);
+        assert_eq!(input.park_share, 0.0);
+        assert_eq!(input.industry_proximity, 0.0);
+        assert_eq!(input.road_noise, 0.0);
+        assert_eq!(input.condition, 1.0);
+        assert_eq!(input.crime_safety, input.police_coverage);
+        let utility_edge = land_value_cell_for_test(&core, seed as i64, 20.0, 170.0).expect("edge");
+        assert_eq!(report_signal(&utility_edge).water_coverage, 1.0);
+        assert_eq!(report_signal(&utility_edge).power_coverage, 1.0);
+        assert_eq!(utility_edge.placement_id, None);
+
+        // Road-only cell: noise 1.0 and pristine condition score 0.6.
+        let road_only = land_value_cell_for_test(&core, seed as i64, 310.0, 20.0).expect("road");
+        assert_eq!(road_only.placement_id, None);
+        assert_eq!(report_signal(&road_only).road_noise, 1.0);
+        assert_eq!(report_signal(&road_only).condition, 1.0);
+        assert!((road_only.score.expect("score") - 0.6).abs() < 1e-6);
+
+        // Far empty cell is neutral: score 1.0, residential/business per-m² rent.
+        let neutral = land_value_cell_for_test(&core, seed as i64, 400.0, 400.0).expect("neutral");
+        assert_eq!(neutral.placement_id, None);
+        let score = neutral.score.expect("score");
+        assert_eq!(score, 1.0);
+        let input = report_signal(&neutral);
+        assert_eq!(input.condition, 1.0);
+        assert_eq!(input.school_coverage, 0.0);
+        assert_eq!(input.clinic_coverage, 0.0);
+        assert_eq!(input.fire_coverage, 0.0);
+        assert_eq!(input.police_coverage, 0.0);
+        assert_eq!(input.water_coverage, 0.0);
+        assert_eq!(input.power_coverage, 0.0);
+        assert_eq!(input.park_share, 0.0);
+        assert_eq!(input.crime_safety, 0.0);
+        assert_eq!(input.industry_proximity, 0.0);
+        assert_eq!(input.road_noise, 0.0);
+        assert_eq!(
+            core_city::monthly_rent(1.0, score, RentKind::Residential),
+            12.0
+        );
+        assert_eq!(
+            core_city::monthly_rent(1.0, score, RentKind::Business),
+            20.0
+        );
+    }
+
+    #[test]
+    fn land_value_cell_rejects_invalid_coordinates_and_seed_mismatch() {
+        let seed = 2026;
+        let core = land_value_cell_harness(seed);
+        let before = land_value_cell_snapshot(&core);
+        let cases = [
+            (-1_i64, 0.0, 0.0, "invalid_seed"),
+            (seed as i64, f64::NAN, 0.0, "invalid_coordinate"),
+            (seed as i64, 0.0, f64::INFINITY, "invalid_coordinate"),
+            (seed as i64, f64::NEG_INFINITY, 0.0, "invalid_coordinate"),
+            (seed as i64, 1.5, 0.0, "invalid_coordinate"),
+            (seed as i64, 0.0, -0.25, "invalid_coordinate"),
+            (seed as i64, 1_000_001.0, 0.0, "coordinate_out_of_range"),
+            (seed as i64, 0.0, -1_000_001.0, "coordinate_out_of_range"),
+            (2027, 0.0, 0.0, "seed_mismatch"),
+        ];
+        for (seed_arg, x, z, code) in cases {
+            let result = land_value_cell_for_test(&core, seed_arg, x, z);
+            assert_eq!(result.expect_err("rejected"), code, "({x}, {z})");
+        }
+        assert_eq!(land_value_cell_snapshot(&core), before);
+
+        // Inclusive world bounds remain valid cells.
+        for (x, z) in [
+            (1_000_000.0, 0.0),
+            (-1_000_000.0, 0.0),
+            (0.0, 1_000_000.0),
+            (0.0, -1_000_000.0),
+        ] {
+            let result = land_value_cell_for_test(&core, seed as i64, x, z).expect("bounds");
+            assert_eq!(result.cell_x, x as i64);
+            assert_eq!(result.cell_z, z as i64);
+            assert_eq!(result.score, Some(1.0));
+        }
+        assert_eq!(land_value_cell_snapshot(&core), before);
+
+        // A mismatched aux store is rejected too.
+        let mut services = ServiceStore::new(seed + 1);
+        services
+            .add_site(90, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("site");
+        *core.services.lock().expect("services") = Some(services);
+        let mismatch = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0);
+        assert_eq!(mismatch.expect_err("seed mismatch"), "seed_mismatch");
+    }
+
+    #[test]
+    fn land_value_cell_is_read_only_deterministic_and_handles_unloaded() {
+        let seed = 2026;
+        let fresh = TownsmithCore::default();
+        let unloaded = fresh
+            .land_value_cell_report(seed, 0, 0)
+            .expect("unloaded report");
+        assert_eq!(unloaded.reason, "no_world");
+        assert_eq!(unloaded.placement_id, None);
+        assert_eq!(unloaded.input, None);
+        assert_eq!(unloaded.score, None);
+        assert!(!unloaded.land_values_open);
+
+        // Derived query on a live world works with the optional cache closed
+        // and never lazily opens or mutates any store.
+        let core = land_value_cell_harness(seed);
+        let before = land_value_cell_snapshot(&core);
+        assert!(!core.land_values.lock().expect("land values").is_some());
+        let cells = [
+            (20.0, 20.0),
+            (140.0, 20.0),
+            (310.0, 20.0),
+            (400.0, 400.0),
+            (20.0, 190.0),
+        ];
+        let forward: Vec<(f32, u64)> = cells
+            .iter()
+            .map(|&(x, z)| {
+                let report = land_value_cell_for_test(&core, seed as i64, x, z).expect("available");
+                assert!(report.input.is_some());
+                assert!(!report.land_values_open);
+                (report.score.expect("score"), report_checksum(&report))
+            })
+            .collect();
+        for (index, &(x, z)) in cells.iter().enumerate().rev() {
+            let repeat = land_value_cell_for_test(&core, seed as i64, x, z).expect("repeat");
+            assert_eq!(
+                repeat.score.expect("score").to_bits(),
+                forward[index].0.to_bits()
+            );
+            assert_eq!(report_checksum(&repeat), forward[index].1);
+        }
+        assert_eq!(land_value_cell_snapshot(&core), before);
+
+        // Repeated queries are stable and side-effect free.
+        for _ in 0..128 {
+            for &(x, z) in &cells {
+                let _ = land_value_cell_for_test(&core, seed as i64, x, z).expect("repeat");
+            }
+        }
+        assert_eq!(land_value_cell_snapshot(&core), before);
+        assert!(!core.land_values.lock().expect("land values").is_some());
+
+        // Q-129 read-only inspection remains available and writes nothing,
+        // both closed and with an already-populated cache.
+        *core.world_content_read_only.lock().expect("read only") = true;
+        let read_only =
+            land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("read only");
+        assert!((read_only.score.expect("score") - 2.925).abs() < 1e-5);
+        assert_eq!(land_value_cell_snapshot(&core), before);
+        *core.world_content_read_only.lock().expect("read only") = false;
+
+        core.refresh_land_values(seed).expect("refresh");
+        let populated = land_value_cell_snapshot(&core);
+        *core.world_content_read_only.lock().expect("read only") = true;
+        let cached = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("cached");
+        assert!(cached.land_values_open);
+        assert!((cached.score.expect("score") - 2.925).abs() < 1e-5);
+        assert_eq!(land_value_cell_snapshot(&core), populated);
+        *core.world_content_read_only.lock().expect("read only") = false;
     }
 
     #[test]
