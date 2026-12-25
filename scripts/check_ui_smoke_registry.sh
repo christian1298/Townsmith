@@ -12,15 +12,31 @@
 # duplicate or malformed, and that allowlist entries are not stale.
 #
 # Usage:
-#   ./scripts/check_ui_smoke_registry.sh
-#   ./scripts/check_ui_smoke_registry.sh --self-test
+#   ./scripts/check_ui_smoke_registry.sh [--json]
+#   ./scripts/check_ui_smoke_registry.sh --self-test [--json]
 #
-# Success prints one deterministic line:
+# Text mode is unchanged: success prints one deterministic line
 #   UI_SMOKE_REGISTRY status=ok scripts=<n> registered=<n> m0=<n> ci=<n> allowlisted=<n> missing=0 duplicate=0 unregistered=0 stale=0 malformed=0
-#
 # Drift prints UI_SMOKE_REGISTRY status=error ... plus one detail line per
 # problem on stderr and exits 1. Invalid arguments exit 2.
-# --self-test runs deterministic synthetic fixtures and ends with:
+#
+# --json prints exactly one compact strict-JSON object on stdout (one line,
+# deterministic key order; human diagnostics stay on stderr):
+#   success: {"status":"ok","scripts":<n>,"registered":<n>,"m0":<n>,"ci":<n>,"allowlisted":<n>,"missing":0,"duplicate":0,"unregistered":0,"stale":0,"malformed":0}
+#   drift:   {"status":"error","code":"<code>","message":"<bounded details>","scripts":...,"registered":...,"m0":...,"ci":...,"allowlisted":...,"missing":...,"duplicate":...,"unregistered":...,"stale":...,"malformed":...}
+#   fatal:   {"status":"error","code":"<code>","message":"<bounded details>"}
+#   usage:   {"status":"error","code":"invalid_arguments","message":"<bounded details>"} (exit 2)
+# Drift codes include malformed_allowlist, duplicate_registry, missing_script,
+# non_executable_script, stale_allowlist, duplicate_allowlist, and
+# unregistered_smoke (the first diagnostic in sorted order). Fatal codes
+# include registry_command_failed, m0_list_failed, missing_ci, ci_parse_failed,
+# missing_allowlist, and git_failed. No non-finite numbers are emitted.
+#
+# Arguments are strict: only --json and --self-test (each at most once) are
+# accepted. --self-test --json prints {"status":"ok","cases":<n>}. Duplicate
+# flags, --json=VALUE, unknown flags, and positionals exit 2; when --json was
+# requested the error is also emitted as a strict JSON object on stdout.
+# --self-test runs deterministic synthetic fixtures and in text mode ends with:
 #   UI_SMOKE_REGISTRY_SELFTEST cases=<n> status=ok
 set -euo pipefail
 
@@ -28,39 +44,158 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALLOWLIST="$ROOT/scripts/ui_smoke_registry_allowlist.txt"
 CI_FILE="$ROOT/.github/workflows/ci.yml"
 
-usage() {
-	sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+# Collapse a diagnostic into one line and bound it.
+bounded() {
+	local text="$1" max="${2:-240}"
+	text="${text//$'\n'/ }"
+	text="${text//$'\r'/ }"
+	text="${text//$'\t'/ }"
+	if (( ${#text} > max )); then
+		text="${text:0:max-3}..."
+	fi
+	printf '%s' "$text"
 }
 
-SELF_TEST=0
+# Escape a value for a strict JSON string.
+json_escape() {
+	local LC_ALL=C
+	local text="$1" out="" ch i code
+	for ((i = 0; i < ${#text}; i++)); do
+		ch="${text:i:1}"
+		case "$ch" in
+			'\') out+='\\' ;;
+			'"') out+='\"' ;;
+			$'\n') out+='\n' ;;
+			$'\r') out+='\r' ;;
+			$'\t') out+='\t' ;;
+			$'\b') out+='\b' ;;
+			$'\f') out+='\f' ;;
+			*)
+				printf -v code '%d' "'$ch"
+				if (( code < 32 )); then
+					printf -v ch '\\u%04x' "$code"
+				fi
+				out+="$ch"
+				;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+usage() {
+	awk 'NR == 1 { next } /^set -euo pipefail$/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
+}
+
+usage_error() {
+	local message="$1"
+	printf 'check_ui_smoke_registry.sh: %s\n' "$(bounded "$message" 240)" >&2
+	if (( JSON_HINT )); then
+		printf '{"status":"error","code":"invalid_arguments","message":"%s"}\n' \
+			"$(json_escape "$(bounded "$message" 512)")"
+	fi
+	exit 2
+}
+
+JSON_HINT=0
 for arg in "$@"; do
 	case "$arg" in
+		--json | --json=*) JSON_HINT=1 ;;
+	esac
+done
+
+JSON=0
+SELF_TEST=0
+HELP=0
+for arg in "$@"; do
+	case "$arg" in
+		--json)
+			if (( JSON )); then usage_error "duplicate argument: --json"; fi
+			JSON=1
+			;;
+		--json=*)
+			usage_error "--json does not take a value: $arg"
+			;;
 		--self-test)
-			if (( SELF_TEST )); then
-				echo "check_ui_smoke_registry.sh: duplicate argument: --self-test" >&2
-				exit 2
-			fi
+			if (( SELF_TEST )); then usage_error "duplicate argument: --self-test"; fi
 			SELF_TEST=1
 			;;
-		-h|--help)
-			usage
-			exit 0
+		--self-test=*)
+			usage_error "--self-test does not take a value: $arg"
+			;;
+		-h | --help)
+			if (( HELP )); then usage_error "duplicate argument: $arg"; fi
+			HELP=1
 			;;
 		--*)
-			echo "check_ui_smoke_registry.sh: unknown argument: $arg" >&2
-			exit 2
+			usage_error "unknown argument: $arg"
 			;;
 		*)
-			echo "check_ui_smoke_registry.sh: unexpected positional argument: $arg" >&2
-			exit 2
+			usage_error "unexpected positional argument: $arg"
 			;;
 	esac
 done
+if (( HELP )); then
+	if (( JSON || SELF_TEST )); then
+		usage_error "invalid combination: --help cannot be combined with other arguments"
+	fi
+	usage
+	exit 0
+fi
 
 self_test() {
 	SELFTEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/townsmith-ui-registry-guard.XXXXXX")"
 	trap 'rm -rf "${SELFTEST_TMP:-}"' EXIT
 	local tmp="$SELFTEST_TMP"
+	local validator="$tmp/validate_json.py"
+
+	cat >"$validator" <<'PY'
+import json
+import math
+import sys
+
+raw = sys.stdin.buffer.read()
+if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+    raise SystemExit("not exactly one trailing-newline-terminated line")
+text = raw[:-1].decode("utf-8")
+
+
+def reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def no_duplicates(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+try:
+    doc = json.loads(text, parse_constant=reject_constant, object_pairs_hook=no_duplicates)
+except Exception as error:
+    raise SystemExit(f"strict JSON parse failed: {error}")
+if not isinstance(doc, dict):
+    raise SystemExit("top-level JSON is not an object")
+
+
+def check_finite(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        raise SystemExit("non-finite number in JSON")
+    if isinstance(value, dict):
+        for item in value.values():
+            check_finite(item)
+    elif isinstance(value, list):
+        for item in value:
+            check_finite(item)
+
+
+check_finite(doc)
+canonical = json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
+if canonical != text:
+    raise SystemExit(f"not compact canonical JSON: {canonical!r}")
+PY
 
 	local cases=0
 	local err_file="$tmp/stderr"
@@ -68,20 +203,27 @@ self_test() {
 	local rc=0
 
 	fail() {
+		local message="$1: reason=$2${3:+ ($3)}"
 		printf 'UI_SMOKE_REGISTRY_SELFTEST case=%s status=fail reason=%s\n' "$1" "$2" >&2
 		if [[ -n "${3:-}" ]]; then printf '%s\n' "$3" >&2; fi
+		if (( JSON )); then
+			printf '{"status":"error","code":"selftest_failed","message":"%s"}\n' \
+				"$(json_escape "$(bounded "$message" 512)")"
+		fi
 		exit 1
 	}
 	pass() {
 		cases=$((cases + 1))
+		if (( JSON )); then return 0; fi
 		printf 'UI_SMOKE_REGISTRY_SELFTEST case=%s status=ok\n' "$1"
 	}
 	run_case() {
 		local script="$1"
+		shift
 		out=""
 		rc=0
 		set +e
-		out="$(bash "$script" 2>"$err_file")" || rc=$?
+		out="$(bash "$script" "$@" 2>"$err_file")" || rc=$?
 		set -e
 	}
 	expect_rc() {
@@ -94,6 +236,19 @@ self_test() {
 		local err
 		err="$(cat "$err_file")"
 		[[ "$err" == *"$2"* ]] || fail "$1" "missing-stderr:$2" "actual: $err"
+	}
+	expect_json_line() {
+		local name="$1" expected="$2"
+		[[ "$out" == "$expected" ]] ||
+			fail "$name" "unexpected-json" "expected: $expected"$'\n'"actual: $out"
+		printf '%s\n' "$out" | python3 "$validator" ||
+			fail "$name" "strict-json-rejected" "output: $out"
+	}
+	expect_invalid_json() {
+		local name="$1" sample="$2"
+		if printf '%s\n' "$sample" | python3 "$validator" >/dev/null 2>&1; then
+			fail "$name" "strict-parser-accepted-invalid-json" "$sample"
+		fi
 	}
 
 	local base="$tmp/base"
@@ -292,7 +447,67 @@ SH
 	[[ -z "$arg_out" ]] || fail unknown_argument "expected-empty-stdout" "$arg_out"
 	pass unknown_argument
 
-	printf 'UI_SMOKE_REGISTRY_SELFTEST cases=%s status=ok\n' "$cases"
+	# JSON mode: one compact strict object on stdout matching the text summary.
+	run_case "$base/scripts/check_ui_smoke_registry.sh" --json
+	expect_rc json_success 0
+	expect_json_line json_success '{"status":"ok","scripts":4,"registered":1,"m0":1,"ci":1,"allowlisted":1,"missing":0,"duplicate":0,"unregistered":0,"stale":0,"malformed":0}'
+	[[ ! -s "$err_file" ]] || fail json_success expected-empty-stderr "$(cat "$err_file")"
+	pass json_success
+
+	# Drift JSON encodes counts, stable code, and bounded message.
+	run_case "$missing/scripts/check_ui_smoke_registry.sh" --json
+	expect_rc json_drift 1
+	expect_json_line json_drift '{"status":"error","code":"unregistered_smoke","message":"scripts/smoke_epsilon.sh is not registered in scripts/run_standalone_ui_smokes.sh, the M0 list, CI, or scripts/ui_smoke_registry_allowlist.txt","scripts":5,"registered":1,"m0":1,"ci":1,"allowlisted":1,"missing":0,"duplicate":0,"unregistered":1,"stale":0,"malformed":0}'
+	expect_err_contains json_drift "scripts/smoke_epsilon.sh is not registered"
+	pass json_drift
+
+	# Malformed allowlist rows keep the stable malformed_allowlist code.
+	run_case "$malformed/scripts/check_ui_smoke_registry.sh" --json
+	expect_rc json_malformed_allowlist 1
+	expect_json_line json_malformed_allowlist '{"status":"error","code":"malformed_allowlist","message":"malformed allowlist row at line 1; scripts/smoke_delta.sh is not registered in scripts/run_standalone_ui_smokes.sh, the M0 list, CI, or scripts/ui_smoke_registry_allowlist.txt","scripts":4,"registered":1,"m0":1,"ci":1,"allowlisted":0,"missing":0,"duplicate":0,"unregistered":1,"stale":0,"malformed":1}'
+	expect_err_contains json_malformed_allowlist "malformed allowlist row at line 1"
+	pass json_malformed_allowlist
+
+	# Usage errors still exit 2 and print one strict error object with --json.
+	local usage_out="" usage_err=""
+	set +e
+	usage_out="$(bash "$base/scripts/check_ui_smoke_registry.sh" --json --bogus 2>"$err_file")"
+	rc=$?
+	set -e
+	usage_err="$(cat "$err_file")"
+	[[ "$rc" -eq 2 ]] || fail json_usage_error "expected-exit-2-got-$rc" "$usage_out"
+	out="$usage_out"
+	expect_json_line json_usage_error '{"status":"error","code":"invalid_arguments","message":"unknown argument: --bogus"}'
+	[[ "$usage_err" == "check_ui_smoke_registry.sh: unknown argument: --bogus" ]] ||
+		fail json_usage_error unexpected-stderr "$usage_err"
+	pass json_usage_error
+
+	# The strict parser rejects non-finite JSON constants, and all emitted
+	# objects above pass it.
+	expect_invalid_json json_strict_nan '{"status":"ok","scripts":NaN}'
+	expect_invalid_json json_strict_infinity '{"status":"ok","scripts":Infinity}'
+	expect_invalid_json json_strict_neg_infinity '{"status":"ok","scripts":-Infinity}'
+	pass json_strict_parser
+
+	# Text mode markers and diagnostics stay byte-identical.
+	run_case "$base/scripts/check_ui_smoke_registry.sh"
+	expect_rc text_unchanged 0
+	[[ "$out" == 'UI_SMOKE_REGISTRY status=ok scripts=4 registered=1 m0=1 ci=1 allowlisted=1 missing=0 duplicate=0 unregistered=0 stale=0 malformed=0' ]] ||
+		fail text_unchanged unexpected-stdout "$out"
+	[[ ! -s "$err_file" ]] || fail text_unchanged expected-empty-stderr "$(cat "$err_file")"
+	run_case "$missing/scripts/check_ui_smoke_registry.sh"
+	expect_rc text_unchanged_error 1
+	[[ "$out" == 'UI_SMOKE_REGISTRY status=error scripts=5 registered=1 m0=1 ci=1 allowlisted=1 missing=0 duplicate=0 unregistered=1 stale=0 malformed=0' ]] ||
+		fail text_unchanged_error unexpected-stdout "$out"
+	[[ "$(cat "$err_file")" == 'UI_SMOKE_REGISTRY error: scripts/smoke_epsilon.sh is not registered in scripts/run_standalone_ui_smokes.sh, the M0 list, CI, or scripts/ui_smoke_registry_allowlist.txt' ]] ||
+		fail text_unchanged_error unexpected-stderr "$(cat "$err_file")"
+	pass text_unchanged
+
+	if (( JSON )); then
+		printf '{"status":"ok","cases":%d}\n' "$cases"
+	else
+		printf 'UI_SMOKE_REGISTRY_SELFTEST cases=%s status=ok\n' "$cases"
+	fi
 }
 
 if (( SELF_TEST )); then
@@ -314,18 +529,34 @@ duplicate=0
 unregistered=0
 stale=0
 malformed=0
+DIAG_CODES=()
+DIAG_MESSAGES=()
+
+emit_fatal() {
+	local code="$1" message="$2"
+	printf 'UI_SMOKE_REGISTRY error: %s\n' "$message" >&2
+	if (( JSON )); then
+		printf '{"status":"error","code":"%s","message":"%s"}\n' \
+			"$(json_escape "$code")" "$(json_escape "$(bounded "$message" 512)")"
+	fi
+	exit 1
+}
+
+diagnostic() {
+	local code="$1" message="$2"
+	printf 'UI_SMOKE_REGISTRY error: %s\n' "$message" >&2
+	DIAG_CODES+=("$code")
+	DIAG_MESSAGES+=("$message")
+}
 
 if ! registry_raw="$(bash "$ROOT/scripts/run_standalone_ui_smokes.sh" --names 2>&1)"; then
-	echo "UI_SMOKE_REGISTRY error: registry command failed: $registry_raw" >&2
-	exit 1
+	emit_fatal registry_command_failed "registry command failed: $registry_raw"
 fi
 if ! m0_raw="$(bash "$ROOT/scripts/m0_smoke_list.sh" --names 2>&1)"; then
-	echo "UI_SMOKE_REGISTRY error: M0 list command failed: $m0_raw" >&2
-	exit 1
+	emit_fatal m0_list_failed "M0 list command failed: $m0_raw"
 fi
 if [[ ! -f "$CI_FILE" ]]; then
-	echo "UI_SMOKE_REGISTRY error: missing $CI_FILE" >&2
-	exit 1
+	emit_fatal missing_ci "missing $CI_FILE"
 fi
 
 # Registry names: unique, existing, executable scripts/smoke_*.sh.
@@ -333,7 +564,7 @@ while IFS= read -r name; do
 	[[ -n "$name" ]] || continue
 	if [[ -n "${registry[$name]:-}" ]]; then
 		if [[ -z "${registry_duplicates[$name]:-}" ]]; then
-			echo "UI_SMOKE_REGISTRY error: duplicate registry entry: $name" >&2
+			diagnostic duplicate_registry "duplicate registry entry: $name"
 			duplicate=$((duplicate + 1))
 			registry_duplicates["$name"]=1
 		fi
@@ -342,10 +573,10 @@ while IFS= read -r name; do
 	registry["$name"]=1
 	script="$ROOT/scripts/$name.sh"
 	if [[ ! -f "$script" ]]; then
-		echo "UI_SMOKE_REGISTRY error: missing script: scripts/$name.sh" >&2
+		diagnostic missing_script "missing script: scripts/$name.sh"
 		missing=$((missing + 1))
 	elif [[ ! -x "$script" ]]; then
-		echo "UI_SMOKE_REGISTRY error: script is not executable: scripts/$name.sh" >&2
+		diagnostic non_executable_script "script is not executable: scripts/$name.sh"
 		missing=$((missing + 1))
 	fi
 done < <(printf '%s\n' "$registry_raw")
@@ -618,8 +849,7 @@ ci_smoke_names() {
 }
 
 if ! ci_raw="$(ci_smoke_names | LC_ALL=C sort -u)"; then
-	echo "UI_SMOKE_REGISTRY error: CI smoke command parse failed" >&2
-	exit 1
+	emit_fatal ci_parse_failed "CI smoke command parse failed"
 fi
 while IFS= read -r name; do
 	[[ -n "$name" ]] || continue
@@ -628,8 +858,7 @@ done <<<"$ci_raw"
 
 # Explicit allowlist: name<TAB>category<TAB>reason.
 if [[ ! -f "$ALLOWLIST" ]]; then
-	echo "UI_SMOKE_REGISTRY error: missing allowlist: $ALLOWLIST" >&2
-	exit 1
+	emit_fatal missing_allowlist "missing allowlist: $ALLOWLIST"
 fi
 line_no=0
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -639,12 +868,12 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 	if [[ -z "${name:-}" || -z "${category:-}" || -z "${reason:-}" || -n "${extra:-}" ||
 		! "$name" =~ ^smoke_[a-z0-9_]+$ ||
 		! "$category" =~ ^(tooling|bench|server|editor|manual-ui)$ ]]; then
-		echo "UI_SMOKE_REGISTRY error: malformed allowlist row at line $line_no" >&2
+		diagnostic malformed_allowlist "malformed allowlist row at line $line_no"
 		malformed=$((malformed + 1))
 		continue
 	fi
 	if [[ -n "${allow[$name]:-}" ]]; then
-		echo "UI_SMOKE_REGISTRY error: duplicate allowlist entry at line $line_no: $name" >&2
+		diagnostic duplicate_allowlist "duplicate allowlist entry at line $line_no: $name"
 		malformed=$((malformed + 1))
 		continue
 	fi
@@ -653,8 +882,7 @@ done <"$ALLOWLIST"
 
 # Every tracked scripts/smoke_*.sh must be accounted for.
 if ! tracked_raw="$(git -C "$ROOT" ls-files --cached -- 'scripts/smoke_*.sh')"; then
-	echo "UI_SMOKE_REGISTRY error: git ls-files failed" >&2
-	exit 1
+	emit_fatal git_failed "git ls-files failed"
 fi
 scripts_count=0
 while IFS= read -r path; do
@@ -668,10 +896,10 @@ done < <(printf '%s\n' "$tracked_raw" | LC_ALL=C sort)
 while IFS= read -r name; do
 	[[ -n "$name" ]] || continue
 	if [[ -z "${tracked[$name]:-}" ]]; then
-		echo "UI_SMOKE_REGISTRY error: stale allowlist entry: $name (scripts/$name.sh is missing or untracked)" >&2
+		diagnostic stale_allowlist "stale allowlist entry: $name (scripts/$name.sh is missing or untracked)"
 		stale=$((stale + 1))
 	elif [[ -n "${registry[$name]:-}" || -n "${m0[$name]:-}" || -n "${ci[$name]:-}" ]]; then
-		echo "UI_SMOKE_REGISTRY error: stale allowlist entry: $name (already covered by registry, M0, or CI)" >&2
+		diagnostic stale_allowlist "stale allowlist entry: $name (already covered by registry, M0, or CI)"
 		stale=$((stale + 1))
 	fi
 done < <(printf '%s\n' "${!allow[@]}" | LC_ALL=C sort)
@@ -680,7 +908,7 @@ done < <(printf '%s\n' "${!allow[@]}" | LC_ALL=C sort)
 while IFS= read -r name; do
 	[[ -n "$name" ]] || continue
 	if [[ -z "${registry[$name]:-}" && -z "${m0[$name]:-}" && -z "${ci[$name]:-}" && -z "${allow[$name]:-}" ]]; then
-		echo "UI_SMOKE_REGISTRY error: scripts/$name.sh is not registered in scripts/run_standalone_ui_smokes.sh, the M0 list, CI, or scripts/ui_smoke_registry_allowlist.txt" >&2
+		diagnostic unregistered_smoke "scripts/$name.sh is not registered in scripts/run_standalone_ui_smokes.sh, the M0 list, CI, or scripts/ui_smoke_registry_allowlist.txt"
 		unregistered=$((unregistered + 1))
 	fi
 done < <(printf '%s\n' "${!tracked[@]}" | LC_ALL=C sort)
@@ -694,7 +922,27 @@ done
 
 summary="scripts=$scripts_count registered=${#registry[@]} m0=${#m0[@]} ci=$ci_count allowlisted=${#allow[@]} missing=$missing duplicate=$duplicate unregistered=$unregistered stale=$stale malformed=$malformed"
 if (( missing || duplicate || unregistered || stale || malformed )); then
-	printf 'UI_SMOKE_REGISTRY status=error %s\n' "$summary"
+	if (( JSON )); then
+		code="${DIAG_CODES[0]:-registry_drift}"
+		message=""
+		for detail in "${DIAG_MESSAGES[@]}"; do
+			if [[ -n "$message" ]]; then message+="; "; fi
+			message+="$detail"
+		done
+		printf '{"status":"error","code":"%s","message":"%s","scripts":%d,"registered":%d,"m0":%d,"ci":%d,"allowlisted":%d,"missing":%d,"duplicate":%d,"unregistered":%d,"stale":%d,"malformed":%d}\n' \
+			"$(json_escape "$code")" \
+			"$(json_escape "$(bounded "$message" 512)")" \
+			"$scripts_count" "${#registry[@]}" "${#m0[@]}" "$ci_count" "${#allow[@]}" \
+			"$missing" "$duplicate" "$unregistered" "$stale" "$malformed"
+	else
+		printf 'UI_SMOKE_REGISTRY status=error %s\n' "$summary"
+	fi
 	exit 1
 fi
-printf 'UI_SMOKE_REGISTRY status=ok %s\n' "$summary"
+if (( JSON )); then
+	printf '{"status":"ok","scripts":%d,"registered":%d,"m0":%d,"ci":%d,"allowlisted":%d,"missing":%d,"duplicate":%d,"unregistered":%d,"stale":%d,"malformed":%d}\n' \
+		"$scripts_count" "${#registry[@]}" "${#m0[@]}" "$ci_count" "${#allow[@]}" \
+		"$missing" "$duplicate" "$unregistered" "$stale" "$malformed"
+else
+	printf 'UI_SMOKE_REGISTRY status=ok %s\n' "$summary"
+fi
