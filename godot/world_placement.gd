@@ -85,6 +85,8 @@ const VoxelMaterials = preload("res://voxel_materials.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const WorldLivePackSmoke = preload("res://world_live_pack_smoke.gd")
+const WorldLivePackSelectionSmoke = preload("res://world_live_pack_selection_smoke.gd")
+const LivePackSelection = preload("res://live_pack_selection.gd")
 const SlotMetadataSmoke = preload("res://slot_metadata_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
@@ -1413,6 +1415,9 @@ var blueprint_info_cache: Dictionary = {}
 ## Process-only D-045 live pack identity loaded by `load_live_pack` or the
 ## `--live-pack-dir/--live-pack-id` startup opt-in. Empty on base-only worlds.
 var live_pack_info: Dictionary = {}
+## Persisted profile live-pack selection read at startup (empty when no
+## profile choice or when CLI `--live-pack-*` flags override it).
+var live_pack_selection_info: Dictionary = {}
 ## Full bridge refusal message for the current invalid preview/blueprint.
 var preview_error_message := ""
 var mesh_cache: Dictionary = {}
@@ -1615,7 +1620,7 @@ func _ready() -> void:
 	MenuSettings.ensure_zone_auto_grow_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
-	if not _apply_live_pack_from_cli(user_args):
+	if not _apply_live_pack_on_startup(user_args):
 		set_process(false)
 		set_process_input(false)
 		set_process_unhandled_input(false)
@@ -1742,6 +1747,9 @@ func _ready() -> void:
 	_update_hud()
 	if user_args.has("--world-live-pack-smoke"):
 		WorldLivePackSmoke.new().run(self)
+		return
+	if user_args.has("--world-live-pack-selection-smoke"):
+		WorldLivePackSelectionSmoke.new().run(self)
 		return
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
@@ -4006,6 +4014,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_one_way_recalc_smoke")
 	elif args.has("--world-live-pack-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_live_pack_smoke")
+	elif args.has("--world-live-pack-selection-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_live_pack_selection_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -25777,14 +25787,63 @@ func _emit_live_pack_error(code: String, reason: String) -> void:
 	print("WORLD_LIVE_PACK status=error code=%s reason=%s" % [code, reason])
 
 
+## Startup live-pack resolution: CLI flags win; otherwise the profile-local
+## selection saved by the mod manager applies (or clears for None/base). A
+## missing/invalid persisted pack fails clearly before world/UI/ghost setup and
+## never mutates a save or the profile file.
+func _apply_live_pack_on_startup(args: Array) -> bool:
+	var parsed := _parse_live_pack_args(args)
+	if bool(parsed.get("present", false)):
+		return _apply_live_pack_from_cli_parsed(parsed)
+	var selection := LivePackSelection.load_selection("")
+	live_pack_selection_info = selection
+	if not bool(selection.get("ok", true)):
+		var reason := str(selection.get("error", "unreadable"))
+		_emit_live_pack_selection_error("invalid_live_pack_args", reason)
+		return false
+	var pack_id := str(selection.get("pack_id", "")).strip_edges()
+	if pack_id.is_empty():
+		if core != null and core.has_method("clear_live_content"):
+			core.clear_live_content()
+		return true
+	var dir := str(selection.get("pack_dir", ""))
+	var result := load_live_pack(dir, pack_id)
+	if not bool(result.get("ok", false)):
+		var reason := str(result.get("reason", "")).strip_edges()
+		if reason.is_empty():
+			reason = "selection_load_failed"
+		_emit_live_pack_selection_error(
+			str(result.get("error_code", "content.live_pack_missing")), reason
+		)
+		return false
+	_emit_live_pack_selection_ok()
+	return true
+
+
+func _emit_live_pack_selection_ok() -> void:
+	print("WORLD_LIVE_PACK_SELECTION status=ok pack=%s version=%s definitions=%d" % [
+		str(live_pack_info.get("pack_id", "")),
+		str(live_pack_info.get("pack_version", "")),
+		int(live_pack_info.get("definitions", 0)),
+	])
+
+
+func _emit_live_pack_selection_error(code: String, reason: String) -> void:
+	print("WORLD_LIVE_PACK_SELECTION status=error code=%s reason=%s" % [code, reason])
+
+
 ## Opt-in world startup (`--live-pack-dir <abs> --live-pack-id <id>`).
-## Absent flags are a base-only no-op. Invalid arguments or bridge load errors
-## fail fast before world/UI/ghost nodes are created and leave the process
-## without a half-loaded live slot.
+## Absent flags keep the caller's policy (base only / persisted selection).
+## Invalid arguments or bridge load errors fail fast before world/UI/ghost
+## nodes are created and leave the process without a half-loaded live slot.
 func _apply_live_pack_from_cli(args: Array) -> bool:
 	var parsed := _parse_live_pack_args(args)
 	if not bool(parsed.get("present", false)):
 		return true
+	return _apply_live_pack_from_cli_parsed(parsed)
+
+
+func _apply_live_pack_from_cli_parsed(parsed: Dictionary) -> bool:
 	if not bool(parsed.get("ok", false)):
 		_emit_live_pack_error(
 			str(parsed.get("error_code", "invalid_live_pack_args")),
