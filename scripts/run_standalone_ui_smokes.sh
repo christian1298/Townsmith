@@ -272,6 +272,7 @@ SMOKES=(
   smoke_content_read_only_freeze
   smoke_input_isolation
   smoke_content_definitions
+  smoke_world_live_pack
 )
 
 # --- shared helpers --------------------------------------------------------

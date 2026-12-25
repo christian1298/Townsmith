@@ -98,7 +98,7 @@ Duplicate detection is per document. The same ID may appear in different kinds (
 - `MergedDocuments` exposes `entries`, `order`, `sources` (`"<kind>:<id>"` → pack id), `len`, `material`/`prop`/`room` lookups, and per-kind iterators.
 - A document error inside a pack is propagated as `MergeError::Documents`; `code()` returns the underlying `docs.*` code.
 
-The merge is data-structure only. The live server and bridge consume the merged documents for content-definition reads, dependency resolution, and placement material pricing ([[17 - Materials and Structure]] §9.2); footprints, other building costs, production, and simulation still use base or authored values.
+The merge is data-structure only. The live server and bridge consume the merged documents for content-definition reads, dependency resolution, and placement material pricing ([[17 - Materials and Structure]] §9.2); footprints, other building costs, production, and simulation still use base or authored values. The Godot world scene's opt-in `--live-pack-dir/--live-pack-id` path uses those merged `materials.json` prices for the placement preview/ghost, refusal surface, and placement charge; the active live-pack identity and live price tag are localized EN/DE (`WORLD_LIVE_PACK_SMOKE`, `scripts/smoke_world_live_pack.sh`).
 
 ### Structured definition reads
 

@@ -84,6 +84,7 @@ const ContentMismatchScreen = preload("res://content_mismatch_screen.gd")
 const VoxelMaterials = preload("res://voxel_materials.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
+const WorldLivePackSmoke = preload("res://world_live_pack_smoke.gd")
 const SlotMetadataSmoke = preload("res://slot_metadata_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
@@ -1407,6 +1408,11 @@ var starter_ids: Array = []
 var blueprint_mesh: ArrayMesh
 var blueprint_info: Dictionary = {}
 var blueprint_info_cache: Dictionary = {}
+## Process-only D-045 live pack identity loaded by `load_live_pack` or the
+## `--live-pack-dir/--live-pack-id` startup opt-in. Empty on base-only worlds.
+var live_pack_info: Dictionary = {}
+## Full bridge refusal message for the current invalid preview/blueprint.
+var preview_error_message := ""
 var mesh_cache: Dictionary = {}
 var placed_nodes: Dictionary = {}
 var construction_nodes: Dictionary = {}
@@ -1607,6 +1613,13 @@ func _ready() -> void:
 	MenuSettings.ensure_zone_auto_grow_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
+	if not _apply_live_pack_from_cli(user_args):
+		set_process(false)
+		set_process_input(false)
+		set_process_unhandled_input(false)
+		set_physics_process(false)
+		get_tree().quit(1)
+		return
 	_refresh_construction_clock_state()
 	_resolve_paths()
 	_reload_camera_presets()
@@ -1680,7 +1693,7 @@ func _ready() -> void:
 	if _ensure_blueprint():
 		if not campaign_active or not _select_campaign_starter():
 			_refresh_preview(true)
-	else:
+	elif preview_error != "blueprint_package_invalid":
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
 	if user_args.has("--autosave-ui-smoke"):
 		_run_autosave_ui_smoke()
@@ -1725,6 +1738,9 @@ func _ready() -> void:
 	if _age_transition_last_index < 0:
 		_seed_age_transition_baseline()
 	_update_hud()
+	if user_args.has("--world-live-pack-smoke"):
+		WorldLivePackSmoke.new().run(self)
+		return
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
 		return
@@ -3985,6 +4001,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	elif args.has("--one-way-recalc-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_one_way_recalc_smoke")
+	elif args.has("--world-live-pack-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_live_pack_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -13208,7 +13226,8 @@ func _select_starter(index: int, announce := true) -> bool:
 		return false
 	blueprint_path = path
 	if not _ensure_blueprint():
-		_set_modal(i18n.t("base.ui.modal.starter_package_rejected"), true)
+		if preview_error != "blueprint_package_invalid":
+			_set_modal(i18n.t("base.ui.modal.starter_package_rejected"), true)
 		return false
 	_refresh_preview(true)
 	# A hut selection is itself the second first-hour step; advancing it here
@@ -15757,12 +15776,29 @@ func _ensure_blueprint() -> bool:
 
 	var info: Dictionary = core.world_blueprint_info(blueprint_path)
 	if not bool(info.get("ok", false)):
-		_set_modal(i18n.t("base.ui.modal.blueprint_rejected", {
-			"code": str(info.get("error_code", "unknown")),
-		}), true)
+		var code := str(info.get("error_code", "unknown"))
+		var message := str(info.get("error", code))
+		blueprint_info = {}
+		blueprint_mesh = null
+		preview_validation = {"ok": false, "error_code": code, "error": message}
+		preview_valid = false
+		preview_error = code
+		preview_error_message = message
+		if ghost != null:
+			ghost.visible = false
+		if ghost_foundation != null:
+			ghost_foundation.visible = false
+		if radius_preview != null:
+			radius_preview.hide_preview("hidden")
+		_sync_placement_stats_visibility()
+		if code == "blueprint_package_invalid":
+			_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": message}), true)
+		else:
+			_set_modal(i18n.t("base.ui.modal.blueprint_rejected", {"code": code}), true)
 		return false
 	blueprint_info = info
 	blueprint_info_cache[blueprint_path] = info
+	preview_error_message = ""
 	var mesh: ArrayMesh = core.build_blueprint_mesh(blueprint_path)
 	if mesh.get_surface_count() == 0:
 		_set_modal(i18n.t("base.ui.modal.blueprint_mesh_empty"), true)
@@ -15792,6 +15828,13 @@ func _refresh_preview(force: bool) -> void:
 	preview_error = str(preview_validation.get(
 		"error_code", preview_validation.get("error", "")
 	))
+	preview_error_message = str(preview_validation.get("error", preview_error))
+	if preview_error_message == "":
+		preview_error_message = preview_error
+	if not preview_valid and preview_error == "blueprint_package_invalid":
+		_set_modal(i18n.t("base.ui.modal.cannot_place", {
+			"error": preview_error_message,
+		}), true)
 
 	var ground: float = core.world_height_at(SEED, target_x, target_z)
 	if ground < 0.0:
@@ -16000,7 +16043,7 @@ func _apply_placement_stats() -> void:
 		return
 	var id := str(blueprint_info.get("id", ""))
 	var hash := str(blueprint_info.get("hash", ""))
-	var key := "%s|%s|%s|%s|%s|%s|%s|%s" % [
+	var key := "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
 		blueprint_path,
 		id,
 		hash,
@@ -16009,6 +16052,9 @@ func _apply_placement_stats() -> void:
 		"1" if preview_valid else "0",
 		_placement_stats_city_age,
 		i18n.locale(),
+		str(blueprint_info.get("material_cost", "")),
+		str(blueprint_info.get("pricing_source", "")),
+		str(live_pack_info.get("checksum", "")),
 	]
 	if key == _placement_stats_key:
 		return
@@ -16106,6 +16152,10 @@ func _placement_stats_state(item: Dictionary) -> Dictionary:
 		# Mirrors `first_construction_payment`: 3% Survey installment rounded
 		# to cents by the bridge before charging.
 		state["first_payment"] = snappedf(total * 0.03, 0.01)
+		if info.has("pricing_source"):
+			state["pricing_source"] = str(info.get("pricing_source", ""))
+		elif preview_validation.has("pricing_source"):
+			state["pricing_source"] = str(preview_validation.get("pricing_source", ""))
 	else:
 		missing["cost"] = "base.ui.placement_stats.missing.cost"
 	if info.has("solid_voxels"):
@@ -16444,6 +16494,10 @@ func _update_hud() -> void:
 			"rotation": rotation_deg,
 			"state": state,
 		}),
+	]
+	if not live_pack_info.is_empty():
+		status_lines.append(live_pack_hud_line())
+	status_lines.append_array([
 		i18n.t("base.ui.hud.placements", {
 			"placements": i18n.format_int(core.world_placement_count()),
 			"roads": i18n.format_int(core.road_count()),
@@ -16485,7 +16539,7 @@ func _update_hud() -> void:
 			"save": save_path,
 			"clock": _construction_clock_text(),
 		}),
-	]
+	])
 	if MenuSettings.ensure_zone_auto_grow_loaded():
 		status_lines.append(i18n.t("base.ui.hud.zone_auto_grow"))
 	if not lifecycle_last_result.is_empty():
@@ -24333,7 +24387,8 @@ func _place_at_target() -> bool:
 		return false
 	if not preview_valid or blueprint_mesh == null:
 		_play_world_cue("placement_invalid")
-		_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": preview_error}), true)
+		var detail := preview_error_message if preview_error_message != "" else preview_error
+		_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": detail}), true)
 		return false
 	var result: Dictionary = core.world_place_blueprint(
 		SEED, blueprint_path, target_x, target_z, rotation_deg
@@ -24341,7 +24396,10 @@ func _place_at_target() -> bool:
 	if not bool(result.get("ok", false)):
 		_play_world_cue("error")
 		preview_error = str(result.get("error_code", result.get("error", "place_failed")))
-		_set_modal(i18n.t("base.ui.modal.placement_failed", {"error": preview_error}), true)
+		preview_error_message = str(result.get("error", preview_error))
+		_set_modal(i18n.t("base.ui.modal.placement_failed", {
+			"error": preview_error_message,
+		}), true)
 		_update_hud()
 		return false
 	var placement: Dictionary = result.get("placement", {})
@@ -25591,6 +25649,212 @@ func _content_arg_value(args: Array, name: String) -> String:
 		if value.begins_with(name + "="):
 			return value.substr(name.length() + 1)
 	return ""
+
+
+## Parse `--live-pack-dir` / `--live-pack-id` (both required together).
+## Returns `{present:false}` when neither flag appears, or a deterministic
+## argument error dictionary when one is missing, blank, quoted wrong, relative,
+## or contains a `.`/`..` segment. No path is echoed in error markers.
+func _parse_live_pack_args(args: Array) -> Dictionary:
+	var dir := ""
+	var pack_id := ""
+	var dir_seen := false
+	var id_seen := false
+	for index in args.size():
+		var raw := str(args[index])
+		var flag := ""
+		if raw == "--live-pack-dir" or raw.begins_with("--live-pack-dir="):
+			flag = "--live-pack-dir"
+		elif raw == "--live-pack-id" or raw.begins_with("--live-pack-id="):
+			flag = "--live-pack-id"
+		else:
+			continue
+		var value := ""
+		if raw == flag:
+			if index + 1 >= args.size():
+				return {
+					"present": true, "ok": false,
+					"error_code": "invalid_live_pack_args",
+					"reason": "missing_value",
+				}
+			value = str(args[index + 1])
+		else:
+			value = raw.substr(flag.length() + 1)
+		if flag == "--live-pack-dir":
+			if dir_seen:
+				return {
+					"present": true, "ok": false,
+					"error_code": "invalid_live_pack_args",
+					"reason": "duplicate_pack_dir",
+				}
+			dir_seen = true
+			dir = value
+		else:
+			if id_seen:
+				return {
+					"present": true, "ok": false,
+					"error_code": "invalid_live_pack_args",
+					"reason": "duplicate_pack_id",
+				}
+			id_seen = true
+			pack_id = value
+	if not dir_seen and not id_seen:
+		return {"present": false}
+	if not dir_seen or dir.strip_edges().is_empty():
+		return {
+			"present": true, "ok": false,
+			"error_code": "invalid_live_pack_args",
+			"reason": "missing_pack_dir",
+		}
+	if not id_seen or pack_id.strip_edges().is_empty():
+		return {
+			"present": true, "ok": false,
+			"error_code": "invalid_live_pack_args",
+			"reason": "missing_pack_id",
+		}
+	var validation := _validate_live_pack_args(dir, pack_id)
+	if not bool(validation.get("ok", false)):
+		return {
+			"present": true, "ok": false,
+			"error_code": str(validation.get("error_code", "invalid_live_pack_args")),
+			"reason": str(validation.get("reason", "invalid")),
+		}
+	return {"present": true, "ok": true, "dir": dir, "id": pack_id}
+
+
+func _validate_live_pack_args(dir: String, pack_id: String) -> Dictionary:
+	if dir.strip_edges().is_empty():
+		return {
+			"ok": false, "error_code": "invalid_live_pack_args",
+			"reason": "missing_pack_dir", "error": "--live-pack-dir is required",
+		}
+	if pack_id.strip_edges().is_empty():
+		return {
+			"ok": false, "error_code": "invalid_live_pack_args",
+			"reason": "missing_pack_id", "error": "--live-pack-id is required",
+		}
+	if not dir.is_absolute_path():
+		return {
+			"ok": false, "error_code": "invalid_live_pack_args",
+			"reason": "pack_dir_not_absolute",
+			"error": "--live-pack-dir must be an absolute path",
+		}
+	for segment in dir.split("/", false):
+		if segment == "." or segment == "..":
+			return {
+				"ok": false, "error_code": "invalid_live_pack_args",
+				"reason": "pack_dir_traversal",
+				"error": "--live-pack-dir must not contain . or .. segments",
+			}
+	return {"ok": true}
+
+
+func _emit_live_pack_error(code: String, reason: String) -> void:
+	print("WORLD_LIVE_PACK status=error code=%s reason=%s" % [code, reason])
+
+
+## Opt-in world startup (`--live-pack-dir <abs> --live-pack-id <id>`).
+## Absent flags are a base-only no-op. Invalid arguments or bridge load errors
+## fail fast before world/UI/ghost nodes are created and leave the process
+## without a half-loaded live slot.
+func _apply_live_pack_from_cli(args: Array) -> bool:
+	var parsed := _parse_live_pack_args(args)
+	if not bool(parsed.get("present", false)):
+		return true
+	if not bool(parsed.get("ok", false)):
+		_emit_live_pack_error(
+			str(parsed.get("error_code", "invalid_live_pack_args")),
+			str(parsed.get("reason", "invalid"))
+		)
+		return false
+	var result := load_live_pack(str(parsed.get("dir", "")), str(parsed.get("id", "")))
+	if not bool(result.get("ok", false)):
+		_emit_live_pack_error(
+			str(result.get("error_code", "content.load_failed")), "load_failed"
+		)
+		return false
+	print("WORLD_LIVE_PACK status=ok pack=%s version=%s definitions=%d pricing_source=live" % [
+		str(live_pack_info.get("pack_id", "")),
+		str(live_pack_info.get("pack_version", "")),
+		int(live_pack_info.get("definitions", 0)),
+	])
+	return true
+
+
+## Load/switch the bridge's process-only live content slot and refresh every
+## blueprint cost/ghost/HUD surface that depends on it. A failed load leaves
+## the previous slot, info, ghost, and UI untouched.
+func load_live_pack(dir: String, pack_id: String) -> Dictionary:
+	var validation := _validate_live_pack_args(dir, pack_id)
+	if not bool(validation.get("ok", false)):
+		return validation
+	if core == null:
+		return {
+			"ok": false, "error_code": "no_core",
+			"error": "the bridge is unavailable",
+		}
+	var raw: String = core.load_live_content(dir, pack_id)
+	var parsed = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {
+			"ok": false, "error_code": "content.invalid_response",
+			"error": "bridge returned invalid live content JSON",
+		}
+	var data: Dictionary = parsed
+	if str(data.get("status", "")) != "ok":
+		return {
+			"ok": false,
+			"error_code": str(data.get("code", "content.load_failed")),
+			"error": str(data.get("message", "")),
+		}
+	var result := {
+		"ok": true,
+		"status": "ok",
+		"pack_id": str(data.get("pack_id", pack_id)),
+		"pack_version": str(data.get("pack_version", "")),
+		"definitions": int(data.get("definitions", 0)),
+		"checksum": str(data.get("checksum", "")),
+	}
+	live_pack_info = result
+	_apply_live_pack_change()
+	return result
+
+
+## Drop the live pack and restore base-only authored pricing in the world UI.
+func clear_live_pack() -> Dictionary:
+	if core != null:
+		core.clear_live_content()
+	live_pack_info = {}
+	_apply_live_pack_change()
+	return {"ok": true, "active": false}
+
+
+## Re-resolve the armed blueprint, cache, ghost, placement card, and HUD after
+## the live pack slot changes. Base-only behavior is unchanged when the slot is
+## already empty.
+func _apply_live_pack_change() -> void:
+	blueprint_info_cache.clear()
+	_placement_stats_key = ""
+	if core == null or hud_panel == null:
+		return
+	var was_pricing_refusal := preview_error == "blueprint_package_invalid"
+	if _ensure_blueprint():
+		_refresh_preview(true)
+		if was_pricing_refusal and modal_label != null and modal_label.visible:
+			_set_modal("", false)
+	else:
+		_sync_placement_stats_visibility()
+	_update_hud()
+
+
+## Localized HUD status line for the active live pack; empty when base-only.
+func live_pack_hud_line() -> String:
+	if live_pack_info.is_empty():
+		return ""
+	return i18n.t("base.ui.hud.live_pack", {
+		"pack": str(live_pack_info.get("pack_id", "?")),
+		"version": str(live_pack_info.get("pack_version", "?")),
+	})
 
 
 ## `user://packs.cfg` `[packs] dir=res://packs` opt-in for players/developers.
