@@ -16,14 +16,14 @@
 # deterministic object on stdout:
 #
 #   {"status":"ok","exit":0,"steps":[{"name":"locale","status":"ok","exit":0},
-#     ...],"counts":{"steps":26,"passed":26,"failed":0,"skipped":0}}
+#     ...],"counts":{"steps":29,"passed":29,"failed":0,"skipped":0}}
 #
 # On failure the summary is still printed, the failing step keeps its non-zero
 # exit code, the remaining steps are "skipped" with a null exit, and the script
 # exits with the failing step's status:
 #
-#   {"status":"failed","exit":1,"steps":[...],"counts":{"steps":26,"passed":3,
-#     "failed":1,"skipped":22}}
+#   {"status":"failed","exit":1,"steps":[...],"counts":{"steps":29,"passed":3,
+#     "failed":1,"skipped":25}}
 #
 # Step names and order are stable. The object has no timestamps, durations, or
 # absolute paths. Step output never reaches stdout in JSON mode; a bounded tail
@@ -150,6 +150,8 @@ run_step() {
 		m0_selftest) bash "$ROOT/scripts/smoke_m0.sh" --self-test ;;
 		m0_shards_selftest) bash "$ROOT/scripts/run_m0_smokes.sh" --self-test ;;
 		ui_registry_selftest) bash "$ROOT/scripts/run_standalone_ui_smokes.sh" --self-test ;;
+		ui_registry_guard) bash "$ROOT/scripts/check_ui_smoke_registry.sh" ;;
+		ui_registry_guard_selftest) bash "$ROOT/scripts/check_ui_smoke_registry.sh" --self-test ;;
 		bench_core_selftest) bash "$ROOT/scripts/bench_core.sh" --self-test ;;
 		bench_godot_selftest) bash "$ROOT/scripts/bench_godot.sh" --self-test ;;
 		frame_gate_selftest) bash "$ROOT/scripts/frame_gate.sh" --self-test ;;
@@ -186,6 +188,8 @@ STEP_NAMES=(
 	m0_selftest
 	m0_shards_selftest
 	ui_registry_selftest
+	ui_registry_guard
+	ui_registry_guard_selftest
 	bench_core_selftest
 	bench_godot_selftest
 	frame_gate_selftest

@@ -40,6 +40,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Shell syntax
         run: bash -n scripts/*.sh
+      - name: UI smoke registry drift guard
+        run: |
+          set -euo pipefail
+          bash scripts/check_ui_smoke_registry.sh
+          bash scripts/check_ui_smoke_registry.sh --self-test
       - name: Gate tooling self-tests
         run: |
           set -euo pipefail

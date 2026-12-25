@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - release
@@ -488,7 +488,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Resource packs sort (#1249) | **Ready** | `RESOURCE_PACKS_SORT status=ok checks=106 default=1 name=1 source=1 files=1 size=1 cycle=1 tie=1 display=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_resource_packs_sort.sh`; docs/06. | — |
 | Bug bundle Copy/Export (#1253) | **Ready** | `BUG_BUNDLE_EXPORT status=ok checks=143 copy=1 export=1 full=1 order=1 escape=1 missing=1 bounds=1 i18n=1 focus=1 pad=1 readonly=1`; `scripts/smoke_bug_bundle_export.sh`; docs/103. | — |
 | First-hour guide Copy/Export (#1255) | **Ready** | `FIRST_HOUR_GUIDE_EXPORT status=ok checks=65 copy=1 export=1 order=1 escape=1 refuse=1 focus=1 i18n=1 readonly=1`; `scripts/smoke_first_hour_guide_export.sh`; docs/94. | — |
-| Tooling JSON modes (#1236/#1237/#1238/#1250/#1254) | **Ready** | `build_godot_ext.sh --json` (`REPO_TOOLING_SMOKE checks=117`), `gen_pack_test_font.py --json`, `gen_dev_tls.sh --json` (`DEV_TLS_SELF_TEST status=ok`), `check.sh --json` (26-step summary), and `editor_playtest_session.sh --json` (`EDITOR_PLAYTEST_SESSION_SMOKE status=ok`), each with strict flags, deterministic output, bounded errors and unchanged text output. | — |
+| Tooling JSON modes (#1236/#1237/#1238/#1250/#1254) | **Ready** | `build_godot_ext.sh --json` (`REPO_TOOLING_SMOKE checks=117`), `gen_pack_test_font.py --json`, `gen_dev_tls.sh --json` (`DEV_TLS_SELF_TEST status=ok`), `check.sh --json` (29-step summary), and `editor_playtest_session.sh --json` (`EDITOR_PLAYTEST_SESSION_SMOKE status=ok`), each with strict flags, deterministic output, bounded errors and unchanged text output. | — |
 | Docs and decision records (#1251/#1252) | **Ready** | Q-116/Q-118 moved out of the Answered table to `Proposed answer: D-036/D-037 (proposed), open until accepted`; D-054/D-055 and Q-132 future-dated entries corrected to their real landing dates (2026-12-19 / 2026-12-21). | — |
 | Wave 100 integration | **Ready** | One missing smoke registered in `scripts/run_standalone_ui_smokes.sh` (218 unique); locale floors raised to `editor=399`, `world=7556`, `content=34`; docs/16/97/100/101 updated; all 13 new UI smokes and local `./scripts/check.sh` verified on the combined branch. | — |
 
