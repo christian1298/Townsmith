@@ -275,7 +275,7 @@ func _roads_state() -> Dictionary:
 	return _roads
 
 
-func _placements_state() -> Dictionary:
+func _placements_state(_limit: int = Minimap.MAX_PLACEMENTS) -> Dictionary:
 	_calls["placements"] = int(_calls.get("placements", 0)) + 1
 	return _placements
 

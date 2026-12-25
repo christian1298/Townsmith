@@ -17,7 +17,7 @@ extends Node3D
 ## whole-word tokens the bridge uses, plus a legend naming the counts, overnight
 ## beds versus capacity, and visitors. `set_mode("tourism")` switches in place.
 ##
-## Everything is read through the existing bridge calls (`world_placements`,
+## Everything is read through the existing bridge calls (`world_placements_compact`,
 ## `utilities_state`, `services_state`, `tourism_state`) and classified with the
 ## same radius/token tests the bridge uses. Nothing here writes the stores, the
 ## treasury, the save, or a checksum; a refresh is a pure projection of the
@@ -67,6 +67,8 @@ const HOME_MARKER_M := 3.0
 ## Draw caps keep a pathological store bounded; the counts still report truth.
 const MAX_COVERAGE_SITES := 1024
 const MAX_HOME_MARKERS := 8192
+## Bounded compact placement read (matches the bridge's 8,192 cap).
+const MAX_PLACEMENTS_READ := 8192
 const LIFT_M := 0.07
 
 var _coverage_instance: MultiMeshInstance3D
@@ -471,7 +473,7 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	var has_network := not operational.is_empty()
 
 	var homes: Array = []
-	var placements: Dictionary = core.world_placements()
+	var placements: Dictionary = core.world_placements_compact(MAX_PLACEMENTS_READ)
 	for placement in placements.get("placements", []):
 		if int(placement.get("resident_capacity", 0)) <= 0:
 			continue
@@ -511,7 +513,7 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 ## Classify completed placements with the bridge's whole-word tokens and read
 ## the current tourism projection for the legend. Read-only.
 func _collect_tourism(core, construction: Dictionary) -> void:
-	var placements: Dictionary = core.world_placements()
+	var placements: Dictionary = core.world_placements_compact(MAX_PLACEMENTS_READ)
 	for placement in placements.get("placements", []):
 		var id := int(placement.get("id", -1))
 		var site: Dictionary = construction.get(id, {})

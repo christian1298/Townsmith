@@ -408,6 +408,7 @@ scripts once.
 
 Panels inherit the root theme automatically when their root is a `Control`;
 surfaces under a `CanvasLayer` (HUD, minimap, dashboard) are migrated in code.
+The data-bound overlay surfaces (minimap, service/utility coverage, utility lines) draw from the read-only compact bounded `world_placements_compact()` bridge query capped at 4,096/8,192 placements, so readability/performance work does not scale with the full placement payload and saves/checksums stay unchanged ([[101 - Phase 8 Release Readiness]]).
 The per-widget contrast rows for these surfaces live in
 `godot/contrast_audit.gd` and are evaluated by
 `scripts/smoke_contrast_audit.sh`.

@@ -45,6 +45,7 @@ var _camera_x := 180.0
 var _camera_z := 130.0
 var _camera_yaw := 0.0
 var _construction_calls := 0
+var _placement_limit := 0
 var _other_calls := 0
 var _recentre_calls := 0
 var _world
@@ -253,6 +254,7 @@ func _run() -> void:
 	sites_ok = _check(panel.layer() == "base", "base.layer") and sites_ok
 	sites_ok = _check(_construction_calls == 1, "base.read_once") and sites_ok
 	sites_ok = _check(_other_calls == 0, "base.lazy_other_layers") and sites_ok
+	sites_ok = _check(_placement_limit == Minimap.MAX_PLACEMENTS, "base.compact_limit") and sites_ok
 	var state: Dictionary = panel.layer_state()
 	sites_ok = _check(bool(state.get("available", false)), "state.available") and sites_ok
 	sites_ok = _check(int(state.get("construction", -1)) == 4, "state.construction") and sites_ok
@@ -688,6 +690,11 @@ func _run() -> void:
 			"world.source_wired"
 		) and world_ok
 		world_ok = _check(
+			w_minimap._placements_source.is_valid()
+				and str(w_minimap._placements_source.get_method()) == "world_placements_compact",
+			"world.compact_source"
+		) and world_ok
+		world_ok = _check(
 			str(w_minimap.layer_state().get("construction_state", "")) == "empty"
 				and w_minimap.construction_markers().is_empty()
 				and w_minimap.layer_legend_text().contains("construction sites")
@@ -788,7 +795,8 @@ func _roads_state() -> Dictionary:
 	return _roads
 
 
-func _placements_state() -> Dictionary:
+func _placements_state(_limit: int = Minimap.MAX_PLACEMENTS) -> Dictionary:
+	_placement_limit = _limit
 	return _placements
 
 

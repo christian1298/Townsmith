@@ -2,7 +2,7 @@
 title: Save Load Stress
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-25
 tags:
   - townsmith
   - testing
@@ -121,6 +121,7 @@ compose and parse the optional world layers:
 
 This matrix does not run the Godot `VarDictionary` `world_save`/`world_load`
 paths or the Godot bridge file layer.
+The bridge's read-only overlay hot paths (minimap, service/utility coverage, utility lines) use the bounded compact `world_placements_compact(limit[, bounds])` projection instead of the full `world_placements()` list; it adds no save field and leaves the placement store/checksum untouched (see [[101 - Phase 8 Release Readiness]]).
 
 A deterministic 200-case mutation sweep then picks a layer and applies one of:
 remove the layer, set `format_version=99`, set a foreign seed, null a field,

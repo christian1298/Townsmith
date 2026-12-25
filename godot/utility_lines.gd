@@ -7,7 +7,7 @@ extends Node3D
 ## site it draws one thin line from the site centre to each placement inside the
 ## site radius, coloured by kind (water blue, power gold). It reads only the
 ## dictionaries the bridge already exposes (`utilities_state()`,
-## `world_placements()`) and never calls a bridge mutator, so it cannot change
+## `world_placements_compact()`) and never calls a bridge mutator, so it cannot change
 ## the simulation, an economy tick, a save, or a checksum.
 ##
 ## Links are the same predicate the utility store uses for coverage: squared XZ
