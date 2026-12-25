@@ -137,6 +137,13 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Row/section labels and status lines stay explicitly LTR while the index
+	# mirrors as a unit (docs/16 §11c).
+	_status.text_direction = Control.TEXT_DIRECTION_LTR
+	_live.text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 	_update_action_availability()
 
@@ -427,6 +434,11 @@ func move_focus(step: int) -> int:
 ## index, Accept jumps (or announces the disabled reason), and Cancel is left
 ## to the host so it closes the dashboard like every other section.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -659,6 +671,11 @@ func _activate_action() -> void:
 
 
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_index()
 		return true
@@ -1274,9 +1291,16 @@ func _wire_focus_ring() -> void:
 		var next_index := posmod(index + 1, _entries.size())
 		_rows[index].focus_neighbor_top = _rows[previous_index].get_path()
 		_rows[index].focus_neighbor_bottom = _rows[next_index].get_path()
-		if _copy_button != null:
+		if _copy_button != null and _export_button != null:
+			if is_layout_rtl():
+				_rows[index].focus_neighbor_left = _export_button.get_path()
+				_rows[index].focus_neighbor_right = _copy_button.get_path()
+			else:
+				_rows[index].focus_neighbor_left = _copy_button.get_path()
+				_rows[index].focus_neighbor_right = _export_button.get_path()
+		elif _copy_button != null:
 			_rows[index].focus_neighbor_left = _copy_button.get_path()
-		if _export_button != null:
+		elif _export_button != null:
 			_rows[index].focus_neighbor_right = _export_button.get_path()
 	if _copy_button != null and _export_button != null:
 		var first_path := _rows[0].get_path()

@@ -223,6 +223,16 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Numeric summary/rows/details and status lines stay explicitly LTR while
+	# the section mirrors as a unit (docs/16 §11c).
+	for label in [_overall, _counts, _top_driver, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		(button as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for key in FACTOR_IDS:
+		var detail: Label = _row_blocks[key]["detail"]
+		detail.text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 
 
@@ -515,6 +525,11 @@ func move_focus(step: int) -> int:
 ## Handle the pad actions this section owns. `ui_cancel` returns false so the
 ## host closes the dashboard exactly like the other F1 panels.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -569,6 +584,11 @@ func handle_pad(action: String) -> bool:
 ## Keyboard path for focused Copy/Export controls and Ctrl+C. Row expansion
 ## keeps its existing focus/Enter behavior; unknown keys fall through.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_happiness()
 		return true
@@ -1801,7 +1821,7 @@ func _refresh_row(key: String) -> void:
 	var available := bool(factor.get("available", false))
 	var status := str(factor.get("status", "unavailable")) if available else "unavailable"
 	var expanded := bool(_expanded.get(key, false))
-	var marker := "▾" if expanded else "▸"
+	var marker := "▾" if expanded else ("◂" if is_layout_rtl() else "▸")
 	var status_label := _status_name(status)
 	var detail_text_value := ""
 	var name_text := ""

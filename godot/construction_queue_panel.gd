@@ -281,6 +281,13 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Data rows/summary/counts/status stay explicitly LTR while the section
+	# mirrors as a unit (docs/16 §11c).
+	for label in [_summary, _phases, _reason, _overflow, _hint, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 	_apply_empty()
 
@@ -683,6 +690,11 @@ func _activate_action() -> void:
 
 
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_queue()
 		return true
@@ -1216,6 +1228,11 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_action_focus():
 		match action:
 			"ui_left":

@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-25
 tags:
   - townsmith
   - localization
@@ -442,6 +442,29 @@ checks=2252 rtl=1 en=1 pad=1 layout=1 data=1 i18n=1` +
 `RTL_MP_PANELS_SMOKE OK` (`scripts/smoke_rtl_mp_panels.sh`) covers RTL/LTR pack
 overrides, pseudo-RTL bidi labels, both panels and their interaction paths.
 
+**Newer F1 dashboard panels (2026-12-25).** The sixteen newer F1 dashboard
+sub-panels (`dashboard_index.gd`, `demand_panel.gd`, `budget_breakdown.gd`,
+`happiness_breakdown_panel.gd`, `production_panel.gd`, `zone_mix_panel.gd`,
+`zone_growth_panel.gd`, `district_budget_panel.gd`, `events_summary_panel.gd`,
+`construction_queue_panel.gd`, `service_staffing_panel.gd`,
+`age_roadmap_panel.gd`, `season_panel.gd`, `loans_panel.gd`,
+`maintenance_panel.gd`, `advisor_panel.gd`) are explicitly re-applied by
+`world_placement.gd::_apply_ui_direction()` on locale change and restored to
+LTR. Rows, headers, action bars, filters, sort/status controls, confirmation
+rows, and detail/contributor blocks mirror under inherited RTL while numeric
+and data rows, totals, statuses, ids, paths, and TSV-oriented payloads keep
+explicit LTR text flow (`Control.TEXT_DIRECTION_LTR`); the production search
+and loan amount fields use `UiDirection.apply_ltr_value()` so caret and
+alignment stay LTR. Physical Left/Right pad/key cycles (sort, filter, action
+pair), mirror-wired horizontal focus neighbors, and collapsed chevrons
+(`◂`/`▸` in RTL) are direction-aware; theme role replay keeps layout
+direction, geometry, and data readability intact. `RTL_PANELS status=ok
+checks=4915 panels=16 rtl=1 en=1 layout=1 data=1 focus=1 pad=1 theme=1
+restore=1 i18n=1 readonly=1` + `RTL_PANELS_SMOKE OK`
+(`scripts/smoke_rtl_panels.sh`) covers all sixteen panels with deterministic
+fixtures, exact EN restore, focus/pad paths, light/dark theme replay, and
+unchanged store checksums.
+
 **Still LTR-only.** In-game chat wiring and every 3D label keep
 `layout_direction = ltr` in this slice. They still need RTL translation review,
 reviewed Arabic/Hebrew glyph coverage (the pack-font application path exists,
@@ -733,7 +756,7 @@ Wave 102-103 adds the High contrast theme label and its accessibility hint, plus
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=365 world=6428 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`).
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=365 world=6428 content=34 long=14 status=ok`. RTL world mirroring is gated by `scripts/smoke_rtl_world_hud.sh` (`RTL_WORLD_HUD ...`); editor shell mirroring by `scripts/smoke_rtl_editor.sh` (`RTL_EDITOR ...`); standalone settlement/policy editor mirroring by `scripts/smoke_rtl_editors.sh` (`RTL_EDITORS ...`); connected settlement screen mirroring by `scripts/smoke_rtl_settlement_screen.sh` (`RTL_SETTLEMENT_SCREEN ...`); the sixteen newer F1 dashboard panels by `scripts/smoke_rtl_panels.sh` (`RTL_PANELS ...`).
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.

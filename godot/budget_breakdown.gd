@@ -255,6 +255,16 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 		_reasons[key] = ""
+	# Numeric rows, period, totals, contributor lines, and status stay
+	# explicitly LTR while the section mirrors as a unit (docs/16 §11c).
+	for label in [_period, _total, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+		var contributors: VBoxContainer = _row_blocks[str(button.get_meta("budget_key"))]["contributors"]
+		for child in contributors.get_children():
+			if child is Control:
+				(child as Control).text_direction = Control.TEXT_DIRECTION_LTR
 
 
 func _ready() -> void:
@@ -482,6 +492,11 @@ func move_focus(step: int) -> int:
 ## on `ui_cancel`; the section leaves it unhandled so the normal back gesture
 ## still works. Other pad actions fall through to the world build loop.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -527,6 +542,11 @@ func handle_pad(action: String) -> bool:
 ## expansion keeps its existing Button/Enter/Space path; unknown keys fall
 ## through.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_budget()
 		return true
@@ -1483,7 +1503,7 @@ func _refresh_row(key: String) -> void:
 	var amount = _amounts.get(key, null)
 	var expanded := bool(_expanded.get(key, false))
 	var contributor_list: Array = _contributors.get(key, [])
-	var marker := "▾" if expanded else "▸"
+	var marker := "▾" if expanded else ("◂" if is_layout_rtl() else "▸")
 	var amount_text := "—"
 	var body := ""
 	if amount == null:

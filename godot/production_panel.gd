@@ -59,6 +59,7 @@ const SITE_STATUS_ORDER: Array[String] = [
 ]
 
 const Design = preload("res://ui_theme.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const TEXT_ROLE := "text"
 const HEADER_ROLE := "text_muted"
 const DETAIL_ROLE := "text_muted"
@@ -371,6 +372,22 @@ func _init() -> void:
 	_a11y.focus_mode = Control.FOCUS_NONE
 	_a11y.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_a11y)
+
+	# Numeric/data lines and input stay explicitly LTR while the section
+	# mirrors as a unit (docs/16 §11c).
+	UiDirection.apply_ltr_value(_search_edit)
+	for label in [
+		_summary, _supplies, _waste, _recipes, _filter_status, _sort_status,
+		_stock_header, _site_header, _overflow, _status, _hint, _a11y,
+	]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for key in STOCK_KEYS:
+		var entry: Dictionary = _stock_rows[key]
+		(entry["button"] as Control).text_direction = Control.TEXT_DIRECTION_LTR
+		(entry["detail"] as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for entry in _site_blocks:
+		(entry["button"] as Control).text_direction = Control.TEXT_DIRECTION_LTR
+		(entry["detail"] as Control).text_direction = Control.TEXT_DIRECTION_LTR
 
 	_refresh_titles()
 	_apply_empty("")
@@ -954,6 +971,11 @@ func move_focus(step: int) -> int:
 ## cancel. Up from the first row crosses to Search, Down from Search crosses to
 ## the first row, and Search/Clear toggle horizontally.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_action_focus():
 		match action:
 			"ui_left":
@@ -1193,17 +1215,23 @@ func _activate_action() -> void:
 
 
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
-	if ctrl and not shift and code == KEY_C:
+	var logical_code := code
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			logical_code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			logical_code = KEY_LEFT
+	if ctrl and not shift and logical_code == KEY_C:
 		copy_production()
 		return true
 	if has_action_focus():
-		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		if not shift and logical_code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
 			return true
-		if not shift and not ctrl and code == KEY_LEFT:
+		if not shift and not ctrl and logical_code == KEY_LEFT:
 			_switch_action(-1)
 			return true
-		if not shift and not ctrl and code == KEY_RIGHT:
+		if not shift and not ctrl and logical_code == KEY_RIGHT:
 			_switch_action(1)
 			return true
 	return false
@@ -2590,7 +2618,7 @@ func _render_stock_rows(ok: bool, open: bool) -> void:
 		var expanded := bool(_stock_expanded.get(key, false)) and available
 		if not available:
 			_stock_expanded[key] = false
-		button.text = "%s %s" % ["▾" if expanded else "▸", row_text]
+		button.text = "%s %s" % [_row_marker(expanded), row_text]
 		button.accessibility_name = _clip(button.text, A11Y_NAME_LIMIT)
 		button.accessibility_description = _clip(detail_text, A11Y_DESCRIPTION_LIMIT)
 		detail.text = detail_text
@@ -2628,7 +2656,7 @@ func _render_site_rows(ok: bool, open: bool) -> void:
 		var row_text := str(view.get("row_text", ""))
 		var detail_text := str(view.get("detail_text", ""))
 		var expanded := bool(_site_expanded.get(_site_orig(index), false))
-		button.text = "%s %s" % ["▾" if expanded else "▸", row_text]
+		button.text = "%s %s" % [_row_marker(expanded), row_text]
 		Design.set_color_role(
 			button, &"font_color",
 			DETAIL_ROLE if status_code != "working" else TEXT_ROLE
@@ -2794,7 +2822,7 @@ func _refresh_row_states() -> void:
 		var button: Button = entry["button"]
 		var detail: Label = entry["detail"]
 		var row_text := str(entry.get("row_text", ""))
-		button.text = "%s %s" % ["▾" if expanded else "▸", row_text]
+		button.text = "%s %s" % [_row_marker(expanded), row_text]
 		button.accessibility_name = _clip(button.text, A11Y_NAME_LIMIT)
 		button.accessibility_description = _clip(str(entry.get("detail_text", "")), A11Y_DESCRIPTION_LIMIT)
 		detail.visible = expanded
@@ -2807,7 +2835,7 @@ func _refresh_row_states() -> void:
 		var button: Button = entry["button"]
 		var detail: Label = entry["detail"]
 		var row_text := str(entry.get("row_text", ""))
-		button.text = "%s %s" % ["▾" if expanded else "▸", row_text]
+		button.text = "%s %s" % [_row_marker(expanded), row_text]
 		button.accessibility_name = _clip(button.text, A11Y_NAME_LIMIT)
 		button.accessibility_description = _clip(str(entry.get("detail_text", "")), A11Y_DESCRIPTION_LIMIT)
 		detail.visible = expanded
@@ -2862,8 +2890,12 @@ func _wire_focus_ring() -> void:
 		_search_edit.focus_neighbor_right = _clear_button.get_path()
 		_clear_button.focus_neighbor_top = _search_edit.get_path()
 		_clear_button.focus_neighbor_bottom = first_row.get_path()
-		_clear_button.focus_neighbor_left = _search_edit.get_path()
-		_clear_button.focus_neighbor_right = _sort_button.get_path()
+		if is_layout_rtl():
+			_clear_button.focus_neighbor_left = _sort_button.get_path()
+			_clear_button.focus_neighbor_right = _search_edit.get_path()
+		else:
+			_clear_button.focus_neighbor_left = _search_edit.get_path()
+			_clear_button.focus_neighbor_right = _sort_button.get_path()
 		_sort_button.focus_neighbor_top = _search_edit.get_path()
 		_sort_button.focus_neighbor_bottom = first_row.get_path()
 		_sort_button.focus_neighbor_left = _clear_button.get_path()
@@ -3001,6 +3033,12 @@ func _announce(text: String, kind: String = "summary") -> void:
 	_announce_count += 1
 
 
+func _row_marker(expanded: bool) -> String:
+	if expanded:
+		return "▾"
+	return "◂" if is_layout_rtl() else "▸"
+
+
 func _make_row_button(button_name: String) -> Button:
 	var button := Button.new()
 	button.name = button_name
@@ -3010,6 +3048,7 @@ func _make_row_button(button_name: String) -> Button:
 	button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.custom_minimum_size = Vector2(0.0, 22.0)
 	button.add_theme_font_size_override("font_size", 13)
+	button.text_direction = Control.TEXT_DIRECTION_LTR
 	Design.set_color_role(button, &"font_color", TEXT_ROLE)
 	Design.set_color_role(button, &"font_focus_color", TEXT_ROLE)
 	Design.set_color_role(button, &"font_hover_color", TEXT_ROLE)
@@ -3025,6 +3064,7 @@ func _make_detail_label(label_name: String) -> Label:
 	detail.name = label_name
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	detail.add_theme_font_size_override("font_size", 11)
+	detail.text_direction = Control.TEXT_DIRECTION_LTR
 	Design.set_color_role(detail, &"font_color", DETAIL_ROLE)
 	detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	detail.focus_mode = Control.FOCUS_NONE

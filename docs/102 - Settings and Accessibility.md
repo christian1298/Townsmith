@@ -1064,8 +1064,15 @@ unchanged live bindings.
   overlay, and overlay legends mirror and restore EN through
   `WorldI18n.locale_changed` and `UiDirection`, with numeric runs intact,
   Latin fallback, keyboard/pad/click hit-testing, photo hide/restore, and
-  unchanged store/save checksums. Standalone settlement and district policy
-  editor mirroring is covered by `RTL_EDITORS status=ok checks=513 policy=1
+  unchanged store/save checksums. The sixteen newer F1 dashboard sub-panels
+  are covered by `RTL_PANELS status=ok checks=4915 panels=16 rtl=1 en=1
+  layout=1 data=1 focus=1 pad=1 theme=1 restore=1 i18n=1 readonly=1`
+  (`scripts/smoke_rtl_panels.sh`): mirrored rows/headers/actions/filters/
+  sorts/details/confirms, explicit LTR numeric/data rows and search/amount
+  inputs, direction-aware Left/Right pad/focus cycles, light/dark theme
+  replay without losing direction, and exact EN geometry restore.
+  Standalone settlement and district policy editor mirroring is covered by
+  `RTL_EDITORS status=ok checks=513 policy=1
   settlement=1 rtl=1 en=1 pad=1 i18n=1` + `RTL_EDITORS_SMOKE OK`
   (`scripts/smoke_rtl_editors.sh`): both full-rect roots, columns, rows,
   grids, list/toolbar/action controls, the settlement release dialog, and the
@@ -1186,6 +1193,7 @@ GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_200.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
+GODOT=/path/to/godot ./scripts/smoke_rtl_panels.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_editors.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh

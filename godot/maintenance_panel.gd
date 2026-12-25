@@ -207,6 +207,14 @@ func _init() -> void:
 	_cancel_button.pressed.connect(_on_cancel_pressed)
 	_confirm_row.add_child(_cancel_button)
 
+	# Numeric preview/confirm/status lines stay explicitly LTR while the
+	# section mirrors as a unit (docs/16 §11c).
+	for label in [
+		_eligible_label, _cost_label, _skips_label, _reason_label, _status,
+		_live, _confirm_label,
+	]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_labels()
 
 
@@ -471,6 +479,11 @@ func handle_accept() -> bool:
 ## Up/Down cross-section movement is owned by the world; Cancel when no
 ## confirmation is open falls through so B closes the dashboard normally.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if _confirm_open:
 		match action:
 			"ui_left", "ui_up":
@@ -525,6 +538,11 @@ func handle_pad(action: String) -> bool:
 ## Keyboard path for focused Copy/Export controls and Ctrl+C. Repair all and
 ## its confirmation keep their existing Enter/Esc/B/pad semantics.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_maintenance()
 		return true
@@ -2057,17 +2075,27 @@ func _wire_focus_ring() -> void:
 		var action_top := _repair_button.get_path() if _repair_button != null \
 			else _copy_button.get_path()
 		if _sort_button != null:
-			_copy_button.focus_neighbor_left = _sort_button.get_path()
-			_export_button.focus_neighbor_right = _sort_button.get_path()
-			_sort_button.focus_neighbor_left = _export_button.get_path()
-			_sort_button.focus_neighbor_right = _copy_button.get_path()
+			if is_layout_rtl():
+				_copy_button.focus_neighbor_left = _export_button.get_path()
+				_copy_button.focus_neighbor_right = _sort_button.get_path()
+				_export_button.focus_neighbor_left = _sort_button.get_path()
+				_export_button.focus_neighbor_right = _copy_button.get_path()
+				_sort_button.focus_neighbor_left = _copy_button.get_path()
+				_sort_button.focus_neighbor_right = _export_button.get_path()
+			else:
+				_copy_button.focus_neighbor_left = _sort_button.get_path()
+				_copy_button.focus_neighbor_right = _export_button.get_path()
+				_export_button.focus_neighbor_left = _copy_button.get_path()
+				_export_button.focus_neighbor_right = _sort_button.get_path()
+				_sort_button.focus_neighbor_left = _export_button.get_path()
+				_sort_button.focus_neighbor_right = _copy_button.get_path()
 			_sort_button.focus_neighbor_top = action_top
 			_sort_button.focus_neighbor_bottom = _copy_button.get_path()
 		else:
 			_copy_button.focus_neighbor_left = _export_button.get_path()
+			_copy_button.focus_neighbor_right = _export_button.get_path()
+			_export_button.focus_neighbor_left = _copy_button.get_path()
 			_export_button.focus_neighbor_right = _copy_button.get_path()
-		_copy_button.focus_neighbor_right = _export_button.get_path()
-		_export_button.focus_neighbor_left = _copy_button.get_path()
 		_copy_button.focus_neighbor_top = action_top
 		_copy_button.focus_neighbor_bottom = action_top
 		_export_button.focus_neighbor_top = action_top

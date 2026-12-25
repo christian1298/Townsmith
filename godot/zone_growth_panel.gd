@@ -278,6 +278,13 @@ func _init() -> void:
 	_confirm_row.add_child(_cancel_button)
 
 	visibility_changed.connect(_on_visibility_changed)
+	# Numeric summary/reasons/candidate/plan/status and confirm cost lines stay
+	# explicitly LTR while the section mirrors as a unit (docs/16 §11c).
+	for label in [
+		_summary, _reasons, _candidate_label, _reason_label, _grow_button,
+		_status, _live, _confirm_label,
+	]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
 	_refresh_titles()
 	_apply_empty()
 
@@ -691,6 +698,11 @@ func handle_accept() -> bool:
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 	if not is_visible_in_tree():
 		return false
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_zone_growth()
 		return true
@@ -711,6 +723,11 @@ func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
 ## Up/Down cross-section movement is owned by the world; Cancel when no
 ## confirmation is open falls through so B closes the dashboard normally.
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if _confirm_open:
 		match action:
 			"ui_left", "ui_up":

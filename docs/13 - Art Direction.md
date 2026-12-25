@@ -452,7 +452,11 @@ maintenance, advisor), build catalog, district overview, pause menu, controls
 help, mod manager, and save picker. Every surface/text pair must resolve to the
 active palette, differ across the three modes, and clear WCAG AA:
 `THEME_MATRIX status=ok modes=3 surfaces=26 checks=184 contrast=1`
-(`scripts/smoke_theme_matrix.sh`, two identical isolated runs).
+(`scripts/smoke_theme_matrix.sh`, two identical isolated runs). Under RTL
+language packs the same sixteen F1 sub-panels keep their mirrored chrome,
+explicit LTR numeric/data cells, and live theme role replay without losing
+layout direction (`RTL_PANELS status=ok checks=4915 panels=16 ...`;
+`scripts/smoke_rtl_panels.sh`, docs/16 §11c).
 
 ### 7.3 Visual capture
 

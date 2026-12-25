@@ -247,6 +247,18 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Data rows/details, numeric summary, status, and error lines stay
+	# explicitly LTR while the surrounding section mirrors as a unit (docs/16
+	# §11c); localized titles and labels inherit the section direction.
+	_summary.text_direction = Control.TEXT_DIRECTION_LTR
+	_reason.text_direction = Control.TEXT_DIRECTION_LTR
+	_status.text_direction = Control.TEXT_DIRECTION_LTR
+	_live.text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for age in AGE_ORDER:
+		(_detail_by_age[age] as Label).text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 	_render_state(_unavailable_state("unavailable"))
 
@@ -486,6 +498,11 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -543,25 +560,31 @@ func handle_pad(action: String) -> bool:
 ## Keyboard path for focused Copy/Export controls and Ctrl+C. Age row
 ## Up/Down/Enter/Esc behavior is unchanged.
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
-	if ctrl and not shift and code == KEY_C:
+	var logical_code := code
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			logical_code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			logical_code = KEY_LEFT
+	if ctrl and not shift and logical_code == KEY_C:
 		copy_age_roadmap()
 		return true
 	if has_sort_focus():
 		if not shift and not ctrl:
-			if code == KEY_LEFT:
+			if logical_code == KEY_LEFT:
 				return cycle_sort(-1)
-			if code == KEY_RIGHT \
-					or code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+			if logical_code == KEY_RIGHT \
+					or logical_code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 				return cycle_sort(1)
 		return false
 	if has_action_focus():
-		if not shift and code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
+		if not shift and logical_code in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_A]:
 			_activate_action()
 			return true
-		if not shift and not ctrl and code == KEY_LEFT:
+		if not shift and not ctrl and logical_code == KEY_LEFT:
 			_switch_action(-1)
 			return true
-		if not shift and not ctrl and code == KEY_RIGHT:
+		if not shift and not ctrl and logical_code == KEY_RIGHT:
 			_switch_action(1)
 			return true
 	return false
@@ -2537,8 +2560,12 @@ func _wire_focus_ring() -> void:
 			var previous = actions[
 				(index - 1 + actions.size()) % actions.size()]
 			var next = actions[(index + 1) % actions.size()]
-			(actions[index] as Button).focus_neighbor_left = previous.get_path()
-			(actions[index] as Button).focus_neighbor_right = next.get_path()
+			(actions[index] as Button).focus_neighbor_left = (
+				next.get_path() if is_layout_rtl() else previous.get_path()
+			)
+			(actions[index] as Button).focus_neighbor_right = (
+				previous.get_path() if is_layout_rtl() else next.get_path()
+			)
 		var action_top: NodePath = (actions[0] as Button).get_path()
 		var action_bottom: NodePath = (actions[0] as Button).get_path()
 		if not _rows.is_empty():

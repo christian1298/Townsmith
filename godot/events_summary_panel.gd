@@ -233,6 +233,15 @@ func _init() -> void:
 	_live.accessibility_live = A11Y_LIVE_POLITE
 	add_child(_live)
 
+	# Data rows/details and count/status lines stay explicitly LTR while the
+	# section mirrors as a unit (docs/16 §11c).
+	for label in [_summary, _overflow, _status, _live]:
+		(label as Control).text_direction = Control.TEXT_DIRECTION_LTR
+	for button in _rows:
+		button.text_direction = Control.TEXT_DIRECTION_LTR
+	for detail in _details:
+		detail.text_direction = Control.TEXT_DIRECTION_LTR
+
 	_refresh_titles()
 	_model = _unavailable_model()
 	_render()
@@ -452,6 +461,11 @@ func move_focus(step: int) -> int:
 
 
 func handle_pad(action: String) -> bool:
+	if is_layout_rtl():
+		if action == "ui_left":
+			action = "ui_right"
+		elif action == "ui_right":
+			action = "ui_left"
 	if has_sort_focus():
 		match action:
 			"ui_left":
@@ -732,6 +746,11 @@ func _activate_action() -> void:
 
 
 func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if is_layout_rtl():
+		if code == KEY_LEFT:
+			code = KEY_RIGHT
+		elif code == KEY_RIGHT:
+			code = KEY_LEFT
 	if ctrl and not shift and code == KEY_C:
 		copy_events()
 		return true
@@ -1926,12 +1945,13 @@ func _wire_action_neighbors() -> void:
 	actions.append(_export_button)
 	for index in actions.size():
 		var button: Button = actions[index]
-		button.focus_neighbor_left = actions[
-			(index - 1 + actions.size()) % actions.size()
-		].get_path()
-		button.focus_neighbor_right = actions[
-			(index + 1) % actions.size()
-		].get_path()
+		var previous: Button = actions[
+			(index - 1 + actions.size()) % actions.size()]
+		var next: Button = actions[(index + 1) % actions.size()]
+		button.focus_neighbor_left = (
+			next.get_path() if is_layout_rtl() else previous.get_path())
+		button.focus_neighbor_right = (
+			previous.get_path() if is_layout_rtl() else next.get_path())
 	if _visible_rows.is_empty():
 		for button in actions:
 			button.focus_neighbor_top = button.get_path()
