@@ -113,9 +113,9 @@ The merge is data-structure only. The live server and bridge consume the merged 
 | `buildings` | `id`, `name_key`, `footprint`, `stories`, `rooms`, `materials` |
 | `tech` | `id`, `name_key`, `cost`, `requires`, `unlocks` |
 
-The authoritative server's `content_definition` returns its summary (`kind`, `id`, `found`, `source`, `name`); the bridge's `content_definition_json(kind, id)` keeps those summary fields (`status`, `kind`, `id`, `found`, `name`) and adds `source`, `pack_id`, `pack_version`, and `definition`. Missing IDs and cleared/absent live packs return `found:false` with `name`, `source`, `pack_id`, `pack_version`, and `definition` all `null`; an unknown kind is `content.definition_kind`. Reads never mutate the pack slot, world, or checksum and survive a poisoned lock.
+Both runtimes return the structured read: the authoritative server's `content_definition` reply carries `kind`, `id`, `found`, `source`, `name`, `pack_id`, `pack_version`, and `definition` (#1362; legacy summary payloads decode with the optional fields null), and the bridge's `content_definition_json(kind, id)` carries the same summary/provenance plus `definition` with a top-level `status`. The bridge batch `content_definitions_json(kind, namespace, after, limit)` returns exact single-read parity entries across all six kinds in canonical `(kind, id)` order with pack-id/namespace or id-prefix filtering, an exclusive `<kind>:<id>` cursor, default 50/max 200 limits, stable `content.definition_*` errors, and a null/zero shape when no pack is held (#1363). Missing IDs and cleared/absent live packs return `found:false` with `name`, `source`, `pack_id`, `pack_version`, and `definition` all `null`; an unknown kind is `content.definition_kind`. Reads never mutate the pack slot, world, or checksum and survive a poisoned lock.
 
-The bridge headless smoke `scripts/smoke_content_definitions.sh` exercises all six kinds, missing IDs, unknown kinds, empty/cleared state, determinism, and read-only identity twice (`CONTENT_DEFINITIONS status=ok checks=488 kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 deterministic=1`); Rust tests cover the shared core helpers and server/bridge parity.
+The bridge headless smoke `scripts/smoke_content_definitions.sh` exercises all six kinds, missing IDs, unknown kinds, empty/cleared state, batch filters/paging/limits, determinism, and read-only identity twice (`CONTENT_DEFINITIONS status=ok checks=869 kinds=6 fields=1 missing=1 bad_kind=1 empty=1 clear=1 readonly=1 batch=1 filter=1 page=1 bounds=1 deterministic=1`); `scripts/smoke_mp_content_definition.sh` covers the authoritative server/MP client path (`MP_CONTENT_DEFINITION`), and Rust tests cover the shared core helpers and server/bridge parity.
 
 ### Content CLI definitions (Wave 105)
 
@@ -139,17 +139,17 @@ The mod manager's appended **Live pack (single-player)** section consumes the re
 
 ## 5. Non-goals
 
-- Recipes, buildings, and tech trees.
-- Compiling a merged document set into the registry or the world.
-- Save identity, migration, or `D-036`/`D-037` compatibility paths (planned in §6; not implemented).
-- A mod-manager reorder control or multi-pack live selection; the profile-local single live-pack selection landed in Wave 105 (`docs/91` §10).
+- Full live consumption of definitions by footprints, production, simulation, and non-placement costs.
+- Replacing the base registry or multi-pack live merge.
+- Migration or `D-036`/`D-037` compatibility paths (planned in §6; not implemented); live save identity is documented in [[93 - Live Content and Save Identity]].
+- A mod-manager reorder control or multi-pack live selection; the profile-local single live-pack selection landed in Wave 105 (#1364, `docs/91` §10).
 
 Those are later Phase 7 slices; see [[91 - Phase 7 Modding Plan]].
 
 ## 6. Content-ID migration plan (D-036/D-037, proposed)
 
 > [!warning] Plan only, not implemented
-> [[10 - Decisions]] D-036 (pack compatibility) and D-037 (content-ID migrations) are **Proposed** and deferred to the Phase 7 loader wave. Nothing in this section ships: there is no compatibility list, migration table, source-version field, migration command, or committed fixture in the tree, and this section does not accept either ADR. It turns the two ADRs into an implementation and test plan; Q-116 and Q-118 stay open in [[09 - Open Questions]].
+> [[10 - Decisions]] D-036 (pack compatibility) and D-037 (content-ID migrations) are **Proposed** and unimplemented. Nothing in this section ships: there is no compatibility list, migration table, source-version field, migration command, or committed fixture in the tree, and this section does not accept either ADR. It turns the two ADRs into an implementation and test plan; Q-116 and Q-118 stay open in [[09 - Open Questions]].
 
 ### 6.1 Surfaces and vocabulary
 
