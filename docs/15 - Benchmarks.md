@@ -111,6 +111,9 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > [!info] Content-document merge benchmark (`content_merge`) — non-gating
 > `cargo run --release -p townsmith-bench --bin content_merge` generates 1,000 synthetic packs (4 files each: `mod.json`, `materials.json`, `props.json`, `rooms.json`; two unique definitions per kind) under `$TMPDIR`, discovers them, and runs `core_city::content_merge::merge_content_documents` 3 times. It reports the median discovery, merge (document parse and load-order resolution included), and per-run total in ms, plus an FNV-1a checksum over the merged `(kind, id)` order. On a Ryzen 9 7950X two release runs gave discover 102.7–108.3 ms, merge 119.4–122.4 ms, total 221.6–230.7 ms, 6,000 definitions, `checksum=13e558a47a54a68d`. `--smoke` (50 packs / 300 definitions) pins `checksum=721bb1eee52c0b89`; `--packs N` resizes and `--keep` leaves the fixtures. Core data-path benchmark only: no server, network, applied world, scripts, or Godot, and **not** the render gate. See §Measured baselines.
 
+> [!info] Content-definition listing benchmark (`content_definitions`) — non-gating
+> `cargo run --release -p townsmith-bench --bin content_definitions` synthesizes 1,000 packs × 6 definitions in memory (6,000 resolved definitions across materials, props, rooms, recipes, buildings, tech), builds a `core_city::runtime_content::RuntimeContent`, and measures a canonical full listing serialized to compact JSON plus five bounded paged walks mirroring the read-surface listing contract: `all_default` (page size 50), `all_max` (page size 200), `kind_default` (kind `recipes`, page size 50), `namespace_max` (namespace prefix `pack00`, page size 200), and `kind_namespace_default` (kind `buildings` + namespace `pack00`, page size 50), all with exclusive `<kind>:<id>` cursors. Paged walks are checked against the sorted full-list order checksum, entry counts, and expected page counts; parity is reported as `parity=1`. Timings are medians of machine-local wall-clock samples and are **not** a CI threshold. On a Ryzen 9 7950X three release runs gave `full_listing` 39.8–48.8 ms, `all_default` 39.6–43.6 ms, `all_max` 23.8–30.3 ms, `kind_default` 3.63–3.86 ms, `namespace_max` 2.33–2.65 ms, and `kind_namespace_default` 0.36–0.44 ms, with deterministic `listing_bytes=2117260`, `listing_checksum=0xbe0925b3362f7ebf`, `order_checksum=0xfc2599f613548979`, and `documents_checksum=blake3:f26bdad4fbfcc685f5d781800c08c829c3c50a9042aa710067ce5e255fedcc44`. `--smoke` (16 packs / 96 definitions, one run, page size 50) pins `listing_bytes=34116`, `listing_checksum=0x74537c437852bc24`, `order_checksum=0x574b095acdb553f9`, `documents_checksum=blake3:de887c0805db5ae2d090c98cd8848aa7d193bcd83fcdab17d21e4a9ac0050b7e`, and the paged all-default bytes/checksum; `--packs`, `--defs-per-pack`, `--page-size`, and `--runs` resize. Strict CLI rejects unknown/duplicate/missing flags and invalid bounds with exit 2. CPU-only read-side projection over public core helpers: no server, network, filesystem I/O, world application, or Godot, and **not** the render gate. See §Content definition listing.
+
 > [!info] Industrial balance probe
 > `cargo run --release -p townsmith-bench --bin industrial` builds a 20,000-resident Industrial city and runs 30 days at two tax policies. Current result: default 8/4 bankrupt in ~2.3 days at −175,385/day; 20/4 ends +2,288,306 at +64,615/day. Notional construction cost is 195M against 600k of available financing. See [[72 - Industrial Balance]].
 
@@ -914,3 +917,60 @@ mutation methods invalidate it and direct edits use
 hooks also dropping it). Placement/load/undo mutations therefore keep saves
 and checksums byte-identical. These are CPU-only microbenchmark numbers; UI
 overlay frame cost still needs display-backed target-hardware measurement.
+
+## Content definition listing (2026-12-26)
+
+`cargo run --release -p townsmith-bench --bin content_definitions` builds a
+deterministic multi-pack `RuntimeContent` in memory (default 1,000 packs × 6
+definitions = 6,000 resolved definitions, 1,000 per kind) and measures read-side
+definition listing and serialization. The full listing phase renders every
+definition in `DEFINITION_KINDS` order and sorted ID order into one compact JSON
+payload (entry shape mirrors the structured read surface:
+`status/kind/id/found/name/source/pack_id/pack_version/definition`), then drops
+it after recording entry/byte counts and FNV-1a order/listing checksums. Five
+paged walks mirror the content-definition listing contract with bounded pages,
+exclusive `<kind>:<id>` cursors, default 50 / max 200 page sizes, and kind or
+namespace-prefix filters; each walk is checked for exact parity against the
+sorted full-list order checksum, filtered entry count, and expected page count,
+and full/paged payload bytes and checksums are pinned across runs. No definition
+payload is printed and fixture totals are capped.
+
+```bash
+cargo run --release -p townsmith-bench --bin content_definitions -- --smoke
+cargo run --release -p townsmith-bench --bin content_definitions
+```
+
+**Smoke** (`--smoke`, 16 packs / 96 definitions, page size 50, 1 run,
+Ryzen 9 7950X release build, 2026-12-26): `timings_ms` were full listing 0.463,
+all default 0.293, all max 0.347, kind default 0.054, namespace max 0.308,
+kind+namespace default 0.057; both runs produced byte-identical markers:
+
+```text
+CONTENT_DEFINITIONS_BENCH packs=16 defs_per_pack=6 definitions=96 runs=1 page_size=50 listing_entries=96 listing_bytes=34116 listing_checksum=0x74537c437852bc24 order_checksum=0x574b095acdb553f9 paged_all_default_pages=2 paged_all_default_entries=96 paged_all_default_bytes=34387 paged_all_default_checksum=0xabe9c9975c3da549 paged_all_max_pages=1 paged_all_max_entries=96 paged_all_max_bytes=34108 paged_all_max_checksum=0x9c9cba25b04df3ea paged_kind_default_pages=1 paged_kind_default_entries=16 paged_kind_default_bytes=5713 paged_kind_default_checksum=0x88afdc1a33b77fe8 paged_namespace_max_pages=1 paged_namespace_max_entries=96 paged_namespace_max_bytes=34112 paged_namespace_max_checksum=0x8d2c3bdf77c14894 paged_kind_namespace_default_pages=1 paged_kind_namespace_default_entries=16 paged_kind_namespace_default_bytes=6409 paged_kind_namespace_default_checksum=0x52075293f98324c1 parity=1 documents_checksum=blake3:de887c0805db5ae2d090c98cd8848aa7d193bcd83fcdab17d21e4a9ac0050b7e status=ok
+```
+
+**Release** (`packs=1000 defs_per_pack=6 definitions=6000 runs=3 page_size=50`,
+three separate process invocations on the same Ryzen 9 7950X / rustc 1.99.0,
+2026-12-26). The timings below are median per-invocation medians and are
+machine-local samples, not CI thresholds:
+
+| Phase | Pages | Entries | Payload bytes | Payload checksum | Median ms (3 invocations) |
+|---|---:|---:|---:|---|---:|
+| full listing | — | 6,000 | 2,117,260 | `0xbe0925b3362f7ebf` | 39.8–48.8 |
+| all default (50) | 120 | 6,000 | 2,150,921 | `0x6f2cc2ab7cbc31b0` | 39.6–43.6 |
+| all max (200) | 30 | 6,000 | 2,125,511 | `0xb5a4d50b578bba9e` | 23.8–30.3 |
+| kind default (`recipes`, 50) | 20 | 1,000 | 349,795 | `0xf449ff3197aac06c` | 3.63–3.86 |
+| namespace max (`pack00`, 200) | 3 | 594 | 210,405 | `0xa8c1eb09eae408f0` | 2.33–2.65 |
+| kind+namespace default (`buildings`, `pack00`, 50) | 2 | 99 | 38,867 | `0x4d1abcd05f107543` | 0.36–0.44 |
+
+Deterministic identity for the release fixture:
+`listing_entries=6000`, `listing_bytes=2117260`,
+`listing_checksum=0xbe0925b3362f7ebf`, `order_checksum=0xfc2599f613548979`,
+`paged_*_pages/entries/bytes/checksum` matching the table with `parity=1`, and
+`documents_checksum=blake3:f26bdad4fbfcc685f5d781800c08c829c3c50a9042aa710067ce5e255fedcc44`.
+Runs vary only in the `timings_ms` line; each reported identical markers.
+`--packs N`, `--defs-per-pack N` (minimum 6), `--page-size N` (1–200), and
+`--runs N` override the defaults; `--smoke` pins the fixture bytes/checksums
+above and exits 2 on usage errors. The existing `runtime_content` benchmark is
+untouched and its smoke still reports
+`packs=16 definitions=96 checksum=9d2cfc0d0cf0199d067f1422a31c4af1249fb46d42057a8a0c28bc19ef9962df`.

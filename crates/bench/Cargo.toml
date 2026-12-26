@@ -72,6 +72,10 @@ name = "runtime_content"
 path = "src/bin/runtime_content.rs"
 
 [[bin]]
+name = "content_definitions"
+path = "src/bin/content_definitions.rs"
+
+[[bin]]
 name = "soak"
 path = "src/bin/soak.rs"
 
