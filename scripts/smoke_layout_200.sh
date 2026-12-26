@@ -13,6 +13,11 @@
 #      EN/DE/pseudo, with every focusable control and the bottom hint reachable.
 #      It then boots the real main menu at the same scale and asserts every
 #      menu button is reachable inside the menu scroll and focus can reach Quit.
+#   3. Wave 106 screens: the standalone read-only content browser (with the
+#      copper:age live pack seeded in-process) and the recipe / road-width /
+#      building-move debug panels at the same 960x540 logical viewport in
+#      EN/DE/pseudo, checking fit, clipping, hit targets, focusable actions and
+#      overflow.
 #
 # Success:
 #   LAYOUT_200_SMOKE status=ok
@@ -101,6 +106,13 @@ fi
 DISTRICT_LINE="$(grep "LAYOUT_200_DISTRICT " <<<"$WORLD_OUTPUT" | tail -1 || true)"
 if [[ ! "$DISTRICT_LINE" =~ ^LAYOUT_200_DISTRICT\ status=ok\ checks=[0-9]+\ stacked=1\ list=1\ detail=1\ en=1\ de=1\ pseudo=1$ ]]; then
 	echo "200% district layout contract mismatch: ${DISTRICT_LINE:-no marker}" >&2
+	exit 1
+fi
+
+# --- 3. Wave 106 content browser + multiplayer debug panels ----------------
+WAVE106_LINE="$(grep "LAYOUT_200_WAVE106 " <<<"$WORLD_OUTPUT" | tail -1 || true)"
+if [[ ! "$WAVE106_LINE" =~ ^LAYOUT_200_WAVE106\ status=ok\ panels=4\ checks=[0-9]+\ en=1\ de=1\ pseudo=1\ focus=1\ actions=1\ overflow=0$ ]]; then
+	echo "200% Wave 106 layout contract mismatch: ${WAVE106_LINE:-no marker}" >&2
 	exit 1
 fi
 

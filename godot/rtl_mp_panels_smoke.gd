@@ -1,10 +1,12 @@
 extends Node
 
-## Headless RTL mirroring contract for the two developer multiplayer panels:
-## the time-vote panel (`godot/time_vote_panel.tscn`) and the multiplayer
+## Headless RTL mirroring contract for the developer multiplayer panels:
+## the time-vote panel (`godot/time_vote_panel.tscn`), the multiplayer
 ## placement UI (the real placement HUD/lock surface from
 ## `godot/mp_world_client.gd`, plus the read-only placement preview card it
-## shares via the placement helpers, `godot/placement_stats.gd`).
+## shares via the placement helpers, `godot/placement_stats.gd`), and the
+## Wave 106 recipe / road-width / building-move debug panels
+## (`recipe_ui_panel.gd`, `road_width_ui_panel.gd`, `mp_move_ui_panel.gd`).
 ##
 ## Installs isolated language packs (`ar` RTL, `xx` explicit RTL on a non-table
 ## code, `he` explicit LTR that beats the closed RTL table), loads the
@@ -36,6 +38,9 @@ const PlacementStats = preload("res://placement_stats.gd")
 const WorldClientScene = preload("res://mp_world_client.tscn")
 const WorldClientScript = preload("res://mp_world_client.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
+const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
+const MoveUIPanel = preload("res://mp_move_ui_panel.gd")
 
 const PACK_DIR_NAME := "rtl_mp_panels_packs"
 const VIEWPORT := Vector2i(1920, 1080)
@@ -72,6 +77,28 @@ const MP_A11Y_PARTS := [
 	"rendered", "checksum", "render_checksums", "placement", "lock_badge",
 	"lock_list", "lock_error", "chat_unread", "error",
 ]
+const NEW_PANEL_NAMES := ["recipe", "road_width", "move"]
+const NEW_DATA_KEYS := {
+	"recipe": ["placement", "current", "pending", "status"],
+	"road_width": ["road", "current", "pending", "status"],
+	"move": ["placement", "current", "pending", "status"],
+}
+const NEW_BUTTON_KEYS := {
+	"recipe": ["prev", "next", "apply", "cancel"],
+	"road_width": ["prev", "next", "decrement", "increment", "apply", "cancel"],
+	"move": [
+		"prev", "next", "x_minus", "x_plus", "z_minus", "z_plus", "rotate",
+		"apply", "cancel",
+	],
+}
+const NEW_ROW_PAIRS := {
+	"recipe": [["prev", "next"], ["next", "apply"], ["apply", "cancel"]],
+	"road_width": [["prev", "next"], ["decrement", "increment"], ["apply", "cancel"]],
+	"move": [
+		["prev", "next"], ["x_minus", "x_plus"], ["x_plus", "z_minus"],
+		["z_minus", "z_plus"], ["apply", "cancel"],
+	],
+}
 
 var _checks := 0
 var _failures: PackedStringArray = PackedStringArray()
@@ -83,6 +110,14 @@ var _stats_i18n
 var _stats_state: Dictionary = {}
 var _mp
 var _commands: Array = []
+var _recipe
+var _road_width
+var _move
+var _new_en_rects: Dictionary = {}
+var _new_en_texts: Dictionary = {}
+var _new_en_a11y: Dictionary = {}
+var _new_en_data: Dictionary = {}
+var _new_pseudo_ltr_rects: Dictionary = {}
 
 var _vote_en_rects: Dictionary = {}
 var _vote_en_texts: Dictionary = {}
@@ -553,6 +588,23 @@ func _spawn_all() -> void:
 	await _frames(3)
 	_mp_seed_state()
 	await _frames(3)
+
+	_recipe = RecipeUIPanel.new()
+	_recipe.position = Vector2(40.0, 700.0)
+	add_child(_recipe)
+	await _frames(1)
+	_road_width = RoadWidthUIPanel.new()
+	_road_width.position = Vector2(520.0, 560.0)
+	add_child(_road_width)
+	await _frames(1)
+	_move = MoveUIPanel.new()
+	_move.position = Vector2(1000.0, 40.0)
+	add_child(_move)
+	await _frames(1)
+	_seed_new_panel("recipe")
+	_seed_new_panel("road_width")
+	_seed_new_panel("move")
+	await _frames(2)
 
 
 func _check_vote_dirs(phase: String, expect_rtl: bool) -> void:
@@ -1122,6 +1174,382 @@ func _check_mp_keyboard_actions() -> void:
 	await _frames(2)
 
 
+func _new_panel(panel_name: String):
+	match panel_name:
+		"recipe": return _recipe
+		"road_width": return _road_width
+		"move": return _move
+	return null
+
+
+func _seed_new_panel(panel_name: String) -> void:
+	match panel_name:
+		"recipe":
+			_recipe.set_state(1, "Fixture workshop", "planks", "Planks", "clothing")
+			_recipe.set_status("refused", "clothing", "unknown_recipe", "unknown workshop recipe")
+		"road_width":
+			_road_width.set_state(7, "(0, 0)", "(4, 0)", 8, 10)
+			_road_width.set_status("refused", 8, "role.forbidden", "Mayor or admin role required.")
+		"move":
+			_move.set_state(
+				1, "Fixture cottage", Vector2(16.0, 16.0), 90, true, "",
+				18.0, 20.0, 90, 0, 2
+			)
+			_move.set_status(
+				"refused", 1, 18.0, 20.0, 90, "MOVE_NOT_COMPLETED",
+				"placement has an incomplete construction site"
+			)
+
+
+func _new_controls(panel_name: String) -> Dictionary:
+	match panel_name:
+		"recipe":
+			return {
+				"root": _recipe, "box": _recipe._box, "title": _recipe._title,
+				"placement": _recipe._placement_label,
+				"current": _recipe._current_label,
+				"pending": _recipe._pending_label,
+				"status": _recipe._status_label, "hint": _recipe._hint,
+				"prev": _recipe._prev, "next": _recipe._next,
+				"apply": _recipe._apply_button, "cancel": _recipe._cancel,
+			}
+		"road_width":
+			return {
+				"root": _road_width, "box": _road_width._box,
+				"title": _road_width._title, "road": _road_width._road_label,
+				"current": _road_width._current_label,
+				"pending": _road_width._pending_label,
+				"status": _road_width._status_label, "hint": _road_width._hint,
+				"prev": _road_width._prev, "next": _road_width._next,
+				"decrement": _road_width._decrement,
+				"increment": _road_width._increment,
+				"apply": _road_width._apply_button, "cancel": _road_width._cancel,
+			}
+		"move":
+			return {
+				"root": _move, "box": _move._box, "title": _move._title,
+				"placement": _move._placement_label,
+				"current": _move._current_label,
+				"pending": _move._pending_label,
+				"status": _move._status_label, "hint": _move._hint,
+				"prev": _move._prev, "next": _move._next,
+				"x_minus": _move._x_minus, "x_plus": _move._x_plus,
+				"z_minus": _move._z_minus, "z_plus": _move._z_plus,
+				"rotate": _move._rotate,
+				"apply": _move._apply_button, "cancel": _move._cancel,
+			}
+	return {}
+
+
+func _capture_new_rects(panel_name: String) -> Dictionary:
+	var out := {}
+	var controls := _new_controls(panel_name)
+	for key in controls:
+		out[key] = _rect(controls[key])
+	return out
+
+
+func _capture_new_all_rects() -> Dictionary:
+	var out := {}
+	for panel_name in NEW_PANEL_NAMES:
+		out[panel_name] = _capture_new_rects(panel_name)
+	return out
+
+
+func _capture_new_texts(panel_name: String) -> Dictionary:
+	var out := {}
+	var controls := _new_controls(panel_name)
+	for key in controls:
+		var control = controls[key]
+		if control is Label or control is Button:
+			out[key] = str(control.text)
+	return out
+
+
+func _new_a11y_structure(panel_name: String) -> Dictionary:
+	var snap: Dictionary = _new_panel(panel_name).accessibility_snapshot()
+	var out := {}
+	for key in snap:
+		var entry = snap[key]
+		if not (entry is Dictionary):
+			continue
+		out[key] = {
+			"role": str(entry.get("role", "")),
+			"live": str(entry.get("live", "")),
+			"focus_mode": str(entry.get("focus_mode", "")),
+			"reachable": bool(entry.get("reachable", false)),
+			"visible": bool(entry.get("visible", false)),
+			"text_direction_ltr": bool(entry.get("text_direction_ltr", false)),
+		}
+	return out
+
+
+func _new_data(panel_name: String) -> Dictionary:
+	var snap: Dictionary = _new_panel(panel_name).snapshot()
+	match panel_name:
+		"recipe":
+			return {
+				"placement_id": int(snap.get("placement_id", -1)),
+				"placement_name": str(snap.get("placement_name", "")),
+				"current_id": str(snap.get("current_id", "")),
+				"pending_id": str(snap.get("pending_id", "")),
+				"status_kind": str(snap.get("status_kind", "")),
+			}
+		"road_width":
+			return {
+				"road_id": int(snap.get("road_id", -1)),
+				"start_text": str(snap.get("start_text", "")),
+				"end_text": str(snap.get("end_text", "")),
+				"current_width": int(snap.get("current_width", -1)),
+				"pending_width": int(snap.get("pending_width", -1)),
+				"status_kind": str(snap.get("status_kind", "")),
+			}
+		"move":
+			return {
+				"placement_id": int(snap.get("placement_id", -1)),
+				"placement_name": str(snap.get("placement_name", "")),
+				"recipe_id": str(snap.get("recipe_id", "")),
+				"current_x": float(snap.get("current_x", 0.0)),
+				"current_z": float(snap.get("current_z", 0.0)),
+				"current_rotation": int(snap.get("current_rotation", -1)),
+				"rotation_known": bool(snap.get("rotation_known", false)),
+				"pending_x": float(snap.get("pending_x", 0.0)),
+				"pending_z": float(snap.get("pending_z", 0.0)),
+				"pending_rotation": int(snap.get("pending_rotation", -1)),
+				"building_index": int(snap.get("building_index", -1)),
+				"building_count": int(snap.get("building_count", -1)),
+				"status_kind": str(snap.get("status_kind", "")),
+			}
+	return {}
+
+
+func _capture_new_baselines() -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		_new_en_rects[panel_name] = _capture_new_rects(panel_name)
+		_new_en_texts[panel_name] = _capture_new_texts(panel_name)
+		_new_en_a11y[panel_name] = _new_a11y_structure(panel_name)
+		_new_en_data[panel_name] = _new_data(panel_name)
+
+
+func _check_new_dirs(phase: String, expect_rtl: bool) -> void:
+	var suffix := "rtl" if expect_rtl else "ltr"
+	var expected := Control.LAYOUT_DIRECTION_RTL if expect_rtl else Control.LAYOUT_DIRECTION_LTR
+	for panel_name in NEW_PANEL_NAMES:
+		var panel = _new_panel(panel_name)
+		var controls := _new_controls(panel_name)
+		_check(panel.ui_direction() == suffix, "%s.%s.direction" % [phase, panel_name])
+		_check(panel.layout_direction == expected, "%s.%s.root_layout" % [phase, panel_name])
+		_check(panel.is_layout_rtl() == expect_rtl, "%s.%s.root_rtl" % [phase, panel_name])
+		_check(controls["title"].is_layout_rtl() == expect_rtl,
+			"%s.%s.title_inherit" % [phase, panel_name])
+		_check(controls["box"].is_layout_rtl() == expect_rtl,
+			"%s.%s.box_inherit" % [phase, panel_name])
+		_check(controls["hint"].is_layout_rtl() == expect_rtl,
+			"%s.%s.hint_inherit" % [phase, panel_name])
+		for key in NEW_DATA_KEYS[panel_name]:
+			var label: Label = controls[key]
+			_check(label.text_direction == Control.TEXT_DIRECTION_LTR,
+				"%s.%s.%s_text_ltr" % [phase, panel_name, key])
+			_check(label.layout_direction == Control.LAYOUT_DIRECTION_LTR,
+				"%s.%s.%s_layout_ltr" % [phase, panel_name, key])
+		for key in NEW_BUTTON_KEYS[panel_name]:
+			var button: Button = controls[key]
+			_check(button.is_layout_rtl() == expect_rtl,
+				"%s.%s.%s_inherit" % [phase, panel_name, key])
+
+
+func _check_new_order(phase: String, expect_ltr: bool) -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		var controls := _new_controls(panel_name)
+		for pair in NEW_ROW_PAIRS[panel_name]:
+			var a := _rect(controls[pair[0]])
+			var b := _rect(controls[pair[1]])
+			if expect_ltr:
+				_check(a.position.x < b.position.x,
+					"%s.%s.%s_before_%s" % [phase, panel_name, str(pair[0]), str(pair[1])])
+			else:
+				_check(a.position.x > b.position.x,
+					"%s.%s.%s_after_%s" % [phase, panel_name, str(pair[0]), str(pair[1])])
+		var title := _rect(controls["title"])
+		var status := _rect(controls["status"])
+		_check(title.position.y < status.position.y,
+			"%s.%s.vertical_order" % [phase, panel_name])
+
+
+func _check_new_mirrored(phase: String, baseline: Dictionary) -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		var controls := _new_controls(panel_name)
+		var now_all := _capture_new_rects(panel_name)
+		var base_all: Dictionary = baseline[panel_name]
+		var now_root: Rect2 = now_all["root"]
+		var base_root: Rect2 = base_all["root"]
+		_check(now_root.size.x > 0.0 and absf(now_root.size.x - base_root.size.x) <= 1.5,
+			"%s.%s.root_width" % [phase, panel_name])
+		_check(_mirrored_x(base_root, now_root, SCREEN_W, 1.5),
+			"%s.%s.root_mirrored: %s vs %s" % [
+				phase, panel_name, str(base_root), str(now_root)])
+		for key in now_all:
+			if key == "root":
+				continue
+			var now: Rect2 = now_all[key]
+			var en: Rect2 = base_all[key]
+			_check(now.size.x > 0.0 and now.size.y > 0.0,
+				"%s.%s.%s_visible" % [phase, panel_name, str(key)])
+			_check(
+				absf(now.position.y - en.position.y) <= 1.5
+					and absf(now.size.y - en.size.y) <= 1.5,
+				"%s.%s.%s_height" % [phase, panel_name, str(key)]
+			)
+			_check(
+				_mirrored_rel(en, now, base_root, now_root, 1.5),
+				"%s.%s.%s_mirrored: %s vs %s" % [
+					phase, panel_name, str(key), str(en), str(now)]
+			)
+
+
+func _check_new_ltr_geometry(
+	phase: String, baseline: Dictionary = {}, skip_buttons := false
+) -> void:
+	var source := baseline if not baseline.is_empty() else _new_en_rects
+	for panel_name in NEW_PANEL_NAMES:
+		var now_all := _capture_new_rects(panel_name)
+		var base_all: Dictionary = source[panel_name]
+		for key in now_all:
+			if skip_buttons and NEW_BUTTON_KEYS[panel_name].has(str(key)):
+				continue
+			var now: Rect2 = now_all[key]
+			var en: Rect2 = base_all[key]
+			_check(
+				absf(now.position.x - en.position.x) <= 1.0
+					and absf(now.position.y - en.position.y) <= 1.0
+					and absf(now.size.x - en.size.x) <= 1.0
+					and absf(now.size.y - en.size.y) <= 1.0,
+				"%s.%s.%s_geometry" % [phase, panel_name, str(key)]
+			)
+
+
+func _check_new_texts_match(phase: String) -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		var texts := _capture_new_texts(panel_name)
+		var base: Dictionary = _new_en_texts[panel_name]
+		for key in texts:
+			if panel_name == "recipe" and str(key) == "pending" \
+					and (phase.begins_with("pack.xx") or phase.begins_with("pack.he")):
+				# A pack without base recipe keys makes `_display_recipe` fall
+				# back to the raw recipe id; the id stays verbatim.
+				_check(str(texts[key]).contains("clothing"),
+					"%s.%s.%s_pack_fallback" % [phase, panel_name, str(key)])
+				continue
+			_check(str(texts[key]) == str(base[key]),
+				"%s.%s.%s_text" % [phase, panel_name, str(key)])
+
+
+func _check_new_data(phase: String, expect_en: bool = true) -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		var data := _new_data(panel_name)
+		if expect_en:
+			var base: Dictionary = _new_en_data[panel_name]
+			for key in data:
+				_check(str(data[key]) == str(base[key]),
+					"%s.%s.%s_data" % [phase, panel_name, str(key)])
+		var controls := _new_controls(panel_name)
+		for key in controls:
+			var control = controls[key]
+			if control is Label or control is Button:
+				var text := str(control.text)
+				_check(not text.contains("!base.ui."),
+					"%s.%s.%s_no_leak" % [phase, panel_name, str(key)])
+		var snap: Dictionary = _new_panel(panel_name).snapshot()
+		for key in ["title", "placement_text", "current_text", "pending_text", "status_text", "hint"]:
+			if snap.has(key):
+				_check(not str(snap[key]).contains("!base.ui."),
+					"%s.%s.snap_%s_no_leak" % [phase, panel_name, key])
+	var recipe_snap: Dictionary = _recipe.snapshot()
+	_check(int(recipe_snap["placement_id"]) == 1
+		and str(recipe_snap["current_id"]) == "planks"
+		and str(recipe_snap["pending_id"]) == "clothing", phase + ".recipe_raw_data")
+	_check(_road_width.current_width() == 8 and _road_width.pending_width() == 10,
+		phase + ".road_raw_data")
+	var move_snap: Dictionary = _move.snapshot()
+	_check(is_equal_approx(float(move_snap["current_x"]), 16.0)
+		and is_equal_approx(float(move_snap["current_z"]), 16.0)
+		and int(move_snap["current_rotation"]) == 90
+		and is_equal_approx(float(move_snap["pending_x"]), 18.0)
+		and is_equal_approx(float(move_snap["pending_z"]), 20.0)
+		and int(move_snap["pending_rotation"]) == 90, phase + ".move_raw_data")
+
+
+func _check_new_a11y(phase: String, expect_bidi: bool = false) -> void:
+	for panel_name in NEW_PANEL_NAMES:
+		var panel = _new_panel(panel_name)
+		var snap: Dictionary = panel.accessibility_snapshot()
+		var button_count := 0
+		for key in snap:
+			var entry = snap[key]
+			if not (entry is Dictionary):
+				continue
+			var name := str(entry.get("name", ""))
+			var description := str(entry.get("description", ""))
+			_check(not name.is_empty() and not description.is_empty(),
+				"%s.%s.%s_labelled" % [phase, panel_name, str(key)])
+			_check(not name.contains("!base.ui.") and not description.contains("!base.ui."),
+				"%s.%s.%s_no_leak" % [phase, panel_name, str(key)])
+			_check(name.length() <= A11Y_MAX and description.length() <= A11Y_MAX,
+				"%s.%s.%s_bounded" % [phase, panel_name, str(key)])
+			if str(entry.get("role", "")) == "button":
+				button_count += 1
+				_check(str(entry.get("focus_mode", "")) == "all"
+					and bool(entry.get("reachable", false)),
+					"%s.%s.%s_focusable" % [phase, panel_name, str(key)])
+		_check(button_count == NEW_BUTTON_KEYS[panel_name].size(),
+			"%s.%s.button_count=%d" % [phase, panel_name, button_count])
+		_check(str(snap["title"].get("role", "")) == "heading",
+			"%s.%s.title_role" % [phase, panel_name])
+		_check(str(snap["status"].get("live", "")) == "assertive",
+			"%s.%s.status_live" % [phase, panel_name])
+		var controls := _new_controls(panel_name)
+		if expect_bidi:
+			_check(_has_bidi(str(controls["title"].text)),
+				"%s.%s.title_bidi" % [phase, panel_name])
+			for key in NEW_BUTTON_KEYS[panel_name]:
+				_check(_has_bidi(str(controls[key].text)),
+					"%s.%s.%s_bidi" % [phase, panel_name, key])
+
+
+func _check_new_focus_actions() -> void:
+	# Focus and physical key actions remain functional under RTL pseudo.
+	_recipe._apply_button.grab_focus()
+	await _frames(1)
+	_check(get_viewport().gui_get_focus_owner() == _recipe._apply_button,
+		"new.recipe_focus_apply")
+	_check(_recipe._apply_button.focus_mode == Control.FOCUS_ALL,
+		"new.recipe_apply_focus_mode")
+	_recipe._unhandled_input(_key_event(KEY_D))
+	_check(_recipe.pending_recipe_id() == "planks", "new.recipe_key_next")
+	_seed_new_panel("recipe")
+	await _frames(1)
+
+	_road_width._apply_button.grab_focus()
+	await _frames(1)
+	_check(get_viewport().gui_get_focus_owner() == _road_width._apply_button,
+		"new.road_width_focus_apply")
+	_road_width._unhandled_input(_key_event(KEY_EQUAL))
+	_check(_road_width.pending_width() == 11, "new.road_width_key_increment")
+	_road_width._unhandled_input(_key_event(KEY_MINUS))
+	_check(_road_width.pending_width() == 10, "new.road_width_key_decrement")
+	_seed_new_panel("road_width")
+	await _frames(1)
+
+	_move._apply_button.grab_focus()
+	await _frames(1)
+	_check(get_viewport().gui_get_focus_owner() == _move._apply_button,
+		"new.move_focus_apply")
+	_move._unhandled_input(_key_event(KEY_R))
+	_check(_move.pending_rotation() == 180, "new.move_key_rotate")
+	_seed_new_panel("move")
+	await _frames(1)
+
+
 func _run() -> void:
 	_load_pseudo()
 	if not _failures.is_empty():
@@ -1173,6 +1601,20 @@ func _run() -> void:
 	_check(_mp_en_rects["panel"].position.x <= 13.0, "en.mp_panel_left")
 	_check(_mp_en_rects["badge"].position.x > SCREEN_W * 0.5, "en.mp_badge_right")
 	_check(_mp_en_rects["badge"].end.x <= SCREEN_W - 11.0, "en.mp_badge_right_margin")
+	_check(_recipe.set_locale("en") == "en", "en.recipe_locale")
+	_check(_road_width.set_locale("en") == "en", "en.road_width_locale")
+	_check(_move.set_locale("en") == "en", "en.move_locale")
+	await _frames(2)
+	_seed_new_panel("recipe")
+	_seed_new_panel("road_width")
+	_seed_new_panel("move")
+	await _frames(2)
+	_check_new_dirs("en", false)
+	_check_new_order("en", true)
+	_capture_new_baselines()
+	_check_new_data("en")
+	_check_new_a11y("en")
+	_check_new_ltr_geometry("en")
 
 	# --- DE stays LTR with localized labels/values ---------------------------
 	_check(_vote.set_locale("de") == "de", "de.vote_locale")
@@ -1205,6 +1647,15 @@ func _run() -> void:
 	_check_mp_data("de")
 	_check_mp_a11y("de")
 	_check_mp_ltr_geometry("de")
+	_check(_recipe.set_locale("de") == "de", "de.recipe_locale")
+	_check(_road_width.set_locale("de") == "de", "de.road_width_locale")
+	_check(_move.set_locale("de") == "de", "de.move_locale")
+	await _frames(2)
+	_check_new_dirs("de", false)
+	_check_new_order("de", true)
+	_check_new_data("de", false)
+	_check_new_a11y("de")
+	_check_new_ltr_geometry("de", {}, true)
 
 	# Return all three to EN before pack direction checks.
 	_check(_vote.set_locale("en") == "en", "pre_pack.vote_en")
@@ -1217,6 +1668,15 @@ func _run() -> void:
 	_check_stats_ltr_geometry("pre_pack")
 	_check_stats_data("pre_pack", true)
 	_check_mp_ltr_geometry("pre_pack")
+	_check(_recipe.set_locale("en") == "en", "pre_pack.recipe_en")
+	_check(_road_width.set_locale("en") == "en", "pre_pack.road_width_en")
+	_check(_move.set_locale("en") == "en", "pre_pack.move_en")
+	await _frames(2)
+	_check_new_dirs("pre_pack", false)
+	_check_new_order("pre_pack", true)
+	_check_new_ltr_geometry("pre_pack")
+	_check_new_texts_match("pre_pack")
+	_check_new_data("pre_pack")
 
 	# --- pack directions: explicit RTL non-table, explicit LTR override ------
 	_check(_vote.set_locale("xx") == "xx", "pack.xx_vote_locale")
@@ -1265,6 +1725,26 @@ func _run() -> void:
 	_check_mp_dirs("pack.he", false)
 	_check_mp_ltr_geometry("pack.he")
 	_check_mp_data("pack.he")
+
+	_check(_recipe.set_locale("xx") == "xx", "pack.xx_recipe_locale")
+	_check(_road_width.set_locale("xx") == "xx", "pack.xx_road_width_locale")
+	_check(_move.set_locale("xx") == "xx", "pack.xx_move_locale")
+	await _frames(2)
+	_check_new_dirs("pack.xx", true)
+	_check_new_order("pack.xx", false)
+	_check_new_mirrored("pack.xx", _new_en_rects)
+	_check_new_texts_match("pack.xx")
+	_check_new_data("pack.xx")
+	_check_new_a11y("pack.xx")
+	_check(_recipe.set_locale("he") == "he", "pack.he_recipe_locale")
+	_check(_road_width.set_locale("he") == "he", "pack.he_road_width_locale")
+	_check(_move.set_locale("he") == "he", "pack.he_move_locale")
+	await _frames(2)
+	_check_new_dirs("pack.he", false)
+	_check_new_order("pack.he", true)
+	_check_new_ltr_geometry("pack.he")
+	_check_new_texts_match("pack.he")
+	_check_new_data("pack.he")
 
 	# --- pseudo-RTL: pinned text, data values, actions, a11y, errors --------
 	_vote._i18n.set_override_table(_pseudo)
@@ -1320,14 +1800,56 @@ func _run() -> void:
 	_check_mp_dirs("pseudo_actions", true)
 	_check_mp_mirrored("pseudo_actions")
 
+	_recipe.set_override_table(_pseudo)
+	_road_width.set_override_table(_pseudo)
+	_move.set_override_table(_pseudo)
+	_check(_recipe.set_locale("en") == "en", "pseudo_ltr.recipe_locale")
+	_check(_road_width.set_locale("en") == "en", "pseudo_ltr.road_width_locale")
+	_check(_move.set_locale("en") == "en", "pseudo_ltr.move_locale")
+	await _frames(3)
+	_seed_new_panel("recipe")
+	_seed_new_panel("road_width")
+	_seed_new_panel("move")
+	await _frames(2)
+	_check_new_dirs("pseudo_ltr", false)
+	_check_new_order("pseudo_ltr", true)
+	_new_pseudo_ltr_rects = _capture_new_all_rects()
+	_check(_recipe.set_locale("ar") == "ar", "pseudo.recipe_locale")
+	_check(_road_width.set_locale("ar") == "ar", "pseudo.road_width_locale")
+	_check(_move.set_locale("ar") == "ar", "pseudo.move_locale")
+	await _frames(3)
+	_seed_new_panel("recipe")
+	_seed_new_panel("road_width")
+	_seed_new_panel("move")
+	await _frames(2)
+	_check_new_dirs("pseudo", true)
+	_check_new_order("pseudo", false)
+	_check_new_mirrored("pseudo", _new_pseudo_ltr_rects)
+	_check_new_data("pseudo", false)
+	_check_new_a11y("pseudo", true)
+	await _check_new_focus_actions()
+	_check_new_dirs("pseudo_actions", true)
+	_check_new_order("pseudo_actions", false)
+	_check_new_mirrored("pseudo_actions", _new_pseudo_ltr_rects)
+
 	# --- final EN restore ----------------------------------------------------
 	_vote._i18n.set_override_table({})
 	_stats_i18n.set_override_table({})
+	_recipe.set_override_table({})
+	_road_width.set_override_table({})
+	_move.set_override_table({})
 	_check(_vote.set_locale("en") == "en", "restore.vote_locale")
 	_check(_stats_i18n.set_locale("en") == "en", "restore.stats_locale")
 	_stats.refresh(_stats_state)
 	_check(_mp.set_locale("en") == "en", "restore.mp_locale")
+	_check(_recipe.set_locale("en") == "en", "restore.recipe_locale")
+	_check(_road_width.set_locale("en") == "en", "restore.road_width_locale")
+	_check(_move.set_locale("en") == "en", "restore.move_locale")
 	await _frames(3)
+	_seed_new_panel("recipe")
+	_seed_new_panel("road_width")
+	_seed_new_panel("move")
+	await _frames(2)
 	_check(_vote.ui_direction() == "ltr", "restore.vote_direction")
 	_check(_stats.ui_direction() == "ltr", "restore.stats_direction")
 	_check(_mp.ui_direction() == "ltr", "restore.mp_direction")
@@ -1356,13 +1878,28 @@ func _run() -> void:
 		"restore.stats_no_pseudo")
 	_check(not str(_vote._i18n.t("base.ui.time_vote.title")).contains("\u2067"),
 		"restore.vote_no_pseudo")
+	_check_new_dirs("restore", false)
+	_check_new_order("restore", true)
+	_check_new_ltr_geometry("restore")
+	_check_new_texts_match("restore")
+	_check_new_data("restore")
+	_check_new_a11y("restore")
+	for panel_name in NEW_PANEL_NAMES:
+		_check(_new_en_a11y[panel_name] == _new_a11y_structure(panel_name),
+			"restore.%s_a11y_structure" % panel_name)
+		var controls := _new_controls(panel_name)
+		_check(not _has_bidi(str(controls["title"].text)),
+			"restore.%s_no_bidi" % panel_name)
+		for key in NEW_BUTTON_KEYS[panel_name]:
+			_check(not _has_bidi(str(controls[key].text)),
+				"restore.%s.%s_no_bidi" % [panel_name, key])
 	_report()
 
 
 func _report() -> void:
 	if not _pack_dir.is_empty():
 		_remove_dir_tree(_pack_dir)
-	for node in [_vote, _stats, _mp]:
+	for node in [_vote, _stats, _mp, _recipe, _road_width, _move]:
 		if node != null and is_instance_valid(node):
 			node.queue_free()
 	if _failures.is_empty():

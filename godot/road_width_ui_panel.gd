@@ -76,7 +76,20 @@ func _ready() -> void:
 	_apply_direction()
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
+	if not get_tree().root.theme_changed.is_connected(_on_root_theme_changed):
+		get_tree().root.theme_changed.connect(_on_root_theme_changed)
 	_refresh()
+
+
+func _exit_tree() -> void:
+	if get_tree() != null and get_tree().root != null:
+		if get_tree().root.theme_changed.is_connected(_on_root_theme_changed):
+			get_tree().root.theme_changed.disconnect(_on_root_theme_changed)
+
+
+func _on_root_theme_changed() -> void:
+	if _box != null:
+		_apply_theme()
 
 
 func _build_ui() -> void:
@@ -195,7 +208,7 @@ func _apply_theme() -> void:
 	var muted: Color = UiTheme.token("text_muted")
 	var accent: Color = UiTheme.token("accent")
 	var danger: Color = UiTheme.token("danger")
-	_panel_style.bg_color = Color(surface.r, surface.g, surface.b, 0.92)
+	_panel_style.bg_color = surface
 	_panel_style.border_color = border
 	_title.add_theme_color_override("font_color", text)
 	_road_label.add_theme_color_override("font_color", text)

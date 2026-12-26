@@ -30,13 +30,17 @@ extends Control
 ##
 ## `scripts/smoke_theme_matrix.sh` runs it twice under isolated XDG
 ## directories and requires identical markers:
-##   THEME_MATRIX status=ok modes=3 surfaces=26 checks=<n> contrast=1
+##   THEME_MATRIX status=ok modes=3 surfaces=30 checks=<n> contrast=1
 
 const MainMenuScene = preload("res://main_menu.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const ModManagerScene = preload("res://mod_manager.tscn")
+const ContentBrowserScene = preload("res://content_browser.tscn")
+const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
+const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
+const MoveUIPanel = preload("res://mp_move_ui_panel.gd")
 const WorldScene = preload("res://world_placement.tscn")
 const BuildCatalog = preload("res://build_catalog.gd")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -58,6 +62,10 @@ var _district
 var _pause
 var _controls
 var _mods
+var _content_browser
+var _recipe_panel
+var _road_width_panel
+var _move_panel
 ## One entry per surface: node/item pairs plus the palette tokens its
 ## surface fill and primary text are expected to resolve.
 var _surfaces: Array = []
@@ -156,6 +164,40 @@ func _build_surfaces() -> void:
 	add_child(_mods)
 	await _frames(2)
 
+	# Wave 106 read-only content browser (base/no-live-pack state is still a
+	# real themed surface: background + primary title token).
+	_content_browser = ContentBrowserScene.instantiate()
+	add_child(_content_browser)
+	await _frames(2)
+	_content_browser.set_locale("en")
+
+	# Multiplayer debug panels mounted directly from their real scripts with
+	# deterministic fixtures, matching the mp_world_client panel state.
+	_recipe_panel = RecipeUIPanel.new()
+	add_child(_recipe_panel)
+	await _frames(1)
+	_recipe_panel.set_locale("en")
+	_recipe_panel.set_state(1, "Fixture workshop", "planks", "Planks", "clothing")
+	_recipe_panel.set_status("refused", "clothing", "unknown_recipe", "Unknown workshop recipe.")
+	_recipe_panel.open()
+
+	_road_width_panel = RoadWidthUIPanel.new()
+	add_child(_road_width_panel)
+	await _frames(1)
+	_road_width_panel.set_locale("en")
+	_road_width_panel.set_state(7, "(0, 0)", "(4, 0)", 8, 10)
+	_road_width_panel.set_status("refused", 8, "role.forbidden", "Mayor or admin role required.")
+	_road_width_panel.open()
+
+	_move_panel = MoveUIPanel.new()
+	add_child(_move_panel)
+	await _frames(1)
+	_move_panel.set_locale("en")
+	_move_panel.set_state(1, "Fixture cottage", Vector2(16.0, 16.0), 90, true, "", 18.0, 20.0, 90, 0, 2)
+	_move_panel.set_status("refused", 1, 18.0, 20.0, 90, "MOVE_NOT_COMPLETED", "placement has an incomplete construction site")
+	_move_panel.open()
+	await _frames(2)
+
 	_world = WorldScene.instantiate()
 	add_child(_world)
 	await _frames(3)
@@ -164,6 +206,7 @@ func _build_surfaces() -> void:
 	_check(_world._toggle_dashboard(), "world.dashboard_open")
 	_world._update_hud()
 	await _frames(2)
+	_refresh_wave106_surfaces()
 
 
 ## Switch the live theme through the main menu's Settings-row path, which
@@ -175,6 +218,15 @@ func _apply_mode(theme_mode: String) -> void:
 		return
 	_menu._apply_theme_mode(theme_mode)
 	_world._update_hud()
+	_refresh_wave106_surfaces()
+
+
+func _refresh_wave106_surfaces() -> void:
+	if _content_browser != null and is_instance_valid(_content_browser):
+		_content_browser.apply_theme()
+	for panel in [_recipe_panel, _road_width_panel, _move_panel]:
+		if panel != null and is_instance_valid(panel):
+			panel._refresh()
 
 
 # --- Surface registry -------------------------------------------------------
@@ -303,6 +355,22 @@ func _register_surfaces() -> void:
 	_add_style_text(
 		"save_picker", _ancestor_typed(_menu._slots_title, "PanelContainer"), "panel",
 		_menu._slots_title, "surface", "text"
+	)
+	_add_color_text(
+		"content_browser", _content_browser._background,
+		_content_browser._title_label, "bg", "text"
+	)
+	_add_style_text(
+		"mp_recipe_panel", _recipe_panel, "panel",
+		_recipe_panel._title, "surface", "text"
+	)
+	_add_style_text(
+		"mp_road_width_panel", _road_width_panel, "panel",
+		_road_width_panel._title, "surface", "text"
+	)
+	_add_style_text(
+		"mp_move_panel", _move_panel, "panel",
+		_move_panel._title, "surface", "text"
 	)
 
 

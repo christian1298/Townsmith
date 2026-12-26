@@ -2,7 +2,7 @@
 title: Art Direction
 project: Townsmith
 status: draft
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - art
@@ -189,7 +189,7 @@ A construction site must read as **work in progress**, not a missing building.
   §7.1, and the five colour modes and UI scale layer on top of the active theme.
 - **Colorblind-safe overlays:** use patterns, icons, and labels, not just red/green.
 - **Scalable text:** 100–200% UI scale; no fixed pixel fonts.
-- **F1 dashboard at 200%:** all sixteen newer F1 panels are audited in the real dashboard scroll column at 960x540 logical in EN/DE/pseudo, including populated rows, actions, search/filter/sort controls, and confirm/borrow footers; long dynamic row labels and zero-alpha live regions clip/ellipsis instead of widening the column, and every focusable control and the bottom hint stay reachable (`LAYOUT_200_PANELS status=ok panels=16 checks=<n> en=1 de=1 pseudo=1 scroll=1 focus=1 actions=1 footers=1 restore=1 overflow=0`; docs/102, `scripts/smoke_layout_200.sh`).
+- **F1 dashboard at 200%:** all sixteen newer F1 panels are audited in the real dashboard scroll column at 960x540 logical in EN/DE/pseudo, including populated rows, actions, search/filter/sort controls, and confirm/borrow footers; long dynamic row labels and zero-alpha live regions clip/ellipsis instead of widening the column, and every focusable control and the bottom hint stay reachable (`LAYOUT_200_PANELS status=ok panels=16 checks=<n> en=1 de=1 pseudo=1 scroll=1 focus=1 actions=1 footers=1 restore=1 overflow=0`; docs/102, `scripts/smoke_layout_200.sh`). The Wave 106 content browser and recipe / road-width / building-move panels are also audited at 200% in EN/DE/pseudo (`LAYOUT_200_WAVE106 status=ok panels=4 checks=170 en=1 de=1 pseudo=1 focus=1 actions=1 overflow=0`).
 - **Icons:** simple, consistent, 2 px strokes; material icons match the palette.
 - **Blueprint cards:** thumbnail, name, age, capacity, cost, class, tags.
 - **Build tool:** ghost preview, green/red validity, cost tooltip, rotation gizmo.
@@ -362,7 +362,7 @@ three theme modes.
 
 The **focus-ring audit** (`godot/focus_audit.gd`,
 `scripts/smoke_focus_audit.sh`) enforces the focus component rule across 44
-scenes and 642 focusable controls, including the newer standalone and F1
+scenes and 673 focusable controls, including the newer standalone and F1
 dashboard panels. Every focus style must be visible and non-zero and clear the
 3:1 non-text contrast floor in Dark, Light, and High contrast (stylebox,
 external focus-ring overlay, or custom-drawn indicator); controls behind
@@ -456,16 +456,17 @@ replay them on `theme_changed`.
 editor scene in Dark, Light, and High contrast, requires every audited pair to
 clear AA, requires Light to have no dark-only surface left, and restores Dark.
 
-The three-mode theme matrix builds all 26 key surfaces once in Dark and replays
+The three-mode theme matrix builds all 30 key surfaces once in Dark and replays
 the live Settings **Theme** switch through Dark, Light, and High contrast:
 main menu, Settings overlay, HUD, F1 dashboard shell and all sixteen F1
 dashboard sub-panels (sections index, demand, budget breakdown, happiness
 breakdown, production, zone mix, zone growth, district budgets, events
 summary, construction queue, service staffing, age roadmap, season, loans,
 maintenance, advisor), build catalog, district overview, pause menu, controls
-help, mod manager, and save picker. Every surface/text pair must resolve to the
+help, mod manager, save picker, the Wave 106 read-only content browser, and the
+multiplayer recipe / road-width / building-move debug panels. Every surface/text pair must resolve to the
 active palette, differ across the three modes, and clear WCAG AA:
-`THEME_MATRIX status=ok modes=3 surfaces=26 checks=184 contrast=1`
+`THEME_MATRIX status=ok modes=3 surfaces=30 checks=212 contrast=1`
 (`scripts/smoke_theme_matrix.sh`, two identical isolated runs). Under RTL
 language packs the same sixteen F1 sub-panels keep their mirrored chrome,
 explicit LTR numeric/data cells, and live theme role replay without losing
