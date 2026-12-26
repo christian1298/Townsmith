@@ -3,29 +3,34 @@ set -euo pipefail
 
 # Completed-building move smoke for the 3D multiplayer placement tool.
 #
-# Seeds one content-addressed fixture library, starts a fresh mayor server per
-# run, and drives the opt-in `--place-ui` path with a deterministic script:
-#   select_building:1 (before any placement: non-completed record refused
+# Seeds one content-addressed fixture library, generates a deterministic
+# `--move-fixture` save per run (completed placements 1-3 with sites, open
+# placement 4), starts a mayor server with that save, and drives the
+# opt-in `--place-ui` path with a deterministic script:
+#   select_building:1 (before placement tracking: interest-view record refused
 #     locally as MOVE_NOT_COMPLETED)
 #   select_building:999 (unknown record refused locally as
 #     MOVE_UNKNOWN_PLACEMENT)
-#   place building #1, place building #2, move #1 onto #2 (authoritative
-#     PLACEMENT_OVERLAP refusal with unchanged local checksums), move #1 to a
-#     clear cell with a new rotation (authoritative move_building_result,
+#   rotate:90;place at (16, 40) = exact idempotent place of completed fixture
+#     building #2 (same tick, tracked authoritatively), then move:0,16;place
+#     at (16, 56) = exact idempotent place of completed building #3.
+#   select_building:2; move #2 onto #3 (authoritative PLACEMENT_OVERLAP
+#     refusal with unchanged local checksums), move #2 to a clear cell with a
+#     new rotation (authoritative move_building_result on the completed site,
 #     refreshed interest view, render update), repeat the exact move
 #     (idempotent success), cancel.
 #
-# `move_building` is sent only for a tracked completed placement; selection is
-# cleared on every refusal and result. Both fresh runs must print identical
+# `move_building` is sent only for a tracked placement; selection is cleared on
+# every refusal and result. Both fresh runs must print identical
 # `MP_PLACE_UI*`, placement, move, and done markers, and no local path may leak
 # into client output. Readiness is a bounded poll of the server log; there are
 # no fixed sleeps.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
-FIXTURE_X="32"
-FIXTURE_Z="32"
-SCRIPT="select_building:1;select_building:999;move:8,0;rotate:90;place;move:8,0;place;select_building:1;move_building:48,32,0;select_building:1;move_building:64,32,180;select_building:1;move_building:64,32,180;cancel"
+FIXTURE_X="16"
+FIXTURE_Z="40"
+SCRIPT="select_building:1;select_building:999;rotate:90;place;move:0,16;place;select_building:2;move_building:16,56,0;select_building:2;move_building:32,40,180;select_building:2;move_building:32,40,180;cancel"
 
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
@@ -129,9 +134,10 @@ fi
 
 start_server() {
 	local port="$1"
+	shift
 	: >"$SERVER_LOG"
 	"$ROOT/target/debug/townsmith-server" --listen "$port" --sessions 1 --role mayor \
-		--blueprint-library "$FIXTURE_DIR" >"$SERVER_LOG" 2>&1 &
+		--blueprint-library "$FIXTURE_DIR" "$@" >"$SERVER_LOG" 2>&1 &
 	SERVER_PID=$!
 	wait_for_log "$SERVER_LOG" "$SERVER_PID" "SERVER_LISTEN status=ok address=" 10
 }
@@ -140,6 +146,8 @@ run_block() {
 	local name="$1"
 	local port="$2"
 	local prefix="$3"
+	local save_path="$SMOKE_DIR/$name-world.json"
+	local fixture_line
 	local output
 	local godot_status
 	local ui_line
@@ -167,12 +175,18 @@ run_block() {
 	local select_second
 	local select_third
 
-	start_server "$port"
+	fixture_line="$("$ROOT/target/debug/townsmith-server" --move-fixture "$save_path")"
+	if [[ ! "$fixture_line" =~ ^SERVER_MOVE_FIXTURE\ status=ok\ placed=4\ completed=3\ incomplete=1\ placement_checksum=[0-9a-f]{16}\ checksum=[0-9a-f]{16}$ ]]; then
+		echo "placement-move smoke ($name) failed: fixture marker mismatch: $fixture_line" >&2
+		exit 1
+	fi
+
+	start_server "$port" --load "$save_path" --save "$save_path"
 
 	set +e
 	output="$(timeout 60s env -u DISPLAY -u WAYLAND_DISPLAY \
 		"$GODOT_BIN" --headless --path "$ROOT/godot" res://mp_world_client.tscn -- \
-		--smoke --port "$port" --place-ui --library "$FIXTURE_DIR" \
+		--smoke --fixture-world --port "$port" --place-ui --library "$FIXTURE_DIR" \
 		--place-ui-script "$SCRIPT" \
 		--place-x "$FIXTURE_X" --place-z "$FIXTURE_Z" 2>&1)"
 	godot_status=$?
@@ -230,19 +244,19 @@ run_block() {
 	select_first="${select_lines[0]}"
 	select_second="${select_lines[1]}"
 	select_third="${select_lines[2]}"
-	if [[ "$select_first" != "MP_PLACE_UI_SELECT status=ok id=1 center=40.0,32.0 rotation=90" ||
-		"$select_second" != "MP_PLACE_UI_SELECT status=ok id=1 center=40.0,32.0 rotation=90" ||
-		"$select_third" != "MP_PLACE_UI_SELECT status=ok id=1 center=64.0,32.0 rotation=180" ]]; then
+	if [[ "$select_first" != "MP_PLACE_UI_SELECT status=ok id=2 center=16.0,40.0 rotation=90" ||
+		"$select_second" != "MP_PLACE_UI_SELECT status=ok id=2 center=16.0,40.0 rotation=90" ||
+		"$select_third" != "MP_PLACE_UI_SELECT status=ok id=2 center=32.0,40.0 rotation=180" ]]; then
 		echo "placement-move smoke ($name) selection markers mismatch" >&2
 		printf '%s\n' "${select_lines[@]}" >&2
 		exit 1
 	fi
 
-	if [[ ! "$place_one" =~ ^MP_PLACE_UI_PLACE\ status=ok\ index=0\ id=1\ hash=blake3:[0-9a-f]{64}\ center=40\.0,32\.0\ rotation=90\ footprint=3\.2,3\.2\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=7$ ]]; then
+	if [[ ! "$place_one" =~ ^MP_PLACE_UI_PLACE\ status=ok\ index=0\ id=2\ hash=blake3:[0-9a-f]{64}\ center=16\.0,40\.0\ rotation=90\ footprint=3\.2,3\.2\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=10$ ]]; then
 		echo "placement-move smoke ($name) first place mismatch: $place_one" >&2
 		exit 1
 	fi
-	if [[ ! "$place_two" =~ ^MP_PLACE_UI_PLACE\ status=ok\ index=0\ id=2\ hash=blake3:[0-9a-f]{64}\ center=48\.0,32\.0\ rotation=90\ footprint=3\.2,3\.2\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=8$ ]]; then
+	if [[ ! "$place_two" =~ ^MP_PLACE_UI_PLACE\ status=ok\ index=0\ id=3\ hash=blake3:[0-9a-f]{64}\ center=16\.0,56\.0\ rotation=90\ footprint=3\.2,3\.2\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=10$ ]]; then
 		echo "placement-move smoke ($name) second place mismatch: $place_two" >&2
 		exit 1
 	fi
@@ -250,7 +264,7 @@ run_block() {
 	placed_one_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$place_one")"
 	placed_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$place_two")"
 	placed_world_checksum="$(sed -n 's/.* world_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$place_two")"
-	if [[ ! "$reject_line" =~ ^MP_PLACE_UI_MOVE_REJECT\ status=ok\ id=1\ x=48\.0\ z=32\.0\ rotation=0\ moved=0\ readonly=1\ prediction=0\ code=PLACEMENT_OVERLAP\ tick=8\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}$ ]]; then
+	if [[ ! "$reject_line" =~ ^MP_PLACE_UI_MOVE_REJECT\ status=ok\ id=2\ x=16\.0\ z=56\.0\ rotation=0\ moved=0\ readonly=1\ prediction=0\ code=PLACEMENT_OVERLAP\ tick=10\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}$ ]]; then
 		echo "placement-move smoke ($name) overlap refusal mismatch: $reject_line" >&2
 		exit 1
 	fi
@@ -267,7 +281,7 @@ run_block() {
 		echo "placement-move smoke ($name) failed: idempotent move markers differ" >&2
 		exit 1
 	fi
-	if [[ ! "$move_one" =~ ^MP_PLACE_UI_MOVE\ status=ok\ id=1\ x=64\.0\ z=32\.0\ rotation=180\ moved=1\ readonly=0\ prediction=0\ charge=0\ code=none\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=9\ placements=2$ ]]; then
+	if [[ ! "$move_one" =~ ^MP_PLACE_UI_MOVE\ status=ok\ id=2\ x=32\.0\ z=40\.0\ rotation=180\ moved=1\ readonly=0\ prediction=0\ charge=0\ code=none\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=11\ placements=2$ ]]; then
 		echo "placement-move smoke ($name) accepted move mismatch: $move_one" >&2
 		exit 1
 	fi
@@ -284,19 +298,20 @@ run_block() {
 		exit 1
 	fi
 
-	if [[ ! "$move_done" =~ ^MP_PLACE_UI_MOVE_DONE\ status=ok\ tokens=8\ moved=2\ refused=3\ selected=0\ tick=9\ world_checksum=[0-9a-f]{16}$ ]]; then
+	if [[ ! "$move_done" =~ ^MP_PLACE_UI_MOVE_DONE\ status=ok\ tokens=8\ moved=2\ refused=3\ selected=0\ tick=11\ world_checksum=[0-9a-f]{16}$ ]]; then
 		echo "placement-move smoke ($name) move done mismatch: $move_done" >&2
 		exit 1
 	fi
-	if [[ ! "$done_line" =~ ^MP_PLACE_UI_DONE\ status=ok\ mode=ui\ actions=14\ accepted=2\ rejected=3\ placements=2\ selected=0\ error=-\ locks=0\ unlocks=0\ lock_checksum=[0-9a-f]{16}$ ]]; then
+	if [[ ! "$done_line" =~ ^MP_PLACE_UI_DONE\ status=ok\ mode=ui\ actions=13\ accepted=2\ rejected=3\ placements=2\ selected=0\ error=-\ locks=0\ unlocks=0\ lock_checksum=[0-9a-f]{16}$ ]]; then
 		echo "placement-move smoke ($name) done marker mismatch: $done_line" >&2
 		exit 1
 	fi
-	if [[ ! "$client_done" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=9\ frames_sent=[0-9]+\ frames_received=[0-9]+$ ]]; then
+	if [[ ! "$client_done" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=11\ frames_sent=[0-9]+\ frames_received=[0-9]+$ ]]; then
 		echo "placement-move smoke ($name) client done mismatch: $client_done" >&2
 		exit 1
 	fi
 
+	printf '%s\n' "$fixture_line" >"$prefix.fixture"
 	printf '%s\n' "$ui_line" >"$prefix.ui"
 	printf '%s\n' "${select_refused_lines[0]}" >"$prefix.select_refused_1"
 	printf '%s\n' "${select_refused_lines[1]}" >"$prefix.select_refused_999"
@@ -334,7 +349,7 @@ fi
 run_block first "$FIRST_PORT" "$SMOKE_DIR/first"
 run_block second "$SECOND_PORT" "$SMOKE_DIR/second"
 
-for marker in ui select_refused_1 select_refused_999 select_1 select_after_move place_1 place_2 reject move move_done done client_done; do
+for marker in fixture ui select_refused_1 select_refused_999 select_1 select_after_move place_1 place_2 reject move move_done done client_done; do
 	if ! diff -u "$SMOKE_DIR/first.$marker" "$SMOKE_DIR/second.$marker"; then
 		echo "placement-move smoke failed: $marker markers differ between runs" >&2
 		exit 1
@@ -343,4 +358,4 @@ done
 
 moved_placement_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' "$SMOKE_DIR/first.move")"
 moved_world_checksum="$(sed -n 's/.* world_checksum=\([0-9a-f]\{16\}\).*/\1/p' "$SMOKE_DIR/first.move")"
-echo "MP_PLACE_UI_MOVE_SMOKE status=ok runs=2 id=1 moves=2 refused=3 placement_checksum=$moved_placement_checksum world_checksum=$moved_world_checksum commands=19"
+echo "MP_PLACE_UI_MOVE_SMOKE status=ok runs=2 id=2 moves=2 refused=3 placement_checksum=$moved_placement_checksum world_checksum=$moved_world_checksum commands=19"

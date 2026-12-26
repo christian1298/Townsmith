@@ -89,7 +89,10 @@ extends Node3D
 ## prints `MP_WORLD_MOVE status=ok ...` and a server rejection prints
 ## `MP_WORLD_MOVE status=refused ... code=<CODE>` before the normal clean
 ## disconnect. Without the move flags the flow, markers, frame counts, and
-## checksums are unchanged.
+## checksums are unchanged. `--fixture-world` relaxes the synthetic main-view
+## assertion for opt-in smoke runs against a deterministic placement-backed
+## save fixture (completed buildings for accepted moves); without it the
+## original synthetic pins are unchanged.
 ##
 ## Placement UI is a second opt-in path: `--place-ui --library <abs dir>
 ## [--place-ui-script "..."]`. It loads the local catalog through
@@ -719,6 +722,8 @@ var _move_z := 0.0
 var _move_rotation := 0
 var _move_marker := ""
 var _move_result_rotation := 0
+# Opt-in smoke flag for a placement-backed fixture save (e.g. --move-fixture).
+var _fixture_world := false
 
 # Opt-in placement UI (`--place-ui`). Everything below is inert without the
 # flag, so the legacy markers, frame counts, and checksums stay unchanged.
@@ -947,6 +952,7 @@ func _ready() -> void:
 	)
 
 	_place_ui = args.has("--place-ui") or _rtl_smoke_mode
+	_fixture_world = args.has("--fixture-world")
 	_library_root = _arg(args, "--library", "")
 	_place_ui_script = _arg(args, "--place-ui-script", "")
 	var resource_packs_path := _arg(args, "--resource-packs", "")
@@ -3393,6 +3399,9 @@ func _on_interest_view(message: Dictionary) -> void:
 		elif _road_width_ui:
 			if not _assert_road_width_main_view():
 				return
+		elif _fixture_world:
+			if not _assert_fixture_main_view():
+				return
 		elif not _assert_main_view():
 			return
 		_main_marker = _marker_text("MP_WORLD_CLIENT", false)
@@ -5445,7 +5454,11 @@ func _on_ui_place_result(message: Dictionary) -> void:
 		_fail("place_result_in_%s" % _phase_name())
 		return
 	var tick := int(message.get("tick", -1))
-	if tick != _last_tick + 1:
+	# An exact repeat of an already-accepted placement is idempotent on the
+	# server (same tick, no charge), so a fixture-backed scripted place can
+	# track an existing completed placement at the current tick. A new
+	# placement still advances the tick by one.
+	if tick != _last_tick and tick != _last_tick + 1:
 		_fail("place_ui_tick_%d_after_%d" % [tick, _last_tick])
 		return
 	var placement_id := int(message.get("placement_id", 0))
@@ -8436,6 +8449,27 @@ func _assert_recipe_main_view() -> bool:
 		return false
 	if _camera == null or _grid_lines <= 0:
 		_fail("assert_recipe_main_scene_nodes")
+		return false
+	return _assert_hud_fields()
+
+## Fixture-world mode runs against an authoritative placement save (for example
+## `townsmith-server --move-fixture`), so the view carries placement-backed
+## buildings instead of the synthetic four.
+func _assert_fixture_main_view() -> bool:
+	if _roads.size() != ROAD_PLAN.size() or _truncated:
+		_fail("assert_fixture_main_roads_%d" % _roads.size())
+		return false
+	if _road_count() != ROAD_PLAN.size():
+		_fail("assert_fixture_main_road_render_%d" % _road_count())
+		return false
+	if _buildings.is_empty() or _buildings_truncated:
+		_fail("assert_fixture_main_buildings_%d" % _buildings.size())
+		return false
+	if _building_count() != _buildings.size():
+		_fail("assert_fixture_main_building_render_%d" % _building_count())
+		return false
+	if _camera == null or _grid_lines <= 0:
+		_fail("assert_fixture_main_scene_nodes")
 		return false
 	return _assert_hud_fields()
 

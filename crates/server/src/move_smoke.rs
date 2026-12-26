@@ -11,6 +11,7 @@
 //! directories live under [`std::env::temp_dir`] with a unique name and are
 //! removed on drop.
 
+use core_city::construction::ConstructionPhase;
 use core_city::policy::{DistrictPolicyRequest, DistrictPolicyStore};
 
 use crate::placement::{write_placement_fixture, PLACEMENT_SMOKE_SEED};
@@ -22,7 +23,10 @@ use crate::world::{ClientRole, ServerWorld};
 pub struct MoveSmokeReport {
     /// Both smoke placements were accepted.
     pub placed: bool,
-    /// The move relocated only geometry and charged nothing.
+    /// An open construction site refused a move with `MOVE_NOT_COMPLETED`
+    /// while an exact no-op still succeeded, with no mutation.
+    pub incomplete: bool,
+    /// The completed-site move relocated only geometry and charged nothing.
     pub moved: bool,
     /// Moving onto another placement was rejected without mutation.
     pub overlap: bool,
@@ -39,6 +43,33 @@ pub struct MoveSmokeReport {
     /// Final world checksum after the reload.
     pub checksum: String,
 }
+
+/// Outcome of [`write_move_fixture`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveFixtureReport {
+    /// Number of authoritative placements stored in the fixture save.
+    pub placed: usize,
+    /// Number of complete construction sites.
+    pub completed: usize,
+    /// Number of open (incomplete) construction sites.
+    pub incomplete: usize,
+    /// Deterministic placement-store checksum of the fixture save.
+    pub placement_checksum: String,
+    /// Deterministic world checksum of the fixture save.
+    pub checksum: String,
+}
+
+/// Placement layout written by [`write_move_fixture`].
+///
+/// All four placements stay inside the default 96 m interest view and outside
+/// the 16 m zero-view probe at `(32, 32)`. Placements 1–3 have complete
+/// construction sites and placement 4 keeps its open site.
+pub const MOVE_FIXTURE_PLACEMENTS: [(f64, f64, i32, bool); 4] = [
+    (16.0, 16.0, 0, true),
+    (16.0, 40.0, 90, true),
+    (16.0, 56.0, 90, true),
+    (16.0, 72.0, 0, false),
+];
 
 struct TempDir(std::path::PathBuf);
 
@@ -127,6 +158,105 @@ fn move_result(message: &ServerMessage) -> Option<(u64, u64, f64, String, String
     }
 }
 
+/// Write a deterministic dev-only save fixture with four placements: ids 1–3
+/// have complete construction sites and id 4 keeps its open Survey site.
+///
+/// The fixture is built through the public authoritative placement commands in
+/// a throwaway library and saved through the normal atomic save path. The
+/// temporary library is removed before returning and no server-local path is
+/// written into the save. `save_path` must be absolute. This is a development
+/// smoke helper behind `--move-fixture`, not a production world generator.
+///
+/// # Errors
+///
+/// Returns a human-readable failure for a relative path, filesystem error, or
+/// rejected placement/save.
+pub fn write_move_fixture(save_path: &std::path::Path) -> Result<MoveFixtureReport, String> {
+    if !save_path.is_absolute() {
+        return Err(format!(
+            "move fixture save path must be absolute, got `{}`",
+            save_path.display()
+        ));
+    }
+    if let Some(parent) = save_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create fixture parent {}: {error}", parent.display()))?;
+    }
+    let library_dir = TempDir::new("fixture-library")?;
+    let hash = write_placement_fixture(library_dir.path())?;
+
+    let mut world = ServerWorld::with_role(PLACEMENT_SMOKE_SEED, ClientRole::Mayor);
+    world
+        .set_blueprint_library(library_dir.path().to_path_buf())
+        .map_err(|error| format!("configure fixture library: {error}"))?;
+    match world.apply(&hello()) {
+        ServerMessage::Welcome { .. } => {}
+        other => return Err(format!("fixture hello was rejected: {other:?}")),
+    }
+    let mut completed_ids = Vec::new();
+    for (x, z, rotation, completed) in MOVE_FIXTURE_PLACEMENTS {
+        let placed = world.apply(&ClientCommand::PlaceBlueprint {
+            blueprint_hash: hash.clone(),
+            x,
+            z,
+            rotation,
+        });
+        let Some(id) = placement_result(&placed) else {
+            return Err(format!("fixture placement was rejected: {placed:?}"));
+        };
+        if completed {
+            completed_ids.push(id);
+        }
+    }
+    for id in completed_ids {
+        let site = world
+            .construction
+            .as_mut()
+            .and_then(|store| store.site_mut(id))
+            .ok_or_else(|| format!("fixture placement {id} has no construction site"))?;
+        site.phase = ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        site.crew_required = 0;
+        site.crew_assigned = 0;
+        site.completed_at_s = Some(0.0);
+    }
+    world
+        .save_to(save_path)
+        .map_err(|error| format!("save fixture: {error}"))?;
+
+    let sites = world.construction.as_ref();
+    let completed = sites.map_or(0, |store| {
+        store
+            .sites
+            .values()
+            .filter(|site| site.is_complete())
+            .count()
+    });
+    let incomplete = sites.map_or(0, |store| {
+        store
+            .sites
+            .values()
+            .filter(|site| !site.is_complete())
+            .count()
+    });
+    Ok(MoveFixtureReport {
+        placed: world
+            .placements
+            .as_ref()
+            .map_or(0, |store| store.placements.len()),
+        completed,
+        incomplete,
+        placement_checksum: format!(
+            "{:016x}",
+            world
+                .placements
+                .as_ref()
+                .map_or(0, core_city::placement::PlacementStore::checksum)
+        ),
+        checksum: world.checksum(),
+    })
+}
+
 fn move_smoke_policies() -> Result<DistrictPolicyStore, String> {
     let mut store = DistrictPolicyStore::new(PLACEMENT_SMOKE_SEED);
     store
@@ -199,6 +329,78 @@ pub fn run_move_smoke() -> Result<MoveSmokeReport, String> {
         record.condition_at_s = Some(120.0);
         record.upgrade_tier = 1;
     }
+    // An open construction site refuses relocation with the stable code and no
+    // mutation, while an exact no-op still succeeds on the same incomplete
+    // record without advancing the tick.
+    let incomplete_state = (
+        world.checksum(),
+        world.tick,
+        world.economy.balance,
+        world
+            .placements
+            .as_ref()
+            .map(core_city::placement::PlacementStore::checksum),
+    );
+    let incomplete_message = world.apply(&move_to(first_id, 128.0, 0.0, 90));
+    let incomplete_rejected = rejection_code(&incomplete_message)
+        == Some(crate::protocol::codes::MOVE_NOT_COMPLETED)
+        && (
+            world.checksum(),
+            world.tick,
+            world.economy.balance,
+            world
+                .placements
+                .as_ref()
+                .map(core_city::placement::PlacementStore::checksum),
+        ) == incomplete_state;
+    let noop_message = world.apply(&move_to(first_id, 0.0, 0.0, 0));
+    let noop_ok = match &noop_message {
+        ServerMessage::MoveBuildingResult {
+            tick,
+            placement_id,
+            charge,
+            placement,
+            ..
+        } => {
+            *tick == incomplete_state.1
+                && *placement_id == first_id
+                && *charge == 0.0
+                && placement.center[0] == 0.0
+                && placement.center[2] == 0.0
+                && placement.rotation_deg == 0
+        }
+        _ => false,
+    } && (
+        world.checksum(),
+        world.tick,
+        world.economy.balance,
+        world
+            .placements
+            .as_ref()
+            .map(core_city::placement::PlacementStore::checksum),
+    ) == incomplete_state;
+    let incomplete = incomplete_rejected && noop_ok;
+    if !incomplete {
+        return Err(format!(
+            "incomplete construction gate failed: move={incomplete_message:?} noop={noop_message:?}"
+        ));
+    }
+
+    // Complete the first site so the accepted move below exercises the
+    // completed-site path; the site must stay byte-for-byte untouched.
+    {
+        let site = world
+            .construction
+            .as_mut()
+            .and_then(|store| store.site_mut(first_id))
+            .expect("first construction site");
+        site.phase = ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        site.crew_required = 0;
+        site.crew_assigned = 0;
+        site.completed_at_s = Some(0.0);
+    }
+
     let before_view = world
         .placements
         .as_ref()
@@ -464,6 +666,7 @@ pub fn run_move_smoke() -> Result<MoveSmokeReport, String> {
 
     Ok(MoveSmokeReport {
         placed,
+        incomplete,
         moved,
         overlap,
         policy,
@@ -484,6 +687,7 @@ mod tests {
         let first = run_move_smoke().expect("first smoke");
         assert!(
             first.placed
+                && first.incomplete
                 && first.moved
                 && first.overlap
                 && first.policy
@@ -496,5 +700,46 @@ mod tests {
         assert!(first.checksum.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let second = run_move_smoke().expect("second smoke");
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn move_fixture_is_deterministic_and_keeps_open_site() {
+        let first_dir = TempDir::new("fixture-a").expect("temp");
+        let second_dir = TempDir::new("fixture-b").expect("temp");
+        let first_path = first_dir.path().join("world.json");
+        let second_path = second_dir.path().join("world.json");
+        let first = write_move_fixture(&first_path).expect("first fixture");
+        let second = write_move_fixture(&second_path).expect("second fixture");
+        assert_eq!(first, second);
+        assert_eq!(first.placed, 4);
+        assert_eq!(first.completed, 3);
+        assert_eq!(first.incomplete, 1);
+        assert_eq!(first.placement_checksum.len(), 16);
+        assert_eq!(first.checksum.len(), 16);
+        let loaded = ServerWorld::load_from(&first_path).expect("load fixture");
+        let placements = &loaded
+            .world
+            .placements
+            .as_ref()
+            .expect("placements")
+            .placements;
+        assert_eq!(placements.len(), 4);
+        for (index, (x, z, rotation, completed)) in MOVE_FIXTURE_PLACEMENTS.iter().enumerate() {
+            let record = &placements[index];
+            assert_eq!(record.id, index as u64 + 1);
+            assert_eq!(record.center[0], *x as f32);
+            assert_eq!(record.center[2], *z as f32);
+            assert_eq!(
+                u16::try_from(*rotation).expect("rotation"),
+                record.rotation_deg
+            );
+            let site = loaded
+                .world
+                .construction
+                .as_ref()
+                .and_then(|store| store.site(record.id))
+                .expect("fixture site");
+            assert_eq!(site.is_complete(), *completed);
+        }
     }
 }

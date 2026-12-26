@@ -2,7 +2,7 @@
 title: World Placement Bridge
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - phase-2
@@ -263,23 +263,24 @@ MP_PLACEMENT_SMOKE status=ok runs=2 id=1 placement_checksum=b93c2d35e4408a21 wor
 
 Limits: a single configured hash, no ghost preview, prediction, rollback, package upload/fetch, mod auto-download, server path on the wire, per-settlement permissions, or full placement UI. The server library must be pre-seeded, and the command is authorized by the global Mayor role. The client HUD keeps the last authoritative snapshot balance because `place_blueprint_result` carries no balance.
 
-**Authoritative move (opt-in).** `--move-id <placement_id> --move-x <x> --move-z <z> [--move-rotation <deg>]` sends the additive `move_building` command after the `place_blueprint` result when `--place-hash` is also set (or after the zero-view probe against an already populated server when it is not). The client validates the `move_building_result` tick, placement id, canonical hash, both 16-hex checksums, zero `charge`, and the `PlacementView` id/hash/rotation/centre/footprint/bounds, records the server result, then refreshes `set_interest` and re-renders `WorldClientPlacement` from the authoritative view. It never predicts the move or mutates local state before the server result. An accepted move prints:
+**Authoritative move (opt-in).** `--move-id <placement_id> --move-x <x> --move-z <z> [--move-rotation <deg>]` sends the additive `move_building` command after the `place_blueprint` result when `--place-hash` is also set (or after the zero-view probe against an already populated server when it is not). The server refuses moving an open construction site with `MOVE_NOT_COMPLETED` (completed sites, no-site placements, and exact no-op stay accepted), so the accepted smoke path loads a deterministic `townsmith-server --move-fixture` save (completed placements 1–3, open placement 4) and passes `--fixture-world`. The client validates the `move_building_result` tick, placement id, canonical hash, both 16-hex checksums, zero `charge`, and the `PlacementView` id/hash/rotation/centre/footprint/bounds, records the server result, then refreshes `set_interest` and re-renders `WorldClientPlacement` from the authoritative view. It never predicts the move or mutates local state before the server result. An accepted fixture-backed move prints:
 
 ```text
-MP_WORLD_MOVE status=ok id=1 x=64.0 z=32.0 rotation=90 moved=1 readonly=0 prediction=0 charge=0 code=none placement_checksum=<16 hex> world_checksum=<16 hex> tick=8 buildings=1 rendered=1
+MP_WORLD_MOVE status=ok id=1 x=64.0 z=32.0 rotation=90 moved=1 readonly=0 prediction=0 charge=0 code=none placement_checksum=2d5a81c57f889446 world_checksum=f995e3605820769a tick=11 buildings=4 rendered=4
 ```
 
-A server rejection (for example `MOVE_UNKNOWN_PLACEMENT`, `PLACEMENT_OVERLAP`, `PLACEMENT_POLICY_DENIED`, `PLACEMENT_INSUFFICIENT_FUNDS`, `blueprint.locked`, or `role.forbidden`) records the returned code without local mutation and still disconnects cleanly:
+A server rejection (for example `MOVE_UNKNOWN_PLACEMENT`, `MOVE_NOT_COMPLETED`, `PLACEMENT_OVERLAP`, `PLACEMENT_POLICY_DENIED`, `PLACEMENT_INSUFFICIENT_FUNDS`, `blueprint.locked`, or `role.forbidden`) records the returned code without local mutation and still disconnects cleanly:
 
 ```text
 MP_WORLD_MOVE status=refused id=999 x=64.0 z=32.0 rotation=0 moved=0 readonly=1 prediction=0 code=MOVE_UNKNOWN_PLACEMENT tick=7
+MP_WORLD_MOVE status=refused id=1 x=64.0 z=32.0 rotation=90 moved=0 readonly=1 prediction=0 code=MOVE_NOT_COMPLETED tick=7
 ```
 
-With `--place-hash` and `--move-id`, the run exchanges thirteen commands and sixteen responses (`frames_sent=13 frames_received=16`); a refused move after placement exchanges twelve commands and fourteen responses (`frames_sent=12 frames_received=14`). `scripts/smoke_mp_move.sh` runs the unchanged no-flag baseline (ten commands/twelve responses), two accepted moves, and two unknown-id refusals on fresh servers and requires identical markers and checksums:
+The fixture-backed accepted run after the zero-view probe exchanges twelve commands and fifteen responses (`frames_sent=12 frames_received=15`); a refused move after a fresh placement (unknown id or open site) exchanges twelve commands and fourteen responses (`frames_sent=12 frames_received=14`). `scripts/smoke_mp_move.sh` runs the unchanged no-flag baseline (ten commands/twelve responses), two accepted fixture moves, two unknown-id refusals, and two fresh-placement `MOVE_NOT_COMPLETED` refusals on fresh servers and requires identical markers and checksums:
 
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_mp_move.sh
-# MP_MOVE_SMOKE status=ok baseline_commands=10 success_runs=2 success_commands=13 refusal_runs=2 refusal_commands=12 id=1 placement_checksum=0146b6c17eaf1811 world_checksum=41717d86535f4e3c refusal_code=MOVE_UNKNOWN_PLACEMENT
+# MP_MOVE_SMOKE status=ok baseline_commands=10 success_runs=2 success_commands=12 refusal_runs=2 refusal_commands=12 incomplete_runs=2 incomplete_commands=12 id=1 placement_checksum=2d5a81c57f889446 world_checksum=f995e3605820769a refusal_code=MOVE_UNKNOWN_PLACEMENT incomplete_code=MOVE_NOT_COMPLETED
 ```
 
 Without the move flags the existing flow, markers, frame counts, and checksums are unchanged.

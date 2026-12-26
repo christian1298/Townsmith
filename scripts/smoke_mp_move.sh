@@ -4,19 +4,27 @@ set -euo pipefail
 # Authoritative building-move smoke for the 3D multiplayer client.
 #
 # Writes a deterministic client fixture package into a temporary content-
-# addressed library and starts a fresh `townsmith-server --listen PORT
-# --sessions 1 --role mayor --blueprint-library LIB` per block:
-#   baseline: no move flags -> unchanged 10/12 flow and no MP_WORLD_MOVE marker
-#   success:  --place-hash ... --move-id 1 --move-x 64 --move-z 32
-#             --move-rotation 90 -> MP_WORLD_MOVE status=ok, refreshed
-#             interest view, 13 commands/16 responses
-#   refusal:  --place-hash ... --move-id 999 -> MP_WORLD_MOVE status=refused
-#             code=MOVE_UNKNOWN_PLACEMENT, no local mutation, 12/14 flow
+# addressed library and starts a `townsmith-server --listen PORT --sessions 1
+# --role mayor --blueprint-library LIB` per block:
+#   baseline: no move flags on a fresh server -> unchanged 10/12 flow and no
+#             MP_WORLD_MOVE marker
+#   success:  generates a deterministic `--move-fixture` save per run
+#             (placements 1-3 completed, placement 4 open), starts the server
+#             with `--load/--save`, and runs `--fixture-world --move-id 1
+#             --move-x 64 --move-z 32 --move-rotation 90` after the zero-view
+#             probe -> MP_WORLD_MOVE status=ok, refreshed interest view,
+#             12 commands/15 responses
+#   refusal:  fresh server, `--place-hash ... --move-id 999` ->
+#             MP_WORLD_MOVE status=refused code=MOVE_UNKNOWN_PLACEMENT, no
+#             local mutation, 12/14 flow
+#   incomplete: fresh server, place building 1 then move it ->
+#             MP_WORLD_MOVE status=refused code=MOVE_NOT_COMPLETED, 12/14 flow
 #
-# Success and refusal each run twice on fresh servers and must produce
-# identical markers and checksums. Readiness is a bounded poll of the server
-# log; there are no fixed sleeps. This is a debug client integration, not a
-# prediction/rollback path, move UI, benchmark gate, or the 1M render gate.
+# Success, unknown-id refusal, and incomplete refusal each run twice on fresh
+# servers and must produce identical markers and checksums. Readiness is a
+# bounded poll of the server log; there are no fixed sleeps. This is a debug
+# client integration, not a prediction/rollback path, move UI, benchmark gate,
+# or the 1M render gate.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -140,9 +148,10 @@ fi
 
 start_server() {
 	local port="$1"
+	shift
 	: >"$SERVER_LOG"
 	"$ROOT/target/debug/townsmith-server" --listen "$port" --sessions 1 --role mayor \
-		--blueprint-library "$FIXTURE_DIR" >"$SERVER_LOG" 2>&1 &
+		--blueprint-library "$FIXTURE_DIR" "$@" >"$SERVER_LOG" 2>&1 &
 	SERVER_PID=$!
 	wait_for_log "$SERVER_LOG" "$SERVER_PID" "SERVER_LISTEN status=ok address=" 10
 }
@@ -233,63 +242,69 @@ run_success() {
 	local name="$1"
 	local port="$2"
 	local prefix="$3"
-	local placement_line
+	local fixture_path="$prefix.world.json"
+	local fixture_line
+	local fixture_placement_checksum
+	local fixture_world_checksum
 	local move_line
 	local done_line
-	local placement_checksum
-	local world_checksum
 	local moved_placement_checksum
 	local moved_world_checksum
 
-	start_server "$port"
-	run_client "$name" "$port" \
-		--place-hash "$PLACE_HASH" --place-x "$FIXTURE_X" --place-z "$FIXTURE_Z" \
-		--move-id 1 --move-x "$MOVE_X" --move-z "$MOVE_Z" --move-rotation "$MOVE_ROTATION"
+	fixture_line="$("$ROOT/target/debug/townsmith-server" --move-fixture "$fixture_path")"
+	if [[ ! "$fixture_line" =~ ^SERVER_MOVE_FIXTURE\ status=ok\ placed=4\ completed=3\ incomplete=1\ placement_checksum=[0-9a-f]{16}\ checksum=[0-9a-f]{16}$ ]]; then
+		echo "3D move smoke ($name) failed: fixture marker mismatch: $fixture_line" >&2
+		exit 1
+	fi
+	fixture_placement_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$fixture_line")"
+	fixture_world_checksum="$(sed -n 's/.* checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$fixture_line")"
 
-	placement_line="$(grep '^MP_PLACEMENT status=ok ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
+	start_server "$port" --load "$fixture_path" --save "$fixture_path"
+	run_client "$name" "$port" \
+		--fixture-world --move-id 1 --move-x "$MOVE_X" --move-z "$MOVE_Z" \
+		--move-rotation "$MOVE_ROTATION"
+
 	move_line="$(grep '^MP_WORLD_MOVE status=ok ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
 	done_line="$(grep '^MP_WORLD_CLIENT_DONE status=ok ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
-	if [[ -z "$placement_line" || -z "$move_line" || -z "$done_line" ]]; then
-		echo "3D move smoke ($name) failed: missing placement, move, or done marker" >&2
+	if [[ -z "$move_line" || -z "$done_line" ]]; then
+		echo "3D move smoke ($name) failed: missing move or done marker" >&2
 		exit 1
 	fi
 	if grep -q '^MP_WORLD_MOVE status=refused ' <<<"$CLIENT_OUTPUT"; then
 		echo "3D move smoke ($name) failed: success run printed a refused move marker" >&2
 		exit 1
 	fi
-
-	if [[ ! "$placement_line" =~ ^MP_PLACEMENT\ status=ok\ id=1\ hash=blake3:[0-9a-f]{64}\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ center=32\.0,32\.0\ footprint=3\.2,3\.2\ tick=7$ ]]; then
-		echo "3D move smoke ($name) placement marker mismatch: $placement_line" >&2
+	if grep -q '^MP_PLACEMENT ' <<<"$CLIENT_OUTPUT"; then
+		echo "3D move smoke ($name) failed: fixture move run printed a placement marker" >&2
 		exit 1
 	fi
-	if [[ ! "$move_line" =~ ^MP_WORLD_MOVE\ status=ok\ id=1\ x=64\.0\ z=32\.0\ rotation=90\ moved=1\ readonly=0\ prediction=0\ charge=0\ code=none\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=8\ buildings=1\ rendered=1$ ]]; then
+
+	if [[ ! "$move_line" =~ ^MP_WORLD_MOVE\ status=ok\ id=1\ x=64\.0\ z=32\.0\ rotation=90\ moved=1\ readonly=0\ prediction=0\ charge=0\ code=none\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ tick=11\ buildings=4\ rendered=4$ ]]; then
 		echo "3D move smoke ($name) move marker mismatch: $move_line" >&2
 		exit 1
 	fi
-	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=8\ frames_sent=13\ frames_received=16$ ]]; then
+	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=11\ frames_sent=12\ frames_received=15$ ]]; then
 		echo "3D move smoke ($name) done marker mismatch: $done_line" >&2
 		exit 1
 	fi
 
-	placement_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$placement_line")"
-	world_checksum="$(sed -n 's/.* world_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$placement_line")"
 	moved_placement_checksum="$(sed -n 's/.* placement_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$move_line")"
 	moved_world_checksum="$(sed -n 's/.* world_checksum=\([0-9a-f]\{16\}\).*/\1/p' <<<"$move_line")"
-	if [[ "$placement_checksum" == "$moved_placement_checksum" ]]; then
+	if [[ "$fixture_placement_checksum" == "$moved_placement_checksum" ]]; then
 		echo "3D move smoke ($name) failed: placement checksum did not change after the move" >&2
 		exit 1
 	fi
-	if [[ "$world_checksum" == "$moved_world_checksum" ]]; then
+	if [[ "$fixture_world_checksum" == "$moved_world_checksum" ]]; then
 		echo "3D move smoke ($name) failed: world checksum did not change after the move" >&2
 		exit 1
 	fi
 
-	printf '%s\n' "$placement_line" >"$prefix.placement"
+	printf '%s\n' "$fixture_line" >"$prefix.fixture"
 	printf '%s\n' "$move_line" >"$prefix.move"
 	printf '%s\n' "$done_line" >"$prefix.done"
 	printf '%s\n' "$moved_placement_checksum" >"$prefix.placement_checksum"
 	printf '%s\n' "$moved_world_checksum" >"$prefix.world_checksum"
-	wait_for_server_session 13
+	wait_for_server_session 12
 }
 
 # run_refusal NAME PORT PREFIX
@@ -337,10 +352,55 @@ run_refusal() {
 	wait_for_server_session 12
 }
 
-# Pick distinct ports for the baseline, success (two runs), and refusal (two
-# runs) blocks without fixed sleeps.
+# run_incomplete_refusal NAME PORT PREFIX
+run_incomplete_refusal() {
+	local name="$1"
+	local port="$2"
+	local prefix="$3"
+	local placement_line
+	local move_line
+	local done_line
+
+	start_server "$port"
+	run_client "$name" "$port" \
+		--place-hash "$PLACE_HASH" --place-x "$FIXTURE_X" --place-z "$FIXTURE_Z" \
+		--move-id 1 --move-x "$MOVE_X" --move-z "$MOVE_Z" --move-rotation "$MOVE_ROTATION"
+
+	placement_line="$(grep '^MP_PLACEMENT status=ok ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
+	move_line="$(grep '^MP_WORLD_MOVE status=refused ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
+	done_line="$(grep '^MP_WORLD_CLIENT_DONE status=ok ' <<<"$CLIENT_OUTPUT" | tail -1 || true)"
+	if [[ -z "$placement_line" || -z "$move_line" || -z "$done_line" ]]; then
+		echo "3D move smoke ($name) failed: missing placement, incomplete refusal, or done marker" >&2
+		exit 1
+	fi
+	if grep -q '^MP_WORLD_MOVE status=ok ' <<<"$CLIENT_OUTPUT"; then
+		echo "3D move smoke ($name) failed: incomplete refusal run printed an accepted move marker" >&2
+		exit 1
+	fi
+
+	if [[ ! "$placement_line" =~ ^MP_PLACEMENT\ status=ok\ id=1\ hash=blake3:[0-9a-f]{64}\ placement_checksum=[0-9a-f]{16}\ world_checksum=[0-9a-f]{16}\ center=32\.0,32\.0\ footprint=3\.2,3\.2\ tick=7$ ]]; then
+		echo "3D move smoke ($name) placement marker mismatch: $placement_line" >&2
+		exit 1
+	fi
+	if [[ ! "$move_line" =~ ^MP_WORLD_MOVE\ status=refused\ id=1\ x=64\.0\ z=32\.0\ rotation=90\ moved=0\ readonly=1\ prediction=0\ code=MOVE_NOT_COMPLETED\ tick=7$ ]]; then
+		echo "3D move smoke ($name) incomplete refusal marker mismatch: $move_line" >&2
+		exit 1
+	fi
+	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=7\ frames_sent=12\ frames_received=14$ ]]; then
+		echo "3D move smoke ($name) done marker mismatch: $done_line" >&2
+		exit 1
+	fi
+
+	printf '%s\n' "$placement_line" >"$prefix.placement"
+	printf '%s\n' "$move_line" >"$prefix.move"
+	printf '%s\n' "$done_line" >"$prefix.done"
+	wait_for_server_session 12
+}
+
+# Pick distinct ports for the baseline, success (two runs), refusal (two runs),
+# and incomplete refusal (two runs) blocks without fixed sleeps.
 PORTS=()
-while [[ ${#PORTS[@]} -lt 5 ]]; do
+while [[ ${#PORTS[@]} -lt 7 ]]; do
 	CANDIDATE="$(pick_port "")"
 	DUPLICATE=0
 	for existing in "${PORTS[@]:-}"; do
@@ -359,8 +419,10 @@ run_success first "${PORTS[1]}" "$SMOKE_DIR/first"
 run_success second "${PORTS[2]}" "$SMOKE_DIR/second"
 run_refusal first-refused "${PORTS[3]}" "$SMOKE_DIR/first_refused"
 run_refusal second-refused "${PORTS[4]}" "$SMOKE_DIR/second_refused"
+run_incomplete_refusal first-incomplete "${PORTS[5]}" "$SMOKE_DIR/first_incomplete"
+run_incomplete_refusal second-incomplete "${PORTS[6]}" "$SMOKE_DIR/second_incomplete"
 
-for marker in placement move done placement_checksum world_checksum; do
+for marker in fixture move done placement_checksum world_checksum; do
 	if ! diff -u "$SMOKE_DIR/first.$marker" "$SMOKE_DIR/second.$marker"; then
 		echo "3D move smoke failed: success $marker markers differ between runs" >&2
 		exit 1
@@ -371,6 +433,10 @@ for marker in placement move done; do
 		echo "3D move smoke failed: refusal $marker markers differ between runs" >&2
 		exit 1
 	fi
+	if ! diff -u "$SMOKE_DIR/first_incomplete.$marker" "$SMOKE_DIR/second_incomplete.$marker"; then
+		echo "3D move smoke failed: incomplete refusal $marker markers differ between runs" >&2
+		exit 1
+	fi
 done
 
-echo "MP_MOVE_SMOKE status=ok baseline_commands=10 success_runs=2 success_commands=13 refusal_runs=2 refusal_commands=12 id=1 placement_checksum=$(cat "$SMOKE_DIR/first.placement_checksum") world_checksum=$(cat "$SMOKE_DIR/first.world_checksum") refusal_code=MOVE_UNKNOWN_PLACEMENT"
+echo "MP_MOVE_SMOKE status=ok baseline_commands=10 success_runs=2 success_commands=12 refusal_runs=2 refusal_commands=12 incomplete_runs=2 incomplete_commands=12 id=1 placement_checksum=$(cat "$SMOKE_DIR/first.placement_checksum") world_checksum=$(cat "$SMOKE_DIR/first.world_checksum") refusal_code=MOVE_UNKNOWN_PLACEMENT incomplete_code=MOVE_NOT_COMPLETED"

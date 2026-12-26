@@ -272,6 +272,8 @@ pub mod codes {
     pub const MOVE_UNAVAILABLE: &str = "MOVE_UNAVAILABLE";
     /// No authoritative placement record has the requested id.
     pub const MOVE_UNKNOWN_PLACEMENT: &str = "MOVE_UNKNOWN_PLACEMENT";
+    /// The placement still has an open (incomplete) construction site.
+    pub const MOVE_NOT_COMPLETED: &str = "MOVE_NOT_COMPLETED";
 
     // Time votes. The state-machine codes live in `vote::codes`; this one is
     // specific to the transport-only session, which has no vote state.
@@ -567,8 +569,10 @@ pub enum ClientCommand {
     /// placement id from `place_blueprint`, the new rotated footprint centre in
     /// metres, and a rotation in degrees. Only the geometry fields move: the
     /// id, blueprint, name, material cost, condition/repair stamp, occupancy,
-    /// and construction site are untouched, and the move is free. Requires the
-    /// Mayor role.
+    /// and construction site are untouched, and the move is free. A placement
+    /// whose construction site is still open is refused with
+    /// [`codes::MOVE_NOT_COMPLETED`]; an exact no-op and placements without a
+    /// site stay accepted. Requires the Mayor role.
     MoveBuilding {
         /// Placement id from `place_blueprint`.
         placement_id: u64,
@@ -3283,6 +3287,13 @@ mod tests {
             serde_json::from_str::<ServerMessage>(&json).expect("decode"),
             message
         );
+    }
+
+    #[test]
+    fn move_not_completed_code_is_stable() {
+        assert_eq!(codes::MOVE_NOT_COMPLETED, "MOVE_NOT_COMPLETED");
+        assert_ne!(codes::MOVE_NOT_COMPLETED, codes::MOVE_UNKNOWN_PLACEMENT);
+        assert_ne!(codes::MOVE_NOT_COMPLETED, codes::MOVE_UNAVAILABLE);
     }
 
     #[test]
