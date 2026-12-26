@@ -39,6 +39,7 @@ use core_city::construction::{
 };
 use core_city::content_registry::{ContentRegistryKind, ContentRegistryManifest};
 use core_city::economy::{Economy, EconomyTick, DAY_SECONDS, STARTING_BALANCE};
+use core_city::industry::IndustryStore;
 use core_city::placement::{
     normalize_rotation, validate_placement, Placement, PlacementError, PlacementRequest,
     PlacementStore,
@@ -64,12 +65,13 @@ use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
     validate_move_building, validate_place_blueprint, validate_road, validate_set_road_width,
-    validate_tax_rates, write_json_frame, AuditLogEntry, BlueprintLockView, BuildingView,
-    ChatEntry, ClientCommand, FrameError, PlacementEditOp, PlacementEditView, PlacementView,
-    PlayerView, Rejection, RoadView, ServerMessage, SessionConfig, SettlementMemberView,
-    SettlementView, TimeAction, CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED,
-    MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP,
-    PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    validate_set_workshop_recipe, validate_tax_rates, write_json_frame, AuditLogEntry,
+    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementEditOp,
+    PlacementEditView, PlacementView, PlayerView, Rejection, RoadView, ServerMessage,
+    SessionConfig, SettlementMemberView, SettlementView, TimeAction, CHAT_LOG_CAPACITY,
+    DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS,
+    MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION,
+    SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
@@ -397,6 +399,7 @@ impl ClientRole {
             "set_tax"
             | "place_road"
             | "set_road_width"
+            | "set_workshop_recipe"
             | "place_blueprint"
             | "move_building"
             | "edit_placement_voxels"
@@ -545,6 +548,7 @@ fn command_mutates_read_only_world(command: &ClientCommand) -> bool {
             | ClientCommand::SetTax { .. }
             | ClientCommand::PlaceRoad { .. }
             | ClientCommand::SetRoadWidth { .. }
+            | ClientCommand::SetWorkshopRecipe { .. }
             | ClientCommand::PlaceBlueprint { .. }
             | ClientCommand::MoveBuilding { .. }
             | ClientCommand::FoundSettlement { .. }
@@ -891,6 +895,14 @@ pub struct ServerWorld {
     /// `None` until a save/load carries a settlement store; a `Some` store is
     /// hashed even when it holds no settlements.
     pub settlements: Option<SettlementStore>,
+    /// Optional industry store (workshops and recipes).
+    ///
+    /// `None` until a save/load carries an industry store or a harness seeds
+    /// one, so existing worlds and checksums stay unchanged. A `Some` store is
+    /// hashed and persisted via the additive optional `industry` save field;
+    /// the server has no industry-site creation command yet, so loaded or
+    /// harness-seeded sites are the source of `set_workshop_recipe` targets.
+    pub industry: Option<IndustryStore>,
     /// Pre-seeded content-addressed package library (server config, not save
     /// data). `None` makes `place_blueprint` reject with
     /// `PLACEMENT_LIBRARY_UNAVAILABLE`.
@@ -1109,6 +1121,7 @@ impl ServerWorld {
             construction: None,
             players: PlayerRegistry::new(seed),
             settlements: None,
+            industry: None,
             blueprint_library: None,
             policies: None,
             content_hash: None,
@@ -1633,6 +1646,7 @@ impl ServerWorld {
             construction: save.construction,
             players,
             settlements: save.settlements,
+            industry: save.industry,
             // The package library and policy registry are process
             // configuration, not save data: a loaded world starts without
             // them and the caller reconfigures placement before use.
@@ -2379,6 +2393,9 @@ impl ServerWorld {
         if let Some(settlements) = &self.settlements {
             hash = fnv_update(hash, &settlements.checksum().to_le_bytes());
         }
+        if let Some(industry) = &self.industry {
+            hash = fnv_update(hash, &industry.checksum().to_le_bytes());
+        }
         if !self.activated_packages.is_empty() {
             hash = fnv_update(
                 hash,
@@ -3048,6 +3065,10 @@ impl ServerWorld {
             ClientCommand::SetRoadWidth { road_id, width_m } => {
                 self.apply_set_road_width(*road_id, *width_m)
             }
+            ClientCommand::SetWorkshopRecipe {
+                placement_id,
+                recipe_id,
+            } => self.apply_set_workshop_recipe(*placement_id, recipe_id),
             ClientCommand::PlaceBlueprint {
                 blueprint_hash,
                 x,
@@ -3727,6 +3748,133 @@ impl ServerWorld {
                 width_m: segment.width_m,
                 one_way: segment.one_way,
             },
+        })
+    }
+
+    /// Additive authoritative `set_workshop_recipe`.
+    ///
+    /// Mirrors the single-player bridge `world_set_workshop_recipe`: it
+    /// switches one existing workshop industry site through
+    /// [`core_city::IndustryStore::set_recipe`], reusing the same validation
+    /// order and stable refusal codes. Every rejection mutates nothing:
+    ///
+    /// 1. payload: `placement_id > 0` and a non-empty bounded `recipe_id`;
+    /// 2. built-in recipe lookup (`unknown_recipe`, `recipe_not_workshop`);
+    /// 3. placement existence and job slots when a placement store is open
+    ///    (`no_world`, `unknown_placement`, `no_jobs`);
+    /// 4. industry store open and same seed (`industry_closed`);
+    /// 5. industry site exists and is a workshop (`unknown_site`,
+    ///    `not_workshop`);
+    /// 6. the site is not already using the recipe (`same_recipe`).
+    ///
+    /// The repeat check follows the bridge's `same_recipe` refusal and is
+    /// idempotent in state: repeating the current recipe returns the same
+    /// rejection and never advances the tick or changes either checksum. An
+    /// accepted switch advances the tick once, refreshes the world checksum,
+    /// and returns the canonical recipe identity plus industry summary and
+    /// checksums. Editing is allowed while paused (D-021), and the command
+    /// reuses the shared role, rate bucket, audit ring, journal, and
+    /// content-read-only freeze guards. The transport-only `Session` rejects it
+    /// with `recipe.unavailable`.
+    fn apply_set_workshop_recipe(
+        &mut self,
+        placement_id: u64,
+        recipe_id: &str,
+    ) -> (Vec<ServerMessage>, &'static str) {
+        if let Err(rejection) = validate_set_workshop_recipe(placement_id, recipe_id) {
+            return from_rejection(rejection);
+        }
+        let Some(recipe) = core_city::Recipe::by_id(recipe_id) else {
+            return reject_with(
+                crate::protocol::codes::RECIPE_UNKNOWN,
+                "unknown workshop recipe",
+            );
+        };
+        if !recipe.workshop {
+            return reject_with(
+                crate::protocol::codes::RECIPE_NOT_WORKSHOP_RECIPE,
+                "recipe does not need a workshop",
+            );
+        }
+        let Some(placements) = self.placements.as_ref() else {
+            return reject_with(
+                crate::protocol::codes::RECIPE_NO_WORLD,
+                "no world placement store is open",
+            );
+        };
+        let Some(placement) = placements
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+        else {
+            return reject_with(
+                crate::protocol::codes::RECIPE_UNKNOWN_PLACEMENT,
+                format!("placement {placement_id} does not exist"),
+            );
+        };
+        if placement.job_slots == 0 {
+            return reject_with(
+                crate::protocol::codes::RECIPE_NO_JOBS,
+                "an industry site needs at least one job slot",
+            );
+        }
+        let seed = self.seed;
+        let (site_count, workshop_sites, industry_checksum) = {
+            let Some(industry) = self.industry.as_mut() else {
+                return reject_with(
+                    crate::protocol::codes::RECIPE_INDUSTRY_CLOSED,
+                    "no industry store is open",
+                );
+            };
+            if industry.seed != seed {
+                return reject_with(
+                    crate::protocol::codes::RECIPE_SEED_MISMATCH,
+                    "the industry store belongs to a different seed",
+                );
+            }
+            let Some(site) = industry.site(placement_id) else {
+                return reject_with(
+                    crate::protocol::codes::RECIPE_UNKNOWN_SITE,
+                    format!("no industry site has placement id {placement_id}"),
+                );
+            };
+            if !site.kind.is_workshop() {
+                return reject_with(
+                    crate::protocol::codes::RECIPE_NOT_WORKSHOP,
+                    "site is not a workshop",
+                );
+            }
+            if site.recipe.as_deref() == Some(recipe.id) {
+                return reject_with(
+                    crate::protocol::codes::RECIPE_SAME,
+                    "workshop site already uses that recipe",
+                );
+            }
+            if let Err(error) = industry.set_recipe(placement_id, recipe.id) {
+                return reject_with(crate::protocol::codes::RECIPE_FAILED, error.to_string());
+            }
+            let workshop_sites = industry
+                .sites
+                .values()
+                .filter(|site| site.kind.is_workshop())
+                .count();
+            (
+                industry.site_count(),
+                workshop_sites,
+                format!("{:016x}", industry.checksum()),
+            )
+        };
+        self.tick = self.tick.saturating_add(1);
+        self.refresh_checksum();
+        accepted(ServerMessage::SetWorkshopRecipeResult {
+            tick: self.tick,
+            placement_id,
+            recipe_id: recipe.id.to_string(),
+            recipe_name: recipe.name.to_string(),
+            site_count,
+            workshop_sites,
+            industry_checksum,
+            world_checksum: self.checksum(),
         })
     }
 
@@ -9196,6 +9344,302 @@ mod tests {
             protocol_codes::CONTENT_READ_ONLY,
         );
         assert_eq!((world.tick, world.checksum(), world.roads.clone()), before);
+    }
+
+    fn set_workshop_recipe(placement_id: u64, recipe_id: &str) -> ClientCommand {
+        ClientCommand::SetWorkshopRecipe {
+            placement_id,
+            recipe_id: recipe_id.to_string(),
+        }
+    }
+
+    /// Seed a world with three placements and an industry store: the first
+    /// placement is a planks workshop, the second a farm (non-workshop), and
+    /// the third has no industry site.
+    fn workshop_recipe_world(dir: &PlacementTempDir) -> (ServerWorld, u64, u64, u64) {
+        let hash = write_test_package(dir, "townsmith:recipe_world", 1_000.0, None);
+        let mut world = placement_world(dir);
+        let mut ids = Vec::new();
+        for x in [0.0, 32.0, 64.0] {
+            match world.apply(&place(&hash, x, 0.0, 0)) {
+                ServerMessage::PlaceBlueprintResult { placement_id, .. } => ids.push(placement_id),
+                other => panic!("expected placement, got {other:?}"),
+            }
+        }
+        let mut industry = core_city::industry::IndustryStore::new(SEED);
+        industry
+            .add_workshop_site(ids[0], "planks")
+            .expect("workshop site");
+        industry
+            .add_site(ids[1], core_city::industry::IndustryKind::Farm)
+            .expect("farm site");
+        world.industry = Some(industry);
+        world.refresh_checksum();
+        (world, ids[0], ids[1], ids[2])
+    }
+
+    fn recipe_state(
+        world: &ServerWorld,
+    ) -> (u64, String, Option<core_city::industry::IndustryStore>) {
+        (world.tick, world.checksum(), world.industry.clone())
+    }
+
+    #[test]
+    fn set_workshop_recipe_switches_recipe_checksums_and_save() {
+        assert_eq!(
+            ClientRole::required_role("set_workshop_recipe"),
+            ClientRole::Mayor
+        );
+        assert_eq!(
+            ClientRole::required_role_for(&set_workshop_recipe(1, "clothing")),
+            ClientRole::Mayor
+        );
+
+        let dir = PlacementTempDir::new("recipe-switch");
+        let (mut world, workshop_id, _, _) = workshop_recipe_world(&dir);
+        let tick_before = world.tick;
+        let checksum_before = world.checksum();
+        let industry_before = world.industry.as_ref().expect("industry").checksum();
+        let placement_before = world.placements.as_ref().expect("placements").checksum();
+        let construction_before = world.construction.clone();
+        let balance_before = world.economy.balance;
+
+        let message = world.apply(&set_workshop_recipe(workshop_id, "clothing"));
+        match message {
+            ServerMessage::SetWorkshopRecipeResult {
+                tick,
+                placement_id,
+                recipe_id,
+                recipe_name,
+                site_count,
+                workshop_sites,
+                industry_checksum,
+                world_checksum,
+            } => {
+                assert_eq!(tick, tick_before + 1);
+                assert_eq!(placement_id, workshop_id);
+                assert_eq!(recipe_id, "clothing");
+                assert_eq!(recipe_name, "Clothing");
+                assert_eq!(site_count, 2);
+                assert_eq!(workshop_sites, 1);
+                assert_eq!(
+                    industry_checksum,
+                    format!(
+                        "{:016x}",
+                        world.industry.as_ref().expect("industry").checksum()
+                    )
+                );
+                assert_ne!(
+                    industry_checksum,
+                    format!("{industry_before:016x}"),
+                    "recipe change moves the industry checksum"
+                );
+                assert_eq!(world_checksum, world.checksum());
+                assert_ne!(world_checksum, checksum_before);
+            }
+            other => panic!("expected set_workshop_recipe_result, got {other:?}"),
+        }
+        let site = world
+            .industry
+            .as_ref()
+            .expect("industry")
+            .site(workshop_id)
+            .expect("workshop site");
+        assert_eq!(site.recipe(), Some(core_city::Recipe::CLOTHING));
+        assert_eq!(
+            world.placements.as_ref().expect("placements").checksum(),
+            placement_before
+        );
+        assert_eq!(world.construction, construction_before);
+        assert_eq!(world.economy.balance, balance_before);
+        let last_audit = world.audit_state().last().cloned().expect("audit");
+        assert_eq!(last_audit.tag, "set_workshop_recipe");
+        assert_eq!(last_audit.code, AUDIT_ACCEPTED);
+
+        let json = world.to_save_json_pretty().expect("save json");
+        assert!(json.contains("\"industry\""), "{json}");
+        assert!(json.contains("\"clothing\""), "{json}");
+        let loaded = ServerWorld::from_save_json(&json).expect("load json");
+        assert_eq!(loaded.checksum(), world.checksum());
+        assert_eq!(loaded.industry, world.industry);
+        assert_eq!(
+            loaded
+                .industry
+                .as_ref()
+                .and_then(|store| store.site(workshop_id))
+                .and_then(|site| site.recipe()),
+            Some(core_city::Recipe::CLOTHING)
+        );
+
+        // A world without an industry store still saves without the field.
+        let baseline = ServerWorld::new(SEED);
+        let baseline_json = baseline.to_save_json_pretty().expect("baseline json");
+        assert!(!baseline_json.contains("\"industry\""));
+        assert!(baseline.industry.is_none());
+    }
+
+    #[test]
+    fn set_workshop_recipe_refuses_invalid_unknown_site_and_same_without_mutation() {
+        let dir = PlacementTempDir::new("recipe-refuse");
+        let (mut world, workshop_id, farm_id, no_site_id) = workshop_recipe_world(&dir);
+        let before = recipe_state(&world);
+
+        let cases = [
+            (
+                set_workshop_recipe(workshop_id, "planks"),
+                protocol_codes::RECIPE_SAME,
+            ),
+            (
+                set_workshop_recipe(workshop_id, "nope"),
+                protocol_codes::RECIPE_UNKNOWN,
+            ),
+            (
+                set_workshop_recipe(farm_id, "clothing"),
+                protocol_codes::RECIPE_NOT_WORKSHOP,
+            ),
+            (
+                set_workshop_recipe(no_site_id, "clothing"),
+                protocol_codes::RECIPE_UNKNOWN_SITE,
+            ),
+            (
+                set_workshop_recipe(0, "clothing"),
+                protocol_codes::RECIPE_INVALID_PLACEMENT,
+            ),
+            (
+                set_workshop_recipe(workshop_id, "   "),
+                protocol_codes::RECIPE_INVALID_ID,
+            ),
+            (
+                set_workshop_recipe(9_999, "clothing"),
+                protocol_codes::RECIPE_UNKNOWN_PLACEMENT,
+            ),
+        ];
+        for (command, expected) in cases {
+            expect_reject(&world.apply(&command), expected);
+            assert_eq!(
+                recipe_state(&world),
+                before,
+                "rejection for {command:?} must not mutate"
+            );
+        }
+        // Repeating the same-recipe refusal is idempotent: same code, same
+        // tick and checksums, and no partial mutation.
+        for _ in 0..2 {
+            expect_reject(
+                &world.apply(&set_workshop_recipe(workshop_id, "planks")),
+                protocol_codes::RECIPE_SAME,
+            );
+            assert_eq!(recipe_state(&world), before);
+        }
+
+        let mut no_placements = ServerWorld::with_role(SEED, ClientRole::Mayor);
+        assert!(matches!(
+            no_placements.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        expect_reject(
+            &no_placements.apply(&set_workshop_recipe(1, "clothing")),
+            protocol_codes::RECIPE_NO_WORLD,
+        );
+
+        let mut no_industry = placement_world(&dir);
+        let hash = write_test_package(&dir, "townsmith:recipe_no_industry", 1_000.0, None);
+        let placed = no_industry.apply(&place(&hash, 128.0, 0.0, 0));
+        let id = match placed {
+            ServerMessage::PlaceBlueprintResult { placement_id, .. } => placement_id,
+            other => panic!("expected placement, got {other:?}"),
+        };
+        let state = recipe_state(&no_industry);
+        expect_reject(
+            &no_industry.apply(&set_workshop_recipe(id, "clothing")),
+            protocol_codes::RECIPE_INDUSTRY_CLOSED,
+        );
+        assert_eq!(recipe_state(&no_industry), state);
+    }
+
+    #[test]
+    fn set_workshop_recipe_requires_mayor_allows_pause_and_honors_content_read_only() {
+        let dir = PlacementTempDir::new("recipe-auth");
+        let (mut world, workshop_id, _, _) = workshop_recipe_world(&dir);
+
+        world.set_role(ClientRole::Viewer);
+        let before = recipe_state(&world);
+        expect_reject(
+            &world.apply(&set_workshop_recipe(workshop_id, "clothing")),
+            codes::FORBIDDEN,
+        );
+        assert_eq!(recipe_state(&world), before);
+        world.set_role(ClientRole::Mayor);
+
+        // Editing continues while paused (D-021).
+        world.set_role(ClientRole::Admin);
+        let paused = world.apply(&ClientCommand::TimeControl {
+            action: TimeAction::Pause,
+        });
+        assert!(matches!(
+            paused,
+            ServerMessage::Snapshot { paused: true, .. }
+        ));
+        world.set_role(ClientRole::Mayor);
+        let paused_tick = world.tick;
+        let paused_checksum = world.checksum();
+        match world.apply(&set_workshop_recipe(workshop_id, "clothing")) {
+            ServerMessage::SetWorkshopRecipeResult {
+                tick,
+                placement_id,
+                recipe_id,
+                world_checksum,
+                ..
+            } => {
+                assert_eq!(tick, paused_tick + 1);
+                assert_eq!(placement_id, workshop_id);
+                assert_eq!(recipe_id, "clothing");
+                assert_eq!(world_checksum, world.checksum());
+                assert_ne!(world_checksum, paused_checksum);
+            }
+            other => panic!("expected paused set_workshop_recipe_result, got {other:?}"),
+        }
+        assert!(world.paused, "editing must not resume the paused world");
+
+        world.set_content_read_only(true);
+        let before = recipe_state(&world);
+        expect_reject(
+            &world.apply(&set_workshop_recipe(workshop_id, "planks")),
+            protocol_codes::CONTENT_READ_ONLY,
+        );
+        assert_eq!(recipe_state(&world), before);
+    }
+
+    #[test]
+    fn set_workshop_recipe_is_rate_limited_and_audited() {
+        let dir = PlacementTempDir::new("recipe-rate");
+        let (mut world, workshop_id, _, _) = workshop_recipe_world(&dir);
+        assert!(matches!(
+            world.apply(&set_workshop_recipe(workshop_id, "clothing")),
+            ServerMessage::SetWorkshopRecipeResult { .. }
+        ));
+        let mut limited = false;
+        for _ in 0..(RATE_BURST_CREDITS * 4) {
+            match world.apply(&set_workshop_recipe(workshop_id, "clothing")) {
+                ServerMessage::Reject { code, .. } if code == protocol_codes::RECIPE_SAME => {}
+                ServerMessage::Reject { code, .. } if code == codes::RATE_LIMITED => {
+                    limited = true;
+                    break;
+                }
+                other => panic!("unexpected response {other:?}"),
+            }
+        }
+        assert!(
+            limited,
+            "recipe changes must consume the shared rate budget"
+        );
+        let audit = world.audit_state();
+        assert!(audit
+            .iter()
+            .any(|entry| entry.tag == "set_workshop_recipe" && entry.code == AUDIT_ACCEPTED));
+        assert!(audit
+            .iter()
+            .any(|entry| entry.tag == "set_workshop_recipe" && entry.code == codes::RATE_LIMITED));
     }
 
     #[test]

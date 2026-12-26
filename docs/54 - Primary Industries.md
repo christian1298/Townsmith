@@ -2,7 +2,7 @@
 title: Primary Industries
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - phase-3
@@ -138,7 +138,7 @@ Workshops turn primary goods into processed goods through a small built-in recip
 | `planks` | wood 2 | planks 1 | 0.5 worker-days |
 | `clothing` | hides 2 | clothing 1 | 1.0 worker-days |
 
-A `workshop` site stores an optional recipe id (default `planks`; `add_workshop_site`/`set_recipe` choose another, and the bridge `world_set_workshop_recipe(seed, placement_id, recipe_id)` exposes the validated mutation to the F1 **Recipe** action). The same tick that produces primary goods then runs workshops in ascending placement-id order:
+A `workshop` site stores an optional recipe id (default `planks`; `add_workshop_site`/`set_recipe` choose another, the bridge `world_set_workshop_recipe(seed, placement_id, recipe_id)` exposes the validated mutation to the F1 **Recipe** action, and the authoritative protocol v1 command `set_workshop_recipe { placement_id, recipe_id }` exposes the same mutation to multiplayer with `set_workshop_recipe_result`; see [[05 - Multiplayer]] and `scripts/smoke_server_recipe.sh`). The server persists the existing core `IndustryStore` through the additive optional `industry` save field, omitted when absent so legacy saves stay byte-identical. The same tick that produces primary goods then runs workshops in ascending placement-id order:
 
 ```text
 capacity = workers × days × power × condition_factor / work_per_unit

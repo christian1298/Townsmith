@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use core_blueprint::{ActivatedEntry, ActivationDefinition};
 use core_city::construction::{ConstructionError, ConstructionStore};
 use core_city::economy::{Economy, EconomyError};
+use core_city::industry::{IndustryError, IndustryStore};
 use core_city::manifest::{is_semver_like, is_valid_mod_id};
 use core_city::placement::{PlacementError, PlacementStore};
 use core_city::player::{PlayerError, PlayerRegistry};
@@ -359,6 +360,8 @@ pub mod codes {
     pub const JOURNAL_ROLLBACK_FAILED: &str = "journal.rollback_failed";
     /// The construction store failed validation.
     pub const INVALID_CONSTRUCTION: &str = "save.invalid_construction";
+    /// The industry store failed validation.
+    pub const INVALID_INDUSTRY: &str = "save.invalid_industry";
     /// The player registry failed validation.
     pub const INVALID_PLAYERS: &str = "save.invalid_players";
     /// The settlement store failed validation.
@@ -536,6 +539,12 @@ pub struct ServerSave {
     /// Omitted when the world has no settlement store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settlements: Option<SettlementStore>,
+    /// Optional industry store (workshop sites and recipes).
+    ///
+    /// Omitted when the world has no industry store, so saves that never
+    /// touch workshop recipes stay byte-identical to pre-recipe saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub industry: Option<IndustryStore>,
     /// Persisted placement voxel edit logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placement_edits: Vec<PlacementEditSave>,
@@ -687,6 +696,16 @@ impl ServerSave {
                 .validate_loaded()
                 .map_err(SaveError::InvalidSettlements)?;
         }
+        if let Some(industry) = &self.industry {
+            if industry.seed != self.seed {
+                return Err(SaveError::SeedMismatch {
+                    field: "industry",
+                    expected: self.seed,
+                    found: industry.seed,
+                });
+            }
+            industry.validate().map_err(SaveError::InvalidIndustry)?;
+        }
         Ok(())
     }
 }
@@ -784,6 +803,8 @@ pub enum SaveError {
     InvalidPlayers(PlayerError),
     /// The settlement store failed validation.
     InvalidSettlements(SettlementError),
+    /// The industry store failed validation.
+    InvalidIndustry(IndustryError),
     /// The serialized document exceeds the write cap.
     TooLarge {
         /// Serialized byte length.
@@ -827,6 +848,7 @@ impl SaveError {
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
             Self::InvalidPlayers(_) => codes::INVALID_PLAYERS,
             Self::InvalidSettlements(_) => codes::INVALID_SETTLEMENTS,
+            Self::InvalidIndustry(_) => codes::INVALID_INDUSTRY,
             Self::TooLarge { .. } => codes::TOO_LARGE,
             Self::NotFound(_) => codes::NOT_FOUND,
             Self::Corrupt { .. } => codes::CORRUPT,
@@ -879,6 +901,9 @@ impl std::fmt::Display for SaveError {
             Self::InvalidSettlements(error) => {
                 write!(formatter, "invalid saved settlements: {error}")
             }
+            Self::InvalidIndustry(error) => {
+                write!(formatter, "invalid saved industry: {error}")
+            }
             Self::TooLarge { bytes, limit } => {
                 write!(formatter, "save is {bytes} bytes, above the {limit}-byte write cap")
             }
@@ -905,6 +930,7 @@ impl std::error::Error for SaveError {
             Self::InvalidConstruction(error) => Some(error),
             Self::InvalidPlayers(error) => Some(error),
             Self::InvalidSettlements(error) => Some(error),
+            Self::InvalidIndustry(error) => Some(error),
             _ => None,
         }
     }
@@ -959,6 +985,7 @@ impl ServerWorld {
             construction: self.construction.clone(),
             players: (!self.players.is_empty()).then(|| self.players.clone()),
             settlements: self.settlements.clone(),
+            industry: self.industry.clone(),
             placement_edits: self
                 .placement_edits
                 .values()

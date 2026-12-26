@@ -195,6 +195,38 @@ pub mod codes {
     pub const ROAD_UNKNOWN_ID: &str = "road.unknown_id";
     /// The transport-only reference session keeps no authoritative road store.
     pub const ROAD_WIDTH_UNAVAILABLE: &str = "road.width_unavailable";
+    // Authoritative workshop recipe mutation (additive `set_workshop_recipe`).
+    /// The transport-only reference session keeps no industry store.
+    pub const RECIPE_UNAVAILABLE: &str = "recipe.unavailable";
+    /// `placement_id` must be greater than zero (bridge `invalid_placement`).
+    pub const RECIPE_INVALID_PLACEMENT: &str = "invalid_placement";
+    /// `recipe_id` is empty, too long, or contains control characters.
+    pub const RECIPE_INVALID_ID: &str = "invalid_recipe";
+    /// No built-in recipe has the requested id (bridge `unknown_recipe`).
+    pub const RECIPE_UNKNOWN: &str = "unknown_recipe";
+    /// The recipe needs a non-workshop site (bridge `recipe_not_workshop`).
+    pub const RECIPE_NOT_WORKSHOP_RECIPE: &str = "recipe_not_workshop";
+    /// No placement store is open (bridge `no_world`).
+    pub const RECIPE_NO_WORLD: &str = "no_world";
+    /// No authoritative placement has the requested id
+    /// (bridge `unknown_placement`).
+    pub const RECIPE_UNKNOWN_PLACEMENT: &str = "unknown_placement";
+    /// The placement has no job slots, so it cannot host an industry site
+    /// (bridge `no_jobs`).
+    pub const RECIPE_NO_JOBS: &str = "no_jobs";
+    /// No industry store is open (bridge `industry_closed`).
+    pub const RECIPE_INDUSTRY_CLOSED: &str = "industry_closed";
+    /// The industry store belongs to another world seed (bridge `seed_mismatch`).
+    pub const RECIPE_SEED_MISMATCH: &str = "seed_mismatch";
+    /// No industry site has the requested placement id (bridge `unknown_site`).
+    pub const RECIPE_UNKNOWN_SITE: &str = "unknown_site";
+    /// The industry site is not a workshop (bridge `not_workshop`).
+    pub const RECIPE_NOT_WORKSHOP: &str = "not_workshop";
+    /// The workshop already uses the requested recipe (bridge `same_recipe`).
+    pub const RECIPE_SAME: &str = "same_recipe";
+    /// The core industry store refused the recipe mutation
+    /// (bridge `industry_failed`).
+    pub const RECIPE_FAILED: &str = "industry_failed";
 
     // Blueprint placement (D-032). These are the stable wire codes for the
     // `place_blueprint` command and its rejections.
@@ -484,6 +516,20 @@ pub enum ClientCommand {
         road_id: u64,
         /// New road width in metres, 2..=24.
         width_m: u8,
+    },
+    /// Additive authoritative workshop recipe mutation.
+    ///
+    /// Switches one existing workshop industry site to another built-in
+    /// recipe through `core_city::IndustryStore::set_recipe`. Requires the
+    /// Mayor role and is allowed while paused (D-021 editing continues).
+    /// `placement_id` names the placed workshop site and `recipe_id` names
+    /// the built-in recipe (`planks` or `clothing`). Repeating the current
+    /// recipe refuses with `same_recipe` without advancing the tick.
+    SetWorkshopRecipe {
+        /// Existing placement id owned by the workshop industry site.
+        placement_id: u64,
+        /// Built-in recipe id.
+        recipe_id: String,
     },
     /// Per-session viewport used by interest filtering.
     ///
@@ -866,6 +912,7 @@ impl ClientCommand {
             ClientCommand::SetTax { .. } => "set_tax",
             ClientCommand::PlaceRoad { .. } => "place_road",
             ClientCommand::SetRoadWidth { .. } => "set_road_width",
+            ClientCommand::SetWorkshopRecipe { .. } => "set_workshop_recipe",
             ClientCommand::SetInterest { .. } => "set_interest",
             ClientCommand::PlaceBlueprint { .. } => "place_blueprint",
             ClientCommand::MoveBuilding { .. } => "move_building",
@@ -1469,6 +1516,31 @@ pub enum ServerMessage {
         /// Copy of the updated authoritative road segment.
         road: RoadView,
     },
+    /// Accepted authoritative workshop recipe mutation (additive).
+    ///
+    /// Sent only when `set_workshop_recipe` switched one existing workshop
+    /// industry site. `recipe_id` and `recipe_name` are the canonical
+    /// built-in recipe identity, `site_count` and `workshop_sites` summarise
+    /// the industry store, `industry_checksum` is its stable 16-hex checksum,
+    /// and `world_checksum` is the world checksum at `tick`.
+    SetWorkshopRecipeResult {
+        /// Authoritative tick after the accepted command.
+        tick: u64,
+        /// Placement id of the switched workshop site.
+        placement_id: u64,
+        /// Canonical built-in recipe id now stored on the site.
+        recipe_id: String,
+        /// English display name of the recipe.
+        recipe_name: String,
+        /// Total industry sites in the store after the switch.
+        site_count: usize,
+        /// Number of workshop sites in the store after the switch.
+        workshop_sites: usize,
+        /// Stable 16-hex checksum of the industry store.
+        industry_checksum: String,
+        /// Stable 16-hex checksum of the whole world.
+        world_checksum: String,
+    },
     /// Accepted advisory blueprint lock or refresh (v0).
     ///
     /// `checksum` is a stable 16-hex FNV over the lock table's sorted
@@ -1903,6 +1975,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "set_tax",
         "place_road",
         "set_road_width",
+        "set_workshop_recipe",
         "set_interest",
         "place_blueprint",
         "move_building",
@@ -2148,6 +2221,30 @@ pub fn validate_set_road_width(road_id: u64, width_m: u8) -> Result<(), Rejectio
         return Err(Rejection::new(
             codes::ROAD_INVALID_WIDTH,
             format!("road width {width_m} m is outside {min}..={max} m"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `set_workshop_recipe` payload before the executor touches a
+/// store.
+///
+/// `placement_id` must be positive; `recipe_id` must be 1–64 printable
+/// characters after trimming. Built-in recipe lookup happens later and reports
+/// [`codes::RECIPE_UNKNOWN`] / [`codes::RECIPE_NOT_WORKSHOP_RECIPE`], and site
+/// lookup reports the bridge-compatible site codes.
+pub fn validate_set_workshop_recipe(placement_id: u64, recipe_id: &str) -> Result<(), Rejection> {
+    if placement_id == 0 {
+        return Err(Rejection::new(
+            codes::RECIPE_INVALID_PLACEMENT,
+            "placement_id must be greater than zero",
+        ));
+    }
+    let trimmed = recipe_id.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+        return Err(Rejection::new(
+            codes::RECIPE_INVALID_ID,
+            "recipe_id must be 1..=64 printable characters",
         ));
     }
     Ok(())
@@ -2457,6 +2554,10 @@ impl Session {
             ClientCommand::SetRoadWidth { .. } => reject(
                 codes::ROAD_WIDTH_UNAVAILABLE,
                 "road width changes require the authoritative executor with a road store, not the transport-only session",
+            ),
+            ClientCommand::SetWorkshopRecipe { .. } => reject(
+                codes::RECIPE_UNAVAILABLE,
+                "workshop recipe changes require the authoritative executor with an industry store, not the transport-only session",
             ),
             ClientCommand::SetInterest { .. } => reject(
                 codes::INTEREST_UNAVAILABLE,
@@ -3257,6 +3358,88 @@ mod tests {
             width_m: 12,
         });
         expect_reject(&messages, codes::ROAD_WIDTH_UNAVAILABLE);
+        assert_eq!(session.tick(), tick);
+        assert_eq!(session.checksum(), checksum);
+    }
+
+    #[test]
+    fn set_workshop_recipe_decodes_and_validates_its_payload() {
+        let payload = r#"{"type":"set_workshop_recipe","placement_id":7,"recipe_id":"clothing"}"#;
+        let decoded =
+            decode_client_command(payload.as_bytes()).expect("set_workshop_recipe decodes");
+        assert_eq!(
+            decoded,
+            ClientCommand::SetWorkshopRecipe {
+                placement_id: 7,
+                recipe_id: "clothing".to_string(),
+            }
+        );
+        assert_eq!(decoded.tag(), "set_workshop_recipe");
+        assert_eq!(
+            crate::world::ClientRole::required_role_for(&decoded),
+            crate::world::ClientRole::Mayor
+        );
+        assert!(validate_set_workshop_recipe(1, "planks").is_ok());
+        assert!(validate_set_workshop_recipe(u64::MAX, "clothing").is_ok());
+        assert_eq!(
+            validate_set_workshop_recipe(0, "planks").unwrap_err().code,
+            codes::RECIPE_INVALID_PLACEMENT
+        );
+        let long = "a".repeat(65);
+        for recipe in ["", "   ", long.as_str(), "bad\nrecipe"] {
+            assert_eq!(
+                validate_set_workshop_recipe(1, recipe).unwrap_err().code,
+                codes::RECIPE_INVALID_ID,
+                "recipe={recipe:?}"
+            );
+        }
+        for payload in [
+            br#"{"type":"set_workshop_recipe","placement_id":"7","recipe_id":"clothing"}"#
+                .as_slice(),
+            br#"{"type":"set_workshop_recipe","placement_id":7}"#.as_slice(),
+            br#"{"type":"set_workshop_recipe","recipe_id":"clothing"}"#.as_slice(),
+            br#"{"type":"set_workshop_recipe","placement_id":-1,"recipe_id":"clothing"}"#
+                .as_slice(),
+            br#"{"type":"set_workshop_recipe","placement_id":7,"recipe_id":12}"#.as_slice(),
+        ] {
+            let rejection = decode_client_command(payload).expect_err("strict decode must refuse");
+            assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+        }
+    }
+
+    #[test]
+    fn set_workshop_recipe_result_round_trips() {
+        let message = ServerMessage::SetWorkshopRecipeResult {
+            tick: 5,
+            placement_id: 7,
+            recipe_id: "clothing".to_string(),
+            recipe_name: "Clothing".to_string(),
+            site_count: 3,
+            workshop_sites: 1,
+            industry_checksum: "0123456789abcdef".to_string(),
+            world_checksum: "fedcba9876543210".to_string(),
+        };
+        let json = String::from_utf8(encode_json(&message).expect("encode")).expect("utf8");
+        assert!(json.contains("\"type\":\"set_workshop_recipe_result\""));
+        assert!(json.contains("\"recipe_id\":\"clothing\""));
+        assert!(json.contains("\"recipe_name\":\"Clothing\""));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            message
+        );
+    }
+
+    #[test]
+    fn transport_session_rejects_set_workshop_recipe_without_mutation() {
+        let mut session = Session::new(LOOPBACK_SEED);
+        session.handle(hello());
+        let tick = session.tick();
+        let checksum = session.checksum();
+        let messages = session.handle(ClientCommand::SetWorkshopRecipe {
+            placement_id: 1,
+            recipe_id: "clothing".to_string(),
+        });
+        expect_reject(&messages, codes::RECIPE_UNAVAILABLE);
         assert_eq!(session.tick(), tick);
         assert_eq!(session.checksum(), checksum);
     }

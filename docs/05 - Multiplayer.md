@@ -2,7 +2,7 @@
 title: Multiplayer
 project: Townsmith
 status: proposed
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - multiplayer
@@ -219,6 +219,15 @@ Accepted commands produce **events** (construction site created, phase changed, 
 >
 > It resizes one existing server-owned road segment in place through `core_city::road::RoadStore::set_width`, preserving the id, endpoints, direction flag, surface tier, and all other world state. The response is `set_road_width_result { tick, road_id, width_m, changed, road_checksum, world_checksum, road }` with the updated `RoadView`; the road store feeds snapshot counts and `interest_view` roads, so the next view reports the new width. Payload validation requires `road_id > 0` (`road.invalid_id`) and `width_m` within `2..=24` m (`road.invalid_width`); a missing segment rejects `road.unknown_id`. The **Mayor** role is required (Admin inherits it; Viewer is refused with `role.forbidden`), and the command is allowed while paused because editing continues under D-021. A changed width advances the tick once and refreshes both checksums; repeating the current width returns success with `changed = false`, the same tick, and unchanged checksums. It reuses the per-session token bucket, audit ring (tag `set_road_width`, journaled like any command), and the D-035 content-read-only freeze guard (`content_read_only`); every rejection mutates nothing. The transport-only `protocol::Session` rejects it with `road.width_unavailable`. The width persists in the road save and reload matches checksums; existing saves with unchanged widths stay byte-identical. Evidence: `SERVER_ROAD_WIDTH status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 save=1 reload=1 checksum=…` (`townsmith-server --road-width-smoke`, `scripts/smoke_server_road_width.sh`) and `crates/server/src/road_width_smoke.rs`; see [[46 - Road Network]].
 
+> [!success] Implemented command: authoritative workshop recipe mutation (additive)
+> Protocol v1 adds the additive `set_workshop_recipe` command to the authoritative executor:
+>
+> ```text
+> set_workshop_recipe { placement_id, recipe_id }
+> ```
+>
+> It switches one existing workshop industry site to another built-in recipe through `core_city::IndustryStore::set_recipe`, mirroring the single-player bridge `world_set_workshop_recipe` validation and stable refusal codes. The response is `set_workshop_recipe_result { tick, placement_id, recipe_id, recipe_name, site_count, workshop_sites, industry_checksum, world_checksum }`. Payload validation requires `placement_id > 0` (`invalid_placement`) and a 1–64-character printable `recipe_id` (`invalid_recipe`); recipe lookup rejects `unknown_recipe`/`recipe_not_workshop`, placement checks reject `no_world`/`unknown_placement`/`no_jobs`, and industry checks reject `industry_closed`/`unknown_site`/`not_workshop`/`same_recipe` (the core fallback is `industry_failed`). Repeating the current recipe returns the idempotent `same_recipe` refusal with the same tick and checksums, matching the bridge. The **Mayor** role is required (Admin inherits it; Viewer is refused with `role.forbidden`), and the command is allowed while paused because editing continues under D-021. An accepted switch advances the tick once, refreshes the world checksum, and reuses the per-session token bucket, audit ring (tag `set_workshop_recipe`, journaled like any command), and the D-035 content-read-only freeze guard (`content_read_only`); every rejection mutates nothing. The transport-only `protocol::Session` rejects it with `recipe.unavailable`. The existing core `IndustryStore` persists through the additive optional `industry` save field (omitted when absent, so legacy saves stay byte-identical) and reload matches checksums; the world checksum includes the industry store only when present. Evidence: `SERVER_RECIPE status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 readonly=1 save=1 reload=1 checksum=…` (`townsmith-server --recipe-smoke`, `scripts/smoke_server_recipe.sh`) and `crates/server/src/recipe_smoke.rs`; see [[54 - Primary Industries]].
+
 > [!success] Implemented commands: settlement found and list (D-033, staged v1)
 > Protocol v1 adds the first settlement commands to the authoritative executor:
 >
@@ -268,6 +277,8 @@ The first runnable protocol lives in `crates/server/src/protocol.rs`. Protocol v
 | `time_control` | `action`: `pause`, `resume`, `step`, `speed_1x`, `speed_2x`, `speed_4x` |
 | `set_tax` | `resident_rate`, `business_rate` (percent, 0–100) |
 | `place_road` | `start: [x, y]`, `end: [x, y]` |
+| `set_road_width` | `road_id`, `width_m` (2–24) |
+| `set_workshop_recipe` | `placement_id` (existing workshop site), `recipe_id` (`planks`/`clothing`) |
 | `place_blueprint` | `blueprint_hash` (`blake3:` + 64 hex, or bare 64 hex), `x`, `z`, `rotation` (multiple of 90°) |
 | `move_building` | `placement_id` (from `place_blueprint`), `x`, `z`, `rotation` (multiple of 90°); additive B-134 |
 | `found_settlement` | `name`, `x`, `z`, `radius_m` (16–2000) |
@@ -298,6 +309,8 @@ The first runnable protocol lives in `crates/server/src/protocol.rs`. Protocol v
 | `interest_view` | `tick`, `center`, `radius_m`, `roads` (≤64 × `{id, start, end, width_m}`), `truncated`, `buildings` (≤64 × `{id, center, radius_m}`), `buildings_truncated` |
 | `place_blueprint_result` | `tick`, `placement_id`, `blueprint_hash`, `placement_checksum`, `world_checksum`, `placement` (a `PlacementView` with no path) |
 | `move_building_result` | `tick`, `placement_id`, `blueprint_hash`, `placement_checksum`, `world_checksum`, `charge` (always `0.0`), `placement` (a `PlacementView` with no path); additive B-134 |
+| `set_road_width_result` | `tick`, `road_id`, `width_m`, `changed`, `road_checksum`, `world_checksum`, `road` (`RoadView`) |
+| `set_workshop_recipe_result` | `tick`, `placement_id`, `recipe_id`, `recipe_name`, `site_count`, `workshop_sites`, `industry_checksum`, `world_checksum` |
 | `settlement_found` | `tick`, `settlement` (`SettlementView`), `settlement_checksum`, `world_checksum` |
 | `settlement_updated` | `tick`, `settlement` (`SettlementView`), `settlement_checksum`, `world_checksum` |
 | `settlement_list` | `tick`, `count` (page length), `matched`, `next_after`, `has_more`, `checksum`, `settlements` (ascending `SettlementView` records) |
@@ -340,6 +353,12 @@ The first runnable protocol lives in `crates/server/src/protocol.rs`. Protocol v
 | `move_building` rotation is not a multiple of 90° | `PLACEMENT_ROTATION_INVALID` |
 | `move_building` names an id not in the placement store | `MOVE_UNKNOWN_PLACEMENT` |
 | Transport-only session has no placement store for moves | `MOVE_UNAVAILABLE` |
+| `set_road_width` id is zero / width outside 2–24 / unknown segment | `road.invalid_id`, `road.invalid_width`, `road.unknown_id` |
+| Transport-only session has no road store for widths | `road.width_unavailable` |
+| `set_workshop_recipe` placement id is zero or recipe id is invalid | `invalid_placement`, `invalid_recipe` |
+| Built-in recipe is missing / not a workshop recipe | `unknown_recipe`, `recipe_not_workshop` |
+| Placement store/site checks fail | `no_world`, `unknown_placement`, `no_jobs`, `industry_closed`, `unknown_site`, `not_workshop`, `same_recipe` |
+| Transport-only session has no industry store | `recipe.unavailable` |
 | Any other placement/construction failure | `PLACEMENT_REJECTED` |
 | Second `hello` | `hello.duplicate` |
 | Any other command before `hello` | `hello.required` |
@@ -462,6 +481,7 @@ Population, employment, and building counts are static for v1. `employed` is 60%
 | `blueprint_locks` | Viewer-only read; expires stale locks first, then returns ascending canonical hash, stable checksum over `hash`+`player_id`+`tick`+`expires_tick`, does not advance the tick | `blueprint.unavailable` (transport-only), `not_hello` |
 | `place_blueprint` | Mayor-only; expires stale locks first; resolves the hash in the configured library, validates package/policy/age/placeholder terrain/overlap/funds, appends the placement and priced site, charges the Survey installment, increments tick; a live lock held by another player rejects `blueprint.locked`; an exact repeat returns the existing record without a second charge | `PLACEMENT_HASH_INVALID`, `PLACEMENT_LIBRARY_UNAVAILABLE`, `PLACEMENT_PACKAGE_MISSING`, `PLACEMENT_PACKAGE_INVALID`, `PLACEMENT_POLICY_DENIED`, `PLACEMENT_OUT_OF_RANGE`, `PLACEMENT_ROTATION_INVALID`, `PLACEMENT_OVERLAP`, `PLACEMENT_AGE_LOCKED`, `PLACEMENT_INSUFFICIENT_FUNDS`, `PLACEMENT_STORE_FULL`, `PLACEMENT_REJECTED`, `not_hello` |
 | `move_building` | Mayor-only; expires stale locks first; relocates one existing placement by id in place (`center`, `rotation_deg`, `footprint_m`, `foundation_m` only) through the core relocation rule, preserving id/blueprint/name/cost/condition/stamp/occupancy/site/edits; rejects an unknown id, a live lock held by another player, missing settlement `build` at origin or destination, and destination policy/overlap/geometry violations with no mutation; charges nothing (`charge = 0.0`, treasury untouched) and needs no package library; an exact repeat returns the existing record without advancing tick; advances tick once otherwise | `MOVE_UNKNOWN_PLACEMENT`, `PLACEMENT_OUT_OF_RANGE`, `PLACEMENT_ROTATION_INVALID`, `PLACEMENT_POLICY_DENIED`, `PLACEMENT_OVERLAP`, `PLACEMENT_REJECTED`, `blueprint.locked`, `settlement.not_member`, `settlement.unowned`, `settlement.forbidden`, `role.forbidden`, `not_hello` |
+| `set_workshop_recipe` | Mayor-only; switches one existing workshop site's built-in recipe through `core_city::IndustryStore::set_recipe`, preserves the id, placement, construction, and treasury, and rejects payload/recipe/placement/industry failures (`invalid_placement`, `invalid_recipe`, `unknown_recipe`, `recipe_not_workshop`, `no_world`, `unknown_placement`, `no_jobs`, `industry_closed`, `unknown_site`, `not_workshop`, `same_recipe`, `industry_failed`) with no mutation; a changed recipe advances tick once and refreshes the industry and world checksums; allowed while paused | `role.forbidden`, `content_read_only`, `not_hello`, `recipe.unavailable` (transport-only), plus the recipe/site codes above |
 | `found_settlement` | Mayor-only; requires hello/resume and a stable `player_id`; validates name/radius/centre, creates the store on first use, assigns the caller as owner with revision 1; returns `settlement_found`; does not advance the tick | `duplicate_name`, `invalid_radius`, `name_too_long`, `empty_name`, `coordinate_out_of_range`, `too_many_owned`, `settlement.identity`, `settlement.seed_mismatch`, `not_hello`, `role.forbidden` |
 | `settlement_list` | Read-only; returns every record in ascending id order with the store checksum; an absent store returns count 0 and checksum `0000000000000000`; does not advance the tick | `settlement.seed_mismatch`, `not_hello` |
 | `settlement_invite` / `settlement_set_role` / `settlement_remove_member` | Mayor-only; checks the actor's core `members` permission, revision, role, member limit, and owner invariants; returns `settlement_updated`; does not advance the tick | `settlement.unknown`, `settlement.forbidden`, `settlement.not_member`, `settlement.revision_conflict`, `settlement.owner_required`, `settlement.role_invalid`, `settlement.identity`, `settlement.seed_mismatch`, `role.forbidden`, `not_hello` |
@@ -528,6 +548,12 @@ cargo run --release -p townsmith-server -- --move-smoke
 # SERVER_MOVE status=ok placed=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
 ./scripts/smoke_server_move.sh
 # Runs --move-smoke twice and requires identical markers
+cargo run --release -p townsmith-server -- --road-width-smoke
+# SERVER_ROAD_WIDTH status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 save=1 reload=1 checksum=<hex>
+cargo run --release -p townsmith-server -- --recipe-smoke
+# SERVER_RECIPE status=ok placed=1 updated=1 idempotent=1 refused=1 paused=1 unauthorized=1 readonly=1 save=1 reload=1 checksum=<hex>
+./scripts/smoke_server_recipe.sh
+# Runs --recipe-smoke twice and requires identical markers
 ```
 
 The authority path binds `127.0.0.1:0` and runs `hello → welcome`, `set_tax → snapshot`, `place_road → snapshot`, `ping → pong`, `resume → snapshot`, `disconnect → goodbye`. The client replays the same commands on a local reference world and requires byte-for-byte identical responses; it also asserts the exact tick (1, 2), balance (100,000), and seed-derived population. Socket timeouts replace sleeps.
