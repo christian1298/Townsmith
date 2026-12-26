@@ -531,6 +531,7 @@ impl PlacementStore {
             );
         };
         placement.upgrade_tier = plan.to_tier;
+        self.invalidate_checksum_cache();
         plan
     }
 }
@@ -870,5 +871,23 @@ mod tests {
         assert_eq!(tier_system(MAX_UPGRADE_TIER + 1), None);
         assert_eq!(tier_max_stories(MAX_UPGRADE_TIER + 1), None);
         assert_eq!(tier_max_height_m(MAX_UPGRADE_TIER + 1), None);
+    }
+
+    #[test]
+    fn store_apply_upgrade_invalidates_checksum_cache() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("place");
+        let before = store.checksum();
+        assert_eq!(store.checksum_cache_stats().rebuilds, 1);
+        let plan = store.apply_upgrade(UpgradeRequest {
+            placement_id: 1,
+            target_tier: 2,
+        });
+        assert!(plan.ok);
+        assert!(!store.checksum_cache_stats().populated);
+        let after = store.checksum();
+        assert_ne!(after, before);
+        assert_eq!(after, store.clone().checksum());
+        assert_eq!(store.checksum_cache_stats().rebuilds, 2);
     }
 }

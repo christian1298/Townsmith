@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - performance
@@ -862,31 +862,55 @@ Reference budgets are **advisory until measured on target hardware**: city ≤ 5
 save ≤ 640 MB, streaming ≤ 2048 MB. They exist to catch order-of-magnitude
 regressions, not to gate a release; the 1M render gate owns VRAM.
 
-## Placement query spatial index (2026-12-25)
+## Placement query spatial index and checksum cache (2026-12-25, updated 2026-12-26)
 
 `cargo run --release -p townsmith-bench --bin placement_queries` builds a
 deterministic 250,000-placement 4 m grid and compares the linear reference
 planners with the store's cached 32 m XZ `PlacementQueryIndex` for a 240 m
 near-radius query (limit 256) and a 300 m × 300 m bounded compact query
-(limit 4,096). Candidate counts, visited cells, matched/selected counts,
+(limit 4,096). Since Wave 106 Task 9, both indexed loops also call
+`PlacementStore::checksum()` per query, mirroring the bridge's near/compact
+query metadata path. Candidate counts, visited cells, matched/selected counts,
+cache counters (`checksum_rebuilds=1`, deterministic `checksum_hits`),
 `rebuild_ms`, and `selected_checksum` are deterministic; milliseconds are
 median timings and a local reference, not a CI threshold. `--smoke` runs 10,000
-placements with 3 runs × 2 batch; `--placements N`, `--runs N`, and `--batch N`
-override the defaults.
+placements with 3 runs × 2 batch (`checksum_hits=12`); `--placements N`,
+`--runs N`, and `--batch N` override the defaults.
 
 ```text
-PLACEMENT_QUERIES placements=250000 near_linear_candidates=250000 near_indexed_candidates=16384 near_indexed_cells=256 near_linear_ms=1.2784 near_indexed_ms=0.4978 near_speedup=2.57 near_matched=11304 near_selected=256 compact_linear_candidates=250000 compact_indexed_candidates=6400 compact_indexed_cells=100 compact_linear_ms=0.7981 compact_indexed_ms=0.0547 compact_speedup=14.58 compact_matched=5776 compact_selected=4096 rebuild_ms=10.0207 selected_checksum=150697fad1369b2c status=ok
+PLACEMENT_QUERIES placements=250000 near_linear_candidates=250000 near_indexed_candidates=16384 near_indexed_cells=256 near_linear_ms=1.4653 near_indexed_ms=0.4700 near_speedup=3.12 near_matched=11304 near_selected=256 compact_linear_candidates=250000 compact_indexed_candidates=6400 compact_indexed_cells=100 compact_linear_ms=1.1326 compact_indexed_ms=0.0537 compact_speedup=21.11 compact_matched=5776 compact_selected=4096 rebuild_ms=10.2515 checksum_rebuilds=1 checksum_hits=80 checksum_parity=1 selected_checksum=150697fad1369b2c status=ok
 ```
 
-Local Ryzen 9 7950X, release build, 2026-12-25: the near query scans 16,384
+Local Ryzen 9 7950X, release build, 2026-12-26: the near query scans 16,384
 candidates in 256 cells instead of 250,000 placements (15.3× fewer candidates;
-2.57–3.64× wall speedup because the 11,304 matches still sort nearest-first),
-and the bounded compact query scans 6,400 candidates in 100 cells instead of
-250,000 placements (39× fewer candidates; 14.58–23.46× wall speedup). A repeat
-default run reported `near_linear_ms=1.4935`, `near_indexed_ms=0.4559`,
-`compact_linear_ms=0.8733`, `compact_indexed_ms=0.0517`, `rebuild_ms=10.4170`,
-with the same counts and checksum. Lazy index construction cost 9.4–10.4 ms
-for 250,000 placements; placement/load/undo mutations update or invalidate the
-cache so saves and checksums stay byte-identical. The bridge response still
-computes the whole-store placement checksum, so UI overlay frame cost should be
-measured on the target hardware before claiming a full-query render win.
+3.08–3.30× wall speedup with cached checksum metadata because the 11,304
+matches still sort nearest-first), and the bounded compact query scans 6,400
+candidates in 100 cells instead of 250,000 placements (39× fewer candidates;
+18.18–21.11× wall speedup with cached checksum metadata). Three default runs on
+this machine reported `near_linear_ms=1.4653–1.5605`,
+`near_indexed_ms=0.4642–0.4803` (`near_speedup=3.08–3.30`),
+`compact_linear_ms=1.0328–1.1326`, `compact_indexed_ms=0.0529–0.0568`
+(`compact_speedup=18.18–21.11`), and `rebuild_ms=9.8143–10.4017`, all with
+`checksum_rebuilds=1 checksum_hits=80 checksum_parity=1` and the same counts
+and `selected_checksum`. Lazy query-index construction cost 9.8–10.4 ms for
+250,000 placements.
+
+**Before/after checksum metadata (same machine, release, 2026-12-26).** On
+master `e0f392ab`, the query planner alone measured `near_indexed_ms=0.4634`
+and `compact_indexed_ms=0.0544`; adding the bridge's per-query
+`store.checksum()` call without a cache made the indexed loops measure
+`near_indexed_ms=173.8705` and `compact_indexed_ms=173.1202` (full-store JSON
+serialization each call). With the derived checksum cache, the indexed loops
+including checksum metadata measure `near_indexed_ms=0.4642–0.4803` and
+`compact_indexed_ms=0.0529–0.0568` — about **360×/3,200× faster** than the
+uncached metadata path and within noise of the planner alone. The cache is
+populated once per store (`checksum_rebuilds=1`), reused for all 80 indexed
+metadata reads (`checksum_hits=80`), and `checksum_parity=1` confirms it equals
+a fresh serialization (a repeat default run reported the same counters and
+`selected_checksum=150697fad1369b2c`). The cached checksum is derived,
+non-serialized state excluded from saves, equality, and checksum bytes;
+mutation methods invalidate it and direct edits use
+`invalidate_checksum_cache`/`rebuild_checksum_cache` (with the query-index
+hooks also dropping it). Placement/load/undo mutations therefore keep saves
+and checksums byte-identical. These are CPU-only microbenchmark numbers; UI
+overlay frame cost still needs display-backed target-hardware measurement.

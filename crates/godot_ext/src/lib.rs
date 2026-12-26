@@ -80,34 +80,33 @@ use core_city::{
     compose_tax_multiplier, condition_factor, condition_warning_due, diff_selection,
     evaluate_tutorial, first_construction_payment, heatmap_grid, monthly_income_gain,
     normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
-    projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
-    road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
-    service_staffing_report, settle_first_installment, settlement_police_coverage, starter,
-    structure_age_error, summarize, summarize_district, summarize_heatmap,
-    weighted_condition_factor, AchievementId, AchievementState, AchievementStats, ActiveFire,
-    AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition,
-    CityEvent, CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge,
-    CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack,
-    ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
-    EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
-    FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LandValueError, LandValueInput, LandValueStore,
-    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
-    RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError, RoadGraph,
-    RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStaffingReport, ServiceStore,
-    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
-    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
-    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
-    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
-    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
-    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    projected_monthly_income, resolve_settlement_tax, road_cost, road_tier_change_delta,
+    road_tier_cost, service_funding_percent_to_multiplier, service_staffing_report,
+    settle_first_installment, settlement_police_coverage, starter, structure_age_error, summarize,
+    summarize_district, summarize_heatmap, weighted_condition_factor, AchievementId,
+    AchievementState, AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState,
+    CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary,
+    CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
+    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueError,
+    LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore,
+    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
+    NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport,
+    PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
+    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind,
+    RepairAllApplied, RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError,
+    RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange,
+    RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStaffingReport,
+    ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole,
+    SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan,
+    TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput,
+    TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest,
+    TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport,
+    UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore,
+    Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
     DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
     MAX_CRIME_BREAKDOWN_ROWS, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE,
@@ -8024,30 +8023,30 @@ impl TownsmithCore {
                 ));
             };
             let now_s = economy.days_elapsed * DAY_SECONDS;
-            let outcome = repair_all_with_treasury(
-                &mut store.placements,
-                &quote.plan,
-                |id| match construction.site(id) {
-                    Some(site) => (site.is_complete(), site.completed_at_s),
-                    None => (true, None),
-                },
-                now_s,
-                economy,
-            )
-            .map_err(|error| {
-                let message = match error {
-                    RepairAllError::ZeroEligible => {
-                        "no damaged completed buildings are eligible".to_string()
-                    }
-                    RepairAllError::InsufficientFunds => {
-                        "the treasury changed before the batch repair".to_string()
-                    }
-                    RepairAllError::StalePlan => {
-                        "the buildings changed before the batch repair".to_string()
-                    }
-                };
-                (error.code(), message)
-            })?;
+            let outcome = store
+                .repair_all_with_treasury(
+                    &quote.plan,
+                    |id| match construction.site(id) {
+                        Some(site) => (site.is_complete(), site.completed_at_s),
+                        None => (true, None),
+                    },
+                    now_s,
+                    economy,
+                )
+                .map_err(|error| {
+                    let message = match error {
+                        RepairAllError::ZeroEligible => {
+                            "no damaged completed buildings are eligible".to_string()
+                        }
+                        RepairAllError::InsufficientFunds => {
+                            "the treasury changed before the batch repair".to_string()
+                        }
+                        RepairAllError::StalePlan => {
+                            "the buildings changed before the batch repair".to_string()
+                        }
+                    };
+                    (error.code(), message)
+                })?;
             Ok((outcome.repaired, economy.balance))
         })();
         match mutation {
@@ -8380,23 +8379,28 @@ impl TownsmithCore {
                     "the placement store belongs to a different seed".to_string(),
                 ));
             }
-            let Some(placement) = store
-                .placements
-                .iter_mut()
-                .find(|placement| placement.id == id)
-            else {
-                return Err((
-                    "unknown_placement",
-                    format!("placement {id} disappeared before the upgrade"),
-                ));
+            let updated = {
+                let Some(placement) = store
+                    .placements
+                    .iter_mut()
+                    .find(|placement| placement.id == id)
+                else {
+                    return Err((
+                        "unknown_placement",
+                        format!("placement {id} disappeared before the upgrade"),
+                    ));
+                };
+                if !apply_upgrade(placement, &plan) {
+                    return Err((
+                        "upgrade_rejected",
+                        "the placement changed before the upgrade could be applied".to_string(),
+                    ));
+                }
+                placement.clone()
             };
-            if !apply_upgrade(placement, &plan) {
-                return Err((
-                    "upgrade_rejected",
-                    "the placement changed before the upgrade could be applied".to_string(),
-                ));
-            }
-            let updated = placement.clone();
+            // The tier edit went through a placement slice borrow, so drop any
+            // cached checksum before reading the post-upgrade metadata.
+            store.invalidate_checksum_cache();
             let checksum = store.checksum();
             Ok((updated, checksum))
         })();
@@ -24371,6 +24375,7 @@ fn stamp_world_blueprint_references(store: &mut PlacementStore) {
     for placement in &mut store.placements {
         placement.blueprint_ref = Some(format!("tsbp:{}", placement.blueprint_hash));
     }
+    store.invalidate_checksum_cache();
 }
 
 /// Compare one loaded package with its placement record.
@@ -35461,6 +35466,16 @@ mod tests {
         store
     }
 
+    fn fresh_placement_checksum(store: &PlacementStore) -> u64 {
+        let bytes = serde_json::to_vec(store).expect("placement store serialization");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
     fn assert_query_matches_oracle(
         store: &PlacementStore,
         center: [f32; 3],
@@ -35505,7 +35520,9 @@ mod tests {
             compact.is_truncated(),
             linear_compact.matched_count > linear_compact.selected_indices.len()
         );
-        assert_eq!(compact.checksum, store.checksum());
+        let fresh_checksum = fresh_placement_checksum(store);
+        assert_eq!(compact.checksum, fresh_checksum);
+        assert_eq!(store.checksum(), fresh_checksum);
     }
 
     fn query_test_mutating_with(core: &TownsmithCore, mutate: impl FnOnce(&mut PlacementStore)) {
@@ -47176,5 +47193,80 @@ mod tests {
             "seed_mismatch"
         );
         assert_eq!(checksums(&core), before_improved);
+    }
+
+    #[test]
+    fn placement_query_metadata_checksum_matches_fresh_serialization_and_reuses_cache() {
+        let store = compact_query_store(
+            2026,
+            &[
+                (0.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:a", "A"),
+                (10.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:b", "B"),
+                (20.0, 0.0, [2.0, 6.0, 2.0], 0, 2, 0, "base:c", "C"),
+            ],
+        );
+        assert_eq!(
+            store.checksum_cache_stats(),
+            core_city::PlacementChecksumCacheStats::default()
+        );
+        let fresh = fresh_placement_checksum(&store);
+
+        // Compact bridge query metadata: first call serializes once, later
+        // calls reuse the derived checksum and match fresh serialization.
+        let first = build_world_placements_compact(Some(&store), None, 100);
+        assert_eq!(first.checksum, fresh);
+        let after_first = store.checksum_cache_stats();
+        assert!(after_first.populated);
+        assert_eq!(after_first.rebuilds, 1);
+        assert_eq!(after_first.hits, 0);
+        let second = build_world_placements_compact(
+            Some(&store),
+            Some(WorldPlacementsCompactBounds::from_array([
+                0.0, 0.0, 10.0, 10.0,
+            ])),
+            10,
+        );
+        assert_eq!(second.checksum, fresh);
+        let after_second = store.checksum_cache_stats();
+        assert_eq!(after_second.rebuilds, 1);
+        assert_eq!(after_second.hits, 1);
+
+        // Near bridge path: plan_world_placements_near plus metadata checksum;
+        // repeated queries increment cache hits without recomputing.
+        for _ in 0..3 {
+            let plan = plan_world_placements_near(&store, [0.0, 0.0, 0.0], 100.0, 10);
+            assert_eq!(plan.selected_indices.len(), 3);
+            assert_eq!(store.checksum(), fresh);
+        }
+        let after_near = store.checksum_cache_stats();
+        assert_eq!(after_near.rebuilds, 1);
+        assert_eq!(after_near.hits, 4);
+
+        // A mutation invalidates the metadata checksum; the next query
+        // recomputes it once from fresh bytes.
+        let mut store = store;
+        let request = PlacementRequest {
+            blueprint_id: "base:d".to_string(),
+            blueprint_hash: "blake3:d".to_string(),
+            blueprint_path: "/tmp/d.tsbp".to_string(),
+            name: "D".to_string(),
+            bounds_m: [2.0, 6.0, 2.0],
+            center_x: 30.0,
+            center_z: 0.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        store.place(&request, |_, _| 40).expect("place");
+        assert!(!store.checksum_cache_stats().populated);
+        let updated = fresh_placement_checksum(&store);
+        let after_place = build_world_placements_compact(Some(&store), None, 100);
+        assert_eq!(after_place.checksum, updated);
+        assert_eq!(store.checksum(), updated);
+        assert!(store.checksum_cache_stats().populated);
+        assert_eq!(store.checksum_cache_stats().rebuilds, 2);
     }
 }

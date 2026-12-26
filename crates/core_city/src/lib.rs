@@ -255,10 +255,10 @@ pub use pedestrian::{
     PEDESTRIAN_FORMAT_VERSION,
 };
 pub use placement::{
-    footprint_for, normalize_rotation, validate_placement, Placement, PlacementError,
-    PlacementIndex, PlacementPlan, PlacementRequest, PlacementStore, MAX_BUILDING_HEIGHT_M,
-    MAX_FOOTPRINT_M, MAX_SLOPE_M, MAX_WORLD_COORD_M, PLACEMENT_GAP_M, PLACEMENT_INDEX_CELL_M,
-    WATER_LEVEL_M, WORLD_SAVE_FORMAT_VERSION,
+    footprint_for, normalize_rotation, validate_placement, Placement, PlacementChecksumCacheStats,
+    PlacementError, PlacementIndex, PlacementPlan, PlacementRequest, PlacementStore,
+    MAX_BUILDING_HEIGHT_M, MAX_FOOTPRINT_M, MAX_SLOPE_M, MAX_WORLD_COORD_M, PLACEMENT_GAP_M,
+    PLACEMENT_INDEX_CELL_M, WATER_LEVEL_M, WORLD_SAVE_FORMAT_VERSION,
 };
 pub use placement_query::{
     plan_compact_linear, plan_near_linear, PlacementCompactPlan, PlacementNearPlan,
