@@ -23,6 +23,8 @@ cargo run --release -p townsmith-server -- --loopback-smoke
 cargo run --release -p townsmith-server -- --resume-smoke
 cargo run --release -p townsmith-server -- --move-smoke
 # SERVER_MOVE status=ok placed=1 incomplete=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
+cargo run --release -p townsmith-server -- --batch-move-smoke
+# SERVER_BATCH_MOVE status=ok placed=1 mixed=1 rollback=1 duplicate=1 limit=1 empty=1 incomplete=1 lock=1 policy=1 readonly=1 unauthorized=1 idempotent=1 save=1 reload=1 checksum=<16 hex>
 ```
 
 Before exposing a world:
