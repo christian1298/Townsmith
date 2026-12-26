@@ -919,6 +919,10 @@ func _check_playtest_pseudo_rtl() -> void:
 	# Focus, keyboard, and action paths under mirrored pseudo-RTL.
 	controls["note1"].grab_focus()
 	_check(controls["note1"].has_focus(), "capture.pseudo.note_focus")
+	# Input isolation: while a text field owns focus, global shortcuts ignore it.
+	_playtest._input(_key_event(KEY_F11))
+	_check(_playtest._friction_marks.is_empty(), "capture.pseudo.text_focus_blocks_hotkey")
+	controls["note1"].release_focus()
 	_playtest._input(_key_event(KEY_F11))
 	_check(_playtest._friction_marks.size() == 1, "capture.pseudo.mark_added")
 	_check(_playtest._friction_value[0] == "stuck", "capture.pseudo.mark_friction")
