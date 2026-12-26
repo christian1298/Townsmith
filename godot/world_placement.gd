@@ -434,10 +434,13 @@ const HEATMAP_RAMP_STOPS: Array[Color] = [
 # cells come from `traffic_congestion` rather than `district_heatmap`. Road
 # access reads the read-only `road_access_state()` classification and reuses
 # the same pooled heatmap MultiMesh for building markers plus one pooled road
-# layer, still capped at `HEATMAP_MAX_CELLS` per pool. Land value reads the
-# cached read-only `land_value_state()` rows joined to `world_placements()`
-# markers, normalises them on the fixed 0..3 score domain (Low <0.85,
-# Fair 0.85..<1.25, High >=1.25), and never ticks or writes the store.
+# layer, still capped at `HEATMAP_MAX_CELLS` per pool. Land value primarily
+# samples the read-only `land_value_cell(seed, cell_x, cell_z)` query over a
+# bounded 16 x 16 grid of whole-metre cells (64 m spacing, 256 samples,
+# row-major z then x) and falls back honestly to the cached
+# `land_value_state()` rows joined to `world_placements()` when per-cell
+# queries are unavailable. Both normalise on the fixed 0..3 score domain
+# (Low <0.85, Fair 0.85..<1.25, High >=1.25) and never tick or write a store.
 const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion", "road_access", "land_value"]
 const HEATMAP_METRIC_KEYS := {
 	"population": "base.ui.heatmap.metric.population",
@@ -469,10 +472,12 @@ const ROAD_ACCESS_COLORS := {
 const ROAD_ACCESS_ROAD_MAIN_COLOR := Color(0.70, 0.76, 0.84, 0.42)
 const ROAD_ACCESS_ROAD_ISOLATED_COLOR := Color(1.0, 0.22, 0.16, 0.88)
 const ROAD_ACCESS_A11Y_LIMIT := 120
-# Land-value metric presentation. The bridge exposes cached per-placement rows
-# (not a per-cell grid); each finite row gets one pooled marker at its placement
-# centre, coloured on the fixed 0..3 score domain through the shared ramp.
+# Land-value metric presentation. Per-cell samples draw flat cell markers at
+# each sampled whole-metre coordinate; the cached-row fallback keeps the
+# existing 3.6 m placement-centre markers. Both sit on the fixed 0..3 score
+# domain through the shared ramp.
 const LAND_VALUE_MARKER_M := 3.6
+const LAND_VALUE_CELL_MARKER_M := 28.0
 const LAND_VALUE_MARKER_HEIGHT_M := 0.10
 const LAND_VALUE_MARKER_LIFT_M := 0.36
 # D-033 role presets in the order the Shift+M control cycles them. The owner
@@ -826,6 +831,11 @@ var heatmap_cells := 0
 var heatmap_colors: Array[Color] = []
 var heatmap_peak := 0.0
 var heatmap_error := ""
+var _land_value_cell_cache_key := ""
+var _land_value_cell_cache_state: Dictionary = {}
+var land_value_cell_queries := 0
+var land_value_cell_cache_hits := 0
+var land_value_cell_fallbacks := 0
 var _overlay_palette_mode := "off"
 var _overlay_heatmap_ramp: Array[Color] = []
 # Road-access metric road pool: a second pooled MultiMesh under heatmap_root.
@@ -2118,7 +2128,7 @@ func _process(delta: float) -> void:
 		heatmap_refresh_accum += delta
 		if heatmap_refresh_accum >= HEATMAP_REFRESH_SECONDS:
 			heatmap_refresh_accum = 0.0
-			_refresh_heatmap()
+			_heatmap_cadence_refresh()
 	else:
 		heatmap_refresh_accum = 0.0
 	# Demand hints refresh only while the overlay is on; the dashboard pushes the
@@ -10823,12 +10833,24 @@ func _land_value_a11y_text() -> String:
 	if heatmap_error != "":
 		parts.append(i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error}))
 		return _heatmap_a11y_clip(" · ".join(parts))
+	var fallback_text := ""
+	var fallback_reason := str(state.get("fallback_reason", ""))
+	if bool(state.get("fallback", false)) and fallback_reason != "":
+		fallback_text = i18n.t("base.ui.heatmap.land_value_fallback", {
+			"code": fallback_reason,
+		})
 	if not bool(state.get("available", false)):
 		parts.append(i18n.t("base.ui.heatmap.land_value_no_values"))
+		if fallback_text != "":
+			parts.append(fallback_text)
 		return _heatmap_a11y_clip(" · ".join(parts))
 	if int(state.get("count", 0)) <= 0:
 		parts.append(i18n.t("base.ui.heatmap.empty"))
+		if fallback_text != "":
+			parts.append(fallback_text)
 		return _heatmap_a11y_clip(" · ".join(parts))
+	if fallback_text != "":
+		parts.append(fallback_text)
 	parts.append(i18n.t("base.ui.heatmap.land_value_counts", {
 		"low": i18n.format_int(int(state.get("low", 0))),
 		"fair": i18n.format_int(int(state.get("fair", 0))),
@@ -10851,6 +10873,7 @@ func _cycle_heatmap_metric() -> String:
 	var index := HEATMAP_METRICS.find(heatmap_metric)
 	heatmap_metric = HEATMAP_METRICS[(index + 1) % HEATMAP_METRICS.size()]
 	heatmap_refresh_accum = 0.0
+	_invalidate_land_value_cell_cache()
 	_refresh_heatmap()
 	_update_hud()
 	return heatmap_metric
@@ -11104,39 +11127,138 @@ func _refresh_road_access(center: Vector2) -> void:
 	hud_dirty = true
 
 
-## Read-only land-value diagnostic. Uses the cached `land_value_state()` rows
-## joined to `world_placements()` by placement id; no tick, no store write, no
-## fabricated default for a missing value or coordinate. Finite values map to
-## the fixed 0..3 score domain and the shared luminance-ordered ramp.
+func _invalidate_land_value_cell_cache() -> void:
+	_land_value_cell_cache_key = ""
+	_land_value_cell_cache_state = {}
+
+
+## Cadence refresh invalidates the per-cell cache so a real timer tick samples
+## fresh values even when every checksum is unchanged.
+func _heatmap_cadence_refresh() -> void:
+	_invalidate_land_value_cell_cache()
+	_refresh_heatmap()
+
+
+func _land_value_state_fingerprint(land_state: Dictionary) -> String:
+	var zone_checksum := ""
+	if core.has_method("zone_state"):
+		var zone_state = core.zone_state(SEED)
+		if zone_state is Dictionary:
+			zone_checksum = str((zone_state as Dictionary).get("checksum", ""))
+	return "%s|%s|%s|%s|%s|%s|%s" % [
+		str(core.world_placement_checksum()) if core.has_method("world_placement_checksum") else "",
+		str(core.road_checksum()) if core.has_method("road_checksum") else "",
+		str(core.construction_checksum()) if core.has_method("construction_checksum") else "",
+		str(core.services_checksum()) if core.has_method("services_checksum") else "",
+		str(core.utilities_checksum()) if core.has_method("utilities_checksum") else "",
+		zone_checksum,
+		str(land_state.get("checksum", "")),
+	]
+
+
+## Read-only land-value diagnostic. Primary path samples the read-only
+## `land_value_cell(seed, cell_x, cell_z)` query over a deterministic bounded
+## whole-metre grid (16 x 16 at 64 m spacing, row-major z then x, clamped and
+## deduped). Results are cached by centre/terrain/land/world-state key so
+## repeated refreshes in the same state reuse them; cadence ticks and state
+## changes invalidate. When per-cell queries are unavailable (missing method,
+## no world, seed mismatch, query error) the cached `land_value_state()` rows
+## joined to `world_placements()` render unchanged with a distinct fallback
+## reason. Never ticks or writes a store.
 func _refresh_land_value_heatmap(center: Vector2) -> void:
 	_clear_road_access_road_pool()
-	if heatmap_mesh != null:
-		heatmap_mesh.size = Vector3(
-			LAND_VALUE_MARKER_M,
-			LAND_VALUE_MARKER_HEIGHT_M,
-			LAND_VALUE_MARKER_M
-		)
 	var land_state: Dictionary = core.land_value_state()
-	var placements: Dictionary = core.world_placements()
-	var projected: Dictionary = LandValueHeatmap.build(
-		land_state, placements, HEATMAP_MAX_CELLS
+	var terrain_key := str(core.terrain_delta_checksum())
+	var coords: Array[Vector2i] = LandValueHeatmap.sample_cells(center.x, center.y)
+	var deduped := maxi(0, LandValueHeatmap.CELL_SAMPLE_CAP - coords.size())
+	var state_key := _land_value_state_fingerprint(land_state)
+	var cache_key := LandValueHeatmap.cell_cache_key(
+		SEED,
+		center.x,
+		center.y,
+		terrain_key,
+		str(land_state.get("checksum", "")),
+		state_key
 	)
-	heatmap_last_state = projected
+	var refreshed: Dictionary
+	if cache_key == _land_value_cell_cache_key \
+			and not _land_value_cell_cache_state.is_empty():
+		land_value_cell_cache_hits += 1
+		refreshed = _land_value_cell_cache_state.duplicate(true)
+		refreshed["cache_hit"] = true
+		refreshed["query_count"] = 0
+	else:
+		var per_cell_results: Array = []
+		var fallback_reason := ""
+		var query_count := 0
+		if not core.has_method("land_value_cell"):
+			fallback_reason = LandValueHeatmap.FALLBACK_METHOD_MISSING
+		else:
+			for coord in coords:
+				var result = core.land_value_cell(SEED, float(coord.x), float(coord.y))
+				query_count += 1
+				land_value_cell_queries += 1
+				if not (result is Dictionary):
+					fallback_reason = "query_error"
+					break
+				var payload: Dictionary = result
+				if not bool(payload.get("ok", false)):
+					fallback_reason = str(payload.get("error_code", "query_error"))
+					if fallback_reason.is_empty():
+						fallback_reason = "query_error"
+					break
+				if not bool(payload.get("available", false)):
+					fallback_reason = str(payload.get("reason", "unavailable"))
+					if fallback_reason.is_empty():
+						fallback_reason = "unavailable"
+					break
+				per_cell_results.append(payload)
+		if fallback_reason == "":
+			refreshed = LandValueHeatmap.build_from_cells(
+				per_cell_results, land_state, HEATMAP_MAX_CELLS
+			)
+			refreshed["sampled"] = coords.size()
+			refreshed["deduped"] = deduped
+			refreshed["query_count"] = query_count
+			refreshed["cache_hit"] = false
+			refreshed["fallback"] = false
+			refreshed["fallback_reason"] = ""
+			refreshed["per_cell_available"] = true
+			refreshed["per_cell_reason"] = ""
+		else:
+			land_value_cell_fallbacks += 1
+			var placements: Dictionary = core.world_placements()
+			var projected: Dictionary = LandValueHeatmap.build(
+				land_state, placements, HEATMAP_MAX_CELLS
+			)
+			refreshed = LandValueHeatmap.fallback_state(
+				projected, fallback_reason, coords.size(), deduped, query_count
+			)
+		_land_value_cell_cache_key = cache_key
+		_land_value_cell_cache_state = refreshed.duplicate(true)
+	heatmap_last_state = refreshed
 	heatmap_cells = 0
 	heatmap_colors.clear()
 	heatmap_peak = 0.0
 	heatmap_error = ""
 	heatmap_rebuild_key = "land_value|%.1f|%.1f" % [center.x, center.y]
-	if not bool(projected.get("ok", false)):
-		heatmap_error = str(projected.get("error_code", "unavailable"))
+	var source_cells := str(refreshed.get("source", "")) == LandValueHeatmap.SOURCE_CELLS
+	var marker_m := LAND_VALUE_CELL_MARKER_M if source_cells else LAND_VALUE_MARKER_M
+	if heatmap_mesh != null:
+		heatmap_mesh.size = Vector3(
+			marker_m,
+			LAND_VALUE_MARKER_HEIGHT_M,
+			marker_m
+		)
+	if not bool(refreshed.get("ok", false)):
+		heatmap_error = str(refreshed.get("error_code", "unavailable"))
 		_ensure_heatmap_pool()
 		if heatmap_multimesh != null:
 			heatmap_multimesh.visible_instance_count = 0
 			heatmap_multimesh.custom_aabb = AABB()
 		hud_dirty = true
 		return
-	heatmap_peak = float(projected.get("range_max", 0.0))
-	var terrain_key := str(core.terrain_delta_checksum())
+	heatmap_peak = float(refreshed.get("range_max", 0.0))
 	if terrain_key != heatmap_terrain_key:
 		heatmap_terrain_key = terrain_key
 		heatmap_ground.clear()
@@ -11148,7 +11270,7 @@ func _refresh_land_value_heatmap(center: Vector2) -> void:
 	var max_z := -INF
 	var min_y := INF
 	var max_y := -INF
-	var markers = projected.get("markers", [])
+	var markers = refreshed.get("markers", [])
 	if markers is Array:
 		for marker in markers:
 			if not (marker is Dictionary):
@@ -11188,7 +11310,7 @@ func _refresh_land_value_heatmap(center: Vector2) -> void:
 		if count == 0:
 			heatmap_multimesh.custom_aabb = AABB()
 		else:
-			var half := LAND_VALUE_MARKER_M * 0.5
+			var half := marker_m * 0.5
 			heatmap_multimesh.custom_aabb = AABB(
 				Vector3(
 					min_x - half,
@@ -11230,6 +11352,7 @@ func _clear_heatmap() -> void:
 	heatmap_colors.clear()
 	heatmap_peak = 0.0
 	heatmap_error = ""
+	_invalidate_land_value_cell_cache()
 
 func _refresh_heatmap() -> void:
 	if not heatmap_visible or core == null or heatmap_root == null:
@@ -11350,6 +11473,7 @@ func _toggle_heatmap() -> bool:
 		return false
 	heatmap_visible = true
 	heatmap_refresh_accum = 0.0
+	_invalidate_land_value_cell_cache()
 	_refresh_heatmap()
 	_refresh_heatmap_buttons()
 	_update_hud()
@@ -11385,6 +11509,15 @@ func land_value_heatmap_state() -> Dictionary:
 	return heatmap_last_state.duplicate(true)
 
 
+func land_value_heatmap_counters() -> Dictionary:
+	return {
+		"queries": land_value_cell_queries,
+		"cache_hits": land_value_cell_cache_hits,
+		"fallbacks": land_value_cell_fallbacks,
+		"cache_key": _land_value_cell_cache_key,
+	}
+
+
 func land_value_heatmap_snapshot() -> Dictionary:
 	var state: Dictionary = land_value_heatmap_state()
 	return {
@@ -11397,6 +11530,10 @@ func land_value_heatmap_snapshot() -> Dictionary:
 		"peak": heatmap_peak,
 		"error": heatmap_error,
 		"rebuild_key": heatmap_rebuild_key,
+		"cell_queries": land_value_cell_queries,
+		"cell_cache_hits": land_value_cell_cache_hits,
+		"cell_fallbacks": land_value_cell_fallbacks,
+		"cell_cache_key": _land_value_cell_cache_key,
 		"range": _land_value_range_text(state) if heatmap_visible else i18n.NOT_AVAILABLE,
 		"legend": status_label.text if heatmap_visible and status_label != null else "",
 		"a11y": (
@@ -16717,11 +16854,18 @@ func _update_hud() -> void:
 	var heatmap_state: String = i18n.t("base.ui.heatmap.on") if heatmap_visible else i18n.t("base.ui.heatmap.off")
 	if heatmap_metric == "land_value":
 		var land_status_state: Dictionary = heatmap_last_state if heatmap_visible else {}
-		status_label.text += "\n" + i18n.t("base.ui.heatmap.status_land_value", {
-			"state": heatmap_state,
-			"buildings": i18n.format_int(int(land_status_state.get("count", 0))),
-			"range": _land_value_range_text(),
-		})
+		if str(land_status_state.get("source", "")) == LandValueHeatmap.SOURCE_CELLS:
+			status_label.text += "\n" + i18n.t("base.ui.heatmap.status_land_value_cells", {
+				"state": heatmap_state,
+				"cells": i18n.format_int(int(land_status_state.get("count", 0))),
+				"range": _land_value_range_text(),
+			})
+		else:
+			status_label.text += "\n" + i18n.t("base.ui.heatmap.status_land_value", {
+				"state": heatmap_state,
+				"buildings": i18n.format_int(int(land_status_state.get("count", 0))),
+				"range": _land_value_range_text(),
+			})
 	elif heatmap_metric == "road_access":
 		var road_access_state: Dictionary = heatmap_last_state if heatmap_visible else {}
 		status_label.text += "\n" + i18n.t("base.ui.heatmap.status_road_access", {
@@ -16842,6 +16986,13 @@ func _update_hud() -> void:
 				var skipped_text := _land_value_skipped_text(land_state)
 				if not skipped_text.is_empty():
 					status_label.text += "\n" + skipped_text
+			if heatmap_error == "":
+				var fallback_reason := str(land_state.get("fallback_reason", ""))
+				if bool(land_state.get("fallback", false)) and fallback_reason != "":
+					status_label.text += "\n" + i18n.t(
+						"base.ui.heatmap.land_value_fallback",
+						{"code": fallback_reason}
+					)
 		else:
 			status_label.text += "\n" + i18n.t(
 				"base.ui.heatmap.legend_mode"

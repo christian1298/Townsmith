@@ -5,11 +5,14 @@
 # Builds the debug GDExtension when missing, imports once with the clean
 # worktree retry, and runs `godot/land_value_heatmap_smoke.tscn` twice under
 # isolated temp XDG_DATA_HOME directories. Requires:
-#   LAND_VALUE_HEATMAP status=ok checks=<n> ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1
+#   LAND_VALUE_HEATMAP status=ok checks=<n> ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1 cells=1 cache=1 fallback=1
 #
 # The checks cover fixed 0..3 floor/ceiling and Low/Fair/High thresholds,
-# negative/missing/outlier/zero-range rows, the real bridge fixture, F7/
-# Shift+F7 cycle/select/back, keyboard Esc/B, mouse/focus buttons, pad LB/RB
+# negative/missing/outlier/zero-range rows, deterministic 16 x 16 whole-metre
+# per-cell `land_value_cell` sampling/order/dedupe/cap and direct bridge parity,
+# cache reuse plus cadence/centre/state invalidation, honest cached-row
+# fallback for unloaded/error/missing-method paths, the real bridge fixture,
+# F7/Shift+F7 cycle/select/back, keyboard Esc/B, mouse/focus buttons, pad LB/RB
 # and Back, empty/closed reason text, photo hiding/restoration, Reduced motion,
 # EN/DE labels, bounded pseudo a11y, layout slots, and unchanged checksums and
 # save bytes. Also runs the EN/DE locale table gate.
@@ -34,7 +37,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^LAND_VALUE_HEATMAP status=ok checks=[0-9]+ ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1$'
+CONTRACT='^LAND_VALUE_HEATMAP status=ok checks=[0-9]+ ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1 cells=1 cache=1 fallback=1$'
 
 run_heatmap() {
 	local data_dir="$1"

@@ -14,8 +14,16 @@ extends Node
 ##     Road access -> Land value, Shift+F7 cycling, F7 reopen metric retention,
 ##     Esc/B and pad Back close with focus validity, LB/RB pad taps, and the
 ##     mouse/focus HUD buttons;
-##   - populated cached land-value rows from the real bridge fixture, joined to
-##     placements without ticking or writing the store;
+##   - populated per-cell `land_value_cell(seed, cell_x, cell_z)` aggregation
+##     over the real bridge fixture: deterministic 16 x 16 whole-metre grid
+##     (64 m spacing, row-major z then x, clamped/deduped, 256 samples), direct
+##     value/score/checksum/color parity with direct bridge calls, cache reuse
+##     on repeated refresh, cadence/centre/state invalidation, and read-only
+##     behaviour without ticking or writing the store;
+##   - honest fallback to cached `land_value_state()` rows + placements when
+##     per-cell queries are unavailable (fresh unloaded core `no_world`, fake
+##     missing bridge method, `seed_mismatch`/query errors, unavailable both
+##     sides), with distinct reasons surfaced in state/HUD/a11y;
 ##   - empty/closed no-land-value legend reason and bounded <=120-character
 ##     polite a11y description;
 ##   - EN/DE labels and buttons, pseudo-expansion a11y bounds, photo-mode
@@ -24,7 +32,7 @@ extends Node
 ##     settlement, traffic, and land-value checksums plus save bytes.
 ##
 ## Run with `--headless`; prints exactly:
-##   LAND_VALUE_HEATMAP status=ok checks=<n> ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1
+##   LAND_VALUE_HEATMAP status=ok checks=<n> ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1 cells=1 cache=1 fallback=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const WorldI18n = preload("res://world_i18n.gd")
@@ -37,6 +45,8 @@ const A11Y_LIMIT := 120
 const NEW_KEYS := [
 	"base.ui.heatmap.metric.land_value",
 	"base.ui.heatmap.status_land_value",
+	"base.ui.heatmap.status_land_value_cells",
+	"base.ui.heatmap.land_value_fallback",
 	"base.ui.heatmap.land_value_legend",
 	"base.ui.heatmap.land_value_counts",
 	"base.ui.heatmap.land_value_range",
@@ -61,6 +71,89 @@ const PARK_X_MIN := 39
 const PARK_X_MAX := 45
 const PARK_Z_MIN := 29
 const PARK_Z_MAX := 33
+
+
+## Minimal read-only bridge double for fallback/error paths. It never touches
+## the live world store; the smoke swaps it onto `_world.core` only for the
+## duration of one refresh and restores the real core afterwards.
+class FakeCore extends RefCounted:
+	var cell_reply: Dictionary = {}
+	var state_reply: Dictionary = {}
+	var placements_reply: Dictionary = {}
+
+	func land_value_state() -> Dictionary:
+		return state_reply.duplicate(true)
+
+	func world_placements() -> Dictionary:
+		return placements_reply.duplicate(true)
+
+	func land_value_cell(_seed: int, cell_x: float, cell_z: float) -> Dictionary:
+		var reply := cell_reply.duplicate(true)
+		if bool(reply.get("available", false)) and not reply.has("cell_x"):
+			reply["cell_x"] = int(cell_x)
+			reply["cell_z"] = int(cell_z)
+		return reply
+
+	func terrain_delta_checksum() -> String:
+		return "fake-terrain"
+
+	func world_placement_checksum() -> String:
+		return "fake-placements"
+
+	func road_checksum() -> String:
+		return "fake-roads"
+
+	func construction_checksum() -> String:
+		return "fake-construction"
+
+	func services_checksum() -> String:
+		return "fake-services"
+
+	func utilities_checksum() -> String:
+		return "fake-utilities"
+
+	func zone_state(_seed: int) -> Dictionary:
+		return {"checksum": "fake-zones"}
+
+	func world_height_at(_seed: int, _x: float, _z: float) -> float:
+		return 0.0
+
+
+## Same double without `land_value_cell`, proving the missing-method fallback.
+class FakeNoCellCore extends RefCounted:
+	var state_reply: Dictionary = {}
+	var placements_reply: Dictionary = {}
+
+	func land_value_state() -> Dictionary:
+		return state_reply.duplicate(true)
+
+	func world_placements() -> Dictionary:
+		return placements_reply.duplicate(true)
+
+	func terrain_delta_checksum() -> String:
+		return "fake-terrain"
+
+	func world_placement_checksum() -> String:
+		return "fake-placements"
+
+	func road_checksum() -> String:
+		return "fake-roads"
+
+	func construction_checksum() -> String:
+		return "fake-construction"
+
+	func services_checksum() -> String:
+		return "fake-services"
+
+	func utilities_checksum() -> String:
+		return "fake-utilities"
+
+	func zone_state(_seed: int) -> Dictionary:
+		return {"checksum": "fake-zones"}
+
+	func world_height_at(_seed: int, _x: float, _z: float) -> float:
+		return 0.0
+
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -88,6 +181,7 @@ func _ready() -> void:
 
 func _run() -> void:
 	_test_pure_projection()
+	_test_pure_cells()
 
 	_world = WorldScene.instantiate()
 	add_child(_world)
@@ -179,6 +273,44 @@ func _run() -> void:
 			),
 		"empty.a11y"
 	)
+	# Unloaded world: the real bridge per-cell query returns available=false /
+	# no_world, so the F7 layer falls back honestly to the closed cached
+	# projection and names the reason instead of inventing cell values.
+	_check(str(empty_state.get("source", "")) == "land_value_state", "empty.fallback_source")
+	_check(bool(empty_state.get("fallback", false)), "empty.fallback")
+	_check(str(empty_state.get("fallback_reason", "")) == "no_world", "empty.fallback_reason")
+	_check(str(empty_state.get("per_cell_reason", "")) == "no_world", "empty.per_cell_reason")
+	_check(not bool(empty_state.get("per_cell_available", true)), "empty.per_cell_unavailable")
+	_check(int(empty_state.get("query_count", -1)) == 1, "empty.fallback_query_count")
+	_check(str(empty_state.get("cells_checksum", "x")) == "", "empty.cells_checksum")
+	_check(
+		_world.land_value_cell_queries >= 1 and _world.land_value_cell_fallbacks >= 1,
+		"empty.fallback_counters"
+	)
+	_check(
+		_status().contains(_world.i18n.t("base.ui.heatmap.land_value_fallback", {
+			"code": "no_world",
+		})),
+		"empty.fallback_hud"
+	)
+	_check(
+		_world.heatmap_a11y.accessibility_description.contains("no_world")
+			and _world.heatmap_a11y.accessibility_description.length() <= A11Y_LIMIT,
+		"empty.fallback_a11y"
+	)
+	var empty_cached := func() -> void:
+		var before_queries: int = _world.land_value_cell_queries
+		var before_hits: int = _world.land_value_cell_cache_hits
+		_world._refresh_heatmap()
+		var cached_state: Dictionary = _world.land_value_heatmap_state()
+		_check(
+			bool(cached_state.get("cache_hit", false))
+				and _world.land_value_cell_queries == before_queries
+				and _world.land_value_cell_cache_hits == before_hits + 1
+				and int(cached_state.get("query_count", -1)) == 0,
+			"empty.cache_reuse"
+		)
+	empty_cached.call()
 
 	# Keyboard Esc closes without opening the pause overlay; F7 reopens on the
 	# selected metric; plain B closes the overlay without cycling the starter.
@@ -234,59 +366,242 @@ func _run() -> void:
 
 	if not _check(_show_metric("land_value"), "populated.show_land_value"):
 		return
+	# `_show_metric` refreshes once more after selecting the metric (a cache
+	# hit); force a fresh sample so the populated contract checks the primary
+	# query path and its counters.
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	_world._update_hud()
 	var state: Dictionary = _world.land_value_heatmap_state()
+	var expected_sample_count: int = LandValueHeatmap.CELL_SAMPLE_CAP
+	_check(expected_sample_count == 256, "cells.sample_cap_constant")
 	_check(str(state.get("metric", "")) == "land_value", "populated.metric")
-	_check(str(state.get("source", "")) == "land_value_state", "populated.source")
+	_check(str(state.get("source", "")) == "land_value_cell", "populated.source")
+	_check(not bool(state.get("fallback", true)), "populated.not_fallback")
+	_check(str(state.get("fallback_reason", "x")) == "", "populated.no_fallback_reason")
+	_check(bool(state.get("per_cell_available", false)), "populated.per_cell_available")
+	_check(str(state.get("per_cell_reason", "x")) == "", "populated.per_cell_reason")
+	_check(not bool(state.get("cache_hit", true)), "populated.fresh_query")
 	_check(bool(state.get("ok", false)) and bool(state.get("available", false)), "populated.available")
 	_check(str(state.get("state", "")) == "ok", "populated.state")
-	_check(int(state.get("total", 0)) == 5, "populated.total")
-	_check(int(state.get("count", 0)) == 5, "populated.count")
+	_check(int(state.get("sampled", 0)) == expected_sample_count, "populated.sampled")
+	_check(int(state.get("deduped", -1)) == 0, "populated.deduped")
+	_check(int(state.get("query_count", 0)) == expected_sample_count, "populated.query_count")
+	_check(int(state.get("total", 0)) == expected_sample_count, "populated.total")
+	_check(int(state.get("count", 0)) == expected_sample_count, "populated.count")
 	_check(int(state.get("skipped", -1)) == 0, "populated.skipped")
+	_check(int(state.get("missing", -1)) == 0, "populated.missing")
+	_check(int(state.get("unpaired", -1)) == 0, "populated.unpaired")
+	_check(int(state.get("truncated", -1)) == 0, "populated.truncated")
 	_check(int(state.get("clamped", -1)) == 0, "populated.clamped")
 	_check(
-		int(state.get("low", 0)) + int(state.get("fair", 0)) + int(state.get("high", 0)) == 5,
+		int(state.get("low", 0)) + int(state.get("fair", 0)) + int(state.get("high", 0))
+			== expected_sample_count,
 		"populated.bucket_sum"
 	)
-	_check(int(state.get("high", 0)) >= 1 and int(state.get("low", 0)) >= 1, "populated.low_high")
+	_check(
+		int(state.get("high", 0)) >= 1
+			and int(state.get("low", 0)) >= 1
+			and int(state.get("fair", 0)) >= 1,
+		"populated.low_high"
+	)
 	_check(is_equal_approx(float(state.get("scale_min", -1.0)), 0.0), "populated.scale_min")
 	_check(is_equal_approx(float(state.get("scale_max", -1.0)), 3.0), "populated.scale_max")
 	_check(is_equal_approx(float(state.get("low_below", -1.0)), 0.85), "populated.low_below")
 	_check(is_equal_approx(float(state.get("high_from", -1.0)), 1.25), "populated.high_from")
+	_check(
+		float(state.get("range_min", -1.0)) > -0.001
+			and float(state.get("range_min", 99.0)) < 0.85
+			and float(state.get("range_max", -1.0)) > 1.25
+			and float(state.get("range_max", 99.0)) <= 3.0
+			and not bool(state.get("zero_range", true)),
+		"populated.range"
+	)
+	_check(
+		str(state.get("land_checksum", "")) == str(seeded.get("checksum", "")),
+		"populated.land_checksum"
+	)
+	_check(
+		str(state.get("checksum", "")).length() == 16
+			and str(state.get("checksum", "")) == str(state.get("cells_checksum", "x")),
+		"populated.cells_checksum_shape"
+	)
 	var markers: Array = state.get("markers", [])
-	_check(markers.size() == 5, "populated.markers")
-	_check(_world.heatmap_cells == 5, "populated.cells")
-	_check(_world.heatmap_colors.size() == 5, "populated.colors")
+	_check(markers.size() == expected_sample_count, "populated.markers")
+	_check(_world.heatmap_cells == expected_sample_count, "populated.cells")
+	_check(_world.heatmap_colors.size() == expected_sample_count, "populated.colors")
 	_check(is_equal_approx(_world.heatmap_peak, float(state.get("range_max", -1.0))), "populated.peak")
 	_check(
 		_world.heatmap_multimesh != null
-			and _world.heatmap_multimesh.visible_instance_count == 5
+			and _world.heatmap_multimesh.visible_instance_count == expected_sample_count
 			and _world.heatmap_multimesh.instance_count <= _world.HEATMAP_MAX_CELLS
 			and _world.heatmap_multimesh.use_colors
 			and _world.heatmap_root.get_child_count() == 1
-			and _world.road_access_road_instance == null,
+			and _world.road_access_road_instance == null
+			and _world.heatmap_mesh != null
+			and is_equal_approx(_world.heatmap_mesh.size.x, _world.LAND_VALUE_CELL_MARKER_M)
+			and is_equal_approx(_world.heatmap_mesh.size.z, _world.LAND_VALUE_CELL_MARKER_M),
 		"populated.pool"
 	)
+	# Deterministic row-major whole-metre grid (z then x), unique coords, and
+	# every marker matches a direct read-only bridge query at its own cell.
+	var center_xz: Vector2 = _world._heatmap_center_xz()
+	var expected_coords: Array[Vector2i] = LandValueHeatmap.sample_cells(center_xz.x, center_xz.y)
+	_check(expected_coords.size() == expected_sample_count, "populated.expected_coords")
+	var expected_coord_set := {}
+	for coord in expected_coords:
+		expected_coord_set[coord] = true
+	_check(expected_coord_set.size() == expected_sample_count, "populated.coords_unique")
 	var markers_ok := true
-	var seen_ids := {}
-	for marker in markers:
-		if not (marker is Dictionary):
+	var markers_match_direct := true
+	var markers_color_exact := true
+	var order_ok := markers.size() == expected_coords.size()
+	var seen_cells := {}
+	var marker_checksum_rows: Array = []
+	for index in markers.size():
+		if not (markers[index] is Dictionary):
 			markers_ok = false
 			continue
-		var item: Dictionary = marker
-		var pid := int(item.get("placement_id", -1))
+		var item: Dictionary = markers[index]
+		var cell_x := int(item.get("cell_x", -99999999))
+		var cell_z := int(item.get("cell_z", -99999999))
+		var cell_key := Vector2i(cell_x, cell_z)
+		if order_ok and index < expected_coords.size():
+			order_ok = expected_coords[index] == cell_key
+		seen_cells[cell_key] = true
+		var x := float(item.get("x", NAN))
+		var z := float(item.get("z", NAN))
+		var y := float(item.get("y", NAN))
 		var value := float(item.get("value", NAN))
+		var clamped_value := float(item.get("clamped_value", NAN))
 		var normalized := float(item.get("normalized", NAN))
 		var bucket := str(item.get("bucket", ""))
-		markers_ok = markers_ok and pid >= 0 and not seen_ids.has(pid)
-		seen_ids[pid] = true
+		markers_ok = markers_ok and str(item.get("kind", "")) == "cell"
+		markers_ok = markers_ok and is_equal_approx(x, float(cell_x))
+		markers_ok = markers_ok and is_equal_approx(z, float(cell_z))
+		markers_ok = markers_ok and is_finite(y)
 		markers_ok = markers_ok and is_finite(value) and is_finite(normalized)
-		markers_ok = markers_ok \
-			and is_equal_approx(normalized, LandValueHeatmap.normalize(value))
+		markers_ok = markers_ok and is_equal_approx(
+			clamped_value, clampf(value, 0.0, 3.0)
+		)
+		markers_ok = markers_ok and is_equal_approx(normalized, LandValueHeatmap.normalize(value))
 		markers_ok = markers_ok and bucket == LandValueHeatmap.bucket_for(value)
 		markers_ok = markers_ok and bucket in ["low", "fair", "high"]
 		var expected_color: Color = _world._heatmap_color(normalized)
-		markers_ok = markers_ok and _world.heatmap_colors.has(expected_color)
-	_check(markers_ok, "populated.markers_valid")
+		markers_color_exact = markers_color_exact \
+			and index < _world.heatmap_colors.size() \
+			and _world.heatmap_colors[index] == expected_color
+		var direct: Dictionary = _world.core.land_value_cell(SEED, float(cell_x), float(cell_z))
+		markers_match_direct = markers_match_direct \
+			and bool(direct.get("ok", false)) \
+			and bool(direct.get("available", false)) \
+			and int(direct.get("cell_x", -99999999)) == cell_x \
+			and int(direct.get("cell_z", -99999999)) == cell_z \
+			and LandValueHeatmap.is_finite_number(direct.get("score", null)) \
+			and is_equal_approx(float(direct.get("score", NAN)), value) \
+			and is_equal_approx(float(direct.get("value", NAN)), value) \
+			and int(item.get("placement_id", -999)) == int(direct.get("placement_id", -998)) \
+			and str(item.get("checksum", "")) == str(direct.get("checksum", "x"))
+		marker_checksum_rows.append({
+			"cell_x": cell_x,
+			"cell_z": cell_z,
+			"checksum": str(item.get("checksum", "")),
+		})
+	_check(markers_ok and seen_cells.size() == expected_sample_count, "populated.markers_valid")
+	_check(order_ok, "populated.markers_order")
+	_check(markers_match_direct, "populated.markers_direct_parity")
+	_check(markers_color_exact, "populated.colors_exact")
+	_check(
+		LandValueHeatmap.cell_results_checksum(marker_checksum_rows)
+			== str(state.get("cells_checksum", "")),
+		"populated.checksum_aggregate"
+	)
+	var counter_before_cache: Dictionary = _world.land_value_heatmap_counters()
+	var colors_before_cache: Array[Color] = _world.heatmap_colors.duplicate()
+	_world._refresh_heatmap()
+	_world._update_hud()
+	var cached_state: Dictionary = _world.land_value_heatmap_state()
+	var counter_after_cache: Dictionary = _world.land_value_heatmap_counters()
+	_check(
+		bool(cached_state.get("cache_hit", false))
+			and int(cached_state.get("query_count", -1)) == 0
+			and str(cached_state.get("source", "")) == "land_value_cell"
+			and int(cached_state.get("count", -1)) == expected_sample_count
+			and str(cached_state.get("checksum", "")) == str(state.get("checksum", ""))
+			and int(counter_after_cache.get("queries", -1))
+				== int(counter_before_cache.get("queries", -2))
+			and int(counter_after_cache.get("cache_hits", -1))
+				== int(counter_before_cache.get("cache_hits", -2)) + 1
+			and _world.heatmap_colors == colors_before_cache
+			and _world.heatmap_cells == expected_sample_count,
+		"populated.cache_reuse"
+	)
+	# Cadence refresh invalidates the per-cell cache (simulated timer hook).
+	var counter_before_cadence: Dictionary = _world.land_value_heatmap_counters()
+	_world._heatmap_cadence_refresh()
+	_world._update_hud()
+	var cadence_state: Dictionary = _world.land_value_heatmap_state()
+	var counter_after_cadence: Dictionary = _world.land_value_heatmap_counters()
+	_check(
+		not bool(cadence_state.get("cache_hit", true))
+			and int(cadence_state.get("query_count", -1)) == expected_sample_count
+			and int(counter_after_cadence.get("queries", -1))
+				== int(counter_before_cadence.get("queries", -2)) + expected_sample_count
+			and int(counter_after_cadence.get("cache_hits", -1))
+				== int(counter_before_cadence.get("cache_hits", -2))
+			and str(cadence_state.get("checksum", "")) == str(state.get("checksum", "")),
+		"populated.cadence_invalidates"
+	)
+	# Explicit settlement selection changes the F7 centre and must re-query;
+	# clearing restores the original sampled grid and aggregate checksum.
+	var bad_settlement_id := -1
+	for item in _world.core.settlements().get("settlements", []):
+		if item is Dictionary and str((item as Dictionary).get("name", "")) == BAD_NAME:
+			bad_settlement_id = int((item as Dictionary).get("id", -1))
+	_check(bad_settlement_id >= 0, "populated.bad_settlement_id")
+	var counter_before_center: Dictionary = _world.land_value_heatmap_counters()
+	_check(_world._select_settlement(bad_settlement_id), "populated.select_bad")
+	var center_state: Dictionary = _world.land_value_heatmap_state()
+	var counter_after_center: Dictionary = _world.land_value_heatmap_counters()
+	_check(
+		is_equal_approx(_world._heatmap_center_xz().x, BAD_HOME.x)
+			and is_equal_approx(_world._heatmap_center_xz().y, BAD_HOME.y),
+		"populated.center_moved"
+	)
+	_check(
+		not bool(center_state.get("cache_hit", true))
+			and int(center_state.get("query_count", -1)) == expected_sample_count
+			and int(counter_after_center.get("queries", -1))
+				== int(counter_before_center.get("queries", -2)) + expected_sample_count
+			and int(center_state.get("count", -1)) == expected_sample_count,
+		"populated.center_invalidates"
+	)
+	var moved_markers: Array = center_state.get("markers", [])
+	var expected_moved := LandValueHeatmap.sample_cells(BAD_HOME.x, BAD_HOME.y)
+	_check(
+		moved_markers.size() == expected_sample_count
+			and int((moved_markers[0] as Dictionary).get("cell_x", -99999999))
+				== expected_moved[0].x
+			and int((moved_markers[0] as Dictionary).get("cell_z", -99999999))
+				== expected_moved[0].y,
+		"populated.center_grid_moved"
+	)
+	_check(_world._select_settlement(-1), "populated.clear_settlement")
+	var restored_state: Dictionary = _world.land_value_heatmap_state()
+	var counter_after_restore: Dictionary = _world.land_value_heatmap_counters()
+	_check(
+		is_equal_approx(_world._heatmap_center_xz().x, center_xz.x)
+			and is_equal_approx(_world._heatmap_center_xz().y, center_xz.y)
+			and bool(restored_state.get("ok", false))
+			and str(restored_state.get("source", "")) == "land_value_cell"
+			and int(restored_state.get("count", -1)) == expected_sample_count
+			and str(restored_state.get("checksum", "")) == str(state.get("checksum", ""))
+			and int(counter_after_restore.get("queries", -1))
+				== int(counter_after_center.get("queries", -2)) + expected_sample_count,
+		"populated.center_restore"
+	)
+	# Re-render the restored primary state for the following HUD/legend checks.
+	_world._update_hud()
 
 	# Legend / range / counts / localized labels.
 	var en_legend_ok := true
@@ -323,15 +638,21 @@ func _run() -> void:
 	) and en_legend_ok
 	en_legend_ok = _check(not _status().contains("!base.ui."), "legend.no_raw_key") and en_legend_ok
 	en_legend_ok = _check(
-		_status().contains(_world.i18n.t("base.ui.heatmap.status_land_value", {
+		_status().contains(_world.i18n.t("base.ui.heatmap.status_land_value_cells", {
 			"state": _world.i18n.t("base.ui.heatmap.on"),
-			"buildings": _world.i18n.format_int(5),
+			"cells": _world.i18n.format_int(expected_sample_count),
 			"range": "%s–%s" % [
 				_world.i18n.format_float(float(state.get("range_min", 0.0)), 2),
 				_world.i18n.format_float(float(state.get("range_max", 0.0)), 2),
 			],
 		})),
 		"legend.status_line"
+	) and en_legend_ok
+	en_legend_ok = _check(
+		not _status().contains(_world.i18n.t("base.ui.heatmap.land_value_fallback", {
+			"code": "no_world",
+		})),
+		"legend.no_fallback_line"
 	) and en_legend_ok
 	_check(en_legend_ok, "legend.en")
 	_check(
@@ -348,15 +669,20 @@ func _run() -> void:
 	var snapshot: Dictionary = _world.land_value_heatmap_snapshot()
 	_check(bool(snapshot.get("visible", false)) and bool(snapshot.get("active", false)), "snapshot.flags")
 	_check(str(snapshot.get("metric", "")) == "land_value", "snapshot.metric")
-	_check(int(snapshot.get("cells", -1)) == 5, "snapshot.cells")
+	_check(int(snapshot.get("cells", -1)) == expected_sample_count, "snapshot.cells")
 	_check(
-		(snapshot.get("colors", []) as Array).size() == 5
+		(snapshot.get("colors", []) as Array).size() == expected_sample_count
 			and str(snapshot.get("rebuild_key", "")).begins_with("land_value|")
-			and str(snapshot.get("error", "x")) == "",
+			and str(snapshot.get("error", "x")) == ""
+			and str((snapshot.get("state", {}) as Dictionary).get("source", ""))
+				== "land_value_cell"
+			and int(snapshot.get("cell_queries", -1)) == _world.land_value_cell_queries
+			and int(snapshot.get("cell_cache_hits", -1)) == _world.land_value_cell_cache_hits
+			and int(snapshot.get("cell_fallbacks", -1)) == _world.land_value_cell_fallbacks,
 		"snapshot.fields"
 	)
 	_check(
-		(snapshot.get("state", {}) as Dictionary).get("count", -1) == 5
+		(snapshot.get("state", {}) as Dictionary).get("count", -1) == expected_sample_count
 			and str(snapshot.get("button", "")) == _world.i18n.t("base.ui.heatmap.button_active")
 			and str(snapshot.get("metric_button", "")) == _world.i18n.t("base.ui.heatmap.metric.land_value"),
 		"snapshot.buttons"
@@ -426,7 +752,7 @@ func _run() -> void:
 	_check(
 		_world._heatmap_pad_tap(_world.HEATMAP_PAD_TOGGLE)
 			and _world.heatmap_visible
-			and _world.heatmap_cells == 5,
+			and _world.heatmap_cells == expected_sample_count,
 		"pad.lb_on"
 	)
 	_check(_world._dispatch_gamepad("ui_cancel"), "pad.back_close")
@@ -455,8 +781,8 @@ func _run() -> void:
 			and _world.heatmap_a11y.visible
 			and _world.heatmap_button.visible
 			and _world.heatmap_metric_button.visible
-			and _world.heatmap_cells == 5
-			and _world.heatmap_colors.size() == 5,
+			and _world.heatmap_cells == expected_sample_count
+			and _world.heatmap_colors.size() == expected_sample_count,
 		"photo.restored"
 	)
 
@@ -467,7 +793,7 @@ func _run() -> void:
 	_world._refresh_heatmap()
 	_world._update_hud()
 	_check(
-		_world.heatmap_cells == 5
+		_world.heatmap_cells == expected_sample_count
 			and _world.heatmap_colors == colors_before
 			and _world.heatmap_root.get_child_count() == 1,
 		"reduced.static"
@@ -476,7 +802,7 @@ func _run() -> void:
 	_check(
 		_world._toggle_heatmap()
 			and _world.heatmap_visible
-			and _world.heatmap_cells == 5
+			and _world.heatmap_cells == expected_sample_count
 			and _world.heatmap_colors == colors_before,
 		"reduced.open_instant"
 	)
@@ -562,13 +888,216 @@ func _run() -> void:
 	_world._update_hud()
 	_check(_status() == en_status and _world.heatmap_a11y.accessibility_description == en_a11y, "i18n.pseudo_restore")
 
+	# --- fallback paths: unloaded/error/missing method, never fabricated -----
+	var live_core = _world.core
+	var fallback_counters_before: Dictionary = _world.land_value_heatmap_counters()
+	var fresh_core = TownsmithCore.new()
+	_world.core = fresh_core
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	_world._update_hud()
+	var fresh_state: Dictionary = _world.land_value_heatmap_state()
+	var fresh_counters: Dictionary = _world.land_value_heatmap_counters()
+	_check(str(fresh_state.get("source", "")) == "land_value_state", "fallback.fresh.source")
+	_check(bool(fresh_state.get("fallback", false)), "fallback.fresh.flag")
+	_check(str(fresh_state.get("fallback_reason", "")) == "no_world", "fallback.fresh.reason")
+	_check(str(fresh_state.get("per_cell_reason", "")) == "no_world", "fallback.fresh.per_cell_reason")
+	_check(
+		str(fresh_state.get("state", "")) == "closed"
+			and not bool(fresh_state.get("available", true))
+			and int(fresh_state.get("count", -1)) == 0
+			and int(fresh_state.get("total", -1)) == 0
+			and str(fresh_state.get("cells_checksum", "x")) == ""
+			and str(fresh_state.get("land_checksum", "")) == "0000000000000000",
+		"fallback.fresh.closed"
+	)
+	_check(
+		_world.heatmap_cells == 0
+			and _world.heatmap_error == ""
+			and _world.heatmap_colors.is_empty()
+			and int(fresh_state.get("query_count", -1)) == 1
+			and int(fresh_state.get("sampled", -1)) == expected_sample_count
+			and int(fresh_counters.get("queries", -1))
+				== int(fallback_counters_before.get("queries", -2)) + 1
+			and int(fresh_counters.get("fallbacks", -1))
+				== int(fallback_counters_before.get("fallbacks", -2)) + 1,
+		"fallback.fresh.render"
+	)
+	_check(
+		_status().contains(_world.i18n.t("base.ui.heatmap.land_value_no_values"))
+			and _status().contains(_world.i18n.t("base.ui.heatmap.land_value_fallback", {
+				"code": "no_world",
+			}))
+			and not _status().contains(_world.i18n.t("base.ui.heatmap.unavailable", {
+				"code": "no_world",
+			})),
+		"fallback.fresh.hud"
+	)
+	_check(
+		_world.heatmap_a11y.accessibility_description.contains("no_world")
+			and _world.heatmap_a11y.accessibility_description.length() <= A11Y_LIMIT
+			and _world.heatmap_a11y.accessibility_description.contains(
+				_world.i18n.t("base.ui.heatmap.land_value_no_values")
+			),
+		"fallback.fresh.a11y"
+	)
+
+	var fake_core = FakeCore.new()
+	fake_core.cell_reply = {"ok": false, "error_code": "seed_mismatch"}
+	fake_core.state_reply = {
+		"ok": true,
+		"open": true,
+		"checksum": "feedfacecafebeef",
+		"placements": [
+			{"placement_id": 7, "value": 1.5, "kind": "residential"},
+		],
+	}
+	fake_core.placements_reply = {
+		"placements": [
+			{"id": 7, "center": PackedFloat32Array([10.0, 0.0, 20.0])},
+		],
+	}
+	_world.core = fake_core
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	var error_state: Dictionary = _world.land_value_heatmap_state()
+	_check(
+		str(error_state.get("source", "")) == "land_value_state"
+			and bool(error_state.get("fallback", false))
+			and str(error_state.get("fallback_reason", "")) == "seed_mismatch"
+			and str(error_state.get("per_cell_reason", "")) == "seed_mismatch"
+			and bool(error_state.get("ok", false))
+			and bool(error_state.get("available", false))
+			and str(error_state.get("state", "")) == "ok"
+			and int(error_state.get("count", -1)) == 1
+			and int(error_state.get("query_count", -1)) == 1
+			and str(error_state.get("cells_checksum", "x")) == ""
+			and str(error_state.get("land_checksum", "")) == "feedfacecafebeef"
+			and str(error_state.get("checksum", "")) == "feedfacecafebeef",
+		"fallback.error.state"
+	)
+	var error_markers: Array = error_state.get("markers", [])
+	_check(
+		error_markers.size() == 1
+			and int((error_markers[0] as Dictionary).get("placement_id", -1)) == 7
+			and is_equal_approx(float((error_markers[0] as Dictionary).get("value", -1.0)), 1.5)
+			and _world.heatmap_cells == 1
+			and _world.heatmap_error == ""
+			and _world.heatmap_mesh != null
+			and is_equal_approx(_world.heatmap_mesh.size.x, _world.LAND_VALUE_MARKER_M),
+		"fallback.error.cached_projection"
+	)
+	var error_a11y: String = _world._land_value_a11y_text()
+	_check(
+		error_a11y.length() <= A11Y_LIMIT
+			and error_a11y.contains("seed_mismatch")
+			and error_a11y.contains(_world.i18n.t("base.ui.heatmap.land_value_fallback", {
+				"code": "seed_mismatch",
+			})),
+		"fallback.error.a11y"
+	)
+
+	fake_core.cell_reply = {"ok": true, "available": false, "reason": "no_world"}
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	var unavailable_state: Dictionary = _world.land_value_heatmap_state()
+	_check(
+		bool(unavailable_state.get("fallback", false))
+			and str(unavailable_state.get("fallback_reason", "")) == "no_world"
+			and bool(unavailable_state.get("available", false))
+			and int(unavailable_state.get("count", -1)) == 1
+			and _world.heatmap_cells == 1,
+		"fallback.unavailable_cached_rows"
+	)
+
+	fake_core.cell_reply = {"ok": false, "error_code": "seed_mismatch"}
+	fake_core.state_reply = {"ok": false, "error_code": "seed_mismatch"}
+	fake_core.placements_reply = {"placements": []}
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	var both_state: Dictionary = _world.land_value_heatmap_state()
+	_check(
+		not bool(both_state.get("ok", true))
+			and str(both_state.get("state", "")) == "unavailable"
+			and str(both_state.get("error_code", "")) == "seed_mismatch"
+			and bool(both_state.get("fallback", false))
+			and str(both_state.get("fallback_reason", "")) == "seed_mismatch"
+			and int(both_state.get("count", -1)) == 0
+			and _world.heatmap_error == "seed_mismatch"
+			and _world.heatmap_cells == 0
+			and _world.heatmap_multimesh != null
+			and _world.heatmap_multimesh.visible_instance_count == 0,
+		"fallback.both_unavailable"
+	)
+	var both_a11y: String = _world._land_value_a11y_text()
+	_check(
+		both_a11y.length() <= A11Y_LIMIT
+			and both_a11y.contains(_world.i18n.t("base.ui.heatmap.unavailable", {
+				"code": "seed_mismatch",
+			})),
+		"fallback.both_a11y"
+	)
+
+	var no_cell_core = FakeNoCellCore.new()
+	no_cell_core.state_reply = {
+		"ok": true,
+		"open": true,
+		"checksum": "0123456789abcdef",
+		"placements": [
+			{"placement_id": 9, "value": 0.5, "kind": "residential"},
+		],
+	}
+	no_cell_core.placements_reply = {
+		"placements": [
+			{"id": 9, "center": PackedFloat32Array([30.0, 0.0, 40.0])},
+		],
+	}
+	var no_cell_queries_before: int = _world.land_value_cell_queries
+	var no_cell_fallbacks_before: int = _world.land_value_cell_fallbacks
+	_world.core = no_cell_core
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	var no_cell_state: Dictionary = _world.land_value_heatmap_state()
+	_check(
+		str(no_cell_state.get("source", "")) == "land_value_state"
+			and bool(no_cell_state.get("fallback", false))
+			and str(no_cell_state.get("fallback_reason", "")) == "method_missing"
+			and int(no_cell_state.get("query_count", -1)) == 0
+			and int(no_cell_state.get("count", -1)) == 1
+			and _world.land_value_cell_queries == no_cell_queries_before
+			and _world.land_value_cell_fallbacks == no_cell_fallbacks_before + 1
+			and _world.heatmap_cells == 1,
+		"fallback.method_missing"
+	)
+	_check(
+		_world._land_value_a11y_text().contains("method_missing")
+			and _world._land_value_a11y_text().length() <= A11Y_LIMIT,
+		"fallback.method_missing_a11y"
+	)
+
+	_world.core = live_core
+	_world._invalidate_land_value_cell_cache()
+	_world._refresh_heatmap()
+	_world._update_hud()
+	var restored_primary: Dictionary = _world.land_value_heatmap_state()
+	_check(
+		str(restored_primary.get("source", "")) == "land_value_cell"
+			and not bool(restored_primary.get("fallback", true))
+			and int(restored_primary.get("count", -1)) == expected_sample_count
+			and str(restored_primary.get("checksum", "")) == str(state.get("checksum", ""))
+			and _world.heatmap_cells == expected_sample_count
+			and _world.heatmap_error == "",
+		"fallback.restore_primary"
+	)
+
 	# --- read-only final: every checksum and save bytes unchanged ------------
 	_world._refresh_heatmap()
 	_world._update_hud()
 	var final_state: Dictionary = _world.land_value_heatmap_state()
 	_check(
-		_world.heatmap_cells == 5
-			and int(final_state.get("count", 0)) == 5
+		_world.heatmap_cells == expected_sample_count
+			and int(final_state.get("count", 0)) == expected_sample_count
+			and str(final_state.get("source", "")) == "land_value_cell"
 			and str(final_state.get("checksum", "")) == str(state.get("checksum", "")),
 		"readonly.refresh_same_state"
 	)
@@ -785,6 +1314,263 @@ func _test_pure_projection() -> void:
 	)
 
 
+func _test_pure_cells() -> void:
+	_check(LandValueHeatmap.CELL_GRID_SIZE == 16, "pure_cells.grid_size")
+	_check(is_equal_approx(LandValueHeatmap.CELL_STEP_M, 64.0), "pure_cells.step")
+	_check(LandValueHeatmap.CELL_SAMPLE_CAP == 256, "pure_cells.cap")
+	_check(is_equal_approx(LandValueHeatmap.CELL_M, 1.0), "pure_cells.cell_m")
+	var coords: Array[Vector2i] = LandValueHeatmap.sample_cells(169.0, 125.0)
+	_check(coords.size() == 256, "pure_cells.sample_count")
+	_check(coords[0] == Vector2i(-311, -355), "pure_cells.first")
+	_check(coords[15] == Vector2i(649, -355), "pure_cells.row0_last")
+	_check(coords[16] == Vector2i(-311, -291), "pure_cells.row1_first")
+	_check(coords[255] == Vector2i(649, 605), "pure_cells.last")
+	var unique := {}
+	var bounds_ok := true
+	for coord in coords:
+		unique[coord] = true
+		bounds_ok = bounds_ok \
+			and coord.x >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.x <= LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y <= LandValueHeatmap.WORLD_COORD_MAX
+	_check(unique.size() == 256 and bounds_ok, "pure_cells.unique_bounds")
+	var nonfinite: Array[Vector2i] = LandValueHeatmap.sample_cells(NAN, INF)
+	_check(
+		nonfinite.size() == 256
+			and nonfinite[0] == Vector2i(-480, -480)
+			and nonfinite[255] == Vector2i(480, 480),
+		"pure_cells.nonfinite_center"
+	)
+	var edge_max: Array[Vector2i] = LandValueHeatmap.sample_cells(1000000.0, 1000000.0)
+	var edge_max_ok := edge_max.size() <= LandValueHeatmap.CELL_SAMPLE_CAP \
+		and edge_max.size() < LandValueHeatmap.CELL_SAMPLE_CAP
+	var edge_seen := {}
+	for coord in edge_max:
+		edge_seen[coord] = true
+		edge_max_ok = edge_max_ok \
+			and coord.x >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.x <= LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y <= LandValueHeatmap.WORLD_COORD_MAX
+	_check(
+		edge_max_ok
+			and edge_seen.size() == edge_max.size()
+			and edge_max[0] == Vector2i(999520, 999520)
+			and edge_max[edge_max.size() - 1] == Vector2i(1000000, 1000000),
+		"pure_cells.edge_max_clamp_dedupe"
+	)
+	var edge_min: Array[Vector2i] = LandValueHeatmap.sample_cells(-1000000.0, -1000000.0)
+	var edge_min_ok := edge_min.size() == edge_max.size()
+	for coord in edge_min:
+		edge_min_ok = edge_min_ok \
+			and coord.x >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.x <= LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y >= -LandValueHeatmap.WORLD_COORD_MAX \
+			and coord.y <= LandValueHeatmap.WORLD_COORD_MAX
+	_check(
+		edge_min_ok
+			and edge_min[0] == Vector2i(-1000000, -1000000)
+			and edge_min[edge_min.size() - 1] == Vector2i(-999520, -999520),
+		"pure_cells.edge_min_clamp_dedupe"
+	)
+	var key_base := LandValueHeatmap.cell_cache_key(2026, 169.0, 125.0, "terrain", "land", "state")
+	_check(
+		key_base == LandValueHeatmap.cell_cache_key(2026, 169.0, 125.0, "terrain", "land", "state"),
+		"pure_cells.cache_key_stable"
+	)
+	_check(
+		key_base != LandValueHeatmap.cell_cache_key(2026, 170.0, 125.0, "terrain", "land", "state"),
+		"pure_cells.cache_key_center"
+	)
+	_check(
+		key_base != LandValueHeatmap.cell_cache_key(2026, 169.0, 125.0, "terrain2", "land", "state"),
+		"pure_cells.cache_key_terrain"
+	)
+	_check(
+		key_base != LandValueHeatmap.cell_cache_key(2026, 169.0, 125.0, "terrain", "land2", "state"),
+		"pure_cells.cache_key_land"
+	)
+	_check(
+		key_base != LandValueHeatmap.cell_cache_key(2026, 169.0, 125.0, "terrain", "land", "state2"),
+		"pure_cells.cache_key_state"
+	)
+	var cells: Array = []
+	var scores := [0.0, 0.849, 0.85, 1.249, 1.25, 3.0]
+	for index in scores.size():
+		cells.append({
+			"ok": true,
+			"available": true,
+			"cell_x": index * 64,
+			"cell_z": 64,
+			"score": scores[index],
+			"value": scores[index],
+			"placement_id": -1,
+			"checksum": "000000000000000%d" % (index + 1),
+		})
+	var state := LandValueHeatmap.build_from_cells(
+		cells, {"open": true, "checksum": "landabc"}, 256
+	)
+	_check(str(state.get("source", "")) == "land_value_cell", "pure_cells.source")
+	_check(
+		bool(state.get("ok", false))
+			and bool(state.get("available", false))
+			and bool(state.get("per_cell_available", false)),
+		"pure_cells.available"
+	)
+	_check(str(state.get("state", "")) == "ok", "pure_cells.state_ok")
+	_check(
+		int(state.get("total", 0)) == 6
+			and int(state.get("count", 0)) == 6
+			and int(state.get("sampled", 0)) == 6,
+		"pure_cells.count"
+	)
+	_check(
+		int(state.get("low", 0)) == 2
+			and int(state.get("fair", 0)) == 2
+			and int(state.get("high", 0)) == 2,
+		"pure_cells.buckets"
+	)
+	_check(
+		is_equal_approx(float(state.get("range_min", -1.0)), 0.0)
+			and is_equal_approx(float(state.get("range_max", -1.0)), 3.0),
+		"pure_cells.range"
+	)
+	_check(
+		str(state.get("land_checksum", "")) == "landabc"
+			and str(state.get("checksum", "")).length() == 16
+			and str(state.get("checksum", "")) == LandValueHeatmap.cell_results_checksum(cells),
+		"pure_cells.checksums"
+	)
+	var markers: Array = state.get("markers", [])
+	var pure_markers_ok := markers.size() == 6
+	for index in markers.size():
+		var marker: Dictionary = markers[index]
+		pure_markers_ok = pure_markers_ok \
+			and int(marker.get("cell_x", -1)) == index * 64 \
+			and int(marker.get("cell_z", -1)) == 64 \
+			and str(marker.get("kind", "")) == "cell" \
+			and is_equal_approx(
+				float(marker.get("normalized", -1.0)),
+				LandValueHeatmap.normalize(float(scores[index]))
+			) \
+			and str(marker.get("bucket", "")) == LandValueHeatmap.bucket_for(float(scores[index]))
+	_check(pure_markers_ok, "pure_cells.markers_order")
+	var bad_cells: Array = [
+		{"cell_x": 0, "cell_z": 0, "score": -2.0, "placement_id": -1, "checksum": "a"},
+		{"cell_x": 1, "cell_z": 0, "score": 9.0, "placement_id": -1, "checksum": "b"},
+		{"cell_x": 2, "cell_z": 0},
+		{"cell_x": 3, "cell_z": 0, "score": "oops"},
+		{"cell_x": 4, "cell_z": 0, "score": NAN},
+		"not a dict",
+		{"cell_x": 5, "cell_z": 0, "score": 1.0, "placement_id": -1, "checksum": "c"},
+		{"score": 1.0},
+	]
+	var bad_state := LandValueHeatmap.build_from_cells(
+		bad_cells, {"open": true, "checksum": "bad"}, 256
+	)
+	_check(str(bad_state.get("state", "")) == "ok", "pure_cells.bad_state")
+	_check(
+		int(bad_state.get("total", 0)) == 8 and int(bad_state.get("count", 0)) == 3,
+		"pure_cells.bad_count"
+	)
+	_check(
+		int(bad_state.get("missing", 0)) == 3 and int(bad_state.get("unpaired", 0)) == 2,
+		"pure_cells.bad_skips"
+	)
+	_check(
+		int(bad_state.get("clamped", 0)) == 2
+			and int(bad_state.get("negative", 0)) == 1
+			and int(bad_state.get("over", 0)) == 1,
+		"pure_cells.bad_clamps"
+	)
+	_check(int(bad_state.get("skipped", 0)) == 5, "pure_cells.bad_skipped_total")
+	_check(
+		is_equal_approx(float(bad_state.get("range_min", -1.0)), 0.0)
+			and is_equal_approx(float(bad_state.get("range_max", -1.0)), 3.0)
+			and is_equal_approx(float(bad_state.get("raw_min", 0.0)), -2.0)
+			and is_equal_approx(float(bad_state.get("raw_max", 0.0)), 9.0),
+		"pure_cells.bad_range"
+	)
+	_check(
+		int(bad_state.get("low", 0)) == 1
+			and int(bad_state.get("fair", 0)) == 1
+			and int(bad_state.get("high", 0)) == 1,
+		"pure_cells.bad_buckets"
+	)
+	var cap_cells: Array = []
+	for index in 4:
+		cap_cells.append({
+			"cell_x": index,
+			"cell_z": 0,
+			"score": float(index) * 0.75,
+			"placement_id": -1,
+			"checksum": "d",
+		})
+	var cap_state := LandValueHeatmap.build_from_cells(cap_cells, {"open": true}, 2)
+	_check(
+		int(cap_state.get("count", -1)) == 2
+			and int(cap_state.get("truncated", -1)) == 2
+			and (cap_state.get("markers", []) as Array).size() == 2,
+		"pure_cells.cap"
+	)
+	var empty_state := LandValueHeatmap.build_from_cells([], {"open": true}, 256)
+	_check(
+		str(empty_state.get("state", "")) == "empty"
+			and int(empty_state.get("count", -1)) == 0
+			and (empty_state.get("markers", []) as Array).is_empty()
+			and str(empty_state.get("checksum", "x")) == "",
+		"pure_cells.empty"
+	)
+	var projected := LandValueHeatmap.build(
+		{
+			"ok": true,
+			"open": true,
+			"checksum": "proj",
+			"placements": [
+				{"placement_id": 1, "value": 1.5, "kind": "residential"},
+			],
+		},
+		{"placements": [{"id": 1, "center": PackedFloat32Array([1.0, 0.0, 2.0])}]},
+		1024
+	)
+	var fallback := LandValueHeatmap.fallback_state(projected, "method_missing", 256, 0, 0)
+	_check(
+		str(fallback.get("source", "")) == "land_value_state"
+			and bool(fallback.get("fallback", false))
+			and str(fallback.get("fallback_reason", "")) == "method_missing"
+			and str(fallback.get("per_cell_reason", "")) == "method_missing"
+			and not bool(fallback.get("per_cell_available", true))
+			and int(fallback.get("count", -1)) == 1
+			and (fallback.get("markers", []) as Array).size() == 1
+			and str(fallback.get("checksum", "")) == "proj"
+			and str(fallback.get("cells_checksum", "x")) == "",
+		"pure_cells.fallback_preserves"
+	)
+	var fallback_closed := LandValueHeatmap.fallback_state(
+		LandValueHeatmap.build({"ok": true, "open": false}, {}, 10),
+		"no_world", 256, 0, 1
+	)
+	_check(
+		str(fallback_closed.get("state", "")) == "closed"
+			and not bool(fallback_closed.get("available", true))
+			and str(fallback_closed.get("fallback_reason", "")) == "no_world"
+			and int(fallback_closed.get("query_count", -1)) == 1,
+		"pure_cells.fallback_closed"
+	)
+	var fallback_error := LandValueHeatmap.fallback_state(
+		LandValueHeatmap.build({"ok": false, "error_code": "seed_mismatch"}, {}, 10),
+		"seed_mismatch", 256, 0, 1
+	)
+	_check(
+		not bool(fallback_error.get("ok", true))
+			and str(fallback_error.get("state", "")) == "unavailable"
+			and str(fallback_error.get("error_code", "")) == "seed_mismatch"
+			and str(fallback_error.get("fallback_reason", "")) == "seed_mismatch",
+		"pure_cells.fallback_error"
+	)
+
+
 func _test_ramp() -> void:
 	var floor_color: Color = _world._heatmap_color(LandValueHeatmap.normalize(0.0))
 	var ceiling_color: Color = _world._heatmap_color(LandValueHeatmap.normalize(3.0))
@@ -927,7 +1713,7 @@ func _pseudo_len(text: String) -> int:
 func _report() -> void:
 	if _failures.is_empty():
 		print(
-			"LAND_VALUE_HEATMAP status=ok checks=%d ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1"
+			"LAND_VALUE_HEATMAP status=ok checks=%d ramp=1 legend=1 empty=1 outlier=1 pad=1 readonly=1 i18n=1 cells=1 cache=1 fallback=1"
 			% _checks
 		)
 		get_tree().quit(0)
