@@ -361,9 +361,11 @@ overrides still win.
 three theme modes.
 
 The **focus-ring audit** (`godot/focus_audit.gd`,
-`scripts/smoke_focus_audit.sh`) enforces the focus component rule across 44
+`scripts/smoke_focus_audit.sh`) enforces the focus component rule across 48
 scenes and 673 focusable controls, including the newer standalone and F1
-dashboard panels. Every focus style must be visible and non-zero and clear the
+dashboard panels, the Wave 106 read-only content browser, and the multiplayer
+recipe / road-width / building-move debug panels
+(`FOCUS_AUDIT status=ok scenes=48 controls=673 rings=1 orphans=0`). Every focus style must be visible and non-zero and clear the
 3:1 non-text contrast floor in Dark, Light, and High contrast (stylebox,
 external focus-ring overlay, or custom-drawn indicator); controls behind
 invisible or disabled containers and standalone node leaks fail
@@ -480,7 +482,7 @@ layout direction (`RTL_PANELS status=ok checks=4915 panels=16 ...`;
 - **HUD:** the top-left panel is a compact summary card (title + population/jobs/happiness, new `base.ui.hud.compact.*` keys) with an icon-only details toggle (`base.ui.hud.details.show/hide`) that reveals the full legacy stats/instructions scroll on demand. Alerts, the road-width row and the bulldoze readout stay outside the hidden detail block. Edge-anchored 34 px icon-only rails replace the wide text action buttons: right rail for Bulldoze, Catalog, Research, Land values (+ mode), Locate and Heatmap (+ metric); bottom-left row for Bus, Bus markers, Bus edit, Stamp and Build pad. The centred time cluster uses compact icon controls for pause/play, 1x/2x/4x and vote; station chips and the minimap sit clear above the bottom row. Every icon-only control keeps a hover tooltip plus screen-reader name/description (`Design.button_label()` returns the localized label for smokes/legacy payloads).
 - **First Settlement card:** narrowed to 300 px using compact panel margins, with a two-column objective grid and icon-only Copy/Export TSV actions carrying the same localized tooltips and accessibility text.
 - **No stale import dependency:** `UiTheme.icon()` rasterizes the committed source SVG at runtime (2x `ImageTexture` cache owned by the `UiTheme` autoload and cleared on `_exit_tree()`, never a static Resource reference that could outlive the renderer) and only falls back to the imported texture, so newly added icons never render as blank buttons in checkouts whose `.godot/imported` cache predates them; the HUD smoke asserts every compact button icon has visible pixels. Long modal notices in the top-left card stay on one ellipsized caption line (full text retained on the label/tooltip).
-- **Contract:** `HUD_LIGHT status=ok checks=362` asserts icon presence/visible pixels, non-empty tooltips, icon-only labels, details show/hide growth/restore and unchanged theme/contrast/read-only/layout bounds; `MAIN_MENU` keeps `checksum=2cf1465e` and `buttons=8`; `LAYOUT_200` and `RTL_WORLD_HUD` remain green at 100/150/200% in EN/DE/pseudo/RTL.
+- **Contract:** `HUD_LIGHT status=ok checks=362` asserts icon presence/visible pixels, non-empty tooltips, icon-only labels, details show/hide growth/restore and unchanged theme/contrast/read-only/layout bounds; the focus audit covers 48 scenes / 673 controls, and the theme matrix covers 30 surfaces (`THEME_MATRIX status=ok modes=3 surfaces=30 checks=212 contrast=1`); `MAIN_MENU` keeps `checksum=2cf1465e` and `buttons=8`; `LAYOUT_200` and `RTL_WORLD_HUD` remain green at 100/150/200% in EN/DE/pseudo/RTL.
 
 ### 7.3 Visual capture
 
