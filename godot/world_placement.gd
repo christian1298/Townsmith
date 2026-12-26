@@ -1544,10 +1544,18 @@ var stamp_chip_label: Label
 var stamp_button: Button
 
 ## Completed-building move tool (docs/100). Shift+M arms it because plain M is
-## the minimap toggle; the chip mirrors the build ghost palette.
+## the minimap toggle; the chip mirrors the build ghost palette. Shift-click
+## toggles another completed placement and a drag box replaces the selection
+## with completed placements whose centres fall inside it. Dynamic
+## chip/tooltip/a11y copy stays within the 120/160-character contract.
+const MOVE_CHIP_TEXT_LIMIT := 120
+const MOVE_A11Y_LIMIT := 120
+const MOVE_TOOLTIP_LIMIT := 160
 var building_move
 var move_chip: PanelContainer
 var move_chip_label: Label
+var move_drag_box: Panel
+var _move_drag_layer: CanvasLayer
 ## Costed terrain brush (`Shift+T`, docs/101). The tool owns its plan/undo
 ## token and the chip names the live cost, cut/fill, or refusal reason.
 var terraform_tool
@@ -3947,7 +3955,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif terraform_tool != null and terraform_tool.is_armed():
 				_confirm_terraform()
 			elif building_move != null and building_move.is_armed():
-				_confirm_building_move()
+				if event.shift_pressed:
+					_toggle_building_move_selection_at(event.position)
+				else:
+					_building_move_pointer_down(event.position)
 			elif bus_mode:
 				_bus_pointer_down(event.position)
 			elif zone_mode:
@@ -3980,6 +3991,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and bulldoze_mode and bulldoze_drag_active:
 			_bulldoze_drag_release()
+		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and building_move != null and building_move.is_armed() \
+				and building_move.is_pointer_pressed():
+			_building_move_pointer_up(event.position)
 
 func _resolve_paths() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -4802,6 +4817,8 @@ func _apply_hud_theme(force := false) -> void:
 		land_value_inspector.apply_theme()
 	if minimap != null and is_instance_valid(minimap):
 		minimap.apply_theme()
+	if move_drag_box != null and is_instance_valid(move_drag_box):
+		move_drag_box.add_theme_stylebox_override("panel", _move_drag_box_style())
 
 
 ## Minimum space kept clear under the stats column for the bottom build strip.
@@ -8099,6 +8116,27 @@ func _setup_building_move(layer: Control) -> void:
 	_style_hud_chip_label(move_chip_label)
 	move_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	move_chip.add_child(move_chip_label)
+	_move_drag_layer = CanvasLayer.new()
+	_move_drag_layer.name = "MoveDragLayer"
+	_move_drag_layer.layer = 1
+	add_child(_move_drag_layer)
+	move_drag_box = Panel.new()
+	move_drag_box.name = "MoveDragBox"
+	move_drag_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	move_drag_box.focus_mode = Control.FOCUS_NONE
+	move_drag_box.visible = false
+	move_drag_box.add_theme_stylebox_override("panel", _move_drag_box_style())
+	_move_drag_layer.add_child(move_drag_box)
+
+
+func _move_drag_box_style() -> StyleBoxFlat:
+	return Design.box(
+		Color(Design.success(), 0.16),
+		Design.success(),
+		2,
+		Design.RADIUS_CARD,
+		Vector4.ZERO
+	)
 
 
 func _toggle_building_move() -> bool:
@@ -8140,6 +8178,7 @@ func _cancel_building_move() -> bool:
 func _confirm_building_move() -> bool:
 	if building_move == null or not building_move.is_armed():
 		return false
+	var count := int(building_move.move_state().get("count", 0))
 	var result: Dictionary = building_move.confirm()
 	if not bool(result.get("ok", false)):
 		_set_modal(i18n.t("base.ui.move.failed", {
@@ -8147,10 +8186,16 @@ func _confirm_building_move() -> bool:
 		}), true)
 		_refresh_building_move()
 		return false
-	var placement = result.get("placement", {})
-	var placed_name := str(placement.get("name", "")) if placement is Dictionary else ""
 	_refresh_night_lights()
 	_refresh_condition_overlay()
+	if count > 1:
+		_set_modal(i18n.t("base.ui.move.multi_done", {
+			"count": i18n.format_int(count),
+		}), false)
+		_refresh_building_move()
+		return true
+	var placement = result.get("placement", {})
+	var placed_name := str(placement.get("name", "")) if placement is Dictionary else ""
 	_set_modal(i18n.t("base.ui.move.done", {"name": placed_name}), false)
 	_refresh_building_move()
 	return true
@@ -8161,7 +8206,13 @@ func _undo_building_move() -> bool:
 		return false
 	_refresh_night_lights()
 	_refresh_condition_overlay()
-	_set_modal(i18n.t("base.ui.move.undone"), false)
+	var count := int(building_move.move_state().get("undo_count", 1))
+	if count > 1:
+		_set_modal(i18n.t("base.ui.move.multi_undone", {
+			"count": i18n.format_int(count),
+		}), false)
+	else:
+		_set_modal(i18n.t("base.ui.move.undone"), false)
 	_refresh_building_move()
 	return true
 
@@ -8181,25 +8232,221 @@ func _refresh_building_move() -> void:
 		return
 	var state: Dictionary = building_move.move_state()
 	move_chip.visible = bool(state.get("armed", false))
+	_refresh_move_drag_box(state)
 	if not move_chip.visible:
 		move_chip_label.text = ""
+		move_chip.tooltip_text = ""
+		move_chip_label.tooltip_text = ""
 		return
-	var placement: Dictionary = _placement_by_id(int(state.get("id", -1)))
-	var placed_name := str(placement.get("name", ""))
+	var count := int(state.get("count", 0))
+	var selection: Array = state.get("selection", [])
+	var skipped := int(state.get("skipped_incomplete", 0))
 	var line := ""
-	if bool(state.get("valid", false)):
-		line = i18n.t("base.ui.move.chip_ready", {"name": placed_name})
-	else:
-		line = i18n.t("base.ui.move.chip_blocked", {
+	var a11y := ""
+	if count <= 0:
+		line = str(i18n.t("base.ui.move.none"))
+		a11y = line
+	elif count == 1:
+		var placement: Dictionary = _placement_by_id(int(state.get("id", -1)))
+		var placed_name := str(placement.get("name", ""))
+		if bool(state.get("valid", false)):
+			line = str(i18n.t("base.ui.move.chip_ready", {"name": placed_name}))
+		else:
+			line = str(i18n.t("base.ui.move.chip_blocked", {
+				"name": placed_name,
+				"reason": str(state.get("reason", "")),
+			}))
+		a11y = str(i18n.t("base.ui.move.a11y", {
 			"name": placed_name,
-			"reason": str(state.get("reason", "")),
-		})
+			"hint": line,
+		}))
+	else:
+		var names := _move_selection_names(selection)
+		var names_short := _clip_move_text(names, 48)
+		var count_text := str(i18n.format_int(count))
+		if bool(state.get("valid", false)):
+			line = str(i18n.t("base.ui.move.multi_chip_ready", {
+				"count": count_text,
+				"names": names_short,
+			}))
+		else:
+			line = str(i18n.t("base.ui.move.multi_chip_blocked", {
+				"count": count_text,
+				"names": names_short,
+				"reason": str(state.get("reason", "")),
+			}))
+		a11y = str(i18n.t("base.ui.move.multi_a11y", {
+			"count": count_text,
+			"names": names,
+			"hint": line,
+		}))
+	var tooltip := str(i18n.t("base.ui.move.tooltip"))
+	if skipped > 0:
+		tooltip = str(i18n.t("base.ui.move.tooltip_incomplete", {
+			"count": i18n.format_int(skipped),
+		}))
+	line = _clip_move_text(line, MOVE_CHIP_TEXT_LIMIT)
+	a11y = _clip_move_text(a11y, MOVE_A11Y_LIMIT)
+	tooltip = _clip_move_text(tooltip, MOVE_TOOLTIP_LIMIT)
 	move_chip_label.text = line
-	move_chip_label.accessibility_name = i18n.t("base.ui.move.a11y", {
-		"name": placed_name,
-		"hint": line,
-	})
-	move_chip_label.accessibility_description = move_chip_label.accessibility_name
+	move_chip.tooltip_text = tooltip
+	move_chip_label.tooltip_text = tooltip
+	move_chip_label.accessibility_name = a11y
+	move_chip_label.accessibility_description = a11y
+
+
+func _refresh_move_drag_box(state: Dictionary) -> void:
+	if move_drag_box == null or not is_instance_valid(move_drag_box):
+		return
+	var active := bool(state.get("drag_active", false))
+	if photo_mode != null and photo_mode.is_active():
+		active = false
+	move_drag_box.visible = active
+	if not active:
+		return
+	var start_values: Array = state.get("drag_start", [0.0, 0.0])
+	var current_values: Array = state.get("drag_current", [0.0, 0.0])
+	if start_values.size() < 2 or current_values.size() < 2:
+		move_drag_box.visible = false
+		return
+	var start := Vector2(float(start_values[0]), float(start_values[1]))
+	var current := Vector2(float(current_values[0]), float(current_values[1]))
+	var rect := Rect2(start, current - start).abs()
+	move_drag_box.position = rect.position
+	move_drag_box.size = Vector2(maxf(rect.size.x, 1.0), maxf(rect.size.y, 1.0))
+
+
+func _move_selection_names(selection: Array) -> String:
+	var names := PackedStringArray()
+	for raw_id in selection:
+		var placement: Dictionary = _placement_by_id(int(raw_id))
+		if placement.is_empty():
+			continue
+		var name := str(placement.get("name", ""))
+		if name != "":
+			names.append(name)
+	return ", ".join(names)
+
+
+func _clip_move_text(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() <= limit:
+		return clipped
+	if limit <= 1:
+		return clipped.substr(0, maxi(limit, 0))
+	return clipped.substr(0, limit - 1).strip_edges() + "…"
+
+
+## Shift-click toggles one completed placement in the armed move tool.
+func _toggle_building_move_selection_at(screen: Vector2) -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	var id := _pick_placement_at(screen)
+	if id < 0:
+		id = _pick_building_at_cell(_road_cell_at(screen))
+	if id < 0:
+		_set_modal(i18n.t("base.ui.move.none"), true)
+		return false
+	var result: Dictionary = building_move.toggle_selection(id)
+	if not bool(result.get("ok", false)):
+		var reason := str(result.get("reason", ""))
+		if reason == "incomplete":
+			_set_modal(i18n.t("base.ui.move.incomplete"), true)
+		elif reason == "unavailable" or reason == "geometry":
+			_set_modal(i18n.t("base.ui.move.unavailable"), true)
+		else:
+			_set_modal(i18n.t("base.ui.move.none"), true)
+		_refresh_building_move()
+		return false
+	var count := int(result.get("count", 0))
+	if count <= 0:
+		_set_modal(i18n.t("base.ui.move.none"), false)
+	else:
+		_set_modal(i18n.t("base.ui.move.selection_added", {
+			"count": i18n.format_int(count),
+		}), false)
+	_refresh_building_move()
+	return true
+
+
+## Replace the selection with completed placements whose projected centres
+## fall inside the screen rectangle, sorted by id. Incomplete placements inside
+## the box are counted as skipped and named in the status copy.
+func _building_move_select_rect(start: Vector2, finish: Vector2) -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	var rect := Rect2(start, finish - start).abs()
+	var completed: Array[int] = []
+	var skipped := 0
+	var placements_state: Dictionary = core.world_placements()
+	for placement in placements_state.get("placements", []):
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		if center.size() != 3:
+			continue
+		var world_point := Vector3(center[0], center[1], center[2])
+		if camera == null or camera.is_position_behind(world_point):
+			continue
+		if not rect.has_point(camera.unproject_position(world_point)):
+			continue
+		var id := int(placement.get("id", -1))
+		if id < 0:
+			continue
+		var site: Dictionary = _construction_site_for(id)
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			skipped += 1
+			continue
+		completed.append(id)
+	completed.sort()
+	var result: Dictionary = building_move.select_ids(completed, skipped)
+	if not bool(result.get("ok", false)):
+		var reason := str(result.get("reason", ""))
+		if reason == "incomplete":
+			_set_modal(i18n.t("base.ui.move.incomplete"), true)
+		else:
+			_set_modal(i18n.t("base.ui.move.none"), true)
+		_refresh_building_move()
+		return false
+	var line := str(i18n.t("base.ui.move.selection_added", {
+		"count": i18n.format_int(int(result.get("count", 0))),
+	}))
+	if skipped > 0:
+		line += " · " + str(i18n.t("base.ui.move.select_incomplete", {
+			"count": i18n.format_int(skipped),
+		}))
+	_set_modal(line, false)
+	_refresh_building_move()
+	return true
+
+
+func _building_move_pointer_down(screen: Vector2) -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	if not building_move.pointer_down(screen):
+		return false
+	_refresh_building_move()
+	return true
+
+
+func _building_move_pointer_move(screen: Vector2) -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	if not building_move.pointer_move(screen):
+		return false
+	_refresh_building_move()
+	return true
+
+
+func _building_move_pointer_up(screen: Vector2) -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	var drag: Dictionary = building_move.pointer_up(screen)
+	if not bool(drag.get("pressed", false)):
+		return false
+	if bool(drag.get("was_drag", false)):
+		var start: Vector2 = drag.get("start", screen)
+		var finish: Vector2 = drag.get("end", screen)
+		return _building_move_select_rect(start, finish)
+	return _confirm_building_move()
 
 
 ## Costed terrain brush tool (docs/101). `Shift+T` arms it when the dashboard
@@ -9031,6 +9278,12 @@ func _input(event: InputEvent) -> void:
 			return
 	if event is InputEventMouseMotion:
 		_land_value_inspector_pointer_motion((event as InputEventMouseMotion).position)
+	if event is InputEventMouseMotion and building_move != null \
+			and building_move.is_armed() and building_move.is_pointer_pressed() \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_building_move_pointer_move(event.position)
+		return
 	if event is InputEventMouseMotion and bus_mode and bus_drag_active \
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
@@ -19007,6 +19260,8 @@ func _enter_photo_mode() -> bool:
 		_cancel_campaign_intro()
 	if stamp_mode:
 		_exit_stamp_mode()
+	if move_drag_box != null and is_instance_valid(move_drag_box):
+		move_drag_box.visible = false
 	if events_panel != null and events_panel.is_open():
 		_close_events_panel()
 	if achievements_panel != null and achievements_panel.is_open():

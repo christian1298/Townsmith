@@ -12,7 +12,7 @@
 #
 # The scene prints exactly one marker:
 #
-#   BUILDING_MOVE status=ok checks=<n> move=1 id=1 overlap=1 undo=1 cost=0 pad=1 i18n=1
+#   BUILDING_MOVE status=ok checks=<n> move=1 id=1 overlap=1 undo=1 cost=0 pad=1 i18n=1 multi=1 select=1 drag=1 batch=1 undo_batch=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,7 +45,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 fi
 
 LINE="$(grep -E '^BUILDING_MOVE ' <<<"$OUTPUT" | tail -1 || true)"
-if [[ ! "$LINE" =~ ^BUILDING_MOVE\ status=ok\ checks=[0-9]+\ move=1\ id=1\ overlap=1\ undo=1\ cost=0\ pad=1\ i18n=1$ ]]; then
+if [[ ! "$LINE" =~ ^BUILDING_MOVE\ status=ok\ checks=[0-9]+\ move=1\ id=1\ overlap=1\ undo=1\ cost=0\ pad=1\ i18n=1\ multi=1\ select=1\ drag=1\ batch=1\ undo_batch=1$ ]]; then
 	echo "Building move smoke contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi

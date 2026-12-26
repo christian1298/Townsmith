@@ -375,6 +375,34 @@ fn world_clear_placements_cannot_reset_read_only_flag_or_identity() {
 }
 
 #[test]
+fn read_only_refuses_batch_move_before_validation_and_keeps_state() {
+    let core = populated_core();
+    mark_read_only(&core);
+    let before = snapshot(&core);
+    let error = core
+        .move_placements_batch_report(SEED as i64, &[1], &[150.0], &[100.0], &[0], true)
+        .expect_err("batch move must refuse read-only");
+    assert_eq!(error.code, "content_read_only");
+    let exact_noop = core
+        .move_placements_batch_report(SEED as i64, &[1], &[100.0], &[100.0], &[0], true)
+        .expect_err("even an exact no-op batch write must refuse read-only");
+    assert_eq!(exact_noop.code, "content_read_only");
+    assert_eq!(
+        snapshot(&core),
+        before,
+        "read-only batch move mutated state"
+    );
+
+    // Read-only validation remains available and changes nothing.
+    let preview = core
+        .move_placements_batch_report(SEED as i64, &[1], &[100.0], &[100.0], &[0], false)
+        .expect("read-only preview");
+    assert_eq!(preview.plans.len(), 1);
+    assert!(!preview.changed);
+    assert_eq!(snapshot(&core), before, "read-only preview mutated state");
+}
+
+#[test]
 fn read_only_read_refresh_helpers_do_not_mutate_persistent_stores() {
     let core = populated_core();
     mark_read_only(&core);
