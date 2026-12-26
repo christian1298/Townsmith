@@ -189,6 +189,12 @@ jobs:
           ./scripts/smoke_content_cli_definitions.sh | tee "$RUNNER_TEMP/content-cli-definitions.txt"
           grep -q '^CONTENT_CLI_DEFINITIONS status=ok ' "$RUNNER_TEMP/content-cli-definitions.txt"
           grep -q '^CONTENT_CLI_DEFINITIONS_SMOKE OK$' "$RUNNER_TEMP/content-cli-definitions.txt"
+      - name: Content CLI compare
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_content_cli_compare.sh | tee "$RUNNER_TEMP/content-cli-compare.txt"
+          grep -q '^CONTENT_CLI_COMPARE status=ok checks=[0-9]\+ identical=1 pack=1 base=1 added=2 removed=1 changed=3 fields=5 nested=1 bounded=1 errors=8 deterministic=1 readonly=1 checksum=blake3:[0-9a-f]\{64\}$' "$RUNNER_TEMP/content-cli-compare.txt"
+          grep -q '^CONTENT_CLI_COMPARE_SMOKE OK$' "$RUNNER_TEMP/content-cli-compare.txt"
       - name: Content loader benchmark smoke
         run: |
           set -euo pipefail

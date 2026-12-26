@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - modding
@@ -44,6 +44,7 @@ The Phase 7 foundation merges pack registries in core (`merge_packs`); the opt-i
 | Document merge | `content_merge::merge_content_documents` (#654) | Merged |
 | Validator CLI `townsmith-content check/list/validate` | `crates/content_cli` (#639/#661) | Merged |
 | Structured definitions CLI `townsmith-content definitions` (Wave 105) | `crates/content_cli/src/definitions.rs` | Merged; read-only base/pack/root listing with filters and strict JSON |
+| Content comparison CLI `townsmith-content compare` (Wave 106) | `crates/content_cli/src/compare.rs` | Merged; read-only base/pack/root comparison with nested field diffs, pack identity/checksum, and bounded strict JSON |
 | Resource texture-override preview | `godot/resource_packs.gd` (#655) | Merged; developer scene |
 | Bridge content-pack list | `content_packs_json` (#657) | Merged |
 | Bridge live-pack catalog | `content_live_packs_json` (Wave 105) | Merged; read-only discovery |
@@ -63,7 +64,7 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 
 | # | Slice | Depends on | Test level | Exit evidence |
 |---|---|---|---|---|
-| 1 | Validator CLI (`check` / `list` / `validate`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` and `CONTENT_VALIDATE status=ok ... errors=0` on a fixture tree; deterministic error report on a broken tree |
+| 1 | Validator CLI (`check` / `list` / `validate`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` and `CONTENT_VALIDATE status=ok ... errors=0` on a fixture tree; deterministic error report on a broken tree. Wave 106 adds read-only `compare` (docs/92) |
 | 2 | Copper Age example pack | validator | Golden | **Done.** `content/mods/copper-age` adds 3 materials, 3 props, 2 rooms, 1 recipe, 1 building, and 1 tech node; every reference resolves inside the pack and `townsmith-content validate` reports 19 definitions |
 | 3 | D-036/D-037 review, then compatibility + content-ID migration | ADR review | Unit | **Reviewed; D-036/D-037 remain Proposed.** Live-pack runtime/selection and the offline D-056 rebind proposal exist, but accepted compatibility codes and migration fixtures do not |
 | 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | **Shipped (headless) (#648/#655/#1356).** Core discovery/order, editor/world texture overrides (including data-only `voxel/tiles` roughness/emissive), and pack theme overrides; a recorded GPU-rendered target-hardware visual pass remains external |

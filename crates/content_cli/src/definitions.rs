@@ -77,10 +77,11 @@ Default text output prints one DEFINITION line per entry followed by a
 CONTENT_DEFINITIONS summary. Output is read-only and capped at 4096 entries.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SourceSpec {
+pub(crate) enum SourceSpec {
     Auto(PathBuf),
     Root(PathBuf),
     PackDir(PathBuf),
+    Base(PathBuf),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,13 +101,13 @@ struct Request {
 }
 
 #[derive(Debug)]
-struct DefinitionsError {
-    code: &'static str,
-    message: String,
+pub(crate) struct DefinitionsError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl DefinitionsError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -141,25 +142,36 @@ enum DetectedSource {
     Root,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackIdentity {
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) namespace: String,
+}
+
 #[derive(Debug)]
-struct LoadedContent {
-    runtime: RuntimeContent,
-    packs: usize,
-    order: Vec<String>,
-    versions: BTreeMap<String, String>,
-    provenance: BTreeMap<String, String>,
-    source: &'static str,
+pub(crate) struct LoadedContent {
+    pub(crate) runtime: RuntimeContent,
+    pub(crate) packs: usize,
+    pub(crate) order: Vec<String>,
+    pub(crate) versions: BTreeMap<String, String>,
+    pub(crate) provenance: BTreeMap<String, String>,
+    pub(crate) pack_identities: Vec<PackIdentity>,
+    /// Entry provenance source: `"base"` or `"live"`.
+    pub(crate) source: &'static str,
+    /// Detected source shape: `"base"`, `"pack"`, or `"root"`.
+    pub(crate) shape: &'static str,
 }
 
 #[derive(Debug, Clone)]
-struct DefinitionEntry {
-    kind: &'static str,
-    id: String,
-    name: String,
-    source: &'static str,
-    pack_id: Option<String>,
-    pack_version: Option<String>,
-    definition: Value,
+pub(crate) struct DefinitionEntry {
+    pub(crate) kind: &'static str,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) source: &'static str,
+    pub(crate) pack_id: Option<String>,
+    pub(crate) pack_version: Option<String>,
+    pub(crate) definition: Value,
 }
 
 impl DefinitionEntry {
@@ -426,7 +438,7 @@ fn report_error(error: DefinitionsError, json: bool) -> Result<(), u8> {
     Err(2)
 }
 
-fn load_content(source: &SourceSpec) -> Result<LoadedContent, DefinitionsError> {
+pub(crate) fn load_content(source: &SourceSpec) -> Result<LoadedContent, DefinitionsError> {
     match source {
         SourceSpec::Auto(path) => {
             check_directory(path)?;
@@ -443,6 +455,10 @@ fn load_content(source: &SourceSpec) -> Result<LoadedContent, DefinitionsError> 
         SourceSpec::PackDir(path) => {
             check_directory(path)?;
             load_pack_dir(path)
+        }
+        SourceSpec::Base(path) => {
+            check_directory(path)?;
+            load_base_dir(path)
         }
     }
 }
@@ -615,7 +631,9 @@ fn load_base_dir(path: &Path) -> Result<LoadedContent, DefinitionsError> {
         order: Vec::new(),
         versions: BTreeMap::new(),
         provenance: BTreeMap::new(),
+        pack_identities: Vec::new(),
         source: "base",
+        shape: "base",
     })
 }
 
@@ -623,18 +641,19 @@ fn load_pack_dir(path: &Path) -> Result<LoadedContent, DefinitionsError> {
     let pack = ContentPack::from_dir(path).map_err(DefinitionsError::from_load)?;
     let merged = merge_content_documents(std::slice::from_ref(&pack))
         .map_err(DefinitionsError::from_merge)?;
-    build_merged(vec![pack], merged)
+    build_merged(vec![pack], merged, "pack")
 }
 
 fn load_root(path: &Path) -> Result<LoadedContent, DefinitionsError> {
     let packs = discover_packs(path).map_err(DefinitionsError::from_load)?;
     let merged = merge_content_documents(&packs).map_err(DefinitionsError::from_merge)?;
-    build_merged(packs, merged)
+    build_merged(packs, merged, "root")
 }
 
 fn build_merged(
     packs: Vec<ContentPack>,
     merged: core_city::content_merge::MergedDocuments,
+    shape: &'static str,
 ) -> Result<LoadedContent, DefinitionsError> {
     let documents = merged.content_documents();
     let order = merged.order;
@@ -643,6 +662,30 @@ fn build_merged(
         .iter()
         .map(|pack| (pack.id.clone(), pack.version.clone()))
         .collect();
+    let identities: BTreeMap<String, PackIdentity> = packs
+        .iter()
+        .map(|pack| {
+            (
+                pack.id.clone(),
+                PackIdentity {
+                    id: pack.id.clone(),
+                    version: pack.version.clone(),
+                    namespace: pack.namespace.clone(),
+                },
+            )
+        })
+        .collect();
+    let mut ordered_identities = Vec::with_capacity(identities.len());
+    for id in &order {
+        if let Some(identity) = identities.get(id) {
+            ordered_identities.push(identity.clone());
+        }
+    }
+    for (id, identity) in &identities {
+        if !order.contains(id) {
+            ordered_identities.push(identity.clone());
+        }
+    }
     let runtime = RuntimeContent::build(&ContentDocuments::empty(), Some(&documents))
         .map_err(DefinitionsError::from_runtime)?;
     Ok(LoadedContent {
@@ -651,8 +694,50 @@ fn build_merged(
         order,
         versions,
         provenance,
+        pack_identities: ordered_identities,
         source: "live",
+        shape,
     })
+}
+
+/// Every resolved definition, sorted canonically by kind then ID.
+///
+/// Unlike [`collect_entries`] this has no filter or output cap: `compare`
+/// needs the complete definition set on both sides before applying its own
+/// diff bounds.
+pub(crate) fn all_entries(loaded: &LoadedContent) -> Vec<DefinitionEntry> {
+    let documents = loaded.runtime.content_documents();
+    let mut entries = Vec::new();
+    for kind in DEFINITION_KINDS {
+        let mut ids = kind_ids(&documents, kind);
+        ids.sort_unstable();
+        for id in ids {
+            let pack_id = loaded
+                .provenance
+                .get(&format!("{}:{}", singular_kind(kind), id))
+                .cloned();
+            let Some(name) = loaded.runtime.definition_name_key(kind, id) else {
+                continue;
+            };
+            let Some(definition) = loaded.runtime.definition_value(kind, id) else {
+                continue;
+            };
+            let pack_version = pack_id
+                .as_ref()
+                .and_then(|pack| loaded.versions.get(pack))
+                .cloned();
+            entries.push(DefinitionEntry {
+                kind,
+                id: id.to_string(),
+                name: name.to_string(),
+                source: loaded.source,
+                pack_id,
+                pack_version,
+                definition,
+            });
+        }
+    }
+    entries
 }
 
 fn collect_entries(loaded: &LoadedContent, filters: &Filters, limit: usize) -> Collected {
@@ -766,7 +851,7 @@ fn kind_ids<'a>(documents: &'a ContentDocuments, kind: &str) -> Vec<&'a str> {
     }
 }
 
-fn singular_kind(kind: &str) -> &str {
+pub(crate) fn singular_kind(kind: &str) -> &str {
     match kind {
         "materials" => "material",
         "props" => "prop",

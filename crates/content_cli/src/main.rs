@@ -19,12 +19,14 @@
 //! townsmith-content resolve <dir> [--json]
 //! townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
 //! townsmith-content definitions <dir> [--kind KIND] [--id ID] [--pack ID] [--namespace NS] [--json]
+//! townsmith-content compare <a> <b> [--json]
 //! townsmith-content theme <packs-root> [--json]
 //! townsmith-content save inspect <path> [--content-dir DIR] [--json]
 //! townsmith-content save migrate <in> <out> [--json]
 //! townsmith-content save diff <save-a> <save-b> [--json]
 //! ```
 
+mod compare;
 mod definitions;
 mod save;
 mod theme;
@@ -45,6 +47,7 @@ use crate::save::{
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
        townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
        townsmith-content definitions <dir> [--kind KIND] [--id ID] [--pack ID] [--namespace NS] [--json]
+       townsmith-content compare <a> <b> [--json]
        townsmith-content theme <packs-root> [--json]
        townsmith-content save inspect <path> [--content-dir DIR] [--json]
        townsmith-content save migrate <in> <out> [--json]
@@ -70,6 +73,9 @@ fn run(args: &[String]) -> Result<(), u8> {
     }
     if command == "definitions" {
         return definitions::run(&args[1..]);
+    }
+    if command == "compare" {
+        return compare::run(&args[1..]);
     }
     if command == "theme" {
         return run_theme(&args[1..]);
