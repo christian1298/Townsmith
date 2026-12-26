@@ -19,7 +19,7 @@
 //! existed loads at full condition and re-serializes byte-identically.
 
 use crate::economy::{Economy, DAY_SECONDS};
-use crate::placement::Placement;
+use crate::placement::{Placement, PlacementStore};
 
 /// Condition lost per simulated year of structure age.
 pub const CONDITION_DECAY_PER_YEAR: f32 = 0.02;
@@ -413,6 +413,32 @@ where
     })
 }
 
+impl PlacementStore {
+    /// Batch-repair stored placements through the treasury and invalidate the
+    /// derived checksum cache.
+    ///
+    /// Mirrors [`repair_all_with_treasury`] on the store's placement list. The
+    /// method drops the cached checksum after the attempt because a successful
+    /// repair changes serialized condition bytes (a failed rollback leaves the
+    /// bytes unchanged, so dropping the cache is still safe). Query geometry is
+    /// untouched, so the spatial indexes remain valid.
+    pub fn repair_all_with_treasury<F>(
+        &mut self,
+        plan: &RepairAllPlan,
+        completion: F,
+        now_s: f64,
+        treasury: &mut Economy,
+    ) -> Result<RepairAllOutcome, RepairAllError>
+    where
+        F: FnMut(u64) -> (bool, Option<f64>),
+    {
+        let outcome =
+            repair_all_with_treasury(&mut self.placements, plan, completion, now_s, treasury);
+        self.invalidate_checksum_cache();
+        outcome
+    }
+}
+
 /// Whether a stored condition is pristine and can be omitted from the save.
 ///
 /// Values at or above [`FULL_CONDITION`] are skipped so an untouched save keeps
@@ -760,5 +786,31 @@ mod tests {
             before_json
         );
         assert!(!before_json.contains("condition_at_s"));
+    }
+
+    #[test]
+    fn store_batch_repair_invalidates_checksum_cache() {
+        let mut store = PlacementStore::new(2026);
+        let flat = |_x: i64, _z: i64| 32_u16;
+        store.place(&request(100.0, 100.0), flat).expect("first");
+        store.place(&request(120.0, 100.0), flat).expect("second");
+        store.placements[0].condition = 0.25;
+        store.placements[0].condition_at_s = Some(0.0);
+        store.invalidate_checksum_cache();
+        let before = store.checksum();
+        assert_eq!(store.checksum_cache_stats().rebuilds, 1);
+        let now = aged_ten_years();
+        let plan = plan_repair_all(&store.placements, |_id| (true, Some(0.0)), now);
+        let mut treasury = Economy::new(2026);
+        let outcome = store
+            .repair_all_with_treasury(&plan, |_id| (true, Some(0.0)), now, &mut treasury)
+            .expect("batch repair");
+        assert_eq!(outcome.repaired.len(), 2);
+        assert!(!store.checksum_cache_stats().populated);
+        assert_eq!(store.query_index().len(), 2);
+        let after = store.checksum();
+        assert_ne!(after, before);
+        assert_eq!(after, store.clone().checksum());
+        assert_eq!(store.checksum_cache_stats().rebuilds, 2);
     }
 }

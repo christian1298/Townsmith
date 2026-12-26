@@ -2,9 +2,12 @@
 //!
 //! Builds 250,000 synthetic placements on a 4 m city grid and compares the
 //! linear reference planners with the cached [`PlacementQueryIndex`] for one
-//! near-radius query and one bounded compact query. Candidate, cell, match,
-//! selection, and checksum fields are deterministic; milliseconds are median
-//! wall-clock timings from this machine and are not a CI threshold.
+//! near-radius query and one bounded compact query. The indexed timings also
+//! exercise the bridge's `PlacementStore::checksum()` metadata path per query,
+//! so the run proves the derived checksum cache is populated once and reused
+//! across repeated queries. Candidate, cell, match, selection, cache-counter,
+//! and checksum fields are deterministic; milliseconds are median wall-clock
+//! timings from this machine and are not a CI threshold.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -94,6 +97,17 @@ fn selection_checksum(store: &PlacementStore, selected: &[usize]) -> u64 {
     hash
 }
 
+/// Independent fresh serialization checksum used to verify the cached value.
+fn fresh_store_checksum(store: &PlacementStore) -> u64 {
+    let bytes = serde_json::to_vec(store).expect("placement store serialization");
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn main() {
     let smoke = std::env::args().skip(1).any(|arg| arg == "--smoke");
     let placements = if smoke {
@@ -164,6 +178,15 @@ fn main() {
     let checksum = selection_checksum(&store, &near_indexed.selected_indices)
         ^ selection_checksum(&store, &compact_indexed.selected_indices);
 
+    // The bridge fills query metadata with `store.checksum()`. Populate the
+    // derived cache once here and require it to equal a fresh serialization.
+    let fresh_checksum = fresh_store_checksum(&store);
+    let cached_checksum = store.checksum();
+    assert_eq!(cached_checksum, fresh_checksum, "checksum cache parity");
+    let initial_cache = store.checksum_cache_stats();
+    assert_eq!(initial_cache.rebuilds, 1, "checksum cache rebuild count");
+    assert_eq!(initial_cache.hits, 0, "checksum cache initial hits");
+
     let mut near_linear_samples = Vec::with_capacity(runs);
     let mut near_indexed_samples = Vec::with_capacity(runs);
     let mut compact_linear_samples = Vec::with_capacity(runs);
@@ -182,7 +205,8 @@ fn main() {
 
         let start = Instant::now();
         for _ in 0..batch {
-            black_box(index.plan_near(placements, center, NEAR_RADIUS_M, NEAR_LIMIT));
+            let plan = index.plan_near(placements, center, NEAR_RADIUS_M, NEAR_LIMIT);
+            black_box((plan, store.checksum()));
         }
         near_indexed_samples.push(start.elapsed().as_secs_f64() * 1_000.0 / batch as f64);
 
@@ -198,7 +222,8 @@ fn main() {
 
         let start = Instant::now();
         for _ in 0..batch {
-            black_box(index.plan_compact(placements, Some(bounds), COMPACT_LIMIT));
+            let plan = index.plan_compact(placements, Some(bounds), COMPACT_LIMIT);
+            black_box((plan, store.checksum()));
         }
         compact_indexed_samples.push(start.elapsed().as_secs_f64() * 1_000.0 / batch as f64);
     }
@@ -216,8 +241,18 @@ fn main() {
     } else {
         0.0
     };
+    let cache_stats = store.checksum_cache_stats();
+    let expected_hits = (runs * batch * 2) as u64;
+    assert!(cache_stats.populated, "checksum cache stays populated");
+    assert_eq!(cache_stats.rebuilds, 1, "checksum cache rebuilt once");
+    assert_eq!(cache_stats.hits, expected_hits, "checksum cache hits");
+    assert_eq!(
+        fresh_store_checksum(&store),
+        cached_checksum,
+        "cached checksum stays equal to fresh serialization"
+    );
     println!(
-        "PLACEMENT_QUERIES placements={} near_linear_candidates={} near_indexed_candidates={} near_indexed_cells={} near_linear_ms={:.4} near_indexed_ms={:.4} near_speedup={:.2} near_matched={} near_selected={} compact_linear_candidates={} compact_indexed_candidates={} compact_indexed_cells={} compact_linear_ms={:.4} compact_indexed_ms={:.4} compact_speedup={:.2} compact_matched={} compact_selected={} rebuild_ms={:.4} selected_checksum={:016x} status=ok",
+        "PLACEMENT_QUERIES placements={} near_linear_candidates={} near_indexed_candidates={} near_indexed_cells={} near_linear_ms={:.4} near_indexed_ms={:.4} near_speedup={:.2} near_matched={} near_selected={} compact_linear_candidates={} compact_indexed_candidates={} compact_indexed_cells={} compact_linear_ms={:.4} compact_indexed_ms={:.4} compact_speedup={:.2} compact_matched={} compact_selected={} rebuild_ms={:.4} checksum_rebuilds={} checksum_hits={} checksum_parity=1 selected_checksum={:016x} status=ok",
         placements,
         near_linear.candidates_scanned,
         near_indexed.candidates_scanned,
@@ -236,6 +271,8 @@ fn main() {
         compact_indexed.matched_count,
         compact_indexed.selected_indices.len(),
         rebuild_ms,
+        cache_stats.rebuilds,
+        cache_stats.hits,
         checksum,
     );
 }

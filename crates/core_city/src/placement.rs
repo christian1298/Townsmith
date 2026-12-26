@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use core_structure::{StructureError, StructureSpec};
 use serde::{Deserialize, Serialize};
@@ -855,8 +855,31 @@ fn overlaps_bounds(center_x: f32, center_z: f32, footprint: [f32; 2], other: &In
         && other.min_z < a_max_z + PLACEMENT_GAP_M
 }
 
+/// Derived checksum cache value and read-only counters.
+#[derive(Debug, Default)]
+struct PlacementChecksumCache {
+    value: Option<u64>,
+    rebuilds: u64,
+    hits: u64,
+}
+
+/// Read-only snapshot of the derived placement checksum cache.
+///
+/// `rebuilds` counts full serialization passes that populated the cache;
+/// `hits` counts reads served without serializing the store again. Both are
+/// diagnostic only and excluded from equality, saves, and checksums.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlacementChecksumCacheStats {
+    /// Whether a checksum value is currently cached.
+    pub populated: bool,
+    /// Number of full serialization passes that populated the cache.
+    pub rebuilds: u64,
+    /// Number of checksum reads served from the cache.
+    pub hits: u64,
+}
+
 /// Placements plus the world seed and id counter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PlacementStore {
     /// Save format version.
     pub format_version: u16,
@@ -871,6 +894,26 @@ pub struct PlacementStore {
     /// save, checksum, or golden.
     #[serde(skip)]
     query_index: OnceLock<PlacementQueryIndex>,
+    /// Lazily computed save checksum. Derived state like `query_index`:
+    /// skipped by serde, excluded from [`PartialEq`], and never part of a
+    /// save, checksum, or golden. Every store mutation method invalidates it;
+    /// direct field edits must call [`PlacementStore::invalidate_checksum_cache`]
+    /// (or [`PlacementStore::rebuild_checksum_cache`]) afterwards.
+    #[serde(skip)]
+    checksum_cache: Mutex<PlacementChecksumCache>,
+}
+
+impl Clone for PlacementStore {
+    fn clone(&self) -> Self {
+        Self {
+            format_version: self.format_version,
+            seed: self.seed,
+            next_id: self.next_id,
+            placements: self.placements.clone(),
+            query_index: self.query_index.clone(),
+            checksum_cache: Mutex::new(PlacementChecksumCache::default()),
+        }
+    }
 }
 
 impl PartialEq for PlacementStore {
@@ -892,6 +935,11 @@ impl PlacementStore {
             next_id: 1,
             placements: Vec::new(),
             query_index: OnceLock::new(),
+            checksum_cache: Mutex::new(PlacementChecksumCache {
+                value: None,
+                rebuilds: 0,
+                hits: 0,
+            }),
         }
     }
 
@@ -908,14 +956,97 @@ impl PlacementStore {
             .get_or_init(|| PlacementQueryIndex::rebuild(&self.placements))
     }
 
-    /// Drop the cached query index after a direct `placements` mutation.
+    /// Drop the cached query index and checksum after a direct edit.
+    ///
+    /// Use this after mutating public fields (`placements`, `seed`, `next_id`,
+    /// or a record field) by hand. Both caches are derived; dropping the
+    /// checksum too keeps correctness when a direct geometry or counter edit
+    /// changed serialized bytes. For a condition-only edit that leaves the
+    /// query geometry valid, [`Self::invalidate_checksum_cache`] suffices.
     pub fn invalidate_query_index(&mut self) {
         self.query_index.take();
+        self.invalidate_checksum_cache();
     }
 
     /// Rebuild the cached query index from the current placements.
+    ///
+    /// Also drops the cached checksum so a direct edit followed by a rebuild
+    /// cannot reuse a pre-edit checksum.
     pub fn rebuild_query_index(&mut self) {
         self.query_index = OnceLock::from(PlacementQueryIndex::rebuild(&self.placements));
+        self.invalidate_checksum_cache();
+    }
+
+    /// Cached whole-store checksum, computed on first use.
+    ///
+    /// The cache is derived in-memory state; it is skipped by serde and
+    /// excluded from equality and from the checksum bytes themselves. Store
+    /// mutation methods invalidate it automatically. Call
+    /// [`Self::invalidate_checksum_cache`] or [`Self::rebuild_checksum_cache`]
+    /// after editing a placement (or another saved field) directly.
+    #[must_use]
+    pub fn checksum(&self) -> u64 {
+        let mut cache = self
+            .checksum_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(value) = cache.value {
+            cache.hits = cache.hits.saturating_add(1);
+            return value;
+        }
+        let value = self.compute_checksum();
+        cache.value = Some(value);
+        cache.rebuilds = cache.rebuilds.saturating_add(1);
+        value
+    }
+
+    /// Drop the cached checksum after a direct edit that leaves the query
+    /// index valid (for example a condition or repair change).
+    pub fn invalidate_checksum_cache(&mut self) {
+        let cache = self
+            .checksum_cache
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.value = None;
+    }
+
+    /// Rebuild the cached checksum from the current saved fields and return it.
+    ///
+    /// Use after direct edits instead of waiting for the next lazy read.
+    #[must_use]
+    pub fn rebuild_checksum_cache(&mut self) -> u64 {
+        let value = self.compute_checksum();
+        let cache = self
+            .checksum_cache
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.value = Some(value);
+        cache.rebuilds = cache.rebuilds.saturating_add(1);
+        value
+    }
+
+    /// Read-only diagnostic counters for the derived checksum cache.
+    #[must_use]
+    pub fn checksum_cache_stats(&self) -> PlacementChecksumCacheStats {
+        let cache = self
+            .checksum_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        PlacementChecksumCacheStats {
+            populated: cache.value.is_some(),
+            rebuilds: cache.rebuilds,
+            hits: cache.hits,
+        }
+    }
+
+    fn compute_checksum(&self) -> u64 {
+        let bytes = serde_json::to_vec(self).expect("placement store serialization cannot fail");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
     }
 
     fn note_query_insert(&mut self, position: usize) {
@@ -966,6 +1097,7 @@ impl PlacementStore {
         let placement = Placement::from_request(id, request, plan);
         self.placements.push(placement.clone());
         self.note_query_insert(self.placements.len() - 1);
+        self.invalidate_checksum_cache();
         Ok(placement)
     }
 
@@ -986,6 +1118,7 @@ impl PlacementStore {
         index.insert(&placement);
         self.placements.push(placement.clone());
         self.note_query_insert(self.placements.len() - 1);
+        self.invalidate_checksum_cache();
         Ok(placement)
     }
 
@@ -1065,6 +1198,7 @@ impl PlacementStore {
         if let Some(index) = self.query_index.get_mut() {
             index.update(position, &previous, &self.placements[position]);
         }
+        self.invalidate_checksum_cache();
         Ok(previous)
     }
 
@@ -1075,6 +1209,7 @@ impl PlacementStore {
         let removed = self.placements.len() != before;
         if removed {
             self.query_index.take();
+            self.invalidate_checksum_cache();
         }
         removed
     }
@@ -1090,11 +1225,17 @@ impl PlacementStore {
         completed_at_s: Option<f64>,
         now_s: f64,
     ) -> Option<crate::repair::RepairOutcome> {
-        let placement = self
-            .placements
-            .iter_mut()
-            .find(|placement| placement.id == id)?;
-        Some(placement.repair(completed_at_s, now_s))
+        let outcome = {
+            let placement = self
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == id)?;
+            placement.repair(completed_at_s, now_s)
+        };
+        // Repair changes serialized condition bytes but not query geometry, so
+        // only the checksum cache needs dropping; the query index stays valid.
+        self.invalidate_checksum_cache();
+        Some(outcome)
     }
 
     /// Remove one placement and its index entry.
@@ -1123,7 +1264,7 @@ impl PlacementStore {
     pub fn clear(&mut self) {
         self.placements.clear();
         self.next_id = 1;
-        self.query_index.take();
+        self.invalidate_query_index();
     }
 
     /// Serialize the save as pretty JSON.
@@ -1174,18 +1315,6 @@ impl PlacementStore {
             });
         }
         Ok(())
-    }
-
-    /// Stable checksum of the save contents.
-    #[must_use]
-    pub fn checksum(&self) -> u64 {
-        let bytes = serde_json::to_vec(self).expect("placement store serialization cannot fail");
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
     }
 }
 
@@ -2153,5 +2282,303 @@ mod tests {
             loaded.validate_indexed(&rebuilt, &reopened, flat),
             Err(PlacementError::Overlap { other_id: 1 })
         ));
+    }
+
+    fn fresh_checksum(store: &PlacementStore) -> u64 {
+        let bytes = serde_json::to_vec(store).expect("placement store serialization");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn representative_store() -> PlacementStore {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+        store.place(&request(136.5, 128.0), flat).expect("second");
+        {
+            let first = &mut store.placements[0];
+            first.blueprint_ref = Some("tsbp:blake3:test".to_string());
+            first.structure = Some(timber(
+                core_structure::StructuralSystem::TimberFrame,
+                2,
+                4.0,
+            ));
+            first.condition = 0.5;
+            first.condition_at_s = Some(120.0);
+            first.upgrade_tier = 2;
+        }
+        store.placements[1].condition = 0.4;
+        store.placements[1].condition_at_s = Some(0.0);
+        store.invalidate_query_index();
+        let repaired = store.repair(2, Some(0.0), 360.0).expect("repair");
+        assert!(repaired.applied);
+        store
+    }
+
+    fn warm_checksum_cache(store: &mut PlacementStore) -> (u64, u64) {
+        let value = store.checksum();
+        let rebuilds = store.checksum_cache_stats().rebuilds;
+        (value, rebuilds)
+    }
+
+    fn assert_cache_invalidated_after_mutation(
+        store: &mut PlacementStore,
+        before: u64,
+        rebuilds_before: u64,
+        changes_bytes: bool,
+    ) -> (u64, u64) {
+        let invalidated = store.checksum_cache_stats();
+        assert!(!invalidated.populated, "mutation must drop cached checksum");
+        assert_eq!(invalidated.rebuilds, rebuilds_before);
+        let expected = fresh_checksum(store);
+        let value = store.checksum();
+        assert_eq!(value, expected);
+        if changes_bytes {
+            assert_ne!(value, before);
+        } else {
+            assert_eq!(value, before);
+        }
+        let rebuilt = store.checksum_cache_stats();
+        assert!(rebuilt.populated);
+        assert_eq!(rebuilt.rebuilds, rebuilds_before + 1);
+        (value, rebuilt.rebuilds)
+    }
+
+    #[test]
+    fn checksum_cache_returns_pinned_value_and_reuses_without_reserializing() {
+        let store = representative_store();
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("query_index"));
+        assert!(!json.contains("checksum_cache"));
+        assert!(json.contains("\"blueprint_ref\": \"tsbp:blake3:test\""));
+        assert!(json.contains("\"condition\": 0.5"));
+        assert!(json.contains("\"condition_at_s\": 120.0"));
+        assert!(json.contains("\"condition_at_s\": 360.0"));
+        assert!(json.contains("\"upgrade_tier\": 2"));
+        assert!(json.contains("\"structure\""));
+
+        // Manual serialization is the exact save-bytes path; pin the value so
+        // future serialization or cache changes cannot drift it silently.
+        let fresh = fresh_checksum(&store);
+        assert_eq!(fresh, 0x7d27_0b3c_76c8_f535);
+        let before = store.checksum_cache_stats();
+        assert_eq!(before, PlacementChecksumCacheStats::default());
+
+        let first = store.checksum();
+        assert_eq!(first, fresh);
+        let populated = store.checksum_cache_stats();
+        assert!(populated.populated);
+        assert_eq!(populated.rebuilds, 1);
+        assert_eq!(populated.hits, 0);
+
+        for _ in 0..4 {
+            assert_eq!(store.checksum(), fresh);
+        }
+        let reused = store.checksum_cache_stats();
+        assert_eq!(reused.rebuilds, 1, "cache hit must not reserialize");
+        assert_eq!(reused.hits, 4);
+        assert_eq!(store.to_json_pretty().expect("json after"), json);
+        assert_eq!(fresh_checksum(&store), fresh);
+    }
+
+    #[test]
+    fn checksum_cache_invalidates_on_every_store_mutation_path() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("seed");
+        let (mut checksum, mut rebuilds) = warm_checksum_cache(&mut store);
+
+        // place
+        let second = store.place(&request(136.5, 128.0), flat).expect("second");
+        (checksum, rebuilds) =
+            assert_cache_invalidated_after_mutation(&mut store, checksum, rebuilds, true);
+
+        // relocate
+        let previous = store
+            .relocate(1, &request(128.0, 140.0), flat)
+            .expect("relocate");
+        assert_eq!(previous.id, 1);
+        let (_, _) = assert_cache_invalidated_after_mutation(&mut store, checksum, rebuilds, true);
+
+        // repair (condition bytes change, query geometry stays valid)
+        store.placements[0].condition = 0.5;
+        store.placements[0].condition_at_s = Some(0.0);
+        store.invalidate_checksum_cache();
+        assert!(!store.checksum_cache_stats().populated);
+        let (repaired_checksum, repaired_rebuilds) = warm_checksum_cache(&mut store);
+        let outcome = store.repair(1, Some(0.0), 360.0).expect("repair");
+        assert!(outcome.applied);
+        let (mut checksum, mut rebuilds) = assert_cache_invalidated_after_mutation(
+            &mut store,
+            repaired_checksum,
+            repaired_rebuilds,
+            true,
+        );
+        assert_eq!(store.query_index().len(), 2);
+
+        // remove
+        assert!(store.remove(second.id));
+        (checksum, rebuilds) =
+            assert_cache_invalidated_after_mutation(&mut store, checksum, rebuilds, true);
+
+        // clear
+        store.clear();
+        (checksum, rebuilds) =
+            assert_cache_invalidated_after_mutation(&mut store, checksum, rebuilds, true);
+        assert_eq!(checksum, fresh_checksum(&PlacementStore::new(2026)));
+        assert_eq!(rebuilds, 7);
+
+        // place_indexed and remove_indexed
+        let mut indexed = PlacementStore::new(2026);
+        let mut index = PlacementIndex::new();
+        indexed
+            .place_indexed(&mut index, &request(100.0, 100.0), flat)
+            .expect("indexed seed");
+        let (mut indexed_checksum, mut indexed_rebuilds) = warm_checksum_cache(&mut indexed);
+        let added = indexed
+            .place_indexed(&mut index, &request(109.0, 100.0), flat)
+            .expect("indexed second");
+        (indexed_checksum, indexed_rebuilds) = assert_cache_invalidated_after_mutation(
+            &mut indexed,
+            indexed_checksum,
+            indexed_rebuilds,
+            true,
+        );
+        assert!(indexed.remove_indexed(&mut index, added.id));
+        (indexed_checksum, indexed_rebuilds) = assert_cache_invalidated_after_mutation(
+            &mut indexed,
+            indexed_checksum,
+            indexed_rebuilds,
+            true,
+        );
+        assert_eq!(indexed_rebuilds, 3);
+        assert_eq!(indexed_checksum, fresh_checksum(&indexed));
+        assert_eq!(index.len(), 1);
+
+        // index-only invalidation/rebuild hooks also drop the checksum cache
+        let (hooked_checksum, hooked_rebuilds) = warm_checksum_cache(&mut indexed);
+        indexed.placements[0].center = [50.0, 32.0, 50.0];
+        indexed.invalidate_query_index();
+        let (moved_checksum, moved_rebuilds) = assert_cache_invalidated_after_mutation(
+            &mut indexed,
+            hooked_checksum,
+            hooked_rebuilds,
+            true,
+        );
+        indexed.placements[0].center = [60.0, 32.0, 60.0];
+        indexed.rebuild_query_index();
+        let (final_checksum, final_rebuilds) = assert_cache_invalidated_after_mutation(
+            &mut indexed,
+            moved_checksum,
+            moved_rebuilds,
+            true,
+        );
+        assert_eq!(final_rebuilds, 5);
+        assert_eq!(final_checksum, fresh_checksum(&indexed));
+    }
+
+    #[test]
+    fn checksum_cache_supports_explicit_invalidate_and_rebuild_for_direct_edits() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+        store.place(&request(136.5, 128.0), flat).expect("second");
+        let original = store.checksum();
+        assert_eq!(store.checksum_cache_stats().rebuilds, 1);
+
+        // A condition-only direct edit keeps the query index valid but must
+        // explicitly drop or rebuild the checksum cache.
+        store.placements[0].condition = 0.25;
+        store.placements[0].condition_at_s = Some(10.0);
+        assert_eq!(store.checksum(), original, "cached value is explicit API");
+        store.invalidate_checksum_cache();
+        let invalidated = store.checksum_cache_stats();
+        assert!(!invalidated.populated);
+        assert_eq!(invalidated.rebuilds, 1);
+        assert_eq!(invalidated.hits, 1);
+        let fresh = fresh_checksum(&store);
+        assert_eq!(store.checksum(), fresh);
+        assert_ne!(fresh, original);
+        assert_eq!(store.checksum_cache_stats().rebuilds, 2);
+
+        store.placements[0].condition = 0.75;
+        assert!(store.checksum_cache_stats().populated);
+        let rebuilt = store.rebuild_checksum_cache();
+        assert_eq!(rebuilt, fresh_checksum(&store));
+        let stats = store.checksum_cache_stats();
+        assert!(stats.populated);
+        assert_eq!(stats.rebuilds, 3);
+        assert_eq!(stats.hits, 1);
+        assert_eq!(store.checksum(), rebuilt);
+        assert_eq!(store.checksum_cache_stats().hits, 2);
+
+        // Direct counter/seed edits are covered by explicit invalidation too.
+        store.seed = 77;
+        store.next_id += 5;
+        store.invalidate_checksum_cache();
+        assert_eq!(store.checksum(), fresh_checksum(&store));
+        assert_eq!(store.checksum_cache_stats().rebuilds, 4);
+    }
+
+    #[test]
+    fn checksum_cache_is_excluded_from_serde_equality_and_clone() {
+        fn assert_store_traits<T: Send + Sync + fmt::Debug + Clone + PartialEq>() {}
+        assert_store_traits::<PlacementStore>();
+
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+        store.place(&request(136.5, 128.0), flat).expect("second");
+        let cached = store.checksum();
+        assert!(store.checksum_cache_stats().populated);
+
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("checksum_cache"));
+        assert!(!json.contains("query_index"));
+        let value = serde_json::to_value(&store).expect("value");
+        assert!(value.get("checksum_cache").is_none());
+        assert!(value.get("query_index").is_none());
+
+        let loaded = PlacementStore::from_json(&json).expect("load");
+        assert_eq!(loaded, store);
+        assert_eq!(
+            loaded.checksum_cache_stats(),
+            PlacementChecksumCacheStats::default()
+        );
+        assert_eq!(loaded.checksum(), cached);
+        assert_eq!(loaded.checksum_cache_stats().rebuilds, 1);
+        assert_eq!(loaded.checksum_cache_stats().hits, 0);
+        assert_eq!(loaded.checksum(), cached);
+        assert_eq!(loaded.checksum_cache_stats().hits, 1);
+        assert_eq!(loaded.checksum_cache_stats().rebuilds, 1);
+        assert_eq!(store.checksum_cache_stats().rebuilds, 1);
+        assert_eq!(store.checksum_cache_stats().hits, 0);
+
+        let direct: PlacementStore = serde_json::from_str(&json).expect("direct load");
+        assert_eq!(direct, store);
+        assert_eq!(
+            direct.checksum_cache_stats(),
+            PlacementChecksumCacheStats::default()
+        );
+
+        // A clone compares equal but starts with an empty checksum cache, and
+        // mutating the clone cannot perturb the original's cache or checksum.
+        let mut cloned = store.clone();
+        assert_eq!(cloned, store);
+        assert_eq!(
+            cloned.checksum_cache_stats(),
+            PlacementChecksumCacheStats::default()
+        );
+        assert_eq!(cloned.checksum(), cached);
+        assert_eq!(cloned.checksum_cache_stats().rebuilds, 1);
+        cloned
+            .place(&request(145.0, 128.0), flat)
+            .expect("clone placement");
+        assert_eq!(store.checksum(), cached);
+        assert_eq!(store.checksum_cache_stats().rebuilds, 1);
+        assert_eq!(store.checksum_cache_stats().hits, 1);
+        assert_ne!(cloned.checksum(), cached);
+        assert_eq!(cloned.checksum(), fresh_checksum(&cloned));
+        assert_ne!(cloned, store);
     }
 }
