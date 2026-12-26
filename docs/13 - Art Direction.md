@@ -362,7 +362,7 @@ three theme modes.
 
 The **focus-ring audit** (`godot/focus_audit.gd`,
 `scripts/smoke_focus_audit.sh`) enforces the focus component rule across 44
-scenes and 641 focusable controls, including the newer standalone and F1
+scenes and 642 focusable controls, including the newer standalone and F1
 dashboard panels. Every focus style must be visible and non-zero and clear the
 3:1 non-text contrast floor in Dark, Light, and High contrast (stylebox,
 external focus-ring overlay, or custom-drawn indicator); controls behind
