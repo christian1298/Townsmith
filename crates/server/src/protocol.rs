@@ -1049,7 +1049,7 @@ pub struct RoadView {
 /// It is a stable viewport approximation for previews, not a live footprint or
 /// an authoritative placement record. It carries no ownership, blueprint, cost,
 /// or simulation state.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuildingView {
     /// Stable building id within the world (1-based).
     pub id: u64,
@@ -1066,6 +1066,18 @@ pub struct BuildingView {
     /// separate revision list in the interest view.
     #[serde(default)]
     pub placement_revision: u32,
+    /// Authoritative placement display name when the record is placement-backed.
+    ///
+    /// Synthetic fixtures and older payloads omit this field (empty string).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Current built-in workshop recipe id when the placement is an industry
+    /// workshop site, for example `planks` or `clothing`.
+    ///
+    /// Non-workshop sites, synthetic fixtures, and older payloads omit the
+    /// field; clients must show it as absent rather than inventing a recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_id: Option<String>,
 }
 
 /// One authoritative placement returned by `place_blueprint`.
@@ -4380,6 +4392,8 @@ mod tests {
                 center: [0.0, 0.0],
                 radius_m: 8.0,
                 placement_revision: 3,
+                name: "Workshop".to_string(),
+                recipe_id: Some("planks".to_string()),
             }],
             buildings_truncated: true,
         };
@@ -4395,6 +4409,8 @@ mod tests {
         assert_eq!(value["buildings"][0]["center"][1], 0.0);
         assert_eq!(value["buildings"][0]["radius_m"], 8.0);
         assert_eq!(value["buildings"][0]["placement_revision"], 3);
+        assert_eq!(value["buildings"][0]["name"], "Workshop");
+        assert_eq!(value["buildings"][0]["recipe_id"], "planks");
         assert_eq!(value["buildings_truncated"], true);
 
         let decoded: ServerMessage = decode_json(&payload).expect("interest view decodes");
@@ -4441,6 +4457,8 @@ mod tests {
                 center: [(id as f32) * 64.0, 0.0],
                 radius_m: 8.0,
                 placement_revision: 0,
+                name: String::new(),
+                recipe_id: None,
             })
             .collect();
         let message = ServerMessage::InterestView {

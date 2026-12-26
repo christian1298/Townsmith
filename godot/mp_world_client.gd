@@ -238,6 +238,7 @@ extends Node3D
 
 const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
+const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
 const ChatScene = preload("res://chat_panel.tscn")
 const TimeVoteScene = preload("res://time_vote_panel.tscn")
 const ResourcePacks = preload("res://resource_packs.gd")
@@ -261,6 +262,10 @@ enum Phase {
 	UI_UNLOCK_WAIT,
 	UI_LOCKS_WAIT,
 	UI_ACTIVE,
+	RECIPE_ACTIVE,
+	RECIPE_WAIT,
+	RECIPE_SNAPSHOT_SENT,
+	RECIPE_VIEW_WAIT,
 	PLACE_SENT,
 	MOVE_SENT,
 	MOVE_SNAPSHOT_SENT,
@@ -314,6 +319,8 @@ const PAUSE_CHECKS := 6
 # non-integral, non-finite, out-of-range, or non-numeric value is rejected with
 # this stable code.
 const INTEREST_REVISION_TYPE := "interest_revision_type"
+const INTEREST_BUILDING_NAME_TYPE := "interest_building_name_type"
+const INTEREST_BUILDING_RECIPE_TYPE := "interest_building_recipe_type"
 const MAX_PLACEMENT_REVISION := 4294967295
 # Number of deterministic revision checks: live view, missing, three accepted
 # integers, five rejected values, and the parse accept/propagate pair.
@@ -475,6 +482,24 @@ const SETTLEMENT_PANEL_ROWS := 8
 const SETTLEMENT_LAYER := 1
 const SETTLEMENT_MARGIN := 12.0
 const SETTLEMENT_PANEL_WIDTH := 420.0
+
+# Opt-in authoritative workshop-recipe UI (`--recipe-ui`). Script actions are
+# `select:<placement_id>`, `recipe:<recipe_id>`, `next`, `prev`, `apply`, and
+# `cancel`. Local pending choices never mutate the authoritative recipe; only
+# `apply` sends `set_workshop_recipe` and waits for its result or reject.
+const RECIPE_UI_MAX_ACTIONS := 64
+const RECIPE_UI_MAX_RECIPE_CHARS := 64
+const RECIPE_UI_RECIPES := ["planks", "clothing"]
+const RECIPE_UI_LAYER := 1
+const RECIPE_UI_MARGIN := 12.0
+const RECIPE_UI_PANEL_WIDTH := 420.0
+const RECIPE_UI_A11Y_LIMIT := 120
+const RECIPE_UI_A11Y_KEYS := [
+	"panel", "title", "placement", "current", "pending", "status", "hint",
+	"prev", "next", "apply", "cancel",
+]
+const RECIPE_UI_BUTTON_KEYS := ["prev", "next", "apply", "cancel"]
+const RECIPE_UI_DATA_KEYS := ["placement", "current", "pending", "status"]
 
 # Opt-in authoritative time-vote path (`--time-vote`). `;`/`|`-separated
 # actions are `call_pause`, `call_resume`, `yes`, `no`, `cancel`, or
@@ -730,6 +755,30 @@ var _ui_done_marker := ""
 var _ui_place_markers: Array = []
 var _ui_reject_markers: Array = []
 
+# Opt-in workshop-recipe UI (`--recipe-ui`). Inert without the flag.
+var _recipe_ui := false
+var _recipe_ui_script := ""
+var _recipe_actions: Array = []
+var _recipe_action_index := 0
+var _recipe_actions_run := 0
+var _recipe_actions_total := 0
+var _recipe_commands_sent := 0
+var _recipe_selected_id := 0
+var _recipe_selected_name := ""
+var _recipe_current_id := ""
+var _recipe_current_name := ""
+var _recipe_pending_id := ""
+var _recipe_accepted := 0
+var _recipe_refused := 0
+var _recipe_last_code := ""
+var _recipe_last_message := ""
+var _recipe_pending_placement_id := 0
+var _recipe_pending_recipe_id := ""
+var _recipe_panel = null
+var _recipe_layer: CanvasLayer = null
+var _recipe_panel_status: Dictionary = {"kind": "idle", "recipe": "", "code": "", "message": ""}
+var _recipe_marker := ""
+
 # Opt-in chat (`--chat`) and the passive push listener (`--chat-listen`).
 # Inert without either flag.
 var _chat_enabled := false
@@ -856,6 +905,9 @@ func _ready() -> void:
 	_reuse_world = args.has("--reuse-world")
 	_settlement_script = _arg(args, "--settlement-script", DEFAULT_SETTLEMENT_SCRIPT)
 
+	_recipe_ui = args.has("--recipe-ui")
+	_recipe_ui_script = _arg(args, "--recipe-ui-script", "")
+
 	_time_vote_peer = args.has("--time-vote-peer")
 	_time_vote_enabled = args.has("--time-vote") or _time_vote_peer
 	_time_vote_script = _arg(args, "--time-vote-script", DEFAULT_TIME_VOTE_SCRIPT)
@@ -891,6 +943,7 @@ func _ready() -> void:
 		or _chat_enabled
 		or _settlement_ui
 		or _time_vote_enabled
+		or _recipe_ui
 		or _reuse_world
 		or _skip_roads
 	):
@@ -979,11 +1032,13 @@ func _ready() -> void:
 	if not _is_valid_view(_center, _radius_m):
 		_fail("invalid_interest")
 		return
-	if _move_enabled and (_place_ui or _settlement_ui or _chat_enabled):
+	if _move_enabled and (_place_ui or _settlement_ui or _chat_enabled or _recipe_ui):
 		_fail("invalid_move")
 		return
 	if _content_definition_enabled and _move_enabled:
 		_fail("content_definition_conflict")
+		return
+	if _recipe_ui and not _prepare_recipe_ui():
 		return
 	if _place_ui and not _prepare_place_ui():
 		return
@@ -1108,7 +1163,7 @@ func _apply_resource_texture(material: StandardMaterial3D, key: String) -> void:
 ## Validate the opt-in placement UI arguments before opening the socket. The
 ## script is parsed up front so a typo fails fast with a stable marker.
 func _prepare_place_ui() -> bool:
-	if not _place_hash.is_empty():
+	if _recipe_ui or not _place_hash.is_empty():
 		_fail("place_ui_conflict")
 		return false
 	if _library_root.strip_edges().is_empty():
@@ -1140,6 +1195,106 @@ func _prepare_place_ui() -> bool:
 	_ui_center = Vector2(roundf(_place_x), roundf(_place_z))
 	_ui_rotation = rotation
 	return true
+
+## Validate the opt-in recipe UI arguments and build the panel before the
+## socket opens. The parsed script controls only local selection and apply
+## actions; no command is sent until an `apply` action runs.
+func _prepare_recipe_ui() -> bool:
+	if (
+		_place_ui
+		or not _place_hash.is_empty()
+		or _chat_enabled
+		or _settlement_ui
+		or _time_vote_enabled
+		or _move_enabled
+		or _content_definition_enabled
+		or _reuse_world
+		or _skip_roads
+	):
+		_fail("recipe_ui_conflict")
+		return false
+	var parsed := _parse_recipe_ui_script(_recipe_ui_script)
+	if not bool(parsed.get("ok", false)):
+		_fail("recipe_ui_script_%s" % str(parsed.get("error", "invalid")))
+		return false
+	_recipe_actions = parsed.get("actions", [])
+	if _recipe_actions.size() > RECIPE_UI_MAX_ACTIONS:
+		_fail("recipe_ui_script_too_long")
+		return false
+	if _smoke and _recipe_actions.is_empty():
+		_fail("recipe_ui_script_empty")
+		return false
+	_build_recipe_panel()
+	return true
+
+## Parse `select:<id>;recipe:<id>;next;prev;apply;cancel` (also `|`-separated).
+## Selectors are validated up front; `recipe` accepts any 1–64 printable
+## characters so an unknown id can reach the server and surface its refusal.
+func _parse_recipe_ui_script(text: String) -> Dictionary:
+	var actions: Array = []
+	if text.strip_edges().is_empty():
+		return {"ok": true, "error": "", "actions": actions}
+	var normalized := text.replace("|", ";")
+	for raw in normalized.split(";", true):
+		var token := str(raw).strip_edges()
+		if token.is_empty():
+			return {"ok": false, "error": "empty_action", "actions": []}
+		if token == "apply" or token == "cancel" or token == "next" or token == "prev":
+			actions.append({"kind": token})
+			continue
+		if token.begins_with("select:"):
+			var id_text := token.substr(7).strip_edges()
+			if not id_text.is_valid_int():
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			var placement_id := id_text.to_int()
+			if placement_id < 1:
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			actions.append({"kind": "select", "id": placement_id})
+			continue
+		if token.begins_with("recipe:"):
+			var recipe_id := token.substr(7).strip_edges()
+			if not _recipe_script_id_valid(recipe_id):
+				return {"ok": false, "error": "recipe_invalid", "actions": []}
+			actions.append({"kind": "recipe", "recipe": recipe_id})
+			continue
+		return {"ok": false, "error": "action_invalid", "actions": []}
+	if actions.size() > RECIPE_UI_MAX_ACTIONS:
+		return {"ok": false, "error": "too_long", "actions": []}
+	return {"ok": true, "error": "", "actions": actions}
+
+func _recipe_script_id_valid(value: String) -> bool:
+	if value.is_empty() or value.length() > RECIPE_UI_MAX_RECIPE_CHARS:
+		return false
+	for index in range(value.length()):
+		var codepoint := value.unicode_at(index)
+		if codepoint < 32 or codepoint == 127:
+			return false
+	return true
+
+func _build_recipe_panel() -> void:
+	_recipe_layer = CanvasLayer.new()
+	_recipe_layer.name = "WorldClientRecipeUI"
+	_recipe_layer.layer = RECIPE_UI_LAYER
+	add_child(_recipe_layer)
+	_recipe_panel = RecipeUIPanel.new()
+	_recipe_panel.name = "WorldClientRecipeUIPanel"
+	_recipe_panel.anchor_left = 1.0
+	_recipe_panel.anchor_right = 1.0
+	_recipe_panel.anchor_top = 0.0
+	_recipe_panel.anchor_bottom = 0.0
+	_recipe_panel.offset_left = -RECIPE_UI_PANEL_WIDTH - RECIPE_UI_MARGIN
+	_recipe_panel.offset_right = -RECIPE_UI_MARGIN
+	_recipe_panel.offset_top = RECIPE_UI_MARGIN
+	_recipe_panel.offset_bottom = RECIPE_UI_MARGIN
+	_recipe_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_recipe_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_recipe_panel.visible = false
+	_recipe_layer.add_child(_recipe_panel)
+	_recipe_panel.pending_changed.connect(_on_recipe_pending_changed)
+	_recipe_panel.apply_requested.connect(_on_recipe_apply_requested)
+	_recipe_panel.cancel_requested.connect(_on_recipe_cancel_requested)
+	_recipe_panel.set_locale(str(_i18n.locale()))
+	_recipe_panel.apply_direction(ui_direction())
 
 ## Extend the shared `PlacementUI.parse_script` grammar with `lock`, `unlock`,
 ## and `locks`, plus optional `lock:<hash>`/`unlock:<hash>` targets. The tokens
@@ -1198,7 +1353,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_mode_conflict")
 		return false
 	if _chat_reconnect:
-		if _place_ui or not _place_hash.is_empty():
+		if _place_ui or _recipe_ui or not _place_hash.is_empty():
 			_fail("chat_conflict")
 			return false
 		if _chat_script_given:
@@ -1217,7 +1372,7 @@ func _prepare_chat() -> bool:
 			_mount_chat_panel()
 		return true
 	if _chat_listen:
-		if _place_ui or not _place_hash.is_empty() or _chat_script_given:
+		if _place_ui or _recipe_ui or not _place_hash.is_empty() or _chat_script_given:
 			_fail("chat_listen_conflict")
 			return false
 		if _chat_expect.strip_edges().is_empty():
@@ -1237,7 +1392,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_script_invalid")
 		return false
 	_chat_actions = parsed.get("actions", [])
-	if _place_ui or not _place_hash.is_empty():
+	if _place_ui or _recipe_ui or not _place_hash.is_empty():
 		_fail("chat_conflict")
 		return false
 	_chat_panel.command_issued.connect(_on_chat_command)
@@ -1295,7 +1450,7 @@ func _mount_chat_panel() -> void:
 ## marker. Settlement mode skips the zero-view probe, so it cannot be combined
 ## with the placement/chat modes that own the post-view flow.
 func _prepare_settlement_ui() -> bool:
-	if _place_ui or not _place_hash.is_empty() or _chat_enabled:
+	if _place_ui or _recipe_ui or not _place_hash.is_empty() or _chat_enabled:
 		_fail("settlement_ui_conflict")
 		return false
 	var parsed := _parse_settlement_script(_settlement_script)
@@ -1496,6 +1651,7 @@ func _prepare_time_vote() -> bool:
 		or _chat_enabled
 		or _settlement_ui
 		or _move_enabled
+		or _recipe_ui
 	):
 		_fail("time_vote_conflict")
 		return false
@@ -2632,6 +2788,8 @@ func _handle_message(message: Dictionary) -> void:
 			_on_settlement_updated(message)
 		"time_vote_status":
 			_on_time_vote_status(message)
+		"set_workshop_recipe_result":
+			_on_recipe_result(message)
 		"reject":
 			_on_reject(message)
 		"goodbye":
@@ -2809,6 +2967,20 @@ func _on_snapshot(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 
+	if _phase == Phase.RECIPE_SNAPSHOT_SENT:
+		if not _check_view_snapshot(message, tick, checksum, _center, _radius_m):
+			return
+		_visible_roads = int(message.get("visible_roads", -1))
+		if _visible_roads != ROAD_PLAN.size():
+			_fail("recipe_visible_roads_%d" % _visible_roads)
+			return
+		_store_snapshot(tick, population, balance, checksum, paused)
+		_set_status("Recipe refresh snapshot received; awaiting the detail view.")
+		_refresh_hud()
+		_phase = Phase.RECIPE_VIEW_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+
 	if _phase == Phase.UI_SNAPSHOT_SENT:
 		if not _check_view_snapshot(message, tick, checksum, _ui_center, _radius_m):
 			return
@@ -2902,6 +3074,7 @@ func _on_interest_view(message: Dictionary) -> void:
 		and _phase != Phase.UI_VIEW_WAIT
 		and _phase != Phase.MOVE_VIEW_WAIT
 		and _phase != Phase.TIME_VOTE_VIEW_WAIT
+		and _phase != Phase.RECIPE_VIEW_WAIT
 	):
 		_fail("interest_view_in_%s" % _phase_name())
 		return
@@ -2960,6 +3133,14 @@ func _on_interest_view(message: Dictionary) -> void:
 		_time_vote_finish()
 		return
 
+	if _phase == Phase.RECIPE_VIEW_WAIT:
+		if not _assert_recipe_refresh():
+			return
+		_phase = Phase.RECIPE_ACTIVE
+		_arm_deadline(_timeout_ms)
+		_recipe_advance()
+		return
+
 	if _phase == Phase.UI_VIEW_WAIT:
 		if not _assert_ui_view():
 			return
@@ -2987,7 +3168,10 @@ func _on_interest_view(message: Dictionary) -> void:
 		return
 
 	if _phase == Phase.INTEREST_VIEW_WAIT:
-		if not _assert_main_view():
+		if _recipe_ui:
+			if not _assert_recipe_main_view():
+				return
+		elif not _assert_main_view():
 			return
 		_main_marker = _marker_text("MP_WORLD_CLIENT", false)
 		print(_main_marker)
@@ -2995,6 +3179,9 @@ func _on_interest_view(message: Dictionary) -> void:
 			_resource_marker_printed = true
 			print(_resource_marker_text())
 		if _tls_smoke and not _print_tls_marker():
+			return
+		if _recipe_ui:
+			_recipe_begin()
 			return
 		if _settlement_ui:
 			_settlement_begin()
@@ -3270,6 +3457,9 @@ func _on_reject(message: Dictionary) -> void:
 	if _phase == Phase.TIME_VOTE_REPLY_WAIT:
 		_on_time_vote_reject(message)
 		return
+	if _recipe_ui and _phase == Phase.RECIPE_WAIT:
+		_on_recipe_reject(message)
+		return
 	if _phase == Phase.SETTLEMENT_UPDATE_WAIT:
 		var code := str(message.get("code", "missing"))
 		_settlement_rejected += 1
@@ -3301,6 +3491,455 @@ func _on_reject(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 	_fail("reject_%s_code=%s" % [_phase_name(), str(message.get("code", "missing"))])
+
+# --- Opt-in workshop recipe UI (`--recipe-ui`) -----------------------------
+
+func _recipe_marker_text(value: String) -> String:
+	return value.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges()
+
+func _recipe_refresh_panel() -> void:
+	if _recipe_panel == null:
+		return
+	_recipe_panel.set_state(
+		_recipe_selected_id,
+		_recipe_selected_name,
+		_recipe_current_id,
+		_recipe_current_name,
+		_recipe_pending_id,
+	)
+	_recipe_panel.set_status(
+		str(_recipe_panel_status.get("kind", "idle")),
+		str(_recipe_panel_status.get("recipe", "")),
+		str(_recipe_panel_status.get("code", "")),
+		str(_recipe_panel_status.get("message", "")),
+	)
+
+func _recipe_set_panel_status(
+	kind: String, recipe_id: String = "", code: String = "", message: String = ""
+) -> void:
+	_recipe_panel_status = {
+		"kind": kind,
+		"recipe": recipe_id,
+		"code": code,
+		"message": message,
+	}
+	_recipe_refresh_panel()
+
+func _recipe_find_building(placement_id: int) -> Dictionary:
+	for building in _buildings:
+		if int(building.get("id", 0)) == placement_id:
+			return building
+	return {}
+
+func _recipe_default_building() -> Dictionary:
+	if _buildings.is_empty():
+		return {}
+	for building in _buildings:
+		if not str(building.get("recipe_id", "")).is_empty():
+			return building
+	return _buildings[0]
+
+func _recipe_begin() -> void:
+	_recipe_action_index = 0
+	_recipe_actions_run = 0
+	_recipe_actions_total = _recipe_actions.size()
+	_recipe_commands_sent = 0
+	_recipe_accepted = 0
+	_recipe_refused = 0
+	_recipe_last_code = ""
+	_recipe_last_message = ""
+	_recipe_pending_placement_id = 0
+	_recipe_pending_recipe_id = ""
+	_recipe_selected_id = 0
+	_recipe_selected_name = ""
+	_recipe_current_id = ""
+	_recipe_current_name = ""
+	_recipe_pending_id = ""
+	var initial := _recipe_default_building()
+	if initial.is_empty():
+		_fail("recipe_ui_no_buildings")
+		return
+	_recipe_apply_selection(initial, false)
+	if _recipe_panel != null:
+		_recipe_panel.open()
+	_phase = Phase.RECIPE_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_recipe_set_panel_status("idle")
+	_set_status("Recipe UI ready.")
+	_refresh_hud()
+	if _recipe_actions.is_empty():
+		# Interactive mode waits for panel buttons; scripted smoke always has
+		# at least one action and fails fast when empty.
+		return
+	_recipe_advance()
+
+## Run one local/scripted recipe action. `apply` blocks in `RECIPE_WAIT` or
+## `RECIPE_SNAPSHOT_SENT` until the server replies; `cancel` disconnects
+## without sending a recipe command.
+func _recipe_advance() -> void:
+	if _finished or not _recipe_ui or _phase != Phase.RECIPE_ACTIVE:
+		return
+	if _recipe_action_index >= _recipe_actions.size():
+		if _recipe_actions.is_empty():
+			_arm_deadline(_timeout_ms)
+			return
+		_recipe_finish()
+		return
+	var action: Dictionary = _recipe_actions[_recipe_action_index]
+	_recipe_action_index += 1
+	_recipe_actions_run += 1
+	match str(action.get("kind", "")):
+		"select":
+			_recipe_select_action(int(action.get("id", 0)))
+		"recipe":
+			_recipe_choose_action(str(action.get("recipe", "")), true)
+		"next":
+			_recipe_cycle_pending_action(1)
+		"prev":
+			_recipe_cycle_pending_action(-1)
+		"apply":
+			_recipe_apply()
+		"cancel":
+			_recipe_finish()
+		_:
+			_fail("recipe_ui_action_invalid")
+
+func _recipe_apply_selection(building: Dictionary, emit_marker: bool) -> void:
+	var placement_id := int(building.get("id", 0))
+	var name := str(building.get("name", ""))
+	var recipe_id := str(building.get("recipe_id", ""))
+	_recipe_selected_id = placement_id
+	_recipe_selected_name = name
+	_recipe_current_id = recipe_id
+	_recipe_current_name = ""
+	_recipe_pending_id = recipe_id
+	_recipe_set_panel_status("idle")
+	if emit_marker:
+		print("MP_RECIPE_UI_SELECT status=ok placement_id=%d name=%s recipe=%s" % [
+			placement_id,
+			_recipe_marker_text(name),
+			recipe_id if not recipe_id.is_empty() else "-",
+		])
+	_refresh_hud()
+
+func _recipe_select_action(placement_id: int) -> void:
+	var building := _recipe_find_building(placement_id)
+	if building.is_empty():
+		_fail("recipe_ui_unknown_placement_%d" % placement_id)
+		return
+	_recipe_apply_selection(building, true)
+	_set_status("Recipe UI: placement #%d selected." % placement_id)
+	_recipe_advance()
+
+func _recipe_choose_action(recipe_id: String, emit_marker: bool) -> void:
+	if recipe_id.is_empty():
+		_fail("recipe_ui_empty_recipe")
+		return
+	_recipe_pending_id = recipe_id
+	_recipe_set_panel_status("pending", recipe_id)
+	if emit_marker:
+		print("MP_RECIPE_UI_PENDING status=ok placement_id=%d recipe=%s applied=0" % [
+			_recipe_selected_id, recipe_id,
+		])
+	_set_status("Recipe selected: %s; not applied." % recipe_id)
+	_recipe_advance()
+
+func _recipe_cycle_pending_action(step: int) -> void:
+	var index := RECIPE_UI_RECIPES.find(_recipe_pending_id)
+	if index < 0:
+		index = RECIPE_UI_RECIPES.find(_recipe_current_id)
+	if index < 0:
+		index = 0 if step >= 0 else RECIPE_UI_RECIPES.size() - 1
+	else:
+		index = posmod(index + step, RECIPE_UI_RECIPES.size())
+	_recipe_choose_action(str(RECIPE_UI_RECIPES[index]), true)
+
+func _recipe_apply() -> void:
+	if _recipe_selected_id < 1:
+		_fail("recipe_ui_no_selection")
+		return
+	if _recipe_pending_id.is_empty():
+		_fail("recipe_ui_no_recipe")
+		return
+	_recipe_pending_placement_id = _recipe_selected_id
+	_recipe_pending_recipe_id = _recipe_pending_id
+	_set_status("Sending recipe %s for placement #%d." % [
+		_recipe_pending_recipe_id, _recipe_pending_placement_id,
+	])
+	if not _send({
+		"type": "set_workshop_recipe",
+		"placement_id": _recipe_pending_placement_id,
+		"recipe_id": _recipe_pending_recipe_id,
+	}):
+		return
+	_recipe_commands_sent += 1
+	_phase = Phase.RECIPE_WAIT
+	_arm_deadline(_timeout_ms)
+
+## Accept one authoritative `set_workshop_recipe_result`. The current recipe is
+## updated only from this server payload; the client then refreshes with
+## `set_interest` before continuing the script.
+func _on_recipe_result(message: Dictionary) -> void:
+	if not _recipe_ui or _phase != Phase.RECIPE_WAIT:
+		_fail("recipe_result_in_%s" % _phase_name())
+		return
+	var tick := int(message.get("tick", -1))
+	if tick != _last_tick + 1:
+		_fail("recipe_result_tick_%d_after_%d" % [tick, _last_tick])
+		return
+	var placement_id := int(message.get("placement_id", 0))
+	if placement_id != _recipe_pending_placement_id:
+		_fail("recipe_result_placement_%d" % placement_id)
+		return
+	var recipe_id := str(message.get("recipe_id", ""))
+	if recipe_id != _recipe_pending_recipe_id:
+		_fail("recipe_result_recipe_%s" % recipe_id)
+		return
+	var recipe_name := str(message.get("recipe_name", ""))
+	if recipe_name.strip_edges().is_empty():
+		_fail("recipe_result_name")
+		return
+	var site_count := int(message.get("site_count", -1))
+	var workshop_sites := int(message.get("workshop_sites", -1))
+	if site_count < 1 or workshop_sites < 1 or workshop_sites > site_count:
+		_fail("recipe_result_site_counts")
+		return
+	var industry_checksum := str(message.get("industry_checksum", ""))
+	var world_checksum := str(message.get("world_checksum", ""))
+	if not _is_hex16(industry_checksum) or not _is_hex16(world_checksum):
+		_fail("recipe_result_checksums")
+		return
+	_recipe_current_id = recipe_id
+	_recipe_current_name = recipe_name
+	_recipe_pending_id = recipe_id
+	var building := _recipe_find_building(placement_id)
+	if not building.is_empty():
+		building["recipe_id"] = recipe_id
+	_recipe_accepted += 1
+	_recipe_pending_placement_id = 0
+	_recipe_pending_recipe_id = ""
+	_store_snapshot(tick, _last_population, _last_balance, world_checksum)
+	_recipe_set_panel_status("accepted", recipe_id)
+	_set_status("Recipe changed to %s." % recipe_id)
+	_refresh_hud()
+	print((
+		"MP_RECIPE_UI_RESULT status=ok placement_id=%d recipe_id=%s"
+		+ " recipe_name=%s site_count=%d workshop_sites=%d"
+		+ " industry_checksum=%s world_checksum=%s tick=%d"
+	) % [
+		placement_id,
+		recipe_id,
+		_recipe_marker_text(recipe_name),
+		site_count,
+		workshop_sites,
+		industry_checksum,
+		world_checksum,
+		tick,
+	])
+	if not _send({
+		"type": "set_interest",
+		"center_x": _center.x,
+		"center_z": _center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.RECIPE_SNAPSHOT_SENT
+	_arm_deadline(_timeout_ms)
+
+## Validate the refreshed interest view reports the accepted recipe on the
+## selected placement. The refreshed view is authoritative for the name/recipe
+## the panel displays; local accepted state was already set from the result.
+func _assert_recipe_refresh() -> bool:
+	var building := _recipe_find_building(_recipe_selected_id)
+	if building.is_empty():
+		_fail("recipe_refresh_missing_building")
+		return false
+	var view_recipe := str(building.get("recipe_id", ""))
+	if view_recipe != _recipe_current_id:
+		_fail("recipe_refresh_recipe_%s" % view_recipe)
+		return false
+	_recipe_selected_name = str(building.get("name", ""))
+	_recipe_refresh_panel()
+	return true
+
+## Server refusal: record the stable code and message, keep the previous
+## authoritative recipe/name/checksums, and continue the script.
+func _on_recipe_reject(message: Dictionary) -> void:
+	var code := str(message.get("code", "missing"))
+	var detail := str(message.get("message", ""))
+	_recipe_refused += 1
+	_recipe_last_code = code
+	_recipe_last_message = detail
+	_recipe_pending_placement_id = 0
+	_recipe_pending_recipe_id = ""
+	_recipe_set_panel_status("refused", _recipe_pending_id, code, detail)
+	_set_status("Recipe refused: %s" % code)
+	_refresh_hud()
+	print((
+		"MP_RECIPE_UI_REJECT status=ok placement_id=%d recipe_id=%s code=%s"
+		+ " message=%s active_recipe=%s tick=%d world_checksum=%s"
+	) % [
+		_recipe_selected_id,
+		_recipe_pending_id,
+		code,
+		_recipe_marker_text(detail),
+		_recipe_current_id if not _recipe_current_id.is_empty() else "-",
+		_last_tick,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	])
+	_phase = Phase.RECIPE_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_recipe_advance()
+
+func _recipe_summary_marker_text() -> String:
+	return (
+		"MP_RECIPE_UI status=ok placement_id=%d name=%s current=%s pending=%s"
+		+ " actions=%d accepted=%d refused=%d commands=%d tick=%d"
+		+ " world_checksum=%s"
+	) % [
+		_recipe_selected_id,
+		_recipe_marker_text(_recipe_selected_name),
+		_recipe_current_id if not _recipe_current_id.is_empty() else "-",
+		_recipe_pending_id if not _recipe_pending_id.is_empty() else "-",
+		_recipe_actions_run,
+		_recipe_accepted,
+		_recipe_refused,
+		_recipe_commands_sent,
+		_last_tick,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	]
+
+func _recipe_panel_a11y_failure(snapshot: Dictionary) -> String:
+	for key in RECIPE_UI_A11Y_KEYS:
+		var entry: Dictionary = snapshot.get(key, {})
+		var label := str(entry.get("name", ""))
+		var description := str(entry.get("description", ""))
+		if label.strip_edges().is_empty() or description.strip_edges().is_empty():
+			return "%s_empty" % key
+		if label.length() > RECIPE_UI_A11Y_LIMIT or description.length() > RECIPE_UI_A11Y_LIMIT:
+			return "%s_length" % key
+		if label.contains("!base.ui.") or description.contains("!base.ui."):
+			return "%s_leak" % key
+	return ""
+
+func _recipe_panel_a11y_checks(snapshot: Dictionary) -> int:
+	var failure := _recipe_panel_a11y_failure(snapshot)
+	if not failure.is_empty():
+		return -1
+	return RECIPE_UI_A11Y_KEYS.size()
+
+## Deterministic smoke coverage for the recipe panel's localized bounded
+## accessibility, tooltips, focusability, and live-region states. Mutates only
+## local panel presentation and restores it before returning.
+func _run_recipe_ui_panel_checks() -> bool:
+	if _recipe_panel == null:
+		_fail("recipe_ui_panel_missing")
+		return false
+	var checks := 0
+	var snap: Dictionary = _recipe_panel.accessibility_snapshot()
+	var count := _recipe_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("recipe_ui_a11y_en_%s" % _recipe_panel_a11y_failure(snap))
+		return false
+	checks += count
+	for key in RECIPE_UI_BUTTON_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if str(entry.get("focus_mode", "")) != "all" or not bool(entry.get("reachable", false)):
+			_fail("recipe_ui_a11y_focus_%s" % key)
+			return false
+		if str(entry.get("tooltip", "")).strip_edges().is_empty():
+			_fail("recipe_ui_a11y_tooltip_%s" % key)
+			return false
+		var button: Button = _recipe_panel.get_node("RecipeUIRows/RecipeUIButtons/RecipeUI" + str(key).capitalize())
+		if button.focus_neighbor_left.is_empty() or button.focus_neighbor_right.is_empty():
+			_fail("recipe_ui_a11y_focus_neighbors_%s" % key)
+			return false
+		checks += 1
+	var focused = get_viewport().gui_get_focus_owner()
+	if focused == null or not _recipe_panel.is_ancestor_of(focused):
+		_fail("recipe_ui_a11y_focus_apply")
+		return false
+	checks += 1
+	for key in RECIPE_UI_DATA_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if not bool(entry.get("text_direction_ltr", false)):
+			_fail("recipe_ui_a11y_data_ltr_%s" % key)
+			return false
+		checks += 1
+	var en_title := str(snap["title"].get("text", ""))
+	var en_prev := str(snap["prev"].get("text", ""))
+	var saved_locale := str(_recipe_panel.snapshot().get("locale", "en"))
+	_recipe_panel.set_locale("de")
+	snap = _recipe_panel.accessibility_snapshot()
+	count = _recipe_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("recipe_ui_a11y_de_%s" % _recipe_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if (
+		str(snap["title"].get("text", "")) == en_title
+		or str(snap["prev"].get("text", "")) == en_prev
+	):
+		_fail("recipe_ui_a11y_de_diff")
+		return false
+	checks += 1
+	_recipe_panel.set_state(
+		1, "Long".repeat(60), "planks", "Planks", "clothing"
+	)
+	_recipe_panel.set_status(
+		"refused", "clothing", "same_recipe", "Message ".repeat(40)
+	)
+	snap = _recipe_panel.accessibility_snapshot()
+	count = _recipe_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("recipe_ui_a11y_long_%s" % _recipe_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if str(snap["status"].get("live", "")) != "assertive":
+		_fail("recipe_ui_a11y_refused_live")
+		return false
+	checks += 1
+	_recipe_panel.set_status("accepted", "clothing")
+	snap = _recipe_panel.accessibility_snapshot()
+	if str(snap["status"].get("live", "")) != "polite":
+		_fail("recipe_ui_a11y_accepted_live")
+		return false
+	checks += 1
+	_recipe_panel.set_locale(saved_locale)
+	_recipe_refresh_panel()
+	print("MP_RECIPE_UI_A11Y status=ok checks=%d" % checks)
+	return true
+
+func _recipe_finish() -> void:
+	if _finished:
+		return
+	if _smoke and not _run_recipe_ui_panel_checks():
+		return
+	_recipe_marker = _recipe_summary_marker_text()
+	print(_recipe_marker)
+	_set_status("Recipe UI complete; disconnecting.")
+	if not _send({"type": "disconnect"}):
+		return
+	_phase = Phase.DISCONNECT_SENT
+	_arm_deadline(_timeout_ms)
+
+func _on_recipe_pending_changed(recipe_id: String) -> void:
+	if not _recipe_ui or _phase != Phase.RECIPE_ACTIVE or not _recipe_actions.is_empty():
+		return
+	_recipe_pending_id = recipe_id
+	_recipe_set_panel_status("pending", recipe_id)
+	_set_status("Recipe selected: %s; not applied." % recipe_id)
+
+func _on_recipe_apply_requested(recipe_id: String) -> void:
+	if not _recipe_ui or _phase != Phase.RECIPE_ACTIVE or not _recipe_actions.is_empty():
+		return
+	_recipe_pending_id = recipe_id
+	_recipe_apply()
+
+func _on_recipe_cancel_requested() -> void:
+	if not _recipe_ui or _phase != Phase.RECIPE_ACTIVE or not _recipe_actions.is_empty():
+		return
+	_recipe_finish()
 
 func _on_goodbye() -> void:
 	if _phase == Phase.CHAT_RECONNECT_WAIT_DISCONNECT:
@@ -6815,12 +7454,40 @@ func _parse_buildings(raw: Variant) -> Dictionary:
 					"truncated": false,
 					"error": INTEREST_REVISION_TYPE,
 				}
+			var building_name := ""
+			if entry.has("name"):
+				var raw_name: Variant = entry["name"]
+				if typeof(raw_name) != TYPE_STRING:
+					return {
+						"buildings": [],
+						"truncated": false,
+						"error": INTEREST_BUILDING_NAME_TYPE,
+					}
+				building_name = str(raw_name)
+			var building_recipe := ""
+			if entry.has("recipe_id"):
+				var raw_recipe: Variant = entry["recipe_id"]
+				if typeof(raw_recipe) != TYPE_STRING:
+					return {
+						"buildings": [],
+						"truncated": false,
+						"error": INTEREST_BUILDING_RECIPE_TYPE,
+					}
+				building_recipe = str(raw_recipe)
+				if building_recipe.length() > RECIPE_UI_MAX_RECIPE_CHARS:
+					return {
+						"buildings": [],
+						"truncated": false,
+						"error": INTEREST_BUILDING_RECIPE_TYPE,
+					}
 			buildings.append(
 				{
 					"id": int(entry.get("id", 0)),
 					"center": Vector2(float(center_raw[0]), float(center_raw[1])),
 					"radius_m": radius_m,
 					"placement_revision": int(revision_info.get("value", 0)),
+					"name": building_name,
+					"recipe_id": building_recipe,
 				}
 			)
 	buildings.sort_custom(
@@ -6869,6 +7536,26 @@ func _mix_low(state: int, value: int) -> int:
 
 func _mix_high(state: int, value: int) -> int:
 	return ((state + (value & 0xFFFFFFFF) + 1) * InterestRender.FNV_PRIME) & 0xFFFFFFFF
+
+## Recipe mode runs against a placement-backed fixture world, so the view has
+## the authoritative placement building count instead of the synthetic four.
+func _assert_recipe_main_view() -> bool:
+	if _roads.size() != ROAD_PLAN.size() or _truncated:
+		_fail("assert_recipe_main_roads_%d" % _roads.size())
+		return false
+	if _road_count() != ROAD_PLAN.size():
+		_fail("assert_recipe_main_road_render_%d" % _road_count())
+		return false
+	if _buildings.is_empty() or _buildings_truncated:
+		_fail("assert_recipe_main_buildings_%d" % _buildings.size())
+		return false
+	if _building_count() != _buildings.size():
+		_fail("assert_recipe_main_building_render_%d" % _building_count())
+		return false
+	if _camera == null or _grid_lines <= 0:
+		_fail("assert_recipe_main_scene_nodes")
+		return false
+	return _assert_hud_fields()
 
 ## Deterministic smoke assertions on the CPU-side data, never on GPU-side
 ## `MultiMesh` transforms (headless Godot returns identity there).
@@ -7242,6 +7929,9 @@ func set_locale(code: String) -> String:
 	if _time_vote_panel != null and is_instance_valid(_time_vote_panel) \
 			and _time_vote_panel.has_method("set_locale"):
 		_time_vote_panel.set_locale(resolved)
+	if _recipe_panel != null and is_instance_valid(_recipe_panel) \
+			and _recipe_panel.has_method("set_locale"):
+		_recipe_panel.set_locale(resolved)
 	_apply_ui_direction()
 	return resolved
 
@@ -7262,6 +7952,9 @@ func apply_direction(direction: String) -> void:
 	if _time_vote_panel != null and is_instance_valid(_time_vote_panel) \
 			and _time_vote_panel.has_method("apply_direction"):
 		_time_vote_panel.apply_direction(normalized)
+	if _recipe_panel != null and is_instance_valid(_recipe_panel) \
+			and _recipe_panel.has_method("apply_direction"):
+		_recipe_panel.apply_direction(normalized)
 
 
 func _apply_ui_direction() -> void:
@@ -7535,6 +8228,14 @@ func _phase_name() -> String:
 			return "ui_locks_wait"
 		Phase.UI_ACTIVE:
 			return "ui_active"
+		Phase.RECIPE_ACTIVE:
+			return "recipe_active"
+		Phase.RECIPE_WAIT:
+			return "recipe_wait"
+		Phase.RECIPE_SNAPSHOT_SENT:
+			return "recipe_snapshot_sent"
+		Phase.RECIPE_VIEW_WAIT:
+			return "recipe_view_wait"
 		Phase.PLACE_SENT:
 			return "place_sent"
 		Phase.MOVE_SENT:
