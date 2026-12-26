@@ -35,7 +35,7 @@ use townsmith_server::listen::{
 };
 use townsmith_server::live_roundtrip::{run_live_pack_roundtrip_smoke, LIVE_ROUNDTRIP_PACK};
 use townsmith_server::load_smoke;
-use townsmith_server::move_smoke::run_move_smoke;
+use townsmith_server::move_smoke::{run_move_smoke, write_move_fixture};
 use townsmith_server::placement::{
     run_dep_activation_smoke, run_placement_smoke, write_placement_fixture,
 };
@@ -3496,6 +3496,9 @@ fn print_usage() {
             "  --recipe-fixture PATH      Write a deterministic save with placements 1\n",
             "                             (planks workshop), 2 (farm), 3 (no site) and an\n",
             "                             industry store, then print SERVER_RECIPE_FIXTURE\n",
+            "  --move-fixture PATH        Write a deterministic save with placements 1-3\n",
+            "                             completed and placement 4 on an open construction\n",
+            "                             site, then print SERVER_MOVE_FIXTURE\n",
             "\n",
             "--content-registry and --content-ids are independent process configuration;\n",
             "neither is saved, and a loaded world starts from the base-only registry.\n",
@@ -3788,8 +3791,9 @@ fn main() {
     if has_flag("--move-smoke") {
         match run_move_smoke() {
             Ok(report) => println!(
-                "SERVER_MOVE status=ok placed={} moved={} overlap={} policy={} funds={} unauthorized={} save={} reload={} checksum={}",
+                "SERVER_MOVE status=ok placed={} incomplete={} moved={} overlap={} policy={} funds={} unauthorized={} save={} reload={} checksum={}",
                 u8::from(report.placed),
+                u8::from(report.incomplete),
                 u8::from(report.moved),
                 u8::from(report.overlap),
                 u8::from(report.policy),
@@ -3959,6 +3963,25 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_RECIPE_FIXTURE status=error error={error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+
+    if let Some(path) = arg_value("--move-fixture") {
+        let path = PathBuf::from(&path);
+        match write_move_fixture(&path) {
+            Ok(report) => println!(
+                "SERVER_MOVE_FIXTURE status=ok placed={} completed={} incomplete={} placement_checksum={} checksum={}",
+                report.placed,
+                report.completed,
+                report.incomplete,
+                report.placement_checksum,
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("SERVER_MOVE_FIXTURE status=error error={error}");
                 std::process::exit(2);
             }
         }

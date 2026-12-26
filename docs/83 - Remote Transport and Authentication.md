@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-31
+updated: 2026-12-26
 tags:
   - townsmith
   - multiplayer
@@ -357,7 +357,7 @@ Accept D-041 before the first non-loopback listener, account file, or token issu
 
 ### Additive move command (2026-12-28)
 
-`move_building { placement_id, x, z, rotation }` is an additive protocol-v1 command (docs/101 B-134). It does not change `hello`, `welcome`, `resume`, `auth_join`, `PROTOCOL_VERSION`, or any frozen v1 frame; it is authorized by the existing per-session role matrix (Mayor; `role.forbidden` otherwise, including Viewer), consumes the same per-session token bucket, and is audited as `move_building` on the existing 256-entry ring. Ban/eviction checks run before it like every non-exit command, and the listener journals it through the same decoded-command path. The transport-only session rejects it with `MOVE_UNAVAILABLE` without mutation. The move applies the existing placement rules, charges nothing, and returns the additive `move_building_result` message; the full command contract is in [[05 - Multiplayer]]. The Godot multiplayer client does not send it yet.
+`move_building { placement_id, x, z, rotation }` is an additive protocol-v1 command (docs/101 B-134). It does not change `hello`, `welcome`, `resume`, `auth_join`, `PROTOCOL_VERSION`, or any frozen v1 frame; it is authorized by the existing per-session role matrix (Mayor; `role.forbidden` otherwise, including Viewer), consumes the same per-session token bucket, and is audited as `move_building` on the existing 256-entry ring. Ban/eviction checks run before it like every non-exit command, and the listener journals it through the same decoded-command path. The transport-only session rejects it with `MOVE_UNAVAILABLE` without mutation. The move applies the existing placement rules, refuses an open/incomplete construction site with `MOVE_NOT_COMPLETED` before policy or mutation (completed sites, no-site placements, and exact no-op stay accepted), charges nothing, and returns the additive `move_building_result` message; the full command contract is in [[05 - Multiplayer]]. The Godot multiplayer client sends it through the opt-in `--move-id` path and the scripted `--place-ui` move tokens.
 
 
 ## Account CLI (2026-11-30)

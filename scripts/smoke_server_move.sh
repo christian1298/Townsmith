@@ -17,7 +17,7 @@ if [[ "$FIRST" != "$SECOND" ]]; then
 	echo "SERVER_MOVE not deterministic: first=$FIRST second=$SECOND" >&2
 	exit 1
 fi
-if [[ ! "$FIRST" =~ ^SERVER_MOVE\ status=ok\ placed=1\ moved=1\ overlap=1\ policy=1\ funds=1\ unauthorized=1\ save=1\ reload=1\ checksum=[0-9a-f]{16}$ ]]; then
+if [[ ! "$FIRST" =~ ^SERVER_MOVE\ status=ok\ placed=1\ incomplete=1\ moved=1\ overlap=1\ policy=1\ funds=1\ unauthorized=1\ save=1\ reload=1\ checksum=[0-9a-f]{16}$ ]]; then
 	echo "unexpected SERVER_MOVE marker: $FIRST" >&2
 	exit 1
 fi

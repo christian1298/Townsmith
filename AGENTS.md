@@ -332,8 +332,11 @@ cargo run --release -p townsmith-server -- --placement-smoke
 # Prints SERVER_PLACEMENT placed=1 duplicate=1 policy=1 funds=1 overlap=1 save=1 reload=1 checksum=<hex> status=ok
 # Additive authoritative building move (free relocation, policy/lock/role gates, save/load)
 cargo run --release -p townsmith-server -- --move-smoke
-# Prints SERVER_MOVE status=ok placed=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
+# Prints SERVER_MOVE status=ok placed=1 incomplete=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
 ./scripts/smoke_server_move.sh   # runs --move-smoke twice and requires identical markers
+# Write a deterministic save with completed placements 1-3 and open placement 4
+cargo run --release -p townsmith-server -- --move-fixture /abs/move-world.json
+# Prints SERVER_MOVE_FIXTURE status=ok placed=4 completed=3 incomplete=1 placement_checksum=<hex> checksum=<hex>
 # Write/insert the 3D client fixture package into an absolute content-addressed library
 cargo run --release -p townsmith-server -- --placement-fixture /abs/client-library
 # Prints SERVER_PLACEMENT_FIXTURE hash=blake3:<64 hex> status=ok

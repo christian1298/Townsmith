@@ -2167,10 +2167,11 @@ impl ServerWorld {
     ///
     /// When the world has an authoritative placement store with at least one
     /// record, the view is placement-backed: every placement is a candidate
-    /// (v1 does not model completion, so a construction site is included), its
-    /// centre is `[center.x, center.z]`, and its radius is half the larger
-    /// rotated footprint side as a render hint. Records are filtered by the
-    /// same inclusive interest circle and capped at [`MAX_INTEREST_BUILDINGS`].
+    /// (interest filtering does not check construction completion, so an open
+    /// site is included), its centre is `[center.x, center.z]`, and its radius
+    /// is half the larger rotated footprint side as a render hint. Records are
+    /// filtered by the same inclusive interest circle and capped at
+    /// [`MAX_INTEREST_BUILDINGS`].
     ///
     /// A world with no store, or an empty one, keeps the deterministic
     /// synthetic fixture used before D-032: [`synthetic_building`] on a fixed
@@ -4322,9 +4323,15 @@ impl ServerWorld {
     ///    ([`crate::protocol::codes::BLUEPRINT_LOCKED`], Admin bypass);
     /// 4. D-033 settlement `build` permission at the origin and destination;
     /// 5. idempotency: moving to the placement's own current anchor/rotation
-    ///    returns the existing record without advancing the tick;
-    /// 6. district policy at the destination;
-    /// 7. core geometry: bounds, terrain, structure, and overlap with other
+    ///    returns the existing record without advancing the tick, even if its
+    ///    construction site is still open;
+    /// 6. construction completion: a placement with a construction site in the
+    ///    world's store refuses with
+    ///    [`crate::protocol::codes::MOVE_NOT_COMPLETED`] while the site is not
+    ///    complete. A completed site and a placement with no matching site
+    ///    (including a world without a construction store) pass;
+    /// 7. district policy at the destination;
+    /// 8. core geometry: bounds, terrain, structure, and overlap with other
     ///    placements (never itself).
     fn apply_move_building(
         &mut self,
@@ -4398,6 +4405,25 @@ impl ServerWorld {
                 charge: 0.0,
                 placement: placement_view(&placement),
             });
+        }
+        // An open construction site blocks relocation before policy or any
+        // store mutation. Completed sites and no-site placements (including a
+        // world without a construction store) stay movable; the exact no-op
+        // above already returned without consulting this gate.
+        if let Some(site) = self
+            .construction
+            .as_ref()
+            .and_then(|store| store.site(placement_id))
+        {
+            if !site.is_complete() {
+                return reject_with(
+                    crate::protocol::codes::MOVE_NOT_COMPLETED,
+                    format!(
+                        "placement {placement_id} has an incomplete construction site (phase {})",
+                        site.phase.code()
+                    ),
+                );
+            }
         }
         if let Some(policies) = self.policies.as_ref() {
             if policies.seed == self.seed {
@@ -13168,6 +13194,21 @@ mod tests {
         }
     }
 
+    /// Mark one placement's construction site complete for tests that need a
+    /// movable (completed) placement without simulating the build loop.
+    fn complete_construction_site(world: &mut ServerWorld, placement_id: u64) {
+        let site = world
+            .construction
+            .as_mut()
+            .and_then(|store| store.site_mut(placement_id))
+            .expect("construction site exists");
+        site.phase = ConstructionPhase::Complete;
+        site.phase_progress = 1.0;
+        site.crew_required = 0;
+        site.crew_assigned = 0;
+        site.completed_at_s = Some(0.0);
+    }
+
     fn expect_move_result(message: &ServerMessage) -> (&PlacementView, u64, &str, &str, f64) {
         match message {
             ServerMessage::MoveBuildingResult {
@@ -13197,6 +13238,7 @@ mod tests {
         let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
         let (view, _, _, _) = expect_placement_result(&placed);
         let id = view.id;
+        complete_construction_site(&mut world, id);
         {
             let store = world.placements.as_mut().expect("placements");
             let record = store
@@ -13300,6 +13342,7 @@ mod tests {
         let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
         let (view, ..) = expect_placement_result(&placed);
         let id = view.id;
+        complete_construction_site(&mut world, id);
 
         let first = world.apply(&move_building(id, 64.0, 0.0, 90));
         let (_, tick, placement_checksum, world_checksum, _) = expect_move_result(&first);
@@ -13322,6 +13365,196 @@ mod tests {
     }
 
     #[test]
+    fn move_building_refuses_open_construction_site_without_mutation() {
+        let dir = PlacementTempDir::new("move-incomplete");
+        let hash = write_test_package(&dir, "townsmith:move_incomplete", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        let id = view.id;
+        assert_eq!(
+            world
+                .construction
+                .as_ref()
+                .and_then(|store| store.site(id))
+                .map(|site| site.phase),
+            Some(ConstructionPhase::Survey)
+        );
+        // A denying destination policy must not mask the completion refusal.
+        let mut policies = DistrictPolicyStore::new(SEED);
+        policies
+            .create(&DistrictPolicyRequest {
+                name: "No Move".to_string(),
+                center: [256.0, 0.0],
+                radius_m: 32.0,
+                tax_multiplier: 1.0,
+                service_funding: 1.0,
+                construction_allowed: false,
+                blueprint_allowlist: BTreeSet::new(),
+            })
+            .expect("policy");
+        world.set_policy_registry(policies).expect("registry");
+
+        let before = placement_state(&world);
+        let rejected = world.apply(&move_building(id, 64.0, 0.0, 0));
+        assert_eq!(
+            rejection_code(&rejected),
+            protocol_codes::MOVE_NOT_COMPLETED,
+            "an open site must refuse with the stable code: {rejected:?}"
+        );
+        assert_eq!(placement_state(&world), before);
+        let stored = world
+            .placements
+            .as_ref()
+            .and_then(|store| store.placements.iter().find(|p| p.id == id))
+            .expect("stored placement");
+        assert_eq!(stored.center[0], 0.0);
+        assert_eq!(stored.rotation_deg, 0);
+        let audit = world.audit_state();
+        let last = audit.last().expect("move audit entry");
+        assert_eq!(last.tag, "move_building");
+        assert_eq!(last.code, protocol_codes::MOVE_NOT_COMPLETED);
+        assert!(!last.accepted());
+        assert!(!audit
+            .iter()
+            .any(|entry| entry.tag == "move_building" && entry.code == AUDIT_ACCEPTED));
+
+        // The gate runs before destination policy.
+        let policy_probe = world.apply(&move_building(id, 256.0, 0.0, 0));
+        assert_eq!(
+            rejection_code(&policy_probe),
+            protocol_codes::MOVE_NOT_COMPLETED
+        );
+        assert_eq!(placement_state(&world), before);
+
+        // An exact no-op stays an idempotent success even while incomplete.
+        let noop = world.apply(&move_building(id, 0.0, 0.0, 0));
+        let (noop_view, noop_tick, noop_placement, noop_world, noop_charge) =
+            expect_move_result(&noop);
+        assert_eq!(noop_view.id, id);
+        assert_eq!(noop_view.center[0], 0.0);
+        assert_eq!(noop_view.rotation_deg, 0);
+        assert_eq!(noop_tick, before.1);
+        assert_eq!(noop_charge, 0.0);
+        assert_eq!(noop_placement, format!("{:016x}", before.3));
+        assert_eq!(noop_world, before.0);
+        assert_eq!(placement_state(&world), before);
+
+        // A completed site becomes movable and the site stays untouched.
+        complete_construction_site(&mut world, id);
+        let site_before = world
+            .construction
+            .as_ref()
+            .and_then(|store| store.site(id))
+            .cloned()
+            .expect("site");
+        let balance_before = world.economy.balance;
+        let tick_before = world.tick;
+        let moved = world.apply(&move_building(id, 128.0, 0.0, 90));
+        let (moved_view, tick, placement_checksum, world_checksum, charge) =
+            expect_move_result(&moved);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, tick_before + 1);
+        assert_eq!(moved_view.id, id);
+        assert_eq!(moved_view.center[0], 128.0);
+        assert_eq!(moved_view.center[2], 0.0);
+        assert_eq!(moved_view.rotation_deg, 90);
+        assert_eq!(moved_view.blueprint_hash, hash);
+        assert_eq!(moved_view.blueprint_id, view.blueprint_id);
+        assert_eq!(moved_view.name, view.name);
+        assert_eq!(moved_view.material_cost, view.material_cost);
+        assert_eq!(moved_view.resident_capacity, view.resident_capacity);
+        assert_eq!(moved_view.job_slots, view.job_slots);
+        assert_eq!(moved_view.solid_voxels, view.solid_voxels);
+        assert_eq!(moved_view.footprint_m, [view.bounds_m[2], view.bounds_m[0]]);
+        assert_eq!(world.economy.balance, balance_before);
+        assert_eq!(
+            world
+                .construction
+                .as_ref()
+                .and_then(|store| store.site(id))
+                .cloned(),
+            Some(site_before)
+        );
+        assert_eq!(
+            placement_checksum,
+            format!("{:016x}", world.placements.as_ref().unwrap().checksum())
+        );
+        assert_eq!(world_checksum, world.checksum());
+    }
+
+    #[test]
+    fn move_building_allows_no_site_placements_and_keeps_existing_gates() {
+        let dir = PlacementTempDir::new("move-no-site");
+        let hash = write_test_package(&dir, "townsmith:move_no_site", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        let id = view.id;
+
+        // A placement with no matching construction-site entry stays movable.
+        assert!(world
+            .construction
+            .as_mut()
+            .expect("construction")
+            .remove_site(id));
+        let tick_before = world.tick;
+        let balance_before = world.economy.balance;
+        let moved = world.apply(&move_building(id, 64.0, 0.0, 0));
+        let (moved_view, tick, _, _, charge) = expect_move_result(&moved);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, tick_before + 1);
+        assert_eq!(moved_view.center[0], 64.0);
+        assert_eq!(world.economy.balance, balance_before);
+        assert!(world.construction.as_ref().unwrap().site(id).is_none());
+
+        // A world without a construction store also passes the gate.
+        world.construction = None;
+        let tick_before = world.tick;
+        let moved = world.apply(&move_building(id, 128.0, 0.0, 0));
+        let (moved_view, tick, _, _, charge) = expect_move_result(&moved);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, tick_before + 1);
+        assert_eq!(moved_view.center[0], 128.0);
+        assert!(world.construction.is_none());
+
+        // Placement, lock, role, and read-only behavior stay unchanged for a
+        // no-site placement.
+        let mut policies = DistrictPolicyStore::new(SEED);
+        policies
+            .create(&DistrictPolicyRequest {
+                name: "No Move".to_string(),
+                center: [256.0, 0.0],
+                radius_m: 32.0,
+                tax_multiplier: 1.0,
+                service_funding: 1.0,
+                construction_allowed: false,
+                blueprint_allowlist: BTreeSet::new(),
+            })
+            .expect("policy");
+        world.set_policy_registry(policies).expect("registry");
+        let before = placement_state(&world);
+        let denied = world.apply(&move_building(id, 256.0, 0.0, 0));
+        assert_eq!(
+            rejection_code(&denied),
+            protocol_codes::PLACEMENT_POLICY_DENIED
+        );
+        assert_eq!(placement_state(&world), before);
+
+        world.set_content_read_only(true);
+        let denied = world.apply(&move_building(id, 192.0, 0.0, 0));
+        assert_eq!(rejection_code(&denied), protocol_codes::CONTENT_READ_ONLY);
+        assert_eq!(placement_state(&world), before);
+        world.set_content_read_only(false);
+
+        world.set_role(ClientRole::Viewer);
+        let denied = world.apply(&move_building(id, 192.0, 0.0, 0));
+        assert_eq!(rejection_code(&denied), codes::FORBIDDEN);
+        assert_eq!(placement_state(&world), before);
+        world.set_role(ClientRole::Mayor);
+    }
+
+    #[test]
     fn move_building_rejects_unknown_invalid_overlap_and_policy_without_mutation() {
         let dir = PlacementTempDir::new("move-reject");
         let hash = write_test_package(&dir, "townsmith:move_reject", 1_000.0, None);
@@ -13329,6 +13562,7 @@ mod tests {
         let first = world.apply(&place(&hash, 0.0, 0.0, 0));
         let (first_view, ..) = expect_placement_result(&first);
         let id = first_view.id;
+        complete_construction_site(&mut world, id);
         assert!(matches!(
             world.apply(&place(&hash, 16.0, 0.0, 0)),
             ServerMessage::PlaceBlueprintResult { .. }
@@ -13414,6 +13648,7 @@ mod tests {
         let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
         let (view, ..) = expect_placement_result(&placed);
         let id = view.id;
+        complete_construction_site(&mut world, id);
 
         // Viewer cannot move and nothing mutates.
         world.set_role(ClientRole::Viewer);
@@ -13424,6 +13659,16 @@ mod tests {
         );
         assert_eq!(placement_state(&world), before);
         world.set_role(ClientRole::Mayor);
+
+        // The content-read-only freeze still refuses a completed move.
+        world.set_content_read_only(true);
+        let before = placement_state(&world);
+        expect_reject(
+            &world.apply(&move_building(id, 64.0, 0.0, 0)),
+            protocol_codes::CONTENT_READ_ONLY,
+        );
+        assert_eq!(placement_state(&world), before);
+        world.set_content_read_only(false);
 
         // Another player's live blueprint lock blocks the move.
         let alice = world.open_connection();
@@ -13473,6 +13718,7 @@ mod tests {
         let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
         let (view, ..) = expect_placement_result(&placed);
         let id = view.id;
+        complete_construction_site(&mut world, id);
 
         let mut limited = false;
         for _ in 0..(RATE_BURST_CREDITS * 4) {

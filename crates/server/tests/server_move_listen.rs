@@ -1,16 +1,19 @@
 //! Authoritative building move over a real loopback listener.
 //!
 //! Drives one real TCP client against [`run_listen`] with a temporary
-//! pre-seeded blueprint library and save path:
+//! pre-seeded blueprint library, a deterministic move fixture save (completed
+//! placements 1–3, incomplete placement 4), and a save path:
 //!
-//! 1. `hello` then `place_blueprint` at `(0, 0)`;
-//! 2. `move_building` to `(64, 0)` rotated 90° returns `move_building_result`
-//!    with the same id/hash, `charge = 0.0`, and changed checksums;
+//! 1. `hello` then `place_blueprint` at `(32, 0)` creates the open placement 5;
+//! 2. `move_building` of completed placement 1 to `(64, 0)` rotated 90°
+//!    returns `move_building_result` with the same id/hash, `charge = 0.0`,
+//!    and changed checksums;
 //! 3. an exact repeat is idempotent (same tick and checksums);
-//! 4. an unknown placement id rejects with `MOVE_UNKNOWN_PLACEMENT` without
-//!    moving the checksum;
+//! 4. moving open placement 5 rejects with `MOVE_NOT_COMPLETED`, and an
+//!    unknown placement id rejects with `MOVE_UNKNOWN_PLACEMENT`, both without
+//!    moving tick or checksum;
 //! 5. existing commands (`set_tax`, `server_status`) still work, and the
-//!    disconnect save reloads with the moved placement.
+//!    disconnect save reloads with the moved placement and open site.
 //!
 //! Everything is response-driven, deterministic, and bounded by socket
 //! timeouts; no sleeps or wall-clock assertions.
@@ -22,7 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use townsmith_server::listen::{run_listen, ListenConfig};
-use townsmith_server::placement::{write_placement_fixture, PLACEMENT_SMOKE_SEED};
+use townsmith_server::move_smoke::write_move_fixture;
+use townsmith_server::placement::write_placement_fixture;
 use townsmith_server::protocol::{
     codes, read_json_frame, write_json_frame, ClientCommand, ServerMessage, PROTOCOL_VERSION,
     SESSION_IO_TIMEOUT,
@@ -91,7 +95,9 @@ struct Outcome {
     moved_checksum: String,
     repeat_tick: u64,
     repeat_checksum: String,
+    incomplete_code: String,
     unknown_code: String,
+    refusals_unchanged: bool,
     status_tick: u64,
     status_checksum: String,
     placements: u32,
@@ -102,9 +108,17 @@ fn run_scenario() -> Outcome {
     let library = TempDir::new("library");
     let save_dir = TempDir::new("save");
     let hash = write_placement_fixture(library.path()).expect("fixture");
+    let fixture_path = save_dir.path().join("move-fixture.json");
+    let fixture = write_move_fixture(&fixture_path).expect("move fixture");
+    assert_eq!(fixture.placed, 4);
+    assert_eq!(fixture.completed, 3);
+    assert_eq!(fixture.incomplete, 1);
     let save_path = save_dir.path().join(SAVE_NAME);
 
-    let mut world = ServerWorld::with_role(PLACEMENT_SMOKE_SEED, ClientRole::Mayor);
+    let mut world = ServerWorld::load_from(&fixture_path)
+        .expect("load move fixture")
+        .world;
+    world.set_role(ClientRole::Mayor);
     world
         .set_blueprint_library(library.path().to_path_buf())
         .expect("configure library");
@@ -131,15 +145,18 @@ fn run_scenario() -> Outcome {
 
     client.send(&ClientCommand::PlaceBlueprint {
         blueprint_hash: hash.clone(),
-        x: 0.0,
+        x: 32.0,
         z: 0.0,
         rotation: 0,
     });
-    let placement_id = match client.recv() {
+    let open_placement_id = match client.recv() {
         ServerMessage::PlaceBlueprintResult { placement_id, .. } => placement_id,
         other => panic!("expected place_blueprint_result, got {other:?}"),
     };
+    assert_eq!(open_placement_id, 5);
 
+    // Placement 1 is a completed fixture placement; the move is accepted.
+    let placement_id = 1;
     client.send(&ClientCommand::MoveBuilding {
         placement_id,
         x: 64.0,
@@ -200,6 +217,24 @@ fn run_scenario() -> Outcome {
     assert_eq!(repeat_tick, moved_tick);
     assert_eq!(repeat_checksum, moved_checksum);
 
+    client.send(&ClientCommand::ServerStatus);
+    let (before_tick, before_checksum) = match client.recv() {
+        ServerMessage::ServerStatus { tick, checksum, .. } => (tick, checksum),
+        other => panic!("expected server_status before refusals, got {other:?}"),
+    };
+
+    client.send(&ClientCommand::MoveBuilding {
+        placement_id: open_placement_id,
+        x: 64.0,
+        z: 32.0,
+        rotation: 0,
+    });
+    let incomplete_code = match client.recv() {
+        ServerMessage::Reject { code, .. } => code,
+        other => panic!("expected incomplete-construction rejection, got {other:?}"),
+    };
+    assert_eq!(incomplete_code, codes::MOVE_NOT_COMPLETED);
+
     client.send(&ClientCommand::MoveBuilding {
         placement_id: 9_999,
         x: 32.0,
@@ -211,6 +246,14 @@ fn run_scenario() -> Outcome {
         other => panic!("expected unknown-placement rejection, got {other:?}"),
     };
     assert_eq!(unknown_code, codes::MOVE_UNKNOWN_PLACEMENT);
+
+    client.send(&ClientCommand::ServerStatus);
+    let (after_refusal_tick, after_refusal_checksum) = match client.recv() {
+        ServerMessage::ServerStatus { tick, checksum, .. } => (tick, checksum),
+        other => panic!("expected server_status after refusals, got {other:?}"),
+    };
+    let refusals_unchanged =
+        before_tick == after_refusal_tick && before_checksum == after_refusal_checksum;
 
     // Old protocol commands still work on the same session.
     client.send(&ClientCommand::SetTax {
@@ -249,8 +292,22 @@ fn run_scenario() -> Outcome {
         .placements
         .as_ref()
         .and_then(|store| store.placements.iter().find(|p| p.id == placement_id));
+    let open_site_present = loaded
+        .world
+        .construction
+        .as_ref()
+        .and_then(|store| store.site(open_placement_id))
+        .is_some_and(|site| !site.is_complete());
+    let completed_site_present = loaded
+        .world
+        .construction
+        .as_ref()
+        .and_then(|store| store.site(placement_id))
+        .is_some_and(|site| site.is_complete());
     let reloaded_matches = loaded.world.checksum() == status_checksum
         && loaded.world.construction.is_some()
+        && open_site_present
+        && completed_site_present
         && record.is_some_and(|placement| {
             placement.center[0] == 64.0
                 && placement.center[2] == 0.0
@@ -264,7 +321,9 @@ fn run_scenario() -> Outcome {
         moved_checksum,
         repeat_tick,
         repeat_checksum,
+        incomplete_code,
         unknown_code,
+        refusals_unchanged,
         status_tick,
         status_checksum,
         placements,
@@ -278,7 +337,10 @@ fn listen_move_building_is_authoritative_and_deterministic() {
     let second = run_scenario();
     assert_eq!(first, second, "two runs must agree");
     assert!(first.reloaded_matches);
-    assert_eq!(first.placements, 1);
+    assert!(first.refusals_unchanged);
+    assert_eq!(first.incomplete_code, codes::MOVE_NOT_COMPLETED);
+    assert_eq!(first.unknown_code, codes::MOVE_UNKNOWN_PLACEMENT);
+    assert_eq!(first.placements, 5);
     assert_eq!(first.repeat_tick, first.moved_tick);
     println!(
         "SERVER_MOVE_LISTEN tick={} checksum={} status=ok",
