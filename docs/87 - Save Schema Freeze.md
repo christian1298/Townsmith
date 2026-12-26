@@ -2,7 +2,7 @@
 title: Save Schema Freeze
 project: Townsmith
 status: accepted
-updated: 2026-12-21
+updated: 2026-12-26
 tags:
   - townsmith
   - persistence
@@ -62,6 +62,7 @@ A future server schema bump requires:
 | Construction | `construction` | Optional; a missing site list is treated as empty. |
 | Players | `players` | Optional address book; stable `PlayerId` values are per save. |
 | Settlements | `settlements` | Optional store; ownership, membership, roles, and tax rate are additive and versioned by the store's own `format_version`. |
+| Industry | `industry` | Optional `IndustryStore` (workshop sites and recipes); omitted when the world has no industry store. Present values validate their own seed (`save.seed_mismatch`, field `industry`) and store invariants (`save.invalid_industry`). |
 | Placement edits | `placement_edits` | Optional array, skipped when empty. Each entry carries `version`, `placement_id`, `blueprint_hash`, `edit_revision`, and parallel `edits`/`revisions` arrays. Excluded from the world checksum. |
 | Journal | operator sidecar | **Not saved.** `next_seq`, entries, segments, snapshots, and the boundary ring are process/operator state. |
 | Rollback | `rollback_epoch` | **Not saved.** In-memory only; restored sessions keep it, a reload starts at 0. |
@@ -104,6 +105,10 @@ The server write path rejects a serialized document above 256 MiB with `save.too
 `--save-rotate N` keeps `world.json.bak.1 … .N` beside the primary. The format is
 unchanged: numbered files are byte-identical older generations and are **never**
 loaded automatically. A load reads `world.json`, then `world.json.bak` only.
+
+## Optional industry store (2026-12-26)
+
+Wave 106 Task 1 (#1371) added the additive optional `ServerSave.industry: Option<core_city::industry::IndustryStore>` field (`#[serde(default, skip_serializing_if = "Option::is_none")]`). The existing core `IndustryStore` is preserved through the authoritative `set_workshop_recipe` command and normal save/load; a world with no industry store omits the key, so legacy and base-only saves stay byte-identical. A present store must match the world seed (`save.seed_mismatch` with field `industry`) and pass `IndustryStore::validate()` (`save.invalid_industry`). Outer `format_version` is unchanged at v1 (outer v2 remains the bridge content envelope; outer v3 remains the D-045 live-pack server envelope).
 
 ## Save migration check JSON (2026-12-21)
 
