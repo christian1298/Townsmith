@@ -565,7 +565,7 @@ func _check_a11y(phase: String, compare_baseline: bool) -> void:
 	_check(_panel._a11y_no_leak(snap), phase + ".no_leak")
 	var entries: Dictionary = snap["entries"]
 	var counts: Dictionary = snap["counts"]
-	_check(int(counts["total"]) == 42, phase + ".entry_count")
+	_check(int(counts["total"]) == 43, phase + ".entry_count")
 	_check((counts["unlabelled"] as Array).is_empty(), phase + ".all_labelled")
 	_check(int(counts["max_description"]) <= 200, phase + ".bound")
 	if compare_baseline:

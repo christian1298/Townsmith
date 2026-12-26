@@ -7,13 +7,15 @@ extends Node
 ## `copper:age` pack: no-live-pack state first, then seeds the live slot,
 ## checks pack identity, all six kinds + All counts/order/parity, row details
 ## and single-read parity, cursor paging forward/back without duplicates or
-## loss, exact-limit/short pages, empty/missing/error states, read-only
-## behavior and clear-to-base, EN/DE/pseudo bounds, RTL mirror/restore,
-## focus/gamepad/keyboard flow, 200% layout overflow, theme replay, and a final
-## clear back to the no-live-pack state.
+## loss, exact-limit/short pages, whole-kind search/filter paging/cap/matching
+## and InputEventKey isolation, Copy/Export TSV bounds/escaping/missing
+## markers/atomic write/honest clipboard/IO failures, empty/missing/error
+## states, read-only behavior and clear-to-base, EN/DE/pseudo bounds, RTL
+## mirror/restore, focus/gamepad/keyboard flow, 200% layout overflow, theme
+## replay, and a final clear back to the no-live-pack state.
 ##
 ## Prints:
-##   CONTENT_BROWSER status=ok checks=<n> pack=copper:age version=0.1.0 kinds=6 all=11 parity=1 paging=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1
+##   CONTENT_BROWSER status=ok checks=<n> pack=copper:age version=0.1.0 kinds=6 all=11 parity=1 paging=1 search=1 copy=1 export=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1
 ##   CONTENT_BROWSER_SMOKE OK
 
 const ContentBrowserScene = preload("res://content_browser.tscn")
@@ -39,9 +41,14 @@ const PROBE_SCALE := 2.0
 
 var _checks := 0
 var _failures: PackedStringArray = PackedStringArray()
+var _export_dir_arg := ""
+
 var _flags := {
 	"parity": false,
 	"paging": false,
+	"search": false,
+	"copy": false,
+	"export": false,
 	"missing": false,
 	"empty": false,
 	"error": false,
@@ -54,9 +61,22 @@ var _flags := {
 
 
 func _ready() -> void:
+	_parse_args()
 	get_window().size = VIEWPORT
 	await get_tree().process_frame
 	await _run()
+
+
+func _parse_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	var index := 0
+	while index < args.size():
+		var arg: String = args[index]
+		if arg == "--export-dir" and index + 1 < args.size():
+			_export_dir_arg = args[index + 1].strip_edges()
+			index += 2
+			continue
+		index += 1
 
 
 func _check(condition: bool, label: String) -> bool:
@@ -199,7 +219,8 @@ func _visible_texts_no_leak(panel, phase: String) -> bool:
 		panel._error_label, panel._detail_title, panel._detail_meta_label,
 		panel._detail_definition_title, panel._detail_definition_label,
 		panel._focus_label, panel._hint_label, panel._prev_button,
-		panel._next_button, panel._reload_button,
+		panel._next_button, panel._reload_button, panel._search_clear_button,
+		panel._copy_button, panel._export_button, panel._action_status_label,
 	]
 	var ok := true
 	for control in labels:
@@ -215,6 +236,10 @@ func _visible_texts_no_leak(panel, phase: String) -> bool:
 		var button: Button = panel._kind_buttons[kind]
 		if _a11y_leaks(str(button.text)):
 			ok = false
+	if _a11y_leaks(str(panel._search_edit.placeholder_text)):
+		ok = false
+	if _a11y_leaks(str(panel._search_edit.tooltip_text)):
+		ok = false
 	_check(ok, "%s.no_key_leak" % phase)
 	return ok
 
@@ -565,6 +590,678 @@ func _run() -> void:
 	await _frames(1)
 	_flags["paging"] = paging_ok
 
+	# --- search/filter: whole-kind cursor paging, cap, isolation ------------
+	var search_ok := true
+	var full_entries_copy: Array = full_entries.duplicate(true)
+	panel.set_kind("")
+	panel.set_namespace_filter("")
+	panel.set_page_size(3)
+	panel.set_search_scan_bounds(0, 0)
+	panel.clear_search()
+	await _frames(1)
+	search_ok = _check(panel.search_node() != null, "search.node") and search_ok
+	search_ok = _check(
+		panel.search_node().focus_mode == Control.FOCUS_ALL and panel.search_node().visible,
+		"search.focusable"
+	) and search_ok
+	search_ok = _check(panel.clear_search_button() != null, "search.clear_node") and search_ok
+	search_ok = _check(panel.copy_button() != null, "search.copy_node") and search_ok
+	search_ok = _check(panel.export_button() != null, "search.export_node") and search_ok
+	search_ok = _check(
+		panel.search_node().placeholder_text == base_texts.t(KEY_PREFIX + "search.placeholder"),
+		"search.placeholder_en"
+	) and search_ok
+	search_ok = _check(
+		not str(panel.search_node().tooltip_text).is_empty()
+		and str(panel.search_node().tooltip_text).length() <= 120,
+		"search.tooltip_bounded"
+	) and search_ok
+	search_ok = _check(
+		panel.copy_button().text == base_texts.t(KEY_PREFIX + "copy.button")
+		and panel.export_button().text == base_texts.t(KEY_PREFIX + "export.button")
+		and not str(panel.copy_button().tooltip_text).is_empty()
+		and not str(panel.export_button().tooltip_text).is_empty()
+		and str(panel.copy_button().tooltip_text).length() <= 120
+		and str(panel.export_button().tooltip_text).length() <= 120,
+		"search.action_buttons_en"
+	) and search_ok
+	var search_a11y: Dictionary = panel.accessibility_snapshot()
+	for key in ["search", "search_clear", "copy", "export", "action_status"]:
+		var a11y_entry: Dictionary = (search_a11y["entries"] as Dictionary).get(key, {})
+		search_ok = _check(
+			not str(a11y_entry.get("name", "")).is_empty()
+			and not str(a11y_entry.get("description", "")).is_empty()
+			and str(a11y_entry.get("name", "")).length() <= 120
+			and str(a11y_entry.get("description", "")).length() <= 120,
+			"search.a11y_%s" % key
+		) and search_ok
+	search_ok = _check(
+		str((search_a11y["entries"]["action_status"] as Dictionary).get("live", "")) == "polite",
+		"search.action_status_live"
+	) and search_ok
+	# Deterministic case-insensitive trimmed matching over every modeled field.
+	panel.set_page_size(200)
+	var search_queries := [
+		"METAL", "  copper_ore  ", "8960", "content.material.copper_ore",
+		"live", "0.1.0", "buildings", "zzz_absent",
+	]
+	for query_index in search_queries.size():
+		var query_text: String = str(search_queries[query_index])
+		var expected_matches := _filter_reference(full_entries_copy, query_text)
+		var qsnap: Dictionary = panel.set_search_text(query_text)
+		var qtag := "search.query_%d" % query_index
+		search_ok = _check(qsnap["search"] == query_text, qtag + ".raw") and search_ok
+		search_ok = _check(
+			qsnap["search_query"] == query_text.strip_edges().to_lower(),
+			qtag + ".normalized"
+		) and search_ok
+		search_ok = _check(qsnap["search_active"] == true, qtag + ".active") and search_ok
+		search_ok = _check(int(qsnap["search_count"]) == expected_matches.size(), qtag + ".search_count") and search_ok
+		search_ok = _check(int(qsnap["total"]) == expected_matches.size(), qtag + ".total") and search_ok
+		search_ok = _check(int(qsnap["count"]) == expected_matches.size(), qtag + ".count") and search_ok
+		search_ok = _check(int(qsnap["search_scanned"]) == 11, qtag + ".scanned") and search_ok
+		search_ok = _check(int(qsnap["search_pages"]) == 1, qtag + ".pages") and search_ok
+		search_ok = _check(qsnap["search_truncated"] == false, qtag + ".truncated") and search_ok
+		search_ok = _check(
+			JSON.stringify(qsnap["entries"]) == JSON.stringify(expected_matches),
+			qtag + ".entries"
+		) and search_ok
+		search_ok = _check(int(qsnap["page"]) == 1, qtag + ".page") and search_ok
+		search_ok = _check(
+			qsnap["prev_disabled"] == true and qsnap["next_disabled"] == true,
+			qtag + ".paging_disabled"
+		) and search_ok
+		var expected_state := "empty" if expected_matches.is_empty() else "ok"
+		search_ok = _check(qsnap["state"] == expected_state, qtag + ".state") and search_ok
+		search_ok = _check(
+			int(qsnap["row_count"]) == expected_matches.size(),
+			qtag + ".rows"
+		) and search_ok
+		var qa11y: Dictionary = panel.accessibility_snapshot()
+		search_ok = _check(
+			str((qa11y["entries"]["search"] as Dictionary).get("role", "")) == "text_field"
+			and str((qa11y["entries"]["page_status"] as Dictionary).get("live", "")) == "polite",
+			qtag + ".a11y_live"
+		) and search_ok
+		search_ok = _check(
+			_a11y_no_leak(qa11y) and _a11y_bounded(qa11y, qtag + ".a11y"),
+			qtag + ".a11y_clean"
+		) and search_ok
+	# Empty search restores the original bridge-paged behavior.
+	panel.set_search_text("")
+	panel.set_kind("")
+	panel.set_page_size(3)
+	var restored_plain: Dictionary = panel.snapshot()
+	search_ok = _check(
+		str(restored_plain["search"]) == ""
+		and bool(restored_plain["search_active"]) == false
+		and int(restored_plain["search_scanned"]) == 0
+		and int(restored_plain["count"]) == 3
+		and int(restored_plain["total"]) == 11
+		and int(restored_plain["limit"]) == 3
+		and bool(restored_plain["truncated"]) == true
+		and restored_plain["next_after"] != null
+		and JSON.stringify(restored_plain["entries"])
+			== JSON.stringify(full_entries_copy.slice(0, 3)),
+		"search.empty_restores_paging"
+	) and search_ok
+	# Whole-kind scan across multiple bridge pages (limit 2 -> 6 pages) and back.
+	panel.set_page_size(2)
+	panel.set_search_scan_bounds(2, 1024)
+	var paged_search: Dictionary = panel.set_search_text("copper")
+	search_ok = _check(int(paged_search["search_scanned"]) == 11, "search.scan_scanned") and search_ok
+	search_ok = _check(int(paged_search["search_pages"]) == 6, "search.scan_pages") and search_ok
+	search_ok = _check(paged_search["search_truncated"] == false, "search.scan_complete") and search_ok
+	search_ok = _check(int(paged_search["total"]) == 11, "search.scan_total") and search_ok
+	var search_collected: Array = []
+	var search_seen_keys := {}
+	var search_walk_page := 0
+	while true:
+		search_walk_page += 1
+		if search_walk_page > 20:
+			search_ok = _check(false, "search.walk_bounded") and search_ok
+			break
+		var walk_snap: Dictionary = panel.snapshot()
+		var walk_entries: Array = walk_snap["entries"]
+		search_ok = _check(int(walk_snap["page"]) == search_walk_page, "search.walk_page.%d" % search_walk_page) and search_ok
+		search_ok = _check(int(walk_snap["limit"]) == 2, "search.walk_limit.%d" % search_walk_page) and search_ok
+		search_ok = _check(int(walk_snap["total"]) == 11, "search.walk_total.%d" % search_walk_page) and search_ok
+		search_ok = _check(
+			walk_entries.size() > 0 and walk_entries.size() <= 2
+			and int(walk_snap["count"]) == walk_entries.size(),
+			"search.walk_size.%d" % search_walk_page
+		) and search_ok
+		search_ok = _check(
+			walk_snap["prev_disabled"] == (search_walk_page == 1),
+			"search.walk_prev.%d" % search_walk_page
+		) and search_ok
+		search_ok = _validate_canonical(walk_entries, "", "search.walk_canonical.%d" % search_walk_page) and search_ok
+		for value in walk_entries:
+			var walk_entry: Dictionary = value
+			var walk_key := str(walk_entry.get("kind", "")) + "/" + str(walk_entry.get("id", ""))
+			search_ok = _check(not search_seen_keys.has(walk_key), "search.walk_dup.%s" % walk_key) and search_ok
+			search_seen_keys[walk_key] = true
+			search_collected.append(walk_entry)
+		if panel.can_next_page():
+			search_ok = _check(panel.next_page(), "search.walk_next.%d" % search_walk_page) and search_ok
+		else:
+			search_ok = _check(walk_snap["next_disabled"] == true, "search.walk_end_disabled") and search_ok
+			search_ok = _check(not panel.next_page(), "search.walk_end_refused") and search_ok
+			break
+	search_ok = _check(search_walk_page == 6, "search.walk_page_count=%d" % search_walk_page) and search_ok
+	search_ok = _check(
+		JSON.stringify(search_collected) == JSON.stringify(full_entries_copy),
+		"search.walk_full_continuity"
+	) and search_ok
+	var search_back_pages := 0
+	while panel.can_previous_page() and search_back_pages < 20:
+		search_back_pages += 1
+		search_ok = _check(panel.previous_page(), "search.walk_prev_ok.%d" % search_back_pages) and search_ok
+	search_ok = _check(search_back_pages == 5 and int(panel.snapshot()["page"]) == 1, "search.walk_back_to_one") and search_ok
+	# Scan cap: stop at 5 loaded entries, surface truncation honestly.
+	panel.set_page_size(2)
+	panel.set_search_scan_bounds(2, 5)
+	var capped_search: Dictionary = panel.set_search_text("copper")
+	search_ok = _check(int(capped_search["search_scanned"]) == 5, "search.cap_scanned") and search_ok
+	search_ok = _check(int(capped_search["search_pages"]) == 3, "search.cap_pages") and search_ok
+	search_ok = _check(capped_search["search_truncated"] == true, "search.cap_truncated") and search_ok
+	search_ok = _check(
+		int(capped_search["search_count"]) == 5 and int(capped_search["total"]) == 5,
+		"search.cap_count"
+	) and search_ok
+	# Use the active panel locale (English) for the exact localized status.
+	var en_cap_label: String = WorldI18n.new("en").t(
+		KEY_PREFIX + "page.status_search_truncated", {
+			"page": "1", "count": "2", "total": "5", "scanned": "5", "cap": "5",
+		}
+	)
+	search_ok = _check(
+		str(capped_search["search_status_label"]) == en_cap_label,
+		"search.cap_status_localized"
+	) and search_ok
+	var capped_a11y: Dictionary = panel.accessibility_snapshot()
+	search_ok = _check(
+		str((capped_a11y["entries"]["page_status"] as Dictionary).get("description", "")).contains("5")
+		and str((capped_a11y["entries"]["list"] as Dictionary).get("description", "")).contains("cap"),
+		"search.cap_a11y_surfaced"
+	) and search_ok
+	panel.set_search_scan_bounds(0, 0)
+	# Changing kind relinks the active query and resets paging.
+	panel.set_kind("")
+	panel.set_page_size(200)
+	panel.set_search_text("metal")
+	panel.set_page_size(1)
+	panel.set_search_text("metal")
+	panel.next_page()
+	var relinked: Dictionary = panel.set_kind("materials")
+	var expected_materials := _filter_reference(full_entries_copy, "metal", "materials")
+	search_ok = _check(relinked["kind"] == "materials", "search.relink_kind") and search_ok
+	search_ok = _check(relinked["search"] == "metal" and relinked["search_active"] == true, "search.relink_query") and search_ok
+	search_ok = _check(int(relinked["page"]) == 1, "search.relink_reset_page") and search_ok
+	search_ok = _check(
+		JSON.stringify(relinked["entries"]) == JSON.stringify(expected_materials.slice(0, 1)),
+		"search.relink_entries"
+	) and search_ok
+	var relinked_tech: Dictionary = panel.set_kind("tech")
+	var expected_tech := _filter_reference(full_entries_copy, "metal", "tech")
+	var expected_tech_state := "empty" if expected_tech.is_empty() else "ok"
+	search_ok = _check(relinked_tech["kind"] == "tech", "search.relink_tech_kind") and search_ok
+	search_ok = _check(relinked_tech["state"] == expected_tech_state, "search.relink_tech_state") and search_ok
+	search_ok = _check(
+		JSON.stringify(relinked_tech["entries"]) == JSON.stringify(expected_tech),
+		"search.relink_tech_entries"
+	) and search_ok
+	panel.clear_search()
+	var tech_clear: Dictionary = panel.snapshot()
+	search_ok = _check(
+		tech_clear["search"] == "" and tech_clear["search_active"] == false,
+		"search.clear_child"
+	) and search_ok
+	search_ok = _check(
+		str(panel.current_kind()) == "tech" and int(tech_clear["total"]) == 1,
+		"search.clear_restores_kind"
+	) and search_ok
+	# InputEventKey/LineEdit isolation: typing filters but never fires panel keys.
+	panel.set_kind("")
+	panel.set_page_size(3)
+	panel.set_namespace_filter("")
+	panel.clear_search()
+	await _frames(1)
+	panel._set_focus("search")
+	await _frames(1)
+	search_ok = _check(
+		panel._focus == "search"
+		and panel.get_viewport().gui_get_focus_owner() == panel._search_edit
+		and panel.snapshot()["search_focus"] == true,
+		"search.focus_owner"
+	) and search_ok
+	panel._search_edit.text = "metal"
+	panel._search_edit.text_changed.emit("metal")
+	var typed_snap: Dictionary = panel.snapshot()
+	search_ok = _check(
+		str(typed_snap["search"]) == "metal"
+		and JSON.stringify(typed_snap["entries"])
+			== JSON.stringify(_filter_reference(full_entries_copy, "metal").slice(0, 3)),
+		"search.typed_filters"
+	) and search_ok
+	panel._last_action = ""
+	var shortcut_before: Dictionary = panel.snapshot()
+	for shortcut_key in [KEY_S, KEY_R, KEY_LEFT, KEY_DOWN, KEY_ESCAPE]:
+		panel._unhandled_input(_key_event(shortcut_key))
+	var shortcut_after: Dictionary = panel.snapshot()
+	search_ok = _check(
+		panel._last_action == ""
+		and str(shortcut_after["search"]) == str(shortcut_before["search"])
+		and JSON.stringify(shortcut_after["entries"]) == JSON.stringify(shortcut_before["entries"])
+		and panel._focus == "search"
+		and panel._search_edit.has_focus(),
+		"search.global_shortcuts_isolated"
+	) and search_ok
+	panel._on_search_gui_input(_key_event(KEY_ESCAPE))
+	search_ok = _check(
+		panel.snapshot()["search"] == "" and panel._focus == "search"
+		and panel.snapshot()["search_focus"] == true,
+		"search.escape_clears"
+	) and search_ok
+	panel._on_search_gui_input(_key_event(KEY_ESCAPE))
+	search_ok = _check(
+		panel._focus == "list" and panel.snapshot()["search_focus"] == false
+		and panel.get_viewport().gui_get_focus_owner() == panel._rows[0],
+		"search.escape_returns_list"
+	) and search_ok
+	panel._set_focus("search")
+	await _frames(1)
+	panel._search_edit.text = "metal"
+	panel._search_edit.text_changed.emit("metal")
+	panel._on_search_gui_input(_key_event(KEY_ENTER))
+	search_ok = _check(
+		panel._focus == "list" and panel.get_viewport().gui_get_focus_owner() == panel._rows[0],
+		"search.enter_submits"
+	) and search_ok
+	panel.clear_search()
+	panel.set_kind("")
+	panel.set_page_size(3)
+	await _frames(1)
+	_flags["search"] = search_ok
+
+	# --- Copy + Export TSV: bounds, escaping, honest clipboard, atomic write --
+	var copy_ok := true
+	var export_ok := true
+	var export_dir := _export_dir_arg
+	if export_dir.is_empty():
+		export_dir = ProjectSettings.globalize_path("user://content_browser_smoke_exports")
+	export_ok = _check(not export_dir.is_empty(), "export.dir_arg") and export_ok
+	panel.set_export_dir(export_dir)
+	export_ok = _check(panel.export_filename() == "content_browser.tsv", "export.filename") and export_ok
+	export_ok = _check(
+		panel.export_path() == export_dir.path_join("content_browser.tsv"),
+		"export.injected_path"
+	) and export_ok
+	panel.set_export_dir("")
+	export_ok = _check(
+		panel.export_path() == "user://exports/content_browser.tsv",
+		"export.default_path"
+	) and export_ok
+	panel.set_export_dir(export_dir)
+	export_ok = _check(
+		panel.export_limits().get("rows", -1) == 1024
+		and panel.export_limits().get("bytes", -1) == 1048576,
+		"export.default_limits"
+	) and export_ok
+	var export_file := export_dir.path_join("content_browser.tsv")
+	_remove_path(export_file)
+	panel.set_search_scan_bounds(0, 0)
+	panel.set_export_bounds(0, 0)
+	panel.set_kind("")
+	panel.set_namespace_filter("")
+	panel.set_search_text("")
+	panel.set_page_size(2)
+	# Copy current filtered result set (all 11 rows, not just the 2 visible).
+	var seam_calls: Array = []
+	var seam := func(text: String) -> bool:
+		seam_calls.append(text)
+		return true
+	var copy_before: int = panel.copy_requests()
+	var copied_all: Dictionary = panel.copy_filtered_tsv(seam)
+	var expected_all_text: String = panel.last_copied_text()
+	copy_ok = _check(panel.copy_requests() == copy_before + 1, "copy.requests") and copy_ok
+	copy_ok = _check(
+		bool(copied_all.get("ok", false))
+		and str(copied_all.get("status", "")) == "copied"
+		and str(copied_all.get("reason", "")) == ""
+		and bool(copied_all.get("clipboard", false))
+		and bool(copied_all.get("written", false))
+		and int(copied_all.get("rows", -1)) == 11
+		and int(copied_all.get("bytes", -1)) == str(copied_all.get("text", "")).to_utf8_buffer().size()
+		and seam_calls.size() == 1
+		and str(seam_calls[0]) == str(copied_all.get("text", ""))
+		and panel.last_copied_text() == str(copied_all.get("text", "")),
+		"copy.seam_copied"
+	) and copy_ok
+	copy_ok = _check(
+		panel.snapshot()["last_copy_status"] == "copied"
+		and int(panel.snapshot()["copy_requests"]) == copy_before + 1,
+		"copy.snapshot_status"
+	) and copy_ok
+	# TSV shape: fixed columns, canonical (kind,id) order, all rows.
+	var tsv_lines: PackedStringArray = expected_all_text.split("\n")
+	copy_ok = _check(
+		tsv_lines.size() == 13 and tsv_lines[0] == "kind\tid\tname\tsource\tpack_id\tpack_version\tdefinition"
+		and str(tsv_lines[12]) == "",
+		"copy.tsv_header_rows"
+	) and copy_ok
+	for row_index in full_entries_copy.size():
+		var tsv_cells: PackedStringArray = str(tsv_lines[row_index + 1]).split("\t")
+		var src_entry: Dictionary = full_entries_copy[row_index]
+		copy_ok = _check(
+			tsv_cells.size() == 7
+			and str(tsv_cells[0]) == str(src_entry.get("kind", ""))
+			and str(tsv_cells[1]) == str(src_entry.get("id", ""))
+			and str(tsv_cells[2]) == panel.escape_tsv(str(src_entry.get("name", "")))
+			and str(tsv_cells[3]) == panel.escape_tsv(str(src_entry.get("source", "")))
+			and str(tsv_cells[4]) == panel.escape_tsv(str(src_entry.get("pack_id", "")))
+			and str(tsv_cells[5]) == panel.escape_tsv(str(src_entry.get("pack_version", "")))
+			and str(tsv_cells[6]) == panel.escape_tsv(JSON.stringify(src_entry.get("definition", null))),
+			"copy.tsv_row_%d" % row_index
+		) and copy_ok
+	# Kind + search + namespace scopes apply; page size never limits export.
+	panel.set_kind("materials")
+	panel.set_search_text("metal")
+	var copied_scope: Dictionary = panel.copy_filtered_tsv(seam)
+	var expected_scope := _filter_reference(full_entries_copy, "metal", "materials")
+	copy_ok = _check(
+		int(copied_scope.get("rows", -1)) == expected_scope.size()
+		and str(copied_scope.get("status", "")) == "copied",
+		"copy.scope_kind_search"
+	) and copy_ok
+	panel.set_kind("")
+	panel.set_search_text("")
+	panel.set_namespace_filter("copper:smel")
+	var copied_ns: Dictionary = panel.copy_filtered_tsv(seam)
+	copy_ok = _check(int(copied_ns.get("rows", -1)) == 4, "copy.scope_namespace") and copy_ok
+	panel.set_namespace_filter("")
+	# Missing markers and escaping helpers (synthetic row + formatted output).
+	var synthetic_entry := {
+		"kind": "materials", "id": "test:row", "name": null, "source": "",
+		"pack_id": null, "pack_version": "1.0",
+		"definition": {"text": "a\tb\nc\r\\d"},
+	}
+	var synthetic_row: Array = panel._entry_export_row(synthetic_entry)
+	copy_ok = _check(
+		synthetic_row.size() == 7
+		and str(synthetic_row[0]) == "materials"
+		and str(synthetic_row[1]) == "test:row"
+		and str(synthetic_row[2]) == "—"
+		and str(synthetic_row[3]) == "—"
+		and str(synthetic_row[4]) == "—"
+		and str(synthetic_row[5]) == "1.0"
+		and not str(synthetic_row[6]).contains("\t")
+		and not str(synthetic_row[6]).contains("\n")
+		and str(synthetic_row[6]).contains("\\\\"),
+		"copy.missing_and_escape_cells"
+	) and copy_ok
+	var escaped_text: String = panel.format_tsv(panel.export_columns(), [
+		["materials", "x", "line\tbreak", "src\\x", "p", "1", "def\nx"],
+	])
+	copy_ok = _check(
+		escaped_text.split("\n").size() == 2
+		and escaped_text.contains("line\\tbreak")
+		and escaped_text.contains("src\\\\x")
+		and escaped_text.contains("def\\nx"),
+		"copy.escape_tsv"
+	) and copy_ok
+	# Honest headless clipboard refusal; seam refusal; null seam accepted.
+	var headless_copy: Dictionary = panel.copy_filtered_tsv()
+	var headless_name := DisplayServer.get_name() == "headless"
+	copy_ok = _check(
+		str(headless_copy.get("status", "")) == ("unavailable" if headless_name else str(headless_copy.get("status", "")))
+		and not bool(headless_copy.get("clipboard", false))
+		and not bool(headless_copy.get("written", false))
+		and str(headless_copy.get("reason", "")) == ("headless" if headless_name else str(headless_copy.get("reason", ""))),
+		"copy.headless_honest"
+	) and copy_ok
+	copy_ok = _check(
+		not str(headless_copy.get("status", "")).is_empty()
+		and not str(panel.last_copied_text()).is_empty(),
+		"copy.headless_records_text"
+	) and copy_ok
+	var refused_copy: Dictionary = panel.copy_filtered_tsv(func(_text: String) -> bool: return false)
+	copy_ok = _check(
+		str(refused_copy.get("status", "")) == "unavailable"
+		and str(refused_copy.get("reason", "")) == "seam_refused"
+		and not bool(refused_copy.get("clipboard", false))
+		and not bool(refused_copy.get("written", false)),
+		"copy.seam_refused_honest"
+	) and copy_ok
+	# Seam returning null matches resource_packs (accepted).
+	var null_copy: Dictionary = panel.copy_filtered_tsv(func(_text: String): return null)
+	copy_ok = _check(
+		str(null_copy.get("status", "")) == "copied" and bool(null_copy.get("written", false)),
+		"copy.seam_null_accepted"
+	) and copy_ok
+	# Row/byte bounds refuse honestly and never write.
+	panel.set_export_bounds(2, 0)
+	var row_copy: Dictionary = panel.copy_filtered_tsv(seam)
+	copy_ok = _check(
+		not bool(row_copy.get("ok", true))
+		and str(row_copy.get("status", "")) == "too_large"
+		and str(row_copy.get("reason", "")) == "rows_cap"
+		and str(row_copy.get("text", "x")) == ""
+		and not bool(row_copy.get("clipboard", false))
+		and not bool(row_copy.get("written", false)),
+		"copy.rows_cap"
+	) and copy_ok
+	panel.set_export_bounds(0, 16)
+	var byte_copy: Dictionary = panel.copy_filtered_tsv(seam)
+	copy_ok = _check(
+		str(byte_copy.get("status", "")) == "too_large"
+		and str(byte_copy.get("reason", "")) == "bytes_cap"
+		and not bool(byte_copy.get("clipboard", false)),
+		"copy.bytes_cap"
+	) and copy_ok
+	panel.set_export_bounds(0, 0)
+	copy_ok = _check(
+		panel.export_limits().get("rows", -1) == 1024
+		and panel.export_limits().get("bytes", -1) == 1048576,
+		"copy.bounds_restore"
+	) and copy_ok
+	copy_ok = _check(not FileAccess.file_exists(export_file), "copy.writes_no_file") and copy_ok
+	# Export current filtered result set atomically to injected dir.
+	panel.set_kind("")
+	panel.set_namespace_filter("")
+	panel.set_search_text("")
+	var export_before: int = panel.export_requests()
+	var exported: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(panel.export_requests() == export_before + 1, "export.requests") and export_ok
+	export_ok = _check(
+		bool(exported.get("ok", false))
+		and str(exported.get("status", "")) == "exported"
+		and str(exported.get("reason", "")) == ""
+		and int(exported.get("rows", -1)) == 11
+		and int(exported.get("bytes", -1)) == expected_all_text.to_utf8_buffer().size()
+		and bool(exported.get("written", false))
+		and str(exported.get("path", "")) == ProjectSettings.globalize_path(export_file)
+		and str(exported.get("file", "")) == export_file
+		and str(exported.get("text", "")) == expected_all_text,
+		"export.atomic_result"
+	) and export_ok
+	export_ok = _check(
+		FileAccess.file_exists(export_file)
+		and FileAccess.get_file_as_string(export_file) == expected_all_text
+		and not FileAccess.file_exists(export_file + ".tmp")
+		and panel.last_exported_path() == ProjectSettings.globalize_path(export_file)
+		and panel.last_exported_text() == expected_all_text
+		and panel.last_export_result().get("status", "") == "exported",
+		"export.file_content"
+	) and export_ok
+	export_ok = _check(
+		panel.snapshot()["last_export_status"] == "exported"
+		and str(panel.snapshot()["action_status"]).contains("content_browser.tsv")
+		and not str(panel.snapshot()["action_status"]).contains(export_dir),
+		"export.status_label_no_path_leak"
+	) and export_ok
+	var export_action_a11y: Dictionary = panel.accessibility_snapshot()
+	export_ok = _check(
+		str((export_action_a11y["entries"]["action_status"] as Dictionary).get("live", "")) == "polite"
+		and str((export_action_a11y["entries"]["action_status"] as Dictionary).get("description", "")).length() <= 120
+		and not str(panel.snapshot()["action_status"]).contains("!base.ui."),
+		"export.action_status_a11y"
+	) and export_ok
+	# Overwrite existing file through the same .tmp + rename path.
+	_write_text_file(export_file, "OLD\n")
+	var overwritten: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		bool(overwritten.get("ok", false))
+		and FileAccess.get_file_as_string(export_file) == expected_all_text
+		and not FileAccess.file_exists(export_file + ".tmp"),
+		"export.overwrite"
+	) and export_ok
+	# Directory target with trailing slash joins the filename.
+	var dir_target: Dictionary = panel.export_filtered_tsv(export_dir + "/")
+	export_ok = _check(
+		bool(dir_target.get("ok", false))
+		and str(dir_target.get("file", "")) == export_file
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.dir_target"
+	) and export_ok
+	# Current filters apply to export too.
+	panel.set_kind("materials")
+	panel.set_search_text("metal")
+	var exported_scope: Dictionary = panel.export_filtered_tsv()
+	var expected_scope_text: String = panel.format_tsv(
+		panel.export_columns(), panel.export_rows_from_entries(expected_scope)
+	) + "\n"
+	export_ok = _check(
+		int(exported_scope.get("rows", -1)) == expected_scope.size()
+		and str(exported_scope.get("text", "")) == expected_scope_text,
+		"export.scope_filter"
+	) and export_ok
+	# Restore full baseline export before refusal/failure checks.
+	panel.set_kind("")
+	panel.set_search_text("")
+	var baseline_export: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		bool(baseline_export.get("ok", false))
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.baseline_restore"
+	) and export_ok
+	# Row/byte cap refusals leave the existing file untouched.
+	panel.set_export_bounds(2, 0)
+	var row_export: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		not bool(row_export.get("ok", true))
+		and str(row_export.get("status", "")) == "too_large"
+		and str(row_export.get("reason", "")) == "rows_cap"
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.rows_cap"
+	) and export_ok
+	panel.set_export_bounds(0, 16)
+	var byte_export: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		str(byte_export.get("status", "")) == "too_large"
+		and str(byte_export.get("reason", "")) == "bytes_cap"
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.bytes_cap"
+	) and export_ok
+	panel.set_export_bounds(0, 0)
+	# Truncated filter scan refuses too_large rows_cap instead of silent loss.
+	panel.set_search_scan_bounds(2, 5)
+	panel.set_search_text("copper")
+	var scan_cap_export: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		str(scan_cap_export.get("status", "")) == "too_large"
+		and str(scan_cap_export.get("reason", "")) == "rows_cap"
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.scan_cap_refused"
+	) and export_ok
+	panel.set_search_scan_bounds(0, 0)
+	panel.set_search_text("")
+	# No rows copy/export refusal.
+	panel.set_namespace_filter("zzz_absent")
+	var no_rows_copy: Dictionary = panel.copy_filtered_tsv(seam)
+	var no_rows_export: Dictionary = panel.export_filtered_tsv()
+	export_ok = _check(
+		str(no_rows_copy.get("status", "")) == "empty"
+		and str(no_rows_copy.get("reason", "")) == "no_rows"
+		and str(no_rows_export.get("status", "")) == "empty"
+		and str(no_rows_export.get("reason", "")) == "no_rows"
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.no_rows"
+	) and export_ok
+	panel.set_namespace_filter("")
+	# IO failures: mkdir/open/rename, with honest localized reason + no tmp.
+	var fail_dir := export_dir.get_base_dir().path_join("content_browser_export_fail")
+	_remove_path(fail_dir)
+	DirAccess.make_dir_recursive_absolute(fail_dir)
+	_write_text_file(fail_dir.path_join("blocker"), "block\n")
+	var mkdir_result: Dictionary = panel.export_filtered_tsv(
+		fail_dir.path_join("blocker/content_browser.tsv")
+	)
+	export_ok = _check(
+		str(mkdir_result.get("status", "")) == "failed"
+		and str(mkdir_result.get("reason", "")) == "mkdir_failed"
+		and not bool(mkdir_result.get("written", false))
+		and str(mkdir_result.get("path", "x")) == ""
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"export.mkdir_failed"
+	) and export_ok
+	var open_dir := fail_dir.path_join("open_block")
+	DirAccess.make_dir_recursive_absolute(open_dir.path_join("content_browser.tsv.tmp"))
+	var open_result: Dictionary = panel.export_filtered_tsv(
+		open_dir.path_join("content_browser.tsv")
+	)
+	export_ok = _check(
+		str(open_result.get("status", "")) == "failed"
+		and str(open_result.get("reason", "")) == "open_failed"
+		and not FileAccess.file_exists(open_dir.path_join("content_browser.tsv")),
+		"export.open_failed"
+	) and export_ok
+	var rename_dir := fail_dir.path_join("rename_block")
+	var rename_target_dir := rename_dir.path_join("content_browser.tsv")
+	DirAccess.make_dir_recursive_absolute(rename_target_dir.path_join("content_browser.tsv"))
+	var rename_result: Dictionary = panel.export_filtered_tsv(rename_target_dir)
+	export_ok = _check(
+		str(rename_result.get("status", "")) == "failed"
+		and str(rename_result.get("reason", "")) == "rename_failed"
+		and not FileAccess.file_exists(
+			rename_target_dir.path_join("content_browser.tsv.tmp")
+		),
+		"export.rename_failed"
+	) and export_ok
+	_remove_path(fail_dir)
+	# Localized EN/DE status messages stay bounded and key-clean.
+	panel.set_locale("de")
+	var de_status: String = str(panel.snapshot()["action_status"])
+	panel.set_export_bounds(2, 0)
+	panel.export_filtered_tsv()
+	var de_cap_status: String = str(panel.snapshot()["action_status"])
+	panel.set_export_bounds(0, 0)
+	panel.set_locale("en")
+	var en_status: String = str(panel.snapshot()["action_status"])
+	export_ok = _check(
+		de_status != en_status
+		and not de_status.contains("!base.ui.")
+		and not de_cap_status.contains("!base.ui.")
+		and de_cap_status.length() <= 120
+		and en_status.length() <= 120
+		and not en_status.contains("!base.ui."),
+		"export.status_localized_bounded"
+	) and export_ok
+	panel.set_kind("")
+	panel.set_namespace_filter("")
+	panel.clear_search()
+	panel.set_page_size(3)
+	panel.set_export_dir(export_dir)
+	await _frames(1)
+	copy_ok = _check(
+		not FileAccess.file_exists(
+			ProjectSettings.globalize_path("user://exports/content_browser.tsv")
+		),
+		"copy.no_user_export"
+	) and copy_ok
+	_flags["copy"] = copy_ok
+	_flags["export"] = export_ok
+
 	# --- empty results with a live pack -------------------------------------
 	panel.set_kind("")
 	panel.set_namespace_filter("zzz_absent")
@@ -713,6 +1410,13 @@ func _run() -> void:
 	var settings_before := _file_state("user://settings.cfg")
 	var mods_cfg_before := _file_state("user://mods.cfg")
 
+	panel.set_kind("")
+	panel.set_namespace_filter("")
+	panel.clear_search()
+	panel.set_search_text("copper")
+	panel.copy_filtered_tsv()
+	panel.export_filtered_tsv()
+	panel.clear_search()
 	panel.set_kind("props")
 	panel.set_page_size(2)
 	panel.next_page()
@@ -745,6 +1449,17 @@ func _run() -> void:
 	readonly_ok = _check(files_before == files_after, "readonly.no_files_written") and readonly_ok
 	readonly_ok = _check(_file_state("user://settings.cfg") == settings_before, "readonly.no_settings_change") and readonly_ok
 	readonly_ok = _check(_file_state("user://mods.cfg") == mods_cfg_before, "readonly.no_mods_cfg_change") and readonly_ok
+	readonly_ok = _check(
+		not FileAccess.file_exists(
+			ProjectSettings.globalize_path("user://exports/content_browser.tsv")
+		),
+		"readonly.no_default_export"
+	) and readonly_ok
+	readonly_ok = _check(
+		FileAccess.file_exists(export_file)
+		and FileAccess.get_file_as_string(export_file) == expected_all_text,
+		"readonly.injected_export_only"
+	) and readonly_ok
 	_flags["readonly"] = readonly_ok
 
 	# --- locale EN/DE/pseudo + a11y bounds ----------------------------------
@@ -810,6 +1525,7 @@ func _run() -> void:
 	for required_key in [
 		"list", "list_state", "detail_meta", "detail_definition", "page_status",
 		"error", "pack", "checksum", "kinds", "focus", "prev", "next", "reload",
+		"search", "search_clear", "copy", "export", "action_status",
 	]:
 		a11y_ok = _check(a11y_entries.has(required_key), "a11y.entry.%s" % required_key) and a11y_ok
 		if a11y_entries.has(required_key):
@@ -821,6 +1537,7 @@ func _run() -> void:
 			) and a11y_ok
 	_check(str((a11y_entries["list"] as Dictionary).get("live", "")) == "polite", "a11y.list_live")
 	_check(str((a11y_entries["page_status"] as Dictionary).get("live", "")) == "polite", "a11y.page_live")
+	_check(str((a11y_entries["action_status"] as Dictionary).get("live", "")) == "polite", "a11y.action_live")
 	_check(str((a11y_entries["detail_meta"] as Dictionary).get("live", "")) == "polite", "a11y.detail_live")
 	_check(str((a11y_entries["pack"] as Dictionary).get("live", "")) == "polite", "a11y.pack_live")
 	_check(
@@ -845,6 +1562,13 @@ func _run() -> void:
 		"detail_panel": panel._detail_panel,
 		"pack_panel": panel._pack_panel,
 		"kind_panel": panel._kind_panel,
+		"search_panel": panel._search_panel,
+		"search_row": panel._search_row,
+		"search_edit": panel._search_edit,
+		"search_clear": panel._search_clear_button,
+		"copy": panel._copy_button,
+		"export": panel._export_button,
+		"action_status": panel._action_status_label,
 		"controls_row": panel._controls_row,
 		"prev": panel._prev_button,
 		"next": panel._next_button,
@@ -865,6 +1589,8 @@ func _run() -> void:
 	var baseline_detail_text := str(panel._detail_definition_label.text)
 	var baseline_meta_text := str(panel._detail_meta_label.text)
 	var baseline_page_text := str(panel._page_status_label.text)
+	var baseline_action_text := str(panel._action_status_label.text)
+	var baseline_search_placeholder := str(panel._search_edit.placeholder_text)
 
 	panel.apply_direction("rtl")
 	await _frames(3)
@@ -872,8 +1598,22 @@ func _run() -> void:
 	rtl_ok = _check(panel.layout_direction == Control.LAYOUT_DIRECTION_RTL, "rtl.root_layout") and rtl_ok
 	rtl_ok = _check(panel.is_layout_rtl(), "rtl.root_effective") and rtl_ok
 	rtl_ok = _check(panel.ui_direction() == "rtl", "rtl.ui_direction") and rtl_ok
-	for key in ["list_panel", "detail_panel", "pack_panel", "kind_panel", "prev", "next", "reload"]:
+	for key in [
+		"list_panel", "detail_panel", "pack_panel", "kind_panel",
+		"search_panel", "search_row", "search_edit", "search_clear", "copy",
+		"export", "prev", "next", "reload",
+	]:
 		rtl_ok = _check((rtl_controls[key] as Control).is_layout_rtl(), "rtl.%s_mirrors" % key) and rtl_ok
+	rtl_ok = _check(
+		panel._search_edit.text_direction == Control.TEXT_DIRECTION_LTR,
+		"rtl.search_edit_text_ltr"
+	) and rtl_ok
+	rtl_ok = _check(
+		_rect(panel._export_button).position.x < _rect(panel._copy_button).position.x
+		and _rect(panel._copy_button).position.x < _rect(panel._search_clear_button).position.x
+		and _rect(panel._search_clear_button).position.x < _rect(panel._search_edit).position.x,
+		"rtl.search_row_mirrored"
+	) and rtl_ok
 	for kind in panel._kind_buttons:
 		var button: Button = panel._kind_buttons[kind]
 		rtl_ok = _check(button.is_layout_rtl(), "rtl.kind_%s_mirrors" % str(kind)) and rtl_ok
@@ -883,7 +1623,7 @@ func _run() -> void:
 		rtl_ok = _check(row.text_direction == Control.TEXT_DIRECTION_LTR, "rtl.row_ltr") and rtl_ok
 	for key in [
 		"pack_label", "checksum_label", "page_status", "detail_meta",
-		"detail_definition", "focus_label", "hint",
+		"detail_definition", "focus_label", "hint", "action_status",
 	]:
 		var control: Control = rtl_controls[key]
 		rtl_ok = _check(control.layout_direction == Control.LAYOUT_DIRECTION_LTR, "rtl.%s_layout_ltr" % key) and rtl_ok
@@ -925,6 +1665,8 @@ func _run() -> void:
 	rtl_ok = _check(str(panel._detail_definition_label.text) == baseline_detail_text, "rtl.detail_verbatim") and rtl_ok
 	rtl_ok = _check(str(panel._detail_meta_label.text) == baseline_meta_text, "rtl.meta_verbatim") and rtl_ok
 	rtl_ok = _check(str(panel._page_status_label.text) == baseline_page_text, "rtl.page_verbatim") and rtl_ok
+	rtl_ok = _check(str(panel._action_status_label.text) == baseline_action_text, "rtl.action_verbatim") and rtl_ok
+	rtl_ok = _check(str(panel._search_edit.placeholder_text) == baseline_search_placeholder, "rtl.search_placeholder_verbatim") and rtl_ok
 	rtl_ok = _check(str(panel._checksum_label.text).contains(expected_checksum), "rtl.checksum_value") and rtl_ok
 	rtl_ok = _check(
 		str(panel._detail_definition_label.text).contains("\"density_kg_m3\""),
@@ -978,6 +1720,29 @@ func _run() -> void:
 	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._kind_buttons[""], "focus.kind_all_owner") and focus_ok
 	pad = panel.gamepad_action("ui_left")
 	focus_ok = _check(str(pad["focus"]) == "reload", "focus.left_reload") and focus_ok
+	# Ring also reaches Search/Clear/Copy/Export before the list.
+	panel._set_focus("list")
+	pad = panel.gamepad_action("ui_left")
+	focus_ok = _check(str(pad["focus"]) == "export", "focus.left_export") and focus_ok
+	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._export_button, "focus.export_owner") and focus_ok
+	pad = panel.gamepad_action("ui_left")
+	focus_ok = _check(str(pad["focus"]) == "copy", "focus.left_copy") and focus_ok
+	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._copy_button, "focus.copy_owner") and focus_ok
+	pad = panel.gamepad_action("ui_left")
+	focus_ok = _check(str(pad["focus"]) == "clear", "focus.left_clear") and focus_ok
+	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._search_clear_button, "focus.clear_owner") and focus_ok
+	pad = panel.gamepad_action("ui_left")
+	focus_ok = _check(str(pad["focus"]) == "search", "focus.left_search") and focus_ok
+	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._search_edit, "focus.search_owner") and focus_ok
+	pad = panel.gamepad_action("ui_right")
+	focus_ok = _check(str(pad["focus"]) == "clear", "focus.right_clear") and focus_ok
+	pad = panel.gamepad_action("ui_right")
+	focus_ok = _check(str(pad["focus"]) == "copy", "focus.right_copy") and focus_ok
+	pad = panel.gamepad_action("ui_right")
+	focus_ok = _check(str(pad["focus"]) == "export", "focus.right_export") and focus_ok
+	pad = panel.gamepad_action("ui_right")
+	focus_ok = _check(str(pad["focus"]) == "list", "focus.right_list") and focus_ok
+	panel._set_focus("list")
 	pad = panel.gamepad_action("ui_cancel")
 	focus_ok = _check(str(pad["focus"]) == "list" and pad["active"] == false, "focus.cancel_list") and focus_ok
 	focus_ok = _check(panel.get_viewport().gui_get_focus_owner() == panel._rows[0], "focus.cancel_owner") and focus_ok
@@ -1159,7 +1924,7 @@ func _run() -> void:
 		get_tree().quit(1)
 		return
 	print(
-		"CONTENT_BROWSER status=ok checks=%d pack=%s version=%s kinds=6 all=%d parity=1 paging=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1"
+		"CONTENT_BROWSER status=ok checks=%d pack=%s version=%s kinds=6 all=%d parity=1 paging=1 search=1 copy=1 export=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1"
 		% [_checks, PACK_ID, PACK_VERSION, int(EXPECTED_COUNTS[""])]
 	)
 	print("CONTENT_BROWSER_SMOKE OK")
@@ -1181,6 +1946,62 @@ func _a11y_entry_live_pack(panel) -> bool:
 		and checksum_desc.contains("Checksum")
 		and not str(pack_entry.get("name", "")).is_empty()
 	)
+
+
+func _entry_matches_reference(entry: Dictionary, query: String) -> bool:
+	var needle := query.strip_edges().to_lower()
+	if needle.is_empty():
+		return true
+	var parts: Array = []
+	for key in ["kind", "id", "name", "pack_id", "pack_version", "source"]:
+		var value = entry.get(key, null)
+		if value != null:
+			parts.append(str(value))
+	if entry.get("definition", null) != null:
+		parts.append(JSON.stringify(entry.get("definition")))
+	return "\n".join(parts).to_lower().contains(needle)
+
+
+func _filter_reference(entries: Array, query: String, kind: String = "") -> Array:
+	var out: Array = []
+	for value in entries:
+		if not (value is Dictionary):
+			continue
+		var entry: Dictionary = value
+		if not kind.is_empty() and str(entry.get("kind", "")) != kind:
+			continue
+		if _entry_matches_reference(entry, query):
+			out.append(entry.duplicate(true))
+	return out
+
+
+func _write_text_file(path: String, text: String) -> void:
+	var absolute := ProjectSettings.globalize_path(path) if path.begins_with("user://") else path
+	var parent := absolute.get_base_dir()
+	if not DirAccess.dir_exists_absolute(parent):
+		DirAccess.make_dir_recursive_absolute(parent)
+	var file := FileAccess.open(absolute, FileAccess.WRITE)
+	if file != null:
+		file.store_string(text)
+		file.close()
+
+
+func _remove_path(path: String) -> void:
+	var absolute := ProjectSettings.globalize_path(path) if path.begins_with("user://") else path
+	if FileAccess.file_exists(absolute):
+		DirAccess.remove_absolute(absolute)
+		return
+	if DirAccess.dir_exists_absolute(absolute):
+		var dir := DirAccess.open(absolute)
+		if dir != null:
+			dir.list_dir_begin()
+			var name := dir.get_next()
+			while not name.is_empty():
+				if name != "." and name != "..":
+					_remove_path(absolute.path_join(name))
+				name = dir.get_next()
+			dir.list_dir_end()
+		DirAccess.remove_absolute(absolute)
 
 
 func _audit_layout(panel, viewport: Vector2, phase: String) -> bool:
@@ -1246,7 +2067,7 @@ func _report() -> void:
 		get_tree().quit(1)
 		return
 	print(
-		"CONTENT_BROWSER status=ok checks=%d pack=%s version=%s kinds=6 all=%d parity=1 paging=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1"
+		"CONTENT_BROWSER status=ok checks=%d pack=%s version=%s kinds=6 all=%d parity=1 paging=1 search=1 copy=1 export=1 missing=1 empty=1 error=1 readonly=1 a11y=1 rtl=1 layout=1 locale=1"
 		% [_checks, PACK_ID, PACK_VERSION, int(EXPECTED_COUNTS[""])]
 	)
 	print("CONTENT_BROWSER_SMOKE OK")

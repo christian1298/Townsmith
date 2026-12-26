@@ -84,6 +84,7 @@ const Design = preload("res://ui_theme.gd")
 
 const DEFAULT_PAYLOAD := "res://tests/mod_manager/packs.json"
 const DEFAULT_MODS_DIR := "content/mods"
+const CONTENT_BROWSER_SCENE := "res://content_browser.tscn"
 const BRIDGE_CLASS := "TownsmithCore"
 const SUPPORTED_FORMAT := 1
 
@@ -140,7 +141,7 @@ const STICK_DEADZONE := 0.5
 const GAMEPAD_FOCUS_RING := [
 	"search", "clear", "list", "copy", "export", "errors",
 	"copy_selection", "export_selection", "reload",
-	"live_pack", "live_apply", "live_cancel",
+	"live_pack", "live_apply", "live_cancel", "open_browser",
 ]
 
 var smoke_mode := false
@@ -300,9 +301,13 @@ var _live_preview_title: Label
 var _live_preview_label: Label
 var _live_applied_title: Label
 var _live_applied_label: Label
-var _live_actions: HBoxContainer
+var _live_actions: VBoxContainer
 var _live_apply_button: Button
 var _live_cancel_button: Button
+var _open_browser_button: Button
+var _browser_launch_callback: Callable = Callable()
+var _browser_launch_requests := 0
+var _last_browser_launch := ""
 var _live_status_label: Label
 
 
@@ -494,7 +499,8 @@ func _apply_value_direction() -> void:
 		_search_edit, _filter_status, _no_match_label,
 		_live_title, _live_hint, _live_catalog_label, _live_preview_title,
 		_live_preview_label, _live_applied_title, _live_applied_label,
-		_live_apply_button, _live_cancel_button, _live_status_label,
+		_live_apply_button, _live_cancel_button, _open_browser_button,
+		_live_status_label,
 	]:
 		if control is Control:
 			(control as Control).text_direction = Control.TEXT_DIRECTION_LTR
@@ -1586,6 +1592,12 @@ func _on_live_cancel_focused() -> void:
 		_update_focus_label()
 
 
+func _on_open_browser_focused() -> void:
+	if _focus != "open_browser":
+		_focus = "open_browser"
+		_update_focus_label()
+
+
 func _step_live_selection(step: int) -> bool:
 	var selectable := _live_selectable_row_indices()
 	if selectable.is_empty():
@@ -1841,6 +1853,11 @@ func _refresh_live_pack_texts() -> void:
 		_live_apply_button.text = _i18n.t("base.ui.mod_live_pack.apply")
 	if _live_cancel_button != null:
 		_live_cancel_button.text = _i18n.t("base.ui.mod_live_pack.cancel")
+	if _open_browser_button != null:
+		_open_browser_button.text = _i18n.t("base.ui.mod_live_pack.browser")
+		_open_browser_button.tooltip_text = _i18n.t(
+			"base.ui.mod_live_pack.browser_tooltip"
+		)
 	if _live_status_text.is_empty():
 		_live_status_text = _i18n.t("base.ui.mod_live_pack.status.idle")
 	_refresh_live_pack_section()
@@ -1855,6 +1872,11 @@ func _refresh_live_pack_section() -> void:
 	_live_applied_title.text = _i18n.t("base.ui.mod_live_pack.applied.title")
 	_live_apply_button.text = _i18n.t("base.ui.mod_live_pack.apply")
 	_live_cancel_button.text = _i18n.t("base.ui.mod_live_pack.cancel")
+	if _open_browser_button != null:
+		_open_browser_button.text = _i18n.t("base.ui.mod_live_pack.browser")
+		_open_browser_button.tooltip_text = _i18n.t(
+			"base.ui.mod_live_pack.browser_tooltip"
+		)
 	_live_catalog_label.text = _live_catalog_text()
 	_theme_color(
 		_live_catalog_label, &"font_color",
@@ -1944,6 +1966,13 @@ func _refresh_live_accessibility() -> void:
 		)
 		_live_cancel_button.accessibility_description = _bounded(
 			_i18n.t("base.ui.mod_live_pack.a11y.cancel_desc")
+		)
+	if _open_browser_button != null:
+		_open_browser_button.accessibility_name = _i18n.t(
+			"base.ui.mod_live_pack.browser_a11y_name"
+		)
+		_open_browser_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.mod_live_pack.browser_a11y_desc")
 		)
 	if _live_status_label != null:
 		_live_status_label.accessibility_name = _i18n.t(
@@ -2072,6 +2101,8 @@ func _rebuild_rows() -> void:
 		var row := CheckButton.new()
 		row.focus_mode = Control.FOCUS_ALL
 		row.text_direction = Control.TEXT_DIRECTION_LTR
+		row.clip_text = true
+		row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		row.button_pressed = _enabled_ids.has(id) and not bool(pack.get("_missing", false))
 		row.text = _row_text(pack, index)
 		row.tooltip_text = (
@@ -3424,6 +3455,8 @@ func _focus_display(focus: String) -> String:
 			return _i18n.t("base.ui.mod_live_pack.focus.live_apply")
 		"live_cancel":
 			return _i18n.t("base.ui.mod_live_pack.focus.live_cancel")
+		"open_browser":
+			return _i18n.t("base.ui.mod_live_pack.focus.browser")
 	return focus
 
 
@@ -3481,6 +3514,9 @@ func _set_focus(focus: String) -> void:
 		"live_cancel":
 			if _live_cancel_button != null and not _live_cancel_button.disabled:
 				_live_cancel_button.grab_focus()
+		"open_browser":
+			if _open_browser_button != null:
+				_open_browser_button.grab_focus()
 	_update_focus_label()
 
 
@@ -3702,6 +3738,9 @@ func _accept_focused() -> bool:
 			return apply_live_pack()
 		"live_cancel":
 			return cancel_live_pack()
+		"open_browser":
+			open_content_browser()
+			return true
 	return false
 
 
@@ -3905,6 +3944,7 @@ func _build_toolbar() -> Control:
 	_path_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_path_label.clip_text = true
 	row.add_child(_path_label)
 
 	_save_button = Button.new()
@@ -3947,12 +3987,17 @@ func _build_toolbar() -> Control:
 	_focus_label.text = "Focus: Packs"
 	_theme_color(_focus_label, &"font_color", TEXT_ROLE)
 	_focus_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
+	_focus_label.clip_text = true
+	_focus_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_focus_label)
 
 	_state_label = Label.new()
 	_theme_color(_state_label, &"font_color", MUTED_ROLE)
 	_state_label.add_theme_font_size_override("font_size", Design.TYPE_SMALL)
 	_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_state_label.clip_text = true
+	_state_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_state_label)
 	return panel
 
@@ -4269,10 +4314,14 @@ func _build_live_pack_panel() -> PanelContainer:
 	_live_applied_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_live_applied_label)
 
-	_live_actions = HBoxContainer.new()
+	_live_actions = VBoxContainer.new()
 	_live_actions.name = "LivePackActions"
-	_live_actions.add_theme_constant_override("separation", Design.SPACE_S)
+	_live_actions.add_theme_constant_override("separation", Design.SPACE_XS)
 	box.add_child(_live_actions)
+	var live_apply_row := HBoxContainer.new()
+	live_apply_row.name = "LivePackApplyRow"
+	live_apply_row.add_theme_constant_override("separation", Design.SPACE_S)
+	_live_actions.add_child(live_apply_row)
 
 	_live_apply_button = Button.new()
 	_live_apply_button.name = "LivePackApply"
@@ -4282,7 +4331,7 @@ func _build_live_pack_panel() -> PanelContainer:
 	_apply_button_chrome(_live_apply_button, Design.BUTTON_PRIMARY)
 	_live_apply_button.pressed.connect(_on_live_apply_pressed)
 	_live_apply_button.focus_entered.connect(_on_live_apply_focused)
-	_live_actions.add_child(_live_apply_button)
+	live_apply_row.add_child(_live_apply_button)
 
 	_live_cancel_button = Button.new()
 	_live_cancel_button.name = "LivePackCancel"
@@ -4292,7 +4341,20 @@ func _build_live_pack_panel() -> PanelContainer:
 	_apply_button_chrome(_live_cancel_button)
 	_live_cancel_button.pressed.connect(_on_live_cancel_pressed)
 	_live_cancel_button.focus_entered.connect(_on_live_cancel_focused)
-	_live_actions.add_child(_live_cancel_button)
+	live_apply_row.add_child(_live_cancel_button)
+
+	_open_browser_button = Button.new()
+	_open_browser_button.name = "LivePackOpenContentBrowser"
+	_open_browser_button.text = _i18n.t("base.ui.mod_live_pack.browser")
+	_open_browser_button.tooltip_text = _i18n.t(
+		"base.ui.mod_live_pack.browser_tooltip"
+	)
+	_open_browser_button.focus_mode = Control.FOCUS_ALL
+	_open_browser_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_apply_button_chrome(_open_browser_button)
+	_open_browser_button.pressed.connect(_on_open_browser_pressed)
+	_open_browser_button.focus_entered.connect(_on_open_browser_focused)
+	_live_actions.add_child(_open_browser_button)
 
 	_live_status_label = Label.new()
 	_live_status_label.name = "LivePackStatus"
@@ -4311,6 +4373,50 @@ func _on_live_apply_pressed() -> void:
 
 func _on_live_cancel_pressed() -> void:
 	cancel_live_pack()
+
+
+func _on_open_browser_pressed() -> void:
+	open_content_browser()
+
+
+## Test seam: override the scene-change call while still exercising the same
+## launch helper and request diagnostics. An invalid callable restores the real
+## `change_scene_to_file` path.
+func set_browser_launch_callback(cb: Callable) -> void:
+	_browser_launch_callback = cb
+
+
+func open_browser_button() -> Button:
+	return _open_browser_button
+
+
+func browser_launch_requests() -> int:
+	return _browser_launch_requests
+
+
+func last_browser_launch() -> String:
+	return _last_browser_launch
+
+
+## Launch the read-only content browser over whatever live pack is currently
+## held in the bridge slot. Never edits content, saves, or settings.
+func open_content_browser() -> bool:
+	_browser_launch_requests += 1
+	_last_browser_launch = CONTENT_BROWSER_SCENE
+	if _browser_launch_callback.is_valid():
+		var accepted = _browser_launch_callback.call(CONTENT_BROWSER_SCENE)
+		if accepted is bool and not accepted:
+			_set_message("Cannot open content browser.", true)
+			return false
+		return true
+	if get_tree() == null or not ResourceLoader.exists(CONTENT_BROWSER_SCENE):
+		_set_message("Cannot open content browser.", true)
+		return false
+	var err := get_tree().change_scene_to_file(CONTENT_BROWSER_SCENE)
+	if err != OK:
+		_set_message("Cannot open content browser (error %d)." % err, true)
+		return false
+	return true
 
 
 func _add_detail_label(box: VBoxContainer, text: String) -> Label:
@@ -4480,6 +4586,7 @@ func accessibility_snapshot() -> Dictionary:
 		"live_applied": _a11y_entry(_live_applied_label, "status"),
 		"live_apply": _a11y_entry(_live_apply_button, "button"),
 		"live_cancel": _a11y_entry(_live_cancel_button, "button"),
+		"open_browser": _a11y_entry(_open_browser_button, "button"),
 		"live_status": _a11y_entry(_live_status_label, "status"),
 	}
 	var toggles: Array = []
@@ -4999,6 +5106,7 @@ func _run_a11y_smoke() -> Dictionary:
 		"footer",
 		"state",
 		"message",
+		"open_browser",
 	]
 	for key in required:
 		checks += 1
@@ -5057,6 +5165,11 @@ func _run_a11y_smoke() -> Dictionary:
 	checks += 1
 	if status == "ok" and not str(entries["reload"]["description"]).contains("No files"):
 		status = "reload_read_only"
+	checks += 1
+	if status == "ok" and not str(entries["open_browser"]["description"]).to_lower().contains(
+		"content browser"
+	):
+		status = "open_browser_desc"
 	checks += 1
 	if status == "ok" and not str(entries["errors"]["description"]).contains(
 		"%s %s" % [
