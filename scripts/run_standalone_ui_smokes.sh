@@ -276,6 +276,7 @@ SMOKES=(
   smoke_live_pack_catalog
   smoke_live_pack_selection
   smoke_world_live_pack
+  smoke_content_browser
 )
 
 # --- shared helpers --------------------------------------------------------
