@@ -416,7 +416,7 @@ columns, stage/help/issue rows, dialogs and dropdowns while graphs, numeric
 data, file paths, route ids, timers, notes, inputs and status values stay
 explicitly LTR. Locale changes refresh translations in place without resetting
 report/form/export state; EN geometry restores exactly.
-`RTL_BENCHMARK_SCREENS status=ok checks=2218 rtl=1 en=1 pad=1 layout=1 data=1
+`RTL_BENCHMARK_SCREENS status=ok checks=2224 rtl=1 en=1 pad=1 layout=1 data=1
 i18n=1` + `RTL_BENCHMARK_SCREENS_SMOKE OK`
 (`scripts/smoke_rtl_benchmark_screens.sh`) covers EN/DE, RTL pack, pseudo-RTL,
 explicit LTR pack override, keyboard/pad/action paths and exports.
