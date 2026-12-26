@@ -27,6 +27,7 @@ extends SceneTree
 ##   ... --phase override --profile cli_lock
 ##   TOWNSMITH_PROFILE=env_lock ... --phase override-env
 
+const Design = preload("res://ui_theme.gd")
 const Profile = preload("res://profile.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const UiMotion = preload("res://ui_motion.gd")
@@ -224,7 +225,7 @@ func _run_full() -> void:
 	var show_ok: bool = (
 		_menu._buttons.size() == 8
 		and _menu._profile_button != null
-		and _menu._profile_button.text == "Profile: default"
+		and Design.button_label(_menu._profile_button) == "Profile: default"
 		and _menu._profile_button.get_index() == settings_button.get_index() - 1
 		and _menu._profile_button.focus_mode == Control.FOCUS_ALL
 		and multiplayer_button.focus_neighbor_bottom
@@ -273,7 +274,7 @@ func _run_full() -> void:
 		Profile.load_preference() == "alpha"
 		and Profile.active_profile() == "alpha"
 		and _menu._profile_active_id == "alpha"
-		and _menu._profile_button.text == "Profile: alpha"
+		and Design.button_label(_menu._profile_button) == "Profile: alpha"
 		and _menu._settings_path == "user://profiles/alpha/settings.cfg"
 		and _menu._volume == 55
 		and DirAccess.dir_exists_absolute(
@@ -296,7 +297,7 @@ func _run_full() -> void:
 	cycle_ok = cycle_ok and _check(
 		Profile.load_preference() == "default"
 		and _menu._profile_active_id == "default"
-		and _menu._profile_button.text == "Profile: default"
+		and Design.button_label(_menu._profile_button) == "Profile: default"
 		and _menu._settings_path == Profile.LEGACY_SETTINGS_PATH
 		and _menu._volume == 30,
 		"cycle_default"
@@ -336,7 +337,7 @@ func _run_full() -> void:
 		and Profile.load_preference() == CHOSEN_PROFILE
 		and Profile.active_profile() == CHOSEN_PROFILE
 		and _menu._profile_active_id == CHOSEN_PROFILE
-		and _menu._profile_button.text == "Profile: work_2"
+		and Design.button_label(_menu._profile_button) == "Profile: work_2"
 		and _menu._profile_status.text
 			== _menu._i18n.t("base.ui.menu.profile.created", {"name": CHOSEN_PROFILE})
 		and _menu._profile_name.text.is_empty()
@@ -375,7 +376,7 @@ func _run_full() -> void:
 	# i18n: EN/DE labels differ, no raw keys, bounded pseudo expansion, polite
 	# status live region, bounded a11y descriptions.
 	_menu._apply_locale("en")
-	var en_button: String = _menu._profile_button.text
+	var en_button: String = Design.button_label(_menu._profile_button)
 	var en_snapshot: Dictionary = _menu.accessibility_snapshot()
 	var en_title: String = _menu._profile_title.text
 	var en_cycle: String = _menu._profile_cycle.text
@@ -383,8 +384,8 @@ func _run_full() -> void:
 	_menu._apply_locale("de")
 	var de_snapshot: Dictionary = _menu.accessibility_snapshot()
 	var i18n_ok: bool = (
-		_menu._profile_button.text == "Profil: work_2"
-		and _menu._profile_button.text != en_button
+		Design.button_label(_menu._profile_button) == "Profil: work_2"
+		and Design.button_label(_menu._profile_button) != en_button
 		and _menu._profile_title.text == "Profil"
 		and _menu._profile_title.text != en_title
 		and _menu._profile_cycle.text != en_cycle
@@ -852,7 +853,7 @@ func _run_profile_delete_checks() -> void:
 		and FileAccess.file_exists("user://profile.cfg")
 		and not FileAccess.file_exists("user://profile.cfg.tmp")
 		and _menu._settings_path == "user://profiles/work_2/settings.cfg"
-		and _menu._profile_button.text == "Profile: work_2"
+		and Design.button_label(_menu._profile_button) == "Profile: work_2"
 		and _menu._profile_active_label.text.contains(CHOSEN_PROFILE)
 		and _menu._profile_delete_target == Profile.DEFAULT_PROFILE
 		and _menu._profile_delete.disabled
@@ -1012,7 +1013,7 @@ func _run_restart() -> void:
 		Profile.active_profile() == expected
 		and _menu._profile_active_id == expected
 		and not _menu._profile_locked
-		and _menu._profile_button.text == "Profile: " + expected
+		and Design.button_label(_menu._profile_button) == "Profile: " + expected
 		and _menu._settings_path == "user://profiles/%s/settings.cfg" % expected
 		and not DirAccess.dir_exists_absolute(
 			ProjectSettings.globalize_path("user://profiles/" + expected)
@@ -1023,7 +1024,7 @@ func _run_restart() -> void:
 	ok = ok and (
 		_menu._profile_overlay.visible
 		and _menu._profile_active_label.text.contains(expected)
-		and _menu._profile_button.text.contains(expected)
+		and Design.button_label(_menu._profile_button).contains(expected)
 	)
 	_check(ok, "restart_menu")
 
@@ -1048,7 +1049,7 @@ func _run_override(use_env: bool) -> void:
 		and _menu._profile_active_id == expected
 		and _menu._profile_locked
 		and _menu._profile_locked_source == source
-		and _menu._profile_button.text == "Profile: " + expected
+		and Design.button_label(_menu._profile_button) == "Profile: " + expected
 		and _menu._profile_hint_text().contains(source)
 		and _menu._settings_path == "user://profiles/%s/settings.cfg" % expected
 	)

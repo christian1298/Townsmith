@@ -239,6 +239,7 @@ extends Node3D
 const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
 const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
+const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
 const ChatScene = preload("res://chat_panel.tscn")
 const TimeVoteScene = preload("res://time_vote_panel.tscn")
 const ResourcePacks = preload("res://resource_packs.gd")
@@ -266,6 +267,10 @@ enum Phase {
 	RECIPE_WAIT,
 	RECIPE_SNAPSHOT_SENT,
 	RECIPE_VIEW_WAIT,
+	ROAD_WIDTH_ACTIVE,
+	ROAD_WIDTH_WAIT,
+	ROAD_WIDTH_SNAPSHOT_SENT,
+	ROAD_WIDTH_VIEW_WAIT,
 	PLACE_SENT,
 	MOVE_SENT,
 	MOVE_SNAPSHOT_SENT,
@@ -500,6 +505,33 @@ const RECIPE_UI_A11Y_KEYS := [
 ]
 const RECIPE_UI_BUTTON_KEYS := ["prev", "next", "apply", "cancel"]
 const RECIPE_UI_DATA_KEYS := ["placement", "current", "pending", "status"]
+
+# Opt-in authoritative road-width UI (`--road-width-ui`). Script actions are
+# `select:<road_id>`, `prev`, `next`, `decrease`, `increase`, `apply`, and
+# `cancel`. Local pending widths never mutate the authoritative width; only
+# `apply` sends `set_road_width` and waits for its result or reject.
+const ROAD_WIDTH_UI_MAX_ACTIONS := 64
+const ROAD_WIDTH_UI_MIN_WIDTH_M := 2
+const ROAD_WIDTH_UI_MAX_WIDTH_M := 24
+const ROAD_WIDTH_UI_STEP_M := 1
+const ROAD_WIDTH_UI_LAYER := 1
+const ROAD_WIDTH_UI_MARGIN := 12.0
+const ROAD_WIDTH_UI_PANEL_WIDTH := 420.0
+const ROAD_WIDTH_UI_A11Y_LIMIT := 120
+const ROAD_WIDTH_UI_A11Y_KEYS := [
+	"panel", "title", "road", "current", "pending", "status", "hint",
+	"prev_road", "next_road", "decrease", "increase", "apply", "cancel",
+]
+const ROAD_WIDTH_UI_BUTTON_KEYS := [
+	"prev_road", "next_road", "decrease", "increase", "apply", "cancel",
+]
+const ROAD_WIDTH_UI_DATA_KEYS := ["road", "current", "pending", "status"]
+const ROAD_WIDTH_VIEW_WIDTH_MISSING := "road_width_view_width_missing"
+const ROAD_WIDTH_VIEW_WIDTH_TYPE := "road_width_view_width_type"
+const ROAD_WIDTH_VIEW_WIDTH_RANGE := "road_width_view_width_range"
+const ROAD_WIDTH_RESULT_WIDTH_MISSING := "road_width_result_width_missing"
+const ROAD_WIDTH_RESULT_WIDTH_TYPE := "road_width_result_width_type"
+const ROAD_WIDTH_RESULT_WIDTH_RANGE := "road_width_result_width_range"
 
 # Opt-in authoritative time-vote path (`--time-vote`). `;`/`|`-separated
 # actions are `call_pause`, `call_resume`, `yes`, `no`, `cancel`, or
@@ -779,6 +811,34 @@ var _recipe_layer: CanvasLayer = null
 var _recipe_panel_status: Dictionary = {"kind": "idle", "recipe": "", "code": "", "message": ""}
 var _recipe_marker := ""
 
+# Opt-in road-width UI (`--road-width-ui`). Inert without the flag.
+var _road_width_ui := false
+var _road_width_ui_script := ""
+var _road_width_actions: Array = []
+var _road_width_action_index := 0
+var _road_width_actions_run := 0
+var _road_width_actions_total := 0
+var _road_width_commands_sent := 0
+var _road_width_selected_id := 0
+var _road_width_selected_start := Vector2.ZERO
+var _road_width_selected_end := Vector2.ZERO
+var _road_width_current_width := 0
+var _road_width_pending_width := 0
+var _road_width_inflight_id := 0
+var _road_width_inflight_width := 0
+var _road_width_accepted := 0
+var _road_width_changed := 0
+var _road_width_unchanged := 0
+var _road_width_refused := 0
+var _road_width_last_code := ""
+var _road_width_last_message := ""
+var _road_width_panel = null
+var _road_width_layer: CanvasLayer = null
+var _road_width_panel_status: Dictionary = {
+	"kind": "idle", "width": 0, "code": "", "message": "",
+}
+var _road_width_marker := ""
+
 # Opt-in chat (`--chat`) and the passive push listener (`--chat-listen`).
 # Inert without either flag.
 var _chat_enabled := false
@@ -908,6 +968,9 @@ func _ready() -> void:
 	_recipe_ui = args.has("--recipe-ui")
 	_recipe_ui_script = _arg(args, "--recipe-ui-script", "")
 
+	_road_width_ui = args.has("--road-width-ui")
+	_road_width_ui_script = _arg(args, "--road-width-ui-script", "")
+
 	_time_vote_peer = args.has("--time-vote-peer")
 	_time_vote_enabled = args.has("--time-vote") or _time_vote_peer
 	_time_vote_script = _arg(args, "--time-vote-script", DEFAULT_TIME_VOTE_SCRIPT)
@@ -944,6 +1007,7 @@ func _ready() -> void:
 		or _settlement_ui
 		or _time_vote_enabled
 		or _recipe_ui
+		or _road_width_ui
 		or _reuse_world
 		or _skip_roads
 	):
@@ -1032,13 +1096,17 @@ func _ready() -> void:
 	if not _is_valid_view(_center, _radius_m):
 		_fail("invalid_interest")
 		return
-	if _move_enabled and (_place_ui or _settlement_ui or _chat_enabled or _recipe_ui):
+	if _move_enabled and (
+		_place_ui or _settlement_ui or _chat_enabled or _recipe_ui or _road_width_ui
+	):
 		_fail("invalid_move")
 		return
 	if _content_definition_enabled and _move_enabled:
 		_fail("content_definition_conflict")
 		return
 	if _recipe_ui and not _prepare_recipe_ui():
+		return
+	if _road_width_ui and not _prepare_road_width_ui():
 		return
 	if _place_ui and not _prepare_place_ui():
 		return
@@ -1163,7 +1231,7 @@ func _apply_resource_texture(material: StandardMaterial3D, key: String) -> void:
 ## Validate the opt-in placement UI arguments before opening the socket. The
 ## script is parsed up front so a typo fails fast with a stable marker.
 func _prepare_place_ui() -> bool:
-	if _recipe_ui or not _place_hash.is_empty():
+	if _recipe_ui or _road_width_ui or not _place_hash.is_empty():
 		_fail("place_ui_conflict")
 		return false
 	if _library_root.strip_edges().is_empty():
@@ -1208,6 +1276,7 @@ func _prepare_recipe_ui() -> bool:
 		or _time_vote_enabled
 		or _move_enabled
 		or _content_definition_enabled
+		or _road_width_ui
 		or _reuse_world
 		or _skip_roads
 	):
@@ -1296,6 +1365,100 @@ func _build_recipe_panel() -> void:
 	_recipe_panel.set_locale(str(_i18n.locale()))
 	_recipe_panel.apply_direction(ui_direction())
 
+## Validate the opt-in road-width UI arguments and build the panel before the
+## socket opens. The parsed script controls only local selection and apply
+## actions; no command is sent until an `apply` action runs.
+func _prepare_road_width_ui() -> bool:
+	if (
+		_place_ui
+		or not _place_hash.is_empty()
+		or _chat_enabled
+		or _settlement_ui
+		or _time_vote_enabled
+		or _move_enabled
+		or _content_definition_enabled
+		or _recipe_ui
+		or _reuse_world
+	):
+		_fail("road_width_ui_conflict")
+		return false
+	var parsed := _parse_road_width_ui_script(_road_width_ui_script)
+	if not bool(parsed.get("ok", false)):
+		_fail("road_width_ui_script_%s" % str(parsed.get("error", "invalid")))
+		return false
+	_road_width_actions = parsed.get("actions", [])
+	if _road_width_actions.size() > ROAD_WIDTH_UI_MAX_ACTIONS:
+		_fail("road_width_ui_script_too_long")
+		return false
+	if _smoke and _road_width_actions.is_empty():
+		_fail("road_width_ui_script_empty")
+		return false
+	_build_road_width_panel()
+	return true
+
+## Parse `select:<road_id>;prev;next;decrease;increase;apply;cancel` (also
+## `|`-separated). Selectors are validated up front; ids must be positive
+## integers and are matched against the authoritative interest-view roads when
+## the action runs.
+func _parse_road_width_ui_script(text: String) -> Dictionary:
+	var actions: Array = []
+	if text.strip_edges().is_empty():
+		return {"ok": true, "error": "", "actions": actions}
+	var normalized := text.replace("|", ";")
+	for raw in normalized.split(";", true):
+		var token := str(raw).strip_edges()
+		if token.is_empty():
+			return {"ok": false, "error": "empty_action", "actions": []}
+		if (
+			token == "apply"
+			or token == "cancel"
+			or token == "next"
+			or token == "prev"
+			or token == "increase"
+			or token == "decrease"
+		):
+			actions.append({"kind": token})
+			continue
+		if token.begins_with("select:"):
+			var id_text := token.substr(7).strip_edges()
+			if not id_text.is_valid_int():
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			var road_id := id_text.to_int()
+			if road_id < 1:
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			actions.append({"kind": "select", "id": road_id})
+			continue
+		return {"ok": false, "error": "action_invalid", "actions": []}
+	if actions.size() > ROAD_WIDTH_UI_MAX_ACTIONS:
+		return {"ok": false, "error": "too_long", "actions": []}
+	return {"ok": true, "error": "", "actions": actions}
+
+func _build_road_width_panel() -> void:
+	_road_width_layer = CanvasLayer.new()
+	_road_width_layer.name = "WorldClientRoadWidthUI"
+	_road_width_layer.layer = ROAD_WIDTH_UI_LAYER
+	add_child(_road_width_layer)
+	_road_width_panel = RoadWidthUIPanel.new()
+	_road_width_panel.name = "WorldClientRoadWidthUIPanel"
+	_road_width_panel.anchor_left = 1.0
+	_road_width_panel.anchor_right = 1.0
+	_road_width_panel.anchor_top = 0.0
+	_road_width_panel.anchor_bottom = 0.0
+	_road_width_panel.offset_left = -ROAD_WIDTH_UI_PANEL_WIDTH - ROAD_WIDTH_UI_MARGIN
+	_road_width_panel.offset_right = -ROAD_WIDTH_UI_MARGIN
+	_road_width_panel.offset_top = ROAD_WIDTH_UI_MARGIN
+	_road_width_panel.offset_bottom = ROAD_WIDTH_UI_MARGIN
+	_road_width_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_road_width_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_road_width_panel.visible = false
+	_road_width_layer.add_child(_road_width_panel)
+	_road_width_panel.road_step_requested.connect(_on_road_width_road_step_requested)
+	_road_width_panel.pending_changed.connect(_on_road_width_pending_changed)
+	_road_width_panel.apply_requested.connect(_on_road_width_apply_requested)
+	_road_width_panel.cancel_requested.connect(_on_road_width_cancel_requested)
+	_road_width_panel.set_locale(str(_i18n.locale()))
+	_road_width_panel.apply_direction(ui_direction())
+
 ## Extend the shared `PlacementUI.parse_script` grammar with `lock`, `unlock`,
 ## and `locks`, plus optional `lock:<hash>`/`unlock:<hash>` targets. The tokens
 ## are parsed as `cancel` so the shared parser owns every other validation and
@@ -1353,7 +1516,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_mode_conflict")
 		return false
 	if _chat_reconnect:
-		if _place_ui or _recipe_ui or not _place_hash.is_empty():
+		if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty():
 			_fail("chat_conflict")
 			return false
 		if _chat_script_given:
@@ -1372,7 +1535,7 @@ func _prepare_chat() -> bool:
 			_mount_chat_panel()
 		return true
 	if _chat_listen:
-		if _place_ui or _recipe_ui or not _place_hash.is_empty() or _chat_script_given:
+		if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty() or _chat_script_given:
 			_fail("chat_listen_conflict")
 			return false
 		if _chat_expect.strip_edges().is_empty():
@@ -1392,7 +1555,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_script_invalid")
 		return false
 	_chat_actions = parsed.get("actions", [])
-	if _place_ui or _recipe_ui or not _place_hash.is_empty():
+	if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty():
 		_fail("chat_conflict")
 		return false
 	_chat_panel.command_issued.connect(_on_chat_command)
@@ -1450,7 +1613,7 @@ func _mount_chat_panel() -> void:
 ## marker. Settlement mode skips the zero-view probe, so it cannot be combined
 ## with the placement/chat modes that own the post-view flow.
 func _prepare_settlement_ui() -> bool:
-	if _place_ui or _recipe_ui or not _place_hash.is_empty() or _chat_enabled:
+	if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty() or _chat_enabled:
 		_fail("settlement_ui_conflict")
 		return false
 	var parsed := _parse_settlement_script(_settlement_script)
@@ -1652,6 +1815,7 @@ func _prepare_time_vote() -> bool:
 		or _settlement_ui
 		or _move_enabled
 		or _recipe_ui
+		or _road_width_ui
 	):
 		_fail("time_vote_conflict")
 		return false
@@ -2790,6 +2954,8 @@ func _handle_message(message: Dictionary) -> void:
 			_on_time_vote_status(message)
 		"set_workshop_recipe_result":
 			_on_recipe_result(message)
+		"set_road_width_result":
+			_on_road_width_result(message)
 		"reject":
 			_on_reject(message)
 		"goodbye":
@@ -2857,6 +3023,21 @@ func _on_welcome(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 	if _skip_roads:
+		if _road_width_ui:
+			# A loaded world already has the deterministic roads; request the
+			# authoritative view and let the road-width UI continue from it.
+			_set_status("Welcome %s; reusing the world roads." % _session_id)
+			_refresh_hud()
+			if not _send({
+				"type": "set_interest",
+				"center_x": _center.x,
+				"center_z": _center.y,
+				"radius_m": _radius_m,
+			}):
+				return
+			_phase = Phase.INTEREST_SENT
+			_arm_deadline(_timeout_ms)
+			return
 		# A resumed world already has the deterministic roads; jump straight to
 		# the settlement script instead of replaying setup or re-checking a view.
 		if not _settlement_ui:
@@ -2981,6 +3162,20 @@ func _on_snapshot(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 
+	if _phase == Phase.ROAD_WIDTH_SNAPSHOT_SENT:
+		if not _check_view_snapshot(message, tick, checksum, _center, _radius_m):
+			return
+		_visible_roads = int(message.get("visible_roads", -1))
+		if _visible_roads != ROAD_PLAN.size():
+			_fail("road_width_visible_roads_%d" % _visible_roads)
+			return
+		_store_snapshot(tick, population, balance, checksum, paused)
+		_set_status("Road width refresh snapshot received; awaiting the detail view.")
+		_refresh_hud()
+		_phase = Phase.ROAD_WIDTH_VIEW_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+
 	if _phase == Phase.UI_SNAPSHOT_SENT:
 		if not _check_view_snapshot(message, tick, checksum, _ui_center, _radius_m):
 			return
@@ -3049,7 +3244,9 @@ func _check_view_snapshot(
 		# A fresh hello into a reused world has no prior snapshot to compare
 		# against, so the first main view seeds the world checksum.
 		var seeds_reused_checksum := (
-			_reuse_world and _last_checksum.is_empty() and _phase == Phase.INTEREST_SENT
+			(_reuse_world or (_skip_roads and _road_width_ui))
+			and _last_checksum.is_empty()
+			and _phase == Phase.INTEREST_SENT
 		)
 		# Lock/unlock results carry only the lock-table checksum, so the world
 		# checksum is unknown until the next view refresh.
@@ -3075,6 +3272,7 @@ func _on_interest_view(message: Dictionary) -> void:
 		and _phase != Phase.MOVE_VIEW_WAIT
 		and _phase != Phase.TIME_VOTE_VIEW_WAIT
 		and _phase != Phase.RECIPE_VIEW_WAIT
+		and _phase != Phase.ROAD_WIDTH_VIEW_WAIT
 	):
 		_fail("interest_view_in_%s" % _phase_name())
 		return
@@ -3106,10 +3304,23 @@ func _on_interest_view(message: Dictionary) -> void:
 	if typeof(roads_raw) != TYPE_ARRAY:
 		_fail("interest_view_roads")
 		return
+	if _road_width_ui:
+		for entry in roads_raw:
+			if typeof(entry) != TYPE_DICTIONARY:
+				continue
+			var width_info := _decode_strict_road_width(
+				entry.get("width_m", null), entry.has("width_m"), "road_width_view"
+			)
+			if not bool(width_info.get("ok", false)):
+				_fail(str(width_info.get("error", ROAD_WIDTH_VIEW_WIDTH_TYPE)))
+				return
 	var roads: Array = InterestRender.parse_roads(roads_raw)
 	if roads.size() != roads_raw.size():
 		_fail("interest_view_road_parse_%d" % roads.size())
 		return
+	if _road_width_ui:
+		for road in roads:
+			road["width_m"] = int(round(float(road.get("width_m", 0.0))))
 	var truncated := bool(message.get("truncated", false))
 
 	var buildings_raw: Variant = message.get("buildings", null)
@@ -3139,6 +3350,14 @@ func _on_interest_view(message: Dictionary) -> void:
 		_phase = Phase.RECIPE_ACTIVE
 		_arm_deadline(_timeout_ms)
 		_recipe_advance()
+		return
+
+	if _phase == Phase.ROAD_WIDTH_VIEW_WAIT:
+		if not _assert_road_width_refresh():
+			return
+		_phase = Phase.ROAD_WIDTH_ACTIVE
+		_arm_deadline(_timeout_ms)
+		_road_width_advance()
 		return
 
 	if _phase == Phase.UI_VIEW_WAIT:
@@ -3171,6 +3390,9 @@ func _on_interest_view(message: Dictionary) -> void:
 		if _recipe_ui:
 			if not _assert_recipe_main_view():
 				return
+		elif _road_width_ui:
+			if not _assert_road_width_main_view():
+				return
 		elif not _assert_main_view():
 			return
 		_main_marker = _marker_text("MP_WORLD_CLIENT", false)
@@ -3182,6 +3404,9 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		if _recipe_ui:
 			_recipe_begin()
+			return
+		if _road_width_ui:
+			_road_width_begin()
 			return
 		if _settlement_ui:
 			_settlement_begin()
@@ -3459,6 +3684,9 @@ func _on_reject(message: Dictionary) -> void:
 		return
 	if _recipe_ui and _phase == Phase.RECIPE_WAIT:
 		_on_recipe_reject(message)
+		return
+	if _road_width_ui and _phase == Phase.ROAD_WIDTH_WAIT:
+		_on_road_width_reject(message)
 		return
 	if _phase == Phase.SETTLEMENT_UPDATE_WAIT:
 		var code := str(message.get("code", "missing"))
@@ -3940,6 +4168,639 @@ func _on_recipe_cancel_requested() -> void:
 	if not _recipe_ui or _phase != Phase.RECIPE_ACTIVE or not _recipe_actions.is_empty():
 		return
 	_recipe_finish()
+
+# --- Opt-in road-width UI (`--road-width-ui`) -------------------------------
+
+## Decode a wire `u8` road width strictly to the `2..=24` m range. Godot's JSON
+## parser returns every number as a float, so an integral finite float in range
+## is accepted; a missing value, non-integral/non-finite/non-number, or an
+## out-of-range value fails with a stable prefix code instead of being coerced.
+func _decode_strict_road_width(value: Variant, present: bool, prefix: String) -> Dictionary:
+	if not present:
+		return {"ok": false, "value": 0, "error": prefix + "_width_missing"}
+	if typeof(value) == TYPE_INT:
+		var int_value := int(value)
+		if (
+			int_value < ROAD_WIDTH_UI_MIN_WIDTH_M
+			or int_value > ROAD_WIDTH_UI_MAX_WIDTH_M
+		):
+			return {"ok": false, "value": 0, "error": prefix + "_width_range"}
+		return {"ok": true, "value": int_value, "error": ""}
+	if typeof(value) == TYPE_FLOAT:
+		var float_value := float(value)
+		if not is_finite(float_value) or float_value != floorf(float_value):
+			return {"ok": false, "value": 0, "error": prefix + "_width_type"}
+		if (
+			float_value < float(ROAD_WIDTH_UI_MIN_WIDTH_M)
+			or float_value > float(ROAD_WIDTH_UI_MAX_WIDTH_M)
+		):
+			return {"ok": false, "value": 0, "error": prefix + "_width_range"}
+		return {"ok": true, "value": int(float_value), "error": ""}
+	return {"ok": false, "value": 0, "error": prefix + "_width_type"}
+
+func _road_width_marker_text(value: String) -> String:
+	return value.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges()
+
+func _road_width_pair_text(point: Vector2) -> String:
+	return "%d,%d" % [int(round(point.x)), int(round(point.y))]
+
+func _road_width_endpoint_text(point: Vector2) -> String:
+	return "(%d, %d)" % [int(round(point.x)), int(round(point.y))]
+
+func _road_width_find(road_id: int) -> Dictionary:
+	for road in _roads:
+		if int(road.get("id", 0)) == road_id:
+			return road
+	return {}
+
+func _road_width_selected_index() -> int:
+	for index in range(_roads.size()):
+		if int(_roads[index].get("id", 0)) == _road_width_selected_id:
+			return index
+	return -1
+
+func _road_width_refresh_panel() -> void:
+	if _road_width_panel == null:
+		return
+	_road_width_panel.set_state(
+		_road_width_selected_id,
+		_road_width_endpoint_text(_road_width_selected_start),
+		_road_width_endpoint_text(_road_width_selected_end),
+		_road_width_current_width,
+		_road_width_pending_width,
+	)
+	_road_width_panel.set_status(
+		str(_road_width_panel_status.get("kind", "idle")),
+		int(_road_width_panel_status.get("width", 0)),
+		str(_road_width_panel_status.get("code", "")),
+		str(_road_width_panel_status.get("message", "")),
+	)
+
+func _road_width_set_panel_status(
+	kind: String, width_m: int = 0, code: String = "", message: String = ""
+) -> void:
+	_road_width_panel_status = {
+		"kind": kind,
+		"width": width_m,
+		"code": code,
+		"message": message,
+	}
+	_road_width_refresh_panel()
+
+func _road_width_begin() -> void:
+	_road_width_action_index = 0
+	_road_width_actions_run = 0
+	_road_width_actions_total = _road_width_actions.size()
+	_road_width_commands_sent = 0
+	_road_width_accepted = 0
+	_road_width_changed = 0
+	_road_width_unchanged = 0
+	_road_width_refused = 0
+	_road_width_last_code = ""
+	_road_width_last_message = ""
+	_road_width_inflight_id = 0
+	_road_width_inflight_width = 0
+	_road_width_selected_id = 0
+	_road_width_selected_start = Vector2.ZERO
+	_road_width_selected_end = Vector2.ZERO
+	_road_width_current_width = 0
+	_road_width_pending_width = 0
+	if _roads.is_empty():
+		_fail("road_width_ui_no_roads")
+		return
+	_road_width_apply_selection(_roads[0], false)
+	if _road_width_panel != null:
+		_road_width_panel.open()
+	_phase = Phase.ROAD_WIDTH_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_road_width_set_panel_status("idle")
+	_set_status("Road width UI ready.")
+	_refresh_hud()
+	if _road_width_actions.is_empty():
+		return
+	_road_width_advance()
+
+## Run one local/scripted road-width action. `apply` blocks in `ROAD_WIDTH_WAIT`
+## or `ROAD_WIDTH_SNAPSHOT_SENT` until the server replies; `cancel` disconnects
+## without sending a road-width command.
+func _road_width_advance() -> void:
+	if _finished or not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE:
+		return
+	if _road_width_action_index >= _road_width_actions.size():
+		if _road_width_actions.is_empty():
+			_arm_deadline(_timeout_ms)
+			return
+		_road_width_finish()
+		return
+	var action: Dictionary = _road_width_actions[_road_width_action_index]
+	_road_width_action_index += 1
+	_road_width_actions_run += 1
+	match str(action.get("kind", "")):
+		"select":
+			_road_width_select_action(int(action.get("id", 0)))
+		"prev":
+			_road_width_step_action(-1)
+		"next":
+			_road_width_step_action(1)
+		"increase":
+			_road_width_adjust_action(ROAD_WIDTH_UI_STEP_M)
+		"decrease":
+			_road_width_adjust_action(-ROAD_WIDTH_UI_STEP_M)
+		"apply":
+			_road_width_apply()
+		"cancel":
+			_road_width_finish()
+		_:
+			_fail("road_width_ui_action_invalid")
+
+func _road_width_apply_selection(road: Dictionary, emit_marker: bool) -> void:
+	var road_id := int(road.get("id", 0))
+	var start: Vector2 = road.get("start", Vector2.ZERO)
+	var end: Vector2 = road.get("end", Vector2.ZERO)
+	var width_m := int(road.get("width_m", 0))
+	_road_width_selected_id = road_id
+	_road_width_selected_start = start
+	_road_width_selected_end = end
+	_road_width_current_width = width_m
+	_road_width_pending_width = width_m
+	_road_width_set_panel_status("idle")
+	if emit_marker:
+		print("MP_ROAD_WIDTH_UI_SELECT status=ok road_id=%d start=%s end=%s width=%d" % [
+			road_id,
+			_road_width_pair_text(start),
+			_road_width_pair_text(end),
+			width_m,
+		])
+	_refresh_hud()
+
+func _road_width_select_action(road_id: int) -> void:
+	var road := _road_width_find(road_id)
+	if road.is_empty():
+		_fail("road_width_ui_unknown_road_%d" % road_id)
+		return
+	_road_width_apply_selection(road, true)
+	_set_status("Road width UI: road #%d selected." % road_id)
+	_road_width_advance()
+
+func _road_width_step_action(step: int) -> void:
+	if _roads.is_empty():
+		_fail("road_width_ui_no_roads")
+		return
+	var index := _road_width_selected_index()
+	if index < 0:
+		index = 0 if step >= 0 else _roads.size() - 1
+	else:
+		index = posmod(index + step, _roads.size())
+	_road_width_apply_selection(_roads[index], true)
+	_set_status("Road width UI: road #%d selected." % _road_width_selected_id)
+	_road_width_advance()
+
+func _road_width_adjust_action(delta: int) -> void:
+	if _road_width_selected_id < 1:
+		_fail("road_width_ui_no_selection")
+		return
+	var next_m := clampi(
+		_road_width_pending_width + delta,
+		ROAD_WIDTH_UI_MIN_WIDTH_M,
+		ROAD_WIDTH_UI_MAX_WIDTH_M,
+	)
+	_road_width_pending_width = next_m
+	_road_width_set_panel_status("pending", next_m)
+	_set_status("Road width pending: %d m; not applied." % next_m)
+	print("MP_ROAD_WIDTH_UI_PENDING status=ok road_id=%d width=%d applied=0" % [
+		_road_width_selected_id, next_m,
+	])
+	_refresh_hud()
+	_road_width_advance()
+
+func _road_width_apply() -> void:
+	if _road_width_selected_id < 1:
+		_fail("road_width_ui_no_selection")
+		return
+	if (
+		_road_width_pending_width < ROAD_WIDTH_UI_MIN_WIDTH_M
+		or _road_width_pending_width > ROAD_WIDTH_UI_MAX_WIDTH_M
+	):
+		_fail("road_width_ui_invalid_width")
+		return
+	_road_width_inflight_id = _road_width_selected_id
+	_road_width_inflight_width = _road_width_pending_width
+	_set_status("Sending road width %d m for road #%d." % [
+		_road_width_inflight_width, _road_width_inflight_id,
+	])
+	if not _send({
+		"type": "set_road_width",
+		"road_id": _road_width_inflight_id,
+		"width_m": _road_width_inflight_width,
+	}):
+		return
+	_road_width_commands_sent += 1
+	_phase = Phase.ROAD_WIDTH_WAIT
+	_arm_deadline(_timeout_ms)
+
+## Accept one authoritative `set_road_width_result`. The current width is
+## updated only from this server payload; the client then refreshes with
+## `set_interest` before continuing the script.
+func _on_road_width_result(message: Dictionary) -> void:
+	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_WAIT:
+		_fail("road_width_result_in_%s" % _phase_name())
+		return
+	if not message.has("changed") or typeof(message["changed"]) != TYPE_BOOL:
+		_fail("road_width_result_changed_type")
+		return
+	var changed := bool(message["changed"])
+	var tick := int(message.get("tick", -1))
+	var expected_tick := _last_tick + (1 if changed else 0)
+	if tick != expected_tick:
+		_fail("road_width_result_tick_%d_after_%d" % [tick, _last_tick])
+		return
+	var road_id := int(message.get("road_id", 0))
+	if road_id != _road_width_inflight_id:
+		_fail("road_width_result_id_%d" % road_id)
+		return
+	var width_info := _decode_strict_road_width(
+		message.get("width_m", null), message.has("width_m"), "road_width_result"
+	)
+	if not bool(width_info.get("ok", false)):
+		_fail(str(width_info.get("error", ROAD_WIDTH_RESULT_WIDTH_TYPE)))
+		return
+	var width_m := int(width_info.get("value", 0))
+	if width_m != _road_width_inflight_width:
+		_fail("road_width_result_width_%d" % width_m)
+		return
+	var road_checksum := str(message.get("road_checksum", ""))
+	var world_checksum := str(message.get("world_checksum", ""))
+	if not _is_hex16(road_checksum) or not _is_hex16(world_checksum):
+		_fail("road_width_result_checksums")
+		return
+	if changed:
+		if width_m == _road_width_current_width:
+			_fail("road_width_result_changed_flag")
+			return
+	else:
+		if width_m != _road_width_current_width:
+			_fail("road_width_result_changed_flag")
+			return
+	var road_raw: Variant = message.get("road", null)
+	if typeof(road_raw) != TYPE_DICTIONARY:
+		_fail("road_width_result_road")
+		return
+	var road: Dictionary = road_raw
+	if int(road.get("id", -1)) != road_id:
+		_fail("road_width_result_road_id")
+		return
+	var returned_width := _decode_strict_road_width(
+		road.get("width_m", null), road.has("width_m"), "road_width_result"
+	)
+	if not bool(returned_width.get("ok", false)):
+		_fail(str(returned_width.get("error", ROAD_WIDTH_RESULT_WIDTH_TYPE)))
+		return
+	if int(returned_width.get("value", 0)) != width_m:
+		_fail("road_width_result_road_width")
+		return
+	var start_raw: Variant = road.get("start", null)
+	var end_raw: Variant = road.get("end", null)
+	if not InterestRender.is_world_pair(start_raw) or not InterestRender.is_world_pair(end_raw):
+		_fail("road_width_result_road_endpoints")
+		return
+	var start := Vector2(float(start_raw[0]), float(start_raw[1]))
+	var end := Vector2(float(end_raw[0]), float(end_raw[1]))
+	if (
+		not start.is_equal_approx(_road_width_selected_start)
+		or not end.is_equal_approx(_road_width_selected_end)
+	):
+		_fail("road_width_result_road_endpoints")
+		return
+	_road_width_current_width = width_m
+	_road_width_pending_width = width_m
+	_road_width_inflight_id = 0
+	_road_width_inflight_width = 0
+	_road_width_accepted += 1
+	if changed:
+		_road_width_changed += 1
+	else:
+		_road_width_unchanged += 1
+	_store_snapshot(tick, _last_population, _last_balance, world_checksum)
+	_road_width_set_panel_status("accepted" if changed else "unchanged", width_m)
+	_set_status(
+		"Road width set to %d m." % width_m if changed
+		else "Road width already %d m; no change." % width_m
+	)
+	_refresh_hud()
+	print((
+		"MP_ROAD_WIDTH_UI_RESULT status=ok road_id=%d width_m=%d changed=%s"
+		+ " road_checksum=%s world_checksum=%s tick=%d"
+	) % [
+		road_id,
+		width_m,
+		"true" if changed else "false",
+		road_checksum,
+		world_checksum,
+		tick,
+	])
+	if not _send({
+		"type": "set_interest",
+		"center_x": _center.x,
+		"center_z": _center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.ROAD_WIDTH_SNAPSHOT_SENT
+	_arm_deadline(_timeout_ms)
+
+## Validate the refreshed interest view reports the accepted width on the
+## selected road with the same endpoints. The refreshed view is authoritative
+## for the record the panel displays; accepted state already came from payload.
+func _assert_road_width_refresh() -> bool:
+	var road := _road_width_find(_road_width_selected_id)
+	if road.is_empty():
+		_fail("road_width_refresh_missing_road")
+		return false
+	var view_width := int(road.get("width_m", -1))
+	if view_width != _road_width_current_width:
+		_fail("road_width_refresh_width_%d" % view_width)
+		return false
+	var start: Vector2 = road.get("start", Vector2.ZERO)
+	var end: Vector2 = road.get("end", Vector2.ZERO)
+	if (
+		not start.is_equal_approx(_road_width_selected_start)
+		or not end.is_equal_approx(_road_width_selected_end)
+	):
+		_fail("road_width_refresh_endpoints")
+		return false
+	_road_width_refresh_panel()
+	return true
+
+## Server refusal: record the stable code and message, keep the previous
+## authoritative width/checksums, and continue the script.
+func _on_road_width_reject(message: Dictionary) -> void:
+	var code := str(message.get("code", "missing"))
+	var detail := str(message.get("message", ""))
+	_road_width_refused += 1
+	_road_width_last_code = code
+	_road_width_last_message = detail
+	_road_width_inflight_id = 0
+	_road_width_inflight_width = 0
+	_road_width_set_panel_status("refused", _road_width_pending_width, code, detail)
+	_set_status("Road width refused: %s" % code)
+	_refresh_hud()
+	print((
+		"MP_ROAD_WIDTH_UI_REJECT status=ok road_id=%d width_m=%d code=%s"
+		+ " message=%s current_width=%d tick=%d world_checksum=%s"
+	) % [
+		_road_width_selected_id,
+		_road_width_pending_width,
+		code,
+		_road_width_marker_text(detail),
+		_road_width_current_width,
+		_last_tick,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	])
+	_phase = Phase.ROAD_WIDTH_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_road_width_advance()
+
+func _road_width_summary_marker_text() -> String:
+	return (
+		"MP_ROAD_WIDTH_UI status=ok road_id=%d start=%s end=%s current=%d pending=%d"
+		+ " actions=%d accepted=%d changed=%d unchanged=%d refused=%d"
+		+ " commands=%d tick=%d world_checksum=%s"
+	) % [
+		_road_width_selected_id,
+		_road_width_pair_text(_road_width_selected_start),
+		_road_width_pair_text(_road_width_selected_end),
+		_road_width_current_width,
+		_road_width_pending_width,
+		_road_width_actions_run,
+		_road_width_accepted,
+		_road_width_changed,
+		_road_width_unchanged,
+		_road_width_refused,
+		_road_width_commands_sent,
+		_last_tick,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	]
+
+func _road_width_panel_a11y_failure(snapshot: Dictionary) -> String:
+	for key in ROAD_WIDTH_UI_A11Y_KEYS:
+		var entry: Dictionary = snapshot.get(key, {})
+		var label := str(entry.get("name", ""))
+		var description := str(entry.get("description", ""))
+		if label.strip_edges().is_empty() or description.strip_edges().is_empty():
+			return "%s_empty" % key
+		if label.length() > ROAD_WIDTH_UI_A11Y_LIMIT or description.length() > ROAD_WIDTH_UI_A11Y_LIMIT:
+			return "%s_length" % key
+		if label.contains("!base.ui.") or description.contains("!base.ui."):
+			return "%s_leak" % key
+	return ""
+
+func _road_width_panel_a11y_checks(snapshot: Dictionary) -> int:
+	var failure := _road_width_panel_a11y_failure(snapshot)
+	if not failure.is_empty():
+		return -1
+	return ROAD_WIDTH_UI_A11Y_KEYS.size()
+
+## Deterministic smoke coverage for the road-width panel's localized bounded
+## accessibility, tooltips, focusability, live-region states, width clamping,
+## strict width decoding, and RTL root mirroring. Mutates only local panel
+## presentation and restores it before returning.
+func _run_road_width_ui_panel_checks() -> bool:
+	if _road_width_panel == null:
+		_fail("road_width_ui_panel_missing")
+		return false
+	var checks := 0
+	var snap: Dictionary = _road_width_panel.accessibility_snapshot()
+	var count := _road_width_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("road_width_ui_a11y_en_%s" % _road_width_panel_a11y_failure(snap))
+		return false
+	checks += count
+	var button_paths := {
+		"prev_road": "RoadWidthUIRows/RoadWidthUIRoadRow/RoadWidthUIPrev",
+		"next_road": "RoadWidthUIRows/RoadWidthUIRoadRow/RoadWidthUINext",
+		"decrease": "RoadWidthUIRows/RoadWidthUIWidthRow/RoadWidthUIDecrement",
+		"increase": "RoadWidthUIRows/RoadWidthUIWidthRow/RoadWidthUIIncrease",
+		"apply": "RoadWidthUIRows/RoadWidthUIActionRow/RoadWidthUIApply",
+		"cancel": "RoadWidthUIRows/RoadWidthUIActionRow/RoadWidthUICancel",
+	}
+	for key in ROAD_WIDTH_UI_BUTTON_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if str(entry.get("focus_mode", "")) != "all" or not bool(entry.get("reachable", false)):
+			_fail("road_width_ui_a11y_focus_%s" % key)
+			return false
+		if str(entry.get("tooltip", "")).strip_edges().is_empty():
+			_fail("road_width_ui_a11y_tooltip_%s" % key)
+			return false
+		var button: Button = _road_width_panel.get_node(str(button_paths[key]))
+		if button.focus_neighbor_left.is_empty() or button.focus_neighbor_right.is_empty():
+			_fail("road_width_ui_a11y_focus_neighbors_%s" % key)
+			return false
+		checks += 1
+	var focused = get_viewport().gui_get_focus_owner()
+	if focused == null or not _road_width_panel.is_ancestor_of(focused):
+		_fail("road_width_ui_a11y_focus_apply")
+		return false
+	checks += 1
+	for key in ROAD_WIDTH_UI_DATA_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if not bool(entry.get("text_direction_ltr", false)):
+			_fail("road_width_ui_a11y_data_ltr_%s" % key)
+			return false
+		checks += 1
+	var en_title := str(snap["title"].get("text", ""))
+	var en_prev := str(snap["prev_road"].get("text", ""))
+	var saved_locale := str(_road_width_panel.snapshot().get("locale", "en"))
+	_road_width_panel.set_locale("de")
+	snap = _road_width_panel.accessibility_snapshot()
+	count = _road_width_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("road_width_ui_a11y_de_%s" % _road_width_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if (
+		str(snap["title"].get("text", "")) == en_title
+		or str(snap["prev_road"].get("text", "")) == en_prev
+	):
+		_fail("road_width_ui_a11y_de_diff")
+		return false
+	checks += 1
+	_road_width_panel.set_state(
+		1, "(Long ".repeat(60), "End ".repeat(60), 6, 12
+	)
+	_road_width_panel.set_status(
+		"refused", 12, "role.forbidden", "Message ".repeat(40)
+	)
+	snap = _road_width_panel.accessibility_snapshot()
+	count = _road_width_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("road_width_ui_a11y_long_%s" % _road_width_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if str(snap["status"].get("live", "")) != "assertive":
+		_fail("road_width_ui_a11y_refused_live")
+		return false
+	checks += 1
+	_road_width_panel.set_status("accepted", 12)
+	snap = _road_width_panel.accessibility_snapshot()
+	if str(snap["status"].get("live", "")) != "polite":
+		_fail("road_width_ui_a11y_accepted_live")
+		return false
+	checks += 1
+	_road_width_panel.set_locale(saved_locale)
+	# Width controls clamp to 2..=24 m and do not emit at the bounds.
+	_road_width_panel.set_state(1, "(0, 0)", "(1, 0)", 2, 2)
+	if (
+		_road_width_panel.press_decrement()
+		or int(_road_width_panel.snapshot().get("pending_width", -1)) != 2
+	):
+		_fail("road_width_ui_clamp_min")
+		return false
+	checks += 1
+	_road_width_panel.set_state(1, "(0, 0)", "(1, 0)", 24, 24)
+	if (
+		_road_width_panel.press_increment()
+		or int(_road_width_panel.snapshot().get("pending_width", -1)) != 24
+	):
+		_fail("road_width_ui_clamp_max")
+		return false
+	checks += 1
+	_road_width_panel.set_state(1, "(0, 0)", "(1, 0)", 12, 12)
+	if (
+		not _road_width_panel.press_decrement()
+		or int(_road_width_panel.snapshot().get("pending_width", -1)) != 11
+	):
+		_fail("road_width_ui_clamp_step_down")
+		return false
+	checks += 1
+	if (
+		not _road_width_panel.press_increment()
+		or int(_road_width_panel.snapshot().get("pending_width", -1)) != 12
+	):
+		_fail("road_width_ui_clamp_step_up")
+		return false
+	checks += 1
+	var decode_cases := [
+		[null, false, false, ROAD_WIDTH_VIEW_WIDTH_MISSING, 0],
+		["8", true, false, ROAD_WIDTH_VIEW_WIDTH_TYPE, 0],
+		[8.5, true, false, ROAD_WIDTH_VIEW_WIDTH_TYPE, 0],
+		[1, true, false, ROAD_WIDTH_VIEW_WIDTH_RANGE, 0],
+		[25, true, false, ROAD_WIDTH_VIEW_WIDTH_RANGE, 0],
+		[2, true, true, "", 2],
+		[24.0, true, true, "", 24],
+		[8, true, true, "", 8],
+	]
+	for case_index in range(decode_cases.size()):
+		var sample: Array = decode_cases[case_index]
+		var decoded := _decode_strict_road_width(
+			sample[0], bool(sample[1]), "road_width_view"
+		)
+		if (
+			bool(decoded.get("ok", false)) != bool(sample[2])
+			or str(decoded.get("error", "")) != str(sample[3])
+			or int(decoded.get("value", -1)) != int(sample[4])
+		):
+			_fail("road_width_ui_decode_%d" % case_index)
+			return false
+		checks += 1
+	_road_width_panel.apply_direction("rtl")
+	if int(_road_width_panel.layout_direction) != Control.LAYOUT_DIRECTION_RTL:
+		_fail("road_width_ui_rtl_direction")
+		return false
+	checks += 1
+	_road_width_panel.apply_direction("ltr")
+	_road_width_refresh_panel()
+	print("MP_ROAD_WIDTH_UI_A11Y status=ok checks=%d" % checks)
+	return true
+
+func _road_width_finish() -> void:
+	if _finished:
+		return
+	if _smoke and not _run_road_width_ui_panel_checks():
+		return
+	_road_width_marker = _road_width_summary_marker_text()
+	print(_road_width_marker)
+	_set_status("Road width UI complete; disconnecting.")
+	if not _send({"type": "disconnect"}):
+		return
+	_phase = Phase.DISCONNECT_SENT
+	_arm_deadline(_timeout_ms)
+
+func _on_road_width_road_step_requested(step: int) -> void:
+	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE or not _road_width_actions.is_empty():
+		return
+	if _roads.is_empty():
+		return
+	var index := _road_width_selected_index()
+	if index < 0:
+		index = 0 if step >= 0 else _roads.size() - 1
+	else:
+		index = posmod(index + step, _roads.size())
+	_road_width_apply_selection(_roads[index], false)
+	_set_status("Road width UI: road #%d selected." % _road_width_selected_id)
+
+func _on_road_width_pending_changed(width_m: int) -> void:
+	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE or not _road_width_actions.is_empty():
+		return
+	_road_width_pending_width = clampi(
+		width_m, ROAD_WIDTH_UI_MIN_WIDTH_M, ROAD_WIDTH_UI_MAX_WIDTH_M
+	)
+	_road_width_set_panel_status("pending", _road_width_pending_width)
+	_set_status("Road width pending: %d m; not applied." % _road_width_pending_width)
+
+func _on_road_width_apply_requested(width_m: int) -> void:
+	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE or not _road_width_actions.is_empty():
+		return
+	if _road_width_selected_id < 1:
+		return
+	_road_width_pending_width = clampi(
+		width_m, ROAD_WIDTH_UI_MIN_WIDTH_M, ROAD_WIDTH_UI_MAX_WIDTH_M
+	)
+	_road_width_apply()
+
+func _on_road_width_cancel_requested() -> void:
+	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE or not _road_width_actions.is_empty():
+		return
+	_road_width_finish()
 
 func _on_goodbye() -> void:
 	if _phase == Phase.CHAT_RECONNECT_WAIT_DISCONNECT:
@@ -7537,6 +8398,27 @@ func _mix_low(state: int, value: int) -> int:
 func _mix_high(state: int, value: int) -> int:
 	return ((state + (value & 0xFFFFFFFF) + 1) * InterestRender.FNV_PRIME) & 0xFFFFFFFF
 
+## Road-width mode runs on a live server's default interest-view roads; the
+## width is the server's authoritative value (not a fixed render pin), so this
+## checks the shared counts/render nodes without hard-coding a default width.
+func _assert_road_width_main_view() -> bool:
+	if _roads.size() != ROAD_PLAN.size() or _truncated:
+		_fail("assert_road_width_main_roads_%d" % _roads.size())
+		return false
+	if _road_count() != ROAD_PLAN.size():
+		_fail("assert_road_width_main_road_render_%d" % _road_count())
+		return false
+	if _buildings.is_empty() or _buildings_truncated:
+		_fail("assert_road_width_main_buildings_%d" % _buildings.size())
+		return false
+	if _building_count() != _buildings.size():
+		_fail("assert_road_width_main_building_render_%d" % _building_count())
+		return false
+	if _camera == null or _grid_lines <= 0:
+		_fail("assert_road_width_main_scene_nodes")
+		return false
+	return _assert_hud_fields()
+
 ## Recipe mode runs against a placement-backed fixture world, so the view has
 ## the authoritative placement building count instead of the synthetic four.
 func _assert_recipe_main_view() -> bool:
@@ -8236,6 +9118,14 @@ func _phase_name() -> String:
 			return "recipe_snapshot_sent"
 		Phase.RECIPE_VIEW_WAIT:
 			return "recipe_view_wait"
+		Phase.ROAD_WIDTH_ACTIVE:
+			return "road_width_active"
+		Phase.ROAD_WIDTH_WAIT:
+			return "road_width_wait"
+		Phase.ROAD_WIDTH_SNAPSHOT_SENT:
+			return "road_width_snapshot_sent"
+		Phase.ROAD_WIDTH_VIEW_WAIT:
+			return "road_width_view_wait"
 		Phase.PLACE_SENT:
 			return "place_sent"
 		Phase.MOVE_SENT:
